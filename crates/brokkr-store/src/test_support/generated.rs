@@ -236,6 +236,7 @@ fn summary_of(run: &Generated) -> Summary {
         aggregate: brokkr_core::summary::aggregate(&[], None),
         closing,
         late_tail: None,
+        crew: None,
     }
 }
 

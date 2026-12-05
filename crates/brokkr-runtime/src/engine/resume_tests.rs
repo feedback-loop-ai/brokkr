@@ -2898,6 +2898,27 @@ fn serve_dsh_when_spawned() {
     }
 }
 
+/// Byte-exact `/usr/bin/perl` tap for `work.log`/`work.stdout` (avoiding
+/// `uutils` `tee`'s Linux pipe-splice panic and `sh read`'s NUL stripping)
+/// while dropping only the exact `HARNESS_LINE\n` line from forwarded stdout.
+#[cfg(unix)]
+fn dsh_tap_script(root: &Path, home: &Path, bin: &Path, this: &str, path: Option<&str>) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let (unset, path_env) = match path {
+        Some(p) => ("DSH_PERMISSION_MODE NODE_PATH", format!("PATH='{p}' ")),
+        None => ("DSH_PERMISSION_MODE", String::new()),
+    };
+    let (r, h, b, e) = (root.display(), home.display(), bin.display(), exe.display());
+    let tap_in = "binmode STDIN; binmode STDOUT; open my $f, \">>:raw\", $ARGV[0] or die $!; select((select($f), $| = 1)[0]); $| = 1; for (;;) { my $n = sysread(STDIN, my $b, 8192); redo if !defined($n) && $!{EINTR}; last unless $n; print $f $b; print $b }";
+    let tap_out = "binmode STDIN; binmode STDOUT; open my $f, \">>:raw\", $ARGV[0] or die $!; select((select($f), $| = 1)[0]); $| = 1; while (defined(my $l = <STDIN>)) { print $f $l; print $l unless $l eq \"$ARGV[1]\\n\" }";
+    format!(
+        "unset {unset}\n\
+         /usr/bin/perl -e '{tap_in}' '{r}/work.log' \
+         | {SERVE_DSH}=1 {SERVE_DSH}_EXTRA=\"$*\" DSH_HOME='{h}' HOME='{r}' {path_env}BROKKR_DSH_BIN='{b}' '{e}' '{this}' --exact --nocapture --test-threads=1 -q \
+         | /usr/bin/perl -e '{tap_out}' '{r}/work.stdout' '{HARNESS_LINE}'\n",
+    )
+}
+
 /// Unit 4a, the seam the two halves meet at (review of `e428ad23`, C1 +
 /// SEC-1): the engine drives the REAL DSH adapter — production's
 /// `adapters::serve`, spawned as this very test binary — on a seat whose
@@ -2964,18 +2985,7 @@ fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
         "{}::the_real_dsh_driver_journals_no_route_byte_and_no_carrier",
         module_path!().split_once("::").unwrap().1
     );
-    let script = format!(
-        "unset DSH_PERMISSION_MODE\n\
-         tee -a '{log}' | {SERVE_DSH}=1 {SERVE_DSH}_EXTRA=\"$*\" DSH_HOME='{home}' \
-         HOME='{root}' BROKKR_DSH_BIN='{dsh}' '{exe}' '{this}' --exact --nocapture \
-         --test-threads=1 -q | tee -a '{raw}' | grep --line-buffered -v -x '{HARNESS_LINE}'\n",
-        log = root.join("work.log").display(),
-        raw = root.join("work.stdout").display(),
-        home = home.display(),
-        root = root.display(),
-        dsh = dsh.display(),
-        exe = std::env::current_exe().unwrap().display(),
-    );
+    let script = dsh_tap_script(&root, &home, &dsh, &this, None);
     // The shipped declaration, read by the production loader: `unmeasured`,
     // so the adapter's gate is closed and it runs the shipped cold route.
     let shipped = crate::Adapters::load(&workspace_root().join("adapters"))
@@ -3385,18 +3395,7 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
         "production measures the synthetic install: {measured}"
     );
 
-    let script = format!(
-        "unset DSH_PERMISSION_MODE NODE_PATH\n\
-         tee -a '{log}' | {SERVE_DSH}=1 {SERVE_DSH}_EXTRA=\"$*\" DSH_HOME='{home}' \
-         HOME='{root}' PATH='{path}' BROKKR_DSH_BIN='{bin}' '{exe}' '{this}' --exact \
-         --nocapture --test-threads=1 -q | tee -a '{raw}' | grep --line-buffered -v -x \
-         '{HARNESS_LINE}'\n",
-        log = root.join("work.log").display(),
-        raw = root.join("work.stdout").display(),
-        root = root.display(),
-        bin = install.bin.display(),
-        exe = exe.display(),
-    );
+    let script = dsh_tap_script(&root, &install.home, &install.bin, &this, Some(&path));
     let candidate = dsh_link(
         &script,
         &[

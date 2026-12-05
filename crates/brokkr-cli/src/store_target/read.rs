@@ -444,8 +444,10 @@ fn build_run_row(listed: &ListedPortRun, cooling: &[Cooling]) -> RunRow {
         acknowledgement: None,
         ..kind.in_words(text)
     });
+    let crew = brokkr_core::crew::CrewLabel::of_events(events);
     let entry = RunEntry {
         park_cause,
+        crew: crew.as_deref().map(brokkr_core::crew::CrewLabel::as_str),
         run_id: &listed.run_id,
         feature: &listed.feature,
         created_at: &listed.created_at,

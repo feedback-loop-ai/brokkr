@@ -714,6 +714,7 @@ fn past_bound(run_id: &str, order_at: i64, why: &RowRefusal) -> RunRow {
             closing: None,
             waits: WaitFact::NoWait,
             park_cause: None,
+            crew: None,
         },
         &[],
     );

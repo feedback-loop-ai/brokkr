@@ -166,21 +166,20 @@ pub(super) fn journal(seat: &str) -> Vec<EventEnvelope> {
 fn run_view_for(seat: &str) -> RunView {
     brokkr_view::run_view(&journal(seat), Some(&state()))
 }
+use crate::fleet::page::tests::run_entry;
+
 /// Two runs, and one whose journal does not fold and whose stamp does not parse.
 fn fleet() -> RunsView {
     let folded = state();
     let refused = brokkr_view::Quarantine::DoesNotFold.in_words("event 4: refused");
-    let entry = |run_id, feature, created_at, state| brokkr_view::RunEntry {
-        waits: Default::default(),
-        park_cause: None,
-        run_id,
-        feature,
-        created_at,
-        last_recorded_at: None,
-        state,
-        detail: state.map_or(Some(refused), |_| None),
-        residuals: &[],
-        closing: None,
+    let entry = |run_id, feature, created_at, state| {
+        run_entry(
+            run_id,
+            feature,
+            created_at,
+            state,
+            state.map_or(Some(refused), |_| None),
+        )
     };
     let entries = [
         entry(
@@ -659,18 +658,7 @@ fn a_second_selection_replaces_the_first_and_a_vanished_subject_clears_itself() 
     let others = Views {
         now: NOW.to_string(),
         runs: brokkr_view::run_rows(
-            &[brokkr_view::RunEntry {
-                waits: Default::default(),
-                park_cause: None,
-                run_id: "run-other",
-                feature: "another run",
-                created_at: T0,
-                last_recorded_at: None,
-                state: None,
-                detail: None,
-                residuals: &[],
-                closing: None,
-            }],
+            &[run_entry("run-other", "another run", T0, None, None)],
             &[],
         ),
         run: None,
@@ -1492,18 +1480,13 @@ pub(super) fn panel_views() -> Views {
     Views {
         now: NOW.to_string(),
         runs: brokkr_view::run_rows(
-            &[brokkr_view::RunEntry {
-                waits: Default::default(),
-                park_cause: None,
-                run_id: "run-stopped",
-                feature: "a run that stopped",
-                created_at: T0,
-                last_recorded_at: None,
-                state: Some(&stopped),
-                detail: None,
-                residuals: &[],
-                closing: None,
-            }],
+            &[run_entry(
+                "run-stopped",
+                "a run that stopped",
+                T0,
+                Some(&stopped),
+                None,
+            )],
             &[],
         ),
         run: Some(brokkr_view::run_view(&events, Some(&stopped))),

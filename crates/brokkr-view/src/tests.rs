@@ -60,6 +60,7 @@ pub(crate) fn listed<'a>(
     RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id,
         feature,
         created_at,
@@ -3774,7 +3775,6 @@ fn the_ruling_line_and_the_run_rows_carry_the_mark() {
     // so it prints the mark.
     let residuals = residual_findings_at("r1", &events, None);
     let entries = [RunEntry {
-        waits: Default::default(),
         residuals: &residuals,
         ..listed("r1", "the finding is closed by name", T0, Some(&stopped))
     }];

@@ -58,6 +58,7 @@ fn request(root: &Path, dir: &Path, repo: &Path, host: &Path) -> LaunchRequest {
         repo: Some(repo.to_path_buf()),
         secrets: Some(root.join("secrets.env")),
         host_path: host.as_os_str().to_owned(),
+        crew: None,
     }
 }
 
@@ -543,6 +544,7 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
         (&triage, None),
         &json!({"bundle_name":"unadopted"}),
         &root,
+        None,
     )
     .is_ok());
 
@@ -587,14 +589,14 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     let manifest = world
         .pinned(&json!({"bundle_name":"triage"}), Some(&root))
         .unwrap();
-    let bundle = compile_from_manifest(&root, (&triage, None), &manifest, &root).unwrap();
+    let bundle = compile_from_manifest(&root, (&triage, None), &manifest, &root, None).unwrap();
     assert_eq!(bundle.manifest["bundle_name"], "triage");
     let missing = dir.path().join("missing-bundle");
-    assert!(compile_from_manifest(&root, (&missing, None), &manifest, &root).is_err());
+    assert!(compile_from_manifest(&root, (&missing, None), &manifest, &root, None).is_err());
 
     let mut broken = manifest;
     broken["realms"]["sha256"] = json!("0".repeat(64));
-    assert!(compile_from_manifest(&root, (&triage, None), &broken, &root).is_err());
+    assert!(compile_from_manifest(&root, (&triage, None), &broken, &root, None).is_err());
 }
 
 #[test]

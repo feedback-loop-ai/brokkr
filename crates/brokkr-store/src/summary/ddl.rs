@@ -6,7 +6,7 @@
 use brokkr_core::canonical::ZERO_HASH;
 
 use super::columns;
-use super::{aggregate, cut_stamp, ending, lane, late, stop};
+use super::{aggregate, crew, cut_stamp, ending, lane, late, stop};
 use super::{ACK_AT_CHARS, ACK_OPERATOR_CHARS, ACK_REASON_CHARS, STAMP_BYTES};
 
 /// The columns an acknowledgement standing at the row's head sets,
@@ -42,6 +42,7 @@ pub(super) fn migration() -> String {
             last_at_ms INTEGER,
             acknowledged INTEGER NOT NULL DEFAULT 0,
             ack_operator TEXT, ack_reason TEXT, ack_at TEXT,
+            {crew},
             lane TEXT GENERATED ALWAYS AS ({lane}) VIRTUAL,
             order_at INTEGER GENERATED ALWAYS AS
                 (COALESCE(last_at_ms, 9223372036854775807)) VIRTUAL,
@@ -55,7 +56,7 @@ pub(super) fn migration() -> String {
         CREATE INDEX IF NOT EXISTS {REALM_INDEX}
             ON run_summary (created_at, run_id, realm, folded_seq, head_seq,
                             aggregated_seq, stop_folded_seq, ending_folded_seq,
-                            late_folded_seq, refusal_words);
+                            late_folded_seq, crew_folded_seq, refusal_words);
         CREATE TRIGGER IF NOT EXISTS run_summary_of_a_run AFTER INSERT ON runs BEGIN
             INSERT OR IGNORE INTO run_summary (run_id, head_seq, head_hash)
                 VALUES (NEW.run_id, 0, '{ZERO_HASH}');
@@ -75,9 +76,11 @@ pub(super) fn migration() -> String {
                 last_recorded_at = {cut}
                 WHERE run_id = NEW.run_id;
         END;
-        {stopping_trigger} {ended_trigger} {late_trigger} {indexed}",
+        {stopping_trigger} {ended_trigger} {late_trigger} {crew_trigger} {indexed}",
         lane = lane(),
         aggregated = aggregate::defined(),
+        crew = crew::PART.defined(),
+        crew_trigger = crew::PART.migration(),
         late = late::PART.defined(),
         late_trigger = late::PART.migration(),
         indexed = aggregate::migration(),

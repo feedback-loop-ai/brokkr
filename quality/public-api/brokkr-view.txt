@@ -420,6 +420,9 @@ pub struct brokkr_view::Cooling
 pub brokkr_view::Cooling::provider: alloc::string::String
 pub brokkr_view::Cooling::route: alloc::string::String
 pub brokkr_view::Cooling::until: alloc::string::String
+pub struct brokkr_view::CrewView
+pub brokkr_view::CrewView::label: alloc::string::String
+pub brokkr_view::CrewView::record: brokkr_core::crew::CrewManifestRecord
 pub struct brokkr_view::Cursor
 pub brokkr_view::Cursor::order_at: i64
 pub brokkr_view::Cursor::run_id: alloc::string::String
@@ -710,6 +713,7 @@ pub brokkr_view::RunBoundary::word: brokkr_view::Cell
 pub struct brokkr_view::RunEntry<'a>
 pub brokkr_view::RunEntry::closing: core::option::Option<brokkr_core::ending::Closing>
 pub brokkr_view::RunEntry::created_at: &'a str
+pub brokkr_view::RunEntry::crew: core::option::Option<&'a str>
 pub brokkr_view::RunEntry::detail: core::option::Option<brokkr_view::Refusal<'a>>
 pub brokkr_view::RunEntry::feature: &'a str
 pub brokkr_view::RunEntry::last_recorded_at: core::option::Option<&'a str>
@@ -733,6 +737,7 @@ pub brokkr_view::RunNotice::text: alloc::string::String
 pub struct brokkr_view::RunRow
 pub brokkr_view::RunRow::acknowledgement: core::option::Option<brokkr_view::Acknowledgement>
 pub brokkr_view::RunRow::created_at: alloc::string::String
+pub brokkr_view::RunRow::crew: core::option::Option<alloc::boxed::Box<brokkr_core::crew::CrewLabel>>
 pub brokkr_view::RunRow::detail: core::option::Option<alloc::string::String>
 pub brokkr_view::RunRow::ending: core::option::Option<brokkr_core::ending::Ending>
 pub brokkr_view::RunRow::ending_cited: core::option::Option<brokkr_core::ending::Citation>
@@ -764,6 +769,7 @@ pub struct brokkr_view::RunView
 pub brokkr_view::RunView::boundary: brokkr_view::RunBoundary
 pub brokkr_view::RunView::clarify: core::option::Option<brokkr_view::Clarify>
 pub brokkr_view::RunView::commands: alloc::vec::Vec<brokkr_view::Offered>
+pub brokkr_view::RunView::crew: core::option::Option<brokkr_view::CrewView>
 pub brokkr_view::RunView::dashboard: brokkr_view::Dashboard
 pub brokkr_view::RunView::entry: core::option::Option<brokkr_view::EntryView>
 pub brokkr_view::RunView::event_count: usize
@@ -835,6 +841,7 @@ impl brokkr_view::Subject
 pub fn brokkr_view::Subject::of(usize, core::option::Option<alloc::string::String>, alloc::string::String, &brokkr_view::Participant) -> brokkr_view::Subject
 pub struct brokkr_view::Summary
 pub brokkr_view::Summary::consecutive_failures: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub brokkr_view::Summary::crew: core::option::Option<alloc::string::String>
 pub brokkr_view::Summary::cursor: alloc::string::String
 pub brokkr_view::Summary::detail: core::option::Option<alloc::string::String>
 pub brokkr_view::Summary::ending: core::option::Option<brokkr_core::ending::Ending>

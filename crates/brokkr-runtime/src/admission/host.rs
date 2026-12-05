@@ -758,7 +758,7 @@ pub(crate) fn read(file: &Path) -> Result<Hosting, HostError> {
 /// at the path, or a link to one, is refused by its handle's kind and
 /// never waited on; a directory is refused as one, and a device or socket
 /// as unsupported, so nothing is read without end.
-fn regular(file: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn regular(file: &Path) -> io::Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut held = std::fs::File::from(rustix::fs::open(file, flags, Mode::empty())?);

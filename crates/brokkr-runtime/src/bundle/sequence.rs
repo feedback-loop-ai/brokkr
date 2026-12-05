@@ -221,6 +221,7 @@ pub(super) fn step_body(
         raw: step_raw,
         ..
     } = step;
+    let shape = super::crew::bind::check_step_binding(compiler.crew.as_mut(), what, shape)?;
     let mut agent_hands = None;
     let body = match shape {
         StepShape::Dialect => return dialect_step(compiler, at, step),

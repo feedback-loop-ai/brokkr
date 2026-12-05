@@ -35,6 +35,7 @@ pub fn run_frame_for_budget(
         // pane does, and no budget draws it), so a cause here would change
         // no byte measured (decision 0106 ruling 1, 0106a4 item 6).
         park_cause: None,
+        crew: None,
         run_id,
         feature: state
             .as_ref()

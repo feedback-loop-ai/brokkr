@@ -61,6 +61,8 @@ pub struct LaunchRequest {
     pub secrets: Option<PathBuf>,
     /// The search path a boundary's tool is looked for on.
     pub host_path: OsString,
+    /// Optional launch crew and/or per-seat overrides (decision 0136, Slice 1).
+    pub crew: Option<crate::bundle::CrewRequest>,
 }
 
 impl LaunchRequest {
@@ -430,8 +432,14 @@ fn resumed_with(
     let dir = request.bundle.resolve()?;
     let repo = request.repo.as_deref().unwrap_or(&request.workspace);
     let leaf = (dir.as_path(), request.shelf.as_deref());
-    let bundle = compile_from_manifest(&request.workspace, leaf, &manifest, repo)
-        .map_err(|error| unreproducible(run, error))?;
+    let bundle = compile_from_manifest(
+        &request.workspace,
+        leaf,
+        &manifest,
+        repo,
+        request.crew.as_ref(),
+    )
+    .map_err(|error| unreproducible(run, error))?;
     refuse_unboxable(&bundle, &request.host_path)?;
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let engine = resume(store, bundle, run, request.repo)?;
@@ -562,7 +570,13 @@ fn admit_new(request: &LaunchRequest, world: Option<&World>) -> Result<Bundle, L
     fence_crossings(world, &request.workspace)?;
     let dir = request.bundle.resolve()?;
     let leaf = (dir.as_path(), request.shelf.as_deref());
-    let bundle = compile_on(&request.workspace, leaf, world, request.operated())?;
+    let bundle = compile_on_with_crew(
+        &request.workspace,
+        leaf,
+        world,
+        request.operated(),
+        request.crew.as_ref(),
+    )?;
     refuse_unboxable(&bundle, &request.host_path)?;
     Ok(bundle)
 }
@@ -616,9 +630,20 @@ pub fn compile_on(
     world: Option<&World>,
     repo: &Path,
 ) -> Result<Bundle, LaunchError> {
+    compile_on_with_crew(workspace, leaf, world, repo, None)
+}
+
+/// [`compile_on`] with an optional launch crew request (decision 0136).
+pub fn compile_on_with_crew(
+    workspace: &Path,
+    leaf: (&Path, Option<&Path>),
+    world: Option<&World>,
+    repo: &Path,
+    crew: Option<&crate::bundle::CrewRequest>,
+) -> Result<Bundle, LaunchError> {
     let realm = world.and_then(|world| world.realm_for(repo));
     let name = realm.map_or(UNMAPPED, |realm| realm.name.as_str());
-    compile_in_realm(workspace, leaf, world, realm, name, repo)
+    compile_in_realm(workspace, leaf, world, realm, name, (repo, crew))
 }
 
 /// The capability context one compile authorises against (decision 0065;
@@ -653,7 +678,9 @@ fn compile_from_manifest(
     leaf: (&Path, Option<&Path>),
     manifest: &Value,
     repo: &Path,
+    crew: Option<&crate::bundle::CrewRequest>,
 ) -> Result<Bundle, LaunchError> {
+    let anchored = crew.map(|c| c.anchor(workspace));
     let Some(world) = World::from_manifest(manifest)? else {
         // A run that pinned no world stood in no realm and held no grant.
         // Its definitions are re-read where they were read when it
@@ -667,6 +694,7 @@ fn compile_from_manifest(
             &places.adapters,
             Boundary::Namespace,
             repo,
+            anchored.as_ref(),
         )?);
     };
     let name = manifest
@@ -679,7 +707,14 @@ fn compile_from_manifest(
     // is not borrowed. The definitions and dialects are re-read from the
     // pinned source's directory and must reproduce the pinned digests, or
     // the manifest comparison refuses the resume with capabilities named.
-    compile_in_realm(workspace, leaf, Some(&world), realm, name, repo)
+    compile_in_realm(
+        workspace,
+        leaf,
+        Some(&world),
+        realm,
+        name,
+        (repo, anchored.as_ref()),
+    )
 }
 
 /// A resume whose pinned capability authority cannot be REPRODUCED here —
@@ -721,20 +756,21 @@ fn compile_in_realm(
     world: Option<&World>,
     realm: Option<&Realm>,
     name: &str,
-    repo: &Path,
+    (repo, crew): (&Path, Option<&crate::bundle::CrewRequest>),
 ) -> Result<Bundle, LaunchError> {
     let dialect = match world.zip(realm) {
         Some((world, realm)) => world.dialect_for_realm(realm)?,
         None => None,
     };
     let (places, shelves) = shelved(workspace, shelf)?;
-    Ok(Bundle::compile_as(
+    let anchored = crew.map(|c| c.anchor(workspace));
+    Ok(Bundle::compile_as_with_crew(
         &crate::argv::Executable::current(),
         (dir, &shelves),
         (&places.agents, &places.adapters),
         (Some(name), dialect, RealmLaw::of(world, realm)),
         &capability_context(workspace, world, realm, repo),
-        repo,
+        (repo, anchored.as_ref()),
     )?)
 }
 

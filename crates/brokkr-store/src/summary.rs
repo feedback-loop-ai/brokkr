@@ -62,6 +62,7 @@ type Place = (i64, String);
 mod aggregate;
 mod columns;
 mod comparison;
+mod crew;
 mod ddl;
 mod disagreement;
 mod ending;
@@ -127,13 +128,14 @@ pub(crate) fn summary_intact(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 /// Whether each part whose missing column rebuilds the table stands with
-/// its columns: the aggregate, the stop, the ending and the late tail, read
-/// in that order and no further than the first that does not.
+/// its columns: the aggregate, the stop, the ending, the late tail and the
+/// crew, read in that order and no further than the first that does not.
 fn parts_shaped(conn: &Connection) -> Result<bool, StoreError> {
     Ok(aggregate::shaped(conn)?
         && stop::PART.shaped(conn)?
         && ending::shaped(conn)?
-        && late::PART.shaped(conn)?)
+        && late::PART.shaped(conn)?
+        && crew::PART.shaped(conn)?)
 }
 
 /// Create the summary, anew where its table lacks a column, seed a row for
@@ -243,6 +245,7 @@ fn written(summary: &Summary) -> Vec<(&'static str, Value)> {
     .chain(aggregate::written(&summary.aggregate, summary.folded_seq))
     .chain(ending::written(summary))
     .chain(late::written(summary))
+    .chain(crew::written(summary))
     .collect()
 }
 

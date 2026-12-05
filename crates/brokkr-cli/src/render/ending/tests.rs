@@ -61,6 +61,7 @@ fn row(run_id: &str, state: Option<&RunState>, closing: Option<Closing>) -> RunR
     let entry = RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id,
         feature: "f",
         created_at: T0,

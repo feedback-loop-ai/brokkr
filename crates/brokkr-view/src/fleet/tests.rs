@@ -530,6 +530,7 @@ fn fleet(
     let entry = |run_id, created_at, state| RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id,
         feature: "a run",
         created_at,
@@ -605,6 +606,7 @@ fn a_finished_run_is_dated_by_its_last_event() {
     let entry = |run_id, last_recorded_at| RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id,
         feature: "a run",
         created_at: "2025-12-01T00:00:00Z",
@@ -648,6 +650,7 @@ fn an_acknowledged_quarantine_needs_nothing_and_lists_under_older_even_when_rece
     let refused = |run_id, quarantine: Quarantine, acknowledged| RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         detail: Some(Refusal {
             acknowledgement: acknowledged,
             ..quarantine.in_words("event 539: event after terminal status")
@@ -747,6 +750,7 @@ fn a_run_row_carries_its_title_and_verdict_beside_the_whole_feature() {
         &[RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "r1",
             feature,
             created_at: DAY_BEFORE,
@@ -904,6 +908,7 @@ fn each_need_says_what_the_operator_can_do() {
     let refused = |detail| RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         detail,
         ..crate::tests::listed("q", "a run", NOW, None)
     };

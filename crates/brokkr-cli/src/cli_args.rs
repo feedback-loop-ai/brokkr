@@ -203,6 +203,14 @@ pub(super) struct DeliveryArgs {
     /// else .brokkr/state/secrets.env or <workdir>/.forge/secrets.env).
     #[arg(long)]
     pub(super) secrets_file: Option<PathBuf>,
+    /// Named crew (`<library>/crews/<name>.json`) or explicit crew file path
+    /// bound onto the recipe at launch.
+    #[arg(long, value_name = "NAME_OR_PATH")]
+    pub(super) crew: Option<String>,
+    /// Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name,
+    /// comma-separated `key=value` pairs, or JSON object.
+    #[arg(long = "seat", value_name = "SEAT=SPEC")]
+    pub(super) seat: Vec<String>,
 }
 
 #[derive(clap::Args)]

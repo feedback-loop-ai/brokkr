@@ -7,6 +7,42 @@ pub fn brokkr_core::canonical::parse_strict(&str) -> core::result::Result<serde_
 pub fn brokkr_core::canonical::sha256_bytes(&[u8]) -> alloc::string::String
 pub fn brokkr_core::canonical::sha256_hex(&serde_json::value::Value) -> alloc::string::String
 pub fn brokkr_core::canonical::to_bytes(&serde_json::value::Value) -> alloc::vec::Vec<u8>
+pub mod brokkr_core::crew
+pub enum brokkr_core::crew::CrewBindingOrigin
+pub brokkr_core::crew::CrewBindingOrigin::CliFlag
+pub brokkr_core::crew::CrewBindingOrigin::CrewFile
+pub enum brokkr_core::crew::CrewFileKind
+pub brokkr_core::crew::CrewFileKind::Library
+pub brokkr_core::crew::CrewFileKind::Path
+pub struct brokkr_core::crew::CrewBindingRecord
+pub brokkr_core::crew::CrewBindingRecord::agent: core::option::Option<alloc::string::String>
+pub brokkr_core::crew::CrewBindingRecord::efforts: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+pub brokkr_core::crew::CrewBindingRecord::limits: core::option::Option<brokkr_core::crew::CrewLimits>
+pub brokkr_core::crew::CrewBindingRecord::models: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_core::crew::CrewBindingRecord::origin: brokkr_core::crew::CrewBindingOrigin
+impl brokkr_core::crew::CrewBindingRecord
+pub fn brokkr_core::crew::CrewBindingRecord::short_spec(&self) -> alloc::string::String
+pub struct brokkr_core::crew::CrewFileOrigin
+pub brokkr_core::crew::CrewFileOrigin::kind: brokkr_core::crew::CrewFileKind
+pub brokkr_core::crew::CrewFileOrigin::reference: alloc::string::String
+pub brokkr_core::crew::CrewFileOrigin::sha256: alloc::string::String
+pub struct brokkr_core::crew::CrewLabel(_)
+impl brokkr_core::crew::CrewLabel
+pub fn brokkr_core::crew::CrewLabel::as_str(&self) -> &str
+pub fn brokkr_core::crew::CrewLabel::boxed(alloc::string::String) -> alloc::boxed::Box<Self>
+pub fn brokkr_core::crew::CrewLabel::of_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<alloc::boxed::Box<Self>>
+pub struct brokkr_core::crew::CrewLimits
+pub brokkr_core::crew::CrewLimits::max_attempts: core::option::Option<u64>
+pub brokkr_core::crew::CrewLimits::timeout_seconds: core::option::Option<u64>
+pub struct brokkr_core::crew::CrewManifestRecord
+pub brokkr_core::crew::CrewManifestRecord::base_recipe_digest: alloc::string::String
+pub brokkr_core::crew::CrewManifestRecord::bindings: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::crew::CrewBindingRecord>
+pub brokkr_core::crew::CrewManifestRecord::name: core::option::Option<alloc::string::String>
+pub brokkr_core::crew::CrewManifestRecord::source: core::option::Option<brokkr_core::crew::CrewFileOrigin>
+impl brokkr_core::crew::CrewManifestRecord
+pub fn brokkr_core::crew::CrewManifestRecord::label(&self) -> alloc::string::String
+pub fn brokkr_core::crew::CrewManifestRecord::of_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<Self>
+pub const brokkr_core::crew::CREW_BYTES: usize
 pub mod brokkr_core::decision
 pub enum brokkr_core::decision::Recorded<T>
 pub brokkr_core::decision::Recorded::Absent
@@ -656,6 +692,7 @@ pub struct brokkr_core::page::Row
 pub brokkr_core::page::Row::acknowledged: core::option::Option<brokkr_core::page::Copied>
 pub brokkr_core::page::Row::closing: core::option::Option<brokkr_core::ending::Closing>
 pub brokkr_core::page::Row::created_at: brokkr_core::summary::Bounded
+pub brokkr_core::page::Row::crew: core::option::Option<alloc::boxed::Box<brokkr_core::crew::CrewLabel>>
 pub brokkr_core::page::Row::feature_line: alloc::string::String
 pub brokkr_core::page::Row::folded: (u64, alloc::string::String)
 pub brokkr_core::page::Row::hired: core::option::Option<brokkr_core::summary::Hired>
@@ -1510,6 +1547,7 @@ pub struct brokkr_core::summary::Summary
 pub brokkr_core::summary::Summary::aggregate: brokkr_core::summary::Aggregate
 pub brokkr_core::summary::Summary::closing: core::option::Option<brokkr_core::ending::Closing>
 pub brokkr_core::summary::Summary::created_at: brokkr_core::summary::Bounded
+pub brokkr_core::summary::Summary::crew: core::option::Option<alloc::boxed::Box<brokkr_core::crew::CrewLabel>>
 pub brokkr_core::summary::Summary::feature: alloc::string::String
 pub brokkr_core::summary::Summary::feature_line: alloc::string::String
 pub brokkr_core::summary::Summary::folded_hash: alloc::string::String

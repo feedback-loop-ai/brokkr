@@ -700,6 +700,73 @@ impl brokkr_runtime::bundle::compose::Resolved
 pub fn brokkr_runtime::bundle::compose::Resolved::chain_note(&self) -> core::option::Option<alloc::string::String>
 pub const brokkr_runtime::bundle::compose::COMPOSE_PREFIX: &str
 pub fn brokkr_runtime::bundle::compose::resolve(&std::path::Path) -> core::result::Result<brokkr_runtime::bundle::compose::Resolved, brokkr_runtime::bundle::CompileError>
+pub mod brokkr_runtime::bundle::crew
+pub enum brokkr_runtime::bundle::crew::CrewError
+pub brokkr_runtime::bundle::crew::CrewError::ContainerSite
+pub brokkr_runtime::bundle::crew::CrewError::ContainerSite::shape: &'static str
+pub brokkr_runtime::bundle::crew::CrewError::ContainerSite::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::DuplicateSeatFlag
+pub brokkr_runtime::bundle::crew::CrewError::DuplicateSeatFlag::seat: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::EmptyBinding
+pub brokkr_runtime::bundle::crew::CrewError::EmptyBinding::origin: &'static str
+pub brokkr_runtime::bundle::crew::CrewError::EmptyBinding::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::EmptyCrewName
+pub brokkr_runtime::bundle::crew::CrewError::EmptySeats
+pub brokkr_runtime::bundle::crew::CrewError::EmptySeats::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::InlineRequiresAgent
+pub brokkr_runtime::bundle::crew::CrewError::InlineRequiresAgent::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidCrewName
+pub brokkr_runtime::bundle::crew::CrewError::InvalidCrewName::name: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidField
+pub brokkr_runtime::bundle::crew::CrewError::InvalidField::origin: &'static str
+pub brokkr_runtime::bundle::crew::CrewError::InvalidField::reason: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidField::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag
+pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag::raw: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag::reason: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::MemberLimits
+pub brokkr_runtime::bundle::crew::CrewError::MemberLimits::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::MissingCrewFile
+pub brokkr_runtime::bundle::crew::CrewError::MissingCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::NameMismatch
+pub brokkr_runtime::bundle::crew::CrewError::NameMismatch::declared: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::NameMismatch::expected: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::NameMismatch::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::ParseCrewFile
+pub brokkr_runtime::bundle::crew::CrewError::ParseCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::ParseCrewFile::reason: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::ReadCrewFile
+pub brokkr_runtime::bundle::crew::CrewError::ReadCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::ReadCrewFile::source: core::io::error::Error
+pub brokkr_runtime::bundle::crew::CrewError::StrictJson
+pub brokkr_runtime::bundle::crew::CrewError::StrictJson::path: std::path::PathBuf
+pub brokkr_runtime::bundle::crew::CrewError::StrictJson::reason: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats
+pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats::known: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats::unknown: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::crew::CrewError::UnmatchedEffortModel
+pub brokkr_runtime::bundle::crew::CrewError::UnmatchedEffortModel::chain: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::crew::CrewError::UnmatchedEffortModel::model: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::UnmatchedEffortModel::site: alloc::string::String
+pub enum brokkr_runtime::bundle::crew::CrewSource
+pub brokkr_runtime::bundle::crew::CrewSource::Name(alloc::string::String)
+pub brokkr_runtime::bundle::crew::CrewSource::Path(std::path::PathBuf)
+impl brokkr_runtime::bundle::crew::CrewSource
+pub fn brokkr_runtime::bundle::crew::CrewSource::parse(&str) -> core::result::Result<brokkr_runtime::bundle::crew::CrewSource, brokkr_runtime::bundle::crew::CrewError>
+pub struct brokkr_runtime::bundle::crew::CrewRequest
+pub brokkr_runtime::bundle::crew::CrewRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewSource>
+pub brokkr_runtime::bundle::crew::CrewRequest::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::crew::CrewSeatSpec>
+impl brokkr_runtime::bundle::crew::CrewRequest
+pub fn brokkr_runtime::bundle::crew::CrewRequest::anchor(&self, &std::path::Path) -> brokkr_runtime::bundle::crew::CrewRequest
+pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
+pub fn brokkr_runtime::bundle::crew::CrewRequest::is_empty(&self) -> bool
+pub struct brokkr_runtime::bundle::crew::CrewSeatSpec
+pub brokkr_runtime::bundle::crew::CrewSeatSpec::agent: core::option::Option<alloc::string::String>
+pub brokkr_runtime::bundle::crew::CrewSeatSpec::efforts: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+pub brokkr_runtime::bundle::crew::CrewSeatSpec::limits: core::option::Option<brokkr_core::crew::CrewLimits>
+pub brokkr_runtime::bundle::crew::CrewSeatSpec::models: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_runtime::bundle::crew::CrewSeatSpec::uniform_effort: core::option::Option<alloc::string::String>
+pub const brokkr_runtime::bundle::crew::DEFAULT_CREWS_DIR: &str
 pub mod brokkr_runtime::bundle::entry
 pub enum brokkr_runtime::bundle::entry::EntryRefusal
 pub brokkr_runtime::bundle::entry::EntryRefusal::Absent
@@ -765,6 +832,7 @@ pub brokkr_runtime::bundle::CompileError::Body(brokkr_runtime::bundle::BodyRefus
 pub brokkr_runtime::bundle::CompileError::Capability(alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)
 pub brokkr_runtime::bundle::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
+pub brokkr_runtime::bundle::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::bundle::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
 pub brokkr_runtime::bundle::CompileError::Invalid(alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Io(core::io::error::Error)
@@ -772,6 +840,58 @@ pub brokkr_runtime::bundle::CompileError::Json(serde_json::error::Error)
 pub brokkr_runtime::bundle::CompileError::Policy(brokkr_core::policy::PolicyError)
 pub brokkr_runtime::bundle::CompileError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::bundle::CompileError::Shelf(brokkr_runtime::places::ShelfRefusal)
+pub enum brokkr_runtime::bundle::CrewError
+pub brokkr_runtime::bundle::CrewError::ContainerSite
+pub brokkr_runtime::bundle::CrewError::ContainerSite::shape: &'static str
+pub brokkr_runtime::bundle::CrewError::ContainerSite::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::DuplicateSeatFlag
+pub brokkr_runtime::bundle::CrewError::DuplicateSeatFlag::seat: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::EmptyBinding
+pub brokkr_runtime::bundle::CrewError::EmptyBinding::origin: &'static str
+pub brokkr_runtime::bundle::CrewError::EmptyBinding::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::EmptyCrewName
+pub brokkr_runtime::bundle::CrewError::EmptySeats
+pub brokkr_runtime::bundle::CrewError::EmptySeats::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::InlineRequiresAgent
+pub brokkr_runtime::bundle::CrewError::InlineRequiresAgent::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidCrewName
+pub brokkr_runtime::bundle::CrewError::InvalidCrewName::name: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidField
+pub brokkr_runtime::bundle::CrewError::InvalidField::origin: &'static str
+pub brokkr_runtime::bundle::CrewError::InvalidField::reason: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidField::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag
+pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag::raw: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag::reason: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::MemberLimits
+pub brokkr_runtime::bundle::CrewError::MemberLimits::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::MissingCrewFile
+pub brokkr_runtime::bundle::CrewError::MissingCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::NameMismatch
+pub brokkr_runtime::bundle::CrewError::NameMismatch::declared: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::NameMismatch::expected: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::NameMismatch::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::ParseCrewFile
+pub brokkr_runtime::bundle::CrewError::ParseCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::ParseCrewFile::reason: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::ReadCrewFile
+pub brokkr_runtime::bundle::CrewError::ReadCrewFile::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::ReadCrewFile::source: core::io::error::Error
+pub brokkr_runtime::bundle::CrewError::StrictJson
+pub brokkr_runtime::bundle::CrewError::StrictJson::path: std::path::PathBuf
+pub brokkr_runtime::bundle::CrewError::StrictJson::reason: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::UnknownSeats
+pub brokkr_runtime::bundle::CrewError::UnknownSeats::known: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::CrewError::UnknownSeats::unknown: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::CrewError::UnmatchedEffortModel
+pub brokkr_runtime::bundle::CrewError::UnmatchedEffortModel::chain: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::CrewError::UnmatchedEffortModel::model: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::UnmatchedEffortModel::site: alloc::string::String
+pub enum brokkr_runtime::bundle::CrewSource
+pub brokkr_runtime::bundle::CrewSource::Name(alloc::string::String)
+pub brokkr_runtime::bundle::CrewSource::Path(std::path::PathBuf)
+impl brokkr_runtime::bundle::crew::CrewSource
+pub fn brokkr_runtime::bundle::crew::CrewSource::parse(&str) -> core::result::Result<brokkr_runtime::bundle::crew::CrewSource, brokkr_runtime::bundle::crew::CrewError>
 pub enum brokkr_runtime::bundle::ExecutableBody<'a>
 pub brokkr_runtime::bundle::ExecutableBody::Invocation(&'a brokkr_runtime::Invocation)
 pub brokkr_runtime::bundle::ExecutableBody::Sequence
@@ -869,6 +989,8 @@ pub fn brokkr_runtime::bundle::Bundle::compile_with_capabilities(&std::path::Pat
 pub fn brokkr_runtime::bundle::Bundle::compile_with_realm(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&str>, core::option::Option<&brokkr_runtime::dialect::Dialect>, brokkr_core::realms::Boundary) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::bundle::CompileError>
 pub fn brokkr_runtime::bundle::Bundle::manifest_digest(&self) -> alloc::string::String
 impl brokkr_runtime::bundle::Bundle
+pub fn brokkr_runtime::bundle::Bundle::compile_with_crew(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<Self, brokkr_runtime::bundle::CompileError>
+impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::layers(&self) -> core::option::Option<alloc::vec::Vec<brokkr_runtime::places::ComposedLayer>>
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::route_credential_sites(&self) -> alloc::vec::Vec<brokkr_runtime::bundle::RouteCredentialSite>
@@ -877,6 +999,19 @@ pub brokkr_runtime::bundle::CharterPin::digest: alloc::string::String
 pub brokkr_runtime::bundle::CharterPin::owner: brokkr_runtime::bundle::CharterOwner
 pub brokkr_runtime::bundle::CharterPin::path: std::path::PathBuf
 pub brokkr_runtime::bundle::CharterPin::reference: alloc::string::String
+pub struct brokkr_runtime::bundle::CrewRequest
+pub brokkr_runtime::bundle::CrewRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewSource>
+pub brokkr_runtime::bundle::CrewRequest::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::crew::CrewSeatSpec>
+impl brokkr_runtime::bundle::crew::CrewRequest
+pub fn brokkr_runtime::bundle::crew::CrewRequest::anchor(&self, &std::path::Path) -> brokkr_runtime::bundle::crew::CrewRequest
+pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
+pub fn brokkr_runtime::bundle::crew::CrewRequest::is_empty(&self) -> bool
+pub struct brokkr_runtime::bundle::CrewSeatSpec
+pub brokkr_runtime::bundle::CrewSeatSpec::agent: core::option::Option<alloc::string::String>
+pub brokkr_runtime::bundle::CrewSeatSpec::efforts: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+pub brokkr_runtime::bundle::CrewSeatSpec::limits: core::option::Option<brokkr_core::crew::CrewLimits>
+pub brokkr_runtime::bundle::CrewSeatSpec::models: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_runtime::bundle::CrewSeatSpec::uniform_effort: core::option::Option<alloc::string::String>
 pub struct brokkr_runtime::bundle::DialectExecution
 pub brokkr_runtime::bundle::DialectExecution::argv: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::bundle::DialectExecution::state: core::option::Option<alloc::vec::Vec<alloc::string::String>>
@@ -961,6 +1096,7 @@ impl brokkr_runtime::bundle::WorkSite
 pub fn brokkr_runtime::bundle::WorkSite::seat() -> Self
 pub const brokkr_runtime::bundle::DEFAULT_ADAPTERS_DIR: &str
 pub const brokkr_runtime::bundle::DEFAULT_AGENTS_DIR: &str
+pub const brokkr_runtime::bundle::DEFAULT_CREWS_DIR: &str
 pub const brokkr_runtime::bundle::DRIVER_PROTOCOL: u32
 pub const brokkr_runtime::bundle::ENGINE_VERSION: &str
 pub const brokkr_runtime::bundle::RESULT_PATH: &str
@@ -1998,6 +2134,7 @@ pub brokkr_runtime::launch::EntryRequest::phase: alloc::string::String
 pub struct brokkr_runtime::launch::HeldWorld(_)
 pub struct brokkr_runtime::launch::LaunchRequest
 pub brokkr_runtime::launch::LaunchRequest::bundle: brokkr_runtime::launch::BundleSource
+pub brokkr_runtime::launch::LaunchRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>
 pub brokkr_runtime::launch::LaunchRequest::host_path: std::ffi::os_str::OsString
 pub brokkr_runtime::launch::LaunchRequest::journal: std::path::PathBuf
 pub brokkr_runtime::launch::LaunchRequest::repo: core::option::Option<std::path::PathBuf>
@@ -2012,6 +2149,7 @@ pub brokkr_runtime::launch::NewRun::feature: alloc::string::String
 pub brokkr_runtime::launch::NewRun::map: brokkr_runtime::launch::RunMap
 pub struct brokkr_runtime::launch::QueuedLaunch
 pub brokkr_runtime::launch::QueuedLaunch::bundle: brokkr_runtime::launch::BundleSource
+pub brokkr_runtime::launch::QueuedLaunch::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>
 pub brokkr_runtime::launch::QueuedLaunch::dispatch: core::option::Option<std::path::PathBuf>
 pub brokkr_runtime::launch::QueuedLaunch::encoding: brokkr_runtime::launch::Encoding
 pub brokkr_runtime::launch::QueuedLaunch::feature: alloc::string::String
@@ -2027,6 +2165,7 @@ pub fn brokkr_runtime::launch::QueuedLaunch::rebuild(self, std::path::PathBuf, s
 pub fn brokkr_runtime::launch::capability_context(&std::path::Path, core::option::Option<&brokkr_runtime::realms::World>, core::option::Option<&brokkr_core::realms::Realm>, &std::path::Path) -> brokkr_runtime::capabilities::CapabilityContext
 pub fn brokkr_runtime::launch::compile_for(&std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::compile_on(&std::path::Path, (&std::path::Path, core::option::Option<&std::path::Path>), core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::compile_on_with_crew(&std::path::Path, (&std::path::Path, core::option::Option<&std::path::Path>), core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::operator_retry_members(brokkr_runtime::launch::LaunchRequest, &str, &[alloc::string::String], &str, &str) -> core::result::Result<brokkr_runtime::MemberRetryOutcome, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::rerun(brokkr_runtime::launch::LaunchRequest, &str, core::option::Option<brokkr_runtime::realms::World>, core::result::Result<std::path::PathBuf, brokkr_runtime::admission::HostError>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::resume(brokkr_runtime::launch::LaunchRequest, &str) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
@@ -2327,6 +2466,7 @@ pub brokkr_runtime::CompileError::Body(brokkr_runtime::bundle::BodyRefusal)
 pub brokkr_runtime::CompileError::Capability(alloc::string::String)
 pub brokkr_runtime::CompileError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)
 pub brokkr_runtime::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
+pub brokkr_runtime::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
 pub brokkr_runtime::CompileError::Invalid(alloc::string::String)
 pub brokkr_runtime::CompileError::Io(core::io::error::Error)
@@ -2608,6 +2748,8 @@ pub fn brokkr_runtime::bundle::Bundle::compile_with(&std::path::Path, &std::path
 pub fn brokkr_runtime::bundle::Bundle::compile_with_capabilities(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&str>, core::option::Option<&brokkr_runtime::dialect::Dialect>, impl core::convert::Into<brokkr_runtime::bundle::RealmLaw>, &brokkr_runtime::capabilities::CapabilityContext) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::bundle::CompileError>
 pub fn brokkr_runtime::bundle::Bundle::compile_with_realm(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&str>, core::option::Option<&brokkr_runtime::dialect::Dialect>, brokkr_core::realms::Boundary) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::bundle::CompileError>
 pub fn brokkr_runtime::bundle::Bundle::manifest_digest(&self) -> alloc::string::String
+impl brokkr_runtime::bundle::Bundle
+pub fn brokkr_runtime::bundle::Bundle::compile_with_crew(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<Self, brokkr_runtime::bundle::CompileError>
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::layers(&self) -> core::option::Option<alloc::vec::Vec<brokkr_runtime::places::ComposedLayer>>
 impl brokkr_runtime::bundle::Bundle

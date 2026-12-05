@@ -164,6 +164,7 @@ impl Fleet {
             repo: Some(".".into()),
             secrets: Some("secrets.env".into()),
             host_path: Default::default(),
+            crew: None,
         };
         let run = NewRun {
             entry: None,
@@ -197,6 +198,7 @@ impl Fleet {
             repo: None,
             secrets: None,
             host_path: Default::default(),
+            crew: None,
         };
         let run = NewRun {
             feature: "queued".into(),

@@ -49,6 +49,7 @@ use crate::bundle::Limits;
 
 pub(crate) mod charter_data;
 mod compose;
+pub(crate) mod crew;
 pub(crate) mod kinds;
 mod load;
 mod mcp;
@@ -1375,37 +1376,16 @@ pub(crate) fn report_narrowed_in(
     requested: &LocalTools,
     workdir: &Path,
 ) -> Result<Report, ResolveError> {
-    let mut agent = library
-        .agent(name)
-        .ok_or_else(|| ResolveError::UnknownAgent {
-            name: name.to_string(),
-            known: library.names().join(", "),
-        })?
-        .clone();
-    let effective =
-        agent
-            .local()
-            .narrow(requested)
-            .map_err(|(field, cause)| ResolveError::LocalTools {
-                agent: agent.name.clone(),
-                field,
-                cause,
-            })?;
-    agent.allow = effective.allow;
-    agent.sandbox = effective.sandbox;
-    let entries: Vec<ChainEntry> = agent
-        .models
-        .iter()
-        .map(|model| compose::entry_for(&agent, adapters, availability, model, boundary, workdir))
-        .collect();
-    let chosen = entries
-        .iter()
-        .position(|entry| entry.provider.is_some() && entry.presence != Presence::Unavailable);
-    Ok(Report {
-        agent,
-        entries,
-        chosen,
-    })
+    let ctx = crew::ReportContext {
+        library,
+        adapters,
+        availability,
+        boundary,
+        requested,
+        workdir,
+    };
+    let agent = crew::prepare_agent(ctx, name)?;
+    Ok(crew::compose_report(ctx, agent))
 }
 
 /// The compiler's function: `report`, plus every refusal decision 0016

@@ -54,7 +54,8 @@ fn run(store: &Store, run_id: &str, realm: &str) {
             "UPDATE run_summary
                 SET realm = ?2, status = 'running', recipe = 'one',
                     folded_seq = 0, folded_hash = ?3, aggregated_seq = 0,
-                    stop_folded_seq = 0, ending_folded_seq = 0, late_folded_seq = 0
+                    stop_folded_seq = 0, ending_folded_seq = 0, late_folded_seq = 0,
+                    crew_folded_seq = 0
               WHERE run_id = ?1",
             params![run_id, realm, ZERO_HASH],
         )

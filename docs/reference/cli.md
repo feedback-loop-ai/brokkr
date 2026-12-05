@@ -120,6 +120,8 @@ Usage: brokkr run [OPTIONS] --feature <FEATURE>
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--feature <FEATURE>` |  |  | The feature the run delivers, as text: recorded when the run starts and handed to its seats |
 | `--realms <REALMS>` |  |  | The world's map: realms and the journal they share. Defaults to .brokkr/realms.json, else ./realms.json; a map named here and missing or malformed is a refusal, never a silent fallback |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
@@ -141,6 +143,8 @@ Usage: brokkr resume [OPTIONS] --run <RUN>
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
@@ -345,6 +349,8 @@ Usage: brokkr runs rerun [OPTIONS] --run <RUN>
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--repo <REPO>` |  |  | The repository the new run operates on: the bundle is compiled against its realm and the engine works in it. Without it, the workspace (the current directory) is compiled against, and the engine gets no repository override, so it works there too |
@@ -384,6 +390,8 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `<COMMAND>` |  |  | "retry" re-runs the current phase; "stop" ends the run, naming its cause; "release" attests that every process the run's ended attempts owned has ended, and frees the worktree their writer lease holds; "supersede" records that residual findings on a run that has already finished are closed by another run; "classify" names how a stopped run ended; "repair" names the late tail an event after a run's terminal one left, so the run folds again as it ended, the tail kept and never applied; "settle" records that a quarantined run's writers are proven ended, so its worktree is released; "acknowledge" lists a quarantined run under older until its journal moves |
 | `--reason <REASON>` |  |  | Why the operator issued the command, recorded with it |
@@ -756,12 +764,14 @@ Usage: brokkr library agents show [OPTIONS] <NAME>
 Validate a bundle and print its pinned manifest and digest
 
 ```text
-Usage: brokkr library compile --bundle <BUNDLE>
+Usage: brokkr library compile [OPTIONS] --bundle <BUNDLE>
 ```
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--bundle <BUNDLE>` |  |  | The bundle directory to validate, compiled against the workspace |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the bundle |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 
 ## brokkr queue
 
@@ -785,6 +795,8 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
+| `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
+| `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--feature <FEATURE>` |  |  | The feature the run delivers, as text: recorded when the run starts and handed to its seats |
 | `--realms <REALMS>` |  |  | The world's map: realms and the journal they share. Defaults to .brokkr/realms.json, else ./realms.json; a map named here and missing or malformed is a refusal, never a silent fallback |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |

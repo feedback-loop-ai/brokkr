@@ -39,7 +39,7 @@ const COLUMNS: &str = "run_id, order_at, feature_line, created_at,
     hire_seat, hire_failed_attempts, residual_open, refusal_seq, refusal_words,
     folded_seq, folded_hash, acknowledged, ack_operator, ack_reason, ack_at,
     stop_accepted_seq, ending, ending_realm, ending_run, ending_ref, ending_stood_over,
-    late_tail, (lane = 'running'), park_cause";
+    late_tail, (lane = 'running'), park_cause, crew";
 
 /// Why a page cannot read a summary row as a run's account: a value no
 /// writer writes. The reader reads such a run whole instead, or, where
@@ -134,6 +134,7 @@ fn row_of(row: &rusqlite::Row<'_>, run_id: String, order_at: i64) -> Result<Row,
     let (refused, acknowledged) = refusal_of(row)?;
     let (feature_line, created_at, last_recorded_at) = listed_of(row)?;
     let (status, stop_accepted_seq) = standing_of(row)?;
+    let (late_tail, lane_running, park_cause, crew) = tail_of(row)?;
     Ok(Row {
         run_id,
         order_at,
@@ -151,10 +152,28 @@ fn row_of(row: &rusqlite::Row<'_>, run_id: String, order_at: i64) -> Result<Row,
         folded: folded_of(row)?,
         acknowledged,
         closing: closing_of(row)?,
-        late_tail: crate::summary::late_of(row, 28)?,
-        lane_running: row.get(29)?,
-        park_cause: park_cause_of(row)?,
+        late_tail,
+        lane_running,
+        park_cause,
+        crew,
     })
+}
+
+type RowTail = (
+    Option<brokkr_core::page::LateRange>,
+    bool,
+    Option<Box<brokkr_core::CauseRead>>,
+    Option<Box<brokkr_core::crew::CrewLabel>>,
+);
+
+fn tail_of(row: &rusqlite::Row<'_>) -> Result<RowTail, RowRefusal> {
+    let late_tail = crate::summary::late_of(row, 28)?;
+    let lane_running = row.get(29)?;
+    let park_cause = park_cause_of(row)?;
+    let crew = row
+        .get::<_, Option<String>>(31)?
+        .map(brokkr_core::crew::CrewLabel::boxed);
+    Ok((late_tail, lane_running, park_cause, crew))
 }
 
 /// The row's park cause as a readout holds it, or `None` for a row written

@@ -78,6 +78,9 @@ pub struct RunRow {
     /// The seat the run's current effect is hired to, and which attempt
     /// of it, while an effect is requested or in flight (#503).
     pub hire: Option<Hire>,
+    /// The launch crew summary label, when bound at start (decision 0136).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<Box<brokkr_core::crew::CrewLabel>>,
     /// Where the row lists within its section (decision 0089 ruling 6):
     /// the milliseconds of its last stamp, or of `created_at` while the
     /// run has no event, by the one parse, and `i64::MAX` where that does
@@ -676,6 +679,9 @@ pub fn run_row(entry: &RunEntry, cooling: &[Cooling]) -> RunRow {
         verdict,
         waits,
         hire: entry.state.and_then(hire),
+        crew: entry
+            .crew
+            .map(|label| brokkr_core::crew::CrewLabel::boxed(label.to_string())),
         order_at: order_at(entry.last_recorded_at, entry.created_at),
         paged_at: None,
     }

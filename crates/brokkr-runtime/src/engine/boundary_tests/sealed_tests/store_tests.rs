@@ -73,6 +73,7 @@ fn try_launch_boxed(
         repo: Some(work),
         secrets: store,
         host_path: std::env::var_os("PATH").unwrap_or_default(),
+        crew: None,
     };
     let mut engine = crate::launch::start_with_host(
         request,

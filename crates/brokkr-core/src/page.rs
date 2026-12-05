@@ -224,6 +224,8 @@ pub struct Row {
     /// restates it from the status and the stop it carries (decision 0103
     /// slice 4f, LOW 5).
     pub lane_running: bool,
+    /// The run's crew summary label, when started with a crew binding (decision 0136).
+    pub crew: Option<Box<crate::crew::CrewLabel>>,
 }
 
 /// An acknowledgement's words as its trigger copies them onto the row,

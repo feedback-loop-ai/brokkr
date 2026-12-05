@@ -199,6 +199,7 @@ fn plant(store: &Store, run: &Planted) {
             "UPDATE run_summary SET realm = ?2, status = ?3, started_ms = ?4, finished_ms = ?4,
                 ending = ?5, folded_seq = 0, folded_hash = ?6, aggregated_seq = ?7,
                 stop_folded_seq = ?7, ending_folded_seq = ?7, late_folded_seq = ?7,
+                crew_folded_seq = ?7,
                 implement_visits = 0, review_first = 0, review_second = 0, review_back = 0,
                 refusal_words = CASE WHEN ?8 THEN 'stored refusal' END, acknowledged = ?9
               WHERE run_id = ?1",
@@ -437,7 +438,7 @@ fn plant_finished(store: &Store, run: &str, at: i64, current: bool) {
             "UPDATE run_summary SET realm = 'alpha', status = 'completed',
                 started_ms = ?2, finished_ms = ?2, ending = 'shipped', folded_seq = 0,
                 folded_hash = ?3, aggregated_seq = 0, stop_folded_seq = 0,
-                ending_folded_seq = 0, late_folded_seq = 0
+                ending_folded_seq = 0, late_folded_seq = 0, crew_folded_seq = 0
               WHERE run_id = ?1",
             params![run, at, ZERO_HASH],
         )

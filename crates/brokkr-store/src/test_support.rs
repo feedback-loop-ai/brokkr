@@ -45,7 +45,8 @@ pub fn settle_summary(conn: &Connection, run_id: &str, hash: &str) {
     conn.execute(
         "UPDATE run_summary
             SET folded_seq = 0, folded_hash = ?2, aggregated_seq = 0,
-                stop_folded_seq = 0, ending_folded_seq = 0, late_folded_seq = 0
+                stop_folded_seq = 0, ending_folded_seq = 0, late_folded_seq = 0,
+                crew_folded_seq = 0
           WHERE run_id = ?1",
         params![run_id, hash],
     )

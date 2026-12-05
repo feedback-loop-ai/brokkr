@@ -1,0 +1,295 @@
+//! Loading crew files and building [`ResolvedCrew`] (decision 0136 rulings 3-7).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use brokkr_core::canonical::sha256_bytes;
+use brokkr_core::crew::{
+    CrewBindingOrigin, CrewBindingRecord, CrewFileKind, CrewFileOrigin, CrewManifestRecord,
+};
+use serde_json::Value;
+
+use super::parse;
+use super::{CrewError, CrewRequest, CrewSeatSpec, CrewSource, DEFAULT_CREWS_DIR};
+use crate::agents::crew::CrewAgentOverlay;
+use crate::agents::{valid_name, NAME_GRAMMAR};
+
+/// One merged binding ready for `SiteCompiler`, carrying its origin.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedSeatBinding {
+    pub(crate) origin: CrewBindingOrigin,
+    pub(crate) spec: CrewSeatSpec,
+}
+
+impl ResolvedSeatBinding {
+    pub(crate) fn agent_overlay(&self) -> CrewAgentOverlay {
+        CrewAgentOverlay {
+            models: self.spec.models.clone(),
+            efforts: self.spec.efforts.clone(),
+            uniform_effort: self.spec.uniform_effort.clone(),
+        }
+    }
+
+    pub(crate) fn limits(&self) -> Option<brokkr_core::crew::CrewLimits> {
+        self.spec.limits
+    }
+
+    fn to_record(&self, resolved_efforts: Option<&BTreeMap<String, String>>) -> CrewBindingRecord {
+        let efforts = match (&self.spec.efforts, &self.spec.uniform_effort) {
+            (Some(map), _) => Some(map.clone()),
+            (None, Some(_)) => resolved_efforts.cloned(),
+            (None, None) => None,
+        };
+        CrewBindingRecord {
+            origin: self.origin,
+            agent: self.spec.agent.clone(),
+            models: self.spec.models.clone(),
+            efforts,
+            limits: self.spec.limits,
+        }
+    }
+}
+
+/// The loaded and precedence-merged crew for one compilation.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedCrew {
+    name: Option<String>,
+    source: Option<CrewFileOrigin>,
+    bindings: BTreeMap<String, ResolvedSeatBinding>,
+    resolved_records: BTreeMap<String, CrewBindingRecord>,
+    known_sites: Vec<String>,
+}
+
+impl ResolvedCrew {
+    /// Load `--crew` (if any) and merge `--seat` CLI flags on top (whole-seat
+    /// replacement: `extends < --crew < --seat`, decision 0136 ruling 5).
+    pub(crate) fn load(
+        request: &CrewRequest,
+        crews_dir: &Path,
+        workdir: &Path,
+    ) -> Result<ResolvedCrew, CrewError> {
+        let mut name = None;
+        let mut source = None;
+        let mut bindings = BTreeMap::new();
+
+        if let Some(crew_source) = &request.crew {
+            let loaded = load_crew_file(crew_source, crews_dir, workdir)?;
+            name = Some(loaded.name);
+            source = Some(loaded.origin);
+            for (site, spec) in loaded.seats {
+                bindings.insert(
+                    site,
+                    ResolvedSeatBinding {
+                        origin: CrewBindingOrigin::CrewFile,
+                        spec,
+                    },
+                );
+            }
+        }
+
+        for (site, spec) in &request.seats {
+            parse::validate_site_address(site, site)?;
+            spec.validate(site, "CLI --seat flag")?;
+            // Whole-seat replacement: CLI --seat replaces any --crew binding
+            // for this site without implicit field-by-field merge surprises.
+            bindings.insert(
+                site.clone(),
+                ResolvedSeatBinding {
+                    origin: CrewBindingOrigin::CliFlag,
+                    spec: spec.clone(),
+                },
+            );
+        }
+
+        Ok(ResolvedCrew {
+            name,
+            source,
+            bindings,
+            resolved_records: BTreeMap::new(),
+            known_sites: Vec::new(),
+        })
+    }
+
+    pub(crate) fn record_known(&mut self, site: &str) {
+        self.known_sites.push(site.to_string());
+    }
+
+    pub(crate) fn binding_for(&self, site: &str) -> Option<&ResolvedSeatBinding> {
+        self.bindings.get(site)
+    }
+
+    pub(crate) fn mark_matched(
+        &mut self,
+        site: &str,
+        resolved_efforts: Option<&BTreeMap<String, String>>,
+    ) {
+        if let Some(binding) = self.bindings.get(site) {
+            self.resolved_records
+                .insert(site.to_string(), binding.to_record(resolved_efforts));
+        }
+    }
+
+    /// Refuse any crew/CLI seat binding that did not match a declared site in
+    /// the recipe (fail-closed, decision 0136 ruling 3).
+    pub(crate) fn refuse_unmatched(&self) -> Result<(), CrewError> {
+        let unknown: Vec<String> = self
+            .bindings
+            .keys()
+            .filter(|site| !self.resolved_records.contains_key(*site))
+            .cloned()
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut known = self.known_sites.clone();
+        known.sort();
+        known.dedup();
+        Err(CrewError::UnknownSeats { unknown, known })
+    }
+
+    /// Build the manifest pin record once compilation has bound every site.
+    pub(crate) fn pin(&self, base_recipe_digest: String) -> CrewManifestRecord {
+        CrewManifestRecord {
+            base_recipe_digest,
+            name: self.name.clone(),
+            source: self.source.clone(),
+            bindings: self.resolved_records.clone(),
+        }
+    }
+}
+
+struct LoadedCrewFile {
+    name: String,
+    origin: CrewFileOrigin,
+    seats: BTreeMap<String, CrewSeatSpec>,
+}
+
+fn load_crew_file(
+    source: &CrewSource,
+    crews_dir: &Path,
+    workdir: &Path,
+) -> Result<LoadedCrewFile, CrewError> {
+    let (kind, path, reference, expected_name) = match source {
+        CrewSource::Name(name) => (
+            CrewFileKind::Library,
+            crews_dir.join(format!("{name}.json")),
+            name.clone(),
+            Some(name.as_str()),
+        ),
+        CrewSource::Path(raw_path) => (
+            CrewFileKind::Path,
+            workdir.join(raw_path),
+            raw_path.display().to_string(),
+            None,
+        ),
+    };
+    let bytes = crate::admission::read_regular_file(&path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            CrewError::MissingCrewFile { path: path.clone() }
+        } else {
+            CrewError::ReadCrewFile {
+                path: path.clone(),
+                source,
+            }
+        }
+    })?;
+    let digest = sha256_bytes(&bytes);
+    let parsed = parse::crew_file(&bytes, &path)?;
+    let resolved_name = resolve_crew_name(&path, parsed.name, expected_name)?;
+    let _ = parsed.description;
+    if parsed.seats.is_empty() {
+        return Err(CrewError::EmptySeats { path });
+    }
+    let mut seats = BTreeMap::new();
+    for (site, raw_spec) in parsed.seats {
+        parse::validate_site_address(&site, &site)?;
+        let spec = raw_spec.into_spec();
+        spec.validate(&site, "crew file")?;
+        seats.insert(site, spec);
+    }
+    Ok(LoadedCrewFile {
+        name: resolved_name,
+        origin: CrewFileOrigin {
+            kind,
+            reference,
+            sha256: digest,
+        },
+        seats,
+    })
+}
+
+fn resolve_crew_name(
+    path: &Path,
+    declared: Option<String>,
+    expected: Option<&str>,
+) -> Result<String, CrewError> {
+    if let Some(expected) = expected {
+        if let Some(declared) = declared {
+            if declared != expected {
+                return Err(CrewError::NameMismatch {
+                    path: path.to_path_buf(),
+                    declared,
+                    expected: expected.to_string(),
+                });
+            }
+        }
+        return Ok(expected.to_string());
+    }
+    if let Some(declared) = declared {
+        if !valid_name(&declared) {
+            return Err(CrewError::ParseCrewFile {
+                path: path.to_path_buf(),
+                reason: format!("'name' '{declared}' does not match {NAME_GRAMMAR}"),
+            });
+        }
+        return Ok(declared);
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .ok_or_else(|| CrewError::ParseCrewFile {
+            path: path.to_path_buf(),
+            reason: "crew file declares no 'name' and its filename stem is empty or contains \
+                     control characters"
+                .to_string(),
+        })?;
+    Ok(stem.to_string())
+}
+
+/// Default `crews/` directory beside the library's `agents/` root.
+pub(crate) fn crews_dir_for(library_root: &Path) -> PathBuf {
+    library_root
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join(DEFAULT_CREWS_DIR)
+}
+
+/// Crew-specific diff diagnostic for `Engine::resumed` when a run's pinned
+/// manifest and the recompiled bundle differ (decision 0136 ruling 7).
+pub(crate) fn manifest_diff(pinned: &Value, current: &Value) -> Option<String> {
+    let describe = |val: &Value| {
+        serde_json::from_value::<CrewManifestRecord>(val.clone())
+            .map(|record| record.label())
+            .unwrap_or_else(|_| val.to_string())
+    };
+    match (pinned.get("crew"), current.get("crew")) {
+        (Some(was), None) => Some(format!(
+            "crew differs: the run pinned crew '{}' and the bundle compiled with no crew — \
+             resume with the same --crew/--seat flags the run started with",
+            describe(was)
+        )),
+        (None, Some(now)) => Some(format!(
+            "crew differs: the run pinned no crew and the bundle compiled with crew '{}'",
+            describe(now)
+        )),
+        (Some(was), Some(now)) if was != now => Some(format!(
+            "crew differs: the run pinned crew '{}' and the bundle compiled with crew '{}' \
+             (bindings, crew file digest, or binding origin changed)",
+            describe(was),
+            describe(now)
+        )),
+        _ => None,
+    }
+}
