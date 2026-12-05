@@ -12,6 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::super::cpu::CpuBudget;
 use super::super::environment::box_environment;
 use super::super::sealed::SealedExt;
 use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, SANDBOX_BUNDLE};
@@ -118,7 +119,8 @@ impl Workspace<'_> {
         if let Some(root) = protected.held() {
             namespace.mount_in_place(Mount::RoBind, root);
         }
-        for (key, value) in box_environment(spec, views.home()) {
+        let budget = CpuBudget::detect(spec.max_cpus);
+        for (key, value) in box_environment(spec, views.home(), &budget) {
             namespace.setenv(key, &value);
         }
         for (key, value) in self.identity {

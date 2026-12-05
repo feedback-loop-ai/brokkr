@@ -21,12 +21,15 @@ pub enum SpecRefusal {
     /// The object names `boundary`, which only a realm declares.
     #[error("hands names 'boundary'; {BOUNDARY_IS_THE_REALMS}")]
     Boundary,
-    /// The object names a key outside `kind`, `network` and `binds`.
-    #[error("hands has unknown key '{key}'; known: kind, network, binds")]
+    /// The object names a key outside `kind`, `network`, `binds` and `max_cpus`.
+    #[error("hands has unknown key '{key}'; known: kind, network, binds, max_cpus")]
     UnknownKey { key: String },
     /// The object's `kind` is absent, not a string, or not `workspace`.
     #[error("hands.kind must be \"workspace\"")]
     Kind,
+    /// The object's `max_cpus` is present and not an integer >= 1.
+    #[error("hands.max_cpus must be an integer >= 1, got {got}")]
+    MaxCpus { got: String },
     /// The object's `network` is present and not a boolean.
     #[error("hands.network must be a boolean, got {got}")]
     Network { got: String },

@@ -110,6 +110,7 @@ fn long_non_ascii_reach_and_spec() -> (Sealed, HandsSpec) {
                 mask: Vec::new(),
             },
         ],
+        max_cpus: None,
     };
     let work = PathBuf::from(
         "/home/valentin/source/feedback-loop-ai/caf\u{00e9}-\u{00be}\u{00be}\u{00be}-\u{00bf}\u{00bf}\u{00bf}-worktree-long-enough-to-fold",

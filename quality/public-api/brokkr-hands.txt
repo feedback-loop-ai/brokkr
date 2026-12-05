@@ -241,6 +241,17 @@ pub fn brokkr_hands::hands::bwrap::Bwrap::finish(self) -> core::result::Result<a
 pub fn brokkr_hands::hands::bwrap::Bwrap::mask(&mut self, &std::path::Path, &std::path::Path)
 pub fn brokkr_hands::hands::bwrap::Bwrap::tmpfs(&mut self, &std::path::Path)
 pub struct brokkr_hands::hands::bwrap::MountOrder
+pub mod brokkr_hands::hands::cpu
+pub struct brokkr_hands::hands::cpu::CpuBudget
+impl brokkr_hands::hands::cpu::CpuBudget
+pub fn brokkr_hands::hands::cpu::CpuBudget::apply_env_to_command(&self, &mut std::process::Command)
+pub fn brokkr_hands::hands::cpu::CpuBudget::concurrency_env_hints(&self, impl core::ops::function::Fn(&str) -> bool) -> alloc::vec::Vec<(&'static str, alloc::string::String)>
+pub fn brokkr_hands::hands::cpu::CpuBudget::detect(core::option::Option<usize>) -> brokkr_hands::hands::cpu::CpuBudget
+pub fn brokkr_hands::hands::cpu::CpuBudget::with_affinity<R>(&self, impl core::ops::function::FnOnce() -> R) -> R
+pub const brokkr_hands::hands::cpu::CARGO_BUILD_JOBS_ENV: &str
+pub const brokkr_hands::hands::cpu::EFFECTIVE_CPUS_ENV: &str
+pub const brokkr_hands::hands::cpu::MAX_CPUS_ENV: &str
+pub const brokkr_hands::hands::cpu::RUST_TEST_THREADS_ENV: &str
 pub mod brokkr_hands::hands::environment
 pub fn brokkr_hands::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)
 pub fn brokkr_hands::hands::environment::seat_git_environment() -> (&'static str, &'static str)

@@ -418,7 +418,7 @@ fn each_cause_states_the_managed_writer_refusal() {
 #[test]
 fn no_authored_key_names_the_protection() {
     let refused = HandsSpec::parse(&json!({"kind": "workspace", "artifacts": "rw"}));
-    let known = "hands has unknown key 'artifacts'; known: kind, network, binds";
+    let known = "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus";
     assert_eq!(refused, Err(known.to_string()));
     let value = HandsSpec::default().to_value();
     assert_eq!(

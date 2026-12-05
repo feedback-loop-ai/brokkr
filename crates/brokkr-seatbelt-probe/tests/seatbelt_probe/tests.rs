@@ -1923,6 +1923,7 @@ fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
             mode,
             mask: Vec::new(),
         }],
+        max_cpus: None,
     };
     let ro = spec_with(false, "~/.rustup".into(), BindMode::Ro);
     let ov = spec_with(

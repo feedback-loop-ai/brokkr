@@ -9,6 +9,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use thiserror::Error;
 
+#[cfg(test)]
+mod cpu_tests;
+
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
 #[cfg(test)]
@@ -147,8 +150,12 @@ impl FoldDisposition {
 
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
 fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+    let budget = crate::hands::cpu::CpuBudget::detect(None);
+    budget.apply_env_to_command(&mut builder);
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
-    let child = crate::process::spawned::spawn(&mut builder).map_err(Unstarted::Spawn)?;
+    let child = budget
+        .with_affinity(|| crate::process::spawned::spawn(&mut builder))
+        .map_err(Unstarted::Spawn)?;
     lost::spawned();
     Ok(child)
 }

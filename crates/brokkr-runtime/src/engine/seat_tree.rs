@@ -280,7 +280,7 @@ pub(super) fn unboxed(
     let (private_home, private_tmp) = (anchor.path().join(&home), anchor.path().join(&tmp));
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_hands::hands::git_facts(&engine.workdir()).identity;
-    let env = brokkr_hands::hands::unboxed_environment(
+    let mut env = brokkr_hands::hands::unboxed_environment(
         &engine_env,
         &brokkr_hands::hands::home_dir(&engine_env),
         spec,
@@ -288,6 +288,12 @@ pub(super) fn unboxed(
         &private_home,
         &private_tmp,
     );
+    let budget = brokkr_hands::hands::cpu::CpuBudget::detect(spec.max_cpus);
+    for (key, value) in
+        budget.concurrency_env_hints(|name| env.get(name).is_some_and(|v| !v.is_empty()))
+    {
+        env.insert(key.to_string(), value);
+    }
     let (uid, gid) = brokkr_hands::hands::ids();
     let passes = engine.network_narrowing(&env, uid, gid);
     #[cfg(test)]

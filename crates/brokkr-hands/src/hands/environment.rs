@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use super::cpu::CpuBudget;
 use super::{expand_home, namespace_join, namespace_path, HandsSpec, SANDBOX_HOME};
 
 #[cfg(test)]
@@ -83,7 +84,11 @@ pub fn volta_home(
 
 /// The workspace box's environment, in the order it is set: the fixed
 /// switches, then each toolchain home its own bind declares.
-pub(super) fn box_environment(spec: &HandsSpec, home: &Path) -> Vec<(&'static str, String)> {
+pub(super) fn box_environment(
+    spec: &HandsSpec,
+    home: &Path,
+    budget: &CpuBudget,
+) -> Vec<(&'static str, String)> {
     let cargo_home = home.join(".cargo");
     let rustup_home = home.join(".rustup");
     let npm_cache = home.join(".npm");
@@ -136,5 +141,8 @@ pub(super) fn box_environment(spec: &HandsSpec, home: &Path) -> Vec<(&'static st
     {
         environment.push(("NPM_CONFIG_CACHE", namespace_path(&npm_cache)));
     }
+    let hints =
+        budget.concurrency_env_hints(|name| environment.iter().any(|(key, _)| *key == name));
+    environment.extend(hints);
     environment
 }

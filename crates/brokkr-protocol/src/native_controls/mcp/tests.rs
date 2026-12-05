@@ -88,6 +88,7 @@ fn a_fragment_expanded_beside_brokers_carries_the_whole_set() {
     let spec = crate::hands_data::HandsSpec {
         network: false,
         binds: Vec::new(),
+        max_cpus: None,
     };
     let reach = crate::hands_data::Sealed::default();
     let hands = Transport {

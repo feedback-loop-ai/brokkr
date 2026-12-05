@@ -138,6 +138,8 @@ pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
 pub brokkr_protocol::hands_data::SpecRefusal::Boundary
 pub brokkr_protocol::hands_data::SpecRefusal::Kind
+pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus
+pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus::got: alloc::string::String
 pub brokkr_protocol::hands_data::SpecRefusal::Network
 pub brokkr_protocol::hands_data::SpecRefusal::Network::got: alloc::string::String
 pub brokkr_protocol::hands_data::SpecRefusal::NotKindOrObject
@@ -157,6 +159,7 @@ pub fn brokkr_protocol::hands_data::Git::dir(&self) -> &brokkr_protocol::hands_d
 pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Git
 pub struct brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands_data::Bind>
+pub brokkr_protocol::hands_data::HandsSpec::max_cpus: core::option::Option<usize>
 pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec
 pub fn brokkr_protocol::hands_data::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>

@@ -59,6 +59,14 @@ fn each_spec_check_refuses_in_its_own_variant() {
         &spec(json!({"binds": [7]})),
         SpecRefusal::Bind(BindRefusal::NotObject),
     );
+    for bad in [json!(0), json!(-1), json!("4"), json!(1.5), json!(true)] {
+        refused(
+            &spec(json!({"max_cpus": bad})),
+            SpecRefusal::MaxCpus {
+                got: bad.to_string(),
+            },
+        );
+    }
 }
 
 #[test]
@@ -102,8 +110,17 @@ fn an_admitted_spec_reads_as_its_exact_hands() {
                 mode: BindMode::Rw,
                 mask: Vec::new(),
             }],
+            max_cpus: None,
         },
     );
+    let capped = HandsSpec {
+        network: false,
+        binds: Vec::new(),
+        max_cpus: Some(4),
+    };
+    admitted(spec(json!({"max_cpus": 4})), capped.clone());
+    assert_eq!(HandsSpec::checked(&capped.to_value()), Ok(capped));
+    assert!(HandsSpec::default().to_value().get("max_cpus").is_none());
 }
 
 #[test]
@@ -132,9 +149,15 @@ fn every_spec_refusal_reads_as_it_always_has() {
             SpecRefusal::UnknownKey {
                 key: "artifacts".to_string(),
             },
-            "hands has unknown key 'artifacts'; known: kind, network, binds",
+            "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus",
         ),
         (SpecRefusal::Kind, "hands.kind must be \"workspace\""),
+        (
+            SpecRefusal::MaxCpus {
+                got: "0".to_string(),
+            },
+            "hands.max_cpus must be an integer >= 1, got 0",
+        ),
         (
             SpecRefusal::Network {
                 got: "\"on\"".to_string(),

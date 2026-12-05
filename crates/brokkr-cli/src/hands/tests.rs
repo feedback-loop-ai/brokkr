@@ -639,6 +639,11 @@ fn hands_serve_refuses_decoded_documents_without_disclosing_decoded_text() {
             "Network",
         ),
         (
+            format!(r#"{{"kind":"workspace","max_cpus":"{marker}_VALUE"}}"#),
+            SpecRefusalKind::MaxCpus,
+            "MaxCpus",
+        ),
+        (
             format!(r#"{{"kind":"workspace","binds":[{{"path":"/{marker}","mode":"{marker}"}}]}}"#),
             SpecRefusalKind::Bind(BindRefusalKind::Mode),
             "Bind::Mode",
@@ -1238,7 +1243,11 @@ fn spec_duplicate_cases() -> Vec<(&'static str, &'static str, HandsSpec)> {
         mode,
         mask: mask.iter().map(|m| (*m).to_string()).collect(),
     };
-    let spec_of = |network: bool, binds: Vec<Bind>| HandsSpec { network, binds };
+    let spec_of = |network: bool, binds: Vec<Bind>| HandsSpec {
+        network,
+        binds,
+        max_cpus: None,
+    };
     vec![
         (
             "dup kind (main last-wins)",
@@ -1346,6 +1355,7 @@ fn assert_spec_spelling_parity() {
             mode: BindMode::Ro,
             mask: vec!["secret".to_string()],
         }],
+        max_cpus: None,
     };
     let mut cases: Vec<(&str, &str, Result<HandsSpec, RefusalClass>)> = vec![
         ("bare workspace", r#""workspace""#, Ok(HandsSpec::default())),
@@ -1411,6 +1421,7 @@ fn hands_serve_cli_parses_protocol_serve_args_and_exported_options() {
             mode: BindMode::Ro,
             mask: vec!["credentials.toml".to_string()],
         }],
+        max_cpus: None,
     };
     let sealed: Sealed = serde_json::from_str(&reach(work)).unwrap();
 
