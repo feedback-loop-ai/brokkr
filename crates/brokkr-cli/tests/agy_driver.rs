@@ -1213,14 +1213,15 @@ fn assert_review_seat_ran_built_brokkr(run: &OpaqueWrapperRun) {
 /// Drive `brokkr driver agy` over a stub 1.5.20 `agy` binary with the engine's
 /// exact `Start.input` and `offered` session, returning the `harness-started`
 /// checkpoint data and the argv passed to `agy`.
-fn drive_agy_wire(
+fn run_agy_driver_wire(
     op_home: &Path,
     bin: &Path,
     extra_args: &[&str],
-    offered: &str,
+    offered: Option<&str>,
+    seat: &str,
     input: Value,
     label: &str,
-) -> Value {
+) -> (Vec<Value>, String) {
     use std::process::Stdio;
     let msg = |id: &str, ty: &str, extra: Value| {
         let mut obj = json!({"proto": "forge-driver/v1", "msg_id": id, "type": ty});
@@ -1229,21 +1230,20 @@ fn drive_agy_wire(
             .extend(extra.as_object().unwrap().clone());
         format!("{obj}\n")
     };
-    let payload = [
-        msg("m1", "hello", json!({"engine_version": "test"})),
-        msg(
+    let mut payload = msg("m1", "hello", json!({"engine_version": "test"}));
+    if let Some(session_ref) = offered {
+        payload.push_str(&msg(
             "m2",
             "resume",
-            json!({"effect_id": "fx", "attempt_id": "a1", "session_ref": offered}),
-        ),
-        msg(
-            "m3",
-            "start",
-            json!({"effect_id": "fx", "attempt_id": "a1", "seat": "work", "input": input}),
-        ),
-        msg("m4", "shutdown", json!({})),
-    ]
-    .concat();
+            json!({"effect_id": "fx", "attempt_id": "a1", "session_ref": session_ref}),
+        ));
+    }
+    payload.push_str(&msg(
+        "m3",
+        "start",
+        json!({"effect_id": "fx", "attempt_id": "a1", "seat": seat, "input": input}),
+    ));
+    payload.push_str(&msg("m4", "shutdown", json!({})));
 
     let mut args = vec!["driver", "agy", "--"];
     args.extend_from_slice(extra_args);
@@ -1263,16 +1263,33 @@ fn drive_agy_wire(
         .write_all(payload.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{label}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let rows: Vec<Value> = String::from_utf8(out.stdout)
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{label}: {stderr}");
+    let rows = String::from_utf8(out.stdout)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    (rows, stderr)
+}
+
+fn drive_agy_wire(
+    op_home: &Path,
+    bin: &Path,
+    extra_args: &[&str],
+    offered: &str,
+    input: Value,
+    label: &str,
+) -> Value {
+    let (rows, _) = run_agy_driver_wire(
+        op_home,
+        bin,
+        extra_args,
+        Some(offered),
+        "work",
+        input,
+        label,
+    );
     rows.iter()
         .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
         .unwrap_or_else(|| panic!("{label}: missing harness-started in {rows:?}"))["data"]
@@ -1466,4 +1483,166 @@ fn h3_opaque_wrapper_gate_only_boxed_shape_is_offered_by_engine_and_declined_col
         !resumed_argv.iter().any(|a| a == "--mode"),
         "{resumed_argv:?}"
     );
+}
+
+const EFFORT_03_TRANSCRIPT: &str = include_str!(
+    "../../../docs/evidence/adapters/agy-cli-1-5/effort-03-neon-no-effort.transcript.ndjson"
+);
+
+fn fake_agy_with_transcript_src(root: &Path, uuid: &str, transcript: &[u8]) -> PathBuf {
+    let bin = fake_agy_with_kept_transcript(root, uuid, false);
+    std::fs::write(root.join("transcript.src"), transcript).unwrap();
+    bin
+}
+
+/// End to end (#1324):
+/// - Case 1 (A1, A7): fake agy writes `effort-03-neon-no-effort.transcript.ndjson`
+///   (`gemini-4-neon-high`) for a scout pinned to `--effort low`; the journal's
+///   finishing checkpoint (`agy-cli-session-finished`) and `effect/succeeded`
+///   result carry `"effort": "high"`, per-turn `seat-turn` rows keep
+///   `"not reported"`, `brokkr stats costs` prints `"high"`, and `brokkr-view`'s
+///   seat row shows `effort == Shown("high")` beside `effort_pin == Shown("low")`.
+/// - Case 2 (A4, A5): fake agy writes two disagreeing `PLANNER_RESPONSE` rows
+///   (`gemini-4-neon-high` and `gemini-4-neon-low`); the journal's finishing
+///   checkpoint and `effect/succeeded` result carry `"effort": "not reported"`,
+///   and `brokkr driver agy` emits the typed disagreement notice on stderr.
+#[test]
+fn an_engine_run_records_agy_applied_effort_in_journal_costs_and_run_view() {
+    let test = "agy_driver::an_engine_run_records_agy_applied_effort_in_journal_costs_and_run_view";
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let uuid = "466b4fc2-eae8-497b-8306-5c8958fac45f";
+
+    // Case 1: agreed applied effort ("high") while pinned at "low".
+    let (_home1, root1) = root();
+    let bin1 = fake_agy_with_transcript_src(&root1, uuid, EFFORT_03_TRANSCRIPT.as_bytes());
+    let recipe1 = world(&root1);
+    let db1 = root1.join("forge.db");
+    let (run_id1, outcome1, events1) = drive_recipe(&root1, &recipe1, &bin1, "agy-effort-ok");
+    outcome1.unwrap();
+
+    let turns: Vec<_> = checkpoints(&events1)
+        .into_iter()
+        .filter(|row| row["step"] == "seat-turn")
+        .collect();
+    assert!(!turns.is_empty(), "expected seat-turn checkpoint(s)");
+    for turn in &turns {
+        assert_eq!(turn["effort"], json!("not reported"));
+    }
+    let finished1 = checkpoints(&events1)
+        .into_iter()
+        .find(|row| row["step"] == "agy-cli-session-finished")
+        .expect("finished checkpoint");
+    assert_eq!(finished1["effort"], json!("high"));
+    let succeeded1 = events1
+        .iter()
+        .find(|e| {
+            e["type"] == "effect/succeeded" && e["payload"]["result"]["model"] == "gemini-4-neon"
+        })
+        .expect("scout effect/succeeded");
+    assert_eq!(succeeded1["payload"]["result"]["effort"], json!("high"));
+
+    // Readouts with zero changes to brokkr-core or brokkr-view:
+    let store1 = Store::open(&db1).unwrap();
+    let typed_events1 = store1.load(&run_id1).unwrap();
+    let view1 = brokkr_view::run_view(&typed_events1, None);
+    let scout_row = view1
+        .participants
+        .iter()
+        .find(|p| p.phase.as_deref() == Some("scout"))
+        .expect("scout participant row");
+    assert!(!scout_row.effort.absent);
+    assert_eq!(scout_row.effort.text, "high");
+    assert!(!scout_row.effort_pin.absent);
+    assert_eq!(scout_row.effort_pin.text, "low");
+
+    let costs_out = crate::built::brokkr(["stats", "costs", "--run", &run_id1, "--db"])
+        .arg(&db1)
+        .env("HOME", &root1)
+        .output()
+        .unwrap();
+    assert!(costs_out.status.success(), "{costs_out:?}");
+    let costs_doc: Value = serde_json::from_slice(&costs_out.stdout).unwrap();
+    assert_eq!(costs_doc["seats"]["scout"]["effort"], json!("high"));
+
+    // Case 2: disagreeing PLANNER_RESPONSE rows -> "not reported" + typed notice.
+    let (_home2, root2) = root();
+    let disagree = concat!(
+        "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-high\"}\n",
+        "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-low\"}\n",
+    );
+    let bin2 = fake_agy_with_transcript_src(&root2, uuid, disagree.as_bytes());
+    let recipe2 = world(&root2);
+    let (_run_id2, outcome2, events2) = drive_recipe(&root2, &recipe2, &bin2, "agy-effort-bad");
+    outcome2.unwrap();
+
+    let finished2 = checkpoints(&events2)
+        .into_iter()
+        .find(|row| row["step"] == "agy-cli-session-finished")
+        .expect("finished checkpoint");
+    assert_eq!(finished2["effort"], json!("not reported"));
+    let succeeded2 = events2
+        .iter()
+        .find(|e| {
+            e["type"] == "effect/succeeded" && e["payload"]["result"]["model"] == "gemini-4-neon"
+        })
+        .expect("scout effect/succeeded");
+    assert_eq!(
+        succeeded2["payload"]["result"]["effort"],
+        json!("not reported")
+    );
+
+    assert_cold_driver_effort_notice(
+        uuid,
+        disagree.as_bytes(),
+        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort",
+        &["gemini-4-neon-high", "gemini-4-neon-low"],
+    );
+}
+
+fn assert_cold_driver_effort_notice(
+    uuid: &str,
+    transcript: &[u8],
+    expected_notice: &str,
+    withheld: &[&str],
+) {
+    let (_home, root_dir) = root();
+    seed_agy_adapters_and_login(&root_dir);
+    let work = root_dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let role_file = root_dir.join("charter.md");
+    std::fs::write(&role_file, b"# scout\n").unwrap();
+    let result_file = root_dir.join("result.json");
+    let bin = fake_agy_with_transcript_src(&root_dir, uuid, transcript);
+    let start_input = json!({
+        "workdir": work,
+        "role_path": role_file,
+        "result_path": result_file,
+        "resume_context": { "declared_transcript_kind": "agy-conversation" },
+    });
+    let (rows, stderr) = run_agy_driver_wire(
+        &root_dir,
+        &bin,
+        &["--model", "gemini-4-neon", "--effort", "low"],
+        None,
+        "scout",
+        start_input,
+        "agy-effort-notice",
+    );
+    assert!(
+        stderr.contains(expected_notice),
+        "expected notice in driver stderr: {stderr}"
+    );
+    for slug in withheld {
+        assert!(
+            !stderr.contains(slug),
+            "seat-chosen slug {slug:?} leaked into driver stderr: {stderr}"
+        );
+    }
+    let fin = rows
+        .iter()
+        .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "agy-cli-session-finished")
+        .expect("finished checkpoint");
+    assert_eq!(fin["data"]["effort"], json!("not reported"));
 }

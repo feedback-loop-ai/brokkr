@@ -94,6 +94,7 @@ pub(super) struct RejoinLease {
     conv_fd: OwnedFd,
     aside: String,
     confirmed: bool,
+    prior_transcript_rows: usize,
     // Dropped last so the exclusive advisory lock stays held across put-back
     // and set-aside cleanup, then explicitly unlocked before close.
     _lock: ConversationLock,
@@ -102,6 +103,10 @@ pub(super) struct RejoinLease {
 impl RejoinLease {
     pub(super) fn confirm(&mut self) {
         self.confirmed = true;
+    }
+
+    pub(super) fn prior_transcript_rows(&self) -> usize {
+        self.prior_transcript_rows
     }
 
     #[cfg(test)]
@@ -494,7 +499,7 @@ pub(super) fn lock_and_restore_with(
         return Err(RestoreNotice::Parent(ParentError::UnownedParent));
     }
     let lock = acquire_lock(conv_fd.as_fd())?;
-    let mut guard = restore_into_home(
+    let (mut guard, prior_transcript_rows) = restore_into_home(
         conv_fd.as_fd(),
         conversation_id,
         engine_home,
@@ -508,6 +513,7 @@ pub(super) fn lock_and_restore_with(
         conv_fd,
         aside,
         confirmed: false,
+        prior_transcript_rows,
         _lock: lock,
     })
 }
@@ -579,7 +585,7 @@ fn restore_into_home(
     engine_home: &Path,
     caps: RejoinCaps,
     on_point: &mut dyn FnMut(CopyPoint<'_>),
-) -> Result<RejoinRollback, RejoinNotice> {
+) -> Result<(RejoinRollback, usize), RejoinNotice> {
     let src = open_kept_rejoin_source(conv_fd)?;
     let mut agy_dir = rejoin::open_src_dir(CWD, engine_home.as_os_str())?;
     for step in [".gemini", "antigravity-cli"] {
@@ -596,6 +602,7 @@ fn restore_into_home(
             fd: convs_fd.as_fd(),
             node: convs_node,
             depth: 0,
+            transcript: super::effort::TranscriptTrack::Off,
         },
         OsStr::new(&db_dst_name),
         &mut guard,
@@ -612,11 +619,12 @@ fn restore_into_home(
             fd: dst_fd.as_fd(),
             node: dst_node,
             depth: 0,
+            transcript: super::effort::TranscriptTrack::BrainRoot,
         },
         &mut guard,
         &mut state,
     )?;
-    Ok(guard)
+    Ok((guard, state.prior_transcript_rows()))
 }
 
 /// Open an already-existing `agy-conversations` parent without creating any

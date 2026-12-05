@@ -902,6 +902,42 @@ model responses). In both cases, the seat records inclusive input (adding
 output, and cache read; agy reports no price and no cache-write count, so both
 read "not reported", never 0.
 
+**Applied effort.** Agy's stdout stream carries no effort, so per-turn
+`seat-turn` checkpoints keep `not reported` — the driver never reads the
+transcript during a turn and never holds rows back from the rail. After the
+turn ends, whenever the keeper keeps the transcript (for boxed and unboxed
+seats alike), the driver reads only that kept copy — with no second walk into
+the engine HOME — and inspects the `PLANNER_RESPONSE` rows added by this
+invocation (on a confirmed rejoin, skipping the rows already present in the
+transcript restored into the engine HOME before launch). Each row's
+`model` slug must begin with the launched base slug and one hyphen, with a
+remainder that holds no hyphen and passes `effort_token` (the driver does not
+receive the adapter's declared `efforts` list). When this invocation's
+`PLANNER_RESPONSE` rows agree on one level, the driver passes it through
+`effort_token` into `session_meta` so the finishing `agy-cli-session-finished`
+checkpoint and successful result carry it, without comparing against or
+refusing on the pinned `--effort` (decision 0035 rulings 3 and 6); `brokkr
+stats costs` then shows it, and the run view's seat row shows it beside the
+pinned effort.
+The record still says `not reported` on any turn where the keeper does not keep
+a transcript (a probe, a refusal to start, no conversation, an undeclared
+transcript kind, an invalid id, a source over the copy limit, or any other keep
+refusal), when this invocation added no `PLANNER_RESPONSE` row (including a
+rejoin that adds none), when a `PLANNER_RESPONSE` row has an absent, non-string
+or repeated `model` (or repeated `type`), when an unparseable (non-UTF-8,
+truncated or non-object) row appears beside a `PLANNER_RESPONSE` row in this
+invocation's slice, when a `model` slug matches a bound
+secret, does not begin with `<base_model>-` (including another model's slug or
+the base slug alone), or has an empty, hyphenated or `effort_token`-refused
+remainder, or when this invocation's `PLANNER_RESPONSE` rows disagree on the
+effort. For the malformed-model, malformed-row, masked, mismatched,
+invalid-remainder and disagreeing cases, the driver reports a typed notice on
+stderr; every notice withholds the transcript's `model` slug so no seat-chosen
+id, path or content reaches a notice. This value is the harness's own
+echo (configuration, never a measurement of what the model did), and an unboxed
+seat whose commands rewrite the transcript file in the engine HOME can falsify
+it, as decision 0035 says of every echoed effort.
+
 **What leaves.** No
 refusal, error or late message quotes agy's stderr or its `error` text.
 A failure, and a refusal behind work, leave with their words alone.
@@ -1190,6 +1226,7 @@ turn. Each shape names the version its recordings are from:
 
 | Fact | Version |
 |---|---|
+| Each `PLANNER_RESPONSE` transcript row's `model` slug naming the applied effort (`<base>-<effort>`), default effort when `--effort` is omitted, and a rejoined transcript carrying earlier turns' rows before the new turn's (`l2-neon-effort`, seventh measurement; `effort-01` through `effort-05`, thirteenth measurement) | 1.5.14, 1.5.23 |
 | Live boxed work-seat rejoin through `brokkr driver agy` (`stream-work-site-boxed`: `--conversation <id>`, fresh HOME with gate hook and `brokkr` alone, same `agy-conversation` root, `l4-14` native-tool denials, `/proc` and journal denial, and `l4-09`/`l4-10` cold control; `l4-03` to `l4-10`, `l4-13` and `l4-14`, twelfth measurement) | 1.5.20 |
 | Live unboxed work-seat rejoin through `brokkr driver agy`, repeated for the version the example's `stream-work-site` shape declares (`l4-01`, `l4-02`, `l4-11` and `l4-12`, eleventh measurement) | 1.5.20 |
 | Live unboxed work-seat rejoin through `brokkr driver agy` (`stream-work-site`: `--conversation <id>`, fresh HOME with driver's gate hook and empty MCP set, same `agy-conversation` root, step-row accounting; `l3-01` through `l3-06`, tenth measurement) | 1.5.19 |
