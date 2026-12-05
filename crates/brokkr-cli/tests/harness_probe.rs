@@ -35,6 +35,8 @@ printf '{"type":"result","subtype":"success","result":"PROBE-OK","total_cost_usd
 
 /// The OFF controls the engine composes from the shipped claude adapter's
 /// `native_capabilities`, as a row names them.
+const WORK_SITE_UNKNOWN: &str =
+    "unknown: full 4-axis host qualification has not yet been captured for this shape";
 const SWITCHED: &str = "switched off by --disallowedTools WebFetch,WebSearch";
 
 fn repo_adapters() -> PathBuf {
@@ -111,6 +113,48 @@ fn rows(rows: &[[&str; 4]]) -> Value {
         .into()
 }
 
+fn expected_shipped_claude_fields() -> Value {
+    rows(&[
+        [
+            "efforts",
+            "low, medium, high, xhigh, max",
+            "unmeasured",
+            "not-compared",
+        ],
+        ["hands", "supported", "supported", "agrees"],
+        [
+            "resume.boxed-workspace.identity.version",
+            "2.1.266",
+            "1.0.0 (Fake)",
+            "differs",
+        ],
+        [
+            "resume.work-site.identity.version",
+            WORK_SITE_UNKNOWN,
+            "1.0.0 (Fake)",
+            "differs",
+        ],
+        [
+            "native_capabilities.tools",
+            "WebFetch, WebSearch",
+            "WebFetch, WebSearch",
+            "agrees",
+        ],
+        [
+            "native_capabilities.known.web-fetch.off",
+            "switched off",
+            SWITCHED,
+            "agrees",
+        ],
+        [
+            "native_capabilities.known.web-search.off",
+            "switched off",
+            SWITCHED,
+            "agrees",
+        ],
+    ])
+}
+
 #[test]
 fn the_verb_writes_the_shipped_adapter_s_report_and_its_drift_on_a_new_version() {
     let host = host();
@@ -143,48 +187,7 @@ fn the_verb_writes_the_shipped_adapter_s_report_and_its_drift_on_a_new_version()
             "acceptEdits",
         ])
     );
-    assert_eq!(
-        report["adapter_fields"],
-        rows(&[
-            [
-                "efforts",
-                "low, medium, high, xhigh, max",
-                "unmeasured",
-                "not-compared"
-            ],
-            ["hands", "supported", "supported", "agrees"],
-            [
-                "resume.boxed-workspace.identity.version",
-                "2.1.266",
-                "1.0.0 (Fake)",
-                "differs"
-            ],
-            [
-                "resume.work-site.identity.version",
-                "unknown: full 4-axis host qualification has not yet been captured for this shape",
-                "1.0.0 (Fake)",
-                "differs"
-            ],
-            [
-                "native_capabilities.tools",
-                "WebFetch, WebSearch",
-                "WebFetch, WebSearch",
-                "agrees"
-            ],
-            [
-                "native_capabilities.known.web-fetch.off",
-                "switched off",
-                SWITCHED,
-                "agrees"
-            ],
-            [
-                "native_capabilities.known.web-search.off",
-                "switched off",
-                SWITCHED,
-                "agrees"
-            ],
-        ])
-    );
+    assert_eq!(report["adapter_fields"], expected_shipped_claude_fields());
     assert_eq!(
         report["eligibility"],
         json!({

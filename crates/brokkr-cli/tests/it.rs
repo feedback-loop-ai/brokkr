@@ -55,6 +55,7 @@ mod capability_artifacts;
 mod capability_broker;
 mod capability_verbs;
 mod choke_point;
+mod claude_resume;
 mod cli_aliases;
 mod composed_view;
 mod contract_lifecycle;
