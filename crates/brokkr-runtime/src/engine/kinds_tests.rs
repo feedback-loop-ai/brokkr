@@ -1,7 +1,7 @@
 //! Decision 0075 ruling 2's binding: a fixture harness no code names,
 //! `trellis`, declares its transcript and root session kinds in its
 //! adapter's `record_kinds`, seats a turn through the engine on a fake
-//! driver, and its seat records are appended under seat-record v8, verify,
+//! driver, and its seat records are appended under seat-record v9, verify,
 //! export, verify offline and render. A kind its own harness does not
 //! declare — another fixture's, `arbor`'s, loaded beside it, or a built-in
 //! driver's — is refused at append wherever the record names it, naming
@@ -316,7 +316,7 @@ fn cells(events: &[EventEnvelope]) -> Vec<(String, Option<String>)> {
 fn a_harness_no_code_names_seats_records_verifies_exports_and_renders() {
     assert_eq!(
         SeatRecordVersion::of_engine(ENGINE_VERSION),
-        SeatRecordVersion::V8
+        SeatRecordVersion::V9
     );
     let dir = tempfile::tempdir().unwrap();
     let visits = once(checkpoint(TRAIL, THREAD, "t-1", "tr-1"), complete(TRAIL));
