@@ -23,13 +23,13 @@ fn root() -> PathBuf {
 /// by, the text that stands for its office, the results its contract
 /// allows, whether it is a gate, the panel member it is (which decides
 /// its dialect prose), and the links that may serve it.
-struct Site {
+pub(crate) struct Site {
     key: String,
     at: String,
-    role_path: PathBuf,
-    results: Vec<String>,
+    pub(crate) role_path: PathBuf,
+    pub(crate) results: Vec<String>,
     gate: bool,
-    member: Option<String>,
+    pub(crate) member: Option<String>,
     links: Vec<Candidate>,
 }
 
@@ -117,7 +117,7 @@ fn walk(sites: &mut Vec<Site>, at: &At<'_>, body: &SeatBody) {
 
 /// Every model-facing site of one seat, each strategy case walked as the
 /// body the engine would select for it.
-fn seat_sites(phase: &str, seat: &Seat) -> Vec<Site> {
+pub(crate) fn seat_sites(phase: &str, seat: &Seat) -> Vec<Site> {
     let mut sites = Vec::new();
     let at = |key: String, at: String, strategy: Option<&str>| At {
         key,
@@ -145,7 +145,7 @@ fn seat_sites(phase: &str, seat: &Seat) -> Vec<Site> {
 /// Every shipped recipe and bundle, compiled in the self realm as
 /// `realms.json` declares it: the house the realm reads and the openspec
 /// dialect.
-fn shipped() -> Vec<(String, Bundle)> {
+pub(crate) fn shipped() -> Vec<(String, Bundle)> {
     let root = root();
     let dialect = Dialect::load(&root.join("dialects/openspec.json"))
         .expect("the openspec dialect loads")

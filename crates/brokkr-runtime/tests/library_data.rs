@@ -1345,14 +1345,135 @@ fn house_rules_and_charters_require_responsibility_driven_splits_without_trimmin
         ),
     ];
 
-    for (relative, label, clauses) in cases {
-        let flat = std::fs::read_to_string(workspace().join(relative))
-            .unwrap_or_else(|e| panic!("{label} must be readable: {e}"))
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+    assert_charter_clauses(&cases);
+}
+
+fn assert_charter_clauses(cases: &[(&str, &str, &[&str])]) {
+    for &(relative, label, clauses) in cases {
+        let flat = crate::review_scope::words(&workspace().join(relative));
         for clause in clauses {
             assert!(flat.contains(clause), "{label} omits {clause:?}");
         }
+    }
+}
+
+/// #1568: Brokkr's review charters carry the 4-axis structural audit
+/// (verification modality gaps, stateful/multi-step lifecycle gaps,
+/// shared-helper blindness, and over-specification / contract validity)
+/// instead of leaf-only edge-case scanning.
+#[test]
+fn review_charters_carry_the_four_axis_structural_audit() {
+    let cases: [(&str, &str, &[&str]); 7] = [
+        (
+            "agents/charters/review-adversarial.md",
+            "adversarial review charter",
+            &[
+                "Verification Modality Gaps",
+                "PTYs",
+                "Stateful & Multi-Step Lifecycle Gaps",
+                "mutation-after-mutation",
+                "Shared-Helper Blindness",
+                "stripping whitespace",
+                "Over-Specification / Contract Validity",
+                "unspecified tie-breaking",
+                "concurrency",
+                "partial failure",
+                "every caller today happens to be well-behaved",
+            ],
+        ),
+        (
+            "agents/charters/review-correctness.md",
+            "correctness review charter",
+            &[
+                "Modality gaps",
+                "PTYs",
+                "Lifecycle gaps",
+                "mutation-after-mutation",
+                "Helper blindness",
+                "stripping whitespace",
+                "Over-specification",
+                "unspecified tie-breaking",
+            ],
+        ),
+        (
+            "agents/charters/reviewer.md",
+            "standalone reviewer charter",
+            &[
+                "Verification modality",
+                "PTYs",
+                "Stateful lifecycle",
+                "atomicity invariants",
+                "Shared-helper blindness",
+                "stripping whitespace",
+                "Over-specification",
+                "unspecified tie-breaking",
+            ],
+        ),
+        (
+            "agents/charters/node-reviewer.md",
+            "node reviewer charter",
+            &[
+                "modality gaps",
+                "PTYs",
+                "stateful lifecycle gaps",
+                "atomicity",
+                "helper blindness",
+                "trimming whitespace",
+                "over-specification",
+                "tie-breaking",
+            ],
+        ),
+        (
+            "agents/charters/verify-reviewer.md",
+            "verify reviewer charter",
+            &[
+                "modality gaps",
+                "PTYs",
+                "stateful lifecycle gaps",
+                "atomicity",
+                "shared-helper blindness",
+                "`stderr`",
+                "over-specification",
+                "tie-breaking",
+            ],
+        ),
+        (
+            "recipes/preflight/roles/reviewer.md",
+            "preflight reviewer role",
+            &[
+                "modality gaps",
+                "PTYs",
+                "lifecycle gaps",
+                "atomicity",
+                "shared-helper blindness",
+                "`stderr`",
+                "over-specification",
+                "tie-breaking",
+            ],
+        ),
+        (
+            "agents/charters/review-spec-compliance.md",
+            "spec-compliance review charter",
+            &[
+                "real runtime modalities",
+                "multi-step stateful lifecycles",
+                "shared-helper masking",
+                "over-specify undocumented behavior",
+            ],
+        ),
+    ];
+
+    assert_charter_clauses(&cases);
+}
+
+/// #1568 / #1516: adversarial and security review charters distinguish
+/// ephemeral in-process test loopback harnesses (`127.0.0.1`, `localhost`,
+/// `::1`, Unix domain sockets) from external network egress, SSRF, and
+/// unguarded production plaintext bindings.
+#[test]
+fn security_review_charters_codify_the_loopback_test_fixture_boundary() {
+    for &(relative, _) in &crate::loopback_boundary::LOOPBACK_BOUNDARY_PINS {
+        let flat = crate::review_scope::words(&workspace().join(relative));
+        crate::loopback_boundary::assert_loopback_fixture_boundary(relative, &flat);
     }
 }

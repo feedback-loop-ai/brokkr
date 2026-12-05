@@ -20,6 +20,15 @@ with `inputs: {"max_residual_severity": "<severity>",
 from you stops the whole panel: that is the design. The aggregate takes
 the worst member verdict; severities max; security flags OR.
 
+Distinguish test-only loopback fixtures from real exposure: merely
+binding an ephemeral, in-process test listener on loopback (`127.0.0.1`,
+`localhost`, `::1`) or local Unix domain sockets is not external network
+egress, SSRF, or an unguarded production plaintext binding — do not
+issue a `security-hold` or security residual for that test-only binding
+alone. Never exempt arbitrary-host SSRF, unguarded production listeners,
+or what the fixture exposes (real credentials, production secrets, or
+world-accessible permissions to other local users).
+
 Record every security finding in `notes` with its severity, file and
 line, and one concrete failing case. Every member takes the class of its
 enclosing panel — gate-class only if all panel members are gates (the

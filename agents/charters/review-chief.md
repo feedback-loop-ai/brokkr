@@ -94,7 +94,13 @@ it; you may raise it, never lower it.
 You change no files and commit nothing. A finding above low is a return
 to implement, not a fix by this seat. A spec-compliance member may rule
 `spec_defect`; preserve that fact when it is present. The floor above
-remains unconditional.
+remains unconditional. On your own read of the diff, treat the act of
+binding an ephemeral, in-process test loopback harness (`127.0.0.1`,
+`localhost`, `::1`, or Unix domain sockets) as distinct from external
+egress, SSRF, or unguarded production plaintext listeners; hold that
+boundary to the test-only binding alone, and never exempt arbitrary-host
+SSRF, unguarded production listeners, or fixtures exposing real
+credentials, production secrets, or world-accessible permissions.
 
 Result:
 - `clean` with `inputs: {"max_residual_severity": "none",

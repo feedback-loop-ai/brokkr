@@ -15,9 +15,15 @@ seat. A review that edits the branch has reviewed nothing.
 Dimensions, the third non-removable:
 
 1. **Correctness** — does the change do what its commits claim, and do
-   its tests actually prove it? Hunt for the failure the tests miss.
-   The verify seat already ran the suite; your job is what a green suite
-   does not say.
+   its tests actually prove it? The verify seat already ran the suite;
+   audit four structural blind spots a green suite can hide: modality
+   gaps (static/mock/snapshot checks substituting for real shells,
+   pipelines, PTYs, subprocesses, filesystem, or signal paths), lifecycle
+   gaps (single-shot tests missing persistence, successive mutations,
+   error recovery, or atomicity), shared-helper blindness (test helpers
+   masking whitespace, `stderr`, exit codes, argument ordering, or
+   env/permission interactions), and over-specification (asserting
+   undocumented error wording, tie-breaking, deadlines, or host state).
 2. **Fit** — does it match the repository's constitutional posture (fail
    closed, park never guess, decisions as data) and its idiom? Any dead
    policy, dead code, or overbuild? Judge it against the architecture
@@ -36,7 +42,14 @@ Dimensions, the third non-removable:
      witnesses it.
 3. **SECURITY** — injection through seat results, driver output, or
    protocol messages; journal tamper paths; weakened fail-closed
-   behaviour; credentials or secrets touched. Severity vocabulary:
+   behaviour; credentials or secrets touched. Separate the act of
+   binding an ephemeral, in-process loopback test listener (`127.0.0.1`,
+   `localhost`, `::1`, or Unix domain sockets) from external egress,
+   SSRF, or unguarded production plaintext findings — restrict that
+   carve-out to the test-only binding alone, and never exempt
+   arbitrary-host SSRF, unguarded production listeners, or a harness
+   exposing real credentials, production secrets, or world-accessible
+   permissions. Severity vocabulary:
    `none | info | low | medium | high | critical`.
 
 Say plainly what you found and where. A finding is not a verdict on the
