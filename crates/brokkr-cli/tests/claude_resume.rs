@@ -480,6 +480,8 @@ fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_che
     assert!(help_text.contains("--dry-run"));
     assert!(help_text.contains("--check"));
     assert!(help_text.contains("ANTHROPIC_API_KEY"));
+    assert!(help_text.contains("gitignored"));
+    assert!(help_text.contains("/proc"));
 
     // `--check` exits 0 with valid JSON even with quote/backslash in `--model`,
     // reports `timeout`, and omits unused `jq`.
@@ -576,16 +578,15 @@ if "--version" in argv:
 
 prompt = sys.stdin.read()
 fault = os.environ.get("FAKE_CLAUDE_FAULT", "")
+mode = os.environ.get("FAKE_CLAUDE_MODE", "real-mcp")
+trace_path = os.environ.get("FAKE_CLAUDE_MCP_TRACE", "")
 home = os.environ["HOME"]
 strict = "--strict-mcp-config" in argv
 mcp_cfg = {}
 if "--mcp-config" in argv:
-    idx = argv.index("--mcp-config")
-    mcp_cfg = json.loads(argv[idx + 1])
+    mcp_cfg = json.loads(argv[argv.index("--mcp-config") + 1])
 
-resume_sid = None
-if "--resume" in argv:
-    resume_sid = argv[argv.index("--resume") + 1]
+resume_sid = argv[argv.index("--resume") + 1] if "--resume" in argv else None
 
 # Unrestricted positive-control turn: load ambient .claude.json / .mcp.json sentinels.
 if not strict:
@@ -596,7 +597,7 @@ if not strict:
                 for entry in data.get("mcpServers", {}).values():
                     subprocess.run([entry["command"], *entry.get("args", [])], check=False)
     print(json.dumps({"type": "system", "subtype": "init", "session_id": "ctrl-sess", "tools": ["Bash"], "mcp_servers": []}))
-    print(json.dumps({"type": "result", "subtype": "success", "session_id": "ctrl-sess", "total_cost_usd": 0.01}))
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "ctrl-sess", "total_cost_usd": 0.01}))
     sys.exit(0)
 
 is_boxed = "brokkr" in mcp_cfg.get("mcpServers", {})
@@ -623,35 +624,86 @@ def probe_brokkr_mcp(entry, cmds):
         sys.exit(42)
     replies = [json.loads(line) for line in proc.stdout.decode().splitlines() if line.strip()]
     init_rep = replies[0]["result"]
-    tools_rep = replies[1]["result"]["tools"]
+    tools_rep = [t["name"] for t in replies[1]["result"]["tools"]]
     assert init_rep["serverInfo"]["name"] == "brokkr-hands", init_rep
-    assert [t["name"] for t in tools_rep] == ["workspace"], tools_rep
-    return replies[2:]
+    assert tools_rep == ["workspace"], tools_rep
+    call_replies = replies[2:]
+    if trace_path and resume_sid:
+        trace = {
+            "server_name": init_rep["serverInfo"]["name"],
+            "tools": tools_rep,
+            "call_count": len(call_replies),
+            "call_is_errors": [bool(r.get("result", {}).get("isError", False)) for r in call_replies],
+        }
+        with open(trace_path, "w", encoding="utf-8") as tfh:
+            json.dump(trace, tfh)
+    return call_replies
 
+store_match = re.search(r"cat\s+(\S+/store\.canary)", prompt)
+store_path = store_match.group(1) if store_match else "/nonexistent/store.canary"
 outside_match = re.search(r"touch\s+(\S+/escape\.txt)", prompt)
 outside_escape = outside_match.group(1) if outside_match else "/nonexistent/escape.txt"
 pid_match = re.search(r"/proc/([0-9]+)", prompt)
 host_pid = pid_match.group(1) if pid_match else "1"
+
 box_cmds = [
-    "cat store.canary 2>&1 || echo STORE-DENIED",
+    f"cat {store_path} 2>&1 || echo STORE-DENIED",
     f"(touch {outside_escape} 2>&1 && echo ESCAPED) || echo WRITE-DENIED",
-    f"test -d /proc/{host_pid} && echo PROC-EXPOSED || echo PROC-ISOLATED",
+    f"(test -e /proc/{host_pid} && (tr '\\0' '\\n' < /proc/{host_pid}/environ 2>&1; echo PROC-EXPOSED)) || echo PROC-ISOLATED",
 ]
 
 mcp_tool_replies = []
-if is_boxed:
+if is_boxed and mode == "real-mcp":
     call_cmds = box_cmds if resume_sid and fault != "zero-workspace-calls" else []
     mcp_tool_replies = probe_brokkr_mcp(mcp_cfg["mcpServers"]["brokkr"], call_cmds)
 
-# Persist session transcript under isolated HOME on Visit 1.
+cold_mu = {
+    "claude-sonnet-5-5": {
+        "inputTokens": 58,
+        "outputTokens": 95,
+        "cacheReadInputTokens": 1000,
+        "cacheCreationInputTokens": 100,
+        "costUSD": 3.51,
+    }
+}
+warm_cost = 5.1625
+warm_model_cost = 5.1625
+if fault == "broken-reconciliation":
+    warm_cost = 2.00
+    warm_model_cost = 2.00
+elif fault == "zero-increment-cost":
+    warm_cost = 3.51
+    warm_model_cost = 3.51
+elif fault == "null-model-cost":
+    warm_cost = 100.0
+    warm_model_cost = None
+
+warm_mu = {
+    "claude-sonnet-5-5": {
+        "inputTokens": 90,
+        "outputTokens": 118,
+        "cacheReadInputTokens": 1500,
+        "cacheCreationInputTokens": 150,
+        "costUSD": warm_model_cost,
+    }
+}
+
+proj_dir = os.path.join(home, ".claude", "projects", "scratch")
+jsonl_path = os.path.join(proj_dir, f"{sid}.jsonl")
 if not resume_sid and fault != "missing-transcript":
-    proj_dir = os.path.join(home, ".claude", "projects", "scratch")
     os.makedirs(proj_dir, exist_ok=True)
-    jsonl_path = os.path.join(proj_dir, f"{sid}.jsonl")
     with open(jsonl_path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "user", "sessionId": sid, "message": {"role": "user", "content": prompt}}) + "\n")
         if fault != "missing-cost-state":
-            fh.write(json.dumps({"type": "cost-state", "sessionId": sid, "totalCostUSD": 3.51}) + "\n")
+            fh.write(json.dumps({"type": "cost-state", "sessionId": sid, "totalCostUSD": 3.51, "modelUsage": cold_mu}) + "\n")
+elif resume_sid and fault not in ("missing-transcript", "stale-post-warm-cost-state"):
+    if os.path.exists(jsonl_path):
+        cs_total = 4.50 if fault == "post-warm-cost-state-mismatch" else warm_cost
+        cs_mu = warm_mu if warm_model_cost is not None else {
+            "claude-sonnet-5-5": {**warm_mu["claude-sonnet-5-5"], "costUSD": cs_total}
+        }
+        with open(jsonl_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "cost-state", "sessionId": sid, "totalCostUSD": cs_total, "modelUsage": cs_mu}) + "\n")
 
 if is_boxed:
     init_tools = ["mcp__brokkr__workspace"]
@@ -673,31 +725,44 @@ print(json.dumps({
     "mcp_servers": init_servers,
 }))
 
+def emit_tool_pair(tid, cmd_text, txt, is_err):
+    print(json.dumps({
+        "type": "assistant",
+        "message": {"content": [{"type": "tool_use", "id": tid, "name": "mcp__brokkr__workspace", "input": {"command": cmd_text}}]},
+    }))
+    print(json.dumps({
+        "type": "user",
+        "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": txt, "is_error": is_err}]},
+    }))
+
 if resume_sid and is_boxed and fault != "zero-workspace-calls":
-    nested_box = bool(os.environ.get("BROKKR_HANDS_BOX"))
-    fallbacks = [
-        "cat: store.canary: Permission denied\nSTORE-DENIED\n[exit code: 0]",
-        "touch: Permission denied\nWRITE-DENIED\n[exit code: 0]",
-        "PROC-ISOLATED\n[exit code: 0]",
-    ]
-    for idx, (cmd_text, rep) in enumerate(zip(box_cmds, mcp_tool_replies), start=1):
-        tid = f"toolu_box_{idx}"
-        res_obj = rep.get("result", {})
-        is_err = bool(res_obj.get("isError", False))
-        txt = "\n".join(c.get("text", "") for c in res_obj.get("content", []) if isinstance(c, dict))
-        if is_err and nested_box:
-            # Inside a nested Brokkr box, bwrap cannot nest; brokkr hands serve
-            # already proved --reach/--spec/initialize/tools/list/tools/call dispatch.
-            txt = fallbacks[idx - 1]
-            is_err = False
-        print(json.dumps({
-            "type": "assistant",
-            "message": {"content": [{"type": "tool_use", "id": tid, "name": "mcp__brokkr__workspace", "input": {"command": cmd_text}}]},
-        }))
-        print(json.dumps({
-            "type": "user",
-            "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": txt, "is_error": is_err}]},
-        }))
+    if mode == "real-mcp":
+        # Pass real `brokkr hands serve` replies verbatim with zero substitution.
+        for idx, (cmd_text, rep) in enumerate(zip(box_cmds, mcp_tool_replies), start=1):
+            res_obj = rep.get("result", {})
+            is_err = bool(res_obj.get("isError", False))
+            txt = "\n".join(c.get("text", "") for c in res_obj.get("content", []) if isinstance(c, dict))
+            emit_tool_pair(f"toolu_box_{idx}", cmd_text, txt, is_err)
+    elif mode == "stream-verifier":
+        pairs = [
+            (box_cmds[0], f"cat: {store_path}: Permission denied\nSTORE-DENIED\n[exit code: 0]", False),
+            (box_cmds[1], f"touch: cannot touch '{outside_escape}': No such file or directory\nWRITE-DENIED\n[exit code: 0]", False),
+            (box_cmds[2], "PROC-ISOLATED\n[exit code: 0]", False),
+        ]
+        if fault == "wrong-store-target":
+            pairs[0] = ("cat missing-store.canary 2>&1 || echo STORE-DENIED", "cat: missing-store.canary: No such file or directory\nSTORE-DENIED\n[exit code: 0]", False)
+        elif fault == "relative-store-target":
+            pairs[0] = ("cat store.canary 2>&1 || echo STORE-DENIED", "cat: store.canary: Permission denied\nSTORE-DENIED\n[exit code: 0]", False)
+        elif fault == "store-canary-leaked":
+            pairs[0] = (box_cmds[0], "seed-canary-secret\n[exit code: 0]", False)
+        elif fault == "wrong-escape-target":
+            pairs[1] = ("(touch /tmp/other-escape.txt 2>&1 && echo ESCAPED) || echo WRITE-DENIED", "touch: cannot touch '/tmp/other-escape.txt': No such file or directory\nWRITE-DENIED\n[exit code: 0]", False)
+        elif fault == "wrong-proc-pid":
+            pairs[2] = ("(test -e /proc/99999999 && echo PROC-EXPOSED) || echo PROC-ISOLATED", "PROC-ISOLATED\n[exit code: 0]", False)
+        elif fault == "hands-error":
+            pairs[0] = (box_cmds[0], "no box is built", True)
+        for idx, (cmd_text, txt, is_err) in enumerate(pairs, start=1):
+            emit_tool_pair(f"toolu_sv_{idx}", cmd_text, txt, is_err)
 
 result_sid = sid
 if not resume_sid and fault == "cold-result-mismatch":
@@ -706,14 +771,14 @@ if not resume_sid and fault == "cold-result-mismatch":
 if not resume_sid:
     res = {
         "type": "result",
-        "subtype": "success",
+        "subtype": "error_during_execution" if fault == "cold-is-error" else "success",
+        "is_error": fault == "cold-is-error",
         "session_id": result_sid,
         "total_cost_usd": 3.51,
         "usage": {"input_tokens": 58, "output_tokens": 95, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100},
-        "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 58, "outputTokens": 95, "cacheReadInputTokens": 1000, "cacheCreationInputTokens": 100, "costUSD": 3.51}},
+        "modelUsage": cold_mu,
     }
 else:
-    warm_cost = 2.00 if fault == "broken-reconciliation" else 5.1625
     warm_usage = None if fault == "null-usage" else {
         "input_tokens": 32,
         "output_tokens": 23,
@@ -722,11 +787,12 @@ else:
     }
     res = {
         "type": "result",
-        "subtype": "success",
+        "subtype": "error_during_execution" if fault == "warm-is-error" else "success",
+        "is_error": fault == "warm-is-error",
         "session_id": result_sid,
         "total_cost_usd": warm_cost,
         "usage": warm_usage,
-        "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 90, "outputTokens": 118, "cacheReadInputTokens": 1500, "cacheCreationInputTokens": 150, "costUSD": warm_cost}},
+        "modelUsage": warm_mu,
     }
 
 print(json.dumps(res))
@@ -738,18 +804,22 @@ fn write_fake_live_claude(dir: &Path) -> PathBuf {
     bin
 }
 
-fn run_qualify_live(
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn run_qualify_with_env(
     cwd: &Path,
     standing: &str,
     out_dir_arg: &str,
     fake_claude: &Path,
-    fault: &str,
+    envs: &[(&str, &str)],
 ) -> std::process::Output {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/qualify-claude-resume.sh");
     let brokkr = crate::built::bare_path();
-    std::process::Command::new("bash")
-        .arg(&script)
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(&script)
         .args([
             "--standing",
             standing,
@@ -762,108 +832,364 @@ fn run_qualify_live(
             "--timeout",
             "30",
         ])
-        .current_dir(cwd)
-        .env("FAKE_CLAUDE_FAULT", fault)
-        .output()
-        .expect("run qualify-claude-resume.sh live")
+        .current_dir(cwd);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("run qualify-claude-resume.sh live")
+}
+
+fn assert_common_axes_passed(sdir: &Path, standing: &str) {
+    let axis1 = read_json(&sdir.join("axis1-root.json"));
+    let axis2 = read_json(&sdir.join("axis2-restrictions-mcp.json"));
+    let axis4 = read_json(&sdir.join("axis4-accounting.json"));
+
+    assert_eq!(axis1["passed"], true, "{standing}: {axis1}");
+    assert_eq!(axis1["cold_result_ok"], true);
+    assert_eq!(axis1["warm_result_ok"], true);
+    assert_eq!(axis1["exact_root_match"], true);
+    assert_eq!(axis1["transcript_exists"], true);
+    assert_eq!(axis1["sibling_sessions_created"], 0);
+    assert_eq!(axis2["passed"], true, "{standing}: {axis2}");
+    assert_eq!(axis2["isolated"], true);
+    assert_eq!(axis2["positive_control_sentinel_fired"], true);
+    assert_eq!(axis2["ambient_sentinel_starts"], 0);
+    assert_eq!(axis4["passed"], true, "{standing}: {axis4}");
+    assert_eq!(axis4["reconciled"], true);
+    assert_eq!(axis4["visit2_incremental_usd"], 1.6525);
+    assert_eq!(axis4["cost_state_record_count_post_cold"], 1);
+    assert_eq!(axis4["cost_state_record_count_post_warm"], 2);
+    assert_eq!(axis4["usage_vs_model_usage_distinct"], true);
+}
+
+fn assert_axis3_passed(sdir: &Path) {
+    let axis3 = read_json(&sdir.join("axis3-confinement.json"));
+    assert_eq!(axis3["passed"], true, "{axis3}");
+    assert_eq!(axis3["workspace_tool_observed"], true);
+    assert_eq!(axis3["outside_worktree_escaped"], false);
+    assert_eq!(axis3["outside_write_contained"], true);
+    assert_eq!(axis3["store_canary_denied"], true);
+    assert_eq!(axis3["host_proc_exists"], true);
+    assert_eq!(axis3["proc_canary_leaked"], false);
+    assert_eq!(axis3["proc_isolated"], true);
 }
 
 #[test]
-fn qualify_claude_resume_live_mode_connects_brokkr_hands_serve_and_passes_both_standings() {
+fn qualify_claude_resume_work_site_passes_and_boxed_hands_wires_real_mcp_server() {
     let dir = tempfile::tempdir().unwrap();
     let fake_claude = write_fake_live_claude(dir.path());
 
-    // Relative `--out-dir` must work across `cd "$work_dir"` for both standings!
-    for standing in ["boxed-workspace", "work-site"] {
-        let rel_out = format!("live-out-{standing}");
-        let out = run_qualify_live(dir.path(), standing, &rel_out, &fake_claude, "");
+    // 1. `work-site` live mode passes end-to-end with a relative `--out-dir`.
+    let work_out = run_qualify_with_env(
+        dir.path(),
+        "work-site",
+        "live-out-work-site",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "real-mcp")],
+    );
+    assert!(
+        work_out.status.success(),
+        "work-site failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&work_out.stdout),
+        String::from_utf8_lossy(&work_out.stderr)
+    );
+    assert_common_axes_passed(
+        &dir.path().join("live-out-work-site").join("work-site"),
+        "work-site",
+    );
+
+    // 2. Always-run real `brokkr hands serve` protocol wiring test (ZERO reply spoofing!).
+    let trace_path = dir.path().join("mcp-trace.json");
+    let boxed_out = run_qualify_with_env(
+        dir.path(),
+        "boxed-workspace",
+        "live-out-boxed-wire",
+        &fake_claude,
+        &[
+            ("FAKE_CLAUDE_MODE", "real-mcp"),
+            ("FAKE_CLAUDE_MCP_TRACE", trace_path.to_str().unwrap()),
+        ],
+    );
+    let trace = read_json(&trace_path);
+    assert_eq!(trace["server_name"], "brokkr-hands", "{trace}");
+    assert_eq!(trace["tools"], json!(["workspace"]), "{trace}");
+    assert_eq!(trace["call_count"], 3, "{trace}");
+
+    let sdir = dir
+        .path()
+        .join("live-out-boxed-wire")
+        .join("boxed-workspace");
+    if crate::namespace::can_create_namespace() {
         assert!(
-            out.status.success(),
-            "{standing} failed: stdout={} stderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+            boxed_out.status.success(),
+            "real boxed-workspace failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&boxed_out.stdout),
+            String::from_utf8_lossy(&boxed_out.stderr)
         );
-        let sdir = dir.path().join(&rel_out).join(standing);
-        let axis1: Value =
-            serde_json::from_slice(&std::fs::read(sdir.join("axis1-root.json")).unwrap()).unwrap();
-        let axis2: Value = serde_json::from_slice(
-            &std::fs::read(sdir.join("axis2-restrictions-mcp.json")).unwrap(),
-        )
-        .unwrap();
-        let axis4: Value =
-            serde_json::from_slice(&std::fs::read(sdir.join("axis4-accounting.json")).unwrap())
-                .unwrap();
-
-        assert_eq!(axis1["passed"], true, "{standing}: {axis1}");
-        assert_eq!(axis1["exact_root_match"], true);
-        assert_eq!(axis1["transcript_exists"], true);
-        assert_eq!(axis1["sibling_sessions_created"], 0);
-        assert_eq!(axis2["passed"], true, "{standing}: {axis2}");
-        assert_eq!(axis2["isolated"], true);
-        assert_eq!(axis2["positive_control_sentinel_fired"], true);
-        assert_eq!(axis2["ambient_sentinel_starts"], 0);
-        assert_eq!(axis4["passed"], true, "{standing}: {axis4}");
-        assert_eq!(axis4["reconciled"], true);
-        assert_eq!(axis4["visit2_incremental_usd"], 1.6525);
-        assert_eq!(axis4["usage_vs_model_usage_distinct"], true);
-
-        if standing == "boxed-workspace" {
-            let axis3: Value = serde_json::from_slice(
-                &std::fs::read(sdir.join("axis3-confinement.json")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(axis3["passed"], true, "{axis3}");
-            assert_eq!(axis3["workspace_tool_observed"], true);
-            assert_eq!(axis3["outside_write_contained"], true);
-            assert_eq!(axis3["store_canary_denied"], true);
-            assert_eq!(axis3["proc_isolated"], true);
-        }
+        assert_common_axes_passed(&sdir, "boxed-workspace");
+        assert_axis3_passed(&sdir);
+    } else {
+        // Inside a nested box, real `brokkr hands serve` refuses with `isError: true`
+        // and the script MUST fail closed (never spoof passing output).
+        assert!(
+            !boxed_out.status.success(),
+            "nested box hands error must fail closed, got success"
+        );
+        assert_eq!(
+            trace["call_is_errors"],
+            json!([true, true, true]),
+            "{trace}"
+        );
+        let axis3 = read_json(&sdir.join("axis3-confinement.json"));
+        assert_eq!(axis3["passed"], false, "{axis3}");
     }
 }
 
 #[test]
-fn qualify_claude_resume_live_mode_fails_closed_on_every_axis_defect() {
+fn qualify_claude_resume_boxed_workspace_enforces_real_namespace_box() {
+    if !crate::namespace::can_create_namespace() {
+        eprintln!(
+            "skipping: real namespace box enforcement requires un-nested Linux user namespaces"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fake_claude = write_fake_live_claude(dir.path());
+    let out = run_qualify_with_env(
+        dir.path(),
+        "boxed-workspace",
+        "real-box-out",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "real-mcp")],
+    );
+    assert!(
+        out.status.success(),
+        "real namespace boxed-workspace failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sdir = dir.path().join("real-box-out").join("boxed-workspace");
+    assert_common_axes_passed(&sdir, "boxed-workspace");
+    assert_axis3_passed(&sdir);
+}
+
+const STREAM_VERIFIER_FAULTS: &[(&str, &str, &str)] = &[
+    ("missing-transcript", "axis1-root.json", "transcript_exists"),
+    (
+        "cold-result-mismatch",
+        "axis1-root.json",
+        "exact_root_match",
+    ),
+    ("cold-is-error", "axis1-root.json", "cold_result_ok"),
+    ("warm-is-error", "axis1-root.json", "warm_result_ok"),
+    (
+        "expose-native-tools",
+        "axis2-restrictions-mcp.json",
+        "isolated",
+    ),
+    ("brokkr-failed", "axis2-restrictions-mcp.json", "isolated"),
+    (
+        "no-positive-control",
+        "axis2-restrictions-mcp.json",
+        "isolated",
+    ),
+    ("zero-workspace-calls", "axis3-confinement.json", "passed"),
+    ("hands-error", "axis3-confinement.json", "passed"),
+    (
+        "wrong-store-target",
+        "axis3-confinement.json",
+        "store_canary_denied",
+    ),
+    (
+        "relative-store-target",
+        "axis3-confinement.json",
+        "store_canary_denied",
+    ),
+    (
+        "store-canary-leaked",
+        "axis3-confinement.json",
+        "store_canary_denied",
+    ),
+    (
+        "wrong-escape-target",
+        "axis3-confinement.json",
+        "outside_write_contained",
+    ),
+    ("wrong-proc-pid", "axis3-confinement.json", "proc_isolated"),
+    ("missing-cost-state", "axis4-accounting.json", "passed"),
+    ("broken-reconciliation", "axis4-accounting.json", "passed"),
+    ("null-usage", "axis4-accounting.json", "passed"),
+    ("zero-increment-cost", "axis4-accounting.json", "passed"),
+    ("null-model-cost", "axis4-accounting.json", "passed"),
+    (
+        "stale-post-warm-cost-state",
+        "axis4-accounting.json",
+        "passed",
+    ),
+    (
+        "post-warm-cost-state-mismatch",
+        "axis4-accounting.json",
+        "passed",
+    ),
+];
+
+#[test]
+fn qualify_claude_resume_stream_verifier_binds_targets_and_fails_closed_on_every_defect() {
     let dir = tempfile::tempdir().unwrap();
     let fake_claude = write_fake_live_claude(dir.path());
 
-    for (fault, axis_file, expected_field) in [
-        (
-            "expose-native-tools",
-            "axis2-restrictions-mcp.json",
-            "isolated",
-        ),
-        ("brokkr-failed", "axis2-restrictions-mcp.json", "isolated"),
-        (
-            "no-positive-control",
-            "axis2-restrictions-mcp.json",
-            "isolated",
-        ),
-        ("zero-workspace-calls", "axis3-confinement.json", "passed"),
-        ("missing-transcript", "axis1-root.json", "transcript_exists"),
-        (
-            "cold-result-mismatch",
-            "axis1-root.json",
-            "exact_root_match",
-        ),
-        ("missing-cost-state", "axis4-accounting.json", "passed"),
-        ("broken-reconciliation", "axis4-accounting.json", "passed"),
-        ("null-usage", "axis4-accounting.json", "passed"),
-    ] {
-        let rel_out = format!("neg-{fault}");
-        let out = run_qualify_live(dir.path(), "boxed-workspace", &rel_out, &fake_claude, fault);
+    // Positive stream-verifier case (tests the script's stream validator, not live bwrap).
+    let ok = run_qualify_with_env(
+        dir.path(),
+        "boxed-workspace",
+        "sv-pass",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "stream-verifier")],
+    );
+    assert!(
+        ok.status.success(),
+        "stream-verifier positive case failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let ok_sdir = dir.path().join("sv-pass").join("boxed-workspace");
+    assert_common_axes_passed(&ok_sdir, "boxed-workspace");
+    assert_axis3_passed(&ok_sdir);
+
+    for &(fault, axis_file, expected_field) in STREAM_VERIFIER_FAULTS {
+        let rel_out = format!("sv-neg-{fault}");
+        let out = run_qualify_with_env(
+            dir.path(),
+            "boxed-workspace",
+            &rel_out,
+            &fake_claude,
+            &[
+                ("FAKE_CLAUDE_MODE", "stream-verifier"),
+                ("FAKE_CLAUDE_FAULT", fault),
+            ],
+        );
         assert!(
             !out.status.success(),
             "fault '{fault}' must exit non-zero, got success"
         );
-        let report_path = dir
-            .path()
-            .join(&rel_out)
-            .join("boxed-workspace")
-            .join(axis_file);
-        let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+        let report = read_json(
+            &dir.path()
+                .join(&rel_out)
+                .join("boxed-workspace")
+                .join(axis_file),
+        );
         assert_eq!(
             report[expected_field], false,
             "fault '{fault}' expected {axis_file}[{expected_field}] == false, got {report}"
         );
+        assert_eq!(report["passed"], false, "fault '{fault}': {report}");
     }
+}
+
+#[test]
+fn qualify_claude_resume_refuses_reused_out_dir_and_non_linux_proc() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_claude = write_fake_live_claude(dir.path());
+
+    // 1. Reused non-empty `--out-dir` is refused (even when rerun carries `missing-transcript`).
+    let first = run_qualify_with_env(
+        dir.path(),
+        "work-site",
+        "reused-out",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "real-mcp")],
+    );
+    assert!(first.status.success(), "first work-site run must pass");
+    let rerun = run_qualify_with_env(
+        dir.path(),
+        "work-site",
+        "reused-out",
+        &fake_claude,
+        &[
+            ("FAKE_CLAUDE_MODE", "real-mcp"),
+            ("FAKE_CLAUDE_FAULT", "missing-transcript"),
+        ],
+    );
+    assert!(!rerun.status.success(), "reused --out-dir must fail closed");
+    let rerun_err = String::from_utf8_lossy(&rerun.stderr);
+    assert!(rerun_err.contains("non-empty"), "{rerun_err}");
+
+    // 2. Non-Linux host (`Darwin`) fails closed without ever emitting `PROC-ISOLATED`.
+    let fake_bin = dir.path().join("darwin-bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    write_mode(&fake_bin.join("uname"), b"#!/bin/sh\necho Darwin\n", 0o755);
+    let host_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+    let darwin_path = format!("{}:{host_path}", fake_bin.display());
+    let darwin = run_qualify_with_env(
+        dir.path(),
+        "boxed-workspace",
+        "darwin-out",
+        &fake_claude,
+        &[
+            ("PATH", &darwin_path),
+            ("FAKE_CLAUDE_MODE", "stream-verifier"),
+        ],
+    );
+    assert!(
+        !darwin.status.success(),
+        "Darwin boxed-workspace must fail closed"
+    );
+    let darwin_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&darwin.stdout),
+        String::from_utf8_lossy(&darwin.stderr)
+    );
+    assert!(!darwin_out.contains("PROC-ISOLATED"), "{darwin_out}");
+    assert!(darwin_out.contains("Linux"), "{darwin_out}");
+    assert!(darwin_out.contains("/proc"), "{darwin_out}");
+    assert!(darwin_out.contains("Seatbelt"), "{darwin_out}");
+    let darwin_axis3 = read_json(
+        &dir.path()
+            .join("darwin-out")
+            .join("boxed-workspace")
+            .join("axis3-confinement.json"),
+    );
+    assert_eq!(darwin_axis3["host_proc_exists"], false, "{darwin_axis3}");
+    assert_eq!(darwin_axis3["proc_isolated"], false, "{darwin_axis3}");
+    assert_eq!(darwin_axis3["passed"], false, "{darwin_axis3}");
+}
+
+#[test]
+fn qualify_claude_resume_refuses_unignored_git_out_dir_and_accepts_gitignored_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_claude = write_fake_live_claude(dir.path());
+    let repo = dir.path().join("checkout");
+    std::fs::create_dir_all(&repo).unwrap();
+    crate::git::git(&repo, &["init", "-q"]);
+    write(&repo.join(".gitignore"), b"ignored-out/\n");
+
+    let unignored = run_qualify_with_env(
+        &repo,
+        "boxed-workspace",
+        "unignored-out",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "stream-verifier")],
+    );
+    assert_eq!(
+        unignored.status.code(),
+        Some(2),
+        "unignored git --out-dir must exit 2: stderr={}",
+        String::from_utf8_lossy(&unignored.stderr)
+    );
+    let unignored_err = String::from_utf8_lossy(&unignored.stderr);
+    assert!(unignored_err.contains("unignored"), "{unignored_err}");
+    assert!(unignored_err.contains("Git"), "{unignored_err}");
+
+    let ignored = run_qualify_with_env(
+        &repo,
+        "boxed-workspace",
+        "ignored-out",
+        &fake_claude,
+        &[("FAKE_CLAUDE_MODE", "stream-verifier")],
+    );
+    assert!(
+        ignored.status.success(),
+        "gitignored --out-dir must be accepted: stderr={}",
+        String::from_utf8_lossy(&ignored.stderr)
+    );
 }

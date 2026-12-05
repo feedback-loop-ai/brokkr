@@ -225,6 +225,11 @@ fn unlisted_missing_and_empty_assessment_standings_fail_closed() {
         assert_eq!(declined.refusal, Some("unsupported-resume"));
     }
 
+    let both_measured = [
+        (CLAUDE_SHAPE, SealedAssessment::Measured),
+        (CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured),
+    ];
+
     for (boundary, hands) in [
         ("container", "none"),
         ("harness", "none"),
@@ -235,32 +240,42 @@ fn unlisted_missing_and_empty_assessment_standings_fail_closed() {
         ("harness", "boxed"),
         ("open", "boxed"),
     ] {
-        let input = resume_input_standing(
-            CLAUDE_WORK_SITE_SHAPE,
-            VERSION,
-            boundary,
-            hands,
-            "/work/repo",
-        );
+        let boxed_boundary = SealedBoundary::named(boundary).filter(|b| b.boxes());
+        let shape = if boxed_boundary.is_some() {
+            CLAUDE_SHAPE
+        } else {
+            CLAUDE_WORK_SITE_SHAPE
+        };
+        let raw = resume_input_standing(shape, VERSION, boundary, hands, "/work/repo");
+        let (launch_extra, sealed) = match boxed_boundary {
+            Some(b) => {
+                seal_claude_boxed_launch(raw, "/work/repo", b, &extra, vec![], &both_measured)
+            }
+            None => (
+                extra.clone(),
+                seal_claude_unboxed_launch(raw, &extra, vec![], &both_measured),
+            ),
+        };
         assert_declined(
             &bin,
-            &extra,
-            &input,
+            &launch_extra,
+            &sealed,
             "restrictions-unavailable",
             &format!("{boundary}/{hands}"),
         );
     }
 
     for key in ["boundary", "hands"] {
-        let mut input = resume_input_standing(
+        let mut raw = resume_input_standing(
             CLAUDE_WORK_SITE_SHAPE,
             VERSION,
             "not applicable",
             "none",
             "/work/repo",
         );
-        input.as_object_mut().unwrap().remove(key);
-        assert_declined(&bin, &extra, &input, "restrictions-unavailable", key);
+        raw.as_object_mut().unwrap().remove(key);
+        let sealed = seal_claude_unboxed_launch(raw, &extra, vec![], &both_measured);
+        assert_declined(&bin, &extra, &sealed, "restrictions-unavailable", key);
     }
 }
 

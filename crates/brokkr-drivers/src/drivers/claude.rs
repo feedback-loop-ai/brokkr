@@ -8,7 +8,7 @@ use super::{
     LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
 };
 use crate::adapter_data::{
-    AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
+    sealed_servers, AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
 };
 use crate::adapters::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use crate::adapters::mcp;
@@ -20,7 +20,7 @@ use crate::adapters::{
     served, Invocation, LaunchPlan, ResumeGate,
 };
 use crate::native_controls::grammar::{Command, Effect};
-use crate::native_controls::SealedBoundary;
+use crate::native_controls::{SealedBoundary, SealedServers};
 use crate::overrides::Override;
 use crate::transcript::Transcript;
 use crate::PreSessionRefusal;
@@ -193,7 +193,7 @@ impl ClaudeDriver {
     /// unlisted `(boundary, hands)` standing declines `restrictions-unavailable`;
     /// a listed standing's paired shape is checked through [`resume_gate`],
     /// bound to the launch's actual hands mode ([`ClaudeLaunchHands`]), and
-    /// checked against `isolated.resumes(provider, shape)`.
+    /// checked against `isolated.resumes_sealed(provider, shape)`.
     ///
     /// For `ClaudeFlavor::Lanetally`: unchanged (`LANETALLY_SHAPE`).
     fn resolve_resume(
@@ -244,9 +244,11 @@ impl ClaudeLaunchHands {
         let Some(Ok(sealed)) = edge.sealed() else {
             return None;
         };
-        match (sealed.spec.is_some(), sealed.dialect.stands) {
-            (true, Some(boundary)) if boundary.boxes() => Some(Self::Boxed(boundary)),
-            _ => Some(Self::Unboxed),
+        match sealed_servers(sealed) {
+            SealedServers::Hands => sealed.dialect.stands.map(Self::Boxed),
+            SealedServers::Empty | SealedServers::Brokered(_) | SealedServers::NoModelSurface => {
+                Some(Self::Unboxed)
+            }
         }
     }
 
