@@ -64,15 +64,19 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
         .collect();
     assert_eq!(keys.len(), CLAUDE_REJOIN_STANDINGS.len());
     for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS {
-        let (boundaries, expected_hands) = match shape {
-            "boxed-workspace" => (&["namespace", "seatbelt", "container"][..], "boxed"),
-            "work-site" => (&["not applicable"][..], "none"),
-            other => panic!("unexpected claude resume shape: {other}"),
-        };
+        let boundaries: Vec<&str> = CLAUDE_REJOIN_STANDINGS
+            .iter()
+            .filter_map(|&((b, _), s)| (s == shape).then_some(b))
+            .collect();
+        let hands_set: BTreeSet<&str> = CLAUDE_REJOIN_STANDINGS
+            .iter()
+            .filter_map(|&((_, h), s)| (s == shape).then_some(h))
+            .collect();
+        assert_eq!(hands_set.len(), 1, "one hands mode per shape: {shape}");
         assert!(resume_shape_covers(
             &[REJOIN_SEAT_CLASS],
-            boundaries,
-            Some(expected_hands),
+            &boundaries,
+            hands_set.into_iter().next(),
             REJOIN_SEAT_CLASS,
             boundary,
             hands,

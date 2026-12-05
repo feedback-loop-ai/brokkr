@@ -1,9 +1,8 @@
 #![cfg(unix)]
 
-//! Hermetic end-to-end `Engine` + `ClaudeDriver` retry & reforge re-entry
-//! proofs for both `boxed-workspace` and `work-site` standings, plus the
-//! fail-closed cross-standing decline check (#226; decision 0056; decision
-//! 0042 R2).
+//! Hermetic end-to-end `Engine` + `ClaudeDriver` reforge re-entry proofs for
+//! both `boxed-workspace` and `work-site` standings, plus the fail-closed
+//! cross-standing decline check (#226; decision 0056; decision 0042 R2).
 
 use std::path::{Path, PathBuf};
 
@@ -46,15 +45,18 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut claude: Value =
         serde_json::from_slice(&std::fs::read(repo.join("adapters/claude.json")).unwrap()).unwrap();
-    let (shape_name, boundaries, hands) = match enabled {
-        SupportedShapes::BoxedWorkspace => (
-            "boxed-workspace",
-            &["namespace", "seatbelt", "container"][..],
-            "boxed",
-        ),
-        SupportedShapes::WorkSite => ("work-site", &["not applicable"][..], "none"),
+    let shape_name = match enabled {
+        SupportedShapes::BoxedWorkspace => "boxed-workspace",
+        SupportedShapes::WorkSite => "work-site",
     };
-    claude["resume"][shape_name] = supported_shape(boundaries, hands);
+    let matching: Vec<(&str, &str)> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+        .iter()
+        .filter_map(|&(standing, shape)| (shape == shape_name).then_some(standing))
+        .collect();
+    assert!(!matching.is_empty(), "unknown Claude shape: {shape_name}");
+    let boundaries: Vec<&str> = matching.iter().map(|(boundary, _)| *boundary).collect();
+    let hands = matching[0].1;
+    claude["resume"][shape_name] = supported_shape(&boundaries, hands);
     let host = if cfg!(target_os = "macos") {
         "macos"
     } else {
@@ -182,22 +184,28 @@ fn build_reforge_world(
 /// emits cumulative `total_cost_usd` ($5.1625) and incremental `usage` on Visit
 /// 2 reforge, and drives `implement` -> `review(residual)` -> `implement` ->
 /// `review(clean)`.
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
 fn fake_versioned_claude(root: &Path) -> PathBuf {
+    let root_q = shell_single_quote(&root.to_string_lossy());
     let script = format!(
         r#"#!/bin/sh
 set -eu
 if [ "${{1:-}}" = "--version" ]; then
-  printf '%s (Claude Code)\n' '{ver}'
+  printf '%s (Claude Code)\n' {ver_q}
   exit 0
 fi
-count_file='{root}/call.count'
+root_dir={root_q}
+count_file="$root_dir/call.count"
 n=0
 if [ -f "$count_file" ]; then
   n=$(cat "$count_file")
 fi
 n=$((n + 1))
 printf '%s' "$n" > "$count_file"
-printf '%s\n' "$@" > "{root}/argv-$n.log"
+printf '%s\n' "$@" > "$root_dir/argv-$n.log"
 prompt=$(cat)
 target=$(printf '%s\n' "$prompt" | sed -n 's/^    \(\/.*\.json\)$/\1/p' | head -1)
 case "$n" in
@@ -235,8 +243,8 @@ case "$n" in
 esac
 exit 0
 "#,
-        ver = VERSION,
-        root = root.display(),
+        ver_q = shell_single_quote(VERSION),
+        root_q = root_q,
         impl_sid = IMPL_SESSION,
         gate1 = GATE_SESSION_1,
         gate2 = GATE_SESSION_2,
@@ -465,4 +473,46 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
             "{label}: gate visit 2 must never receive --resume"
         );
     }
+}
+
+#[test]
+fn fake_versioned_claude_handles_apostrophe_in_root_path() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    assert_eq!(shell_single_quote("tmp/o'brien"), "'tmp/o'\\''brien'");
+    let (_home, base) = root();
+    let quoted_root = base.join("tmp'quoted");
+    let target = quoted_root.join("result.json");
+    let fake_home = quoted_root.join("home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let bin = fake_versioned_claude(&quoted_root);
+    let mut child = Command::new("/bin/sh")
+        .arg(&bin)
+        .args(["--model", "claude-opus-5-5"])
+        .envs([
+            ("HOME", fake_home.as_os_str()),
+            ("PATH", std::ffi::OsStr::new("/usr/bin:/bin")),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fake claude");
+    writeln!(child.stdin.as_mut().unwrap(), "    {}", target.display()).unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait fake claude");
+    assert!(
+        out.status.success(),
+        "fake claude failed with apostrophe root: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(quoted_root.join("call.count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        read_argv(&quoted_root, 1),
+        vec!["--model".to_string(), "claude-opus-5-5".to_string()]
+    );
 }

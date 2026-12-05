@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Adapters, ResumeIdentity, ResumeStatus};
+use brokkr_runtime::agents::{Adapters, ResumeIdentity, ResumeStatus};
 
 #[test]
 fn shipped_claude_adapter_declares_honest_unmeasured_work_site_shape() {

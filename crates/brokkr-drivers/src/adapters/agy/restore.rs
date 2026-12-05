@@ -32,6 +32,7 @@ use super::rejoin::{
 };
 use super::{Prepared, StartMode};
 use crate::adapter_data::AGY_REJOIN_STANDINGS;
+use crate::adapters::resume_gate::{lookup_rejoin_standing, RejoinStanding};
 use crate::adapters::{
     originating_harness_version, resume_assessment, resume_gate, spawn, version_qualifies,
     LaunchPlan, ResumeGate,
@@ -210,17 +211,8 @@ fn declined_cold(
 /// [`AGY_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing `input`
 /// states, or `None` when either marker is absent or the standing is not
 /// listed (decision 0075 addendum of 2026-12-01, rule R6).
-pub(super) fn agy_rejoin_standing(
-    input: &Value,
-) -> Option<((&'static str, &'static str), &'static str)> {
-    let standing = (
-        input.get("boundary").and_then(Value::as_str)?,
-        input.get("hands").and_then(Value::as_str)?,
-    );
-    AGY_REJOIN_STANDINGS
-        .iter()
-        .copied()
-        .find(|(listed, _)| *listed == standing)
+pub(super) fn agy_rejoin_standing(input: &Value) -> Option<RejoinStanding> {
+    lookup_rejoin_standing(&AGY_REJOIN_STANDINGS, input)
 }
 
 /// Checks the input's standing against [`AGY_REJOIN_STANDINGS`]

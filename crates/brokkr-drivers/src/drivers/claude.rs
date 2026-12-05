@@ -13,6 +13,7 @@ use crate::adapter_data::{
 use crate::adapters::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use crate::adapters::mcp;
 use crate::adapters::refusal::claude_refusal;
+use crate::adapters::resume_gate::{lookup_rejoin_standing, RejoinStanding};
 use crate::adapters::row::Row;
 use crate::adapters::step::Emitted;
 use crate::adapters::{
@@ -263,12 +264,8 @@ impl ClaudeLaunchHands {
 /// The listed `((boundary, hands), resume_shape)` pair in
 /// [`CLAUDE_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing
 /// `input` states, or `None` when either marker is absent or unlisted.
-fn claude_rejoin_standing(input: &Value) -> Option<((&'static str, &'static str), &'static str)> {
-    let boundary = input["boundary"].as_str()?;
-    let hands = input["hands"].as_str()?;
-    CLAUDE_REJOIN_STANDINGS
-        .into_iter()
-        .find(|&((b, h), _)| b == boundary && h == hands)
+fn claude_rejoin_standing(input: &Value) -> Option<RejoinStanding> {
+    lookup_rejoin_standing(&CLAUDE_REJOIN_STANDINGS, input)
 }
 
 struct ClaudeStream {
