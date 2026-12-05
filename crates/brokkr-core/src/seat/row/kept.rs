@@ -628,7 +628,7 @@ impl SeatRow {
         put.text(self.listed.early_kept().as_deref());
         put.text(self.listed.lines_kept().as_deref());
         put.flag(Some(self.live));
-        put.costs(self.costs.as_ref());
+        put.costs(self.costs.as_deref());
         put.signed(self.started_ms());
         put.text(self.phase_key().as_deref());
         put.text(self.provider_key().as_deref());
@@ -687,8 +687,8 @@ impl SeatRow {
         put.int(self.items);
         let spent = put.seq(&self.spent);
         put.real(spent.copied());
-        put.meter(self.metered.as_ref());
-        let session = put.seq(&self.session);
+        put.meter(self.metered.as_deref());
+        let session = put.seq(&self.session).map(Box::as_ref);
         put.meter(session.map(|session| &session.meter));
         put.real(session.and_then(|session| session.cost));
         put.text(session.and_then(|session| session.id.as_deref()));
@@ -710,7 +710,7 @@ impl SeatRow {
         row.turn = take.turn()?;
         row.listed = take.listed()?;
         row.live = take.flag()??;
-        row.costs = take.costs()?;
+        row.costs = take.costs()?.map(Box::new);
         take.site(&mut row)?;
         let costed = row.costed();
         take.0.next().is_none().then_some(row).filter(|_| costed)
@@ -755,8 +755,10 @@ impl<I: Iterator<Item = Datum>> Take<I> {
         row.turns = self.int()?;
         row.items = self.int()?;
         row.spent = self.last(Self::spent)?;
-        row.metered = self.metered()?;
-        row.session = self.session()?;
+        row.metered = self.metered()?.map(Box::new);
+        row.session = self
+            .session()?
+            .map(|(seq, session)| (seq, Box::new(session)));
         row.transcript = self.last(Self::transcript)?;
         Some(())
     }

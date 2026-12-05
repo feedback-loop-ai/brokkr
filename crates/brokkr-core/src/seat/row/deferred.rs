@@ -276,11 +276,11 @@ impl SeatRow {
         if record.session {
             self.session = Some((
                 seq,
-                Session {
+                Box::new(Session {
                     meter: record.meter.clone(),
                     cost: record.cost,
                     id: record.session_id,
-                },
+                }),
             ));
         } else if record.finish_step && self.member != Member::Seat {
             self.finish = record.finish.map(|finish| (seq, finish));
@@ -299,7 +299,9 @@ impl SeatRow {
             return;
         }
         let metered = self.metered.take();
-        self.metered = Some(metered.map_or_else(|| meter.clone(), |metered| metered.and(&meter)));
+        self.metered = Some(Box::new(
+            metered.map_or_else(|| meter.clone(), |metered| metered.and(&meter)),
+        ));
         running.last_turn = Some(meter);
     }
 }

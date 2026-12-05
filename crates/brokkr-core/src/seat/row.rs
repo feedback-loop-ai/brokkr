@@ -215,13 +215,13 @@ pub struct SeatRow {
     spent: Last<f64>,
     /// Its turns' tokens summed, each message once by its participant's
     /// turns in journal order.
-    metered: Option<Meter>,
-    session: Last<Session>,
+    metered: Option<Box<Meter>>,
+    session: Last<Box<Session>>,
     transcript: Last<Transcript>,
     /// Its finished steps, its member's tag, its models and its early tags (`listed`).
     listed: listed::Listed,
     /// On a request's own row, its effect's accounting so far (`costed`).
-    costs: Option<super::costs::EffectAccounting>,
+    costs: Option<Box<super::costs::EffectAccounting>>,
     /// The site whose start opened the row, where one did: what makes a
     /// seat row a site and keeps two sites of one attempt apart (decision
     /// 0089 ruling 7).
@@ -595,7 +595,7 @@ fn latest<'a, T>(
 /// [`Metering`] states, each message once across its rows.
 fn usage(part: &[&SeatRow], session: Option<&Session>) -> Option<TokenUsage> {
     let session = session.map(|session| &session.meter);
-    let turns = || part.iter().filter_map(|row| row.metered.as_ref());
+    let turns = || part.iter().filter_map(|row| row.metered.as_deref());
     let by = Metering::of(turns(), session);
     let counted = turns().filter_map(|meter| meter.counted(by, false));
     sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
@@ -604,7 +604,7 @@ fn usage(part: &[&SeatRow], session: Option<&Session>) -> Option<TokenUsage> {
 /// A participant's own facts, from its rows and its request's effect.
 fn own(part: &[&SeatRow], effect: &Effect) -> SeatFacts {
     let row = part[0];
-    let session = latest(part, 0, |row| row.session.as_ref());
+    let session = latest(part, 0, |row| row.session.as_ref()).map(Box::as_ref);
     let carried = latest(part, effect.since, |row| row.carried.as_ref());
     let finish = latest(part, 0, |row| row.finish.as_ref());
     let outcome = match (carried, finish.map(|(pin, _)| pin)) {
