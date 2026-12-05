@@ -6,6 +6,18 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Changed
 
+- **Plaintext `postgres://` is restricted to local and private hosts** (#1516,
+  decision 0137): `brokkr-store-pg` now refuses non-private/non-local IP
+  literals, non-canonical `inet_aton` IPv4 spellings (integer, shorthand, octal,
+  and hex forms), trailing-dot hosts, and any hostname that resolves (in whole
+  or in part) outside loopback (`127.0.0.0/8`, `::1`), RFC 1918 private
+  (`10/8`, `172.16/12`, `192.168/16`), RFC 6598 shared (`100.64/10`), RFC 4193
+  unique-local (`fc00::/7`), or link-local (`169.254/16`, `fe80::/10`, with
+  RFC 6874 `%25<zone>` interface identifiers supported for link-local IPv6;
+  IPv4-mapped IPv6 `::ffff:0:0/96` is unwrapped against the IPv4 allowlist).
+  Query parameter `sslmode` is explicitly refused. Remote or public PostgreSQL
+  servers must be reached through a local TLS tunnel or proxy today (remote
+  multi-host access is planned via `https://` `HttpStore`, #1463).
 - **Antigravity CLI seats record the harness-echoed applied effort from their
   kept transcript** (#1324, decision 0035 rulings 3 and 6): after an
   Antigravity CLI turn whose `transcript.jsonl` is kept, the driver reads this
