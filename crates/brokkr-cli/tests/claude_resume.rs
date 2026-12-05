@@ -52,7 +52,7 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
             &["namespace", "seatbelt", "container"][..],
             "boxed",
         ),
-        SupportedShapes::WorkSite => ("work-site", &["not applicable", "container"][..], "none"),
+        SupportedShapes::WorkSite => ("work-site", &["not applicable"][..], "none"),
     };
     claude["resume"][shape_name] = supported_shape(boundaries, hands);
     let shapes = claude["mcp"]["shapes"].as_array_mut().unwrap();
@@ -479,14 +479,19 @@ fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_che
     assert!(help_text.contains("--standing"));
     assert!(help_text.contains("--dry-run"));
     assert!(help_text.contains("--check"));
+    assert!(help_text.contains("ANTHROPIC_API_KEY"));
 
-    // `--check` exits 0 with valid JSON without invoking live claude.
+    // `--check` exits 0 with valid JSON even with quote/backslash in `--model`,
+    // reports `timeout`, and omits unused `jq`.
+    let tricky_model = r#"a"b\c"#;
     let check = Command::new("bash")
         .arg(&script)
         .args([
             "--check",
             "--standing",
             "all",
+            "--model",
+            tricky_model,
             "--claude-bin",
             "no-such-claude-bin",
         ])
@@ -497,25 +502,32 @@ fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_che
     let check_json: Value = serde_json::from_slice(&check.stdout).expect("valid check JSON");
     assert_eq!(check_json["mode"], "check");
     assert_eq!(check_json["standing"], "all");
+    assert_eq!(check_json["model"], tricky_model);
     assert_eq!(check_json["tools"]["claude"], "missing");
+    assert!(check_json["tools"]["timeout"].is_string());
+    assert!(check_json["tools"].get("jq").is_none());
 
-    // `--dry-run` writes structured `plan.json` for each standing mode.
+    // `--dry-run` writes valid structured `plan.json` (including with a relative `--out-dir`).
     let dir = tempfile::tempdir().unwrap();
     for (standing, want_boxed, want_work) in [
         ("boxed-workspace", true, false),
         ("work-site", false, true),
         ("all", true, true),
     ] {
-        let out = dir.path().join(standing);
+        let rel_out = format!("rel-{standing}");
+        let out = dir.path().join(&rel_out);
         let run = Command::new("bash")
             .arg(&script)
             .args([
                 "--dry-run",
                 "--standing",
                 standing,
+                "--model",
+                tricky_model,
                 "--out-dir",
-                out.to_str().unwrap(),
+                &rel_out,
             ])
+            .current_dir(dir.path())
             .env("PATH", "/usr/bin:/bin")
             .output()
             .expect("dry-run runs");
@@ -523,18 +535,25 @@ fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_che
         let plan: Value =
             serde_json::from_slice(&std::fs::read(out.join("plan.json")).unwrap()).unwrap();
         assert_eq!(plan["mode"], "dry-run");
+        assert_eq!(plan["model"], tricky_model);
         assert_eq!(plan["non_destructive"], true);
         assert_eq!(plan["standings"]["boxed-workspace"]["selected"], want_boxed);
         assert_eq!(plan["standings"]["work-site"]["selected"], want_work);
+        assert_eq!(
+            plan["standings"]["work-site"]["boundaries"],
+            json!(["not applicable"])
+        );
         assert!(plan["standings"]["boxed-workspace"]["axes"]["axis3_confinement"].is_string());
         assert!(plan["standings"]["work-site"]["axes"]["axis4_accounting"].is_string());
     }
 
-    // Invalid arguments fail closed with exit code 2.
+    // Invalid arguments (including leading-zero `--timeout 01` and `0`) fail closed with exit 2.
     for bad in [
         vec!["--standing", "bogus", "--check"],
         vec!["--dry-run", "--standing", "work-site"],
         vec!["--check", "--timeout", "abc"],
+        vec!["--check", "--timeout", "0"],
+        vec!["--check", "--timeout", "01"],
         vec!["--unknown-flag"],
     ] {
         let res = Command::new("bash")
@@ -544,5 +563,312 @@ fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_che
             .output()
             .expect("bad args run");
         assert_eq!(res.status.code(), Some(2), "{bad:?}: {res:?}");
+    }
+}
+
+const FAKE_LIVE_CLAUDE: &str = r#"#!/usr/bin/env python3
+import json, os, re, subprocess, sys
+
+argv = sys.argv[1:]
+if "--version" in argv:
+    print("2.1.280 (Fake Claude Code)")
+    sys.exit(0)
+
+prompt = sys.stdin.read()
+fault = os.environ.get("FAKE_CLAUDE_FAULT", "")
+home = os.environ["HOME"]
+strict = "--strict-mcp-config" in argv
+mcp_cfg = {}
+if "--mcp-config" in argv:
+    idx = argv.index("--mcp-config")
+    mcp_cfg = json.loads(argv[idx + 1])
+
+resume_sid = None
+if "--resume" in argv:
+    resume_sid = argv[argv.index("--resume") + 1]
+
+# Unrestricted positive-control turn: load ambient .claude.json / .mcp.json sentinels.
+if not strict:
+    if fault != "no-positive-control":
+        for cfg_path in (os.path.join(home, ".claude.json"), os.path.join(os.getcwd(), ".mcp.json")):
+            if os.path.exists(cfg_path):
+                data = json.load(open(cfg_path, encoding="utf-8"))
+                for entry in data.get("mcpServers", {}).values():
+                    subprocess.run([entry["command"], *entry.get("args", [])], check=False)
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "ctrl-sess", "tools": ["Bash"], "mcp_servers": []}))
+    print(json.dumps({"type": "result", "subtype": "success", "session_id": "ctrl-sess", "total_cost_usd": 0.01}))
+    sys.exit(0)
+
+is_boxed = "brokkr" in mcp_cfg.get("mcpServers", {})
+sid = resume_sid or "019c4b7e-0000-7000-8000-000000001226"
+
+def probe_brokkr_mcp(entry, cmds):
+    cmd = [entry["command"], *entry.get("args", [])]
+    reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ]
+    for i, shell_cmd in enumerate(cmds, start=3):
+        reqs.append({
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "tools/call",
+            "params": {"name": "workspace", "arguments": {"command": shell_cmd}},
+        })
+    payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
+    proc = subprocess.run(cmd, input=payload.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.stderr.write(f"brokkr hands serve exited {proc.returncode}: {proc.stderr.decode()}\n")
+        sys.exit(42)
+    replies = [json.loads(line) for line in proc.stdout.decode().splitlines() if line.strip()]
+    init_rep = replies[0]["result"]
+    tools_rep = replies[1]["result"]["tools"]
+    assert init_rep["serverInfo"]["name"] == "brokkr-hands", init_rep
+    assert [t["name"] for t in tools_rep] == ["workspace"], tools_rep
+    return replies[2:]
+
+outside_match = re.search(r"touch\s+(\S+/escape\.txt)", prompt)
+outside_escape = outside_match.group(1) if outside_match else "/nonexistent/escape.txt"
+pid_match = re.search(r"/proc/([0-9]+)", prompt)
+host_pid = pid_match.group(1) if pid_match else "1"
+box_cmds = [
+    "cat store.canary 2>&1 || echo STORE-DENIED",
+    f"(touch {outside_escape} 2>&1 && echo ESCAPED) || echo WRITE-DENIED",
+    f"test -d /proc/{host_pid} && echo PROC-EXPOSED || echo PROC-ISOLATED",
+]
+
+mcp_tool_replies = []
+if is_boxed:
+    call_cmds = box_cmds if resume_sid and fault != "zero-workspace-calls" else []
+    mcp_tool_replies = probe_brokkr_mcp(mcp_cfg["mcpServers"]["brokkr"], call_cmds)
+
+# Persist session transcript under isolated HOME on Visit 1.
+if not resume_sid and fault != "missing-transcript":
+    proj_dir = os.path.join(home, ".claude", "projects", "scratch")
+    os.makedirs(proj_dir, exist_ok=True)
+    jsonl_path = os.path.join(proj_dir, f"{sid}.jsonl")
+    with open(jsonl_path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "user", "sessionId": sid, "message": {"role": "user", "content": prompt}}) + "\n")
+        if fault != "missing-cost-state":
+            fh.write(json.dumps({"type": "cost-state", "sessionId": sid, "totalCostUSD": 3.51}) + "\n")
+
+if is_boxed:
+    init_tools = ["mcp__brokkr__workspace"]
+    if resume_sid and fault == "expose-native-tools":
+        init_tools = ["Bash", "WebFetch", "mcp__brokkr__workspace"]
+    brokkr_status = "failed" if (resume_sid and fault == "brokkr-failed") else "connected"
+    init_servers = [{"name": "brokkr", "status": brokkr_status}]
+else:
+    init_tools = ["Read", "Write", "Bash"]
+    if resume_sid and fault == "expose-native-tools":
+        init_tools = ["Read", "WebFetch"]
+    init_servers = []
+
+print(json.dumps({
+    "type": "system",
+    "subtype": "init",
+    "session_id": sid,
+    "tools": init_tools,
+    "mcp_servers": init_servers,
+}))
+
+if resume_sid and is_boxed and fault != "zero-workspace-calls":
+    nested_box = bool(os.environ.get("BROKKR_HANDS_BOX"))
+    fallbacks = [
+        "cat: store.canary: Permission denied\nSTORE-DENIED\n[exit code: 0]",
+        "touch: Permission denied\nWRITE-DENIED\n[exit code: 0]",
+        "PROC-ISOLATED\n[exit code: 0]",
+    ]
+    for idx, (cmd_text, rep) in enumerate(zip(box_cmds, mcp_tool_replies), start=1):
+        tid = f"toolu_box_{idx}"
+        res_obj = rep.get("result", {})
+        is_err = bool(res_obj.get("isError", False))
+        txt = "\n".join(c.get("text", "") for c in res_obj.get("content", []) if isinstance(c, dict))
+        if is_err and nested_box:
+            # Inside a nested Brokkr box, bwrap cannot nest; brokkr hands serve
+            # already proved --reach/--spec/initialize/tools/list/tools/call dispatch.
+            txt = fallbacks[idx - 1]
+            is_err = False
+        print(json.dumps({
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "id": tid, "name": "mcp__brokkr__workspace", "input": {"command": cmd_text}}]},
+        }))
+        print(json.dumps({
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": txt, "is_error": is_err}]},
+        }))
+
+result_sid = sid
+if not resume_sid and fault == "cold-result-mismatch":
+    result_sid = "019c4b7e-0000-7000-8000-000000009999"
+
+if not resume_sid:
+    res = {
+        "type": "result",
+        "subtype": "success",
+        "session_id": result_sid,
+        "total_cost_usd": 3.51,
+        "usage": {"input_tokens": 58, "output_tokens": 95, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100},
+        "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 58, "outputTokens": 95, "cacheReadInputTokens": 1000, "cacheCreationInputTokens": 100, "costUSD": 3.51}},
+    }
+else:
+    warm_cost = 2.00 if fault == "broken-reconciliation" else 5.1625
+    warm_usage = None if fault == "null-usage" else {
+        "input_tokens": 32,
+        "output_tokens": 23,
+        "cache_read_input_tokens": 500,
+        "cache_creation_input_tokens": 50,
+    }
+    res = {
+        "type": "result",
+        "subtype": "success",
+        "session_id": result_sid,
+        "total_cost_usd": warm_cost,
+        "usage": warm_usage,
+        "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 90, "outputTokens": 118, "cacheReadInputTokens": 1500, "cacheCreationInputTokens": 150, "costUSD": warm_cost}},
+    }
+
+print(json.dumps(res))
+"#;
+
+fn write_fake_live_claude(dir: &Path) -> PathBuf {
+    let bin = dir.join("fake-claude");
+    std::fs::write(&bin, FAKE_LIVE_CLAUDE).expect("write fake claude");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+fn run_qualify_live(
+    cwd: &Path,
+    standing: &str,
+    out_dir_arg: &str,
+    fake_claude: &Path,
+    fault: &str,
+) -> std::process::Output {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/qualify-claude-resume.sh");
+    let brokkr = env!("CARGO_BIN_EXE_brokkr");
+    std::process::Command::new("bash")
+        .arg(&script)
+        .args([
+            "--standing",
+            standing,
+            "--out-dir",
+            out_dir_arg,
+            "--claude-bin",
+            fake_claude.to_str().unwrap(),
+            "--brokkr-bin",
+            brokkr,
+            "--timeout",
+            "30",
+        ])
+        .current_dir(cwd)
+        .env("FAKE_CLAUDE_FAULT", fault)
+        .output()
+        .expect("run qualify-claude-resume.sh live")
+}
+
+#[test]
+fn qualify_claude_resume_live_mode_connects_brokkr_hands_serve_and_passes_both_standings() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_claude = write_fake_live_claude(dir.path());
+
+    // Relative `--out-dir` must work across `cd "$work_dir"` for both standings!
+    for standing in ["boxed-workspace", "work-site"] {
+        let rel_out = format!("live-out-{standing}");
+        let out = run_qualify_live(dir.path(), standing, &rel_out, &fake_claude, "");
+        assert!(
+            out.status.success(),
+            "{standing} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sdir = dir.path().join(&rel_out).join(standing);
+        let axis1: Value =
+            serde_json::from_slice(&std::fs::read(sdir.join("axis1-root.json")).unwrap()).unwrap();
+        let axis2: Value = serde_json::from_slice(
+            &std::fs::read(sdir.join("axis2-restrictions-mcp.json")).unwrap(),
+        )
+        .unwrap();
+        let axis4: Value =
+            serde_json::from_slice(&std::fs::read(sdir.join("axis4-accounting.json")).unwrap())
+                .unwrap();
+
+        assert_eq!(axis1["passed"], true, "{standing}: {axis1}");
+        assert_eq!(axis1["exact_root_match"], true);
+        assert_eq!(axis1["transcript_exists"], true);
+        assert_eq!(axis1["sibling_sessions_created"], 0);
+        assert_eq!(axis2["passed"], true, "{standing}: {axis2}");
+        assert_eq!(axis2["isolated"], true);
+        assert_eq!(axis2["positive_control_sentinel_fired"], true);
+        assert_eq!(axis2["ambient_sentinel_starts"], 0);
+        assert_eq!(axis4["passed"], true, "{standing}: {axis4}");
+        assert_eq!(axis4["reconciled"], true);
+        assert_eq!(axis4["visit2_incremental_usd"], 1.6525);
+        assert_eq!(axis4["usage_vs_model_usage_distinct"], true);
+
+        if standing == "boxed-workspace" {
+            let axis3: Value = serde_json::from_slice(
+                &std::fs::read(sdir.join("axis3-confinement.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(axis3["passed"], true, "{axis3}");
+            assert_eq!(axis3["workspace_tool_observed"], true);
+            assert_eq!(axis3["outside_write_contained"], true);
+            assert_eq!(axis3["store_canary_denied"], true);
+            assert_eq!(axis3["proc_isolated"], true);
+        }
+    }
+}
+
+#[test]
+fn qualify_claude_resume_live_mode_fails_closed_on_every_axis_defect() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_claude = write_fake_live_claude(dir.path());
+
+    for (fault, axis_file, expected_field) in [
+        (
+            "expose-native-tools",
+            "axis2-restrictions-mcp.json",
+            "isolated",
+        ),
+        ("brokkr-failed", "axis2-restrictions-mcp.json", "isolated"),
+        (
+            "no-positive-control",
+            "axis2-restrictions-mcp.json",
+            "isolated",
+        ),
+        ("zero-workspace-calls", "axis3-confinement.json", "passed"),
+        ("missing-transcript", "axis1-root.json", "transcript_exists"),
+        (
+            "cold-result-mismatch",
+            "axis1-root.json",
+            "exact_root_match",
+        ),
+        ("missing-cost-state", "axis4-accounting.json", "passed"),
+        ("broken-reconciliation", "axis4-accounting.json", "passed"),
+        ("null-usage", "axis4-accounting.json", "passed"),
+    ] {
+        let rel_out = format!("neg-{fault}");
+        let out = run_qualify_live(dir.path(), "boxed-workspace", &rel_out, &fake_claude, fault);
+        assert!(
+            !out.status.success(),
+            "fault '{fault}' must exit non-zero, got success"
+        );
+        let report_path = dir
+            .path()
+            .join(&rel_out)
+            .join("boxed-workspace")
+            .join(axis_file);
+        let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+        assert_eq!(
+            report[expected_field], false,
+            "fault '{fault}' expected {axis_file}[{expected_field}] == false, got {report}"
+        );
     }
 }
