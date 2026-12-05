@@ -4,6 +4,7 @@ Status: accepted (operator ruled in chat, 2026-09-25; epic #330, issue #331). Ru
 Date: 2026-09-25
 
 Built: partial (#330) — the gates stand; the code-health epic carries the debt they baseline
+Amended by: 0135
 
 ## Context
 

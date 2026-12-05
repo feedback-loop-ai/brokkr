@@ -51,9 +51,14 @@ the authority, and a finding it would catch is the gate's.
   the operator's 2026-09-26 ruling: a function may reach the higher of 15
   and its baseline, so a new function stays within 15, an existing one may
   change freely up to 15, and one already over 15 may only shrink.
-  Production files stay within 800 lines and test files within 2,000, and a
-  file already over may not grow. Add no new `jscpd` clone in production
-  code, test code or data. `quality/` holds the measured baseline. Today's
+  Production files stay within 800 code lines and test files within 2,000 code
+  lines (excluding comments and blank lines; proposed decision 0135), and a
+  file already over may not grow. Never trim doc comments or compress
+  identifiers to clear a file-size ceiling. When a file grows past its ceiling,
+  split along a cohesive responsibility and state-owning boundary (giving the
+  new module its own type, invariants, or clean seam), never by mechanically
+  slicing one type's `impl Foo` blocks across sibling files. Add no new
+  `jscpd` clone in production code, test code or data. `quality/` holds the measured baseline. Today's
   offenders carry `#[allow(clippy::…)]`, and #337 converts them to
   `#[expect(clippy::…, reason = "…")]`. Add a suppression only by a ruling,
   and remove it when you fix the function. A new suppression is
@@ -104,7 +109,10 @@ number:
   within one module.
 - **medium:** an untyped vocabulary that crosses crates, recipe or agent data
   copied instead of extended, a fact derived a second time on another surface,
-  an error matched by its text, or a new test that cannot fail.
+  an error matched by its text, a new test that cannot fail, doc comments
+  trimmed to clear a file-size ceiling, or a god-struct's `impl` blocks
+  scattered mechanically across files instead of split along a cohesive
+  responsibility and state-owning boundary.
 - **high or above:** any violation that hides a fail-open path or weakens a
   refusal. It is carried as a security finding.
 

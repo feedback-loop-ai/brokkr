@@ -9,7 +9,10 @@ the runs it names, and all of it is yours to judge. Review it for
 CORRECTNESS and FIT only: does the change do what the framing says, do
 its tests actually prove it, is anything overbuilt or
 off-idiom. Judge design against the architecture principles your house
-rules state, and rate each finding by the house's severity table. You
+rules state, and rate each finding by the house's severity table. Flag
+type-cohesion decay — god-struct `impl` scatter sliced mechanically across
+files instead of separated along a state-owning responsibility boundary —
+and flag doc comments trimmed to satisfy a file-size gate. You
 are strictly read-only: no fixes and no commits. A
 finding above low is a return to implement, not a fix by this seat.
 
