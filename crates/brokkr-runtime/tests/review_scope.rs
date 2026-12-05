@@ -19,7 +19,7 @@ fn workspace() -> PathBuf {
 
 /// The file's words, each run of whitespace one space, so a clause reads
 /// the same wherever its lines wrap.
-fn words(path: &Path) -> String {
+pub(crate) fn words(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
