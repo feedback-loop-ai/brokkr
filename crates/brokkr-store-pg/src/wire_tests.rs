@@ -1822,6 +1822,11 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
             "[fe80::1%25lan%2B1]",
         ),
         ("[fe80::1%25lo%25x]", "fe80::1%lo%x", "[fe80::1%25lo%25x]"),
+        (
+            "[fe80::1%25eth%C3%A9]",
+            "fe80::1%ethé",
+            "[fe80::1%25eth%C3%A9]",
+        ),
         ("[febf::1%25en0]", "febf::1%en0", "[febf::1%25en0]"),
     ] {
         let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
@@ -1888,6 +1893,16 @@ fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
         ("[fe80::1%25lan%2Z]", ERR_IPV6_ZONE_INVALID, None),
         ("[fe80::1%25lan%2]", ERR_IPV6_ZONE_INVALID, None),
         ("[fe80::1%25lan+1]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25ethé]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lo%0A]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lo%1B]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lo%7F]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lo%C2%85]", ERR_IPV6_ZONE_INVALID, None),
+        (
+            "[fe80::1%25lan%FF]",
+            "invalid UTF-8 in percent-escape",
+            Some("invalid postgres url: invalid UTF-8 in percent-escape"),
+        ),
         ("[2001:4860:4860::8888%25lo]", ERR_HOST_NOT_PRIVATE, None),
         ("[::ffff:8.8.8.8%25lo]", ERR_HOST_NOT_PRIVATE, None),
         (
@@ -1917,6 +1932,7 @@ fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
         ("::1%lo", ERR_IPV6_ZONE_LINK_LOCAL_ONLY),
         ("fe80::1%", ERR_IPV6_ZONE_INVALID),
         ("fe80::1%lo\0", ERR_IPV6_ZONE_INVALID),
+        ("fe80::1%lo\n", ERR_IPV6_ZONE_INVALID),
     ] {
         assert_mutated_host_refused(&base, bad_host, expected);
     }
@@ -1924,48 +1940,43 @@ fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
 
 #[test]
 fn wire_bounds_empty_resolution_host_diagnostic() {
-    let short_err =
-        connect_first_reachable(&[], "empty.invalid", Duration::from_millis(50)).unwrap_err();
-    assert_eq!(
-        short_err.to_string(),
-        "postgres protocol: could not resolve host 'empty.invalid'",
-    );
-
     let exact_128 = "a".repeat(128);
-    let exact_err =
-        connect_first_reachable(&[], &exact_128, Duration::from_millis(50)).unwrap_err();
-    assert_eq!(
-        exact_err.to_string(),
-        format!("postgres protocol: could not resolve host '{exact_128}'"),
-    );
-
-    let over_129 = "a".repeat(129);
-    let over_err = connect_first_reachable(&[], &over_129, Duration::from_millis(50)).unwrap_err();
-    assert_eq!(
-        over_err.to_string(),
-        format!("postgres protocol: could not resolve host '{exact_128}...(truncated, 129 bytes)'"),
-    );
-
-    let long_ascii = "a".repeat(4096);
-    let long_err =
-        connect_first_reachable(&[], &long_ascii, Duration::from_millis(50)).unwrap_err();
-    assert!(matches!(long_err, PgError::Protocol(_)));
-    assert_eq!(
-        long_err.to_string(),
-        format!(
-            "postgres protocol: could not resolve host '{exact_128}...(truncated, 4096 bytes)'"
-        ),
-    );
-
     // 1 ASCII byte + 63 two-byte 'é' = 127 bytes; byte 128 splits the 64th 'é'.
     let long_utf8 = format!("a{}", "é".repeat(100));
-    let utf8_err = connect_first_reachable(&[], &long_utf8, Duration::from_millis(50)).unwrap_err();
-    assert_eq!(
-        utf8_err.to_string(),
-        format!(
-            "postgres protocol: could not resolve host 'a{}...(truncated, {} bytes)'",
-            "é".repeat(63),
-            long_utf8.len(),
+    let long_ctrl = format!("{}\n{}", "a".repeat(120), "b".repeat(20));
+    for (host, expected_shown) in [
+        ("empty.invalid".to_string(), "empty.invalid".to_string()),
+        (exact_128.clone(), exact_128.clone()),
+        (
+            "a".repeat(129),
+            format!("{exact_128}...(truncated, 129 bytes)"),
         ),
-    );
+        (
+            "a".repeat(4096),
+            format!("{exact_128}...(truncated, 4096 bytes)"),
+        ),
+        (
+            long_utf8.clone(),
+            format!(
+                "a{}...(truncated, {} bytes)",
+                "é".repeat(63),
+                long_utf8.len()
+            ),
+        ),
+        (
+            "bad\nhost\r\x1b".to_string(),
+            "bad\\nhost\\r\\u{1b}".to_string(),
+        ),
+        (
+            long_ctrl,
+            format!("{}\\nbbbbbbb...(truncated, 141 bytes)", "a".repeat(120)),
+        ),
+    ] {
+        let err = connect_first_reachable(&[], &host, Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(err, PgError::Protocol(_)));
+        assert_eq!(
+            err.to_string(),
+            format!("postgres protocol: could not resolve host '{expected_shown}'"),
+        );
+    }
 }

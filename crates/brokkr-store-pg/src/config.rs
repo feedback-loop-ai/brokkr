@@ -96,7 +96,8 @@ impl PgConfig {
     /// non-IPv6 bracketed hosts, non-private/non-local IP literals,
     /// non-canonical `inet_aton` IPv4 spellings, trailing-dot hosts,
     /// malformed or non-link-local IPv6 zone identifiers (link-local
-    /// `fe80::/10` accepts RFC 6874 `%25<zone>`), `sslmode`, or unknown query
+    /// `fe80::/10` accepts RFC 6874 `%25<zone>` decoding to non-empty UTF-8
+    /// without control characters), `sslmode`, or unknown query
     /// parameters (decision 0134).
     pub fn parse(url: &str) -> Result<Self, PgError> {
         if url.as_bytes().contains(&0) {
@@ -319,32 +320,6 @@ fn is_rfc3986_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
 
-/// Validate RFC 6874 `ZoneID = 1*( unreserved / pct-encoded )` on the raw
-/// percent-encoded slice before decoding.
-fn is_valid_ipv6_zone_id(raw_zone: &str) -> bool {
-    let bytes = raw_zone.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let Some([hi, lo]) = bytes.get(i + 1..i + 3) else {
-                return false;
-            };
-            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
-                return false;
-            }
-            i += 3;
-        } else if is_rfc3986_unreserved(bytes[i]) {
-            i += 1;
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
 fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
     let v6 = addr_part
         .parse::<Ipv6Addr>()
@@ -355,7 +330,7 @@ fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
     if !v6.is_unicast_link_local() {
         return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_LINK_LOCAL_ONLY));
     }
-    if zone.is_empty() || zone.as_bytes().contains(&0) {
+    if zone.is_empty() || zone.chars().any(char::is_control) {
         return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
     }
     Ok(())
@@ -394,10 +369,7 @@ fn parse_bracketed_ipv6_host(bracketed: &str) -> Result<String, PgError> {
         let raw_zone = after_pct
             .strip_prefix("25")
             .ok_or(PgError::InvalidUrl(ERR_IPV6_ZONE_ESCAPE))?;
-        if !is_valid_ipv6_zone_id(raw_zone) {
-            return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
-        }
-        let zone = decode_cstr_component(raw_zone)?;
+        let zone = decode_percent(raw_zone, PercentDecodeMode::Ipv6Zone)?;
         format!("{addr_part}%{zone}")
     } else {
         bracketed
@@ -514,16 +486,32 @@ fn percent_encode_component(raw: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
+enum PercentDecodeMode {
+    Component,
+    Ipv6Zone,
+}
+
 fn decode_cstr_component(raw: &str) -> Result<String, PgError> {
+    decode_percent(raw, PercentDecodeMode::Component)
+}
+
+fn decode_percent(raw: &str, mode: PercentDecodeMode) -> Result<String, PgError> {
+    let (hex_err, unreserved_only) = match mode {
+        PercentDecodeMode::Component => ("invalid percent-encoding", false),
+        PercentDecodeMode::Ipv6Zone => (ERR_IPV6_ZONE_INVALID, true),
+    };
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hi = hex_nibble(bytes.get(i + 1).copied())?;
-            let lo = hex_nibble(bytes.get(i + 2).copied())?;
+            let hi = hex_nibble(bytes.get(i + 1).copied(), hex_err)?;
+            let lo = hex_nibble(bytes.get(i + 2).copied(), hex_err)?;
             out.push((hi << 4) | lo);
             i += 3;
+        } else if unreserved_only && !is_rfc3986_unreserved(bytes[i]) {
+            return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
         } else {
             out.push(bytes[i]);
             i += 1;
@@ -537,11 +525,11 @@ fn decode_cstr_component(raw: &str) -> Result<String, PgError> {
     String::from_utf8(out).map_err(|_| PgError::InvalidUrl("invalid UTF-8 in percent-escape"))
 }
 
-fn hex_nibble(byte: Option<u8>) -> Result<u8, PgError> {
+fn hex_nibble(byte: Option<u8>, err: &'static str) -> Result<u8, PgError> {
     match byte {
         Some(b'0'..=b'9') => Ok(byte.unwrap() - b'0'),
         Some(b'a'..=b'f') => Ok(byte.unwrap() - b'a' + 10),
         Some(b'A'..=b'F') => Ok(byte.unwrap() - b'A' + 10),
-        _ => Err(PgError::InvalidUrl("invalid percent-encoding")),
+        _ => Err(PgError::InvalidUrl(err)),
     }
 }

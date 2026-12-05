@@ -650,15 +650,31 @@ pub(crate) fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<(), PgErro
 
 const MAX_DIAGNOSTIC_HOST_BYTES: usize = 128;
 
+fn escape_diagnostic_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn bounded_diagnostic_host(host: &str) -> String {
     if host.len() <= MAX_DIAGNOSTIC_HOST_BYTES {
-        return host.to_string();
+        return escape_diagnostic_controls(host);
     }
     let mut end = MAX_DIAGNOSTIC_HOST_BYTES;
     while !host.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}...(truncated, {} bytes)", &host[..end], host.len())
+    format!(
+        "{}...(truncated, {} bytes)",
+        escape_diagnostic_controls(&host[..end]),
+        host.len()
+    )
 }
 
 pub(crate) fn connect_first_reachable(

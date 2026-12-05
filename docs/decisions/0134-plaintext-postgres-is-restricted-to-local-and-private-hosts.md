@@ -32,10 +32,12 @@ plaintext PostgreSQL port across the public Internet.
    - IPv6 loopback (`::1`, RFC 4291),
    - IPv6 unique-local addresses (RFC 4193: `fc00::/7`),
    - IPv6 unicast link-local addresses (RFC 4291: `fe80::/10`), including
-     RFC 6874 `%25<zone>` interface zone identifiers in URLs (decoded to
-     `<addr>%<zone>` for OS `ToSocketAddrs` resolution and re-encoded as `%25`
-     in redacted/hint URLs; zone identifiers are refused for non-link-local
-     addresses).
+     RFC 6874 `%25<zone>` interface zone identifiers in URLs whose
+     percent-decoded value is non-empty valid UTF-8 free of control characters
+     (decoded to `<addr>%<zone>` for OS `ToSocketAddrs` resolution — which
+     takes a UTF-8 `(&str, u16)` host — and re-encoded as `%25` in
+     redacted/hint URLs; non-UTF-8 pct-encoded octets, control characters, and
+     zone identifiers on non-link-local addresses are refused fail-closed).
 
    IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are unwrapped and judged against
    the IPv4 allowlist so a public or unspecified IPv4 address cannot bypass the
@@ -65,4 +67,5 @@ plaintext PostgreSQL port across the public Internet.
    `https://` `HttpStore` (#1463) for remote/public multi-host access. All host
    and `sslmode` refusal errors return `PgError::InvalidUrl` with static
    diagnostic text and never echo passwords or raw credentials from the URL;
-   empty-resolution protocol diagnostics bound the echoed host string.
+   empty-resolution protocol diagnostics bound the echoed host string and
+   escape control characters.
