@@ -1296,6 +1296,38 @@ and compose pins rather than guessing them. A loader older than decision
 adapter and its measured pins together. Declaring a notice qualifies no
 resume: codex's `work-site` identity stays at the measured 0.154.0.
 
+### Claude session resumption standings
+
+`brokkr driver claude` resolves a work seat's `(boundary, hands)` standing
+against one shared table (`CLAUDE_REJOIN_STANDINGS` in
+`brokkr_protocol::adapter_data`):
+
+| Standing `(boundary, hands)` | Resume shape | Launch hands binding |
+|---|---|---|
+| `("namespace", "boxed")`, `("seatbelt", "boxed")`, `("container", "boxed")` | `boxed-workspace` | Must run sealed boxed hands under that exact boundary |
+| `("not applicable", "none")`, `("container", "none")` | `work-site` | Must run unboxed (`hands: "none"`) |
+
+`adapters/claude.json` and the `brokkr init` scaffold declare both
+`resume.boxed-workspace` and `resume.work-site` at `status: "unmeasured"`. Any
+unlisted standing, cross-standing borrow, standing-to-hands mismatch, or
+missing MCP resume row declines cold with `restrictions-unavailable` (or
+`unsupported-resume` when the assessment or paired shape is absent or
+unmeasured). Gate-class seats never receive a resume offer (decision 0042 R2).
+`lanetally` stays on `wrapper-work-site` unchanged.
+
+To capture the four Decision 0056 qualification axes against an installed host
+`claude` CLI without mutating tracked repository files, run
+`scripts/qualify-claude-resume.sh`:
+
+```sh
+# Validate arguments and write a dry-run qualification plan (no live calls):
+scripts/qualify-claude-resume.sh --dry-run --standing all --out-dir /tmp/claude-qual-plan
+
+# Live host qualification for one or both standings:
+scripts/qualify-claude-resume.sh --standing boxed-workspace --out-dir /tmp/claude-qual
+scripts/qualify-claude-resume.sh --standing work-site --out-dir /tmp/claude-qual
+```
+
 ### `hands.harness`
 
 ```json
