@@ -513,16 +513,13 @@ fn a_mask_that_names_no_one_file_refuses_at_parse() {
         let raw = json!({"kind": "workspace", "binds": [
             {"path": "/tmp/x", "mode": "ro", "mask": [name]}
         ]});
+        let refusal = HandsSpec::parse(&raw).unwrap_err();
         assert_eq!(
-            HandsSpec::checked(&raw),
-            Err(crate::hands::SpecRefusal::Bind(expected.clone())),
+            refusal,
+            crate::hands::SpecRefusal::Bind(expected.clone()),
             "{name}"
         );
-        assert_eq!(
-            HandsSpec::parse(&raw).unwrap_err(),
-            expected.to_string(),
-            "{name}"
-        );
+        assert_eq!(refusal.to_string(), expected.to_string(), "{name}");
     }
 }
 

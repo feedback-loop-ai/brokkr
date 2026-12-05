@@ -49,6 +49,11 @@ pub enum LibraryError {
     Invalid(String),
     #[error("{0}")]
     Charter(super::charter_data::CharterRefusal),
+    #[error("{what} 'hands': {problem}")]
+    Hands {
+        what: String,
+        problem: brokkr_protocol::hands_data::SpecRefusal,
+    },
     #[error("agent library io: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -123,7 +128,7 @@ fn refuse_secret_stores(root: &Path, kind: &str) -> Result<(), LibraryError> {
 /// lenient value, for `adapter::invocation` to refuse in its own words.
 fn json_of(bytes: &[u8], path: &Path) -> Result<(Value, Option<String>), LibraryError> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string());
-    match text.and_then(brokkr_core::canonical::parse_strict) {
+    match text.and_then(|s| brokkr_core::canonical::parse_strict(s).map_err(|e| e.to_string())) {
         Ok(source) => Ok((source, None)),
         Err(problem) => serde_json::from_slice(bytes)
             .map(|lenient| (lenient, Some(problem)))
@@ -401,7 +406,7 @@ impl Library {
 
     /// [`Library::scan`], each problem as typed as the loader refused it.
     fn checked(root: &Path) -> Result<(Library, Vec<LibraryError>), LibraryError> {
-        use LibraryError::{Charter, Invalid};
+        use LibraryError::{Charter, Hands, Invalid};
         let root = root
             .canonicalize()
             .map_err(|e| Invalid(format!("agent library {}: {e}", root.display())))?;
@@ -409,7 +414,7 @@ impl Library {
         for (name, path) in definition_files(&root, "agent library")? {
             match parse_agent(&root, &name, &path) {
                 Ok(agent) => _ = agents.insert(name, agent),
-                Err(problem @ (Invalid(_) | Charter(_))) => problems.push(problem),
+                Err(problem @ (Invalid(_) | Charter(_) | Hands { .. })) => problems.push(problem),
                 Err(other) => return Err(other),
             }
         }

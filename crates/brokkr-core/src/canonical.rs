@@ -114,10 +114,8 @@ impl<'de> serde::Deserialize<'de> for Strict {
 
 /// Parse JSON text, refusing a key written twice in one object. The error
 /// is `serde_json`'s own words, position included.
-pub fn parse_strict(text: &str) -> Result<Value, String> {
-    serde_json::from_str::<Strict>(text)
-        .map(|Strict(value)| value)
-        .map_err(|error| error.to_string())
+pub fn parse_strict(text: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str::<Strict>(text).map(|Strict(value)| value)
 }
 
 #[cfg(test)]

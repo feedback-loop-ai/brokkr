@@ -28,10 +28,14 @@ pub use config::Bound;
 pub use config::{carried, isolation, isolation_options, pinned, rendered, Pins, Unisolated};
 pub(crate) use config::{feature, profile};
 pub use inline::{judge_inline_codex_command, judge_inline_codex_launch};
-pub use managed::{managed_patterns, managed_separator};
+pub use launch_refusal::{LaunchSettingRefusal, SettingRefusal};
+pub use managed::{
+    managed_patterns, managed_separator, ManagedPatternRefusal, ManagedSeparatorRefusal,
+};
 
 mod config;
 mod inline;
+mod launch_refusal;
 mod managed;
 
 /// How many argv tokens one option's value occupies.
@@ -168,7 +172,7 @@ impl Node {
     /// meaning is refused with its fixed cause rather than read as inert.
     /// A session selector, DSH's route overlay, a switch and inert data do
     /// not; each has its own fence.
-    pub fn bears_capability(&self) -> Result<bool, &'static str> {
+    pub fn bears_capability(&self) -> Result<bool, SettingRefusal> {
         match self.spec.effect {
             Effect::List(_) | Effect::Load | Effect::Control(_) => Ok(true),
             Effect::Config => {
@@ -1133,24 +1137,19 @@ fn key_parts(key: &str) -> Option<Vec<&str>> {
 /// malformed one and an assignment without a value refuse, so no
 /// unclassified configuration passes through as opaque data. The cause
 /// never echoes the key or the value.
-pub fn setting(assignment: &str) -> Result<Setting, &'static str> {
-    let (parts, value) = assignment_parts(assignment)?;
+pub fn setting(assignment: &str) -> Result<Setting, SettingRefusal> {
+    let (parts, value) = assignment_parts(assignment).map_err(SettingRefusal::from_assignment)?;
     if let Some(table) = CAPABILITY_TABLES.iter().find(|table| **table == parts[0]) {
         return Ok(Setting::Capability(table));
     }
     if parts != [EFFORT_KEY] {
-        return Err(UNCLASSIFIED);
+        return Err(SettingRefusal::Unclassified);
     }
     match EFFORT_LEVELS.contains(&unquoted(value)) {
         true => Ok(Setting::Inert(EFFORT_KEY)),
-        false => Err(EFFORT),
+        false => Err(SettingRefusal::EffortOutOfBounds),
     }
 }
-
-const UNCLASSIFIED: &str = "assigns a key no bounded meaning is modelled for, so it is refused \
-                            rather than passed through as opaque configuration";
-const EFFORT: &str = "assigns 'model_reasoning_effort' a value outside its bounded levels \
-                      (none, minimal, low, medium, high, xhigh, max)";
 
 /// A value with one matching pair of surrounding quotes removed.
 fn unquoted(value: &str) -> &str {
@@ -1205,16 +1204,6 @@ pub const LAUNCH_SETTINGS: [Admitted; 2] = [
     },
 ];
 
-/// Why an assignment whose key is not spelled canonically is refused
-/// (rebuild unit 5d-fix-c2).
-const NONCANONICAL: &str = "assigns through a key not spelled canonically: the harness splits an \
-                            assignment at its first '=', trims it and splits the key at every \
-                            '.', reading a quote or an escape as part of the name (codex-cli \
-                            rust-v0.154.0, codex-rs/utils/cli/src/config_override.rs and \
-                            codex-rs/config/src/overrides.rs), so only dot-separated bare names \
-                            of ASCII letters, digits, '_' and '-', with nothing around the '=', \
-                            are read as the key they spell";
-
 /// Whether a key is spelled canonically, exactly as the allowlist spells its
 /// keys (rebuild unit 5d-fix-c2): dot-separated bare names of ASCII
 /// letters, digits, `_` and `-`, with no quote, whitespace or escape. This
@@ -1243,32 +1232,27 @@ fn canonical_key(key: &str) -> bool {
 /// canonical spelling ([`canonical_key`]) with nothing around the `=`; a
 /// quoted, partly quoted or spaced key is refused rather than normalised
 /// into the key it resembles.
-pub fn launch_setting(assignment: &str) -> Result<&'static str, String> {
-    let (parts, value) = assignment_parts(assignment).map_err(str::to_string)?;
+pub fn launch_setting(assignment: &str) -> Result<&'static str, LaunchSettingRefusal> {
+    let (parts, value) =
+        assignment_parts(assignment).map_err(LaunchSettingRefusal::from_assignment)?;
     let (key, raw) = assignment
         .split_once('=')
         .expect("a readable assignment holds '='");
     if !canonical_key(key) || raw != value {
-        return Err(NONCANONICAL.to_string());
+        return Err(LaunchSettingRefusal::NonCanonical);
     }
     let Some(admitted) = LAUNCH_SETTINGS
         .iter()
         .find(|admitted| parts == [admitted.key])
     else {
         return Err(match setting(assignment) {
-            Ok(Setting::Capability(table)) => format!(
-                "assigns into the '{table}' configuration, which is outside the closed set of \
-                 keys an inline Codex launch admits"
-            ),
-            _ => "assigns a key outside the closed set an inline Codex launch admits".to_string(),
+            Ok(Setting::Capability(table)) => LaunchSettingRefusal::CapabilityTable { table },
+            _ => LaunchSettingRefusal::UnknownKey,
         });
     };
     match admitted.values.contains(&unquoted(value)) {
         true => Ok(admitted.key),
-        false => Err(format!(
-            "assigns '{}' a value outside the bounded ones its declaration admits",
-            admitted.key
-        )),
+        false => Err(LaunchSettingRefusal::OutOfBounds { key: admitted.key }),
     }
 }
 

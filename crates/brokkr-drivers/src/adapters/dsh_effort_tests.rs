@@ -4,6 +4,7 @@
 //! becomes the seat's.
 
 use super::dsh_effort::{applied_level, model_row, AppliedLevel, Echo};
+use super::dsh_pin::DshPinRefusal;
 use super::tests::fold_dsh_event_unbound;
 use super::*;
 
@@ -63,7 +64,11 @@ fn a_pinned_level_rides_the_model_row_and_the_settings_document() {
     // The row's clamp is the document's, word for word.
     assert_eq!(
         model_row("deepseek-flash", Some("think hard")),
-        Err("dsh driver: the pinned effort is not one bounded word".to_string())
+        Err(DshPinRefusal::InvalidEffort)
+    );
+    assert_eq!(
+        model_row("bad model", None),
+        Err(DshPinRefusal::InvalidModel)
     );
 }
 
@@ -245,5 +250,19 @@ fn a_dsh_request_header_is_where_the_seat_reads_its_effort() {
     assert_eq!(
         meta["effort"], "xhigh",
         "a header naming no level keeps the last one seen"
+    );
+}
+
+/// The one place every [`DshPinRefusal`] text is pinned byte for byte (#353).
+#[test]
+fn every_dsh_pin_refusal_reads_as_it_always_has() {
+    assert_eq!(
+        String::from(DshPinRefusal::InvalidModel),
+        "dsh driver: the pinned model is not `<id>` or `<provider>/<id>` of plain \
+         identifiers (the id may carry slashes between plain segments)"
+    );
+    assert_eq!(
+        String::from(DshPinRefusal::InvalidEffort),
+        "dsh driver: the pinned effort is not one bounded word"
     );
 }

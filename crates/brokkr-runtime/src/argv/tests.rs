@@ -33,7 +33,11 @@ fn answers<'a>(claude: &crate::agents::Adapter, argv: &'a [String]) -> Answers<'
         driver: argv.to_vec(),
         ..claude.clone()
     };
-    let inline = crate::agents::inline_template(&adapter, "claude");
+    let inline = check_dispatch_kind(
+        DispatchKind::Driver("claude".to_owned()),
+        DispatchKind::of(&adapter.driver),
+    )
+    .map(|()| crate::agents::template_segment(&adapter));
     (
         Dispatch::of(argv),
         crate::bundle::built_in_model_driver(argv),

@@ -9,15 +9,16 @@
 
 use serde_json::{Map, Value};
 
-use super::{dsh_model_row, effort_token, Row, EFFORT_NOT_REPORTED};
+use super::dsh_pin::{dsh_model_row, DshPinRefusal};
+use super::{effort_token, Row, EFFORT_NOT_REPORTED};
 
 /// The pinned level as the one YAML scalar both channels write: clamped
 /// to one bounded word by `effort_token`, and single-quoted with its
 /// quotes doubled anyway, because both channels are YAML and the
 /// discipline is the transcript root's.
-pub(super) fn pinned_level(effort: &str) -> Result<String, String> {
+pub(super) fn pinned_level(effort: &str) -> Result<String, DshPinRefusal> {
     let Some(effort) = effort_token(effort) else {
-        return Err("dsh driver: the pinned effort is not one bounded word".to_string());
+        return Err(DshPinRefusal::InvalidEffort);
     };
     Ok(format!("'{}'", effort.replace('\'', "''")))
 }
@@ -26,7 +27,7 @@ pub(super) fn pinned_level(effort: &str) -> Result<String, String> {
 /// `agent-default-model` reads it as a live composition field. 0.1
 /// ignores the key without a word and reads the settings document
 /// instead, so a seat pinned on either release reaches the wire.
-pub(super) fn model_row(model: &str, effort: Option<&str>) -> Result<String, String> {
+pub(super) fn model_row(model: &str, effort: Option<&str>) -> Result<String, DshPinRefusal> {
     let mut row = dsh_model_row(model)?;
     if let Some(effort) = effort {
         row.push_str(&format!("    reasoningEffort: {}\n", pinned_level(effort)?));

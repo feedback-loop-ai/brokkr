@@ -110,8 +110,11 @@ pub(super) fn checked_against(
     let command = sealed_launch(bundle, label, candidate)?;
     let outcome = &facts.capabilities.as_ref().unwrap().outcomes[candidate];
     let harness = outcome.provider.as_str();
-    let controls = managed(&json!({"native_controls": outcome.controls()}))?.unwrap();
-    let record = LaunchRecord::decode(Some(&spawn.launch_record()))?;
+    let controls = managed(&json!({"native_controls": outcome.controls()}))
+        .map_err(|refusal| refusal.to_string())?
+        .unwrap();
+    let record = LaunchRecord::decode(Some(&spawn.launch_record()))
+        .map_err(|refusal| refusal.to_string())?;
     let authored: Vec<String> = record
         .segments
         .iter()

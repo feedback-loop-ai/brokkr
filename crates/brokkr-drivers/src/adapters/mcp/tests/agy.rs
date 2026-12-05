@@ -52,7 +52,7 @@ fn agy_is_a_serving_shape_whose_measured_cold_assessment_admits() {
     let command = crate::adapters::serving_command(ServingShape::Agy, &serving, &composed);
     assert_eq!(
         command,
-        Err("an agy command, which no modelled grammar reads back")
+        Err(crate::native_controls::RebuildRefusal::UnmodelledAgy)
     );
 }
 

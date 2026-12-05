@@ -10,8 +10,8 @@ use brokkr_protocol::native_controls::{Application, Origin, Segment};
 use super::{
     capability_gap, declared_permissions, declared_template, driver_template, lower_allow,
     native_alias, route_is_effortless, Adapter, Adapters, Agent, Availability, BoundaryFragments,
-    ChainEntry, Composition, DeclaredDialect, DeclaredRouteOverlay, HarnessHands, Intent, Lowering,
-    Presence, ResolveError, ServingInputs,
+    CapabilityGap, ChainEntry, Composition, DeclaredDialect, DeclaredRouteOverlay, HarnessHands,
+    Intent, Lowering, Presence, ResolveError, ServingInputs,
 };
 
 /// Compose one candidate, or refuse. A lookup and a join: there is no
@@ -45,14 +45,7 @@ pub(super) fn compose(
     // the silent-substitution case in its purest form: it would run its
     // own default and the run would claim the pinned one.
     let flag = adapter.model_flag.as_ref().ok_or_else(|| {
-        capability_gap(
-            agent,
-            adapter,
-            model,
-            "the provider declares model_flag unsupported, so the chosen model \
-             could not be pinned and the provider's own default would run"
-                .to_string(),
-        )
+        capability_gap(agent, adapter, model, CapabilityGap::ModelFlagUnsupported)
     })?;
     serving.pins = vec![flag.clone(), concrete.to_string()];
     segments.push(Segment::new(Origin::Template, &serving.pins));
@@ -148,12 +141,10 @@ pub(super) fn pin_effort(
                 agent,
                 adapter,
                 model,
-                format!(
-                    "the provider declares effort_flag unsupported, so the agent's \
-                     effort '{effort}' could not be pinned and the provider's own \
-                     default would run"
-                ),
-            ))
+                CapabilityGap::EffortFlagUnsupported {
+                    effort: effort.clone(),
+                },
+            ));
         }
         (Some(_), None) => {
             // Decision 0035 addendum 2026-09-11: a candidate resolving to
@@ -167,12 +158,10 @@ pub(super) fn pin_effort(
                     agent,
                     adapter,
                     model,
-                    format!(
-                        "the provider takes an effort and this candidate pins none; add \
-                         \"efforts\": {{\"{model}\": \"<one of: {}>\"}} to the agent \
-                         (decision 0035 ruling 5)",
-                        adapter.efforts.join(", ")
-                    ),
+                    CapabilityGap::EffortMissing {
+                        model: model.to_string(),
+                        efforts: adapter.efforts.clone(),
+                    },
                 ));
             }
         }
@@ -182,11 +171,10 @@ pub(super) fn pin_effort(
                     agent,
                     adapter,
                     model,
-                    format!(
-                        "the provider declares no effort '{effort}'; its vocabulary \
-                         is {}",
-                        adapter.efforts.join(", ")
-                    ),
+                    CapabilityGap::EffortUnknown {
+                        effort: effort.clone(),
+                        efforts: adapter.efforts.clone(),
+                    },
                 ));
             }
             let pinned = [effort_flag.clone(), effort.clone()];
@@ -210,7 +198,7 @@ pub(super) fn tool_application(
     segments: &mut Vec<Segment>,
     serving: &mut ServingInputs,
 ) -> Result<Application, ResolveError> {
-    let gap = |cause: String| capability_gap(agent, adapter, model, cause);
+    let gap = |cause: CapabilityGap| capability_gap(agent, adapter, model, cause);
 
     let application = if agent.hands.is_some() {
         // The list is dormant beside hands (decision 0043 ruling 2): no
@@ -219,7 +207,7 @@ pub(super) fn tool_application(
         if let (Some(allow), Some(permissions)) = (&agent.allow, &adapter.tool_permissions) {
             for tool in allow {
                 if let Some(name) = permissions.names.get(tool) {
-                    native_alias(adapter, tool, name).map_err(gap)?;
+                    native_alias(adapter, tool, name).map_err(|r| gap(r.into()))?;
                 }
             }
         }
@@ -228,19 +216,9 @@ pub(super) fn tool_application(
             // the provider must be able to say is how its harness is handed
             // the boxed tool (a Codex seat keeps its read-only native shell).
             let fragment = adapter.hands.as_ref().ok_or_else(|| {
-                let declared = match &adapter.hands_gap {
-                    Some(reason) => format!("the provider declares hands unsupported ({reason})"),
-                    None => "the provider declares hands unsupported".to_string(),
-                };
-                capability_gap(
-                    agent,
-                    adapter,
-                    model,
-                    format!(
-                        "{declared}, so the agent's hands cannot be put in the box and \
-                     the agent would run with the harness's own tools"
-                    ),
-                )
+                gap(CapabilityGap::HandsUnsupported {
+                    gap: adapter.hands_gap.clone(),
+                })
             })?;
             segments.push(Segment::new(Origin::Hands, fragment));
             serving.dialect.hands = fragment.clone();
@@ -257,7 +235,7 @@ pub(super) fn tool_application(
         // intent, and its concrete mapping is inapplicable, not absent.
         Application::Dormant
     } else if let Some(allow) = &agent.allow {
-        let lowered = lower_allow(adapter, allow, "agent").map_err(gap)?;
+        let lowered = lower_allow(adapter, allow, "agent").map_err(|r| gap(r.into()))?;
         segments.push(lowered.segment);
         Application::Direct(lowered.limits)
     } else {

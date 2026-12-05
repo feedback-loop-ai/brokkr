@@ -26,14 +26,30 @@ pub(crate) const fn feature(canonical: &'static str, power: Power) -> Spec {
     }
 }
 
+/// Why a `--config` token could not be split into a `KEY=VALUE` pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AssignmentFault {
+    NotAssignment,
+    MalformedKey,
+    NoValue,
+}
+
+impl AssignmentFault {
+    pub(super) const fn message(self) -> &'static str {
+        match self {
+            Self::NotAssignment => "is not a KEY=VALUE configuration assignment",
+            Self::MalformedKey => {
+                "assigns through a key the grammar cannot read: each dotted part is a bare name \
+                 or a quoted one without escapes, within 16 parts and 256 bytes"
+            }
+            Self::NoValue => "assigns no value",
+        }
+    }
+}
+
 /// The dotted key parts and the trimmed value of one `KEY=VALUE`
-/// assignment, or the fixed cause it cannot be read for.
-pub(super) fn assignment_parts(assignment: &str) -> Result<(Vec<&str>, &str), &'static str> {
-    const NOT_ASSIGNMENT: &str = "is not a KEY=VALUE configuration assignment";
-    const MALFORMED: &str = "assigns through a key the grammar cannot read: each dotted part is a \
-                             bare name or a quoted one without escapes, within 16 parts and 256 \
-                             bytes";
-    const NO_VALUE: &str = "assigns no value";
+/// assignment, or the typed [`AssignmentFault`] it cannot be read for.
+pub(super) fn assignment_parts(assignment: &str) -> Result<(Vec<&str>, &str), AssignmentFault> {
     let mut quote = None;
     let split = assignment.char_indices().find(|&(_, c)| {
         match (quote, c) {
@@ -44,16 +60,16 @@ pub(super) fn assignment_parts(assignment: &str) -> Result<(Vec<&str>, &str), &'
         quote.is_none() && c == '='
     });
     let Some((at, _)) = split else {
-        return Err(NOT_ASSIGNMENT);
+        return Err(AssignmentFault::NotAssignment);
     };
     let (key, value) = (&assignment[..at], &assignment[at + 1..]);
     if key.len() > KEY_BYTES_MAX || key.chars().any(char::is_control) {
-        return Err(MALFORMED);
+        return Err(AssignmentFault::MalformedKey);
     }
-    let parts = key_parts(key).ok_or(MALFORMED)?;
+    let parts = key_parts(key).ok_or(AssignmentFault::MalformedKey)?;
     let value = value.trim_matches(blank);
     if value.is_empty() {
-        return Err(NO_VALUE);
+        return Err(AssignmentFault::NoValue);
     }
     Ok((parts, value))
 }

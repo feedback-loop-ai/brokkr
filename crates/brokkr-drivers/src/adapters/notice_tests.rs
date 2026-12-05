@@ -145,7 +145,7 @@ fn every_other_notice_shape_is_refused_with_the_rule_it_broke() {
     ];
     for (value, expected) in cases {
         assert_eq!(
-            HandsNotice::parse(&value),
+            HandsNotice::parse(&value).map_err(|refusal| refusal.to_string()),
             Err(expected),
             "the declaration {value}"
         );
@@ -166,11 +166,17 @@ fn identifier_limits_are_literal() {
     let over = format!("{longest}_");
     assert_eq!(
         HandsNotice::parse(&json!({"workspace_tool": over, "discovery_tool": "d"})),
-        Err("'workspace_tool' must be 1 to 128 ASCII bytes; it is 129 bytes".into())
+        Err(crate::adapter_data::NoticeRefusal::InvalidIdentifier {
+            name: "workspace_tool",
+            refusal: crate::adapter_data::ToolIdentifierRefusal::Length { len: 129 },
+        })
     );
     assert_eq!(
         HandsNotice::parse(&json!({"workspace_tool": "w", "discovery_tool": over})),
-        Err("'discovery_tool' must be 1 to 128 ASCII bytes; it is 129 bytes".into())
+        Err(crate::adapter_data::NoticeRefusal::InvalidIdentifier {
+            name: "discovery_tool",
+            refusal: crate::adapter_data::ToolIdentifierRefusal::Length { len: 129 },
+        })
     );
 }
 

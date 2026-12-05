@@ -63,6 +63,12 @@ use dispatch::{spawn_site, Door};
 mod fence;
 mod heads;
 mod input;
+pub(crate) mod launch_refusal;
+use launch_refusal::SuppliedRefusal;
+pub use launch_refusal::{
+    ExpectedStateRefusal, InlineCodexDoorRefusal, SealRefusal, VerifyRecordRefusal,
+    VerifyServingRefusal,
+};
 mod isolation;
 use capability_calls::Calls;
 use checkpoints::Checkpoints;
@@ -1186,15 +1192,19 @@ impl Engine {
         };
         let (workdir, artifacts) = (self.workdir(), artifact_root(&self.run_local()));
         let reach = hands.and_then(|spec| self.reach.sealed(spec));
-        let sealed = expected_state(outcome, link, facts).and_then(|expected| {
-            let site = (link, facts);
-            let boxed = (&self.bundle.executable, &*workdir, &*artifacts, reach);
-            let served = isolation::served(spawn, site, self.boundary, boxed, brokers);
-            let serving = served.map_err(|unsealed| unsealed.to_string())?;
-            spawn.seal(expected)?;
-            spawn.serving = Some(serving);
-            Ok(())
-        });
+        let sealed = expected_state(outcome, link, facts)
+            .map_err(|refusal| refusal.to_string())
+            .and_then(|expected| {
+                let site = (link, facts);
+                let boxed = (&self.bundle.executable, &*workdir, &*artifacts, reach);
+                let served = isolation::served(spawn, site, self.boundary, boxed, brokers);
+                let serving = served.map_err(|unsealed| unsealed.to_string())?;
+                spawn
+                    .seal(expected)
+                    .map_err(|refusal| refusal.to_string())?;
+                spawn.serving = Some(serving);
+                Ok(())
+            });
         match sealed {
             Ok(()) => {
                 input["launch_arguments"] = spawn.launch_arguments();
@@ -2154,21 +2164,14 @@ impl SiteSpawn {
     /// expected state records, or nothing is sealed. A template omitted,
     /// altered, added or relabelled on its way into the command is refused
     /// here, not copied into the record as if it were the engine's.
-    pub fn seal(&mut self, expected: Expected) -> Result<(), String> {
+    pub fn seal(&mut self, expected: Expected) -> Result<(), SealRefusal> {
         let recorded: &[String] = match &expected.template {
             TemplateExpectation::None => &[],
             TemplateExpectation::Declared(argv) => argv,
         };
         if self.emitted_template() != recorded {
             self.record = None;
-            return Err(
-                "dispatch refused: the permission template this spawn emits is not the one its \
-                 expected state records from the adapter's declaration; a template omitted, \
-                 altered or added on its way into the command is never sealed as the engine's \
-                 (operator ruling of 2026-09-24, the permission template at inline sites; \
-                 rebuild unit 5c-fix)"
-                    .to_string(),
-            );
+            return Err(SealRefusal::TemplateMismatch);
         }
         if let Err(reason) = self.local_sandbox_agrees(&expected) {
             self.record = None;
@@ -2191,7 +2194,7 @@ impl SiteSpawn {
     /// harness whose grammar models no `--sandbox` option — or that has no
     /// modelled grammar — has no option to express a class, so it expresses
     /// none, and a recorded class there is refused.
-    fn local_sandbox_agrees(&self, expected: &Expected) -> Result<(), String> {
+    fn local_sandbox_agrees(&self, expected: &Expected) -> Result<(), SealRefusal> {
         let recorded = local_class(expected);
         let local = self.extras_of(Origin::Local);
         let grammar = brokkr_protocol::native_controls::grammar::grammar(
@@ -2218,17 +2221,12 @@ impl SiteSpawn {
                     crate::agents::Sandbox::parse(class).map(crate::agents::Sandbox::intent)
                 }
             },
-            Some((grammar, Err(problem))) => {
-                return Err(format!(
-                    "dispatch refused: the engine's own `local` segments of this spawn cannot be \
-                     read under the '{}' grammar (argument {}: it {}), so the sandbox class they \
-                     express cannot be checked against its expected state; an unreadable \
-                     contribution is never sealed as the engine's (operator ruling 2 of \
-                     2026-09-23; rebuild unit 5d)",
-                    grammar.harness,
-                    problem.at + 1,
-                    problem.cause
-                ))
+            Some((_, Err(problem))) => {
+                return Err(SealRefusal::UnreadableLocalSegments {
+                    harness: problem.harness,
+                    at: problem.at,
+                    cause: problem.cause,
+                });
             }
         };
         // The whole launch, the native plan the input hands the driver
@@ -2236,14 +2234,7 @@ impl SiteSpawn {
         // rebuild unit 5d-fix-b).
         match emitted == Some(recorded) {
             true => Ok(()),
-            false => Err(
-                "dispatch refused: the sandbox class this spawn's own `local` segments express \
-                 is not the one its expected state records from the site's typed declaration; a \
-                 class omitted, altered or added on its way into the command is never sealed as \
-                 the engine's (operator ruling 2 of 2026-09-23; ruling of 2026-09-25, inline \
-                 Codex sandbox classes; rebuild unit 5d)"
-                    .to_string(),
-            ),
+            false => Err(SealRefusal::SandboxMismatch),
         }
     }
 
@@ -2307,30 +2298,22 @@ impl SiteSpawn {
 /// whose argv no longer reassembles each refuse before any provider work.
 /// Equal bytes prove nothing here: the record is compared with the one the
 /// engine sealed, not recognised by its contents.
-pub fn verify_record(spawn: &SiteSpawn, input: &Value) -> Result<(), String> {
+pub fn verify_record(spawn: &SiteSpawn, input: &Value) -> Result<(), VerifyRecordRefusal> {
     let handed = input.get(LAUNCH_RECORD);
     let Some(sealed) = &spawn.record else {
         return match handed {
-            None => verify_serving(spawn, input),
-            Some(_) => Err(format!(
-                "dispatch refused: the input carries a private launch record ('{LAUNCH_RECORD}') \
-                 the engine sealed no record for, and a record is never accepted from anything \
-                 but the dispatch that sealed it (decision 0065 slice one, design D5.7)"
-            )),
+            None => verify_serving(spawn, input).map_err(VerifyRecordRefusal::Serving),
+            Some(_) => Err(VerifyRecordRefusal::UnexpectedRecord),
         };
     };
-    let record = LaunchRecord::decode(handed)?;
+    let record = LaunchRecord::decode(handed).map_err(VerifyRecordRefusal::Decode)?;
     if &record != sealed {
-        return Err(
-            "dispatch refused: the private launch record handed over is not the one the engine \
-             sealed for this spawn; a record whose segments, origins or expected state differ is \
-             never trusted by its shape (decision 0065 slice one, design D5.7)"
-                .to_string(),
-        );
+        return Err(VerifyRecordRefusal::RecordMismatch);
     }
-    reassemble(&record.segments, &spawn.argv[spawn.extras_start()..])?;
-    verify_serving(spawn, input)?;
-    inline_codex_door(&record, input)
+    reassemble(&record.segments, &spawn.argv[spawn.extras_start()..])
+        .map_err(VerifyRecordRefusal::Reassemble)?;
+    verify_serving(spawn, input).map_err(VerifyRecordRefusal::Serving)?;
+    inline_codex_door(&record, input).map_err(VerifyRecordRefusal::InlineCodexDoor)
 }
 
 /// The dispatch door's judgment of the serving inputs an input carries
@@ -2338,25 +2321,16 @@ pub fn verify_record(spawn: &SiteSpawn, input: &Value) -> Result<(), String> {
 /// record, decoded strictly — or none, where none were sealed. Inputs
 /// handed where none were sealed, missing or malformed ones, and ones that
 /// decode but differ from the sealed each refuse before any provider work.
-fn verify_serving(spawn: &SiteSpawn, input: &Value) -> Result<(), String> {
+fn verify_serving(spawn: &SiteSpawn, input: &Value) -> Result<(), VerifyServingRefusal> {
     let handed = input.get(SERVING_INPUTS);
     let Some(sealed) = &spawn.serving else {
         return match handed {
             None => Ok(()),
-            Some(_) => Err(format!(
-                "dispatch refused: the input carries sealed serving inputs ('{SERVING_INPUTS}') \
-                 the engine sealed none for, and they are never accepted from anything but the \
-                 dispatch that sealed them (rebuild unit 14a2; design D5.7)"
-            )),
+            Some(_) => Err(VerifyServingRefusal::UnexpectedInputs),
         };
     };
-    if &SealedServing::decode(handed)? != sealed {
-        return Err(
-            "dispatch refused: the serving inputs handed over are not the ones the engine sealed \
-             beside this spawn's record; a dialect, pin or hands declaration that differs is never \
-             trusted by its shape (rebuild unit 14a2; design D5.7, D6)"
-                .to_string(),
-        );
+    if &SealedServing::decode(handed).map_err(VerifyServingRefusal::Decode)? != sealed {
+        return Err(VerifyServingRefusal::Mismatch);
     }
     Ok(())
 }
@@ -2395,7 +2369,7 @@ pub(crate) fn composed(link: &Candidate) -> Option<&crate::agents::Composition> 
 ///
 /// [`judge_inline_codex_launch`]: brokkr_protocol::native_controls::grammar::judge_inline_codex_launch
 /// [`inline_codex_denials`]: brokkr_protocol::native_controls::grammar::inline_codex_denials
-fn inline_codex_door(record: &LaunchRecord, input: &Value) -> Result<(), String> {
+fn inline_codex_door(record: &LaunchRecord, input: &Value) -> Result<(), InlineCodexDoorRefusal> {
     use crate::agents::Sandbox;
     use brokkr_protocol::native_controls::{grammar, NativeExpectation};
     let intent = local_class(&record.expected);
@@ -2411,49 +2385,36 @@ fn inline_codex_door(record: &LaunchRecord, input: &Value) -> Result<(), String>
     // Engine-written, but read from an input, so it is named bounded.
     let seat = input["seat"].as_str().unwrap_or_default();
     let named = crate::bundle::bounded_site(seat);
-    let refuse = |cause: String| {
-        format!(
-            "dispatch refused: {cause} (decision 0046 ruling 4; operator ruling 2 of 2026-09-23; \
-             ruling of 2026-09-25; rebuild unit 5d-fix-b)"
-        )
-    };
     let gate = class == Sandbox::ReadOnly;
     let door = input.get("result_delivery") == Some(&json!(ResultDoor::LastMessage.word()));
     if door != gate {
-        return Err(refuse(format!(
-            "the inline Codex launch of seat {named} is admitted '{}', a {}, but its input names \
-             the {} result door; the door follows the admitted class, a gate's result reaching \
-             the engine only through the last-message door and a work seat's only through the \
-             file it writes",
-            class.name(),
-            if gate { "gate" } else { "work seat" },
-            if door { "last-message" } else { "file" }
-        )));
+        return Err(InlineCodexDoorRefusal::ResultDoorMismatch { seat: named, class });
     }
     let plan = brokkr_protocol::native_controls::managed(input).map_err(|_| {
-        refuse(format!(
-            "the native plan of seat {named} is null or cannot be read, so the launch has no \
-             capability authority; the reader's cause is not echoed, because it can carry the \
-             plan's own text (rebuild unit 5d-fix-c1)"
-        ))
+        InlineCodexDoorRefusal::UnreadableNativePlan {
+            seat: named.clone(),
+        }
     })?;
     let denied: &[String] = match &record.expected.native {
         NativeExpectation::Known { denied, .. } => denied,
         NativeExpectation::Unmeasured(_) => &[],
     };
-    let unplanned = match &plan {
-        None => Some("carries no native plan"),
-        Some(plan) if plan.argv.is_empty() => Some("carries a native plan with no argv"),
-        Some(_) => None,
-    };
-    if let (Some(unplanned), false) = (unplanned, denied.is_empty()) {
-        return Err(refuse(format!(
-            "the inline Codex launch of seat {named} {unplanned}, while its sealed expectation \
-             denies {} native power(s); only the plan's OFF argv expresses a denial, so without \
-             it the harness would run at its own defaults (decision 0065 ruling 4; rebuild unit \
-             5d-fix-c1)",
-            denied.len()
-        )));
+    if !denied.is_empty() {
+        match &plan {
+            None => {
+                return Err(InlineCodexDoorRefusal::MissingNativePlan {
+                    seat: named,
+                    denied: denied.len(),
+                });
+            }
+            Some(plan) if plan.argv.is_empty() => {
+                return Err(InlineCodexDoorRefusal::EmptyNativePlan {
+                    seat: named,
+                    denied: denied.len(),
+                });
+            }
+            Some(_) => {}
+        }
     }
     let native = plan.map(|plan| Segment::new(Origin::Native, &plan.argv));
     let segments: Vec<Segment> = record.segments.iter().cloned().chain(native).collect();
@@ -2462,20 +2423,21 @@ fn inline_codex_door(record: &LaunchRecord, input: &Value) -> Result<(), String>
     // it, as the driver's final judgment is (U9c2).
     let (workdir, store) = (input["workdir"].as_str(), input["secrets_file"].as_str());
     let paths = workdir.map(|workdir| grammar::Bound { workdir, store });
-    grammar::judge_inline_codex_launch(class.intent(), &segments, capture, paths)
-        .map_err(|cause| refuse(crate::bundle::inline_codex_refusal(seat, &cause)))?;
+    grammar::judge_inline_codex_launch(class.intent(), &segments, capture, paths).map_err(
+        |cause| InlineCodexDoorRefusal::LaunchJudgment {
+            seat: named.clone(),
+            cause,
+        },
+    )?;
     let expressed = grammar::inline_codex_denials(&flatten(&segments));
     match denied
         .iter()
         .find(|power| !expressed.contains(&power.as_str()))
     {
-        Some(power) => Err(refuse(format!(
-            "the inline Codex launch of seat {named} does not express its sealed native denial \
-             of {}; a denial is something the launch proves, so a plan whose OFF argv was \
-             removed or changed is refused, never trusted by its claim (decision 0066; rebuild \
-             unit 5d-fix-c1)",
-            crate::bundle::bounded_site(power)
-        ))),
+        Some(power) => Err(InlineCodexDoorRefusal::UnexpressedDenial {
+            seat: named,
+            power: crate::bundle::bounded_site(power),
+        }),
         None => Ok(()),
     }
 }
@@ -2502,18 +2464,10 @@ pub fn expected_state(
     outcome: &crate::capabilities::Outcome,
     link: Option<&Candidate>,
     facts: Option<&SiteFacts>,
-) -> Result<Expected, String> {
-    let refused = |problem: &str| {
-        format!(
-            "dispatch refused: {problem}, so no launch record can be sealed for this site; a \
-             record is sealed from typed facts and never repaired into a default one (decision \
-             0065 slice one, design D5.7)"
-        )
-    };
+) -> Result<Expected, ExpectedStateRefusal> {
     let (local, hands, template) = match link {
         Some(link) => {
-            let composition = composed(link)
-                .ok_or_else(|| refused("the selected candidate carries no composition"))?;
+            let composition = composed(link).ok_or(ExpectedStateRefusal::CandidateNoComposition)?;
             // Rebuild unit 5c-fix2: the adapter's declared template, the
             // composition's typed fact, and never the segment it emitted,
             // which the seal checks against it.
@@ -2526,7 +2480,7 @@ pub fn expected_state(
         None => {
             let local = facts
                 .and_then(|facts| facts.local.as_ref())
-                .ok_or_else(|| refused("the site's local declaration was never judged"))?;
+                .ok_or(ExpectedStateRefusal::LocalDeclarationUnjudged)?;
             // Rebuild unit 5b: an allow the compiler lowered is expected
             // as its declared names and the limits kept before they were
             // joined — never read back from the segment it produced.
@@ -2558,15 +2512,10 @@ pub fn expected_state(
                         class.intent(),
                     )
                 }
-                _ => {
-                    return Err(refused(
-                        "the inline site declares a typed local restriction no inline command \
-                         lowers",
-                    ))
-                }
+                _ => return Err(ExpectedStateRefusal::InlineRestrictionNotLowered),
             };
             let lowers = lowered.is_some() || sandboxed.is_some();
-            let template = inline_template(lowers, facts).map_err(refused)?;
+            let template = inline_template(lowers, facts)?;
             let hands = match facts.map(|facts| &facts.hands) {
                 Some(HandsState::Hands(_)) => HandsIntent::Required,
                 _ => HandsIntent::None,
@@ -2596,17 +2545,14 @@ pub fn expected_state(
 fn inline_template(
     lowered: bool,
     facts: Option<&SiteFacts>,
-) -> Result<TemplateExpectation, &'static str> {
+) -> Result<TemplateExpectation, ExpectedStateRefusal> {
     match (
         lowered,
         facts.and_then(|facts| facts.declared_template.as_ref()),
     ) {
         (false, _) => Ok(TemplateExpectation::None),
         (true, Some(declared)) => Ok(declared.clone()),
-        (true, None) => Err(
-            "the inline site's lowered restriction carries no recorded declaration \
-             of its adapter's permission template",
-        ),
+        (true, None) => Err(ExpectedStateRefusal::MissingDeclaredTemplate),
     }
 }
 
@@ -2692,26 +2638,20 @@ fn exec_segments(segments: Vec<Segment>, roots: &[PathBuf]) -> SiteSpawn {
 /// must be exactly the command handed over, or the spawn is refused — or,
 /// at an inline site, the author, token for token. Bytes that equal an
 /// engine composition stay authored: origin is carried, never recognised.
-fn supplied(command: &[String], candidate: Option<&Candidate>) -> Result<Vec<Segment>, String> {
+fn supplied(
+    command: &[String],
+    candidate: Option<&Candidate>,
+) -> Result<Vec<Segment>, SuppliedRefusal> {
     let Some(candidate) = candidate else {
         return Ok(vec![Segment::new(Origin::Authored, command)]);
     };
     match &candidate.lowering {
         Lowering::Composed(composition) if flatten(&composition.segments) == command => {
             boxed::admit_composed_dispatch(&composition.segments, command)
-                .map_err(|e| e.to_string())
+                .map_err(SuppliedRefusal::ComposedDispatch)
         }
-        Lowering::Composed(_) => Err(
-            "dispatch refused: the command handed to composition is not the selected \
-             candidate's own composition, and an argument whose origin is not carried is never \
-             trusted by its bytes (decision 0065 slice one, design D5.7)"
-                .to_string(),
-        ),
-        Lowering::Unavailable | Lowering::Refused(_) => Err(
-            "dispatch refused: the selected candidate carries no composition, so who supplied \
-             its arguments is unknown (decision 0065 slice one, design D5.7)"
-                .to_string(),
-        ),
+        Lowering::Composed(_) => Err(SuppliedRefusal::CommandMismatch),
+        Lowering::Unavailable | Lowering::Refused(_) => Err(SuppliedRefusal::NoComposition),
     }
 }
 
@@ -2845,7 +2785,10 @@ pub fn compose_site_at(
             None,
         ),
         Ok(segments) => (segments, None),
-        Err(reason) => (vec![Segment::new(Origin::Authored, &command)], Some(reason)),
+        Err(reason) => (
+            vec![Segment::new(Origin::Authored, &command)],
+            Some(reason.to_string()),
+        ),
     };
     let site = Composing {
         boundary,

@@ -3,8 +3,8 @@
 //! (decision 0132 slice 2B): they read nothing of a driver.
 
 use super::*;
-use crate::native_controls::read::{expressed, Unread};
-use grammar::{Bound, Unisolated};
+use crate::native_controls::read::{read_state, Unread};
+use grammar::{Bound, ManagedPatternRefusal, SettingRefusal, Unisolated};
 
 /// The paths every fixture command is bound to.
 const BOUND: Bound<'static> = Bound {
@@ -36,7 +36,7 @@ fn each_unread_state_is_a_typed_fault_in_its_own_words() {
         (
             "codex",
             argv(&["-c", "unassigned"]),
-            Unread::Unbounded(5, "is not a KEY=VALUE configuration assignment"),
+            Unread::Unbounded(5, SettingRefusal::NotAssignment),
             "carries '--config' (argument 5), whose value is not a KEY=VALUE configuration \
              assignment",
         ),
@@ -57,13 +57,16 @@ fn each_unread_state_is_a_typed_fault_in_its_own_words() {
         (
             "claude",
             argv(&["--allowedTools", "Read,,Edit"]),
-            Unread::Listed(
-                "--allowedTools",
-                1,
-                "joins an empty pattern: a doubled, leading or trailing separator",
-            ),
+            Unread::Listed("--allowedTools", 1, ManagedPatternRefusal::EmptyPattern),
             "carries '--allowedTools' (argument 1), whose value joins an empty pattern: a \
              doubled, leading or trailing separator",
+        ),
+        (
+            "claude",
+            argv(&["--allowedTools", "1Read"]),
+            Unread::Listed("--allowedTools", 1, ManagedPatternRefusal::InvalidName),
+            "carries '--allowedTools' (argument 1), whose value names a tool that is not a plain \
+             name of ASCII letters, digits and '_' leading with a letter, within 128 bytes",
         ),
     ] {
         // Codex's options follow its cold lead; Claude's stand alone.
@@ -73,7 +76,7 @@ fn each_unread_state_is_a_typed_fault_in_its_own_words() {
             options.clone()
         };
         let parsed = grammar::parse_final(harness, &command).expect("modelled");
-        let read = expressed(&parsed.expect("placed").command, BOUND);
+        let read = read_state(&parsed.expect("placed").command, BOUND);
         assert_eq!(read.map(|_| ()), Err(fault), "{options:?}");
         let words = if words.is_empty() {
             enable.to_string()

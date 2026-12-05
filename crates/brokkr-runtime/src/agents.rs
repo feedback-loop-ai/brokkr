@@ -52,6 +52,8 @@ mod compose;
 pub(crate) mod crew;
 pub(crate) mod kinds;
 mod load;
+mod lowering_refusal;
+pub use lowering_refusal::{CapabilityGap, LowerAllowRefusal};
 mod mcp;
 mod route;
 pub(crate) mod route_credential;
@@ -879,7 +881,7 @@ pub enum ResolveError {
         agent: String,
         provider: String,
         model: String,
-        capability: String,
+        capability: Box<CapabilityGap>,
     },
     #[error(
         "agent '{agent}' has no available candidate: every model in the chain \
@@ -1141,13 +1143,13 @@ fn capability_gap(
     agent: &Agent,
     adapter: &Adapter,
     model: &str,
-    capability: String,
+    capability: CapabilityGap,
 ) -> ResolveError {
     ResolveError::Capability {
         agent: agent.name.clone(),
         provider: adapter.provider.clone(),
         model: model.to_string(),
-        capability,
+        capability: Box::new(capability),
     }
 }
 
@@ -1184,29 +1186,6 @@ pub fn permission_template(argv: &[String]) -> &[String] {
     }
 }
 
-/// Rebuild unit 5c (operator ruling of 2026-09-24, "the permission
-/// template at inline sites"): the part of [`driver_template`] an agent's
-/// composition hands its driver behind the verb, for an inline site whose
-/// command dispatches `kind` and whose typed allow lowers. It is the
-/// adapter's declaration, never the recipe's, in the engine's `template`
-/// origin; an adapter that declares nothing behind its verb contributes no
-/// segment. An adapter whose own driver does not dispatch `kind` declares
-/// no template that could stand behind that command, and is refused.
-pub fn inline_template(adapter: &Adapter, kind: &str) -> Result<Option<Segment>, String> {
-    let expected = crate::argv::DispatchKind::Driver(kind.to_owned());
-    let actual = crate::argv::DispatchKind::of(&adapter.driver);
-    crate::argv::check_dispatch_kind(expected, actual).map_err(|_| {
-        format!(
-            "the '{kind}' adapter's own driver does not dispatch the '{kind}' driver, so the \
-             permission template it declares cannot be placed behind an inline '{kind}' command; \
-             the engine emits an adapter's template only as that adapter's agents receive it, \
-             and the site is refused rather than launched without it (operator ruling of \
-             2026-09-24, the permission template at inline sites)"
-        )
-    })?;
-    Ok(template_segment(adapter))
-}
-
 /// The permission template segment behind a verified `adapter`'s driver verb (#1481).
 pub(crate) fn template_segment(adapter: &Adapter) -> Option<Segment> {
     let template = brokkr_protocol::native_controls::harness_arguments(&adapter.driver);
@@ -1231,42 +1210,27 @@ pub fn lower_allow(
     adapter: &Adapter,
     allow: &[String],
     holder: &str,
-) -> Result<LocalLowering, String> {
+) -> Result<LocalLowering, LowerAllowRefusal> {
     // Design D5.3: an explicit empty allow set is decoded exactly and
     // stays refused here until the owning lowering delivers it — joining
     // no names into an empty flag value is not proof of an empty tool
     // surface, whatever the provider declares.
     if allow.is_empty() {
-        return Err(
-            "the effective 'tools.allow' is explicitly empty, and no serving path yet \
-             expresses an empty local allow set as a delivered restriction (joining no \
-             names into an empty flag value proves nothing); the declaration is kept \
-             exactly and refused rather than run unrestricted, until decision 0065 slice \
-             one's lowering proves its delivery (design D5.3)"
-                .to_string(),
-        );
+        return Err(LowerAllowRefusal::EmptyAllow);
     }
     let permissions = adapter.tool_permissions.as_ref().ok_or_else(|| {
-        // A measured gap names the axis the provider DOES have; a bare
-        // `"unsupported"` names nothing, because nothing was recorded.
-        // Either way the attempt refuses here.
-        let declared = match &adapter.tool_permissions_gap {
-            Some(reason) => {
-                format!("the provider declares tool_permissions unsupported ({reason})")
-            }
-            None => "the provider declares tool_permissions unsupported".to_string(),
-        };
-        format!(
-            "{declared}, so the {holder}'s restriction to {allow:?} cannot be expressed and \
-             the {holder} would run with MORE power than it declares"
-        )
+        LowerAllowRefusal::ToolPermissionsUnsupported {
+            gap: adapter.tool_permissions_gap.clone(),
+            holder: holder.to_string(),
+            allow: allow.to_vec(),
+        }
     })?;
     let mut limits = Vec::with_capacity(allow.len());
     for tool in allow {
         let name = permissions
             .names
             .get(tool)
-            .ok_or_else(|| format!("the provider maps no tool permission named '{tool}'"))?;
+            .ok_or_else(|| LowerAllowRefusal::UnmappedTool { tool: tool.clone() })?;
         native_alias(adapter, tool, name)?;
         limits.push(name.clone());
     }
@@ -1288,14 +1252,13 @@ pub fn lower_allow(
 /// never composed and never silently dropped from the restriction — beside
 /// hands too (design D5.2), where the list is dormant but a mapped alias is
 /// still a claim on a power.
-fn native_alias(adapter: &Adapter, tool: &str, name: &str) -> Result<(), String> {
+fn native_alias(adapter: &Adapter, tool: &str, name: &str) -> Result<(), LowerAllowRefusal> {
     match adapter.native.capability_of(name) {
-        Some(capability) => Err(format!(
-            "tool permission '{tool}' maps to '{name}', a tool of the provider's native \
-             capability '{capability}'; a legacy allow entry cannot authorize a capability, so \
-             request '{capability}' by name under 'capabilities' and let the realm grant it \
-             through a tool dialect (decision 0065 ruling 3)"
-        )),
+        Some(capability) => Err(LowerAllowRefusal::NativeCapabilityAlias {
+            tool: tool.to_string(),
+            name: name.to_string(),
+            capability: capability.to_string(),
+        }),
         None => Ok(()),
     }
 }
