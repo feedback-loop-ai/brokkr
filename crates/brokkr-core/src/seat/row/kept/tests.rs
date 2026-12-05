@@ -110,7 +110,10 @@ fn own<'a>(columns: &[(&'a str, Datum)]) -> Vec<(&'a str, Datum)> {
         .iter()
         .filter(|(name, _)| name.starts_with("costs_"));
     own.extend(costs.map(|(name, kind)| match (*name, *kind) {
-        ("costs_model_usage", _) => (*name, text(r#"{"m":{"input_tokens":1}}"#)),
+        ("costs_model_usage", _) => (
+            *name,
+            text(r#"{"m":{"input_tokens":1,"cost_bits":4607182418800017408}}"#),
+        ),
         (_, "TEXT") => (*name, text(&format!("{}:{name}", name.len()))),
         _ => (*name, Datum::Integer(1)),
     }));
@@ -528,4 +531,17 @@ fn a_non_site_row_s_provider_key_is_checked_beside_its_model() {
     assert_eq!(data[at], Datum::Text("anthropic".to_string()));
     data[at] = Datum::Text("other".to_string());
     assert!(SeatRow::of_data(data).is_none());
+}
+
+#[test]
+fn costs_model_usage_rejects_non_finite_cost_bits_and_empty_entries() {
+    let nan_bits = f64::NAN.to_bits();
+    let bad_nan = format!(r#"{{"m":{{"cost_bits":{nan_bits}}}}}"#);
+    assert!(SeatRow::of_data(with(&own(&[("costs_model_usage", text(&bad_nan))]))).is_none());
+    assert!(SeatRow::of_data(with(&own(&[("costs_model_usage", text(r#"{"m":{}}"#))]))).is_none());
+    assert!(SeatRow::of_data(with(&own(&[(
+        "costs_model_usage",
+        text(r#"{"m":{"input_tokens":1}}"#)
+    )])))
+    .is_some());
 }

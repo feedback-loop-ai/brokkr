@@ -146,10 +146,11 @@ impl ClaudeFold {
         // The process's cumulative cost so far, less what `--resume` restored.
         // On a resumed launch with no valid `cost-state` baseline, fail closed
         // (omit `total_cost_usd`) rather than risking double-counting Visit 1.
-        let Some(total) = event
-            .number("/total_cost_usd")
-            .filter(|total| total.is_finite() && *total > 0.0)
-        else {
+        // `serde_json` numbers are always finite (invariant pinned by
+        // `serde_json_numbers_are_always_finite`), so both `total` and
+        // `baseline` are finite and non-negative, making `total - baseline`
+        // finite without an unreachable `.is_finite()` branch.
+        let Some(total) = event.number("/total_cost_usd").filter(|total| *total > 0.0) else {
             if self.rejoining || event.has("/total_cost_usd") {
                 session_meta.remove("total_cost_usd");
             }
@@ -165,7 +166,7 @@ impl ClaudeFold {
             0.0
         };
         let own = total - baseline;
-        if own.is_finite() && own > 0.0 {
+        if own > 0.0 {
             session_meta.insert("total_cost_usd".into(), Value::from(own));
         } else {
             session_meta.remove("total_cost_usd");
@@ -174,9 +175,6 @@ impl ClaudeFold {
 
     fn settle_model_usage(&self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
         if !event.has("/modelUsage") {
-            if self.rejoining && self.restored_model_usage.is_none() {
-                session_meta.remove("model_usage");
-            }
             return;
         }
         match fold_model_usage(event, self.rejoining, self.restored_model_usage.as_ref()) {

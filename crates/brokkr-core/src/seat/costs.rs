@@ -151,12 +151,7 @@ pub(crate) struct ModelUsage {
 
 impl ModelUsage {
     pub(crate) fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cache_read_tokens.is_none()
-            && self.cache_write_tokens.is_none()
-            && self.reasoning_output_tokens.is_none()
-            && self.cost_usd.is_none()
+        *self == Self::default()
     }
 
     fn merge(&mut self, other: &Self) {
@@ -198,10 +193,13 @@ fn read_model_usage(record: &Value) -> BTreeMap<String, ModelUsage> {
             cache_read_tokens: obj.get("cache_read_tokens").and_then(Value::as_u64),
             cache_write_tokens: obj.get("cache_write_tokens").and_then(Value::as_u64),
             reasoning_output_tokens: obj.get("reasoning_output_tokens").and_then(Value::as_u64),
+            // `serde_json` numbers are always finite (invariant pinned by
+            // `seat_costs_model_usage_edge_cases`), so `as_f64()` cannot yield
+            // NaN or infinity.
             cost_usd: obj
                 .get("cost_usd")
                 .and_then(Value::as_f64)
-                .filter(|c| c.is_finite() && *c >= 0.0)
+                .filter(|c| *c >= 0.0)
                 .map(Cost),
         };
         if !usage.is_empty() {

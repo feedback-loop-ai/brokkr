@@ -399,3 +399,192 @@ fn resumed_process_fails_closed_on_missing_corrupt_or_regressed_cost_state() {
     let meta = fold_events(&mut fold, &[result]);
     assert!(meta.get("model_usage").is_none());
 }
+
+/// Removal-control invariant (decision 0071 ruling 9): `serde_json` numbers
+/// are always finite, so `Value::as_f64` and `Row::number` never yield `NaN`
+/// or infinity in `claude_fold` or `model_usage`.
+#[test]
+fn serde_json_numbers_are_always_finite() {
+    assert!(serde_json::Number::from_f64(f64::NAN).is_none());
+    assert!(serde_json::Number::from_f64(f64::INFINITY).is_none());
+    assert!(serde_json::Number::from_f64(f64::NEG_INFINITY).is_none());
+}
+
+#[test]
+fn cache_write_tiers_drop_on_multi_result_u64_overflow() {
+    let half = u64::MAX / 2;
+    let r1 = json!({
+        "type": "result",
+        "num_turns": 1,
+        "usage": {
+            "cache_creation_input_tokens": u64::MAX - 1,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": half,
+                "ephemeral_1h_input_tokens": half
+            }
+        }
+    });
+    let r2 = json!({
+        "type": "result",
+        "num_turns": 1,
+        "usage": {
+            "cache_creation_input_tokens": 100,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 50,
+                "ephemeral_1h_input_tokens": 50
+            }
+        }
+    });
+    let mut fold = ClaudeFold::default();
+    let meta = fold_events(&mut fold, &[r1, r2]);
+    assert_eq!(meta["cache_write_tokens"], u64::MAX);
+    assert!(meta.get("cache_write_5m_tokens").is_none());
+    assert!(meta.get("cache_write_1h_tokens").is_none());
+}
+
+#[test]
+fn model_usage_merges_aliases_breaks_ties_and_handles_hostile_and_empty_inputs() {
+    // Alias merging (`m` + `m[1m]`), infinite-sum cost guard, omitted/negative
+    // costUSD, non-object entry skipped on cold launch, and invalid key forms.
+    let overlong = "a".repeat(81);
+    let cold = json!({
+        "type": "result",
+        "modelUsage": {
+            "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 5},
+            "claude-opus-5-5[1m]": {"inputTokens": 20, "outputTokens": 15, "costUSD": 0.5},
+            "overflow-m": {"inputTokens": 1, "costUSD": 1.0e308},
+            "overflow-m[1m]": {"inputTokens": 1, "costUSD": 1.0e308},
+            "neg-cost": {"inputTokens": 1, "costUSD": -0.1},
+            "not-obj": "oops",
+            "": model_entry(1, 1, 0, 0, 0.1),
+            overlong: model_entry(1, 1, 0, 0, 0.1),
+            "bad key": model_entry(1, 1, 0, 0, 0.1),
+            "claude-opus-5-5[]": model_entry(1, 1, 0, 0, 0.1),
+            "claude-opus-5-5[1m!]": model_entry(1, 1, 0, 0, 0.1),
+            "-bad[1m]": model_entry(1, 1, 0, 0, 0.1)
+        }
+    });
+    let mut fold = ClaudeFold::default();
+    let meta = fold_events(&mut fold, &[cold]);
+    let mu = meta["model_usage"].as_object().unwrap();
+    assert_eq!(mu.len(), 2);
+    assert_eq!(mu["claude-opus-5-5"]["input_tokens"], 30);
+    assert_eq!(mu["claude-opus-5-5"]["output_tokens"], 20);
+    assert_close(&mu["claude-opus-5-5"]["cost_usd"], 0.5);
+    assert_eq!(mu["overflow-m"]["input_tokens"], 2);
+    assert!(mu["overflow-m"].get("cost_usd").is_none());
+
+    // Zero-only modelUsage yields no model_usage field.
+    let mut fold = ClaudeFold::default();
+    let empty_meta = fold_events(
+        &mut fold,
+        &[
+            json!({"type": "result", "modelUsage": {"claude-opus-5-5": model_entry(0, 0, 0, 0, 0.0)}}),
+        ],
+    );
+    assert!(empty_meta.get("model_usage").is_none());
+
+    // Cap tie-breakers: equal costUSD breaks by total_activity, then by name.
+    let mut tied = Map::new();
+    for i in 0..18u64 {
+        let activity = if i < 2 { 5 } else { 10 };
+        tied.insert(format!("m-{i:02}"), model_entry(activity, 0, 0, 0, 1.0));
+    }
+    let mut fold = ClaudeFold::default();
+    let meta = fold_events(&mut fold, &[json!({"type": "result", "modelUsage": tied})]);
+    let capped = meta["model_usage"].as_object().unwrap();
+    assert_eq!(capped.len(), 16);
+    assert!(!capped.contains_key("m-00"));
+    assert!(!capped.contains_key("m-01"));
+    assert!(capped.contains_key("m-02"));
+    assert!(capped.contains_key("m-17"));
+}
+
+#[test]
+fn resumed_model_usage_edge_cases_fail_closed_without_double_counting() {
+    let id = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    let result = json!({
+        "type": "result",
+        "total_cost_usd": 5.00,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(50, 1_000, 20_000, 5_000, 5.00)
+        }
+    });
+
+    // 1. Positive totalCostUSD with empty modelUsage:{} fails closed on model_usage
+    // (never treats {} as a zero baseline and double-counts Visit 1).
+    let empty_baseline = home_with(id, &[cost_state(id, 3.50, json!({}))]);
+    let mut fold = ClaudeFold::rejoining(empty_baseline.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+    assert_close(&meta["total_cost_usd"], 1.50);
+    assert!(meta.get("model_usage").is_none());
+
+    // 2. Zero totalCostUSD with empty modelUsage:{} is a valid zero baseline.
+    let zero_baseline = home_with(id, &[cost_state(id, 0.0, json!({}))]);
+    let mut fold = ClaudeFold::rejoining(zero_baseline.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+    assert_close(&meta["total_cost_usd"], 5.00);
+    assert_eq!(
+        meta["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        1_000
+    );
+
+    // 3. costUSD regression alone (token counts non-regressed) fails closed.
+    let cost_regressed = home_with(
+        id,
+        &[cost_state(
+            id,
+            3.50,
+            json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 100, 6.00)}),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(cost_regressed.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+    assert!(meta.get("model_usage").is_none());
+
+    // 4. Malformed non-object entry in resumed result.modelUsage fails closed (strict).
+    let valid_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            3.50,
+            json!({
+                "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 100},
+                "claude-opus-5-5[1m]": {"inputTokens": 10, "outputTokens": 100, "costUSD": 3.50},
+                "zero-only": model_entry(0, 0, 0, 0, 0.0)
+            }),
+        )],
+    );
+    let strict_bad = json!({
+        "type": "result",
+        "total_cost_usd": 5.00,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(50, 1_000, 20_000, 5_000, 5.00),
+            "bad-entry": "not-an-object"
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(valid_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[strict_bad]);
+    assert!(meta.get("model_usage").is_none());
+
+    // 5. Same baseline with valid resumed result merges cost-state aliases and
+    // ignores absent zero-only baseline model.
+    let mut fold = ClaudeFold::rejoining(valid_base.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 800);
+    assert_close(&meta["model_usage"]["claude-opus-5-5"]["cost_usd"], 1.50);
+
+    // 6. Negative costUSD in cost-state modelUsage fails closed on model_usage.
+    let neg_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            3.50,
+            json!({"claude-opus-5-5": {"inputTokens": 10, "costUSD": -1.0}}),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(neg_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[result]);
+    assert_close(&meta["total_cost_usd"], 1.50);
+    assert!(meta.get("model_usage").is_none());
+}

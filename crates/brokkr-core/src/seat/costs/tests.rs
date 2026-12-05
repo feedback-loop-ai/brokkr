@@ -389,3 +389,53 @@ fn seat_costs_fold_cache_write_tiers_and_merge_multi_model_usage() {
     );
     assert!((total - 5.2625).abs() < 1e-9);
 }
+
+#[test]
+fn seat_costs_model_usage_edge_cases() {
+    // Removal-control invariant: serde_json never constructs non-finite f64 numbers.
+    assert!(serde_json::Number::from_f64(f64::NAN).is_none());
+    assert!(serde_json::Number::from_f64(f64::INFINITY).is_none());
+    assert!(serde_json::Number::from_f64(f64::NEG_INFINITY).is_none());
+
+    // First effect reports model_usage without cost_usd, plus a non-object entry,
+    // an empty object entry, and a negative cost_usd; second effect adds cost_usd
+    // to the existing model (covering `None => cost` in `ModelUsage::merge`).
+    let mut events = finished_effect(
+        "fx-a",
+        json!({
+            "step": "claude-code-session-finished",
+            "model": "claude-opus-5-5",
+            "model_usage": {
+                "claude-opus-5-5": {"input_tokens": 100, "cost_usd": -0.5},
+                "malformed-entry": "not-an-object",
+                "empty-entry": {}
+            }
+        }),
+    );
+    events.extend(finished_effect(
+        "fx-b",
+        json!({
+            "step": "claude-code-session-finished",
+            "model": "claude-opus-5-5",
+            "model_usage": {
+                "claude-opus-5-5": {"input_tokens": 50, "cost_usd": 0.25}
+            }
+        }),
+    ));
+    events.extend(finished_effect(
+        "fx-c",
+        json!({
+            "step": "claude-code-session-finished",
+            "model": "claude-opus-5-5",
+            "model_usage": {
+                "claude-opus-5-5": {"output_tokens": 10}
+            }
+        }),
+    ));
+    let (costs, _) = seat_costs(&events);
+    let mu = costs["implement"]["model_usage"].as_object().unwrap();
+    assert_eq!(mu.len(), 1);
+    assert_eq!(mu["claude-opus-5-5"]["input_tokens"], 150);
+    assert_eq!(mu["claude-opus-5-5"]["output_tokens"], 10);
+    assert!((mu["claude-opus-5-5"]["cost_usd"].as_f64().unwrap() - 0.25).abs() < 1e-9);
+}

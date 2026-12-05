@@ -153,28 +153,7 @@ fn usage_text_and_seat_view_render_cache_write_tiers_and_secondary_models() {
             "claude-haiku-4-5": {"input_tokens": 20_000, "cost_usd": 0.1}
         }
     });
-    let events = [
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "e9", "phase": "implement", "seat": "implement"}),
-            T0,
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "e9", "attempt_id": "a9"}),
-            T0,
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "e9", "attempt_id": "a9", "checkpoint": checkpoint}),
-            T1,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (kind, payload, at))| ev(i as u64 + 1, kind, payload, at))
-    .collect::<Vec<_>>();
-    let view = crate::run_view(&events, None);
+    let view = single_checkpoint_view("e9", "a9", checkpoint);
     let seat = view.participants.first().unwrap();
     assert!(
         seat.usage_cell.text.contains("cache write 5m 5k tok"),
@@ -204,4 +183,54 @@ fn usage_text_and_seat_view_render_cache_write_tiers_and_secondary_models() {
         "{}",
         row.usage.text
     );
+}
+
+#[test]
+fn seat_view_checkpoint_renders_models_without_top_level_tokens() {
+    let checkpoint = json!({
+        "step": "claude-code-session-finished",
+        "model": "claude-opus-5-5",
+        "model_usage": {
+            "claude-opus-5-5": {"cost_usd": 1.0},
+            "claude-haiku-4-5": {"cost_usd": 0.2}
+        }
+    });
+    let view = single_checkpoint_view("e10", "a10", checkpoint);
+    let row = view
+        .participants
+        .first()
+        .unwrap()
+        .checkpoints
+        .first()
+        .unwrap();
+    assert_eq!(row.usage.text, "models claude-haiku-4-5, claude-opus-5-5");
+}
+
+fn single_checkpoint_view(
+    effect_id: &str,
+    attempt_id: &str,
+    checkpoint: serde_json::Value,
+) -> crate::RunView {
+    let events = [
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": effect_id, "phase": "implement", "seat": "implement"}),
+            T0,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": effect_id, "attempt_id": attempt_id}),
+            T0,
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": effect_id, "attempt_id": attempt_id, "checkpoint": checkpoint}),
+            T1,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (kind, payload, at))| ev(i as u64 + 1, kind, payload, at))
+    .collect::<Vec<_>>();
+    crate::run_view(&events, None)
 }

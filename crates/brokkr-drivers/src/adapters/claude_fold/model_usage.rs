@@ -33,12 +33,7 @@ pub(super) struct RawModelUsage {
 
 impl RawModelUsage {
     fn is_zero(&self) -> bool {
-        self.uncached_input == 0
-            && self.output == 0
-            && self.cache_read == 0
-            && self.cache_write == 0
-            && self.thinking == 0
-            && self.cost_usd == 0.0
+        *self == Self::default()
     }
 
     fn add_assign(&mut self, other: &Self) {
@@ -156,10 +151,19 @@ pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<Restored
 fn parse_cost_state_line(line: &str, session: &str) -> Option<RestoredCostState> {
     let record = serde_json::from_str::<Value>(line).ok()?;
     let ours = record["type"] == "cost-state" && record["sessionId"] == session;
+    // `serde_json` numbers are always finite (invariant pinned by
+    // `serde_json_numbers_are_always_finite`), so `as_f64()` cannot yield NaN
+    // or infinity.
     let total_cost_usd = record["totalCostUSD"]
         .as_f64()
-        .filter(|cost| ours && cost.is_finite() && *cost >= 0.0)?;
-    let model_usage = record.get("modelUsage").and_then(parse_value_model_usage);
+        .filter(|cost| ours && *cost >= 0.0)?;
+    // A positive session cost with an empty or all-zero `modelUsage` baseline
+    // cannot safely diff resumed `modelUsage` without double-counting Visit 1,
+    // so fail closed (`None`) on `model_usage`.
+    let model_usage = record
+        .get("modelUsage")
+        .and_then(parse_value_model_usage)
+        .filter(|usage| total_cost_usd == 0.0 || usage.values().any(|entry| !entry.is_zero()));
     Some(RestoredCostState {
         total_cost_usd,
         model_usage,
@@ -176,7 +180,8 @@ fn parse_value_count(obj: &Map<String, Value>, key: &str) -> Option<u64> {
 fn parse_value_cost(obj: &Map<String, Value>, key: &str) -> Option<f64> {
     match obj.get(key) {
         None | Some(Value::Null) => Some(0.0),
-        Some(value) => value.as_f64().filter(|c| c.is_finite() && *c >= 0.0),
+        // `serde_json` numbers are always finite (`serde_json_numbers_are_always_finite`).
+        Some(value) => value.as_f64().filter(|c| *c >= 0.0),
     }
 }
 
@@ -213,7 +218,8 @@ fn parse_row_cost(row: &Row<'_>, path: &str) -> Option<f64> {
     if !row.present(path) {
         return Some(0.0);
     }
-    row.number(path).filter(|c| c.is_finite() && *c >= 0.0)
+    // `serde_json` numbers are always finite (`serde_json_numbers_are_always_finite`).
+    row.number(path).filter(|c| *c >= 0.0)
 }
 
 fn parse_row_entry(row: &Row<'_>) -> Option<RawModelUsage> {
@@ -283,9 +289,6 @@ pub(super) fn fold_model_usage(
     rejoining: bool,
     restored: Option<&BTreeMap<String, RawModelUsage>>,
 ) -> Option<Value> {
-    if !event.has("/modelUsage") {
-        return None;
-    }
     let baseline = if rejoining { Some(restored?) } else { None };
     let current = read_stream_model_usage(event, rejoining)?;
     let deltas = match baseline {
