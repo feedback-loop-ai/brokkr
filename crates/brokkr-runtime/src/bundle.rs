@@ -4296,7 +4296,7 @@ fn manifest_for(
         let mut specs = Map::new();
         let mut boundaries = Map::new();
         for (site, spec) in hands {
-            specs.insert(site.clone(), spec.to_value());
+            specs.insert(site.clone(), assemble::manifest_hands_spec(spec));
             boundaries.insert(site.clone(), Value::String(boundary.word().to_string()));
         }
         manifest["hands"] = Value::Object(specs);

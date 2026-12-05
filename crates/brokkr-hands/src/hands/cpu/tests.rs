@@ -1,7 +1,8 @@
 //! Unit and hermetic spawn tests for cgroup v2 `cpu.max`, affinity-aware CPU
 //! budget detection, Linux CPU affinity narrowing, and concurrency hints (#1572).
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -43,17 +44,64 @@ fn parse_cpu_max_handles_exact_fractional_max_and_malformed_inputs() {
 }
 
 #[test]
-fn cgroup_v2_path_and_hierarchy_walk_take_tightest_ancestor() {
+fn cgroup_v2_path_mountinfo_and_hierarchy_walk_preserve_spaces_and_mount_root() {
     assert_eq!(parse_cgroup_v2_path("0::/\n"), Some("/"));
     assert_eq!(
         parse_cgroup_v2_path("12:pids:/kubepods\n0::/kubepods/pod1\n"),
         Some("/kubepods/pod1")
     );
     assert_eq!(parse_cgroup_v2_path("12:pids:/v1-only\n"), None);
+    // Strip only \r/\n; preserve legal trailing spaces in cgroup directory names.
+    assert_eq!(
+        parse_cgroup_v2_path("0::/tenant/job \n"),
+        Some("/tenant/job ")
+    );
+    assert_eq!(
+        parse_cgroup_v2_path("0::/tenant/job \r\n"),
+        Some("/tenant/job ")
+    );
+    assert_eq!(
+        parse_cgroup_v2_path("0::/tenant/job \r\r\n"),
+        Some("/tenant/job ")
+    );
+
+    // Mountinfo octal unescaping.
+    assert_eq!(unescape_mountinfo_field("/my\\040tenant"), "/my tenant");
+    assert_eq!(
+        unescape_mountinfo_field("/a\\011b\\012c\\134d"),
+        "/a\tb\nc\\d"
+    );
+    assert_eq!(
+        unescape_mountinfo_field("/bad\\xyz\\777\\"),
+        "/bad\\xyz\\777\\"
+    );
+
+    // Mountinfo parsing: zero optional fields, multiple optional fields, non-cgroup2, malformed.
+    let mountinfo = "\
+28 22 0:25 / /proc rw,nosuid - proc proc rw\n\
+29 22 0:26 /tenant /sys/fs/cgroup rw,nosuid,nodev - cgroup2 cgroup2 rw\n\
+30 22 0:26 /my\\040tenant /alt/cg rw shared:1 master:2 - cgroup2 cgroup2 rw\n\
+malformed_without_separator\n\
+1 2 3 - cgroup2 cgroup2 rw\n";
+    let mounts = parse_cgroup_v2_mounts(mountinfo);
+    assert_eq!(
+        mounts,
+        vec![
+            CgroupV2Mount {
+                root: "/tenant".to_string(),
+                mount_point: PathBuf::from("/sys/fs/cgroup"),
+            },
+            CgroupV2Mount {
+                root: "/my tenant".to_string(),
+                mount_point: PathBuf::from("/alt/cg"),
+            },
+        ]
+    );
 
     let root = Path::new("/sys/fs/cgroup");
+    // Without mountinfo, resolve relative to default_root.
     assert_eq!(
-        cgroup_cpu_max_paths(root, "/a/b"),
+        resolve_cgroup_cpu_max_paths(root, "/a/b", None),
         vec![
             PathBuf::from("/sys/fs/cgroup/a/b/cpu.max"),
             PathBuf::from("/sys/fs/cgroup/a/cpu.max"),
@@ -61,41 +109,100 @@ fn cgroup_v2_path_and_hierarchy_walk_take_tightest_ancestor() {
         ]
     );
     assert_eq!(
-        cgroup_cpu_max_paths(root, "/"),
+        resolve_cgroup_cpu_max_paths(root, "/", None),
         vec![PathBuf::from("/sys/fs/cgroup/cpu.max")]
     );
     assert_eq!(
-        cgroup_cpu_max_paths(root, "/a/../escape"),
+        resolve_cgroup_cpu_max_paths(root, "/a/../escape", None),
         Vec::<PathBuf>::new()
     );
 
+    // Bind-mounted /tenant at /sys/fs/cgroup with membership /tenant/job -> /sys/fs/cgroup/job.
+    assert_eq!(
+        resolve_cgroup_cpu_max_paths(root, "/tenant/job", Some(&mounts)),
+        vec![
+            PathBuf::from("/sys/fs/cgroup/job/cpu.max"),
+            PathBuf::from("/sys/fs/cgroup/cpu.max"),
+        ]
+    );
+    // Component boundary check: /tenant2/job must NOT match /tenant!
+    assert_eq!(
+        resolve_cgroup_cpu_max_paths(root, "/tenant2/job", Some(&mounts)),
+        Vec::<PathBuf>::new()
+    );
+    // Secondary mount matched when preferred mount root does not cover membership.
+    assert_eq!(
+        resolve_cgroup_cpu_max_paths(root, "/my tenant/work", Some(&mounts)),
+        vec![
+            PathBuf::from("/alt/cg/work/cpu.max"),
+            PathBuf::from("/alt/cg/cpu.max"),
+        ]
+    );
+    // Reject mount roots containing `..`.
+    let bad_mount = [CgroupV2Mount {
+        root: "/../escape".to_string(),
+        mount_point: PathBuf::from("/sys/fs/cgroup"),
+    }];
+    assert_eq!(
+        resolve_cgroup_cpu_max_paths(root, "/escape", Some(&bad_mount)),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn cgroup_v2_filesystem_walk_resolves_bind_mount_and_trailing_spaces() {
+    // End-to-end filesystem walk: bind-mounted /tenant + trailing space in dir name.
     let dir = tempfile::tempdir().unwrap();
     let cg_root = dir.path().join("cgroup");
-    let leaf = cg_root.join("slice/scope");
+    let leaf = cg_root.join("job ");
     std::fs::create_dir_all(&leaf).unwrap();
     let proc_cg = dir.path().join("proc_cgroup");
-    std::fs::write(&proc_cg, "0::/slice/scope\n").unwrap();
+    let proc_mi = dir.path().join("proc_mountinfo");
+    let absent_mi = dir.path().join("absent_mountinfo");
+    std::fs::write(&proc_cg, "0::/tenant/job \n").unwrap();
+    std::fs::write(
+        &proc_mi,
+        format!(
+            "29 22 0:26 /tenant {} rw,nosuid - cgroup2 cgroup2 rw\n",
+            cg_root.display()
+        ),
+    )
+    .unwrap();
 
     // Missing cpu.max files -> None.
-    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg), None);
+    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg, &proc_mi), None);
     // Missing proc_cgroup or v1-only proc_cgroup -> None.
     assert_eq!(
-        read_cgroup_cpu_max_in(&cg_root, &dir.path().join("absent")),
+        read_cgroup_cpu_max_in(&cg_root, &dir.path().join("absent"), &proc_mi),
         None
     );
     let v1_cg = dir.path().join("proc_cgroup_v1");
     std::fs::write(&v1_cg, "12:pids:/v1-only\n").unwrap();
-    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &v1_cg), None);
-    // Ancestor caps to 4 while leaf is unlimited ("max").
-    std::fs::write(cg_root.join("slice/cpu.max"), "400000 100000\n").unwrap();
-    std::fs::write(leaf.join("cpu.max"), "max 100000\n").unwrap();
-    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg), Some(4));
-    // Tighter leaf overrides looser ancestor.
-    std::fs::write(leaf.join("cpu.max"), "150000 100000\n").unwrap();
-    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg), Some(2));
-    // Root cgroup tighter still (e.g. container root mount).
+    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &v1_cg, &proc_mi), None);
+    // Mountinfo with no cgroup2 entry -> None.
+    let no_cg2_mi = dir.path().join("no_cg2_mountinfo");
+    std::fs::write(&no_cg2_mi, "28 22 0:25 / /proc rw - proc proc rw\n").unwrap();
+    std::fs::write(leaf.join("cpu.max"), "200000 100000\n").unwrap();
+    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg, &no_cg2_mi), None);
+    // With bind-mount mountinfo, probes <cg_root>/job /cpu.max accurately!
+    assert_eq!(
+        read_cgroup_cpu_max_in(&cg_root, &proc_cg, &proc_mi),
+        Some(2)
+    );
+    // Tighter root overrides looser leaf.
     std::fs::write(cg_root.join("cpu.max"), "100000 100000\n").unwrap();
-    assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg), Some(1));
+    assert_eq!(
+        read_cgroup_cpu_max_in(&cg_root, &proc_cg, &proc_mi),
+        Some(1)
+    );
+    // Fallback when mountinfo is absent probes under default_root directly.
+    let plain_cg = dir.path().join("plain_cgroup");
+    std::fs::write(&plain_cg, "0::/job \n").unwrap();
+    std::fs::remove_file(cg_root.join("cpu.max")).unwrap();
+    assert_eq!(
+        read_cgroup_cpu_max_in(&cg_root, &plain_cg, &absent_mi),
+        Some(2)
+    );
 }
 
 #[test]
@@ -133,12 +240,31 @@ fn host_cpu_parsers_and_fallbacks_are_exact() {
 }
 
 #[test]
-fn env_cap_and_affinity_fallback_helpers_combine_cleanly() {
-    assert_eq!(parse_max_cpus_env(Some("4")), Some(4));
-    assert_eq!(parse_max_cpus_env(Some(" 2\n")), Some(2));
-    for raw in [None, Some(""), Some("0"), Some("-2"), Some("abc")] {
-        assert_eq!(parse_max_cpus_env(raw), None, "raw: {raw:?}");
+fn env_cap_fails_closed_on_invalid_values_and_combines_cleanly() {
+    assert_eq!(parse_max_cpus_env(None).unwrap(), None);
+    assert_eq!(parse_max_cpus_env(Some(OsStr::new("4"))).unwrap(), Some(4));
+    assert_eq!(
+        parse_max_cpus_env(Some(OsStr::new(" 2\n"))).unwrap(),
+        Some(2)
+    );
+    for raw in ["", "   ", "0", "-2", "abc"] {
+        let err = parse_max_cpus_env(Some(OsStr::new(raw))).unwrap_err();
+        assert!(
+            matches!(&err, CpuBudgetError::InvalidMaxCpusEnv { value } if value == raw),
+            "raw: {raw:?}, err: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("BROKKR_MAX_CPUS must be an integer >= 1, got '{raw}'")
+        );
+        assert!(std::error::Error::source(&err).is_none());
     }
+
+    let err = CpuBudget::detect_with_env(None, |_| Some(OsString::from("0"))).unwrap_err();
+    assert!(matches!(
+        err,
+        CpuBudgetError::InvalidMaxCpusEnv { ref value } if value == "0"
+    ));
 
     assert_eq!(min_option(None, None), None);
     assert_eq!(min_option(Some(4), None), Some(4));
@@ -160,25 +286,50 @@ fn env_cap_and_affinity_fallback_helpers_combine_cleanly() {
 }
 
 #[test]
-fn cpu_budget_combines_affinity_cgroup_and_max_cpus_and_builds_hints() {
+fn cpu_budget_combines_inputs_rotates_affinity_and_builds_hints() {
     // Uncapped host: effective == host, not capped, no hints, no subset.
     let uncapped = CpuBudget::new(vec![0, 1, 2, 3], 4, None, None);
     assert_eq!(uncapped.effective_cpus(), 4);
     assert!(!uncapped.is_capped());
+    assert_eq!(uncapped.affinity_subset_for(0), None);
     assert_eq!(uncapped.affinity_subset(), None);
     assert_eq!(uncapped.concurrency_env_hints(|_| false), Vec::new());
 
-    // Cgroup quota smaller than affinity: narrows to subset of allowed CPUs.
+    // Deterministic rotation spreads sibling lanes across disjoint cores instead
+    // of piling onto CPUs 0..N, wrapping cleanly around the allowed CPU list.
+    let sixteen = CpuBudget::new((0..16).collect(), 16, None, Some(4));
+    assert_eq!(sixteen.affinity_subset_for(0), Some(vec![0, 1, 2, 3]));
+    assert_eq!(sixteen.affinity_subset_for(1), Some(vec![4, 5, 6, 7]));
+    assert_eq!(sixteen.affinity_subset_for(2), Some(vec![8, 9, 10, 11]));
+    assert_eq!(sixteen.affinity_subset_for(3), Some(vec![12, 13, 14, 15]));
+    assert_eq!(sixteen.affinity_subset_for(4), Some(vec![0, 1, 2, 3]));
+
+    let non_contiguous = CpuBudget::new(vec![10, 20, 30, 40, 50], 64, None, Some(3));
+    assert_eq!(
+        non_contiguous.affinity_subset_for(0),
+        Some(vec![10, 20, 30])
+    );
+    assert_eq!(
+        non_contiguous.affinity_subset_for(1),
+        Some(vec![40, 50, 10])
+    );
+    assert_eq!(
+        non_contiguous.affinity_subset_for(2),
+        Some(vec![20, 30, 40])
+    );
+
+    // Cgroup quota smaller than affinity: exports all four concurrency hints.
     let cgroup_capped = CpuBudget::new(vec![4, 5, 6, 7], 16, Some(2), None);
     assert_eq!(cgroup_capped.effective_cpus(), 2);
     assert!(cgroup_capped.is_capped());
-    assert_eq!(cgroup_capped.affinity_subset(), Some(&[4, 5][..]));
+    assert_eq!(cgroup_capped.affinity_subset_for(0), Some(vec![4, 5]));
     assert_eq!(
         cgroup_capped.concurrency_env_hints(|_| false),
         vec![
             (EFFECTIVE_CPUS_ENV, "2".to_string()),
             (RUST_TEST_THREADS_ENV, "2".to_string()),
             (CARGO_BUILD_JOBS_ENV, "2".to_string()),
+            (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string()),
         ]
     );
 
@@ -186,65 +337,110 @@ fn cpu_budget_combines_affinity_cgroup_and_max_cpus_and_builds_hints() {
     let max_capped = CpuBudget::new(vec![0, 1, 2, 3], 16, Some(3), Some(1));
     assert_eq!(max_capped.effective_cpus(), 1);
     assert!(max_capped.is_capped());
-    assert_eq!(max_capped.affinity_subset(), Some(&[0][..]));
+    assert_eq!(max_capped.affinity_subset_for(0), Some(vec![0]));
 
-    // Affinity smaller than host (e.g. 24 pinned on 128-core host): capped,
-    // exports hints, does not need narrower affinity mask.
+    // Affinity smaller than host: capped, exports hints, no narrower mask needed.
     let pinned = CpuBudget::new(vec![8, 9], 128, None, None);
     assert_eq!(pinned.effective_cpus(), 2);
     assert!(pinned.is_capped());
-    assert_eq!(pinned.affinity_subset(), None);
+    assert_eq!(pinned.affinity_subset_for(1), None);
 
     // Explicit max_cpus above affinity still caps to affinity and marks capped.
     let loose_cap = CpuBudget::new(vec![0, 1], 2, None, Some(8));
     assert_eq!(loose_cap.effective_cpus(), 2);
     assert!(loose_cap.is_capped());
-    assert_eq!(loose_cap.affinity_subset(), None);
+    assert_eq!(loose_cap.affinity_subset_for(0), None);
 
     // Zero inputs floor at 1.
     let floored = CpuBudget::new(Vec::new(), 0, Some(0), Some(0));
     assert_eq!(floored.effective_cpus(), 1);
     assert!(floored.is_capped());
 
-    // Concurrency hints preserve already-set RUST_TEST_THREADS / CARGO_BUILD_JOBS.
+    // Concurrency hints preserve already-set overrides individually.
     assert_eq!(
         cgroup_capped.concurrency_env_hints(|k| k == RUST_TEST_THREADS_ENV),
         vec![
             (EFFECTIVE_CPUS_ENV, "2".to_string()),
             (CARGO_BUILD_JOBS_ENV, "2".to_string()),
+            (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string()),
         ]
     );
     assert_eq!(
-        cgroup_capped.concurrency_env_hints(|k| k == CARGO_BUILD_JOBS_ENV),
+        cgroup_capped.concurrency_env_hints(|k| k == PYTEST_XDIST_AUTO_NUM_WORKERS_ENV),
         vec![
             (EFFECTIVE_CPUS_ENV, "2".to_string()),
             (RUST_TEST_THREADS_ENV, "2".to_string()),
+            (CARGO_BUILD_JOBS_ENV, "2".to_string()),
         ]
     );
 }
 
 #[test]
-fn command_env_detection_and_box_environment_respect_existing_overrides() {
+fn command_env_clear_safety_env_map_and_box_environment_respect_overrides() {
     let mut cmd = Command::new("true");
-    assert!(!command_has_env_with(&cmd, RUST_TEST_THREADS_ENV, |_| None));
-    assert!(command_has_env_with(&cmd, RUST_TEST_THREADS_ENV, |_| {
-        Some(OsString::from("4"))
-    }));
-    assert!(!command_has_env_with(&cmd, RUST_TEST_THREADS_ENV, |_| {
-        Some(OsString::new())
-    }));
+    assert!(!command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        true,
+        |_| None
+    ));
+    assert!(command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        true,
+        |_| Some(OsString::from("4"))
+    ));
+    assert!(!command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        true,
+        |_| Some(OsString::new())
+    ));
+    // Cleared command (inherits_parent_env = false) ignores parent env!
+    assert!(!command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        false,
+        |_| Some(OsString::from("4"))
+    ));
 
     cmd.env(RUST_TEST_THREADS_ENV, "9");
-    assert!(command_has_env_with(&cmd, RUST_TEST_THREADS_ENV, |_| None));
+    assert!(command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        false,
+        |_| None
+    ));
     cmd.env_remove(RUST_TEST_THREADS_ENV);
-    assert!(!command_has_env_with(&cmd, RUST_TEST_THREADS_ENV, |_| {
-        Some(OsString::from("4"))
-    }));
+    assert!(!command_has_env_with(
+        &cmd,
+        RUST_TEST_THREADS_ENV,
+        true,
+        |_| Some(OsString::from("4"))
+    ));
 
     let budget = CpuBudget::new(vec![0, 1, 2, 3], 4, None, Some(2));
-    let mut inherited_target = Command::new("true");
-    budget.apply_env_to_command(&mut inherited_target);
-    let inherited_envs: std::collections::BTreeMap<OsString, Option<OsString>> = inherited_target
+    // Command with env_clear() receives all four hints even if parent sets them.
+    let mut cleared = Command::new("true");
+    cleared.env_clear();
+    budget.apply_env_to_command(&mut cleared, false);
+    let cleared_envs: BTreeMap<OsString, Option<OsString>> = cleared
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+        .collect();
+    for key in [
+        EFFECTIVE_CPUS_ENV,
+        RUST_TEST_THREADS_ENV,
+        CARGO_BUILD_JOBS_ENV,
+        PYTEST_XDIST_AUTO_NUM_WORKERS_ENV,
+    ] {
+        assert_eq!(cleared_envs[OsStr::new(key)], Some(OsString::from("2")));
+    }
+
+    // Inheriting command with no explicit env consults parent env and still sets BROKKR_EFFECTIVE_CPUS.
+    let mut inherited = Command::new("true");
+    budget.apply_env_to_command(&mut inherited, true);
+    let inherited_envs: BTreeMap<OsString, Option<OsString>> = inherited
         .get_envs()
         .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
         .collect();
@@ -253,11 +449,13 @@ fn command_env_detection_and_box_environment_respect_existing_overrides() {
         Some(OsString::from("2"))
     );
 
+    // Inheriting command preserves explicit non-empty override and sets removed ones.
     let mut target = Command::new("true");
     target.env(RUST_TEST_THREADS_ENV, "7");
     target.env_remove(CARGO_BUILD_JOBS_ENV);
-    budget.apply_env_to_command(&mut target);
-    let envs: std::collections::BTreeMap<OsString, Option<OsString>> = target
+    target.env_remove(PYTEST_XDIST_AUTO_NUM_WORKERS_ENV);
+    budget.apply_env_to_command(&mut target, true);
+    let envs: BTreeMap<OsString, Option<OsString>> = target
         .get_envs()
         .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
         .collect();
@@ -273,6 +471,38 @@ fn command_env_detection_and_box_environment_respect_existing_overrides() {
         envs[OsStr::new(CARGO_BUILD_JOBS_ENV)],
         Some(OsString::from("2"))
     );
+    assert_eq!(
+        envs[OsStr::new(PYTEST_XDIST_AUTO_NUM_WORKERS_ENV)],
+        Some(OsString::from("2"))
+    );
+}
+
+#[test]
+fn env_map_and_box_environment_apply_caps_and_preserve_overrides() {
+    let budget = CpuBudget::new(vec![0, 1, 2, 3], 4, None, Some(2));
+    // apply_to_env_map propagates BROKKR_MAX_CPUS + hints for explicit max_cpus.
+    let mut map = BTreeMap::new();
+    map.insert(RUST_TEST_THREADS_ENV.to_string(), "5".to_string());
+    map.insert(CARGO_BUILD_JOBS_ENV.to_string(), String::new());
+    budget.apply_to_env_map(&mut map);
+    assert_eq!(map[MAX_CPUS_ENV], "2");
+    assert_eq!(map[EFFECTIVE_CPUS_ENV], "2");
+    assert_eq!(map[RUST_TEST_THREADS_ENV], "5");
+    assert_eq!(map[CARGO_BUILD_JOBS_ENV], "2");
+    assert_eq!(map[PYTEST_XDIST_AUTO_NUM_WORKERS_ENV], "2");
+
+    // Cgroup-only cap omits BROKKR_MAX_CPUS while exporting concurrency hints.
+    let cgroup_only = CpuBudget::new(vec![0, 1, 2, 3], 4, Some(2), None);
+    let mut cg_map = BTreeMap::new();
+    cgroup_only.apply_to_env_map(&mut cg_map);
+    assert!(!cg_map.contains_key(MAX_CPUS_ENV));
+    assert_eq!(cg_map[EFFECTIVE_CPUS_ENV], "2");
+
+    // Uncapped budget leaves map untouched.
+    let uncapped = CpuBudget::new(vec![0, 1], 2, None, None);
+    let mut empty_map = BTreeMap::new();
+    uncapped.apply_to_env_map(&mut empty_map);
+    assert!(empty_map.is_empty());
 
     let spec = HandsSpec::default();
     let home = Path::new("/tmp/home");
@@ -280,69 +510,125 @@ fn command_env_detection_and_box_environment_respect_existing_overrides() {
     assert!(boxed_capped.contains(&(EFFECTIVE_CPUS_ENV, "2".to_string())));
     assert!(boxed_capped.contains(&(RUST_TEST_THREADS_ENV, "2".to_string())));
     assert!(boxed_capped.contains(&(CARGO_BUILD_JOBS_ENV, "2".to_string())));
+    assert!(boxed_capped.contains(&(PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string())));
 
-    let uncapped = CpuBudget::new(vec![0, 1], 2, None, None);
     let boxed_uncapped = box_environment(&spec, home, &uncapped);
     assert!(!boxed_uncapped.iter().any(|(k, _)| *k == EFFECTIVE_CPUS_ENV));
 }
 
 #[test]
 fn detect_returns_valid_budget_and_combines_max_cpus() {
-    let detected = CpuBudget::detect(Some(1));
+    let detected = CpuBudget::detect(Some(1)).unwrap();
     assert_eq!(detected.effective_cpus(), 1);
     assert!(detected.is_capped());
-    let default = CpuBudget::detect(None);
+    let default = CpuBudget::detect(None).unwrap();
     assert!(default.effective_cpus() >= 1);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_affinity_narrowing_binds_child_and_restores_parent_on_return_and_unwind() {
-    // Error and empty paths of narrow_thread_affinity_with.
+fn linux_affinity_fails_closed_on_error_and_binds_and_restores_on_success() {
+    // Error and empty paths of narrow_thread_affinity_with fail closed with typed errors.
     assert!(cpu_set_for(&[]).is_none());
     assert!(cpu_set_for(&[rustix::thread::CpuSet::MAX_CPU + 1]).is_none());
+
+    let invalid = narrow_thread_affinity_with(&[], || Err(rustix::io::Errno::PERM), |_| Ok(()))
+        .err()
+        .unwrap();
+    assert!(matches!(invalid, CpuBudgetError::Affinity { ref cpus, .. } if cpus.is_empty()));
+
+    let get_err = narrow_thread_affinity_with(&[0, 1], || Err(rustix::io::Errno::PERM), |_| Ok(()))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        &get_err,
+        CpuBudgetError::Affinity { cpus, source }
+            if cpus == &[0, 1] && source.kind() == std::io::ErrorKind::PermissionDenied
+    ));
     assert!(
-        narrow_thread_affinity_with(&[], || Err(rustix::io::Errno::PERM), |_| Ok(())).is_none()
+        get_err
+            .to_string()
+            .starts_with("could not bind CPU affinity to CPUs 0,1: "),
+        "{get_err}"
     );
-    assert!(
-        narrow_thread_affinity_with(&[0], || Err(rustix::io::Errno::PERM), |_| Ok(())).is_none()
-    );
+    assert!(std::error::Error::source(&get_err).is_some());
+
     let before = rustix::thread::sched_getaffinity(None).unwrap();
-    assert!(
-        narrow_thread_affinity_with(&[0], || Ok(before), |_| Err(rustix::io::Errno::INVAL))
-            .is_none()
-    );
+    let set_err =
+        narrow_thread_affinity_with(&[0], || Ok(before), |_| Err(rustix::io::Errno::PERM))
+            .err()
+            .unwrap();
+    assert!(matches!(
+        &set_err,
+        CpuBudgetError::Affinity { cpus, source }
+            if cpus == &[0] && source.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+
+    // with_affinity_with MUST refuse without invoking spawn when narrowing fails!
+    let capped_two = CpuBudget::new(vec![0, 1, 2, 3], 4, None, Some(1));
+    let mut spawned = false;
+    let refused = capped_two
+        .with_affinity_with(
+            || {
+                spawned = true;
+            },
+            |cpus| {
+                Err(CpuBudgetError::Affinity {
+                    cpus: cpus.to_vec(),
+                    source: std::io::Error::from(rustix::io::Errno::PERM),
+                })
+            },
+        )
+        .unwrap_err();
+    assert!(!spawned, "spawn must NOT run when affinity binding fails");
+    assert!(matches!(refused, CpuBudgetError::Affinity { .. }));
+
+    // Uncapped budget invokes spawn without calling narrow.
+    let uncapped = CpuBudget::new(vec![0, 1], 2, None, None);
+    let mut ran_uncapped = false;
+    uncapped
+        .with_affinity_with(
+            || {
+                ran_uncapped = true;
+            },
+            |_| unreachable!("no narrowing when effective == affinity"),
+        )
+        .unwrap();
+    assert!(ran_uncapped);
 
     let allowed = detect_affinity_cpus();
     assert!(!allowed.is_empty());
     let host = detect_host_cpus(allowed.len()).max(allowed.len());
     let capped = CpuBudget::new(allowed.clone(), host, None, Some(1));
+    let expected_cpu = capped
+        .affinity_subset()
+        .map_or(allowed[0], |subset| subset[0]);
 
     // Spawn a real child inside with_affinity + apply_env_to_command and verify
-    // both its inherited kernel CPU affinity mask and concurrency env vars.
+    // its inherited kernel CPU affinity mask and all four concurrency env vars.
     let mut cmd = Command::new("/bin/sh");
     cmd.args([
         "-c",
-        r#"printf '%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$(grep '^Cpus_allowed_list:' /proc/self/status | awk '{print $2}')""#,
+        r#"printf '%s|%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" "$(grep '^Cpus_allowed_list:' /proc/self/status | awk '{print $2}')""#,
     ]);
     cmd.env_remove(RUST_TEST_THREADS_ENV);
     cmd.env_remove(CARGO_BUILD_JOBS_ENV);
-    capped.apply_env_to_command(&mut cmd);
-    let out = capped.with_affinity(|| cmd.output().unwrap());
+    cmd.env_remove(PYTEST_XDIST_AUTO_NUM_WORKERS_ENV);
+    capped.apply_env_to_command(&mut cmd, true);
+    let out = capped.with_affinity(|| cmd.output().unwrap()).unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let expected_cpu = allowed[0].to_string();
-    assert_eq!(stdout, format!("1|1|1|{expected_cpu}"));
+    assert_eq!(stdout, format!("1|1|1|1|{expected_cpu}"));
 
     // Parent thread's affinity is restored after normal return.
     assert_eq!(rustix::thread::sched_getaffinity(None).unwrap(), before);
 
     // Parent thread's affinity is restored even if the spawn closure panics.
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        capped.with_affinity(|| -> () {
+        let _ = capped.with_affinity(|| -> () {
             let narrowed = rustix::thread::sched_getaffinity(None).unwrap();
             assert_eq!(narrowed.count(), 1);
-            assert!(narrowed.is_set(allowed[0]));
+            assert!(narrowed.is_set(expected_cpu));
             panic!("simulated spawn unwind");
         });
     }));
@@ -351,26 +637,131 @@ fn linux_affinity_narrowing_binds_child_and_restores_parent_on_return_and_unwind
 }
 
 #[cfg(target_os = "linux")]
+struct BoxedFixture {
+    dir: tempfile::TempDir,
+    work: PathBuf,
+    artifacts: PathBuf,
+    scratch: PathBuf,
+    session: PathBuf,
+    spec: HandsSpec,
+    reach: crate::hands::Sealed,
+}
+
+#[cfg(target_os = "linux")]
+impl BoxedFixture {
+    fn new(max_cpus: Option<usize>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let artifacts = work.join(".forge/artifacts");
+        let scratch = dir.path().join("scratch");
+        let session = dir.path().join("session");
+        let home = dir.path().join("home");
+        for path in [&work, &artifacts, &scratch, &session, &home] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let spec = HandsSpec {
+            network: false,
+            binds: Vec::new(),
+            max_cpus,
+        };
+        let facts = crate::hands::git_facts(&work);
+        let reach = crate::hands::seal(&spec, &home, &work, &facts, None);
+        Self {
+            dir,
+            work,
+            artifacts,
+            scratch,
+            session,
+            spec,
+            reach,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
-fn boxed_execute_in_exports_max_cpus_hints_and_binds_affinity() {
+fn boxed_workspace_and_launch_io_fail_closed_on_budget_and_affinity_errors() {
+    use crate::executable;
+    use crate::hands::sealed::Masks;
+    use crate::hands::session::Anchor;
+    use crate::hands::{OverlayWrites, Workspace};
+
+    let fx = BoxedFixture::new(Some(1));
+    let fake_bwrap = executable::install(fx.dir.path(), "bwrap", "#!/bin/sh\nexit 0\n");
+    let anchor = Anchor::open(&fx.scratch).unwrap();
+    let writes_anchor = Anchor::open(&fx.session).unwrap();
+    let ws = Workspace {
+        spec: &fx.spec,
+        workdir: &fx.work,
+        artifacts: &fx.artifacts,
+        sealed: &fx.reach,
+        scratch: &anchor,
+        writes: OverlayWrites::Session(&writes_anchor),
+        identity: &[],
+        bundle_root: None,
+        masks: Masks::Named,
+    };
+
+    // Workspace::boxed_with fails closed when CPU budget detection fails.
+    crate::hands::tests::allow_boxed_without_sysfs();
+    let detect_err = ws
+        .boxed_with(&["true".to_string()], |_| {
+            Err(CpuBudgetError::InvalidMaxCpusEnv {
+                value: "0".to_string(),
+            })
+        })
+        .unwrap_err();
+    assert!(
+        detect_err
+            .to_string()
+            .contains("BROKKR_MAX_CPUS must be an integer >= 1, got '0'"),
+        "{detect_err}"
+    );
+
+    // Boxed::launch_io fails closed without invoking start when affinity fails.
+    let unbindable = CpuBudget::new(
+        vec![
+            rustix::thread::CpuSet::MAX_CPU + 1,
+            rustix::thread::CpuSet::MAX_CPU + 2,
+        ],
+        4,
+        None,
+        Some(1),
+    );
+    crate::hands::tests::allow_boxed_without_sysfs();
+    let boxed = ws
+        .boxed(&["true".to_string()])
+        .unwrap()
+        .with_budget_for_test(unbindable);
+    let mut started = false;
+    let launch_err = boxed
+        .launch_io(&fake_bwrap, |_| {
+            started = true;
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(!started, "bwrap must NOT spawn when affinity binding fails");
+    assert!(
+        launch_err
+            .to_string()
+            .contains("could not bind CPU affinity to CPUs"),
+        "{launch_err}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn boxed_execute_in_exports_all_concurrency_hints_and_binds_affinity() {
     use std::time::Duration;
 
     use crate::executable;
-    use crate::hands::{execute_in, git_facts, seal};
+    use crate::hands::execute_in;
 
-    let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().join("work");
-    let artifacts = work.join(".forge/artifacts");
-    let scratch = dir.path().join("scratch");
-    let session = dir.path().join("session");
-    let home = dir.path().join("home");
-    for path in [&work, &artifacts, &scratch, &session, &home] {
-        std::fs::create_dir_all(path).unwrap();
-    }
-    let record = dir.path().join("argv.txt");
-    let cpus_file = dir.path().join("cpus.txt");
+    let fx = BoxedFixture::new(Some(1));
+    let record = fx.dir.path().join("argv.txt");
+    let cpus_file = fx.dir.path().join("cpus.txt");
     let fake_bwrap = executable::install(
-        dir.path(),
+        fx.dir.path(),
         "bwrap",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nawk '/^Cpus_allowed_list:/ {{ print $2 }}' /proc/self/status > '{}'\n",
@@ -379,22 +770,15 @@ fn boxed_execute_in_exports_max_cpus_hints_and_binds_affinity() {
         ),
     );
 
-    let spec = HandsSpec {
-        network: false,
-        binds: Vec::new(),
-        max_cpus: Some(1),
-    };
-    let facts = git_facts(&work);
-    let reach = seal(&spec, &home, &work, &facts, None);
     crate::hands::tests::allow_boxed_without_sysfs();
     let ran = execute_in(
         &fake_bwrap,
-        &spec,
-        &work,
-        &artifacts,
-        &reach,
-        &scratch,
-        &session,
+        &fx.spec,
+        &fx.work,
+        &fx.artifacts,
+        &fx.reach,
+        &fx.scratch,
+        &fx.session,
         &[],
         "true",
         Duration::from_secs(10),
@@ -411,6 +795,7 @@ fn boxed_execute_in_exports_max_cpus_hints_and_binds_affinity() {
         (EFFECTIVE_CPUS_ENV, "1"),
         (RUST_TEST_THREADS_ENV, "1"),
         (CARGO_BUILD_JOBS_ENV, "1"),
+        (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "1"),
     ] {
         assert!(
             argv.windows(3)

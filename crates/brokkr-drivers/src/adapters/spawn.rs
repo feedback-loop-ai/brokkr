@@ -79,6 +79,8 @@ pub(super) fn spawn_draining(
 pub(crate) enum Unstarted {
     #[error(transparent)]
     Command(#[from] HarnessCommandRefusal),
+    #[error("could not apply CPU budget: {0}")]
+    CpuBudget(#[from] crate::hands::cpu::CpuBudgetError),
     #[error("could not invoke the agent CLI: {0}")]
     Spawn(std::io::Error),
     #[error("could not capture agent CLI stderr: {0}")]
@@ -149,13 +151,34 @@ impl FoldDisposition {
 }
 
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
-fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
-    let budget = crate::hands::cpu::CpuBudget::detect(None);
-    budget.apply_env_to_command(&mut builder);
+fn spawned(builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+    spawned_with(
+        builder,
+        stdin,
+        stdout,
+        crate::hands::cpu::CpuBudget::detect,
+        |budget, spawn| budget.with_affinity(spawn),
+    )
+}
+
+fn spawned_with(
+    mut builder: Command,
+    stdin: Stdio,
+    stdout: Stdio,
+    detect: impl FnOnce(
+        Option<usize>,
+    ) -> Result<crate::hands::cpu::CpuBudget, crate::hands::cpu::CpuBudgetError>,
+    with_affinity: impl FnOnce(
+        &crate::hands::cpu::CpuBudget,
+        &mut dyn FnMut() -> std::io::Result<Spawned>,
+    )
+        -> Result<std::io::Result<Spawned>, crate::hands::cpu::CpuBudgetError>,
+) -> Result<Spawned, Unstarted> {
+    let budget = detect(None)?;
+    budget.apply_env_to_command(&mut builder, true);
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
-    let child = budget
-        .with_affinity(|| crate::process::spawned::spawn(&mut builder))
-        .map_err(Unstarted::Spawn)?;
+    let mut run_spawn = || crate::process::spawned::spawn(&mut builder);
+    let child = with_affinity(&budget, &mut run_spawn)?.map_err(Unstarted::Spawn)?;
     lost::spawned();
     Ok(child)
 }

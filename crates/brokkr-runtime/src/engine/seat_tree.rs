@@ -93,6 +93,14 @@ pub(super) enum Unready {
         #[source]
         cause: std::io::Error,
     },
+    /// The seat's CPU budget could not be resolved (for example, an invalid
+    /// `BROKKR_MAX_CPUS` environment override).
+    #[error("the CPU budget for attempt '{attempt}' is invalid: {cause}")]
+    CpuBudget {
+        attempt: String,
+        #[source]
+        cause: brokkr_hands::hands::cpu::CpuBudgetError,
+    },
 }
 
 #[cfg(test)]
@@ -272,6 +280,29 @@ pub(super) fn unboxed(
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
 ) -> Result<Unboxed, Unready> {
+    unboxed_with(
+        engine,
+        ids,
+        spec,
+        brokkr_hands::hands::cpu::CpuBudget::detect,
+    )
+}
+
+pub(super) fn unboxed_with(
+    engine: &mut Engine,
+    ids: AttemptIds<'_>,
+    spec: &HandsSpec,
+    detect_budget: impl FnOnce(
+        Option<usize>,
+    ) -> Result<
+        brokkr_hands::hands::cpu::CpuBudget,
+        brokkr_hands::hands::cpu::CpuBudgetError,
+    >,
+) -> Result<Unboxed, Unready> {
+    let budget = detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
+        attempt: ids.attempt.to_string(),
+        cause,
+    })?;
     let anchor = recorded_anchor(engine, ids)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
     let (home, tmp) = (below.join("home"), below.join("tmp"));
@@ -288,12 +319,7 @@ pub(super) fn unboxed(
         &private_home,
         &private_tmp,
     );
-    let budget = brokkr_hands::hands::cpu::CpuBudget::detect(spec.max_cpus);
-    for (key, value) in
-        budget.concurrency_env_hints(|name| env.get(name).is_some_and(|v| !v.is_empty()))
-    {
-        env.insert(key.to_string(), value);
-    }
+    budget.apply_to_env_map(&mut env);
     let (uid, gid) = brokkr_hands::hands::ids();
     let passes = engine.network_narrowing(&env, uid, gid);
     #[cfg(test)]

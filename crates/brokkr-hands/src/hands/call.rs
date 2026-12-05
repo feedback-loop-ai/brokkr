@@ -8,7 +8,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use super::cpu::CpuBudget;
 use super::sealed::{Masks, SealedExt};
 use super::{
     drain_bounded, io_context, rendered, Anchor, Bind, BindMode, Executed, HandsSpec,
@@ -56,16 +55,13 @@ impl Bounded<'_> {
             masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(&inner), "namespace")?;
-        let budget = CpuBudget::detect(self.spec.max_cpus);
-        let spawned = budget.with_affinity(|| {
-            boxed.launch(bwrap, |bwrap| {
-                let bwrap = bwrap
-                    .current_dir("/")
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin");
-                let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
-                crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
-            })
+        let spawned = boxed.launch_io(bwrap, |bwrap| {
+            let bwrap = bwrap
+                .current_dir("/")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin");
+            let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
+            crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
         });
         let mut child = io_context(spawned, "could not spawn bwrap")?;
         let stdout_pipe = child.stdout.take().expect("piped");
@@ -143,12 +139,9 @@ impl Passed<'_> {
             masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(command), "namespace")?;
-        let budget = CpuBudget::detect(self.spec.max_cpus);
-        let spawned = budget.with_affinity(|| {
-            boxed.launch(bwrap, |bwrap| {
-                let bwrap = bwrap.current_dir("/").env_clear();
-                crate::process::spawned::spawn(bwrap.env("PATH", "/usr/bin:/bin"))
-            })
+        let spawned = boxed.launch_io(bwrap, |bwrap| {
+            let bwrap = bwrap.current_dir("/").env_clear();
+            crate::process::spawned::spawn(bwrap.env("PATH", "/usr/bin:/bin"))
         });
         let mut child = io_context(spawned, "could not spawn bwrap")?;
         let status = io_context(child.wait(), "wait")?;

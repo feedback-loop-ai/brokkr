@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::super::cpu::CpuBudget;
+use super::super::cpu::{CpuBudget, CpuBudgetError};
 use super::super::environment::box_environment;
 use super::super::sealed::SealedExt;
 use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, SANDBOX_BUNDLE};
@@ -78,6 +78,7 @@ thread_local! {
 pub(in crate::hands) struct Boxed {
     argv: Vec<String>,
     held: Vec<(PathBuf, OwnedFd)>,
+    budget: CpuBudget,
     /// Every destination the one check admitted after the private `/tmp`.
     #[cfg(test)]
     checked: Vec<PathBuf>,
@@ -87,6 +88,14 @@ impl Workspace<'_> {
     /// The box that runs `command`: the namespace, the binds, the
     /// environment, then `--` and the command.
     pub(in crate::hands) fn boxed(&self, command: &[String]) -> std::io::Result<Boxed> {
+        self.boxed_with(command, CpuBudget::detect)
+    }
+
+    pub(in crate::hands) fn boxed_with(
+        &self,
+        command: &[String],
+        detect_budget: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
+    ) -> std::io::Result<Boxed> {
         let Workspace {
             spec,
             sealed,
@@ -119,14 +128,21 @@ impl Workspace<'_> {
         if let Some(root) = protected.held() {
             namespace.mount_in_place(Mount::RoBind, root);
         }
-        let budget = CpuBudget::detect(spec.max_cpus);
+        let budget = detect_budget(spec.max_cpus).map_err(std::io::Error::other)?;
         for (key, value) in box_environment(spec, views.home(), &budget) {
             namespace.setenv(key, &value);
         }
         for (key, value) in self.identity {
             namespace.setenv(key, value);
         }
-        self.finished(namespace, &protected, &views, (&workdir, private), command)
+        self.finished(
+            namespace,
+            &protected,
+            &views,
+            (&workdir, private),
+            command,
+            budget,
+        )
     }
 
     /// The box as it opens: its workdir as an absolute path beside the
@@ -214,6 +230,7 @@ impl Workspace<'_> {
         views: &sealed::MountedViews,
         (workdir, private): (&Path, Private),
         command: &[String],
+        budget: CpuBudget,
     ) -> std::io::Result<Boxed> {
         let Workspace { spec, sealed, .. } = *self;
         protected.confirm(views.home())?;
@@ -250,6 +267,7 @@ impl Workspace<'_> {
         Ok(Boxed {
             argv,
             held,
+            budget,
             #[cfg(test)]
             checked,
         })
@@ -350,6 +368,25 @@ impl Boxed {
         #[cfg(not(target_os = "linux"))]
         drop(fds);
         start(&mut command)
+    }
+
+    /// Launch bubblewrap under the same [`CpuBudget`] whose concurrency hints
+    /// were baked into the box environment, failing closed if CPU affinity
+    /// narrowing fails.
+    pub(in crate::hands) fn launch_io<T>(
+        &self,
+        bwrap: &Path,
+        start: impl FnOnce(&mut Command) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        self.budget
+            .with_affinity(|| self.launch(bwrap, start))
+            .map_err(std::io::Error::other)?
+    }
+
+    #[cfg(test)]
+    pub(in crate::hands) fn with_budget_for_test(mut self, budget: CpuBudget) -> Self {
+        self.budget = budget;
+        self
     }
 
     /// Each handle the argv mounts, by the host path it was opened at.

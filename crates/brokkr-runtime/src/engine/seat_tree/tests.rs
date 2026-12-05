@@ -717,3 +717,70 @@ fn the_protocols_run_state_names_are_the_engines() {
         Ok(state.as_path())
     );
 }
+
+#[test]
+fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
+    let (_dir, mut eng) = engine(single_body(vec!["driver".into()]));
+    eng.network_prefix = Some(false);
+    let spec = HandsSpec {
+        network: false,
+        binds: Vec::new(),
+        max_cpus: Some(1),
+    };
+    let built = unboxed(&mut eng, ids(), &spec).unwrap();
+    assert_eq!(
+        built.env.get("BROKKR_MAX_CPUS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("BROKKR_EFFECTIVE_CPUS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("RUST_TEST_THREADS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("CARGO_BUILD_JOBS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built
+            .env
+            .get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+            .map(String::as_str),
+        Some("1")
+    );
+
+    // Invalid CPU budget refuses before recording any seat tree row.
+    let (_dir2, mut engine2) = engine(single_body(vec!["driver".into()]));
+    let refused = unboxed_with(&mut engine2, ids(), &HandsSpec::default(), |_| {
+        Err(
+            brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv {
+                value: "0".to_string(),
+            },
+        )
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            Unready::CpuBudget { attempt, cause }
+                if attempt == ATTEMPT
+                    && matches!(
+                        cause,
+                        brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv { value }
+                            if value == "0"
+                    )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the CPU budget for attempt '{ATTEMPT}' is invalid: \
+             BROKKR_MAX_CPUS must be an integer >= 1, got '0'"
+        )
+    );
+    assert_eq!(engine2.store.seat_trees(&engine2.run_id).unwrap().len(), 0);
+}
