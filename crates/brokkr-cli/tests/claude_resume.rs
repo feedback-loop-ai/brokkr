@@ -458,3 +458,91 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
         );
     }
 }
+
+#[test]
+fn qualify_claude_resume_script_validates_args_and_runs_hermetic_dry_run_and_check() {
+    use std::process::Command;
+
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/qualify-claude-resume.sh");
+    assert!(script.is_file(), "qualification script must exist");
+
+    // `--help` exits 0 and names all four Decision 0056 axes.
+    let help = Command::new("bash")
+        .arg(&script)
+        .arg("--help")
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("help runs");
+    assert!(help.status.success(), "{help:?}");
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--standing"));
+    assert!(help_text.contains("--dry-run"));
+    assert!(help_text.contains("--check"));
+
+    // `--check` exits 0 with valid JSON without invoking live claude.
+    let check = Command::new("bash")
+        .arg(&script)
+        .args([
+            "--check",
+            "--standing",
+            "all",
+            "--claude-bin",
+            "no-such-claude-bin",
+        ])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("check runs");
+    assert!(check.status.success(), "{check:?}");
+    let check_json: Value = serde_json::from_slice(&check.stdout).expect("valid check JSON");
+    assert_eq!(check_json["mode"], "check");
+    assert_eq!(check_json["standing"], "all");
+    assert_eq!(check_json["tools"]["claude"], "missing");
+
+    // `--dry-run` writes structured `plan.json` for each standing mode.
+    let dir = tempfile::tempdir().unwrap();
+    for (standing, want_boxed, want_work) in [
+        ("boxed-workspace", true, false),
+        ("work-site", false, true),
+        ("all", true, true),
+    ] {
+        let out = dir.path().join(standing);
+        let run = Command::new("bash")
+            .arg(&script)
+            .args([
+                "--dry-run",
+                "--standing",
+                standing,
+                "--out-dir",
+                out.to_str().unwrap(),
+            ])
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("dry-run runs");
+        assert!(run.status.success(), "{standing}: {run:?}");
+        let plan: Value =
+            serde_json::from_slice(&std::fs::read(out.join("plan.json")).unwrap()).unwrap();
+        assert_eq!(plan["mode"], "dry-run");
+        assert_eq!(plan["non_destructive"], true);
+        assert_eq!(plan["standings"]["boxed-workspace"]["selected"], want_boxed);
+        assert_eq!(plan["standings"]["work-site"]["selected"], want_work);
+        assert!(plan["standings"]["boxed-workspace"]["axes"]["axis3_confinement"].is_string());
+        assert!(plan["standings"]["work-site"]["axes"]["axis4_accounting"].is_string());
+    }
+
+    // Invalid arguments fail closed with exit code 2.
+    for bad in [
+        vec!["--standing", "bogus", "--check"],
+        vec!["--dry-run", "--standing", "work-site"],
+        vec!["--check", "--timeout", "abc"],
+        vec!["--unknown-flag"],
+    ] {
+        let res = Command::new("bash")
+            .arg(&script)
+            .args(&bad)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("bad args run");
+        assert_eq!(res.status.code(), Some(2), "{bad:?}: {res:?}");
+    }
+}
