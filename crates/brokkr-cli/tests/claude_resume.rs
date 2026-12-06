@@ -188,11 +188,16 @@ fn fake_versioned_claude(root: &Path) -> PathBuf {
     let script = format!(
         r#"#!/bin/sh
 set -eu
+LC_ALL=C
+export LC_ALL
 if [ "${{1:-}}" = "--version" ]; then
   printf '%s (Claude Code)\n' '{ver}'
   exit 0
 fi
-root_dir=${{0%/*}}
+case "$0" in
+  */*) root_dir=${{0%/*}}; root_dir=${{root_dir:-/}} ;;
+  *) root_dir=. ;;
+esac
 count_file="$root_dir/call.count"
 n=0
 if [ -f "$count_file" ]; then
@@ -201,8 +206,34 @@ fi
 n=$((n + 1))
 printf '%s' "$n" > "$count_file"
 printf '%s\n' "$@" > "$root_dir/argv-$n.log"
-prompt=$(cat)
-target=$(printf '%s\n' "$prompt" | LC_ALL=C sed -n 's/^    \(\/.*\.json\)$/\1/p' | head -1)
+prompt=$(cat; printf x)
+prompt=${{prompt%x}}
+nl='
+'
+slash=/
+[ "$root_dir" = / ] && slash=""
+buf="${{nl}}${{prompt}}${{nl}}"
+prefix="${{nl}}    ${{root_dir}}${{slash}}"
+target=""
+while :; do
+  case "$buf" in
+    *"$prefix"*)
+      rest=${{buf#*"$prefix"}}
+      cand=${{rest%%"${{nl}}"*}}
+      case "$cand" in
+        *.json)
+          target="${{root_dir}}${{slash}}${{cand}}"
+          break
+          ;;
+      esac
+      buf="${{nl}}${{rest}}"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[ -n "$target" ] || {{ printf 'missing result target in prompt\n' >&2; exit 2; }}
 case "$n" in
   1)
     mkdir -p "$HOME/.claude/projects/repo"
@@ -470,7 +501,7 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
 }
 
 #[test]
-fn fake_versioned_claude_handles_apostrophe_in_root_path() {
+fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     use std::ffi::{OsStr, OsString};
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
@@ -478,16 +509,17 @@ fn fake_versioned_claude_handles_apostrophe_in_root_path() {
 
     let (_home, base) = root();
     // macOS APFS rejects invalid UTF-8 filenames, so include a raw 0xff byte
-    // alongside the apostrophe on Linux and keep the apostrophe check on all Unix.
+    // alongside the apostrophe and internal + trailing newlines on Linux, and
+    // keep the apostrophe + newline checks on all Unix.
     let dir_name: OsString = {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::ffi::OsStringExt;
-            OsString::from_vec(b"tmp'quoted-\xff".to_vec())
+            OsString::from_vec(b"tmp'quoted-\xff\nends-in-nl\n".to_vec())
         }
         #[cfg(not(target_os = "linux"))]
         {
-            OsString::from("tmp'quoted")
+            OsString::from("tmp'quoted-\nends-in-nl\n")
         }
     };
     let quoted_root = base.join(dir_name);
@@ -495,26 +527,37 @@ fn fake_versioned_claude_handles_apostrophe_in_root_path() {
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
     let bin = fake_versioned_claude(&quoted_root);
-    let mut child = Command::new("/bin/sh")
-        .arg(&bin)
-        .args(["--model", "claude-opus-5-5"])
-        .envs([
-            ("HOME", fake_home.as_os_str()),
-            ("PATH", OsStr::new("/usr/bin:/bin")),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn fake claude");
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        stdin.write_all(b"    ").unwrap();
-        stdin.write_all(target.as_os_str().as_bytes()).unwrap();
-        stdin.write_all(b"\n").unwrap();
-    }
-    drop(child.stdin.take());
-    let out = child.wait_with_output().expect("wait fake claude");
+    let run_fake = |prompt: &[u8]| {
+        let mut child = Command::new("/bin/sh")
+            .arg(&bin)
+            .args(["--model", "claude-opus-5-5"])
+            .envs([
+                ("HOME", fake_home.as_os_str()),
+                ("PATH", OsStr::new("/usr/bin:/bin")),
+                ("LANG", OsStr::new("C.UTF-8")),
+                ("LC_ALL", OsStr::new("C.UTF-8")),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fake claude");
+        child.stdin.as_mut().unwrap().write_all(prompt).unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().expect("wait fake claude")
+    };
+
+    let mut decoys = Vec::new();
+    decoys.extend_from_slice(b"Read bundle.json\n    /other/decoy.json\n    ");
+    decoys.extend_from_slice(quoted_root.as_os_str().as_bytes());
+    decoys.extend_from_slice(b"/not-a-result\n");
+
+    let mut prompt = decoys.clone();
+    prompt.extend_from_slice(b"    ");
+    prompt.extend_from_slice(target.as_os_str().as_bytes());
+    prompt.extend_from_slice(b"\n    /later/other.json\n");
+
+    let out = run_fake(&prompt);
     assert!(
         out.status.success(),
         "fake claude failed with special root: {}",
@@ -531,5 +574,12 @@ fn fake_versioned_claude_handles_apostrophe_in_root_path() {
     assert_eq!(
         serde_json::from_str::<Value>(&std::fs::read_to_string(&target).unwrap()).unwrap(),
         json!({"result": "complete", "notes": "visit 1 done"})
+    );
+
+    let bad = run_fake(&decoys);
+    assert_eq!(bad.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&bad.stderr),
+        "missing result target in prompt\n"
     );
 }
