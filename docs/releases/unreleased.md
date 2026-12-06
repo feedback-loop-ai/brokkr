@@ -19,7 +19,14 @@ Changes merged since v0.17.0 that the next release's notes carry.
   the earlier example keeps `web-search` switched off until it takes the new
   `web-search` entry; an `adapters/agy.json` with no `web-search` entry at all
   (or an unmeasured inventory) is now refused at launch because `web-search` is
-  a known native power of `agy` on the known-power floor. Search-query
+  a known native power of `agy` on the known-power floor. The example's
+  flagless `selection` ON entry for `web-search` holds only for `brokkr driver
+  agy`: an adapter that runs `agy` through a wrapper command of its own is
+  refused at load with `'native_capabilities' key 'web-search' uses a selection
+  control, but the adapter declares no 'selection' list flags to express it
+  with`, and must declare `web-search` ON as `unsupported` or `unmeasured`
+  instead (or declare `native_capabilities` as `unmeasured`, or supply
+  top-level `selection` list flags if the wrapper accepts them). Search-query
   journaling is slice 2 and is not part of this change.
 
 ## Changed

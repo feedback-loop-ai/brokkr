@@ -752,7 +752,16 @@ because Antigravity CLI 1.5.14 and 1.5.25 give the model no URL-fetching
 tool in print mode (and any unlisted tool call is denied by name). A model
 that holds both search and a shell may still fetch a URL with the shell,
 which on an unboxed seat follows the seat's own command authority and on a
-boxed seat has no network.
+boxed seat has no network. The example's flagless `selection` ON entry for
+`web-search` holds only for `brokkr driver agy`, whose gate delivers that
+selection out of band. An adapter that runs `agy` through a wrapper command
+of its own cannot use that entry as it stands — it is refused at load with
+`'native_capabilities' key 'web-search' uses a selection control, but the
+adapter declares no 'selection' list flags to express it with` — and must
+declare `web-search` ON as `unsupported` or `unmeasured` instead (or
+declare `native_capabilities` as `unmeasured` when the wrapper's own
+controls are unmeasured, or supply top-level `selection` list flags if the
+wrapper accepts them).
 
 **A command without a box runs on a terminal.** A command an unboxed agy
 seat runs through agy's own `run_command` is given a pseudo-terminal as

@@ -1032,6 +1032,9 @@ fn seed_opaque_wrapper_recipe(
     )
     .unwrap();
     agy["driver"] = json!(["sh", "-c", wrapper]);
+    agy["native_capabilities"]["known"]["web-search"]["on"] = json!({
+        "unsupported": "opaque wrapper command does not run brokkr driver agy's gate and declares no selection list flags"
+    });
     agy["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
     agy["resume"]["stream-work-site"]["hands"] = json!("boxed");
     let host = if cfg!(target_os = "macos") {

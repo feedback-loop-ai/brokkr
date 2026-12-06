@@ -356,3 +356,31 @@ fn native_plan_never_drops_flagless_selection_lists_even_without_check_declared(
          'agy' cannot deliver without list flags"
     );
 }
+
+/// #1269: the shipped `docs/examples/adapters/agy.json` with ONLY its
+/// `driver` replaced by a wrapper command is refused at adapter load with
+/// main's exact selection-flag message: the flagless `web-search` ON selection
+/// holds only for `brokkr driver agy`, never for a custom driver or wrapper.
+#[test]
+fn shipped_agy_example_behind_a_wrapper_driver_is_refused_at_load() {
+    let dir = TempDir::new_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let mut doc: Value = serde_json::from_slice(
+        &std::fs::read(repo_root().join("docs/examples/adapters/agy.json")).unwrap(),
+    )
+    .unwrap();
+    doc["driver"] = json!(["sh", "-c", "exec brokkr driver agy"]);
+    let path = dir.path().join("agy.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    let err = crate::agents::Adapters::load(dir.path()).unwrap_err();
+    let crate::agents::LibraryError::Invalid(message) = err else {
+        panic!("expected LibraryError::Invalid, got {err:?}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "adapter 'agy' ({}) 'native_capabilities' key 'web-search' uses a selection control, \
+             but the adapter declares no 'selection' list flags to express it with",
+            path.display()
+        )
+    );
+}
