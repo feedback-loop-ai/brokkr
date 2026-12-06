@@ -169,3 +169,62 @@ fn only_a_live_start_no_row_is_of_leaves_its_rows_unkept() {
         ]
     );
 }
+
+/// On a retry where attempt 1 is finish-only (`40` writes in 5m) and attempt 2
+/// has a turn (`15` writes in 1h) plus a finish, `run_view` (`told.rs`),
+/// `SeatFacts` (`row.rs`), and `seat_costs` agree on `(55, 40, 15)`.
+#[test]
+fn finish_only_attempt_plus_turn_retry_matches_between_run_view_and_seat_rows() {
+    use brokkr_core::EventType::{
+        EffectCheckpointed, EffectFailed, EffectRequested, EffectStarted,
+    };
+    use serde_json::json;
+    let events = journals::journal(vec![
+        (
+            EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        ),
+        (
+            EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1",
+            "provenance": [{"member": null, "provider": "anthropic"}]}),
+        ),
+        (
+            EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1",
+            "checkpoint": {"step": "claude-code-session-finished", "input_tokens": 100,
+                           "output_tokens": 10, "cache_write_tokens": 40,
+                           "cache_write_5m_tokens": 40}}),
+        ),
+        (
+            EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "error": "retry"}),
+        ),
+        (
+            EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a2",
+            "provenance": [{"member": null, "provider": "anthropic"}]}),
+        ),
+        (
+            EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a2",
+            "checkpoint": {"step": "seat-turn", "turn": 1, "input_tokens": 120,
+                           "output_tokens": 1, "cache_write_tokens": 15,
+                           "cache_write_1h_tokens": 15}}),
+        ),
+        (
+            EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a2",
+            "checkpoint": {"step": "claude-code-session-finished", "input_tokens": 120,
+                           "output_tokens": 20}}),
+        ),
+    ]);
+    let (differ, count) = disagreements("finish-only-retry", &events);
+    assert_eq!(differ, Vec::<String>::new());
+    assert_eq!(count, 1);
+    let view = brokkr_view::run_view(&events, None);
+    let usage = view.participants[0].usage.as_ref().expect("usage present");
+    assert_eq!(usage.cache_write_tokens, Some(55));
+    assert_eq!(usage.cache_write_5m_tokens, Some(40));
+    assert_eq!(usage.cache_write_1h_tokens, Some(15));
+}

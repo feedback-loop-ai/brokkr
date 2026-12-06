@@ -13,8 +13,10 @@ use serde_json::Value;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::meter::{is_finishing_step, is_turn_step};
-use crate::seat::{enforce_cache_write_tiers, reported_cost};
+use crate::seat::meter::{
+    has_cache_write_tiers, is_finishing_step, is_session_started, is_turn_step, settles_cache_tiers,
+};
+use crate::seat::{enforce_cache_write_tiers, reported_cost, TokenUsage};
 
 /// The token counters one record can carry, by the seat-record names.
 const USAGE_KEYS: [&str; 7] = [
@@ -257,20 +259,47 @@ fn boundary_beside_model(record: &Value) -> Option<&str> {
 /// so a second member's finishing checkpoint accumulates alongside the first
 /// instead of overwriting it, while a repeated finishing checkpoint for the same
 /// member replaces only that member's finishing state.
+fn validated_cache_tiers(usage: &Usage) -> TokenUsage {
+    let mut write_5m = usage.cache_write_5m;
+    let mut write_1h = usage.cache_write_1h;
+    enforce_cache_write_tiers(usage.cache_write, &mut write_5m, &mut write_1h);
+    TokenUsage {
+        cache_write_tokens: usage.cache_write,
+        cache_write_5m_tokens: write_5m,
+        cache_write_1h_tokens: write_1h,
+        ..TokenUsage::default()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 struct MemberAttempt {
     turns_usage: Usage,
     finishing_usage: Usage,
+    finishing_settles: bool,
     model_usage: BTreeMap<String, ModelUsage>,
 }
 
 impl MemberAttempt {
-    fn effective_usage(&self) -> &Usage {
-        if self.turns_usage.has_any() {
-            &self.turns_usage
-        } else {
-            &self.finishing_usage
+    fn effective_usage(&self) -> Usage {
+        if !self.turns_usage.has_any() {
+            return self.finishing_usage.clone();
         }
+        let mut out = self.turns_usage.clone();
+        if !self.finishing_settles {
+            return out;
+        }
+        let finish = validated_cache_tiers(&self.finishing_usage);
+        let turns = validated_cache_tiers(&out);
+        if settles_cache_tiers(
+            turns.cache_write_tokens,
+            has_cache_write_tiers(&turns),
+            Some(&finish),
+        ) {
+            out.cache_write = finish.cache_write_tokens;
+            out.cache_write_5m = finish.cache_write_5m_tokens;
+            out.cache_write_1h = finish.cache_write_1h_tokens;
+        }
+        out
     }
 }
 
@@ -297,7 +326,7 @@ impl AttemptState {
             if member.turns_usage.has_any() {
                 self.prior_has_turns = true;
             }
-            self.prior_usage.merge(member.effective_usage());
+            self.prior_usage.merge(&member.effective_usage());
             merge_model_usage(&mut self.prior_model_usage, &member.model_usage);
         }
         self.members.clear();
@@ -318,7 +347,7 @@ impl AttemptState {
             if member.turns_usage.has_any() {
                 has_turns = true;
             }
-            total_usage.merge(member.effective_usage());
+            total_usage.merge(&member.effective_usage());
             merge_model_usage(&mut total_models, &member.model_usage);
         }
         if has_turns {
@@ -421,11 +450,11 @@ impl EffectAccounting {
             if USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some()) {
                 let mut usage = Usage::default();
                 usage.add_record(checkpoint);
-                attempt
-                    .members
-                    .entry(member_key.clone())
-                    .or_default()
-                    .finishing_usage = usage;
+                let settles =
+                    step.is_some_and(|step| step.starts_with("claude-")) && usage.output.is_some();
+                let member = attempt.members.entry(member_key.clone()).or_default();
+                member.finishing_usage = usage;
+                member.finishing_settles = settles;
                 attempt.mark(AttemptState::FINISHING_USAGE);
                 changed = true;
             }
@@ -438,6 +467,16 @@ impl EffectAccounting {
             if changed {
                 attempt.sync(self);
             }
+        } else if !is_session_started(step)
+            && !attempt.has(AttemptState::FINISHING_USAGE)
+            && USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some())
+        {
+            let mut usage = Usage::default();
+            usage.add_record(checkpoint);
+            let member = attempt.members.entry(member_key).or_default();
+            member.finishing_usage = usage;
+            member.finishing_settles = false;
+            attempt.sync(self);
         }
     }
 
@@ -448,12 +487,11 @@ impl EffectAccounting {
             && !attempt.has_any_turns()
             && USAGE_KEYS.iter().any(|key| result.get(*key).is_some())
         {
-            attempt
-                .members
-                .entry(None)
-                .or_default()
-                .finishing_usage
-                .add_record(result);
+            let mut usage = Usage::default();
+            usage.add_record(result);
+            let member = attempt.members.entry(None).or_default();
+            member.finishing_usage = usage;
+            member.finishing_settles = false;
             changed = true;
         }
         if !attempt.has(AttemptState::MODEL_USAGE) {

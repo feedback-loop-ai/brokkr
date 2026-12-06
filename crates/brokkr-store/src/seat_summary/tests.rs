@@ -1300,6 +1300,7 @@ fn rule_of(metering: brokkr_core::seat::meter::Metering) -> i64 {
         brokkr_core::seat::meter::Metering::Session => 0,
         brokkr_core::seat::meter::Metering::Turns => 1,
         brokkr_core::seat::meter::Metering::Settled => 2,
+        brokkr_core::seat::meter::Metering::SettledTiers => 3,
     }
 }
 
@@ -1853,7 +1854,7 @@ fn dated_seat_facts_no_row_writes_read_as_none() {
         ("phase_key", Datum::Text("other".into())),
         ("phase_key", Datum::Null),
         ("provider_key", Datum::Integer(1)),
-        ("metering", Datum::Integer(3)),
+        ("metering", Datum::Integer(4)),
         ("metering", Datum::Text("turns".into())),
         ("site", Datum::Text("1".into())),
     ];

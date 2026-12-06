@@ -28,8 +28,8 @@ Changes merged since v0.17.0 that the next release's notes carry.
   breakdown when present; `brokkr-view` seat checkpoint rows render cache-write
   tiers and append the model names (`models ...`) when `model_usage` records
   more than one model (omitting the suffix for a single-model map); SQLite
-  `event_index`, the bridge allowlists (`safe_checkpoint`, `observed_usage`),
-  and `brokkr-view` usage totals carry the cache-write tier fields.
+  `event_index` and `brokkr-view` usage totals carry the cache-write tier
+  fields.
 
 ## Changed
 

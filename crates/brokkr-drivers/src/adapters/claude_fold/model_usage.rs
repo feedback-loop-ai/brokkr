@@ -251,7 +251,9 @@ fn is_valid_model_id(s: &str) -> bool {
 /// Claude Code tags long-context models with a bracketed suffix such as
 /// `claude-opus-5-5[1m]`. When the suffix is purely ASCII alphanumeric and the
 /// prefix is a valid model id, the suffix is stripped symmetrically for both
-/// `cost-state` and `result.modelUsage`. Any other invalid key is dropped.
+/// `cost-state` and `result.modelUsage`. Any other invalid key returns
+/// `None` (skipped on cold unstrict parses; fail-closed `None` on baseline
+/// and strict/rejoining parses).
 pub(super) fn normalize_model_key(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if is_valid_model_id(trimmed) {
@@ -445,6 +447,9 @@ pub(super) fn read_stream_model_usage(
     let mut current = BTreeMap::new();
     for (raw_key, entry) in entries {
         let Some(model) = normalize_model_key(&raw_key) else {
+            if strict {
+                return None;
+            }
             continue;
         };
         let Some(usage) = parse_row_entry(&entry) else {

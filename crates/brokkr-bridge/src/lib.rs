@@ -349,8 +349,6 @@ fn safe_checkpoint(checkpoint: &Value) -> Value {
         "output_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
-        "cache_write_5m_tokens",
-        "cache_write_1h_tokens",
         "inner_checkpoints",
         "exit_code",
     ] {
@@ -504,8 +502,6 @@ fn observed_usage(payload: &Value) -> Value {
         "output_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
-        "cache_write_5m_tokens",
-        "cache_write_1h_tokens",
         "forge_observed_cost_usd",
     ] {
         if let Some(value) = checkpoint.get(key) {

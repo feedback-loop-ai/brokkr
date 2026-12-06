@@ -29,6 +29,7 @@ fn reading(by: Metering) -> &'static str {
     match by {
         Metering::Turns => "turns",
         Metering::Settled => "settled",
+        Metering::SettledTiers => "settled-tiers",
         Metering::Session => "session",
     }
 }

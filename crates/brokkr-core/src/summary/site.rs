@@ -46,13 +46,30 @@ pub struct Site {
     /// 0089 ruling 9).
     pub metered: Vec<Checkpoint>,
     /// Whether any checkpoint is a metered turn: one of
-    /// [`Metering::of`]'s two inputs, carried so a later checkpoint costs
+    /// [`Metering::of`]'s inputs, carried so a later checkpoint costs
     /// the site one flag and not its history.
     turns: bool,
+    /// Whether any non-repeated metered turn carried split cache-write tiers.
+    turn_has_tiers: bool,
+    /// Sum of `cache_write_tokens` across non-repeated metered turns.
+    turn_cache_write: Option<u64>,
     /// The last finishing session record of the site's own checkpoints
     /// whose participant flag still stands, as main's `settle` finds it:
     /// [`Metering::of`]'s other input, carried as its meter.
     session: Option<Meter>,
+}
+
+impl Site {
+    fn decide_metering(&self) -> Metering {
+        let settles = self.session.as_ref().is_some_and(|meter| meter.settles);
+        let settles_tiers = settles
+            && meter::settles_cache_tiers(
+                self.turn_cache_write,
+                self.turn_has_tiers,
+                self.session.as_ref().and_then(Meter::usage),
+            );
+        Metering::decide(self.turns, settles, settles_tiers)
+    }
 }
 
 /// The sites a run's starts have opened so far: each provenance entry
@@ -223,6 +240,8 @@ impl Siting {
                 metering: Metering::Session,
                 metered: Vec::new(),
                 turns: false,
+                turn_has_tiers: false,
+                turn_cache_write: None,
                 session: None,
             });
         }
@@ -243,7 +262,7 @@ impl Siting {
                 if previous != at as usize {
                     let earlier = &mut self.sites[previous];
                     earlier.session = None;
-                    earlier.metering = Metering::decide(earlier.turns, false);
+                    earlier.metering = Metering::decide(earlier.turns, false, false);
                     self.cleared = Some(previous);
                 }
             }
@@ -257,14 +276,19 @@ impl Siting {
         };
         if checkpoint.meter.metered() {
             site.turns = true;
+            if let Some(usage) = checkpoint
+                .meter
+                .usage()
+                .filter(|_| checkpoint.repeat != Some(true))
+            {
+                site.turn_has_tiers |= meter::has_cache_write_tiers(usage);
+                crate::seat::add_token(&mut site.turn_cache_write, usage.cache_write_tokens);
+            }
         }
         if checkpoint.session {
             site.session = Some(checkpoint.meter.clone());
         }
-        site.metering = Metering::decide(
-            site.turns,
-            site.session.as_ref().is_some_and(|meter| meter.settles),
-        );
+        site.metering = site.decide_metering();
         if self.keeping {
             site.metered.push(checkpoint.clone());
         }

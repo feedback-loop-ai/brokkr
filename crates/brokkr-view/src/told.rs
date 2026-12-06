@@ -8,9 +8,41 @@ use brokkr_core::seat::meter::{self, sum_usage, Meter, Metering};
 pub(crate) use brokkr_core::seat::row::Finish;
 use brokkr_core::seat::row::{Member, SeatFacts};
 use brokkr_core::seat::{reported_cost, TokenUsage};
+use brokkr_core::EventEnvelope;
 use serde_json::Value;
 
 use crate::{field, js, Build};
+
+/// One checkpoint recorded for a participant, keeping its `(request_slot, attempt_id)`
+/// key alongside its display fields so per-attempt metering matches `SeatRow`.
+pub(crate) struct Recorded {
+    pub(crate) checkpoint: Value,
+    pub(crate) at: String,
+    pub(crate) boundary: Option<String>,
+    pub(crate) seq: u64,
+    attempt: (usize, Option<String>),
+}
+
+impl Recorded {
+    pub(crate) fn new(
+        checkpoint: Value,
+        event: &EventEnvelope,
+        boundary: Option<String>,
+        slot: usize,
+    ) -> Recorded {
+        let attempt = (
+            slot,
+            field(&event.payload, "attempt_id").map(str::to_string),
+        );
+        Recorded {
+            checkpoint,
+            at: event.recorded_at.clone(),
+            boundary,
+            seq: event.seq,
+            attempt,
+        }
+    }
+}
 
 /// A working participant's last `seat-turn`: its tool as shown, and the
 /// target it names as text that says anything.
@@ -59,9 +91,7 @@ impl Told {
             outcome: (outcome != Some(&Value::Null)).then(|| js::to_display(outcome)),
         });
         let session = part.session.as_ref();
-        let at = |checkpoint: Option<&(Value, String, Option<String>, u64)>| {
-            checkpoint.map(|(_, at, _, _)| at.clone())
-        };
+        let at = |checkpoint: Option<&Recorded>| checkpoint.map(|rec| rec.at.clone());
         Told {
             spent: spent(part),
             last_cost: session.and_then(reported_cost),
@@ -104,8 +134,8 @@ impl Told {
 /// Every attempt's reported cost, summed in journal order.
 fn spent(part: &Build) -> Option<f64> {
     let mut total = None;
-    for (checkpoint, _, _, _) in &part.checkpoints {
-        if let Some(cost) = reported_cost(checkpoint) {
+    for rec in &part.checkpoints {
+        if let Some(cost) = reported_cost(&rec.checkpoint) {
             total = Some(total.unwrap_or(0.0) + cost);
         }
     }
@@ -113,13 +143,45 @@ fn spent(part: &Build) -> Option<f64> {
 }
 
 fn session_usage(part: &Build) -> Option<TokenUsage> {
-    let checkpoints = part.checkpoints.iter();
-    let mut meters: Vec<Meter> = checkpoints
-        .map(|(checkpoint, _, _, _)| Meter::of(checkpoint))
+    let mut meters: Vec<Meter> = part
+        .checkpoints
+        .iter()
+        .map(|rec| Meter::of(&rec.checkpoint))
         .collect();
     meter::once(&mut meters);
-    let session = part.session.as_ref().map(Meter::of);
-    let by = Metering::of(&meters, session.as_ref());
-    let counted = meters.iter().filter_map(|meter| meter.counted(by, false));
-    sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
+    struct AttemptMeters<'a> {
+        key: &'a (usize, Option<String>),
+        turns: Vec<&'a Meter>,
+        session: Option<&'a Meter>,
+    }
+    let mut attempts: Vec<AttemptMeters<'_>> = Vec::new();
+    for (rec, meter) in part.checkpoints.iter().zip(&meters) {
+        let pos = match attempts.iter().position(|group| group.key == &rec.attempt) {
+            Some(pos) => pos,
+            None => {
+                attempts.push(AttemptMeters {
+                    key: &rec.attempt,
+                    turns: Vec::new(),
+                    session: None,
+                });
+                attempts.len() - 1
+            }
+        };
+        let group = &mut attempts[pos];
+        group.turns.push(meter);
+        let step = rec.checkpoint.get("step").and_then(Value::as_str);
+        if step.is_some_and(|step| step.ends_with("-session-finished"))
+            || step == Some("session-started")
+        {
+            group.session = Some(meter);
+        }
+    }
+    sum_usage(attempts.into_iter().flat_map(|group| {
+        let by = Metering::of(group.turns.iter().copied(), group.session);
+        group
+            .turns
+            .into_iter()
+            .filter_map(move |meter| meter.counted(by, false))
+            .chain(group.session.and_then(|session| session.counted(by, true)))
+    }))
 }

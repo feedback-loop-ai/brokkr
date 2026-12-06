@@ -173,6 +173,7 @@ fn key(
             Metering::Session => 0,
             Metering::Turns => 1,
             Metering::Settled => 2,
+            Metering::SettledTiers => 3,
         },
     )
 }
@@ -1921,48 +1922,57 @@ fn window_sites_four_term_tier_overflow_does_not_repopulate_tiers() {
 #[test]
 fn window_sites_settled_cache_tiers_are_additive_across_disjoint_windows() {
     let at = "2026-04-01T12:00:00Z";
-    let mut j = Journal::new("r-win");
-    j.started_recipe(at, Some("brokkr"), Some("self"));
-    j.phase(at, "implement");
-    j.effect(at, "fx", "a1", "anthropic");
-    j.checkpoint(
-        "2026-04-01T12:00:10Z",
-        "fx",
-        "a1",
-        json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
-               "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
-    );
-    j.checkpoint(
-        "2026-04-01T12:00:20Z",
-        "fx",
-        "a1",
-        json!({"step": "seat-turn", "turn": 2, "input_tokens": 200, "output_tokens": 1}),
-    );
-    j.checkpoint(
-        "2026-04-01T12:00:25Z",
-        "fx",
-        "a1",
-        json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
-               "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
-    );
-    let (_dir, store, _events) = j.plant();
-
-    let read = |from: &str, to: &str| {
-        let mut out = Vec::new();
-        store
-            .window_sites(ms(from), ms(to), None, SiteOrder::RecipeProvider, |site| {
-                out.push(site.usage.clone());
-            })
-            .unwrap();
-        assert_eq!(out.len(), 1);
-        out.pop().unwrap().unwrap()
-    };
-    let whole = read("2026-04-01T11:59:00Z", "2026-04-01T12:01:00Z");
-    let first = read("2026-04-01T11:59:00Z", "2026-04-01T12:00:15Z");
-    let second = read("2026-04-01T12:00:15Z", "2026-04-01T12:01:00Z");
-    assert_eq!(sum_usage([first, second].into_iter()).unwrap(), whole);
-    assert_eq!(whole.cache_write_tokens, Some(60));
-    assert_eq!(whole.cache_write_5m_tokens, Some(40));
-    assert_eq!(whole.cache_write_1h_tokens, Some(20));
-    assert_eq!(whole.output_tokens, Some(50));
+    let finish = json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                        "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20});
+    let cases = [
+        (
+            "r-settled",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+            Metering::Settled,
+        ),
+        (
+            "r-settled-tiers-untiered",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+                   "cache_write_tokens": 60}),
+            Metering::SettledTiers,
+        ),
+        (
+            "r-settled-tiers-none",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1}),
+            Metering::SettledTiers,
+        ),
+    ];
+    for (run_id, turn_1, expected_rule) in cases {
+        let mut j = Journal::new(run_id);
+        j.started_recipe(at, Some("brokkr"), Some("self"));
+        j.phase(at, "implement");
+        j.effect(at, "fx", "a1", "anthropic");
+        j.checkpoint("2026-04-01T12:00:10Z", "fx", "a1", turn_1);
+        j.checkpoint("2026-04-01T12:00:25Z", "fx", "a1", finish.clone());
+        let (_dir, store, _events) = j.plant();
+        let read = |from: &str, to: &str| {
+            let mut out = Vec::new();
+            store
+                .window_sites(ms(from), ms(to), None, SiteOrder::RecipeProvider, |site| {
+                    assert_eq!(site.metering, expected_rule, "{run_id}");
+                    out.push(site.usage.clone());
+                })
+                .unwrap();
+            assert_eq!(out.len(), 1, "{run_id}");
+            out.pop().unwrap().unwrap()
+        };
+        let whole = read("2026-04-01T11:59:00Z", "2026-04-01T12:01:00Z");
+        let first = read("2026-04-01T11:59:00Z", "2026-04-01T12:00:15Z");
+        let second = read("2026-04-01T12:00:15Z", "2026-04-01T12:01:00Z");
+        assert_eq!(
+            sum_usage([first, second].into_iter()).unwrap(),
+            whole,
+            "{run_id}"
+        );
+        assert_eq!(whole.cache_write_tokens, Some(60), "{run_id}");
+        assert_eq!(whole.cache_write_5m_tokens, Some(40), "{run_id}");
+        assert_eq!(whole.cache_write_1h_tokens, Some(20), "{run_id}");
+        assert_eq!(whole.output_tokens, Some(50), "{run_id}");
+    }
 }

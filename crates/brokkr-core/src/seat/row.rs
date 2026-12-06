@@ -595,14 +595,17 @@ fn latest<'a, T>(
     since.max_by_key(|(seq, _)| *seq).map(|(_, value)| value)
 }
 
-/// The tokens `part`'s turns and session record metered, by the rule
-/// [`Metering`] states, each message once across its rows.
-fn usage(part: &[&SeatRow], session: Option<&Session>) -> Option<TokenUsage> {
-    let session = session.map(|session| &session.meter);
-    let turns = || part.iter().filter_map(|row| row.metered.as_deref());
-    let by = Metering::of(turns(), session);
-    let counted = turns().filter_map(|meter| meter.counted(by, false));
-    sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
+/// The tokens `part`'s rows metered, each attempt by its own [`Metering`]
+/// rule (each message once across its rows), summed across attempts.
+fn usage(part: &[&SeatRow]) -> Option<TokenUsage> {
+    sum_usage(part.iter().flat_map(|row| {
+        let turn = row.metered.as_deref();
+        let session = row.session.as_ref().map(|(_, session)| &session.meter);
+        let by = Metering::of(turn, session);
+        turn.and_then(|meter| meter.counted(by, false))
+            .into_iter()
+            .chain(session.and_then(|session| session.counted(by, true)))
+    }))
 }
 
 /// A participant's own facts, from its rows and its request's effect.
@@ -632,7 +635,7 @@ fn own(part: &[&SeatRow], effect: &Effect) -> SeatFacts {
         effort: latest(part, 0, |row| row.effort.as_ref()).cloned(),
         boundary: boundary.or_else(stamp).cloned(),
         provider: latest(part, 0, |row| row.provider.as_ref()).cloned(),
-        usage: usage(part, session),
+        usage: usage(part),
         usage_aggregated: false,
         cost: latest(part, 0, |row| row.spent.as_ref()).copied(),
         cost_aggregated: false,

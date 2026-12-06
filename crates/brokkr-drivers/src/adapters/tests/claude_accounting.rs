@@ -1228,3 +1228,47 @@ fn cost_state_with_unknown_model_cost_marks_baseline_incomplete_for_unlisted_mod
     assert_eq!(meta["model_usage"]["claude-haiku-4-5"]["output_tokens"], 50);
     assert_close(&meta["model_usage"]["claude-haiku-4-5"]["cost_usd"], 0.10);
 }
+
+#[test]
+fn resumed_unnormalizable_model_key_fails_closed_on_model_usage() {
+    let id = "12121212-3434-5656-7878-909090909090";
+    let result = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(12, 120, 1_000, 0, 1.20),
+            "claude haiku": model_entry(5, 50, 0, 0, 0.10)
+        }
+    });
+
+    // Resumed launch with `hasUnknownModelCost: true`: an unlisted
+    // unnormalizable model key must fail closed on `model_usage` rather than
+    // being skipped and publishing a partial breakdown, while retaining the
+    // independently verified `total_cost_usd` delta.
+    let state = json!({
+        "type": "cost-state",
+        "sessionId": id,
+        "totalCostUSD": 1.00,
+        "hasUnknownModelCost": true,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)
+        }
+    })
+    .to_string();
+    let home = home_with(id, &[state]);
+    let mut resumed = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut resumed, std::slice::from_ref(&result));
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // Cold launch (non-strict): valid keys are still kept while unnormalizable
+    // keys are skipped.
+    let mut cold = ClaudeFold::default();
+    let cold_meta = fold_events(&mut cold, &[result]);
+    assert_close(&cold_meta["total_cost_usd"], 1.30);
+    assert_eq!(
+        cold_meta["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        120
+    );
+    assert!(cold_meta["model_usage"].get("claude haiku").is_none());
+}

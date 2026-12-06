@@ -1297,6 +1297,7 @@ pub mod brokkr_core::seat::meter
 pub enum brokkr_core::seat::meter::Metering
 pub brokkr_core::seat::meter::Metering::Session
 pub brokkr_core::seat::meter::Metering::Settled
+pub brokkr_core::seat::meter::Metering::SettledTiers
 pub brokkr_core::seat::meter::Metering::Turns
 impl brokkr_core::seat::meter::Metering
 pub fn brokkr_core::seat::meter::Metering::at(i64) -> core::option::Option<brokkr_core::seat::meter::Metering>

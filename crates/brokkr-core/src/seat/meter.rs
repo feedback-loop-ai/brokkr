@@ -21,6 +21,39 @@ pub(crate) fn is_finishing_step(step: Option<&str>) -> bool {
     step.is_some_and(|step| step.ends_with("-session-finished"))
 }
 
+/// Whether `step` is a session-opening checkpoint (`session-started`): the one
+/// home shared by [`Meter::of`], seat rows, and `seat_costs` (decision 0071
+/// ruling 5).
+pub(crate) fn is_session_started(step: Option<&str>) -> bool {
+    step == Some("session-started")
+}
+
+/// Whether `usage` carries either split cache-write tier counter (`5m` or `1h`).
+pub(crate) fn has_cache_write_tiers(usage: &TokenUsage) -> bool {
+    usage.cache_write_5m_tokens.is_some() || usage.cache_write_1h_tokens.is_some()
+}
+
+/// Whether a settling Claude session record should supply the seat's
+/// cache-write total and 5m/1h tier split: true only when no deduplicated
+/// metered turn carried tier counts, the session record carries at least one
+/// tier count (already validated against `cache_write_tokens < u64::MAX`), and
+/// turns either reported no `cache_write_tokens` or summed to the exact same
+/// `cache_write_tokens` total as the session record.
+pub(crate) fn settles_cache_tiers(
+    turn_writes: Option<u64>,
+    turn_has_tiers: bool,
+    session: Option<&TokenUsage>,
+) -> bool {
+    if turn_has_tiers {
+        return false;
+    }
+    let Some(session) = session else {
+        return false;
+    };
+    has_cache_write_tiers(session)
+        && (turn_writes.is_none() || turn_writes == session.cache_write_tokens)
+}
+
 /// Accumulate `usage`'s seven counters into `sum` without running
 /// [`finish_usage`] yet, so streaming folds match one-shot [`sum_usage`]
 /// identically without premature tier invalidation or repopulation
@@ -73,6 +106,7 @@ pub struct Meter {
 pub enum Metering {
     Turns,
     Settled,
+    SettledTiers,
     Session,
 }
 
@@ -82,20 +116,34 @@ impl Metering {
         meters: impl IntoIterator<Item = &'a Meter>,
         session: Option<&Meter>,
     ) -> Metering {
-        let turns = meters
+        let mut turns = false;
+        let mut turn_has_tiers = false;
+        let mut turn_writes = None;
+        for usage in meters
             .into_iter()
-            .any(|meter| meter.turn && meter.usage.is_some());
-        Metering::decide(turns, session.is_some_and(|session| session.settles))
+            .filter(|meter| meter.metered())
+            .filter_map(Meter::usage)
+        {
+            turns = true;
+            turn_has_tiers |= has_cache_write_tiers(usage);
+            add_token(&mut turn_writes, usage.cache_write_tokens);
+        }
+        let settles = session.is_some_and(|session| session.settles);
+        let settles_tiers = settles
+            && settles_cache_tiers(turn_writes, turn_has_tiers, session.and_then(Meter::usage));
+        Metering::decide(turns, settles, settles_tiers)
     }
 
-    /// The rule from [`Metering::of`]'s two inputs: whether any of the
-    /// site's checkpoints is a metered turn, and whether its finishing
-    /// session record settles.
-    pub(crate) fn decide(turns: bool, settles: bool) -> Metering {
-        match (turns, settles) {
-            (true, true) => Metering::Settled,
-            (true, false) => Metering::Turns,
-            (false, _) => Metering::Session,
+    /// The rule from [`Metering::of`]'s inputs: whether any of the site's
+    /// checkpoints is a metered turn, whether its finishing session record
+    /// settles output, and whether that settling record also supplies the
+    /// cache-write tier split.
+    pub(crate) fn decide(turns: bool, settles: bool, settles_tiers: bool) -> Metering {
+        match (turns, settles, settles_tiers) {
+            (true, true, true) => Metering::SettledTiers,
+            (true, true, false) => Metering::Settled,
+            (true, false, _) => Metering::Turns,
+            (false, _, _) => Metering::Session,
         }
     }
 
@@ -105,6 +153,7 @@ impl Metering {
             Metering::Session => 0,
             Metering::Turns => 1,
             Metering::Settled => 2,
+            Metering::SettledTiers => 3,
         }
     }
 
@@ -118,6 +167,7 @@ impl Metering {
             0 => Some(Metering::Session),
             1 => Some(Metering::Turns),
             2 => Some(Metering::Settled),
+            3 => Some(Metering::SettledTiers),
             _ => None,
         }
     }
@@ -152,10 +202,10 @@ impl Meter {
         let step = checkpoint.get("step").and_then(Value::as_str);
         let turn = is_turn_step(step);
         let finishing = is_finishing_step(step);
-        // Only turn and finishing session steps carry metered token usage;
-        // `session-started` and intermediate steps never meter tokens, matching
-        // `seat_costs` and `summary::checkpoint` (decision 0071 rulings 5 and 7).
-        let usage = (turn || finishing)
+        // `session-started` never meters tokens, while turn, finishing, and
+        // legacy custom checkpoints (e.g. `usage-reported`) preserve their
+        // recorded token usage (decision 0071 rulings 5 and 7).
+        let usage = (!is_session_started(step))
             .then(|| token_usage(std::iter::once(checkpoint)))
             .flatten();
         // `claude-code-` and `claude-lanetally-session-finished`: the
@@ -229,6 +279,22 @@ pub fn counted(
         Metering::Settled => usage.filter(|_| session).map(|usage| TokenUsage {
             output_tokens: usage.output_tokens,
             reasoning_output_tokens: usage.reasoning_output_tokens,
+            ..TokenUsage::default()
+        }),
+        Metering::SettledTiers if turn => usage.map(|usage| TokenUsage {
+            output_tokens: None,
+            reasoning_output_tokens: None,
+            cache_write_tokens: None,
+            cache_write_5m_tokens: None,
+            cache_write_1h_tokens: None,
+            ..usage
+        }),
+        Metering::SettledTiers => usage.filter(|_| session).map(|usage| TokenUsage {
+            output_tokens: usage.output_tokens,
+            reasoning_output_tokens: usage.reasoning_output_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_write_5m_tokens: usage.cache_write_5m_tokens,
+            cache_write_1h_tokens: usage.cache_write_1h_tokens,
             ..TokenUsage::default()
         }),
     }

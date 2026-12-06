@@ -27,7 +27,7 @@ use super::sited::Start;
 use super::{state, Member, Outcome, Pin, Running, SeatRow, Seats, Session, Stamp};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::meter::{is_finishing_step, is_turn_step, Meter};
+use crate::seat::meter::{is_finishing_step, is_session_started, is_turn_step, Meter};
 use crate::seat::{count_item, reported_cost, stamp_of, transcript_of, Transcript};
 
 /// An effect's record before its first request, typed as the rows read it:
@@ -73,8 +73,7 @@ impl Record {
     pub(super) fn of(event: &EventEnvelope) -> Record {
         let checkpoint = event.payload.get("checkpoint").unwrap_or(&Value::Null);
         let step = field(checkpoint, "step").map(str::to_string);
-        let session =
-            is_finishing_step(step.as_deref()) || step.as_deref() == Some("session-started");
+        let session = is_finishing_step(step.as_deref()) || is_session_started(step.as_deref());
         let finish_step = step.as_deref() == Some("panel-member-finished");
         let seat_turn = step.as_deref() == Some("seat-turn");
         Record {

@@ -977,7 +977,7 @@ struct Build {
     transcript: Option<Transcript>,
     member_outcome: Option<Value>,
     member_finished_at: Option<String>,
-    checkpoints: Vec<(Value, String, Option<String>, u64)>,
+    checkpoints: Vec<told::Recorded>,
     /// What its records told, typed once the scan has read them all.
     told: Told,
     status: &'static str,
@@ -1112,11 +1112,11 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                     scan.parts[part].transcript = Some(transcript);
                 }
                 let boundary = row_boundary(event, &scan);
-                scan.parts[part].checkpoints.push((
+                scan.parts[part].checkpoints.push(told::Recorded::new(
                     checkpoint.clone(),
-                    event.recorded_at.clone(),
+                    event,
                     boundary,
-                    event.seq,
+                    slot,
                 ));
                 let step = checkpoint.get("step").and_then(Value::as_str);
                 // A turn is a turn whoever counts it. Claude numbers a
@@ -1432,11 +1432,10 @@ fn activity_for(
 }
 
 fn checkpoint_rows(part: &Build) -> Vec<CheckpointRow> {
-    let rows = part.checkpoints.iter();
-    let row = |(checkpoint, at, boundary, seq): &(Value, String, Option<String>, u64)| {
-        row_of(checkpoint, at, boundary.clone(), *seq)
-    };
-    rows.map(row).collect()
+    part.checkpoints
+        .iter()
+        .map(|rec| row_of(&rec.checkpoint, &rec.at, rec.boundary.clone(), rec.seq))
+        .collect()
 }
 
 /// Members conclude on their own `panel-member-finished` outcome; the
