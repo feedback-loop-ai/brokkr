@@ -184,20 +184,15 @@ fn build_reforge_world(
 /// emits cumulative `total_cost_usd` ($5.1625) and incremental `usage` on Visit
 /// 2 reforge, and drives `implement` -> `review(residual)` -> `implement` ->
 /// `review(clean)`.
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
 fn fake_versioned_claude(root: &Path) -> PathBuf {
-    let root_q = shell_single_quote(&root.to_string_lossy());
     let script = format!(
         r#"#!/bin/sh
 set -eu
 if [ "${{1:-}}" = "--version" ]; then
-  printf '%s (Claude Code)\n' {ver_q}
+  printf '%s (Claude Code)\n' '{ver}'
   exit 0
 fi
-root_dir={root_q}
+root_dir=${{0%/*}}
 count_file="$root_dir/call.count"
 n=0
 if [ -f "$count_file" ]; then
@@ -207,7 +202,7 @@ n=$((n + 1))
 printf '%s' "$n" > "$count_file"
 printf '%s\n' "$@" > "$root_dir/argv-$n.log"
 prompt=$(cat)
-target=$(printf '%s\n' "$prompt" | sed -n 's/^    \(\/.*\.json\)$/\1/p' | head -1)
+target=$(printf '%s\n' "$prompt" | LC_ALL=C sed -n 's/^    \(\/.*\.json\)$/\1/p' | head -1)
 case "$n" in
   1)
     mkdir -p "$HOME/.claude/projects/repo"
@@ -243,8 +238,7 @@ case "$n" in
 esac
 exit 0
 "#,
-        ver_q = shell_single_quote(VERSION),
-        root_q = root_q,
+        ver = VERSION,
         impl_sid = IMPL_SESSION,
         gate1 = GATE_SESSION_1,
         gate2 = GATE_SESSION_2,
@@ -477,12 +471,26 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
 
 #[test]
 fn fake_versioned_claude_handles_apostrophe_in_root_path() {
+    use std::ffi::{OsStr, OsString};
     use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
     use std::process::{Command, Stdio};
 
-    assert_eq!(shell_single_quote("tmp/o'brien"), "'tmp/o'\\''brien'");
     let (_home, base) = root();
-    let quoted_root = base.join("tmp'quoted");
+    // macOS APFS rejects invalid UTF-8 filenames, so include a raw 0xff byte
+    // alongside the apostrophe on Linux and keep the apostrophe check on all Unix.
+    let dir_name: OsString = {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(b"tmp'quoted-\xff".to_vec())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            OsString::from("tmp'quoted")
+        }
+    };
+    let quoted_root = base.join(dir_name);
     let target = quoted_root.join("result.json");
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
@@ -492,19 +500,24 @@ fn fake_versioned_claude_handles_apostrophe_in_root_path() {
         .args(["--model", "claude-opus-5-5"])
         .envs([
             ("HOME", fake_home.as_os_str()),
-            ("PATH", std::ffi::OsStr::new("/usr/bin:/bin")),
+            ("PATH", OsStr::new("/usr/bin:/bin")),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fake claude");
-    writeln!(child.stdin.as_mut().unwrap(), "    {}", target.display()).unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b"    ").unwrap();
+        stdin.write_all(target.as_os_str().as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+    }
     drop(child.stdin.take());
     let out = child.wait_with_output().expect("wait fake claude");
     assert!(
         out.status.success(),
-        "fake claude failed with apostrophe root: {}",
+        "fake claude failed with special root: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -514,5 +527,9 @@ fn fake_versioned_claude_handles_apostrophe_in_root_path() {
     assert_eq!(
         read_argv(&quoted_root, 1),
         vec!["--model".to_string(), "claude-opus-5-5".to_string()]
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&std::fs::read_to_string(&target).unwrap()).unwrap(),
+        json!({"result": "complete", "notes": "visit 1 done"})
     );
 }
