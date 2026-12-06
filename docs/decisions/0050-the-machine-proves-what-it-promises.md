@@ -252,9 +252,12 @@ Alternatives weighed:
    reviewer's note a death was total, deterministic and wrong, and the
    property that says so is a test.
 
-   **Enforcement binding:** `crates/brokkr-core/tests/table_properties.rs`
-   (new), walking every `policy.json` and every composed recipe; the
-   constitutional lint in `differential.rs` unchanged.
+   **Enforcement binding:** `crates/brokkr-runtime/tests/table_lints.rs`
+   (`the_stated_properties_hold_on_every_shipped_table` and
+   `security_hold_rules_a_hard_stop_from_every_step_of_every_shipped_sequence`,
+   beside the runtime composer `brokkr-core` cannot depend on), walking
+   every `policy.json` and every composed recipe; the constitutional lint
+   in `differential.rs` unchanged.
 
 6. **The fold's arms are total.** The fold's transition relation — cursor
    by event type — is written as one table, and a test enumerates every
