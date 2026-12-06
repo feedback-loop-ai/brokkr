@@ -33,12 +33,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use brokkr_core::policy::audit::{Finding, Refusal, Setting, SWEEP_BUDGET};
-use brokkr_core::policy::{Machine, Outcome, PolicyError};
+use brokkr_core::policy::audit::{AuditError, Finding, Refusal, Setting, SWEEP_BUDGET};
+use brokkr_core::policy::{
+    Machine, Outcome, PolicyError, BOOLEAN_INPUTS, DRIFT_PHASES, SEVERITY_ORDER, STRATEGIES,
+};
 use brokkr_runtime::bundle::compose::resolve;
 use brokkr_runtime::bundle::is_engine_owned;
-use brokkr_runtime::{Bundle, SeatBody, SequenceStep};
-use serde_json::{json, Value};
+use brokkr_runtime::{Bundle, CompileError, SeatBody, SequenceStep};
+use serde_json::{json, Map, Value};
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -291,6 +293,26 @@ fn the_unruled_valuations_are_pinned_per_table() {
             "{}: (valuations, unruled)",
             t.label
         );
+        // Decision 0071 ruling 5: hold the local axis mirror (`group_axes`) to
+        // core's `axes()` by summing its group sizes across every group of
+        // every shipped table against the pinned `audit.valuations`.
+        let groups: BTreeSet<(&str, &str)> = rules(t)
+            .iter()
+            .map(|r| (r["from"].as_str().unwrap(), r["result"].as_str().unwrap()))
+            .collect();
+        let mirrored_valuations: usize = groups
+            .into_iter()
+            .map(|(phase, result)| {
+                group_axes(t, phase, result)
+                    .values()
+                    .fold(1usize, |product, values| product * values.len())
+            })
+            .sum();
+        assert_eq!(
+            mirrored_valuations, findings.valuations,
+            "{}: mirrored group_axes size must match core audit.valuations",
+            t.label
+        );
         assert_eq!(t.machine.refuse_unruled(), Ok(()), "{}", t.label);
     }
 }
@@ -429,39 +451,335 @@ fn recipes_self_without_its_named_park_is_refused() {
     );
 }
 
+fn axis_for_condition(
+    label: &str,
+    key: &str,
+    expected: &Value,
+    counts: &mut BTreeMap<String, BTreeSet<u64>>,
+) -> Option<(String, Vec<Value>)> {
+    if let Some(name) = key.strip_suffix("_gte") {
+        let at = expected.as_f64().expect("counter threshold") as u64;
+        counts
+            .entry(name.to_string())
+            .or_insert_with(|| BTreeSet::from([0]))
+            .extend([at.saturating_sub(1), at, at.saturating_add(1)]);
+        return None;
+    }
+    let (name, values): (String, Vec<Value>) = match key {
+        "strategy_in" => (
+            "strategy".into(),
+            STRATEGIES.iter().map(|&w| json!(w)).collect(),
+        ),
+        "drift_in" => (
+            "drift_in".into(),
+            DRIFT_PHASES.iter().map(|&w| json!(w)).collect(),
+        ),
+        "blocked_by_in" => (
+            "blocked_by".into(),
+            vec![json!("environment"), json!("work")],
+        ),
+        _ if key.ends_with("_above") || key.ends_with("_at_most") => {
+            let name = key
+                .strip_suffix("_above")
+                .or_else(|| key.strip_suffix("_at_most"))
+                .unwrap();
+            (
+                name.into(),
+                SEVERITY_ORDER.iter().map(|&w| json!(w)).collect(),
+            )
+        }
+        _ if BOOLEAN_INPUTS.contains(&key) => (key.into(), vec![json!(false), json!(true)]),
+        _ => panic!("unknown condition key {key} in {label}"),
+    };
+    Some((name, values))
+}
+
+/// Present-value per-axis domains of a `(phase, result)` group, mirroring the
+/// core audit's `axes()` (bound to core in
+/// `the_unruled_valuations_are_pinned_per_table`).
+fn group_axes(t: &Table, phase: &str, result: &str) -> BTreeMap<String, Vec<Value>> {
+    let mut counts = BTreeMap::new();
+    let mut axes = BTreeMap::new();
+    for rule in rules(t) {
+        if rule["from"] != phase || rule["result"] != result {
+            continue;
+        }
+        for (key, expected) in rule
+            .get("when")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Some((name, values)) = axis_for_condition(&t.label, key, expected, &mut counts) {
+                axes.insert(name, values);
+            }
+        }
+    }
+    for (name, values) in counts {
+        axes.insert(name, values.into_iter().map(|n| json!(n)).collect());
+    }
+    axes
+}
+
+/// Every swept valuation of a `(phase, result)` group: starts from
+/// [`group_axes`], gives every seat-declarable axis (`!is_engine_owned`) an
+/// absent (`None`) setting alongside its present values so omission is swept
+/// too, then applies `overrides` for axes the stated property fixes or ranges
+/// over.
+fn group_valuations(
+    t: &Table,
+    phase: &str,
+    result: &str,
+    overrides: &[(&str, Vec<Option<Value>>)],
+) -> Vec<Map<String, Value>> {
+    let mut axes: BTreeMap<String, Vec<Option<Value>>> = group_axes(t, phase, result)
+        .into_iter()
+        .map(|(name, values)| {
+            let mut domain = Vec::with_capacity(values.len() + 1);
+            if !is_engine_owned(&name) {
+                domain.push(None);
+            }
+            domain.extend(values.into_iter().map(Some));
+            (name, domain)
+        })
+        .collect();
+    for (name, values) in overrides {
+        axes.insert((*name).to_string(), values.clone());
+    }
+    let mut rows = vec![Map::new()];
+    for (name, values) in axes {
+        let mut next = Vec::with_capacity(rows.len() * values.len());
+        for row in &rows {
+            for value in &values {
+                let mut entry = row.clone();
+                if let Some(value) = value {
+                    entry.insert(name.clone(), value.clone());
+                }
+                next.push(entry);
+            }
+        }
+        rows = next;
+    }
+    rows
+}
+
+fn assert_clean_advances(t: &Table, valuation: &Map<String, Value>) {
+    match t.machine.evaluate("review", "clean", valuation) {
+        Outcome::Ruling { next_phase, .. } => assert!(
+            advances(t, &next_phase, ""),
+            "{}: clean at {valuation:?} must reach a non-stop terminal (got {next_phase})",
+            t.label
+        ),
+        other => panic!("{}: clean at {valuation:?} rules {other:?}", t.label),
+    }
+}
+
+/// Ruling 5's clean property swept over the whole `(review, clean)` group
+/// (decision 0050, 2026-09-29 addendum): every valuation without
+/// `spec_defect: true` (both minimal plain inputs and the full group sweep,
+/// including absent seat-declarable axes) must rule to a phase that reaches a
+/// non-stop terminal; only `spec_defect: true` may park, and only under
+/// `REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED`. Also pins the exact
+/// `visits_specify = 3` vs `2` boundary alongside the self-derived sweep.
+/// Returns `(parked_at_third_visit, parked_in_sweep)`.
+fn assert_clean_property(t: &Table) -> (bool, bool) {
+    let plain_rows = [
+        json!({}),
+        json!({"fixes_applied": false}),
+        json!({"fixes_applied": true}),
+    ];
+    for plain in &plain_rows {
+        assert_clean_advances(t, plain.as_object().unwrap());
+    }
+    let spec_defect_at = |visits: u64| {
+        json!({
+            "strategy": "design",
+            "spec_defect": true,
+            "visits_specify": visits,
+            "fixes_applied": false
+        })
+    };
+    assert_clean_advances(t, spec_defect_at(2).as_object().unwrap());
+    let third = spec_defect_at(3);
+    let parked_at_third_visit =
+        match t
+            .machine
+            .evaluate("review", "clean", third.as_object().unwrap())
+        {
+            Outcome::Park { rule_id, .. } => {
+                assert_eq!(
+                    rule_id, "REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED",
+                    "{}: unexpected third-visit clean park",
+                    t.label
+                );
+                true
+            }
+            _ => {
+                assert_clean_advances(t, third.as_object().unwrap());
+                false
+            }
+        };
+    let mut parked_in_sweep = false;
+    let overrides = [(
+        "fixes_applied",
+        vec![None, Some(json!(false)), Some(json!(true))],
+    )];
+    for valuation in group_valuations(t, "review", "clean", &overrides) {
+        let is_spec_defect = valuation.get("spec_defect").and_then(Value::as_bool) == Some(true);
+        match t.machine.evaluate("review", "clean", &valuation) {
+            Outcome::Park { rule_id, .. } if is_spec_defect => {
+                assert_eq!(
+                    rule_id, "REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED",
+                    "{}: unexpected clean park at {valuation:?}",
+                    t.label
+                );
+                parked_in_sweep = true;
+            }
+            _ => assert_clean_advances(t, &valuation),
+        }
+    }
+    (parked_at_third_visit, parked_in_sweep)
+}
+
+fn check_residual_outcome(t: &Table, valuation: &Map<String, Value>) {
+    let severity = valuation["max_residual_severity"].as_str().unwrap();
+    let is_spec_defect = valuation.get("spec_defect").and_then(Value::as_bool) == Some(true);
+    let is_v2 = t.json["schema"] == "forge.phase-machine/v2";
+    match t.machine.evaluate("review", "residual", valuation) {
+        Outcome::Ruling { next_phase, .. } => {
+            assert_ne!(
+                next_phase, "stop",
+                "{}: non-security {severity} first-visit residual at {valuation:?} must not stop",
+                t.label
+            );
+            assert!(
+                !(severity == "none" && is_v2 && !is_spec_defect),
+                "{}: v2 none residual without spec_defect must park under REVIEW-RESIDUAL-NONE at {valuation:?} (got {next_phase})",
+                t.label
+            );
+        }
+        Outcome::Park { rule_id, .. } if severity == "none" => assert!(
+            rule_id == "REVIEW-RESIDUAL-NONE"
+                || (is_spec_defect && rule_id == "REVIEW-SPEC-DEFECT-EXHAUSTED"),
+            "{}: unexpected none-residual park {rule_id} at {valuation:?}",
+            t.label
+        ),
+        Outcome::Park { rule_id, .. } if is_spec_defect => assert_eq!(
+            rule_id, "REVIEW-SPEC-DEFECT-EXHAUSTED",
+            "{}: unexpected spec-defect residual park at {valuation:?}",
+            t.label
+        ),
+        other => panic!(
+            "{}: non-security {severity} first-visit residual at {valuation:?} rules {other:?}",
+            t.label
+        ),
+    }
+}
+
+/// Ruling 5's residual property swept over the whole `(review, residual)`
+/// group: a non-security residual at or below `low` on a first visit does not
+/// stop across both minimal plain valuations (no `strategy`/`spec_defect`/
+/// `visits_specify`) and every swept combination of the group's other axes
+/// (including absent values for seat-declarable axes such as `spec_defect` and
+/// `fixes_applied`). Also pins the exact `visits_specify = 3` vs `2` boundary
+/// on `REVIEW-SPEC-DEFECT-EXHAUSTED`. Returns whether the table parked at the
+/// third-visit spec-defect residual boundary.
+fn assert_residual_property(t: &Table) -> bool {
+    for severity in ["none", "info", "low"] {
+        for fixes in [None, Some(false), Some(true)] {
+            let mut plain = json!({
+                "max_residual_severity": severity,
+                "has_security_residual": false,
+                "visits_implement": 1
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            if let Some(fixes) = fixes {
+                plain.insert("fixes_applied".into(), json!(fixes));
+            }
+            check_residual_outcome(t, &plain);
+        }
+    }
+    let spec_defect_at = |visits: u64| {
+        json!({
+            "max_residual_severity": "low",
+            "has_security_residual": false,
+            "visits_implement": 1,
+            "strategy": "design",
+            "spec_defect": true,
+            "visits_specify": visits,
+            "fixes_applied": false
+        })
+    };
+    match t
+        .machine
+        .evaluate("review", "residual", spec_defect_at(2).as_object().unwrap())
+    {
+        Outcome::Ruling { next_phase, .. } => assert_ne!(
+            next_phase, "stop",
+            "{}: second-visit spec-defect residual must not stop",
+            t.label
+        ),
+        other => panic!(
+            "{}: second-visit spec-defect residual rules {other:?}",
+            t.label
+        ),
+    }
+    let third = spec_defect_at(3);
+    let parked_at_third_visit =
+        match t
+            .machine
+            .evaluate("review", "residual", third.as_object().unwrap())
+        {
+            Outcome::Park { rule_id, .. } => {
+                assert_eq!(
+                    rule_id, "REVIEW-SPEC-DEFECT-EXHAUSTED",
+                    "{}: unexpected third-visit residual park",
+                    t.label
+                );
+                true
+            }
+            Outcome::Ruling { next_phase, .. } => {
+                assert_ne!(
+                    next_phase, "stop",
+                    "{}: third-visit residual must not stop",
+                    t.label
+                );
+                false
+            }
+            other => panic!("{}: third-visit residual rules {other:?}", t.label),
+        };
+    let overrides = [
+        (
+            "max_residual_severity",
+            vec![Some(json!("none")), Some(json!("info")), Some(json!("low"))],
+        ),
+        ("has_security_residual", vec![Some(json!(false))]),
+        ("visits_implement", vec![Some(json!(1))]),
+        (
+            "fixes_applied",
+            vec![None, Some(json!(false)), Some(json!(true))],
+        ),
+    ];
+    for valuation in group_valuations(t, "review", "residual", &overrides) {
+        check_residual_outcome(t, &valuation);
+    }
+    parked_at_third_visit
+}
+
 /// Decision 0022's arc as a property: the table that ruled a diligent
 /// reviewer's note a death was total, deterministic and wrong.
 #[test]
 fn the_stated_properties_hold_on_every_shipped_table() {
-    // Ruling 5's clean property is held at the plain verdict only. A clean
-    // verdict carrying an exhausted spec defect parks in the tables below,
-    // and whether the property ranges over that valuation awaits the
-    // operator (`docs/evidence/decision-0050-audit.md`, item 9).
-    let exhausted = json!({
-        "strategy": "design",
-        "spec_defect": true,
-        "visits_specify": 3,
-        "fixes_applied": false
-    });
-    let parked: Vec<String> = shipped_tables()
-        .into_iter()
-        .filter(|t| {
-            matches!(
-                t.machine
-                    .evaluate("review", "clean", exhausted.as_object().unwrap()),
-                Outcome::Park { .. }
-            )
-        })
-        .map(|t| t.label)
-        .collect();
-    assert_eq!(
-        parked,
-        ["recipes/gpt-flash", "recipes/night-shift", "recipes/triage"]
-    );
+    let mut clean_parked_at_third = Vec::new();
+    let mut clean_parked_in_sweep = Vec::new();
+    let mut residual_parked_at_third = Vec::new();
     for t in shipped_tables() {
         // Ruling 5: `security-hold` rules a hard stop from every phase
         // that admits it, in every table: at every swept valuation of its
-        // group some rule rules it, and every rule that can is a hard stop.
+        // group some rule rules it, every rule that can is a hard stop,
+        // and `stop` is a terminal phase.
         let findings = sweep(&t);
         let held: Vec<&Unruled> = findings
             .unruled
@@ -469,12 +787,14 @@ fn the_stated_properties_hold_on_every_shipped_table() {
             .filter(|(_, result, _)| result == "security-hold")
             .collect();
         assert_eq!(held, Vec::<&Unruled>::new(), "{}", t.label);
+        let stop_is_terminal = t.machine.terminal.iter().any(|phase| phase == "stop");
         for rule in t
             .machine
             .rules
             .iter()
             .filter(|r| r.result == "security-hold")
         {
+            assert!(stop_is_terminal, "{}: stop must be terminal", t.label);
             assert_eq!(
                 (rule.next.as_deref(), rule.severity.as_str()),
                 (Some("stop"), "hard"),
@@ -486,40 +806,21 @@ fn the_stated_properties_hold_on_every_shipped_table() {
         if !t.machine.phases.iter().any(|phase| phase == "review") {
             continue;
         }
-        let clean = json!({"fixes_applied": false});
-        match t
-            .machine
-            .evaluate("review", "clean", clean.as_object().unwrap())
-        {
-            Outcome::Ruling { next_phase, .. } => {
-                assert!(
-                    advances(&t, &next_phase, ""),
-                    "{}: clean can go on",
-                    t.label
-                )
-            }
-            other => panic!("{}: clean rules {other:?}", t.label),
+        let (at_third, in_sweep) = assert_clean_property(&t);
+        if at_third {
+            clean_parked_at_third.push(t.label.clone());
         }
-        let low = json!({
-            "max_residual_severity": "low",
-            "has_security_residual": false,
-            "visits_implement": 1,
-            "fixes_applied": true
-        });
-        match t
-            .machine
-            .evaluate("review", "residual", low.as_object().unwrap())
-        {
-            Outcome::Ruling { next_phase, .. } => {
-                assert_ne!(
-                    next_phase, "stop",
-                    "{}: a low non-security residual does not stop",
-                    t.label
-                )
-            }
-            other => panic!("{}: a low residual rules {other:?}", t.label),
+        if in_sweep {
+            clean_parked_in_sweep.push(t.label.clone());
+        }
+        if assert_residual_property(&t) {
+            residual_parked_at_third.push(t.label.clone());
         }
     }
+    let triage_family = ["recipes/gpt-flash", "recipes/night-shift", "recipes/triage"];
+    assert_eq!(clean_parked_at_third, triage_family);
+    assert_eq!(clean_parked_in_sweep, triage_family);
+    assert_eq!(residual_parked_at_third, triage_family);
 }
 
 fn self_table() -> Value {
@@ -867,5 +1168,123 @@ fn security_hold_rules_a_hard_stop_from_every_step_of_every_shipped_sequence() {
     assert!(
         found > 0,
         "no shipped sequence reports security-hold; the property would be vacuous"
+    );
+}
+
+fn copy_verify_recipe(dst: &Path) -> PathBuf {
+    let src = workspace().join("recipes/verify");
+    std::fs::create_dir_all(dst).unwrap();
+    for file in ["bundle.json", "policy.json"] {
+        std::fs::copy(src.join(file), dst.join(file)).unwrap();
+    }
+    dst.canonicalize().unwrap()
+}
+
+/// Ruling 2 through `Bundle::compile_with`: a derived overlay over shipped
+/// `recipes/verify` that prepends a weaker guard ahead of
+/// `REVIEW-RESIDUAL-ABOVE-MEDIUM` is refused as a composed policy error
+/// naming both rules and the composition chain.
+#[test]
+fn compile_refuses_shadowing_overlay_with_composed_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    copy_verify_recipe(&root.join("verify"));
+    let derived = root.join("derived");
+    std::fs::create_dir_all(&derived).unwrap();
+    std::fs::write(
+        derived.join("bundle.json"),
+        serde_json::to_vec(&json!({
+            "name": "derived",
+            "extends": "verify",
+            "policy": "policy.json"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        derived.join("policy.json"),
+        serde_json::to_vec(&json!({
+            "rules": [{
+                "id": "REVIEW-RESIDUAL-ABOVE-LOW",
+                "from": "review",
+                "result": "residual",
+                "when": {"max_residual_severity_above": "low"},
+                "next": "stop",
+                "severity": "hard",
+                "reason": "stop any residual above low"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let ws = workspace();
+    let Err(CompileError::ComposedPolicy(refusal, chain)) =
+        Bundle::compile_with(&derived, &ws.join("agents"), &ws.join("adapters"))
+    else {
+        panic!("expected composed policy refusal");
+    };
+    assert_eq!(
+        *refusal,
+        PolicyError::Refused(Refusal::Order(Finding::Shadowed {
+            rule: "REVIEW-RESIDUAL-ABOVE-MEDIUM".into(),
+            behind: "REVIEW-RESIDUAL-ABOVE-LOW".into(),
+        }))
+    );
+    assert_eq!(chain, "composed: derived -> verify");
+}
+
+/// Ruling 4 through `Bundle::compile_with`: a table whose finite-domain sweep
+/// exceeds `SWEEP_BUDGET` is refused as `Refusal::Unswept(AuditError::Budget)`
+/// (the core's `audit` tests prove the budget check runs before evaluating
+/// any valuation). Rules are ordered from strictest to broadest so none is dead.
+#[test]
+fn compile_refuses_table_exceeding_sweep_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let leaf = copy_verify_recipe(&dir.path().join("verify"));
+    let mut policy = read_json(&leaf.join("policy.json"));
+    // Three counters at thresholds {2, 5, 8, 11} (13 samples each) ×
+    // strategy (5) × 3 engine flags (2^3) = 87,880 > SWEEP_BUDGET (65,536).
+    let extra = [
+        json!({"id": "R11", "from": "review", "result": "clean",
+               "when": {"visits_verify_gte": 11, "visits_review_gte": 11, "consecutive_failures_gte": 11},
+               "next": "done", "reason": "r"}),
+        json!({"id": "R8", "from": "review", "result": "clean",
+               "when": {"visits_verify_gte": 8, "visits_review_gte": 8, "consecutive_failures_gte": 8},
+               "next": "done", "reason": "r"}),
+        json!({"id": "R5", "from": "review", "result": "clean",
+               "when": {"visits_verify_gte": 5, "visits_review_gte": 5, "consecutive_failures_gte": 5},
+               "next": "done", "reason": "r"}),
+        json!({"id": "R2", "from": "review", "result": "clean",
+               "when": {
+                   "visits_verify_gte": 2, "visits_review_gte": 2, "consecutive_failures_gte": 2,
+                   "strategy_in": ["chore"], "drift_detected": true, "dirty_worktrees": true,
+                   "fixes_docs_only": true
+               }, "next": "done", "reason": "r"}),
+    ];
+    let rules = policy["rules"].as_array_mut().unwrap();
+    let clean_pos = rules
+        .iter()
+        .position(|rule| rule["id"] == "REVIEW-CLEAN")
+        .unwrap();
+    rules.splice(clean_pos..clean_pos, extra);
+    std::fs::write(
+        leaf.join("policy.json"),
+        serde_json::to_vec(&policy).unwrap(),
+    )
+    .unwrap();
+    let ws = workspace();
+    let Err(CompileError::Policy(refusal)) =
+        Bundle::compile_with(&leaf, &ws.join("agents"), &ws.join("adapters"))
+    else {
+        panic!("expected policy budget refusal");
+    };
+    assert_eq!(
+        refusal,
+        PolicyError::Refused(Refusal::Unswept(AuditError::Budget {
+            phase: "review".into(),
+            result: "clean".into(),
+            valuations: 87_880,
+            budget: SWEEP_BUDGET,
+        }))
     );
 }

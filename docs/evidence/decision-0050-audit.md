@@ -17,10 +17,18 @@ names the `residual` verdict at severity `none` with
 `REVIEW-RESIDUAL-NONE` in every table that left it unruled, and refuses
 an unruled valuation, and a table past the sweep's budget, at compile.
 The third slice (#429) writes the fold's transition relation as one
-table and enumerates every pair of it. The table below, the gaps under
-rulings 1, 2, 4 and 6 and the measured counts record the three slices;
-the rest of this file is the audit as it was taken. What remains is
-rulings 5 and 7.
+table and enumerates every pair of it. Ruling 7 (compiled sequence
+endings and hard-word stops) and ruling 5's sequence leg landed on
+2026-10-30 (#961), and commissions 429a1/429a2 audited all seven rulings
+on `main` (`cba2d38045`), swept ruling 5's `(review, clean)` and
+`(review, residual)` properties over every axis of each group and added
+compile-path refusal tests in `table_lints.rs`, and reconciled this
+record. The table below, the gaps under rulings 1 through 7 and the
+measured counts record the completed enactment on `main` (20 shipped
+tables); the rest of this file — including the 2026-09-29 notes and
+[The operator's ruling](#the-operators-ruling) — remains the audit as it
+was taken on 19 tables at `e12f24f1`. All seven rulings are built; none
+remains.
 
 ## The seven rulings
 
@@ -30,9 +38,9 @@ rulings 5 and 7.
 | 2. Order | built: refused at load, and past the budget at compile | `Machine::from_table` through `Machine::refuse_findings`, `Finding::Shadowed`, `Finding::Covered` and `Finding::Unsatisfiable`; a table past `SWEEP_BUDGET` is refused at compile (`Refusal::Unswept`) | none |
 | 3. Liveness | built: refused at load | `Machine::from_table` through `Machine::refuse_findings`, `Finding::Unreachable` and `Finding::DeadEnd` | none |
 | 4. Totality | built: refused at compile | `Machine::refuse_unruled`, called by the compiler in `crates/brokkr-runtime/src/bundle.rs`; `Refusal::Totality` and `Refusal::Unswept`; the named park `REVIEW-RESIDUAL-NONE` | none |
-| 5. Stated properties | partial: the three properties hold on every shipped table at the valuations the test evaluates; `clean` is held at the plain verdict only | `crates/brokkr-runtime/tests/table_lints.rs` | the clean property's domain awaits a ruling; the sequence leg waits on ruling 7; no `table_properties.rs` |
+| 5. Stated properties | built: swept `(review, clean)` and `(review, residual)` (minimal plain inputs, absent seat-declarable axes, full group sweeps, and the exact third-visit `spec_defect` exhaustion boundary), plus `security-hold` (table and sequence legs), held across every shipped table and sequence | `crates/brokkr-runtime/tests/table_lints.rs` (`the_stated_properties_hold_on_every_shipped_table`, `security_hold_rules_a_hard_stop_from_every_step_of_every_shipped_sequence`) | none (`brokkr-core` cannot depend on the runtime composer, so the properties live in `table_lints.rs` beside `resolve`) |
 | 6. Fold arms total | built: one table, enumerated under test | `crates/brokkr-core/src/fold/relation.rs` (`row`, `arm`), which `apply` in `fold.rs` reads first; `the_relation_answers_every_pair_and_the_fold_answers_by_it` in `crates/brokkr-core/src/fold/tests.rs` | none |
-| 7. Sequence endings compiled | unbuilt | none | the ending is still a run-time comparison, and a hard word reported by a non-final step does not end the sequence |
+| 7. Sequence endings compiled | built: compiled `ends_on` and hard-word stop, unreachable-arm refusal | `crates/brokkr-runtime/src/bundle/sequence.rs` (`stamp_endings`, `hard_results`, `stops_run`, `refuse_unreachable`), `crates/brokkr-runtime/src/engine/sequence.rs` (`ends_sequence`), `sequence_tests.rs`, `crucible_review_sequence.rs`, `table_lints.rs` | none |
 
 ### Ruling 1: presence
 
@@ -111,7 +119,8 @@ rulings 5 and 7.
   `skip_verify: false`. Presence was satisfied because the permissive arm
   read the input, and totality because it ruled everything. The audit
   reported nothing. No shipped table had the shape: the semantic sweep
-  finds no dead rule in any of the 19 tables
+  found no dead rule in any of the 19 tables audited at `e12f24f1`, nor
+  in any of the 20 shipped tables on `main`
   (`every_shipped_table_is_ordered_and_live`).
 - **Tests.** In `audit/tests.rs`,
   `a_rule_is_dead_where_it_rules_no_swept_valuation` covers the three
@@ -233,25 +242,52 @@ rulings 5 and 7.
 ### Ruling 5: stated properties
 
 - **Built, under test.** `the_stated_properties_hold_on_every_shipped_table`
-  in `table_lints.rs` walks every bundle and every composed recipe. It
-  checks that a plain `clean` verdict (`fixes_applied: false`, nothing
-  else) rules to a phase from which a non-stop terminal is reachable. The
-  ruling's wording is unqualified, and the test does not sweep the clean
-  group. It pins the one shipped counterexample instead:
-  `REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED` parks `review`/`clean` at
-  `strategy` `design`, `spec_defect: true`, `visits_specify: 3` in
-  `recipes/triage` and in `recipes/gpt-flash` and `recipes/night-shift`,
-  which carry the same groups. See item 9 of the list below. It checks
-  that a low non-security residual on a first visit
-  does not stop. This change adds the third property: `security-hold`
-  rules a hard stop at every swept valuation of its group, in every table.
-  No valuation of the group is unruled, and every rule of the group is a
-  hard stop. Before, only the
-  heritage table was checked (`table_wide_lint_matches_python_suite` in
-  `crates/brokkr-core/tests/differential.rs`).
-- **Gap.** The ruling names a new `crates/brokkr-core/tests/table_properties.rs`.
-  The properties live in `table_lints.rs`, beside the composer they need.
-  The "from every step of a sequence" leg waits on ruling 7.
+  and `security_hold_rules_a_hard_stop_from_every_step_of_every_shipped_sequence`
+  in `crates/brokkr-runtime/tests/table_lints.rs` walk every bundle and
+  every composed recipe.
+  - **`clean` (group sweep):** per the 2026-09-29 addendum (item 9 below),
+    both minimal plain valuations (`fixes_applied` absent/`false`/`true`)
+    and every swept valuation of `(review, clean)` across all axes the group
+    reads (including an absent setting for every seat-declarable axis such
+    as `spec_defect` and `fixes_applied`) where `spec_defect` is absent or
+    `false` rule to a phase from which a non-stop terminal is reachable.
+    Only `spec_defect: true` valuations may park, and only under
+    `REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED` in `recipes/gpt-flash`,
+    `recipes/night-shift` and `recipes/triage`; the exact third-visit
+    exhaustion boundary (`visits_specify: 3` parks under
+    `REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED` on those three tables,
+    `visits_specify: 2` advances) is pinned alongside the sweep.
+  - **Non-security residual at or below `low` (group sweep):** across both
+    minimal plain valuations (`max_residual_severity` in `{none, info, low}`,
+    `has_security_residual: false`, `visits_implement: 1`, `fixes_applied`
+    absent/`false`/`true`, with `strategy`, `spec_defect` and
+    `visits_specify` absent) and every swept valuation of `(review, residual)`
+    over all other axes the group reads (including an absent setting for
+    every seat-declarable axis such as `spec_defect` and `fixes_applied`),
+    no valuation stops: `info`/`low` with `spec_defect` absent or `false`
+    rules a non-stop transition; `spec_defect: true` (for any of
+    `none`/`info`/`low`) rules a non-stop transition (returning to `specify`
+    under `REVIEW-SPEC-DEFECT` on `design`/`engine` when `visits_specify < 3`)
+    or parks under `REVIEW-SPEC-DEFECT-EXHAUSTED` (on `design`/`engine` when
+    `visits_specify >= 3`, with the exact `visits_specify: 3` vs `2`
+    boundary pinned on `recipes/gpt-flash`, `recipes/night-shift` and
+    `recipes/triage`); and `none` without an active `design`/`engine`
+    `spec_defect: true` rule parks under `REVIEW-RESIDUAL-NONE` on v2 tables
+    (also pinned for plain `none` in
+    `a_residual_rated_none_is_ruled_by_its_named_rule`, while the v1
+    heritage table routes `none` to `regression`). The local per-group axis
+    mirror (`group_axes`) is held to core's `axes()` in
+    `the_unruled_valuations_are_pinned_per_table` by summing its group sizes
+    across every group of every shipped table against the pinned
+    `audit.valuations`.
+  - **`security-hold`:** every rule of `security-hold` in every table is
+    `hard` to terminal `stop` with zero unruled valuations, and every step
+    of every shipped sequence that can report `security-hold` compiles it
+    in `ends_on` as a hard stop (landed with ruling 7). The heritage
+    table's constitutional lint in
+    `crates/brokkr-core/tests/differential.rs` stays unchanged.
+- **Gap.** None. The properties live in `crates/brokkr-runtime/tests/table_lints.rs`
+  beside the runtime composer (`brokkr-core` cannot depend on `brokkr-runtime`).
 
 ### Ruling 6: the fold's arms are total
 
@@ -347,42 +383,43 @@ rulings 5 and 7.
 
 ## Measured valuation counts
 
-Measured on 2026-09-29 by `brokkr compile --bundle <table>`. The frozen
-heritage table is not a bundle; its count comes from `table_lints.rs`,
-which pins every row below through the same `Machine::audit_with`. The
-second slice re-measured on 2026-10-10 (`table_lints.rs`, and `brokkr
-compile` on `recipes/self` and `recipes/verify`): every sweep keeps its
-size, because the named park reads the severity axis each table already
-swept, and the Unruled column below is the slice's. Before it, the
-column read 4 for each `fast`-shaped table, 128 for `gpt-flash`,
+Measured on `main` (`cba2d38045`) by `brokkr library compile --bundle <table>`
+and pinned in `crates/brokkr-runtime/tests/table_lints.rs` through
+`Machine::audit_with`. The frozen heritage table is not a bundle; its
+count comes from `table_lints.rs`. Compared to the 2026-10-10 second
+slice (19 tables, 3,825 valuations), `recipes/brokkr-fast` joined the
+library and decision 0092's `IMPL-BLOCKED-ENVIRONMENT` added one
+valuation to each `fast`-shaped table. Before the second slice, the
+Unruled column read 4 for each `fast`-shaped table, 128 for `gpt-flash`,
 `night-shift` and `triage`, and 428 in all.
 
 | Table | Groups | Valuations | Unruled | Other findings |
 |---|---|---|---|---|
 | `policy/phase-machine.json` | — | 57 | 0 | presence: `REVIEW-CLEAN-UNVERIFIED`, `REVIEW-RESIDUAL-OK` |
-| `recipes/self` | 11 | 47 | 0 | — |
-| `recipes/verify` | 5 | 16 | 0 | — |
-| `recipes/fast` | 10 | 46 | 0 | — |
-| `recipes/gpt-flash` | 29 | 1,072 | 0 | — |
-| `recipes/landing` | 12 | 48 | 0 | — |
-| `recipes/night-shift` | 29 | 1,072 | 0 | — |
-| `recipes/node` | 10 | 46 | 0 | — |
-| `recipes/panel-review` | 11 | 47 | 0 | — |
+| `recipes/brokkr-fast` | 10 | 47 | 0 | — |
+| `recipes/fast` | 10 | 47 | 0 | — |
+| `recipes/gpt-flash` | 29 | 1,073 | 0 | — |
+| `recipes/landing` | 12 | 49 | 0 | — |
+| `recipes/night-shift` | 29 | 1,073 | 0 | — |
+| `recipes/node` | 10 | 47 | 0 | — |
+| `recipes/panel-review` | 11 | 48 | 0 | — |
 | `recipes/preflight` | 5 | 16 | 0 | — |
-| `recipes/release` | 10 | 46 | 0 | — |
+| `recipes/release` | 10 | 47 | 0 | — |
 | `recipes/research` | 5 | 5 | 0 | — |
 | `recipes/research-dsh` | 5 | 5 | 0 | — |
-| `recipes/review-first` | 10 | 46 | 0 | — |
-| `recipes/standby` | 10 | 46 | 0 | — |
-| `recipes/triage` | 29 | 1,072 | 0 | — |
-| `recipes/wager-harness` | 10 | 46 | 0 | — |
-| `recipes/wager-harness-dsh` | 10 | 46 | 0 | — |
-| `recipes/wager-harness-muse` | 10 | 46 | 0 | — |
-| **19 tables** | | **3,825** | **0** | |
+| `recipes/review-first` | 10 | 47 | 0 | — |
+| `recipes/self` | 11 | 48 | 0 | — |
+| `recipes/standby` | 10 | 47 | 0 | — |
+| `recipes/triage` | 29 | 1,073 | 0 | — |
+| `recipes/verify` | 5 | 16 | 0 | — |
+| `recipes/wager-harness` | 10 | 47 | 0 | — |
+| `recipes/wager-harness-dsh` | 10 | 47 | 0 | — |
+| `recipes/wager-harness-muse` | 10 | 47 | 0 | — |
+| **20 tables** | | **3,886** | **0** | |
 
 Every unruled valuation the first audit found had one shape: a
 `residual` verdict at `max_residual_severity` `none`. The largest table
-sweeps 1,072 valuations, 1.6% of the budget. No shipped table has an
+sweeps 1,073 valuations, 1.6% of the budget. No shipped table has an
 order or liveness finding.
 
 ## The operator's ruling
