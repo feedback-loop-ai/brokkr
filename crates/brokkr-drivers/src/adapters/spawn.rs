@@ -25,6 +25,7 @@ use super::stderr::{
 };
 use super::stream_turn::Unconcluded;
 use super::{harness_command, lost, HarnessCommandRefusal};
+use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 pub(crate) use crate::process::spawned::Spawned;
 use crate::secret;
 
@@ -80,7 +81,7 @@ pub(crate) enum Unstarted {
     #[error(transparent)]
     Command(#[from] HarnessCommandRefusal),
     #[error("could not apply CPU budget: {0}")]
-    CpuBudget(#[from] crate::hands::cpu::CpuBudgetError),
+    CpuBudget(#[from] CpuBudgetError),
     #[error("could not invoke the agent CLI: {0}")]
     Spawn(std::io::Error),
     #[error("could not capture agent CLI stderr: {0}")]
@@ -150,35 +151,37 @@ impl FoldDisposition {
     }
 }
 
-/// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
-fn spawned(builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
-    spawned_with(
-        builder,
-        stdin,
-        stdout,
-        crate::hands::cpu::CpuBudget::detect,
-        |budget, spawn| budget.with_affinity(spawn),
-    )
+fn budget_with_affinity<T>(
+    budget: &CpuBudget,
+    spawn: &mut dyn FnMut() -> std::io::Result<T>,
+) -> Result<std::io::Result<T>, CpuBudgetError> {
+    budget.with_affinity(spawn)
 }
 
-fn spawned_with(
+fn run_with_cpu_budget<T>(
     mut builder: Command,
-    stdin: Stdio,
-    stdout: Stdio,
-    detect: impl FnOnce(
-        Option<usize>,
-    ) -> Result<crate::hands::cpu::CpuBudget, crate::hands::cpu::CpuBudgetError>,
+    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
     with_affinity: impl FnOnce(
-        &crate::hands::cpu::CpuBudget,
-        &mut dyn FnMut() -> std::io::Result<Spawned>,
-    )
-        -> Result<std::io::Result<Spawned>, crate::hands::cpu::CpuBudgetError>,
-) -> Result<Spawned, Unstarted> {
+        &CpuBudget,
+        &mut dyn FnMut() -> std::io::Result<T>,
+    ) -> Result<std::io::Result<T>, CpuBudgetError>,
+    mut run: impl FnMut(&mut Command) -> std::io::Result<T>,
+) -> Result<T, Unstarted> {
     let budget = detect(None)?;
     budget.apply_env_to_command(&mut builder, true);
+    let mut run_spawn = || run(&mut builder);
+    with_affinity(&budget, &mut run_spawn)?.map_err(Unstarted::Spawn)
+}
+
+/// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
+fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
-    let mut run_spawn = || crate::process::spawned::spawn(&mut builder);
-    let child = with_affinity(&budget, &mut run_spawn)?.map_err(Unstarted::Spawn)?;
+    let child = run_with_cpu_budget(
+        builder,
+        CpuBudget::detect,
+        budget_with_affinity,
+        crate::process::spawned::spawn,
+    )?;
     lost::spawned();
     Ok(child)
 }
@@ -233,17 +236,24 @@ pub(super) fn harness_command_in(
 
 /// Ask a harness binary for its version through the same command builder
 /// ([`harness_command_in`], applying [`super::mcp::unbind`] and `env` with no
-/// bound secrets) and the same registered child handling
-/// (`process::spawned::output`) as every other driver spawn, wrapped in
-/// [`lost::observing`] (proposed decision 0056 ruling 5, #1227).
+/// bound secrets) and the same CPU-budgeted, affinity-narrowed registered child
+/// handling (`process::spawned::output` through [`run_with_cpu_budget`]) as
+/// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
+/// 0056 ruling 5, #1227, #1572).
 pub(super) fn observed_version_in(
     command: &[String],
     workdir: &str,
     env: &[(&str, &str)],
 ) -> Option<String> {
     let output = lost::observing(|| {
-        let mut builder = harness_command_in(command, workdir, env, &[]).ok()?;
-        crate::process::spawned::output(&mut builder).ok()
+        let builder = harness_command_in(command, workdir, env, &[]).ok()?;
+        run_with_cpu_budget(
+            builder,
+            CpuBudget::detect,
+            budget_with_affinity,
+            crate::process::spawned::output,
+        )
+        .ok()
     })?;
     if !output.status.success() {
         return None;

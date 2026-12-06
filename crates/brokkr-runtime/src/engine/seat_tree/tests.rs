@@ -848,47 +848,85 @@ fn non_exec_model_seat_propagates_max_cpus_under_harness_and_open_boundaries() {
 
         // End-to-end spawn via DriverProcess: inherited env (CARGO_MANIFEST_DIR) stays
         // intact while the model driver receives BROKKR_MAX_CPUS=1 and bounded hints.
+        // Pass the output file path via OUT so a TMPDIR containing apostrophes never breaks sh.
         let probe_dir = tempfile::tempdir().unwrap();
         let out_file = probe_dir.path().join("env.txt");
+        let mut probe_env = overlay.clone();
+        probe_env.insert("OUT".to_string(), out_file.to_string_lossy().into_owned());
         let probe_cmd = vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
-            format!(
-                r#"printf '%s|%s|%s|%s|%s|%s' "${{CARGO_MANIFEST_DIR:+inherited}}" "$BROKKR_MAX_CPUS" "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" > '{}'"#,
-                out_file.display()
-            ),
+            r#"printf '%s|%s|%s|%s|%s|%s' "${CARGO_MANIFEST_DIR:+inherited}" "$BROKKR_MAX_CPUS" "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" > "$OUT""#
+                .to_string(),
         ];
-        let _report = DriverProcess::spawn(&probe_cmd, probe_dir.path(), None, &spawn.env)
-            .unwrap()
-            .run_attempt("run", "eff", "att", "work", serde_json::json!({}), |_| {});
+        let _report = DriverProcess::spawn(
+            &probe_cmd,
+            probe_dir.path(),
+            None,
+            &SpawnEnv::InheritWith(probe_env),
+        )
+        .unwrap()
+        .run_attempt("run", "eff", "att", "work", serde_json::json!({}), |_| {});
         let observed = std::fs::read_to_string(&out_file).unwrap();
         assert_eq!(observed, "inherited|1|1|1|1|1");
     }
+}
 
-    // model_cpu_overlay_with fails closed via Unready::CpuBudget on invalid budget.
-    let err = model_cpu_overlay_with(
-        ATTEMPT,
-        &capped,
-        |_| {
+#[test]
+fn made_with_fails_closed_for_capped_model_seat_without_falling_back_to_inherit() {
+    let model_cmd = vec![
+        "brokkr".to_string(),
+        "driver".to_string(),
+        "codex".to_string(),
+    ];
+    let capped = HandsSpec {
+        network: true,
+        binds: Vec::new(),
+        max_cpus: Some(1),
+    };
+
+    for boundary in [Boundary::Harness, Boundary::Open] {
+        let (_dir, mut eng) = engine(single_body(model_cmd.clone()));
+        eng.boundary = boundary;
+        eng.network_prefix = Some(false);
+
+        // Real fail-closed arm in `made_with` for capped model seats: a CPU budget
+        // detection error yields `Made::Refused` (never falling back to `Made::NotUnboxed`
+        // / an unrefused `SpawnEnv::Inherit` spawn) and populates `spawn.refusal`.
+        let refused_made = made_with(&mut eng, ids(), Some(&capped), &model_cmd, |_| {
             Err(brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity {
                 source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
             })
-        },
-        |_| unreachable!("overlay must not build on detect error"),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        &err,
-        Unready::CpuBudget {
-            attempt,
-            cause: brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity { source },
-        } if attempt == ATTEMPT && source.kind() == std::io::ErrorKind::PermissionDenied
-    ));
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "the CPU budget for attempt '{ATTEMPT}' is invalid: \
-             could not read current Linux CPU affinity mask: EPERM"
-        )
-    );
+        });
+        assert!(matches!(
+            &refused_made,
+            Made::Refused(Unready::CpuBudget {
+                attempt,
+                cause: brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity { source },
+            }) if attempt == ATTEMPT && source.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert!(refused_made.unboxed().is_none());
+        let mut refused_spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&HandsSpec::default()),
+            None,
+            "r.json",
+        );
+        assert_eq!(refused_spawn.refusal, None);
+        assert_eq!(refused_spawn.env, SpawnEnv::Inherit);
+        refused_made.apply(None::<&str>, &mut refused_spawn);
+        assert_eq!(
+            refused_spawn.refusal.as_deref(),
+            Some(
+                format!(
+                    "the CPU budget for attempt '{ATTEMPT}' is invalid: \
+                     could not read current Linux CPU affinity mask: EPERM"
+                )
+                .as_str()
+            )
+        );
+    }
 }

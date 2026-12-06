@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(any(target_os = "linux", test))]
+use std::os::unix::ffi::OsStringExt;
+#[cfg(any(target_os = "linux", test))]
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -177,9 +179,11 @@ impl CpuBudget {
     /// Bounded concurrency hints to export when this budget is capped:
     /// `BROKKR_EFFECTIVE_CPUS` always, plus `RUST_TEST_THREADS`,
     /// `CARGO_BUILD_JOBS`, and `PYTEST_XDIST_AUTO_NUM_WORKERS` whenever
-    /// `current` reports them unset, empty, or set to a numeric value above
-    /// `effective_cpus()` (never leaving them higher than
-    /// `BROKKR_EFFECTIVE_CPUS`).
+    /// `current` reports them unset, empty, or set to a positive numeric
+    /// integer (including values that overflow `usize`) above
+    /// `effective_cpus()`, never leaving numeric overrides higher than
+    /// `BROKKR_EFFECTIVE_CPUS` while preserving numeric values at or below the
+    /// budget and non-numeric symbolic tokens such as `"auto"`.
     pub(crate) fn concurrency_env_hints(
         &self,
         current: impl Fn(&str) -> Option<OsString>,
@@ -196,18 +200,7 @@ impl CpuBudget {
             CARGO_BUILD_JOBS_ENV,
             PYTEST_XDIST_AUTO_NUM_WORKERS_ENV,
         ] {
-            let needs_cap = match current(name) {
-                None => true,
-                Some(raw) => {
-                    let text = raw.to_string_lossy();
-                    let trimmed = text.trim();
-                    trimmed.is_empty()
-                        || trimmed
-                            .parse::<usize>()
-                            .is_ok_and(|value| value > effective)
-                }
-            };
-            if needs_cap {
+            if hint_exceeds_budget(current(name).as_deref(), effective) {
                 hints.push((name, effective_str.clone()));
             }
         }
@@ -216,8 +209,10 @@ impl CpuBudget {
 
     /// Apply bounded concurrency hints to `command` when this budget is capped,
     /// clamping any `RUST_TEST_THREADS`, `CARGO_BUILD_JOBS`, or
-    /// `PYTEST_XDIST_AUTO_NUM_WORKERS` that is unset or higher than the
-    /// effective CPU budget while preserving overrides at or below the budget.
+    /// `PYTEST_XDIST_AUTO_NUM_WORKERS` that is unset, empty, or set to a
+    /// positive numeric integer (including `usize`-overflowing values) higher
+    /// than the effective CPU budget while preserving numeric overrides at or
+    /// below the budget and non-numeric symbolic tokens such as `"auto"`.
     pub fn apply_env_to_command(&self, command: &mut Command, inherits_parent_env: bool) {
         let hints = self.concurrency_env_hints(|name| {
             command_env_value_with(command, name, inherits_parent_env, |key| {
@@ -296,6 +291,24 @@ impl CpuBudget {
     }
 }
 
+/// Whether an optional concurrency hint value must be replaced by `effective`:
+/// `true` when unset, empty/whitespace, or a positive integer (including values
+/// that overflow `usize`) above `effective`; `false` for integers `<= effective`
+/// and non-numeric symbolic tokens such as `"auto"`.
+fn hint_exceeds_budget(raw: Option<&OsStr>, effective: usize) -> bool {
+    let Some(raw) = raw else {
+        return true;
+    };
+    let text = raw.to_string_lossy();
+    match text.trim().parse::<usize>() {
+        Ok(value) => value > effective,
+        Err(err) => matches!(
+            err.kind(),
+            std::num::IntErrorKind::Empty | std::num::IntErrorKind::PosOverflow
+        ),
+    }
+}
+
 /// Minimum of two optional caps, treating `None` as unbounded.
 fn min_option(a: Option<usize>, b: Option<usize>) -> Option<usize> {
     match (a, b) {
@@ -356,15 +369,15 @@ pub(crate) fn parse_cgroup_v2_path(proc_cgroup: &str) -> Option<&str> {
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupV2Mount {
-    pub(crate) root: String,
+    pub(crate) root: PathBuf,
     pub(crate) mount_point: PathBuf,
 }
 
 /// Unescape octal `\ooo` sequences emitted by Linux `show_mountinfo`
-/// (e.g. `\040` for space, `\011` for tab, `\012` for newline, `\134` for `\`).
+/// (e.g. `\040` for space, `\011` for tab, `\012` for newline, `\134` for `\`)
+/// directly on raw bytes so non-UTF-8 mount paths are preserved losslessly.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn unescape_mountinfo_field(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+pub(crate) fn unescape_mountinfo_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -378,7 +391,7 @@ pub(crate) fn unescape_mountinfo_field(raw: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -394,23 +407,32 @@ fn parse_octal_escape(digits: &[u8]) -> Option<u8> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_mountinfo_cgroup_v2_line(line: &str) -> Option<CgroupV2Mount> {
-    let (before, after) = line.split_once(" - ")?;
-    let fields: Vec<&str> = before.split(' ').collect();
-    if fields.len() < 6 || after.split(' ').next() != Some("cgroup2") {
+fn split_mountinfo_separator(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let sep = b" - ";
+    let pos = line.windows(sep.len()).position(|window| window == sep)?;
+    Some((&line[..pos], &line[pos + sep.len()..]))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_mountinfo_cgroup_v2_line(line: &[u8]) -> Option<CgroupV2Mount> {
+    let (before, after) = split_mountinfo_separator(line)?;
+    let fields: Vec<&[u8]> = before.split(|&b| b == b' ').collect();
+    if fields.len() < 6 || after.split(|&b| b == b' ').next() != Some(b"cgroup2".as_slice()) {
         return None;
     }
     Some(CgroupV2Mount {
-        root: unescape_mountinfo_field(fields[3]),
-        mount_point: PathBuf::from(unescape_mountinfo_field(fields[4])),
+        root: PathBuf::from(OsString::from_vec(unescape_mountinfo_bytes(fields[3]))),
+        mount_point: PathBuf::from(OsString::from_vec(unescape_mountinfo_bytes(fields[4]))),
     })
 }
 
-/// Extract all `cgroup2` mounts from Linux `/proc/self/mountinfo` content.
+/// Extract all `cgroup2` mounts from Linux `/proc/self/mountinfo` raw bytes so
+/// an unrelated mount line containing non-UTF-8 bytes never discards valid
+/// `cgroup2` mounts.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn parse_cgroup_v2_mounts(mountinfo: &str) -> Vec<CgroupV2Mount> {
+pub(crate) fn parse_cgroup_v2_mounts(mountinfo: &[u8]) -> Vec<CgroupV2Mount> {
     mountinfo
-        .lines()
+        .split(|&b| b == b'\n')
         .filter_map(parse_mountinfo_cgroup_v2_line)
         .collect()
 }
@@ -418,9 +440,9 @@ pub(crate) fn parse_cgroup_v2_mounts(mountinfo: &str) -> Vec<CgroupV2Mount> {
 /// Collect normal path segments, rejecting any `..` or Windows-style prefix so
 /// untrusted paths cannot escape a cgroup mount point.
 #[cfg(any(target_os = "linux", test))]
-fn normal_segments(path: &str) -> Option<Vec<&OsStr>> {
+fn normal_segments(path: &Path) -> Option<Vec<&OsStr>> {
     let mut segments = Vec::new();
-    for component in Path::new(path).components() {
+    for component in path.components() {
         match component {
             Component::Normal(seg) => segments.push(seg),
             Component::RootDir | Component::CurDir => {}
@@ -461,7 +483,7 @@ pub(crate) fn resolve_cgroup_cpu_max_paths(
     cgroup_rel: &str,
     mounts: Option<&[CgroupV2Mount]>,
 ) -> Vec<PathBuf> {
-    let Some(cgroup_segments) = normal_segments(cgroup_rel) else {
+    let Some(cgroup_segments) = normal_segments(Path::new(cgroup_rel)) else {
         return Vec::new();
     };
     let Some(mounts) = mounts else {
@@ -504,9 +526,9 @@ pub(crate) fn read_cgroup_cpu_max_in(
 ) -> Option<usize> {
     let raw = std::fs::read_to_string(proc_cgroup).ok()?;
     let rel = parse_cgroup_v2_path(&raw)?;
-    let mounts = std::fs::read_to_string(proc_mountinfo)
+    let mounts = std::fs::read(proc_mountinfo)
         .ok()
-        .map(|content| parse_cgroup_v2_mounts(&content));
+        .map(|bytes| parse_cgroup_v2_mounts(&bytes));
     resolve_cgroup_cpu_max_paths(default_root, rel, mounts.as_deref())
         .iter()
         .filter_map(|path| read_cgroup_cpu_max_file(path))
@@ -641,17 +663,17 @@ fn detect_affinity_cpus(cap: Option<usize>) -> Result<Vec<usize>, CpuBudgetError
 }
 
 #[cfg(target_os = "linux")]
-fn linux_affinity_cpus() -> Result<Vec<usize>, std::io::Error> {
-    let set = rustix::thread::sched_getaffinity(None).map_err(std::io::Error::from)?;
-    let cpus: Vec<usize> = (0..rustix::thread::CpuSet::MAX_CPU)
+fn cpus_from_set(set: rustix::thread::CpuSet) -> Vec<usize> {
+    (0..rustix::thread::CpuSet::MAX_CPU)
         .filter(|&cpu| set.is_set(cpu))
-        .collect();
-    if cpus.is_empty() {
-        return Err(std::io::Error::other(
-            "sched_getaffinity returned an empty CPU set",
-        ));
-    }
-    Ok(cpus)
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_affinity_cpus() -> Result<Vec<usize>, std::io::Error> {
+    rustix::thread::sched_getaffinity(None)
+        .map(cpus_from_set)
+        .map_err(std::io::Error::from)
 }
 
 fn command_env_value_with(

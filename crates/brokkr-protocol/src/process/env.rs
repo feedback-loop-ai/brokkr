@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-/// The environment a driver starts in (decision 0046 ruling 4; design
-/// DD18). `Inherit` is the engine's own environment — model sites without
-/// per-seat environment overlays, because their harness needs the operator's
-/// keys, and every driver before this enum existed. `InheritWith` inherits
-/// the engine's own environment and overlays explicit key-value pairs (such
-/// as per-seat `BROKKR_MAX_CPUS` and bounded concurrency hints for non-exec
-/// model seats under `harness` or `open`) without clearing operator
-/// credentials. `Exactly` is a composed table and nothing else: an unboxed
+/// The environment a driver starts in. `Inherit` is the engine's own
+/// environment — model sites without per-seat environment overlays, because
+/// their harness needs the operator's keys, and every driver before this enum
+/// existed. `InheritWith` (#1572) inherits the engine's own environment and
+/// overlays explicit key-value pairs (such as per-seat `BROKKR_MAX_CPUS` and
+/// bounded concurrency hints for non-exec model seats under `harness` or
+/// `open`) without clearing operator credentials, preserving the model-site
+/// inheritance rule while enforcing per-seat CPU caps. `Exactly` (decision
+/// 0046 ruling 4; design DD18) is a composed table and nothing else: an unboxed
 /// exec dispatch under `harness` or `open` starts from an empty environment
 /// holding the box's own allow-list, so the credentials the environment
 /// carried never reach the script. A named enum rather than an `Option`,

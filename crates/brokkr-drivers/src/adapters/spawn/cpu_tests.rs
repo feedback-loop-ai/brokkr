@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use crate::env_guard::EnvGuard;
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 
-use super::{spawn_harness, spawned_with, Unstarted};
+use super::{run_with_cpu_budget, spawn_harness, Unstarted};
 
 #[test]
 fn spawn_harness_propagates_bounded_concurrency_hints_and_respects_overrides() {
@@ -72,16 +72,18 @@ fn spawned_with_clamps_engine_populated_hints_under_stricter_driver_budget() {
 
     let script = r#"printf '%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS""#;
     let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", script]);
+    cmd.args(["-c", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     // Driver detects a stricter 1-CPU budget (e.g. tighter cgroup quota): all
     // engine-populated hints must clamp down to 1 alongside BROKKR_EFFECTIVE_CPUS.
-    let mut child = spawned_with(
+    let mut child = run_with_cpu_budget(
         cmd,
-        Stdio::null(),
-        Stdio::piped(),
         |_| CpuBudget::detect(Some(1)),
         |budget, spawn| budget.with_affinity(spawn),
+        crate::process::spawned::spawn,
     )
     .unwrap();
     let mut stdout = String::new();
@@ -125,21 +127,21 @@ fn spawned_with_fails_closed_on_invalid_budget_or_affinity_error() {
     let marker = dir.path().join("must_not_run");
     let make_cmd = || {
         let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", &format!("touch '{}'", marker.display())]);
+        cmd.args(["-c", r#"touch "$MARKER""#])
+            .env("MARKER", &marker);
         cmd
     };
 
     // Invalid BROKKR_MAX_CPUS refuses spawn via Unstarted::CpuBudget.
-    let invalid = spawned_with(
+    let invalid = run_with_cpu_budget(
         make_cmd(),
-        Stdio::null(),
-        Stdio::piped(),
         |_| {
             Err(CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),
             })
         },
         |budget, spawn| budget.with_affinity(spawn),
+        crate::process::spawned::spawn,
     )
     .unwrap_err();
     assert!(matches!(
@@ -154,17 +156,16 @@ fn spawned_with_fails_closed_on_invalid_budget_or_affinity_error() {
 
     // Affinity failure refuses spawn via Unstarted::CpuBudget without running child.
     let budget = CpuBudget::detect(Some(1)).unwrap();
-    let affinity_err = spawned_with(
+    let affinity_err = run_with_cpu_budget(
         make_cmd(),
-        Stdio::null(),
-        Stdio::piped(),
-        |_| Ok(budget),
+        |_| Ok(budget.clone()),
         |_, _| {
             Err(CpuBudgetError::Affinity {
                 cpus: vec![0],
                 source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
             })
         },
+        crate::process::spawned::spawn,
     )
     .unwrap_err();
     assert!(matches!(
@@ -213,4 +214,75 @@ fn spawn_fed_in_model_seat_enforces_max_cpus_hints_and_affinity() {
             parts[4]
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
+    use super::observed_version_in;
+
+    let mut env = EnvGuard::lock();
+    env.set("BROKKR_MAX_CPUS", "1");
+    env.set("RUST_TEST_THREADS", "8");
+    env.remove("CARGO_BUILD_JOBS");
+    env.remove("PYTEST_XDIST_AUTO_NUM_WORKERS");
+
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("probe.txt");
+    let out_str = out_file.to_string_lossy().into_owned();
+    let script = r#"printf '%s|%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" "$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)" > "$OUT"; printf 'codex-cli 0.153.4\n'"#;
+    let command = vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
+
+    let version = observed_version_in(&command, ".", &[("OUT", out_str.as_str())]);
+    assert_eq!(version.as_deref(), Some("0.153.4"));
+
+    let observed = std::fs::read_to_string(&out_file).unwrap();
+    let parts: Vec<&str> = observed.split('|').collect();
+    assert_eq!(parts.len(), 5, "unexpected probe output: {observed:?}");
+    assert_eq!(&parts[..4], &["1", "1", "1", "1"]);
+    assert!(
+        parts[4].trim().parse::<usize>().is_ok(),
+        "expected version probe (spawned::output) pinned to 1 Linux CPU, got {:?}",
+        parts[4]
+    );
+
+    // Invalid BROKKR_MAX_CPUS fails closed in observed_version_in without running the probe.
+    let marker = dir.path().join("probe_must_not_run");
+    let marker_str = marker.to_string_lossy().into_owned();
+    let marker_cmd = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        r#"touch "$MARKER"; printf 'codex-cli 0.153.4\n'"#.to_string(),
+    ];
+    env.set("BROKKR_MAX_CPUS", "0");
+    assert_eq!(
+        observed_version_in(&marker_cmd, ".", &[("MARKER", marker_str.as_str())]),
+        None
+    );
+    assert!(!marker.exists());
+
+    // Affinity narrowing failure on spawned::output fails closed without running child.
+    env.set("BROKKR_MAX_CPUS", "1");
+    let budget = CpuBudget::detect(Some(1)).unwrap();
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", r#"touch "$MARKER""#])
+        .env("MARKER", &marker);
+    let err = run_with_cpu_budget(
+        cmd,
+        |_| Ok(budget),
+        |_, _| {
+            Err(CpuBudgetError::Affinity {
+                cpus: vec![0],
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+            })
+        },
+        crate::process::spawned::output,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        &err,
+        Unstarted::CpuBudget(CpuBudgetError::Affinity { cpus, source })
+            if cpus == &[0] && source.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert!(!marker.exists());
 }

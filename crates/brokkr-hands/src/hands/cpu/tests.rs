@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -65,22 +66,25 @@ fn cgroup_v2_path_mountinfo_and_hierarchy_walk_preserve_spaces_and_mount_root() 
         Some("/tenant/job ")
     );
 
-    // Mountinfo octal unescaping.
-    assert_eq!(unescape_mountinfo_field("/my\\040tenant"), "/my tenant");
+    // Mountinfo octal unescaping on raw bytes (including non-UTF-8 octal \377).
+    assert_eq!(unescape_mountinfo_bytes(b"/my\\040tenant"), b"/my tenant");
     assert_eq!(
-        unescape_mountinfo_field("/a\\011b\\012c\\134d"),
-        "/a\tb\nc\\d"
+        unescape_mountinfo_bytes(b"/a\\011b\\012c\\134d"),
+        b"/a\tb\nc\\d"
     );
     assert_eq!(
-        unescape_mountinfo_field("/bad\\xyz\\777\\"),
-        "/bad\\xyz\\777\\"
+        unescape_mountinfo_bytes(b"/bad\\xyz\\777\\"),
+        b"/bad\\xyz\\777\\"
     );
+    assert_eq!(unescape_mountinfo_bytes(b"/raw\\377byte"), b"/raw\xffbyte");
 
-    // Mountinfo parsing: zero optional fields, multiple optional fields, non-cgroup2, malformed.
-    let mountinfo = "\
+    // Mountinfo parsing: zero optional fields, multiple optional fields, non-cgroup2,
+    // malformed, and non-UTF-8 bytes on an unrelated mount line.
+    let mountinfo = b"\
 28 22 0:25 / /proc rw,nosuid - proc proc rw\n\
 29 22 0:26 /tenant /sys/fs/cgroup rw,nosuid,nodev - cgroup2 cgroup2 rw\n\
 30 22 0:26 /my\\040tenant /alt/cg rw shared:1 master:2 - cgroup2 cgroup2 rw\n\
+31 22 0:27 / /mnt/nonutf8-\xff rw - ext4 /dev/sda1 rw\n\
 malformed_without_separator\n\
 1 2 3 - cgroup2 cgroup2 rw\n";
     let mounts = parse_cgroup_v2_mounts(mountinfo);
@@ -88,11 +92,11 @@ malformed_without_separator\n\
         mounts,
         vec![
             CgroupV2Mount {
-                root: "/tenant".to_string(),
+                root: PathBuf::from("/tenant"),
                 mount_point: PathBuf::from("/sys/fs/cgroup"),
             },
             CgroupV2Mount {
-                root: "/my tenant".to_string(),
+                root: PathBuf::from("/my tenant"),
                 mount_point: PathBuf::from("/alt/cg"),
             },
         ]
@@ -140,7 +144,7 @@ malformed_without_separator\n\
     );
     // Reject mount roots containing `..`.
     let bad_mount = [CgroupV2Mount {
-        root: "/../escape".to_string(),
+        root: PathBuf::from("/../escape"),
         mount_point: PathBuf::from("/sys/fs/cgroup"),
     }];
     assert_eq!(
@@ -154,15 +158,15 @@ fn resolve_cgroup_cpu_max_paths_walks_every_matching_cgroup2_mount() {
     let root = Path::new("/sys/fs/cgroup");
     let multi_mounts = [
         CgroupV2Mount {
-            root: "/tenant/job".to_string(),
+            root: PathBuf::from("/tenant/job"),
             mount_point: PathBuf::from("/sys/fs/cgroup"),
         },
         CgroupV2Mount {
-            root: "/".to_string(),
+            root: PathBuf::from("/"),
             mount_point: PathBuf::from("/cg"),
         },
         CgroupV2Mount {
-            root: "/tenant/job".to_string(),
+            root: PathBuf::from("/tenant/job"),
             mount_point: PathBuf::from("/sys/fs/cgroup"),
         },
     ];
@@ -265,6 +269,51 @@ fn cgroup_v2_filesystem_walk_resolves_bind_mount_and_trailing_spaces() {
     assert_eq!(
         read_cgroup_cpu_max_in(&leaf_mount, &multi_cg, &multi_mi),
         Some(1)
+    );
+}
+
+#[test]
+fn mountinfo_non_utf8_unrelated_mount_does_not_drop_capped_cgroup_v2_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let leaf_mount = dir.path().join("sys_fs_cgroup");
+    let cg_mount = dir.path().join("cg");
+    let tenant_dir = cg_mount.join("tenant");
+    let job_dir = tenant_dir.join("job");
+    std::fs::create_dir_all(&leaf_mount).unwrap();
+    std::fs::create_dir_all(&job_dir).unwrap();
+    // Unlimited leaf mount alongside a capped ancestor on /cg/tenant/cpu.max.
+    std::fs::write(leaf_mount.join("cpu.max"), "max 100000\n").unwrap();
+    std::fs::write(job_dir.join("cpu.max"), "max 100000\n").unwrap();
+    std::fs::write(tenant_dir.join("cpu.max"), "200000 100000\n").unwrap();
+
+    let proc_cg = dir.path().join("proc_cgroup");
+    let proc_mi = dir.path().join("proc_mountinfo");
+    std::fs::write(&proc_cg, "0::/tenant/job\n").unwrap();
+
+    let mut raw_mountinfo = Vec::new();
+    raw_mountinfo
+        .extend_from_slice(b"28 22 0:25 / /mnt/unrelated-\xff-mount rw - ext4 /dev/sda1 rw\n");
+    raw_mountinfo.extend_from_slice(b"29 22 0:26 /tenant/job ");
+    raw_mountinfo.extend_from_slice(leaf_mount.as_os_str().as_bytes());
+    raw_mountinfo.extend_from_slice(b" rw,nosuid - cgroup2 cgroup2 rw\n");
+    raw_mountinfo.extend_from_slice(b"30 22 0:26 / ");
+    raw_mountinfo.extend_from_slice(cg_mount.as_os_str().as_bytes());
+    raw_mountinfo.extend_from_slice(b" rw,nosuid - cgroup2 cgroup2 rw\n");
+    std::fs::write(&proc_mi, &raw_mountinfo).unwrap();
+
+    assert_eq!(
+        read_cgroup_cpu_max_in(&leaf_mount, &proc_cg, &proc_mi),
+        Some(2)
+    );
+
+    // cgroup2 mount point with octal-escaped raw bytes preserves exact PathBuf bytes.
+    let escaped_line = b"31 22 0:26 / /cg/raw\\377dir rw - cgroup2 cgroup2 rw\n";
+    assert_eq!(
+        parse_cgroup_v2_mounts(escaped_line),
+        vec![CgroupV2Mount {
+            root: PathBuf::from("/"),
+            mount_point: PathBuf::from(OsStr::from_bytes(b"/cg/raw\xffdir")),
+        }]
     );
 }
 
@@ -507,6 +556,53 @@ fn cpu_budget_combines_inputs_rotates_affinity_and_builds_hints() {
 }
 
 #[test]
+fn concurrency_env_hints_clamps_overflowing_numeric_values_and_preserves_zero_and_auto() {
+    let budget = CpuBudget::new(vec![0, 1, 2, 3], 4, None, Some(2));
+    // Overflowing unsigned integers (with or without surrounding whitespace)
+    // must be clamped down to effective_cpus(), while "0" and symbolic "auto"
+    // are preserved and valid usize values > budget are clamped.
+    assert_eq!(
+        budget.concurrency_env_hints(|k| match k {
+            RUST_TEST_THREADS_ENV => Some(OsString::from("0")),
+            CARGO_BUILD_JOBS_ENV => Some(OsString::from("auto")),
+            PYTEST_XDIST_AUTO_NUM_WORKERS_ENV => Some(OsString::from("18446744073709551616")),
+            _ => None,
+        }),
+        vec![
+            (EFFECTIVE_CPUS_ENV, "2".to_string()),
+            (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string()),
+        ]
+    );
+    assert_eq!(
+        budget.concurrency_env_hints(|k| match k {
+            RUST_TEST_THREADS_ENV => Some(OsString::from("  18446744073709551616  ")),
+            CARGO_BUILD_JOBS_ENV => Some(OsString::from("999999999999999999999999999999")),
+            PYTEST_XDIST_AUTO_NUM_WORKERS_ENV => Some(OsString::from("3")),
+            _ => None,
+        }),
+        vec![
+            (EFFECTIVE_CPUS_ENV, "2".to_string()),
+            (RUST_TEST_THREADS_ENV, "2".to_string()),
+            (CARGO_BUILD_JOBS_ENV, "2".to_string()),
+            (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string()),
+        ]
+    );
+    // Empty/whitespace values receive the budget while valid values <= budget stay intact.
+    assert_eq!(
+        budget.concurrency_env_hints(|k| match k {
+            RUST_TEST_THREADS_ENV => Some(OsString::from("   ")),
+            CARGO_BUILD_JOBS_ENV => Some(OsString::from("2")),
+            PYTEST_XDIST_AUTO_NUM_WORKERS_ENV => Some(OsString::from("1")),
+            _ => None,
+        }),
+        vec![
+            (EFFECTIVE_CPUS_ENV, "2".to_string()),
+            (RUST_TEST_THREADS_ENV, "2".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn command_env_clear_safety_env_map_and_box_environment_respect_overrides() {
     let mut cmd = Command::new("true");
     assert_eq!(
@@ -633,6 +729,19 @@ fn env_map_and_box_environment_apply_caps_and_preserve_overrides() {
     assert!(!overlay.contains_key(RUST_TEST_THREADS_ENV));
     assert_eq!(overlay[CARGO_BUILD_JOBS_ENV], "2");
     assert_eq!(overlay[PYTEST_XDIST_AUTO_NUM_WORKERS_ENV], "2");
+
+    // Cgroup-only cap (max_cpus: None) omits BROKKR_MAX_CPUS while still exporting hints.
+    let cgroup_only = CpuBudget::new(vec![0, 1, 2, 3], 4, Some(2), None);
+    let cgroup_overlay = cgroup_only.inherited_env_overlay_with(|_| None);
+    assert!(!cgroup_overlay.contains_key(MAX_CPUS_ENV));
+    assert_eq!(cgroup_overlay[EFFECTIVE_CPUS_ENV], "2");
+    assert_eq!(cgroup_overlay[RUST_TEST_THREADS_ENV], "2");
+    assert_eq!(cgroup_overlay[CARGO_BUILD_JOBS_ENV], "2");
+    assert_eq!(cgroup_overlay[PYTEST_XDIST_AUTO_NUM_WORKERS_ENV], "2");
+
+    let live_overlay = budget.inherited_env_overlay();
+    assert_eq!(live_overlay[MAX_CPUS_ENV], "2");
+    assert_eq!(live_overlay[EFFECTIVE_CPUS_ENV], "2");
 
     // Cgroup-only cap omits BROKKR_MAX_CPUS while exporting concurrency hints.
     let cgroup_only = CpuBudget::new(vec![0, 1, 2, 3], 4, Some(2), None);

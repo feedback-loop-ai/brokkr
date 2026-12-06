@@ -289,6 +289,7 @@ fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, U
 /// The unboxed spawn's environment, its tree made only once its row is
 /// recorded. A refused record or an unmade tree is the spawn's refusal, so
 /// no tree is made after a refused append.
+#[cfg(test)]
 pub(super) fn unboxed(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
@@ -302,6 +303,22 @@ pub(super) fn unboxed(
     )
 }
 
+fn detect_seat_budget(
+    attempt: &str,
+    spec: &HandsSpec,
+    detect_budget: impl FnOnce(
+        Option<usize>,
+    ) -> Result<
+        brokkr_hands::hands::cpu::CpuBudget,
+        brokkr_hands::hands::cpu::CpuBudgetError,
+    >,
+) -> Result<brokkr_hands::hands::cpu::CpuBudget, Unready> {
+    detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
+        attempt: attempt.to_string(),
+        cause,
+    })
+}
+
 pub(super) fn unboxed_with(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
@@ -313,10 +330,7 @@ pub(super) fn unboxed_with(
         brokkr_hands::hands::cpu::CpuBudgetError,
     >,
 ) -> Result<Unboxed, Unready> {
-    let budget = detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
-        attempt: ids.attempt.to_string(),
-        cause,
-    })?;
+    let budget = detect_seat_budget(ids.attempt, spec, detect_budget)?;
     let anchor = recorded_anchor(engine, ids)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
     let (home, tmp) = (below.join("home"), below.join("tmp"));
@@ -353,18 +367,6 @@ pub(super) fn unboxed_with(
 /// Resolve the inherited environment overlay for an unboxed non-exec (model)
 /// seat with an explicit `hands.max_cpus` cap, failing closed if CPU budget
 /// detection fails.
-pub(super) fn model_cpu_overlay(
-    attempt: &str,
-    spec: &HandsSpec,
-) -> Result<BTreeMap<String, String>, Unready> {
-    model_cpu_overlay_with(
-        attempt,
-        spec,
-        brokkr_hands::hands::cpu::CpuBudget::detect,
-        brokkr_hands::hands::cpu::CpuBudget::inherited_env_overlay,
-    )
-}
-
 pub(super) fn model_cpu_overlay_with(
     attempt: &str,
     spec: &HandsSpec,
@@ -376,10 +378,7 @@ pub(super) fn model_cpu_overlay_with(
     >,
     build_overlay: impl FnOnce(&brokkr_hands::hands::cpu::CpuBudget) -> BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, Unready> {
-    let budget = detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
-        attempt: attempt.to_string(),
-        cause,
-    })?;
+    let budget = detect_seat_budget(attempt, spec, detect_budget)?;
     Ok(build_overlay(&budget))
 }
 
@@ -393,15 +392,41 @@ pub(super) fn made(
     hands: Option<&HandsSpec>,
     command: &[String],
 ) -> Made {
+    made_with(
+        engine,
+        ids,
+        hands,
+        command,
+        brokkr_hands::hands::cpu::CpuBudget::detect,
+    )
+}
+
+pub(super) fn made_with(
+    engine: &mut Engine,
+    ids: AttemptIds<'_>,
+    hands: Option<&HandsSpec>,
+    command: &[String],
+    detect_budget: impl FnOnce(
+        Option<usize>,
+    ) -> Result<
+        brokkr_hands::hands::cpu::CpuBudget,
+        brokkr_hands::hands::cpu::CpuBudgetError,
+    >,
+) -> Made {
     match hands {
         Some(spec) if !engine.boundary.is_boxed() && is_exec_dispatch(command) => {
-            match unboxed(engine, ids, spec) {
+            match unboxed_with(engine, ids, spec, detect_budget) {
                 Ok(unboxed) => Made::Ready(unboxed),
                 Err(refusal) => Made::Refused(refusal),
             }
         }
         Some(spec) if !engine.boundary.is_boxed() && spec.max_cpus.is_some() => {
-            match model_cpu_overlay(ids.attempt, spec) {
+            match model_cpu_overlay_with(
+                ids.attempt,
+                spec,
+                detect_budget,
+                brokkr_hands::hands::cpu::CpuBudget::inherited_env_overlay,
+            ) {
                 Ok(overlay) => Made::InheritedOverlay(overlay),
                 Err(refusal) => Made::Refused(refusal),
             }
