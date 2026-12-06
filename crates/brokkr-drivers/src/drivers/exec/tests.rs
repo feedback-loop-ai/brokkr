@@ -218,7 +218,9 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     let mut record_emit = |data: &Emitted| emitted.push((data.step, data.row.clone()));
     let mut fail_stage = |prompt: &str| {
         assert_eq!(prompt, "verify prompt");
-        Err(PromptStageError("staging refused".to_string()))
+        Err(PromptStageError::Create(std::io::Error::other(
+            "staging refused",
+        )))
     };
     let mut run = DriverRun {
         probe: &mut probe,
@@ -229,8 +231,15 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
         .invoke(&ctx, &mut run)
         .err()
         .unwrap();
-    assert!(matches!(err, DriverError::PromptStage(ref e) if e.0 == "staging refused"));
-    assert_eq!(err.to_string(), "staging refused");
+    assert!(matches!(
+        err,
+        DriverError::PromptStage(PromptStageError::Create(ref e))
+            if e.to_string() == "staging refused"
+    ));
+    assert_eq!(
+        err.to_string(),
+        "could not stage the prompt: staging refused"
+    );
     assert_eq!(emitted.len(), 2);
     assert_eq!(emitted[0].0, Step::Transcript);
     assert_eq!(emitted[0].1["transcript"]["kind"], "none");

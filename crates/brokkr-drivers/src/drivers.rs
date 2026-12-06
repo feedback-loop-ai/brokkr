@@ -35,10 +35,16 @@ mod tests;
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
 
 /// Failure while staging a prompt file for an `exec` command template
-/// (decision 0071 ruling 8).
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub(crate) struct PromptStageError(pub(crate) String);
+/// (decision 0071 ruling 8, #353).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PromptStageError {
+    /// Creating the temporary prompt file failed.
+    #[error("could not stage the prompt: {0}")]
+    Create(std::io::Error),
+    /// Writing the rendered prompt to the staged file failed.
+    #[error("could not stage the prompt: {0}")]
+    Write(std::io::Error),
+}
 
 /// Typed failure returned by [`HarnessDriver`] planning and execution
 /// (decision 0071 ruling 8; proposed decision 0133).

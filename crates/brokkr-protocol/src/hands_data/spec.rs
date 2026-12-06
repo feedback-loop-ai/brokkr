@@ -55,16 +55,10 @@ pub struct HandsSpec {
 }
 
 impl HandsSpec {
-    /// Parse a site's `hands` value. Closed vocabulary: the kind is
-    /// `workspace` and nothing else; unknown keys are refused, because a
-    /// dropped key here would be a dropped boundary.
-    pub fn parse(raw: &Value) -> Result<HandsSpec, String> {
-        HandsSpec::checked(raw).map_err(|refusal| refusal.to_string())
-    }
-
-    /// The string-or-object read: a string is the kind, an object is
-    /// checked whole, refusing in its typed [`SpecRefusal`].
-    pub fn checked(raw: &Value) -> Result<HandsSpec, SpecRefusal> {
+    /// Parse a site's `hands` value, refusing in its typed [`SpecRefusal`].
+    /// Closed vocabulary: the kind is `workspace` and nothing else; unknown
+    /// keys are refused, because a dropped key here would be a dropped boundary.
+    pub fn parse(raw: &Value) -> Result<HandsSpec, SpecRefusal> {
         match raw {
             Value::String(kind) if kind == "workspace" => Ok(HandsSpec::default()),
             Value::String(kind) => Err(SpecRefusal::UnknownKind { kind: kind.clone() }),

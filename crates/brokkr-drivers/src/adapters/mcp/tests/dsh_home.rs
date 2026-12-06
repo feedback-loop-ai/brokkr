@@ -10,8 +10,8 @@ use super::super::super::tests::{
     synthetic_dsh_composite, wait_for_exit,
 };
 use super::super::super::{
-    dsh_argv, dsh_child_env, dsh_launch_with, dsh_model_row, dsh_transcript_row, invoke_dsh_launch,
-    DshLaunch,
+    dsh_argv, dsh_child_env, dsh_launch_with, dsh_pin::dsh_model_row, dsh_transcript_row,
+    invoke_dsh_launch, DshLaunch,
 };
 use super::*;
 use crate::env_guard::EnvGuard;
@@ -234,7 +234,10 @@ fn each_qualified_route_is_served_cold_from_a_fresh_engine_only_home() {
         .unwrap();
         let home = homes.engine_home(&launch);
         let overlay = std::fs::read_to_string(launch.overlay.path()).unwrap();
-        let rows = [dsh_model_row(pinned), dsh_transcript_row(&launch.root)].map(Result::unwrap);
+        let rows = [
+            dsh_model_row(pinned).unwrap(),
+            dsh_transcript_row(&launch.root).unwrap(),
+        ];
         assert_eq!(
             overlay,
             [

@@ -111,8 +111,10 @@ pub(super) fn hands(
     let hands = match map.get("hands") {
         None => None,
         Some(raw) => Some(
-            brokkr_hands::hands::HandsSpec::parse(raw)
-                .map_err(|problem| LibraryError::Invalid(format!("{what} 'hands': {problem}")))?,
+            brokkr_hands::hands::HandsSpec::parse(raw).map_err(|problem| LibraryError::Hands {
+                what: what.to_string(),
+                problem,
+            })?,
         ),
     };
     Ok(hands)

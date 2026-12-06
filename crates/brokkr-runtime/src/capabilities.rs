@@ -769,32 +769,29 @@ fn check_native_overlay(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("selection '{slot}' entry {entry} {cause}")]
-struct NativePatternRefusal {
-    slot: &'static str,
-    entry: usize,
-    cause: &'static str,
+enum NativePatternRefusal {
+    #[error(
+        "selection '{0}' entry {1} joins more than one pattern; a selection entry is one managed \
+         tool pattern"
+    )]
+    Multiple(&'static str, usize),
+    #[error("selection '{0}' entry {1} {2}")]
+    Pattern(&'static str, usize, launch::grammar::ManagedPatternRefusal),
 }
 
 fn check_native_patterns(lists: &ToolLists) -> Result<(), NativePatternRefusal> {
-    for (slot, entries) in [
+    let slots = [
         ("include", &lists.include),
         ("allow", &lists.allow),
         ("deny", &lists.deny),
-    ] {
+    ];
+    for (slot, entries) in slots {
         for (index, entry) in entries.iter().enumerate() {
-            let cause = match launch::grammar::managed_patterns(entry) {
-                Ok(patterns) if patterns.len() == 1 => continue,
-                Ok(_) => {
-                    "joins more than one pattern; a selection entry is one managed tool pattern"
-                }
-                Err(cause) => cause,
-            };
-            return Err(NativePatternRefusal {
-                slot,
-                entry: index + 1,
-                cause,
-            });
+            match launch::grammar::managed_patterns(entry) {
+                Ok(patterns) if patterns.len() == 1 => {}
+                Ok(_) => return Err(NativePatternRefusal::Multiple(slot, index + 1)),
+                Err(cause) => return Err(NativePatternRefusal::Pattern(slot, index + 1, cause)),
+            }
         }
     }
     Ok(())
@@ -808,10 +805,11 @@ fn declared_argv(harness: &str, argv: &[String]) -> Result<(), String> {
         .map_err(|refusal| refusal.cause)?
         .expect("a modelled harness has a grammar");
     for node in &command.nodes {
+        let name = node.name();
         node.bears_capability()
-            .map_err(str::to_string)
-            .and_then(|_| launch::declared_values(harness, node))
-            .map_err(|cause| format!("cannot be composed: '{}' {cause}", node.name()))?;
+            .map_err(|r| format!("cannot be composed: '{name}' {r}"))?;
+        launch::declared_values(harness, node)
+            .map_err(|r| format!("cannot be composed: '{name}' {r}"))?;
     }
     Ok(())
 }
@@ -1866,17 +1864,19 @@ fn final_validation(
         class: None,
         charter: None,
     };
-    spawn.seal(Expected {
-        identity: outcome.identity(),
-        native: outcome.native.expected(),
-        local: LocalExpectation {
-            allow: AllowIntent::Unspecified,
-            sandbox: SandboxIntent::Unspecified,
-            application: Application::Unrestricted,
-        },
-        hands: HandsIntent::None,
-        template: crate::agents::declared_template(&adapter.driver),
-    })?;
+    spawn
+        .seal(Expected {
+            identity: outcome.identity(),
+            native: outcome.native.expected(),
+            local: LocalExpectation {
+                allow: AllowIntent::Unspecified,
+                sandbox: SandboxIntent::Unspecified,
+                application: Application::Unrestricted,
+            },
+            hands: HandsIntent::None,
+            template: crate::agents::declared_template(&adapter.driver),
+        })
+        .map_err(|refusal| refusal.to_string())?;
     let extras = launch::harness_arguments(&adapter.driver).to_vec();
     let input = json!({
         "workdir": ADAPTER_WORKDIR,

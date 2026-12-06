@@ -24,7 +24,10 @@ pub use cold_command::ColdCommand;
 pub use driver_argv::{DriverDispatch, DRIVER_ESCAPE, DRIVER_VERB};
 pub use kind::AdapterKind;
 pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
-pub use notice::{tool_identifier, HandsNotice, ACCESS, TOOL_IDENTIFIER_LIMIT};
+pub use notice::{
+    tool_identifier, HandsNotice, NoticeRefusal, ToolIdentifierRefusal, ACCESS,
+    TOOL_IDENTIFIER_LIMIT,
+};
 pub(crate) use route::route_form;
 pub use route::{dsh_route, split_route};
 pub use route_credential::{

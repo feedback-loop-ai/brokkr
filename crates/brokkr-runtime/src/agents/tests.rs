@@ -123,15 +123,15 @@ fn resolved(tree: &Tree, availability: &Availability) -> Resolution {
     resolve(&tree.library(), &tree.adapters(), availability, "tester").unwrap()
 }
 
+use super::test_support::tool_permissions_gap;
+
+fn resolve_err(tree: &Tree, name: &str) -> ResolveError {
+    let (lib, adapters, avail) = (tree.library(), tree.adapters(), Availability::unspecified());
+    resolve(&lib, &adapters, &avail, name).unwrap_err()
+}
+
 fn refusal(tree: &Tree, name: &str) -> String {
-    resolve(
-        &tree.library(),
-        &tree.adapters(),
-        &Availability::unspecified(),
-        name,
-    )
-    .unwrap_err()
-    .to_string()
+    resolve_err(tree, name).to_string()
 }
 
 /// A resolution's outcome as one string, whichever way it went: a chain
@@ -443,14 +443,10 @@ fn a_restriction_the_provider_cannot_express_is_a_hard_failure() {
     let mut adapter = claude_body();
     adapter["tool_permissions"] = json!("unsupported");
     tree.write("adapters/claude.json", &adapter);
-    let message = refusal(&tree, "tester");
-    assert!(message.contains("agent 'tester'"), "{message}");
-    assert!(message.contains("provider 'claude'"), "{message}");
-    assert!(
-        message.contains("tool_permissions unsupported"),
-        "{message}"
+    assert_eq!(
+        resolve_err(&tree, "tester"),
+        tool_permissions_gap("tester", "claude", "opus", None)
     );
-    assert!(message.contains("MORE power"), "{message}");
 }
 
 /// The same refusal, from a provider that MEASURED its gap: the
@@ -467,18 +463,18 @@ fn a_measured_gap_refuses_exactly_as_a_bare_unsupported_does() {
                         read-only|workspace-write|danger-full-access"
     });
     tree.write("adapters/claude.json", &adapter);
-    let message = refusal(&tree, "tester");
-    // Everything the bare-`"unsupported"` arm asserts still holds …
-    assert!(message.contains("agent 'tester'"), "{message}");
-    assert!(message.contains("provider 'claude'"), "{message}");
-    assert!(
-        message.contains("tool_permissions unsupported"),
-        "{message}"
+    assert_eq!(
+        resolve_err(&tree, "tester"),
+        tool_permissions_gap(
+            "tester",
+            "claude",
+            "opus",
+            Some(
+                "restricts by sandbox CLASS, not by tool name: --sandbox \
+                 read-only|workspace-write|danger-full-access"
+            ),
+        )
     );
-    assert!(message.contains("MORE power"), "{message}");
-    // … plus the measured axis, which is the whole point of declaring it.
-    assert!(message.contains("--sandbox"), "{message}");
-    assert!(message.contains("sandbox CLASS"), "{message}");
 }
 
 /// A declared gap is not a back door: an adapter cannot smuggle a
@@ -1351,10 +1347,10 @@ fn the_operators_literal_chain_fails_for_a_tool_restricted_agent() {
         "adapters/dsh.json",
         &dsh_adapter_body(json!({"qwen-max": "qwen-max"})),
     );
-    let message = refusal(&tree, "chief-architect");
-    assert!(message.contains("agent 'chief-architect'"), "{message}");
-    assert!(message.contains("provider 'dsh'"), "{message}");
-    assert!(message.contains("MORE power"), "{message}");
+    assert_eq!(
+        resolve_err(&tree, "chief-architect"),
+        tool_permissions_gap("chief-architect", "dsh", "qwen-max", None)
+    );
 }
 
 // ------------------------------------------------------------ mapping
@@ -4264,7 +4260,7 @@ fn unit3_lowering_preserves_exact_mapped_limits_as_separate_origins() {
                 composition.clone().map(|composition| composition.segments),
                 composed.map(|composition| composition.application.clone()),
                 composed.map(|composition| composition.intent.clone()),
-                composed.map(|composition| reassemble(&composition.segments, &entry.argv)),
+                composed.map(|c| reassemble(&c.segments, &entry.argv).map_err(|r| r.to_string())),
                 resolved(&tree, &Availability::unspecified()).candidates[0]
                     .argv
                     .clone(),

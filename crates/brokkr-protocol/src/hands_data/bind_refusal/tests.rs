@@ -99,8 +99,12 @@ fn every_bind_refusal_reads_as_it_always_has() {
 #[test]
 fn a_bind_s_unknown_key_names_the_bind_s_vocabulary_not_the_spec_s() {
     let spec = json!({"kind": "workspace", "binds": [entry(json!({"size": 3}))]});
+    let expected = crate::hands_data::SpecRefusal::Bind(BindRefusal::UnknownKey {
+        key: "size".to_string(),
+    });
+    assert_eq!(HandsSpec::parse(&spec), Err(expected.clone()));
     assert_eq!(
-        HandsSpec::parse(&spec),
-        Err("hands.binds entry has unknown key 'size'; known: path, mode, mask".to_string())
+        expected.to_string(),
+        "hands.binds entry has unknown key 'size'; known: path, mode, mask"
     );
 }

@@ -5,8 +5,8 @@
 use serde_json::json;
 
 use super::*;
-use crate::adapters::parse_dsh_model;
 use crate::adapters::probe::ProbeAnswer;
+use crate::adapters::{dsh_pin::DshPinRefusal, parse_dsh_model};
 use crate::drivers::tests::helpers::{executable, strings};
 use crate::drivers::{Driver, DriverRun, PromptStageError};
 use crate::RefusalClass;
@@ -170,7 +170,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
     };
     let mut probe = ProbeAnswer::new(false);
     let mut emit = |_: &crate::adapters::step::Emitted| {};
-    let mut stage = |_: &str| Err(PromptStageError("unused".into()));
+    let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
     let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
     let invocation = Driver::of(AdapterKind::Dsh).invoke(&ctx, &mut run).unwrap();
     assert_eq!(invocation.exit_code, 2);
@@ -217,7 +217,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
     plan.launch.stream_json = true;
     let mut stream_probe = ProbeAnswer::new(false);
     let mut stream_emit = |_: &crate::adapters::step::Emitted| {};
-    let mut stream_stage = |_: &str| Err(PromptStageError("unused".into()));
+    let mut stream_stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
     let mut stream_run = DriverRun::new(&mut stream_probe, &mut stream_emit, &mut stream_stage);
     let stream_inv = DshDriver
         .execute(plan, &stream_ctx, &mut stream_run)
@@ -274,8 +274,11 @@ fn the_dsh_model_and_patch_splitters_refuse_their_malformed_shapes() {
     let error = parse_dsh_model(&format!("{MARK} bad"))
         .err()
         .expect("a malformed id must refuse");
-    assert!(error.contains("the pinned model is not"), "{error}");
-    assert!(!error.contains(MARK), "{MARK} echoed in {error}");
+    assert_eq!(error, DshPinRefusal::InvalidModel);
+    assert!(
+        !error.to_string().contains(MARK),
+        "{MARK} echoed in {error}"
+    );
 
     // The admitted shapes pass the other arguments through verbatim.
     let parsed_model = SeatArgv::parse_for(AdapterKind::Dsh, &strings(&["--model", "p/m", "--x"]));

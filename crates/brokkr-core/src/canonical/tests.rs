@@ -30,17 +30,23 @@ fn a_strict_parse_reads_every_json_shape_exactly_as_the_ordinary_parse_does() {
 
 #[test]
 fn a_strict_parse_refuses_a_key_written_twice_at_any_depth() {
+    let dup = parse_strict(r#"{"a":1,"a":2}"#).unwrap_err();
+    assert!(dup.is_data());
     assert_eq!(
-        parse_strict(r#"{"a":1,"a":2}"#).unwrap_err(),
+        dup.to_string(),
         "key 'a' is written twice at line 1 column 13"
     );
+    let nested = parse_strict(r#"{"outer":[{"k":1,"k":1}]}"#).unwrap_err();
+    assert!(nested.is_data());
     assert_eq!(
-        parse_strict(r#"{"outer":[{"k":1,"k":1}]}"#).unwrap_err(),
+        nested.to_string(),
         "key 'k' is written twice at line 1 column 23"
     );
     // A malformed document is still serde_json's own refusal.
+    let eof = parse_strict("{").unwrap_err();
+    assert!(eof.is_eof());
     assert_eq!(
-        parse_strict("{").unwrap_err(),
+        eof.to_string(),
         "EOF while parsing an object at line 1 column 1"
     );
 }

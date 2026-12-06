@@ -728,3 +728,40 @@ fn an_agent_failing_two_adjacent_steps_reports_the_earlier() {
     });
     assert_eq!(observed, expected);
 }
+
+#[test]
+fn an_agent_s_invalid_hands_spec_stays_typed_through_library_load() {
+    use brokkr_protocol::hands_data::SpecRefusal;
+
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tree.path().join("charter.md"),
+        "# tester
+",
+    )
+    .unwrap();
+    let path = tree.path().join("tester.json");
+    let body = serde_json::json!({
+        "description": "tester",
+        "charter": "charter.md",
+        "models": ["opus"],
+        "hands": {"kind": "workspace", "network": "yes"},
+    });
+    std::fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+    let expected_what = format!(
+        "agent 'tester' ({})",
+        path.canonicalize().unwrap().display()
+    );
+    match Library::load(tree.path()) {
+        Err(LibraryError::Hands { what, problem }) => {
+            assert_eq!(what, expected_what);
+            assert_eq!(
+                problem,
+                SpecRefusal::Network {
+                    got: "\"yes\"".to_string(),
+                }
+            );
+        }
+        other => panic!("expected LibraryError::Hands(SpecRefusal::Network), got {other:?}"),
+    }
+}

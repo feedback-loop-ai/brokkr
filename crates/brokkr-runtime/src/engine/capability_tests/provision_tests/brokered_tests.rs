@@ -682,7 +682,10 @@ fn an_altered_sealed_broker_refuses_at_the_final_boundary() {
         let broker = &mut altered[SERVING_INPUTS]["isolation"]["servers"]["brokered"][0];
         broker[field] = value;
         let door = verify_record(&spawn, &altered);
-        assert_eq!(door, Err(super::super::serving_tests::NOT_SEALED.into()));
+        assert_eq!(
+            door,
+            Err(VerifyRecordRefusal::Serving(VerifyServingRefusal::Mismatch))
+        );
         if let Some(refusal) = driver {
             let served = claude.served(("work", &spawn.argv[..]), altered, ("claude", None));
             assert_eq!(served, Err(refusal.to_string()), "{field}");

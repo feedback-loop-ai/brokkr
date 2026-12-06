@@ -61,14 +61,6 @@ impl Web {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum PlanRefusal {
-    #[error("'overlay' is not a list of DSH web keys")]
-    Overlay,
-    #[error("{0}")]
-    Provenance(String),
-}
-
 fn decode(raw: Option<&Value>) -> serde_json::Result<Vec<Overlay>> {
     raw.cloned()
         .map(serde_json::from_value)
@@ -77,9 +69,12 @@ fn decode(raw: Option<&Value>) -> serde_json::Result<Vec<Overlay>> {
 }
 
 /// Finish decoding a known plan, checking the overlay before provenance.
-pub(super) fn complete_plan(plan: &Value, mut controls: Controls) -> Result<Controls, PlanRefusal> {
-    controls.overlay = decode(plan.get("overlay")).map_err(|_| PlanRefusal::Overlay)?;
-    controls.provenance = super::provenance(plan).map_err(PlanRefusal::Provenance)?;
+pub(super) fn complete_plan(
+    plan: &Value,
+    mut controls: Controls,
+) -> Result<Controls, super::DecodeRefusal> {
+    controls.overlay = decode(plan.get("overlay")).map_err(|_| super::DecodeRefusal::Overlay)?;
+    controls.provenance = super::provenance(plan)?;
     Ok(controls)
 }
 
