@@ -202,9 +202,10 @@ n=$((n + 1))
 printf '%s' "$n" > "$count_file"
 printf '%s\n' "$@" > "$root_dir/argv-$n.log"
 prompt=$(cat)
-before="to exactly this file:
+marker='to exactly this file:
 
-    ${{root_dir}}/"
+    '
+before="${{marker}}${{root_dir}}/"
 after='
 
 with the shape:'
@@ -213,9 +214,12 @@ case "$prompt" in
   *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
 esac
 case "$rest" in
-  ?*"$after"*) target="${{root_dir}}/${{rest%%"$after"*}}" ;;
+  *"$marker"*) printf 'missing result target in prompt\n' >&2; exit 2 ;;
+  *"$after"*) rel=${{rest%%"$after"*}} ;;
   *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
 esac
+[ -n "$rel" ] || {{ printf 'missing result target in prompt\n' >&2; exit 2; }}
+target="${{root_dir}}/${{rel}}"
 case "$n" in
   1)
     mkdir -p "$HOME/.claude/projects/repo"
@@ -491,11 +495,11 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
 
     let (_home, base) = root();
     // macOS APFS rejects invalid UTF-8 filenames, so include raw 0xff on Linux
-    // alongside apostrophe, closing delimiter, and internal + trailing newlines.
+    // alongside apostrophe, glob/backslash, closing delimiter, and newlines.
     let prefix: &[u8] = if cfg!(target_os = "linux") {
-        b"tmp'quoted-\xff"
+        b"tmp'quoted-[a]\\\xff"
     } else {
-        b"tmp'quoted-"
+        b"tmp'quoted-[a]\\"
     };
     let dir_bytes = [prefix, b"\n\nwith the shape:\nends-in-nl\n"].concat();
     let quoted_root = base.join(OsStr::from_bytes(&dir_bytes));
@@ -552,14 +556,18 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     let body: Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
     assert_eq!(body, json!({"result": "complete", "notes": "visit 1 done"}));
     assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
+    assert!(!later.exists(), "later.json must not exist");
+    assert!(!truncated.exists(), "truncated sibling must not exist");
 
+    std::fs::remove_dir_all(fake_home.join(".claude")).unwrap();
     let root_bytes = quoted_root.as_os_str().as_bytes();
     let dangling = quoted_root.join("dangling.json");
     let bad_prompts = [
         [b"decoy.json".as_slice(), after].concat(),
-        [before.as_slice(), b"relative.json", after].concat(),
+        footer(Path::new("relative.json")),
+        [footer(&realms_decoy), footer(Path::new("relative.json"))].concat(),
         [before.as_slice(), dangling.as_os_str().as_bytes(), b"\n"].concat(),
-        [before.as_slice(), root_bytes, b"/", after].concat(),
+        [before.as_slice(), root_bytes, b"/", after, after].concat(),
     ];
     for bad_prompt in &bad_prompts {
         let _ = std::fs::remove_file(quoted_root.join("call.count"));
@@ -567,12 +575,10 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         assert_eq!(bad.status.code(), Some(2));
         assert_eq!(bad.stderr, b"missing result target in prompt\n");
     }
-    for name in ["decoy.json", "relative.json", "dangling.json", "later.json"] {
+    assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
+    assert!(!fake_home.join(".claude").exists());
+    for name in ["decoy.json", "relative.json", "dangling.json"] {
         assert!(!quoted_root.join(name).exists(), "{name} must not exist");
     }
-    assert!(
-        !fake_home.join("relative.json").exists(),
-        "relative.json must not exist in cwd"
-    );
-    assert!(!truncated.exists(), "truncated sibling must not exist");
+    assert!(!fake_home.join("relative.json").exists());
 }
