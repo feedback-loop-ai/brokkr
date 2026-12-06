@@ -106,7 +106,7 @@ impl Engine {
         // cleanup refusal naming it, spending no effect attempt and starting
         // no probe or retry (decision 0103 ruling 4, this fix round).
         if let Some(reason) =
-            self.orphaned_probe_refusal(seat, state.strategy.as_deref(), events, &waits)
+            self.orphaned_probe_refusal(seat, state.strategy_for(seat), events, &waits)
         {
             let cause = ParkCause::infrastructure(false, reason.clone());
             self.park(&Park::new(reason, cause))?;
@@ -145,7 +145,7 @@ impl Engine {
             effect_id,
             failed_attempts,
             max_attempts,
-            state.strategy.as_deref(),
+            state.strategy_for(seat),
         )
     }
 

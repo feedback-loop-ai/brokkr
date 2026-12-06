@@ -152,14 +152,15 @@ impl Engine {
             Err(refusal) => return self.refuse_carry(effect_id, refusal),
         };
         let mut seat = self.bundle.seats[seat_name].clone();
+        let strategy = state.strategy_for(&phase);
         if let Some(plan) = &carry {
-            plan.narrow(&mut seat.body, state.strategy.as_deref());
+            plan.narrow(&mut seat.body, strategy);
         }
         // `seat_input` above has already refused an unresolved selector
         // against this same folded state.
         let (body, selected_case) = seat
             .body
-            .selected(state.strategy.as_deref())
+            .selected(strategy)
             .expect("seat input resolved the selector");
         let site_name = site_name(seat_name, selected_case);
         let attempt_id = Uuid::new_v4().to_string();
@@ -170,17 +171,15 @@ impl Engine {
             case: selected_case,
             site_name: &site_name,
             body,
-            gate: seat
-                .body
-                .selected_is_gate(state.strategy.as_deref(), seat.has_gate()),
+            gate: seat.body.selected_is_gate(strategy, seat.has_gate()),
         };
         let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
-        let protected = phase == self.bundle.protected_phase;
+        let protected = self.bundle.is_protected_phase(&phase);
         let snapshot_cfg = self.verify_snapshot_for(&phase);
         if !self.start_dispatch(
             &at,
             &seat,
-            (state.strategy.as_deref(), protected),
+            (strategy, protected),
             snapshot_cfg.is_some(),
             &selection,
             started,
@@ -208,7 +207,7 @@ impl Engine {
         let timed = (began, deadline);
         let ran = self.run_with_snapshot(
             (snapshot_cfg.as_ref(), &at),
-            (&seat, state.strategy.as_deref(), protected),
+            (&seat, strategy, protected),
             input,
             timed,
             (observed, selection),
@@ -218,7 +217,12 @@ impl Engine {
     }
 
     fn attach_ship_journal(&self, phase: &str, input: &mut Value) {
-        if phase == "ship" {
+        if self
+            .bundle
+            .chain_state
+            .index
+            .is_office(phase, crate::phase_name::SHIP)
+        {
             let journal =
                 std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
             input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());

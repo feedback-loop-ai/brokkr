@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::canonical::ZERO_HASH;
+use crate::chain::StageIndex;
 use crate::crew::{CrewLabel, CrewManifestRecord};
 use crate::ending::{self, Closing};
 use crate::envelope::{EventEnvelope, EventType};
@@ -24,7 +25,7 @@ use crate::page::LateRange;
 use crate::park::CauseRead;
 use crate::policy::Severity;
 use crate::residual::{
-    note_closing, open_severity, residuals_of, Claim, Mark, Residual, ResidualPhase,
+    note_closing, open_severity, residuals_with, Claim, Mark, Residual, ResidualPhase,
 };
 use crate::seat::row::{SeatRow, Seats};
 use crate::stamp::parse_millis;
@@ -253,6 +254,8 @@ pub struct Account {
     ending: ending::Reading,
     /// The bounded launch crew label from `run/started` (decision 0136 ruling 7).
     crew: Option<Box<CrewLabel>>,
+    /// Typed chain stage-membership map from `run/started` (decision 0136).
+    stages: StageIndex,
 }
 
 impl Account {
@@ -274,6 +277,7 @@ impl Account {
             sites: Siting::default(),
             ending: ending::Reading::default(),
             crew: None,
+            stages: StageIndex::default(),
         }
     }
 
@@ -356,8 +360,16 @@ impl Account {
             .and_then(|state| state.late_tail.clone());
         let applies =
             |event: &EventEnvelope| late.as_ref().is_none_or(|tail| !tail.holds(event.seq));
+        if self.head.0 == 0 {
+            if let Some(first) = suffix
+                .first()
+                .filter(|event| event.event_type == EventType::RunStarted)
+            {
+                self.stages = StageIndex::of_started(&first.payload);
+            }
+        }
         self.findings.extend(
-            residuals_of(suffix.iter().filter(|event| applies(event)))
+            residuals_with(suffix.iter().filter(|event| applies(event)), &self.stages)
                 .iter()
                 .map(|residual| Stated::of(residual, None)),
         );

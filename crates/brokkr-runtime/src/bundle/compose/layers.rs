@@ -20,6 +20,7 @@ pub(super) fn read_layer(
     layers: &mut Vec<Layer>,
     (dir, origin): (&Path, Origin),
     reached_as: &Option<String>,
+    prebound: Option<Result<crate::bundle::BoundInput, crate::bundle::InputFault>>,
 ) -> Result<Option<Value>, CompileError> {
     let file = dir.join("bundle.json");
     // Read STRICTLY from the layer's own bytes (decision 0065, design
@@ -32,13 +33,15 @@ pub(super) fn read_layer(
     // The document is consumed like any active input (design D7): ONE
     // bound read, whose buffer is parsed here and whose digest the
     // layer's walk must pin before its identity is sealed.
-    let bound = crate::bundle::bound_input(dir, "bundle.json").map_err(|fault| match fault {
-        crate::bundle::InputFault::Missing(error) => CompileError::Io(error),
-        crate::bundle::InputFault::Place(place) => refused(LayerRefusal::Place {
-            file: &file,
-            place: place.to_string(),
-        }),
-    })?;
+    let bound = prebound
+        .unwrap_or_else(|| crate::bundle::bound_input(dir, "bundle.json"))
+        .map_err(|fault| match fault {
+            crate::bundle::InputFault::Missing(error) => CompileError::Io(error),
+            crate::bundle::InputFault::Place(place) => refused(LayerRefusal::Place {
+                file: &file,
+                place: place.to_string(),
+            }),
+        })?;
     let (read, bytes) = Pinned::of(bound);
     let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
     let parsed = brokkr_core::canonical::parse_strict(&text)

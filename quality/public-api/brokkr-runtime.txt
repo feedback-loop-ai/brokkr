@@ -680,6 +680,120 @@ pub mod brokkr_runtime::bundle
 pub use brokkr_runtime::bundle::ENGINE_OWNED_INPUTS
 pub use brokkr_runtime::bundle::REALM_FACTS
 pub use brokkr_runtime::bundle::is_engine_owned
+pub mod brokkr_runtime::bundle::chain
+pub enum brokkr_runtime::bundle::chain::ChainError
+pub brokkr_runtime::bundle::chain::ChainError::ChangedDuringCompile
+pub brokkr_runtime::bundle::chain::ChainError::ChangedDuringCompile::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::Crew(brokkr_runtime::bundle::crew::CrewError)
+pub brokkr_runtime::bundle::chain::ChainError::Cycle
+pub brokkr_runtime::bundle::chain::ChainError::Cycle::cycle: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DivergentStageLayer
+pub brokkr_runtime::bundle::chain::ChainError::DivergentStageLayer::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DivergentStageLayer::dir: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateOutlineItem
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateOutlineItem::item: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateOutlineItem::place: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateOutlineItem::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::EmptyName
+pub brokkr_runtime::bundle::chain::ChainError::EmptyName::path: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::EmptyOutline
+pub brokkr_runtime::bundle::chain::ChainError::EmptyOutline::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn
+pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline::reason: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutlineItem
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutlineItem::item: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutlineItem::place: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidOutlineItem::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageId
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageId::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageId::index: usize
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::reason: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MaxDepth
+pub brokkr_runtime::bundle::chain::ChainError::MaxDepth::max: usize
+pub brokkr_runtime::bundle::chain::ChainError::MaxDepth::path: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding
+pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding::terminal: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingProtectedPhase
+pub brokkr_runtime::bundle::chain::ChainError::MissingProtectedPhase::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewRecord
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewRecord::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewRecord::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewSite
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewSite::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewSite::site: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageCrewSite::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageFiles
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageFiles::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingStageFiles::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ParseChainDoc
+pub brokkr_runtime::bundle::chain::ChainError::ParseChainDoc::path: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::ParseChainDoc::reason: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed
+pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::protected: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::terminal: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::library: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::resolved: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::TooFewStages
+pub brokkr_runtime::bundle::chain::ChainError::TooFewStages::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::TooFewStages::count: usize
+pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput
+pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::output: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::produced: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding
+pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding::terminals: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding::available: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageEnding::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::library: std::path::PathBuf
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds
+pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds::first_stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds::missing: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedStageNeeds(alloc::boxed::Box<brokkr_runtime::bundle::chain::StageJointMismatch>)
+impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
+pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
+pub struct brokkr_runtime::bundle::chain::ChainState
+pub struct brokkr_runtime::bundle::chain::StageJointMismatch
+pub brokkr_runtime::bundle::chain::StageJointMismatch::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::StageJointMismatch::from_ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::StageJointMismatch::from_stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::StageJointMismatch::missing: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::StageJointMismatch::produced: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::StageJointMismatch::to_stage: alloc::string::String
 pub mod brokkr_runtime::bundle::compose
 pub enum brokkr_runtime::bundle::compose::FolderSeatRefusal
 pub brokkr_runtime::bundle::compose::FolderSeatRefusal::Differs
@@ -845,6 +959,111 @@ pub brokkr_runtime::bundle::BodyRefusal::PreGateUndeclared::step: alloc::string:
 pub brokkr_runtime::bundle::BodyRefusal::PreGateUndeclared::word: alloc::string::String
 pub brokkr_runtime::bundle::BodyRefusal::UnanimousPassUnderResidual
 pub brokkr_runtime::bundle::BodyRefusal::UnanimousPassUnderResidual::panel: alloc::string::String
+pub enum brokkr_runtime::bundle::ChainError
+pub brokkr_runtime::bundle::ChainError::ChangedDuringCompile
+pub brokkr_runtime::bundle::ChainError::ChangedDuringCompile::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ContinueOnStop
+pub brokkr_runtime::bundle::ChainError::ContinueOnStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ContinueOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::Crew(brokkr_runtime::bundle::crew::CrewError)
+pub brokkr_runtime::bundle::ChainError::Cycle
+pub brokkr_runtime::bundle::ChainError::Cycle::cycle: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DivergentStageLayer
+pub brokkr_runtime::bundle::ChainError::DivergentStageLayer::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DivergentStageLayer::dir: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::DuplicateOutlineItem
+pub brokkr_runtime::bundle::ChainError::DuplicateOutlineItem::item: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DuplicateOutlineItem::place: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DuplicateOutlineItem::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DuplicateStageId
+pub brokkr_runtime::bundle::ChainError::DuplicateStageId::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::DuplicateStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::EmptyName
+pub brokkr_runtime::bundle::ChainError::EmptyName::path: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::EmptyOutline
+pub brokkr_runtime::bundle::ChainError::EmptyOutline::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn
+pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidOutline
+pub brokkr_runtime::bundle::ChainError::InvalidOutline::reason: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidOutline::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidOutlineItem
+pub brokkr_runtime::bundle::ChainError::InvalidOutlineItem::item: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidOutlineItem::place: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidOutlineItem::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageId
+pub brokkr_runtime::bundle::ChainError::InvalidStageId::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageId::index: usize
+pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe
+pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::reason: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MaxDepth
+pub brokkr_runtime::bundle::ChainError::MaxDepth::max: usize
+pub brokkr_runtime::bundle::ChainError::MaxDepth::path: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding
+pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding::terminal: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingProtectedPhase
+pub brokkr_runtime::bundle::ChainError::MissingProtectedPhase::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewRecord
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewRecord::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewRecord::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewSite
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewSite::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewSite::site: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageCrewSite::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageFiles
+pub brokkr_runtime::bundle::ChainError::MissingStageFiles::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingStageFiles::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ParseChainDoc
+pub brokkr_runtime::bundle::ChainError::ParseChainDoc::path: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::ParseChainDoc::reason: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed
+pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::protected: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::terminal: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::library: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::resolved: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::TooFewStages
+pub brokkr_runtime::bundle::ChainError::TooFewStages::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::TooFewStages::count: usize
+pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput
+pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::output: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::produced: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding
+pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding::terminals: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding::available: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageEnding::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe
+pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::library: std::path::PathBuf
+pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds
+pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds::first_stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds::missing: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnsatisfiedStageNeeds(alloc::boxed::Box<brokkr_runtime::bundle::chain::StageJointMismatch>)
+impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
+pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::bundle::CharterOwner
 pub brokkr_runtime::bundle::CharterOwner::Layer
 pub brokkr_runtime::bundle::CharterOwner::Layer::dir: std::path::PathBuf
@@ -857,6 +1076,7 @@ pub fn brokkr_runtime::bundle::CharterOwner::root(&self) -> &std::path::PathBuf
 pub enum brokkr_runtime::bundle::CompileError
 pub brokkr_runtime::bundle::CompileError::Body(brokkr_runtime::bundle::BodyRefusal)
 pub brokkr_runtime::bundle::CompileError::Capability(alloc::string::String)
+pub brokkr_runtime::bundle::CompileError::Chain(alloc::boxed::Box<brokkr_runtime::bundle::ChainError>)
 pub brokkr_runtime::bundle::CompileError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)
 pub brokkr_runtime::bundle::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
@@ -867,6 +1087,8 @@ pub brokkr_runtime::bundle::CompileError::Json(serde_json::error::Error)
 pub brokkr_runtime::bundle::CompileError::Policy(brokkr_core::policy::PolicyError)
 pub brokkr_runtime::bundle::CompileError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::bundle::CompileError::Shelf(brokkr_runtime::places::ShelfRefusal)
+impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
+pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::bundle::CrewError
 pub brokkr_runtime::bundle::CrewError::ContainerSite
 pub brokkr_runtime::bundle::CrewError::ContainerSite::shape: &'static str
@@ -989,8 +1211,10 @@ pub brokkr_runtime::bundle::StepBody::Invocation(brokkr_runtime::Invocation<()>)
 pub struct brokkr_runtime::bundle::Bundle
 pub brokkr_runtime::bundle::Bundle::boundary: brokkr_core::realms::Boundary
 pub brokkr_runtime::bundle::Bundle::chain: alloc::vec::Vec<brokkr_runtime::bundle::compose::Ancestor>
+pub brokkr_runtime::bundle::Bundle::chain_state: brokkr_runtime::bundle::chain::ChainState
 pub brokkr_runtime::bundle::Bundle::charters: brokkr_runtime::bundle::CharterPins
 pub brokkr_runtime::bundle::Bundle::cost: alloc::string::String
+pub brokkr_runtime::bundle::Bundle::crew_record: core::option::Option<brokkr_core::crew::CrewManifestRecord>
 pub brokkr_runtime::bundle::Bundle::declared_kinds: brokkr_runtime::agents::DeclaredKinds
 pub brokkr_runtime::bundle::Bundle::description: alloc::string::String
 pub brokkr_runtime::bundle::Bundle::dialect_prompts: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
@@ -1003,7 +1227,9 @@ pub brokkr_runtime::bundle::Bundle::machine: brokkr_core::policy::Machine
 pub brokkr_runtime::bundle::Bundle::manifest: serde_json::value::Value
 pub brokkr_runtime::bundle::Bundle::name: alloc::string::String
 pub brokkr_runtime::bundle::Bundle::origins: alloc::vec::Vec<brokkr_runtime::places::Origin>
+pub brokkr_runtime::bundle::Bundle::outline: brokkr_core::chain::RecipeOutline
 pub brokkr_runtime::bundle::Bundle::protected_phase: alloc::string::String
+pub brokkr_runtime::bundle::Bundle::protected_phases: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::bundle::Bundle::roots: alloc::vec::Vec<std::path::PathBuf>
 pub brokkr_runtime::bundle::Bundle::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::Seat>
 pub brokkr_runtime::bundle::Bundle::sites: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::SiteFacts>
@@ -2532,6 +2758,7 @@ pub fn brokkr_runtime::CommandWord<'a>::parse(&'a str) -> brokkr_runtime::Comman
 pub enum brokkr_runtime::CompileError
 pub brokkr_runtime::CompileError::Body(brokkr_runtime::bundle::BodyRefusal)
 pub brokkr_runtime::CompileError::Capability(alloc::string::String)
+pub brokkr_runtime::CompileError::Chain(alloc::boxed::Box<brokkr_runtime::bundle::ChainError>)
 pub brokkr_runtime::CompileError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)
 pub brokkr_runtime::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
 pub brokkr_runtime::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
@@ -2542,6 +2769,8 @@ pub brokkr_runtime::CompileError::Json(serde_json::error::Error)
 pub brokkr_runtime::CompileError::Policy(brokkr_core::policy::PolicyError)
 pub brokkr_runtime::CompileError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::CompileError::Shelf(brokkr_runtime::places::ShelfRefusal)
+impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
+pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::ConcludeRefusal
 pub brokkr_runtime::ConcludeRefusal::AlreadyConcluded
 pub brokkr_runtime::ConcludeRefusal::AlreadyConcluded::status: brokkr_core::fold::Status
@@ -2793,8 +3022,10 @@ pub fn brokkr_runtime::agents::Availability::unspecified() -> brokkr_runtime::ag
 pub struct brokkr_runtime::Bundle
 pub brokkr_runtime::Bundle::boundary: brokkr_core::realms::Boundary
 pub brokkr_runtime::Bundle::chain: alloc::vec::Vec<brokkr_runtime::bundle::compose::Ancestor>
+pub brokkr_runtime::Bundle::chain_state: brokkr_runtime::bundle::chain::ChainState
 pub brokkr_runtime::Bundle::charters: brokkr_runtime::bundle::CharterPins
 pub brokkr_runtime::Bundle::cost: alloc::string::String
+pub brokkr_runtime::Bundle::crew_record: core::option::Option<brokkr_core::crew::CrewManifestRecord>
 pub brokkr_runtime::Bundle::declared_kinds: brokkr_runtime::agents::DeclaredKinds
 pub brokkr_runtime::Bundle::description: alloc::string::String
 pub brokkr_runtime::Bundle::dialect_prompts: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
@@ -2807,7 +3038,9 @@ pub brokkr_runtime::Bundle::machine: brokkr_core::policy::Machine
 pub brokkr_runtime::Bundle::manifest: serde_json::value::Value
 pub brokkr_runtime::Bundle::name: alloc::string::String
 pub brokkr_runtime::Bundle::origins: alloc::vec::Vec<brokkr_runtime::places::Origin>
+pub brokkr_runtime::Bundle::outline: brokkr_core::chain::RecipeOutline
 pub brokkr_runtime::Bundle::protected_phase: alloc::string::String
+pub brokkr_runtime::Bundle::protected_phases: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::Bundle::roots: alloc::vec::Vec<std::path::PathBuf>
 pub brokkr_runtime::Bundle::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::Seat>
 pub brokkr_runtime::Bundle::sites: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::SiteFacts>

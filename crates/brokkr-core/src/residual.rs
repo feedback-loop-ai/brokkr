@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::chain::StageIndex;
 use crate::envelope::{EventEnvelope, EventType};
 use crate::findings::ResidualInput;
 use crate::policy::Severity;
@@ -141,33 +142,60 @@ pub fn residuals(events: &[EventEnvelope]) -> Vec<Residual<'_>> {
 /// [`residuals`] over any sequence of events, so a scan that skips a
 /// repaired run's late tail reads the same rule (decision 0108 ruling 4).
 pub fn residuals_of<'a>(events: impl IntoIterator<Item = &'a EventEnvelope>) -> Vec<Residual<'a>> {
+    let mut stages = StageIndex::default();
     let mut out = Vec::new();
     for event in events {
-        if event.event_type != EventType::TransitionDecided {
+        if event.event_type == EventType::RunStarted {
+            stages = StageIndex::of_started(&event.payload);
             continue;
         }
-        let payload = &event.payload;
-        let Some(phase) = payload
-            .get("from")
-            .and_then(Value::as_str)
-            .and_then(ResidualPhase::named)
-        else {
-            continue;
-        };
-        let Some(inputs) = payload.get("inputs").and_then(Value::as_object) else {
-            continue;
-        };
-        for (input, raw) in inputs {
-            if let Some(claim) = Claim::of(input, raw) {
-                out.push(Residual {
-                    ruling: event,
-                    phase,
-                    claim,
-                });
-            }
-        }
+        collect_residual(event, &stages, &mut out);
     }
     out
+}
+
+/// [`residuals_of`] using a pre-derived [`StageIndex`], for incremental account
+/// updates over suffixes that do not repeat `run/started`.
+pub(crate) fn residuals_with<'a>(
+    events: impl IntoIterator<Item = &'a EventEnvelope>,
+    stages: &StageIndex,
+) -> Vec<Residual<'a>> {
+    let mut out = Vec::new();
+    for event in events {
+        collect_residual(event, stages, &mut out);
+    }
+    out
+}
+
+fn collect_residual<'a>(
+    event: &'a EventEnvelope,
+    stages: &StageIndex,
+    out: &mut Vec<Residual<'a>>,
+) {
+    if event.event_type != EventType::TransitionDecided {
+        return;
+    }
+    let payload = &event.payload;
+    let Some(phase) = payload
+        .get("from")
+        .and_then(Value::as_str)
+        .map(|from| stages.local_phase(from))
+        .and_then(ResidualPhase::named)
+    else {
+        return;
+    };
+    let Some(inputs) = payload.get("inputs").and_then(Value::as_object) else {
+        return;
+    };
+    for (input, raw) in inputs {
+        if let Some(claim) = Claim::of(input, raw) {
+            out.push(Residual {
+                ruling: event,
+                phase,
+                claim,
+            });
+        }
+    }
 }
 
 /// Where a supersede says a finding is closed: the fact a run's journal

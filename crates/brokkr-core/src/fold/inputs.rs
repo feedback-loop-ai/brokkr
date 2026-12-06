@@ -22,8 +22,8 @@ pub fn computed_inputs(
         let prior = state.consecutive_failures.get(phase).copied().unwrap_or(0);
         inputs.insert(CONSECUTIVE_FAILURES.to_string(), Value::from(prior + 1));
     }
-    if let Some(strategy) = &state.strategy {
-        inputs.insert(STRATEGY.to_string(), Value::from(strategy.clone()));
+    if let Some(strategy) = state.strategy_for(phase) {
+        inputs.insert(STRATEGY.to_string(), Value::from(strategy));
     }
     inputs
 }

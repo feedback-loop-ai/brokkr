@@ -444,6 +444,12 @@ impl DeclaredKinds {
         )
     }
 
+    /// Merge another stage's adapter declarations into this set (decision 0136,
+    /// Slice 2).
+    pub(crate) fn extend(&mut self, other: DeclaredKinds) {
+        self.0.extend(other.0);
+    }
+
     /// The harness of a site that spawns `argv`, for `provider` where a
     /// candidate was selected (the controller's rulings R1 and R3): the
     /// built-in driver `argv` runs, beside the selected provider's

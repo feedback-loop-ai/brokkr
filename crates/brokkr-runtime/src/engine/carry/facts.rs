@@ -310,7 +310,7 @@ impl Engine {
     ) -> CarryFacts {
         let phase = state.phase.clone().unwrap_or_default();
         let selected = (self.bundle.seats.get(&phase))
-            .and_then(|seat| seat.body.selected(state.strategy.as_deref()));
+            .and_then(|seat| seat.body.selected(state.strategy_for(&phase)));
         for at in &mut attempts {
             if let Some((body, case)) = selected {
                 at.writers = self.result_writers(events, at, body, (&phase, case));

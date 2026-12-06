@@ -71,7 +71,9 @@ pub use commands::{member_retry_refusal, operator_commands, operator_refusal};
 mod started;
 mod told;
 use told::{Finish, Told};
+mod chain;
 mod composed;
+pub use chain::ChainView;
 mod crew;
 pub use crew::CrewView;
 mod run_notices;
@@ -597,6 +599,9 @@ pub struct RunView {
     /// The launch crew bound at start, when present (decision 0136).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crew: Option<CrewView>,
+    /// The ordered chain composition pinned at start, when present (decision 0136, Slice 2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<ChainView>,
     pub waits: Waits,
 }
 
@@ -2302,6 +2307,7 @@ fn viewed(
         worktree: worktree(events),
         recipe: brokkr_core::summary::aggregate(events, None).recipe,
         crew: crew::of_events(events),
+        chain: chain::of_events(events),
         entry: entry::of_events(events),
         waits,
     }

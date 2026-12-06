@@ -1,4 +1,5 @@
 use super::*;
+use crate::EventType;
 
 fn binding(
     origin: CrewBindingOrigin,

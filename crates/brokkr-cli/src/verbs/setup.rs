@@ -9,15 +9,17 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use brokkr_core::policy::audit::SWEEP_BUDGET;
 use brokkr_runtime::bundle::is_engine_owned;
+use brokkr_runtime::bundle::Bundle;
 use brokkr_runtime::launch::{self, BundleSource};
 use brokkr_runtime::places::{SecretsStore, FOLDER, SECRETS};
 use brokkr_runtime::realms::World;
+use serde_json::{json, Value};
 
 use crate::cli_args::{CompileArgs, DoctorArgs, DriverArgs, FakeDriverArgs, InitArgs};
 use crate::folder::{DoctorDefaults, Layout};
 use crate::recipes::personal::Onto::Project;
 use crate::{agents, doctor, init, muninn, recipes};
-use crate::{compiled_view, driver_payload, now_rfc3339};
+use crate::{driver_payload, now_rfc3339};
 use crate::{world_and_hearths, AgentsCmd, Exit, MuninnCmd, RecipesCmd, SecretsCmd};
 
 pub(crate) mod host;
@@ -629,3 +631,101 @@ pub(crate) fn fake_driver(
 
 #[cfg(test)]
 mod tests;
+
+/// Every crossing the WORLD draws, per realm: what each realm publishes,
+/// with the path it was read from and the digest of the bytes that were
+/// there, and what each realm consumes, with the realm that publishes it
+/// and the pin the map carries.
+///
+/// Printed beside the compiled bundle and never written INTO it. A
+/// crossing is the realm's, exactly as the boundary is (decision 0046
+/// ruling 1 prints one under each hands site and keeps it out of no
+/// manifest it does not own; decision 0057 ruling 1), and what a run
+/// STOOD ON is recorded at run start on the run manifest
+/// (run-manifest/v10). Adding a `crossings` key to `bundle.manifest`
+/// would move every affected bundle's `manifest_digest` for a fact no
+/// bundle owns.
+///
+/// Omitted entirely when no realm draws one, so a world without
+/// crossings prints exactly what it printed before this existed.
+pub(crate) fn crossings_view(world: &World) -> Option<Value> {
+    let mut realms = serde_json::Map::new();
+    for realm in &world.map.realms {
+        if realm.published().is_empty() && realm.consumed().is_empty() {
+            continue;
+        }
+        let published = realm
+            .published()
+            .iter()
+            .map(|crossing| {
+                let mut row = json!({"name": crossing.name, "path": crossing.path});
+                // Always resolved here: `compile` reads its world through
+                // `World::discover`, which refuses a published file it
+                // could not read before this view is built.
+                if let Some(resolved) = world.crossing(&realm.name, &crossing.name) {
+                    row["source"] = json!(resolved.source);
+                    row["sha256"] = json!(resolved.sha256);
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let consumed = realm
+            .consumed()
+            .iter()
+            .map(|crossing| {
+                json!({
+                    "name": crossing.name,
+                    "realm": crossing.realm,
+                    "sha256": crossing.sha256,
+                })
+            })
+            .collect::<Vec<_>>();
+        realms.insert(
+            realm.name.clone(),
+            json!({"publishes": published, "consumes": consumed}),
+        );
+    }
+    (!realms.is_empty()).then_some(Value::Object(realms))
+}
+
+/// What a compiled bundle looks like to an operator. `brokkr library compile` and
+/// `brokkr library recipes show` print this and nothing else, from here, so the
+/// two surfaces can never drift. `composed_from` is omitted entirely
+/// when nothing was composed, so a plain bundle's output is unchanged —
+/// and so is `crossings`, which belongs to the world a verb discovered
+/// and not to the bundle, which is why `recipes show` passes none.
+fn compiled_view(bundle: &Bundle, world: Option<&World>) -> Value {
+    let mut view = json!({
+        "bundle": bundle.name,
+        "digest": bundle.manifest_digest(),
+        "phases": bundle.machine.phases,
+        "seats": bundle.seats.keys().collect::<Vec<_>>(),
+        "manifest": bundle.manifest,
+    });
+    if !bundle.chain.is_empty() {
+        view["composed_from"] = Value::Array(
+            bundle
+                .chain
+                .iter()
+                .map(|ancestor| {
+                    json!({
+                        "recipe": ancestor.name,
+                        "digest": ancestor.digest,
+                        "dir": ancestor.dir.display().to_string(),
+                    })
+                })
+                .collect(),
+        );
+    }
+    // Each layer's origin, the chain a run's start records (#697 ruling 5).
+    if let Some(layers) = bundle.layers() {
+        view["layers"] = json!(layers);
+    }
+    if let Some(crossings) = world.and_then(crossings_view) {
+        view["crossings"] = crossings;
+    }
+    if let Some(chain) = bundle.manifest.get("chain") {
+        view["chain"] = chain.clone();
+    }
+    view
+}

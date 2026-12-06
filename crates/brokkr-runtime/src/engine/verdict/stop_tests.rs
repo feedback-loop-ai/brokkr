@@ -110,6 +110,7 @@ fn gpt_flash_reviewed(member: impl Fn(&str) -> Value) -> (tempfile::TempDir, Vec
             .unwrap();
         chore.next = Some("review".into());
         compiled.protected_phase = recipe.protected_phase.clone();
+        compiled.protected_phases = recipe.protected_phases.clone();
     })
 }
 

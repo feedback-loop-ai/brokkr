@@ -34,7 +34,7 @@ mod markers;
 #[cfg(test)]
 pub(crate) use folder::tests as folder_tests;
 pub use folder::FolderSeatRefusal;
-pub(crate) use folder::{pinned_layer, reserved_prefix};
+pub(crate) use folder::{layer_name, pinned_layer, reserved_prefix};
 use markers::{Markers, Overriding};
 
 /// The deepest chain the resolver walks, leaf included. A chain that
@@ -206,7 +206,11 @@ struct Layer {
 /// in order; a chain longer than [`MAX_LAYERS`] names the chain so far.
 /// Its steps, reading one layer and reaching its base, are in
 /// `bundle/compose/layers.rs`.
-fn read_layers(leaf: &Path, shelves: &Shelves) -> Result<Vec<Layer>, CompileError> {
+fn read_layers(
+    leaf: &Path,
+    shelves: &Shelves,
+    mut leaf_read: Option<Result<super::BoundInput, super::InputFault>>,
+) -> Result<Vec<Layer>, CompileError> {
     let mut layers: Vec<Layer> = Vec::new();
     // Canonical from the leaf down, so every recorded dir is comparable
     // on every platform: macOS resolves /var to /private/var, and a
@@ -224,7 +228,12 @@ fn read_layers(leaf: &Path, shelves: &Shelves) -> Result<Vec<Layer>, CompileErro
                 loop_names.join(" -> ")
             )));
         }
-        let extends = layers::read_layer(&mut layers, (&dir, shelves.origin(&dir)?), &reached_as)?;
+        let extends = layers::read_layer(
+            &mut layers,
+            (&dir, shelves.origin(&dir)?),
+            &reached_as,
+            leaf_read.take(),
+        )?;
         if layers.len() > MAX_LAYERS {
             return Err(invalid(format!(
                 "composition chain is deeper than {MAX_LAYERS} layers: {}",
@@ -579,7 +588,7 @@ impl TableRead {
 /// ("`bundle.json` anatomy"), in its order. Any other key at a root, a
 /// capability word included, was once retained and ignored, compiling and
 /// confining nothing, so the root is closed rather than a list of refused words.
-const ROOT_KEYS: [&str; 11] = [
+const ROOT_KEYS: [&str; 12] = [
     "name",
     "description",
     "cost",
@@ -591,6 +600,7 @@ const ROOT_KEYS: [&str; 11] = [
     "extends",
     "override",
     "remove",
+    "outline",
 ];
 
 /// Refuse any key outside [`ROOT_KEYS`] at the root of one layer, and a
@@ -939,7 +949,18 @@ pub fn resolve(leaf: &Path) -> Result<Resolved, CompileError> {
 /// that no walk reads a consumed file the compile read (design D7), each
 /// layer's base read where its origin among `shelves` reads it (#697).
 pub(crate) fn resolve_unsealed(leaf: &Path, shelves: &Shelves) -> Result<Resolved, CompileError> {
-    let layers = read_layers(leaf, shelves)?;
+    resolve_unsealed_with_leaf(leaf, shelves, None)
+}
+
+/// [`resolve_unsealed`] reusing a leaf `bundle.json` bound read already taken
+/// by the unified recipe/chain entry point so `bundle.json` is never read
+/// twice (design D7).
+pub(crate) fn resolve_unsealed_with_leaf(
+    leaf: &Path,
+    shelves: &Shelves,
+    leaf_read: Option<Result<super::BoundInput, super::InputFault>>,
+) -> Result<Resolved, CompileError> {
+    let layers = read_layers(leaf, shelves, leaf_read)?;
     let mut merged = Merged::default();
     for index in (0..layers.len()).rev() {
         merge_layer(&mut merged, &layers, index)?;

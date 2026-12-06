@@ -22,7 +22,8 @@ impl Engine {
         let Some((check, failure)) = &carried.deterministic_failure else {
             return Ok(StepVerdict::Goes(()));
         };
-        if result["result"] != dialect_results(run.phase())[0] {
+        let local_phase = self.bundle.chain_state.index.local_phase(run.phase());
+        if result["result"] != dialect_results(local_phase)[0] {
             return Ok(StepVerdict::Goes(()));
         }
         self.end_indeterminate(

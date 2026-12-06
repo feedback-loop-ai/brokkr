@@ -78,17 +78,17 @@ impl Engine {
         // 0109 ruling 7, fix round 0109a1r3). Violations park with the raw
         // evidence attached — never repaired, coerced, or handed to a
         // model to fix.
-        let protected = phase == self.bundle.protected_phase;
+        let protected = self.bundle.is_protected_phase(&phase);
         let word = raw_result.get("result").and_then(Value::as_str);
         let checked = protected.then(|| {
-            super::verdict::Producer::of(seat, state, word).and_then(|producer| {
+            super::verdict::Producer::of(&phase, seat, state, word).and_then(|producer| {
                 super::verdict::decided_head(&raw_result, &state.step_records, &producer)
             })
         });
         let observation = checked.as_ref().and_then(|checked| checked.as_ref().err());
         let problem = schema_problem(seat, &raw_result)
             .or_else(|| observation.map(ToString::to_string))
-            .or_else(|| word_problem(seat, state, &raw_result));
+            .or_else(|| word_problem(&phase, seat, state, &raw_result));
         if let Some(problem) = problem {
             let inputs = super::payloads::schema_invalid_inputs(raw_result);
             let payload = super::payloads::into_value(&super::payloads::TransitionDecidedPayload {
@@ -132,7 +132,7 @@ impl Engine {
                 CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
                 CandidateReading::NoCommit => {}
             },
-            CandidateDuty::Hold => self.hold_to_verified_candidate(state, payload),
+            CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
             CandidateDuty::None => {}
         }
     }
@@ -144,22 +144,29 @@ impl Engine {
     /// that ends it leaves no judge or ship to hold. A bundle with no
     /// verify seat has no verification to bind.
     fn candidate_duty(&self, phase: &str, payload: &Value) -> CandidateDuty {
-        if !self.bundle.seats.contains_key(phase_name::VERIFY)
+        let local = self.bundle.chain_state.index.local_phase(phase);
+        let verify_phase = self
+            .bundle
+            .chain_state
+            .index
+            .sibling_phase(phase, phase_name::VERIFY);
+        if !self.bundle.seats.contains_key(&verify_phase)
             || payload["next"].is_null()
             || payload["severity"] == "hard"
         {
             return CandidateDuty::None;
         }
-        let protected = self.bundle.protected_phase.as_str();
         let next = payload["next"].as_str();
+        let next_is_protected = next.is_some_and(|n| self.bundle.is_protected_phase(n));
+        let phase_is_protected = self.bundle.is_protected_phase(phase);
         let ends =
             (self.bundle.machine.terminal.iter()).any(|terminal| Some(terminal.as_str()) == next);
-        match phase {
-            phase_name::VERIFY if next == Some(protected) => CandidateDuty::Bind,
-            phase_name::VERIFY if phase == protected && !ends => CandidateDuty::Bind,
+        match local {
+            phase_name::VERIFY if next_is_protected => CandidateDuty::Bind,
+            phase_name::VERIFY if phase_is_protected && !ends => CandidateDuty::Bind,
             phase_name::VERIFY => CandidateDuty::None,
             phase_name::SHIP => CandidateDuty::Hold,
-            _ if phase == protected => CandidateDuty::Hold,
+            _ if phase_is_protected => CandidateDuty::Hold,
             _ => CandidateDuty::None,
         }
     }
@@ -172,8 +179,13 @@ impl Engine {
     /// past verify is the table's to route, and so is one whose worktree
     /// names no commit; one verify ruled on in a repository carries a
     /// readable witness, or it parks.
-    fn hold_to_verified_candidate(&self, state: &RunState, payload: &mut Value) {
-        let Some(verified) = state.phase_results.get(phase_name::VERIFY) else {
+    fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
+        let verify_phase = self
+            .bundle
+            .chain_state
+            .index
+            .sibling_phase(phase, phase_name::VERIFY);
+        let Some(verified) = state.phase_results.get(&verify_phase) else {
             return;
         };
         let expected = (verified.inputs.as_ref())
@@ -277,12 +289,12 @@ impl Engine {
         // the docs-only shortcut only when review sent this implement
         // visit back; verify failures and implement self-loops must still
         // pass through verify even when their delta happens to be prose.
-        let returned_from_review = phase == phase_name::IMPLEMENT
+        let local_phase = self.bundle.chain_state.index.local_phase(phase);
+        let returned_from_review = local_phase == phase_name::IMPLEMENT
             && state
                 .last_decision
                 .as_ref()
-                .map(|decision| decision.from.as_str())
-                == Some(self.bundle.protected_phase.as_str());
+                .is_some_and(|decision| self.bundle.is_protected_phase(&decision.from));
         if returned_from_review {
             if let Some(head) = self.heads.read(repo) {
                 if let Some(docs_only) = self.fixes_docs_only(repo, phase, &head) {
@@ -290,7 +302,7 @@ impl Engine {
                 }
             }
         }
-        if phase == phase_name::SHIP {
+        if local_phase == phase_name::SHIP {
             let head = self.heads.read(repo);
             let excludes = self.verified_scratch_excludes();
             ship_inputs(state, (repo, head), realm.as_deref(), excludes, inputs);
@@ -416,11 +428,11 @@ fn schema_problem(seat: &Seat, raw_result: &Value) -> Option<String> {
 /// bound to its stamped findings and to the residual pair `seat`
 /// compiles. The word is never rewritten; a refusal parks as a malformed
 /// result. A work seat's word outside a panel is not a verdict.
-fn word_problem(seat: &Seat, state: &RunState, raw_result: &Value) -> Option<String> {
+fn word_problem(phase: &str, seat: &Seat, state: &RunState, raw_result: &Value) -> Option<String> {
     let object = raw_result.as_object().expect("checked above");
     let word = object["result"].as_str().expect("checked above");
     let pair = ResidualPair::declared_in(&seat.inputs);
-    (binds_its_word(seat, state))
+    (binds_its_word(phase, seat, state))
         .then(|| bind_journaled(object, word, pair).err())
         .flatten()
         .map(|refusal| format!("the seat's word was refused: {refusal}"))
@@ -430,8 +442,8 @@ fn word_problem(seat: &Seat, state: &RunState, raw_result: &Value) -> Option<Str
 /// binds: a gate's, or a panel's engine-written aggregate, read from the
 /// compiled body the effect selected and the step its success named. A
 /// body the journal cannot place is bound, never exempted.
-fn binds_its_word(seat: &Seat, state: &RunState) -> bool {
-    match seat.body.selected(state.strategy.as_deref()) {
+fn binds_its_word(phase: &str, seat: &Seat, state: &RunState) -> bool {
+    match seat.body.selected(state.strategy_for(phase)) {
         Some((ExecutableBody::Invocation(Invocation::Single { class, .. }), _)) => {
             *class == SeatClass::Gate
         }

@@ -235,11 +235,12 @@ impl<'a> Producer<'a> {
     /// body's must name none, or no producer stands. A body that resolves
     /// no case has none either (M1).
     pub(super) fn of(
+        phase: &str,
         seat: &'a Seat,
         state: &RunState,
         word: Option<&str>,
     ) -> Result<Producer<'a>, ObservationProblem> {
-        let strategy = state.strategy.as_deref();
+        let strategy = state.strategy_for(phase);
         let (body, _) = (seat.body.selected(strategy)).ok_or(ObservationProblem::Unselected)?;
         match (body, state.ending_step.as_deref()) {
             (ExecutableBody::Invocation(_), None) => Ok(Producer::Effect {

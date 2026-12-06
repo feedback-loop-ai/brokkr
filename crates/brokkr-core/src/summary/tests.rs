@@ -686,3 +686,42 @@ fn account_carry_records_crew_only_from_first_run_started() {
     let resumed = resumed.carry(&[make_event(2, EventType::RunStarted, "after-head")]);
     assert_eq!(resumed.crew, None);
 }
+
+#[test]
+fn account_carry_loads_stage_index_only_from_opening_run_started() {
+    let chain_payload = |stage: &str| {
+        let phase = format!("{stage}__review");
+        json!({
+            "manifest": {
+                "chain": {
+                    "stages": [{
+                        "id": stage,
+                        "recipe": "r",
+                        "base_recipe_digest": "b",
+                        "stage_digest": "s",
+                        "phases": [phase],
+                        "protected_phases": [phase]
+                    }],
+                    "outline": {}
+                }
+            }
+        })
+    };
+    let ev = |seq: u64, kind: EventType, stage: &str| {
+        EnvelopeBuilder::new(kind, chain_payload(stage))
+            .seq(seq)
+            .event_id(format!("s{seq}"))
+            .sealed()
+    };
+
+    let acc = Account::empty("r-chain").carry(&[ev(1, EventType::RunStarted, "a")]);
+    assert_eq!(acc.stages.local_phase("a__review"), "review");
+    let acc = acc.carry(&[ev(2, EventType::RunStarted, "b")]);
+    assert_eq!(acc.stages.local_phase("a__review"), "review");
+    assert_eq!(acc.stages.local_phase("b__review"), "b__review");
+
+    let non_start = Account::empty("r-non").carry(&[ev(1, EventType::PhaseEntered, "a")]);
+    assert!(non_start.stages.is_empty());
+    let non_start = non_start.carry(&[ev(2, EventType::RunStarted, "b")]);
+    assert!(non_start.stages.is_empty());
+}

@@ -11,6 +11,7 @@ use std::fmt;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::chain::StageIndex;
 use crate::decision::{Decision, PhaseResult, ReviewedHeads};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::gate_moved_head;
@@ -203,6 +204,11 @@ pub struct RunState {
     /// The last successful triage ruling in this run. It is derived from
     /// the journal and never accepted from a seat as an evaluation input.
     pub strategy: Option<String>,
+    /// The strategy ruled by each triage phase, keyed by flattened phase name
+    /// (e.g. `"triage"` or `"a__triage"`). Derived from the journal alongside
+    /// `strategy` so chained stages and phase rails keep per-stage strategies
+    /// isolated (decision 0041 ruling 6, decision 0136).
+    pub phase_strategies: BTreeMap<String, String>,
     /// The raw result object of the most recent succeeded effect. A seat
     /// the run RETURNS to receives it (decision 0022): the finding
     /// travels with the run, not just the boolean it was reduced to.
@@ -239,9 +245,24 @@ pub struct RunState {
     /// (decision 0106 ruling 3, slice 0106c3b). Presence only: the engine
     /// types the entries.
     pub waiting: Option<u64>,
+    /// Typed chain stage-membership map derived from `run/started`'s
+    /// `manifest.chain`; empty for standalone recipes (decision 0136).
+    pub stage_index: StageIndex,
 }
 
 impl RunState {
+    /// The strategy in effect for `phase`: in a chained run, the strategy
+    /// ruled by `phase`'s own stage's triage office (if it has already ruled);
+    /// in a standalone run, the run-wide `self.strategy`.
+    pub fn strategy_for(&self, phase: &str) -> Option<&str> {
+        if self.stage_index.is_empty() {
+            self.strategy.as_deref()
+        } else {
+            let triage = self.stage_index.sibling_phase(phase, STRATEGY_PHASE);
+            self.phase_strategies.get(&triage).map(String::as_str)
+        }
+    }
+
     /// The seq of an accepted stop no ending has closed, while that is
     /// what the cursor says: the run is stopping, not running. A stop
     /// rides an in-flight effect to its boundary, so the cursor still
@@ -395,6 +416,7 @@ pub fn fold(events: &[EventEnvelope]) -> Result<RunState, FoldError> {
         consecutive_failures: BTreeMap::new(),
         visits: BTreeMap::new(),
         strategy: None,
+        phase_strategies: BTreeMap::new(),
         last_result: None,
         phase_results: BTreeMap::new(),
         reviewed_heads: None,
@@ -408,6 +430,7 @@ pub fn fold(events: &[EventEnvelope]) -> Result<RunState, FoldError> {
         step_records: StepRecords::default(),
         ending_step: None,
         waiting: None,
+        stage_index: StageIndex::of_started(&first.payload),
     };
     fold_onto(state, events)
 }
@@ -626,8 +649,9 @@ fn rule(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
     state
         .phase_results
         .insert(from.clone(), PhaseResult::of(&decision));
-    if from == STRATEGY_PHASE && STRATEGIES.contains(&result.as_str()) {
+    if state.stage_index.is_office(from, STRATEGY_PHASE) && STRATEGIES.contains(&result.as_str()) {
         state.strategy = Some(result.clone());
+        state.phase_strategies.insert(from.clone(), result.clone());
     }
     let counter_read = decision.input(CONSECUTIVE_FAILURES).is_some();
     let failures = state.consecutive_failures.entry(from.clone()).or_insert(0);

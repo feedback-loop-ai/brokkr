@@ -220,28 +220,59 @@ pub(crate) fn reserved_prefix(key: &str) -> Option<&'static str> {
         .find(|prefix| key.starts_with(prefix))
 }
 
+/// Look up the layer name for an exact directory `dir` belonging to `bundle`
+/// (its leaf directory, an `extends` ancestor, a folder layer, or a flattened
+/// chain stage layer).
+pub(crate) fn layer_name<'a>(bundle: &'a Bundle, dir: &Path) -> Option<&'a str> {
+    if dir == bundle.dir {
+        return Some(bundle.name.as_str());
+    }
+    bundle
+        .chain
+        .iter()
+        .chain(&bundle.folder)
+        .chain(&bundle.chain_state.layers)
+        .find(|ancestor| ancestor.dir == dir)
+        .map(|ancestor| ancestor.name.as_str())
+}
+
 /// The layer of `bundle` a spawn's script `directory` stands in, its
 /// longest root, with the name and file map its compile pinned: the leaf's
-/// own manifest, an ancestor's, or the folder's. `None` where no root
-/// holds it, or no layer owns that root.
+/// own manifest, an ancestor's, the folder's, or a flattened chain stage's.
+/// Fails closed with an unpinned-root error whenever no pinned layer answers
+/// for `directory` (decision 0046 ruling 4).
+pub(crate) type PinnedLayer<'a> = (&'a PathBuf, &'a str, &'a Map<String, Value>);
+
 pub(crate) fn pinned_layer<'a>(
     bundle: &'a Bundle,
     directory: &Path,
-) -> Option<(&'a PathBuf, &'a String, &'a Map<String, Value>)> {
+) -> Result<PinnedLayer<'a>, (String, String)> {
+    let unpinned = |path: &Path| {
+        (
+            bundle.name.clone(),
+            format!("unpinned layer root: {}", path.display()),
+        )
+    };
     let layer = bundle
         .roots
         .iter()
         .filter(|root| directory.starts_with(root))
-        .max_by_key(|root| root.components().count())?;
+        .max_by_key(|root| root.components().count())
+        .ok_or_else(|| unpinned(directory))?;
     if layer == &bundle.dir {
-        return Some((layer, &bundle.name, bundle.manifest["files"].as_object()?));
+        let files = bundle.manifest["files"]
+            .as_object()
+            .ok_or_else(|| unpinned(layer))?;
+        return Ok((layer, bundle.name.as_str(), files));
     }
     let ancestor = bundle
         .chain
         .iter()
         .chain(&bundle.folder)
-        .find(|ancestor| &ancestor.dir == layer)?;
-    Some((layer, &ancestor.name, &ancestor.files))
+        .chain(&bundle.chain_state.layers)
+        .find(|ancestor| &ancestor.dir == layer)
+        .ok_or_else(|| unpinned(layer))?;
+    Ok((layer, ancestor.name.as_str(), &ancestor.files))
 }
 
 /// Give every merged seat that says `"from": "folder"` the folder's driver
@@ -298,7 +329,7 @@ fn shelved(shelves: &Shelves) -> Result<Option<Layer>, CompileError> {
         return Ok(None);
     };
     let (dir, mut read) = (dir.canonicalize()?, Vec::new());
-    layers::read_layer(&mut read, (&dir, Origin::Folder), &None)?;
+    layers::read_layer(&mut read, (&dir, Origin::Folder), &None, None)?;
     Ok(read.pop())
 }
 

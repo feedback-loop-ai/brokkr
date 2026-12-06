@@ -59,7 +59,11 @@ write_result() {
 }
 
 ledger=".forge/ledger/$run_id.md"
-if [ "$rule_id" != "SHIP-READY" ]; then
+case "$rule_id" in
+    SHIP-READY|?*__SHIP-READY) confirmed=true ;;
+    *) confirmed=false ;;
+esac
+if [ "$confirmed" != true ]; then
     [ -n "$journal" ] || { echo "ship-seat: prompt lacks journal path" >&2; exit 2; }
     dirty="$(git status --porcelain 2>&1 || true)"
     ledger_output="$("$brokkr" stats ledger --run "$run_id" --db "$journal" --repo . 2>&1)"

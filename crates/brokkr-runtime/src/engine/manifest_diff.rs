@@ -38,6 +38,9 @@ pub(super) fn manifest_diff(pinned: &Value, current: &Value) -> String {
     if let Some(diff) = crate::bundle::crew::manifest_diff(pinned, current) {
         return diff;
     }
+    if let Some(diff) = crate::bundle::chain::manifest_diff(pinned, current) {
+        return diff;
+    }
     if pinned.get("boundary") != current.get("boundary") {
         return format!(
             "boundary differs: the run pinned {} and the bundle compiled under {}",

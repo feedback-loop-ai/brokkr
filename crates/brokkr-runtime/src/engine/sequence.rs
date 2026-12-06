@@ -299,7 +299,11 @@ impl Engine {
         };
         let mut carried = Carried {
             prior_results: Map::new(),
-            nearest_change: nearest_change(&seq_input["context"]),
+            nearest_change: nearest_change(
+                &seq_input["context"],
+                &self.bundle.chain_state.index,
+                run.phase(),
+            ),
             deterministic_failure: None,
         };
         for (index, step) in steps.iter().enumerate() {
@@ -625,7 +629,7 @@ impl Engine {
         // A deterministic dialect check's failure is recorded before any
         // ending is decided, so an early ending passes the same
         // contradiction check the final step does.
-        let phase = run.phase();
+        let phase = self.bundle.chain_state.index.local_phase(run.phase());
         if matches!(at.step.body, StepBody::Dialect { .. })
             && matches!(
                 DialectPhase::parse(phase).map(DialectPhase::is_loop),

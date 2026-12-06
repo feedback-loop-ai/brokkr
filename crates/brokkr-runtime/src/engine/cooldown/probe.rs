@@ -290,7 +290,8 @@ impl Engine {
         wait: &ProviderWait,
         grant: Option<&LiftGrant>,
     ) -> Result<Probe, EngineError> {
-        let picked = self.probe_seat(seat, state.strategy.as_deref());
+        let strategy = state.strategy_for(seat);
+        let picked = self.probe_seat(seat, strategy);
         let candidates = match &picked.form {
             ProbeForm::Single(candidates) => candidates.clone(),
             _ => {
@@ -307,7 +308,7 @@ impl Engine {
             selection.insert(None, candidates[index].clone());
         }
         let hands = self.runtime_hands(&picked.site);
-        let body = probe_body(&picked, state.strategy.as_deref());
+        let body = probe_body(&picked, strategy);
         let admission = self.admit_probe(
             events,
             state,
@@ -363,7 +364,7 @@ impl Engine {
         (wait, member): (&ProviderWait, &str),
         grant: Option<&LiftGrant>,
     ) -> Result<Probe, EngineError> {
-        let picked = self.probe_seat(seat, state.strategy.as_deref());
+        let picked = self.probe_seat(seat, state.strategy_for(seat));
         match &picked.form {
             ProbeForm::Panel(members, aggregate) => {
                 let Some(member_def) = members.iter().find(|candidate| candidate.name == member)
