@@ -39,6 +39,7 @@ mod citations;
 mod paths;
 mod retired;
 mod versions;
+pub(crate) mod workspace_truth;
 
 /// Why a text, or a word in it, cannot be read.
 #[derive(Debug)]

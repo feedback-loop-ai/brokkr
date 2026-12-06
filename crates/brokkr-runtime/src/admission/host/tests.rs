@@ -238,17 +238,73 @@ fn a_provider_or_a_route_written_twice_is_refused_naming_the_key() {
     assert_eq!(refused(&routed), said);
 }
 
-/// Decision 0082 ruling 4: the `forge.host/v1` row names this crate's private
-/// reader, and the reader admits an instance of the version.
+/// Decision 0082 rulings 3 and 4: verify a `forge.host/v*` lifecycle row
+/// against `host::read` — active rows must load, and retired rows must be
+/// refused by the loader.
+fn host_lifecycle_finding(row: &crate::contract_lifecycle::Row, text: &str) -> Option<String> {
+    if row.reader != "load brokkr_runtime::admission::host::read" {
+        return Some(format!(
+            "{}: expected host::read, got {}",
+            row.version, row.reader
+        ));
+    }
+    let admitted = matches!(host_read(text).2, Ok(Hosting::Declared(_)));
+    match (row.is_retired(), admitted) {
+        (true, true) => Some(format!(
+            "{} is {} in versioning.md, but host::read still admits it",
+            row.version, row.state
+        )),
+        (false, false) => Some(format!(
+            "{} is {} in versioning.md, but host::read refused it",
+            row.version, row.state
+        )),
+        _ => None,
+    }
+}
+
+/// Decision 0082 rulings 3 and 4: every `forge.host/v1`..`v5` lifecycle row
+/// binds `host::read` (active rows load, retired rows refuse), and a planted
+/// retired row for a version `host::read` still admits fails naming it.
 #[test]
 fn the_lifecycle_row_names_the_reader_and_a_v1_file_loads() {
+    let v1 = r#"{"schema":"forge.host/v1","providers":{},"floors":[{"place":"temp","floor_bytes":1}],"boxed_builds":{"ceiling":1}}"#;
     let row = crate::contract_lifecycle::row("contracts/host.v1.schema.json");
     assert_eq!(row.version, "forge.host/v1");
-    assert_eq!(row.reader, "load brokkr_runtime::admission::host::read");
-    let host = file_loaded(
-        r#"{"schema":"forge.host/v1","providers":{},"floors":[{"place":"temp","floor_bytes":1}],"boxed_builds":{"ceiling":1}}"#,
+    assert_eq!(host_lifecycle_finding(&row, v1), None);
+    if !row.is_retired() {
+        assert_eq!(file_loaded(v1).providers.len(), 0);
+    }
+
+    for (file, version, extra) in [
+        ("contracts/host.v2.schema.json", "forge.host/v2", ""),
+        ("contracts/host.v3.schema.json", "forge.host/v3", ""),
+        (
+            "contracts/host.v4.schema.json",
+            "forge.host/v4",
+            r#","runs":{"ceiling":1}"#,
+        ),
+        ("contracts/host.v5.schema.json", "forge.host/v5", ""),
+    ] {
+        let row = crate::contract_lifecycle::row(file);
+        assert_eq!(row.version, version);
+        let text = format!(
+            r#"{{"schema":"{version}","providers":{{}},"floors":[{{"place":"temp","floor_bytes":1}}],"boxed_builds":{{"ceiling":1}}{extra}}}"#
+        );
+        assert_eq!(host_lifecycle_finding(&row, &text), None);
+    }
+
+    let retired_v1 = crate::contract_lifecycle::Row {
+        version: "forge.host/v1".to_string(),
+        reader: "load brokkr_runtime::admission::host::read".to_string(),
+        state: "retired (0.18)".to_string(),
+    };
+    assert_eq!(
+        host_lifecycle_finding(&retired_v1, v1),
+        Some(
+            "forge.host/v1 is retired (0.18) in versioning.md, but host::read still admits it"
+                .to_string()
+        )
     );
-    assert_eq!(host.providers.len(), 0);
 }
 
 /// The capacity block every v2 test below reads, with two declared
@@ -865,19 +921,20 @@ fn a_refusals_version_is_its_problems_own() {
 /// reader, and the reader admits an instance of the version.
 #[test]
 fn the_lifecycle_row_names_the_reader_and_a_v2_file_loads() {
+    let v2 = r#"{"schema":"forge.host/v2","providers":{},"floors":[{"place":"temp","floor_bytes":1}],"boxed_builds":{"ceiling":1},"cooldowns":{"default_seconds":10,"max_seconds":60}}"#;
     let row = crate::contract_lifecycle::row("contracts/host.v2.schema.json");
     assert_eq!(row.version, "forge.host/v2");
-    assert_eq!(row.reader, "load brokkr_runtime::admission::host::read");
-    let host = file_loaded(
-        r#"{"schema":"forge.host/v2","providers":{},"floors":[{"place":"temp","floor_bytes":1}],"boxed_builds":{"ceiling":1},"cooldowns":{"default_seconds":10,"max_seconds":60}}"#,
-    );
-    assert_eq!(
-        host.cooldown("dsh", None),
-        Some(Bounds {
-            default_seconds: NonZeroU32::new(10).unwrap(),
-            max_seconds: NonZeroU32::new(60).unwrap(),
-        })
-    );
+    assert_eq!(host_lifecycle_finding(&row, v2), None);
+    if !row.is_retired() {
+        let host = file_loaded(v2);
+        assert_eq!(
+            host.cooldown("dsh", None),
+            Some(Bounds {
+                default_seconds: NonZeroU32::new(10).unwrap(),
+                max_seconds: NonZeroU32::new(60).unwrap(),
+            })
+        );
+    }
 }
 
 /// F1 (decision 0071 ruling 3): a closed host enum is its word. serde's

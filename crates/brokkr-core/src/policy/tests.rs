@@ -1566,3 +1566,47 @@ fn table_direction_is_ordered_and_requires_both_names() {
     assert_eq!(Direction::of(&order, "missing", "review"), None);
     assert_eq!(Direction::of(&order, "review", "missing"), None);
 }
+
+/// Extract the backticked `Known names` from the `blocked_by_in` row of
+/// `docs/guides/recipe-authoring.md`'s condition vocabulary table.
+fn blocked_by_in_guide_names(guide: &str) -> Vec<String> {
+    let (_, after) = guide
+        .split_once("## The condition vocabulary\n")
+        .expect("recipe-authoring.md has condition vocabulary section");
+    let section = after.split("\n## ").next().unwrap_or(after);
+    let line = section
+        .lines()
+        .find(|line| line.starts_with("| `blocked_by_in` |"))
+        .expect("condition vocabulary has a blocked_by_in row");
+    let cell = line
+        .trim_matches('|')
+        .split('|')
+        .nth(2)
+        .expect("three columns")
+        .trim();
+    let mut names = Vec::new();
+    let mut rest = cell;
+    while let Some((_, after_open)) = rest.split_once('`') {
+        let Some((inside, after_close)) = after_open.split_once('`') else {
+            break;
+        };
+        names.push(inside.to_string());
+        rest = after_close;
+    }
+    names
+}
+
+/// Issue #365 / decision 0071 ruling 9: `docs/guides/recipe-authoring.md`'s
+/// `blocked_by_in` row equals `BLOCKERS` both ways — deleting a blocker from
+/// the guide fails without adding a new `pub` item in `brokkr-core`.
+#[test]
+fn blocked_by_in_guide_lists_every_blocker_and_no_other() {
+    let guide = crate::recipe_authoring::GUIDE_TEXT;
+    let expected: Vec<String> = BLOCKERS.iter().map(|s| (*s).to_string()).collect();
+    assert_eq!(blocked_by_in_guide_names(guide), expected);
+
+    // Removal control: deleting `work` from the Known names cell fails equality.
+    let drifted = guide.replacen("`environment`, `work`", "`environment`", 1);
+    assert_ne!(drifted, guide, "control must mutate the blocked_by_in row");
+    assert_ne!(blocked_by_in_guide_names(&drifted), expected);
+}

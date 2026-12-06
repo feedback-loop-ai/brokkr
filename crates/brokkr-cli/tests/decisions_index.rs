@@ -30,7 +30,7 @@ use numbered::{linked_row, numbered_files};
 const ISSUES: &str = "https://github.com/feedback-loop-ai/brokkr/issues/";
 
 /// The registry directory, from the workspace root.
-const DECISIONS: &str = "docs/decisions";
+pub(crate) const DECISIONS: &str = "docs/decisions";
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -68,7 +68,7 @@ impl Status {
         }
     }
 
-    fn parse(word: &str) -> Option<Status> {
+    pub(crate) fn parse(word: &str) -> Option<Status> {
         Status::ALL.into_iter().find(|status| status.word() == word)
     }
 }
@@ -159,7 +159,7 @@ fn decision_number(text: &str) -> Option<u16> {
 /// or supersedes carries the forward key, the decision it acts on carries
 /// the back key, and neither stands without the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Pointer {
+pub(crate) enum Pointer {
     Amends,
     AmendedBy,
     SupersedesInPart,
@@ -245,16 +245,16 @@ enum Marker {
 
 /// One decision file, read.
 #[derive(Debug)]
-struct Decision {
-    number: u16,
-    file: String,
+pub(crate) struct Decision {
+    pub(crate) number: u16,
+    pub(crate) file: String,
     /// The status word as written; the vocabulary check reads it.
-    status: String,
+    pub(crate) status: String,
     built: Option<Built>,
-    pointers: BTreeMap<Pointer, Vec<u16>>,
+    pub(crate) pointers: BTreeMap<Pointer, Vec<u16>>,
     /// The line each marker was read from, counted from 1.
     lines: BTreeMap<Marker, usize>,
-    text: String,
+    pub(crate) text: String,
 }
 
 impl Decision {
@@ -479,7 +479,7 @@ impl fmt::Display for Finding {
 }
 
 /// The lines above a decision's first `## ` heading.
-fn header(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn header(text: &str) -> impl Iterator<Item = &str> {
     text.lines().take_while(|line| !line.starts_with("## "))
 }
 
@@ -717,8 +717,8 @@ fn read_gap((line, at): (&str, usize), findings: &mut Vec<Located>) -> Option<Ga
 }
 
 /// Every decision, the index's rows and gaps, and what reading them found.
-struct Ledger {
-    decisions: Vec<Decision>,
+pub(crate) struct Ledger {
+    pub(crate) decisions: Vec<Decision>,
     rows: Vec<Row>,
     gaps: Vec<Gap>,
     read: Vec<Located>,
@@ -726,7 +726,7 @@ struct Ledger {
 
 impl Ledger {
     /// `files` are `(file name, contents)` for every `NNNN-*.md`.
-    fn parse(mut files: Vec<(String, String)>, readme: &str) -> Ledger {
+    pub(crate) fn parse(mut files: Vec<(String, String)>, readme: &str) -> Ledger {
         files.sort();
         let mut read = Vec::new();
         let decisions = files
@@ -758,13 +758,13 @@ impl Ledger {
         }
     }
 
-    fn read() -> Ledger {
+    pub(crate) fn read() -> Ledger {
         let dir = workspace().join(DECISIONS);
         let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
         Ledger::parse(numbered_files(&dir), &readme)
     }
 
-    fn decision(&self, number: u16) -> Option<&Decision> {
+    pub(crate) fn decision(&self, number: u16) -> Option<&Decision> {
         self.decisions
             .iter()
             .find(|decision| decision.number == number)
