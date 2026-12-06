@@ -141,8 +141,12 @@ pub(super) fn box_environment(
     {
         environment.push(("NPM_CONFIG_CACHE", namespace_path(&npm_cache)));
     }
-    let hints =
-        budget.concurrency_env_hints(|name| environment.iter().any(|(key, _)| *key == name));
+    let hints = budget.concurrency_env_hints(|name| {
+        environment
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| std::ffi::OsString::from(value))
+    });
     environment.extend(hints);
     environment
 }

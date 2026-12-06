@@ -33,15 +33,17 @@ fn spawn_harness_propagates_bounded_concurrency_hints_and_respects_overrides() {
     assert!(child.wait().unwrap().success());
     assert_eq!(stdout, "1|1|1|1");
 
-    // Pre-set RUST_TEST_THREADS and PYTEST_XDIST_AUTO_NUM_WORKERS are preserved
-    // while unset CARGO_BUILD_JOBS is capped.
+    // Pre-set numeric hints above BROKKR_EFFECTIVE_CPUS are clamped down to the
+    // effective budget (never left higher than BROKKR_EFFECTIVE_CPUS), while
+    // non-numeric overrides are preserved and unset hints receive the cap.
     let mut child = spawn_harness(
         &command,
         ".",
         Stdio::null(),
         Stdio::piped(),
         &[
-            ("RUST_TEST_THREADS", "5"),
+            ("RUST_TEST_THREADS", "auto"),
+            ("CARGO_BUILD_JOBS", "5"),
             ("PYTEST_XDIST_AUTO_NUM_WORKERS", "3"),
         ],
         &[],
@@ -55,7 +57,42 @@ fn spawn_harness_propagates_bounded_concurrency_hints_and_respects_overrides() {
         .read_to_string(&mut overridden)
         .unwrap();
     assert!(child.wait().unwrap().success());
-    assert_eq!(overridden, "1|5|1|3");
+    assert_eq!(overridden, "1|auto|1|1");
+}
+
+#[test]
+fn spawned_with_clamps_engine_populated_hints_under_stricter_driver_budget() {
+    let mut env = EnvGuard::lock();
+    // Simulate engine-populated hints for a 4-CPU seat budget.
+    env.set("BROKKR_MAX_CPUS", "4");
+    env.set("BROKKR_EFFECTIVE_CPUS", "4");
+    env.set("RUST_TEST_THREADS", "4");
+    env.set("CARGO_BUILD_JOBS", "4");
+    env.set("PYTEST_XDIST_AUTO_NUM_WORKERS", "4");
+
+    let script = r#"printf '%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS""#;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", script]);
+
+    // Driver detects a stricter 1-CPU budget (e.g. tighter cgroup quota): all
+    // engine-populated hints must clamp down to 1 alongside BROKKR_EFFECTIVE_CPUS.
+    let mut child = spawned_with(
+        cmd,
+        Stdio::null(),
+        Stdio::piped(),
+        |_| CpuBudget::detect(Some(1)),
+        |budget, spawn| budget.with_affinity(spawn),
+    )
+    .unwrap();
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(stdout, "1|1|1|1");
 }
 
 #[cfg(target_os = "linux")]
@@ -140,4 +177,40 @@ fn spawned_with_fails_closed_on_invalid_budget_or_affinity_error() {
         "could not apply CPU budget: could not bind CPU affinity to CPUs 0: EPERM"
     );
     assert!(!marker.exists());
+}
+
+#[test]
+fn spawn_fed_in_model_seat_enforces_max_cpus_hints_and_affinity() {
+    use super::spawn_fed_in;
+
+    let mut env = EnvGuard::lock();
+    env.set("BROKKR_MAX_CPUS", "1");
+    env.set("RUST_TEST_THREADS", "8");
+    env.remove("CARGO_BUILD_JOBS");
+    env.remove("PYTEST_XDIST_AUTO_NUM_WORKERS");
+
+    let script = if cfg!(target_os = "linux") {
+        r#"printf '%s|%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" "$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)""#
+    } else {
+        r#"printf '%s|%s|%s|%s|nonlinux' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS""#
+    };
+    let command = vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
+    let mut fed = spawn_fed_in(&command, "", (".", &[]), &[]).unwrap();
+    let mut stdout = String::new();
+    fed.take_stdout().read_to_string(&mut stdout).unwrap();
+    let (status, _stderr) = fed
+        .conclude(super::FoldDisposition::ObservedOutcome)
+        .unwrap();
+    assert!(status.success());
+
+    let parts: Vec<&str> = stdout.split('|').collect();
+    assert_eq!(parts.len(), 5, "unexpected stdout: {stdout:?}");
+    assert_eq!(&parts[..4], &["1", "1", "1", "1"]);
+    if cfg!(target_os = "linux") {
+        assert!(
+            parts[4].trim().parse::<usize>().is_ok(),
+            "expected model child pinned to 1 Linux CPU, got {:?}",
+            parts[4]
+        );
+    }
 }

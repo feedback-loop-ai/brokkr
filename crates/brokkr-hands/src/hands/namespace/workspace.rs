@@ -383,7 +383,7 @@ impl Boxed {
             .map_err(std::io::Error::other)?
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::hands) fn with_budget_for_test(mut self, budget: CpuBudget) -> Self {
         self.budget = budget;
         self

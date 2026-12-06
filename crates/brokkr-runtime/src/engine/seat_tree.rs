@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use brokkr_hands::hands::{private_dir, Anchor, Existing, HandsSpec, Keyed};
 use brokkr_hands::protected::Unprotected;
+use brokkr_protocol::process::SpawnEnv;
 use brokkr_store::StoreError;
 use thiserror::Error;
 
-use super::{is_exec_dispatch, network_prefix_if, Engine, Unboxed, SEAT_SCRATCH};
+use super::{is_exec_dispatch, network_prefix_if, Engine, SiteSpawn, Unboxed, SEAT_SCRATCH};
 
 /// The two ids one attempt carries: the effect it serves and the attempt id
 /// the engine minted. A parameter object, so [`super::Engine::compose_at`]
@@ -186,16 +187,21 @@ fn unchanged(attempt: &str, anchor: &Anchor, held: [(&Path, OwnedFd); 2]) -> Res
     Ok(())
 }
 
-/// What an unboxed exec dispatch's seat-tree step yielded: the three states
-/// `compose_at` reads, so neither a ready environment nor a refusal is a
-/// bare option.
+/// What an unboxed seat's preparation step yielded: the four states
+/// `compose_at` reads, so neither a ready environment, an inherited overlay,
+/// nor a refusal is a bare option.
 pub(super) enum Made {
-    /// A boxed dispatch, a site with no hands, or no exec dispatch: no row
-    /// and no tree.
+    /// A boxed dispatch, a site with no hands, or an uncapped non-exec seat:
+    /// no row, no tree, and no environment overlay.
     NotUnboxed,
-    /// The row is recorded and the tree made: the environment it starts in.
+    /// The row is recorded and the tree made: the exact environment an unboxed
+    /// exec dispatch starts in.
     Ready(Unboxed),
-    /// The row or the tree was refused: the spawn carries these words.
+    /// An unboxed non-exec (model) seat carrying an inherited environment
+    /// overlay (per-seat `BROKKR_MAX_CPUS` and bounded concurrency hints).
+    InheritedOverlay(BTreeMap<String, String>),
+    /// The row, the tree, or the CPU budget was refused: the spawn carries
+    /// these words.
     Refused(Unready),
 }
 
@@ -204,16 +210,24 @@ impl Made {
     pub(super) fn unboxed(&self) -> Option<&Unboxed> {
         match self {
             Made::Ready(unboxed) => Some(unboxed),
-            Made::NotUnboxed | Made::Refused(_) => None,
+            Made::NotUnboxed | Made::InheritedOverlay(_) | Made::Refused(_) => None,
         }
     }
 
-    /// The refusal, when the row or the tree was refused.
-    pub(super) fn refusal(self) -> Option<Unready> {
-        match self {
-            Made::Refused(refusal) => Some(refusal),
+    /// Apply this step's inherited environment overlay (when any) and refusal
+    /// (outranking later preparation and composition refusals) to `spawn`.
+    pub(super) fn apply(self, unrooted: Option<impl std::fmt::Display>, spawn: &mut SiteSpawn) {
+        let refusal = match self {
+            Made::InheritedOverlay(overlay) => {
+                spawn.env = SpawnEnv::InheritWith(overlay);
+                None
+            }
+            Made::Refused(refusal) => Some(refusal.to_string()),
             Made::NotUnboxed | Made::Ready(_) => None,
-        }
+        };
+        spawn.refusal = refusal
+            .or_else(|| unrooted.map(|unrooted| unrooted.to_string()))
+            .or_else(|| spawn.refusal.take());
     }
 }
 
@@ -336,8 +350,43 @@ pub(super) fn unboxed_with(
     })
 }
 
-/// An unboxed exec dispatch's unboxed facts, or the refusal that keeps its
-/// tree: the one predicate `compose_at` reads, so the decision lives here.
+/// Resolve the inherited environment overlay for an unboxed non-exec (model)
+/// seat with an explicit `hands.max_cpus` cap, failing closed if CPU budget
+/// detection fails.
+pub(super) fn model_cpu_overlay(
+    attempt: &str,
+    spec: &HandsSpec,
+) -> Result<BTreeMap<String, String>, Unready> {
+    model_cpu_overlay_with(
+        attempt,
+        spec,
+        brokkr_hands::hands::cpu::CpuBudget::detect,
+        brokkr_hands::hands::cpu::CpuBudget::inherited_env_overlay,
+    )
+}
+
+pub(super) fn model_cpu_overlay_with(
+    attempt: &str,
+    spec: &HandsSpec,
+    detect_budget: impl FnOnce(
+        Option<usize>,
+    ) -> Result<
+        brokkr_hands::hands::cpu::CpuBudget,
+        brokkr_hands::hands::cpu::CpuBudgetError,
+    >,
+    build_overlay: impl FnOnce(&brokkr_hands::hands::cpu::CpuBudget) -> BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, Unready> {
+    let budget = detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
+        attempt: attempt.to_string(),
+        cause,
+    })?;
+    Ok(build_overlay(&budget))
+}
+
+/// An unboxed seat's preparation facts: an exact environment and seat tree for
+/// an unboxed exec dispatch, an inherited CPU-cap environment overlay for a
+/// non-exec model seat with `hands.max_cpus`, or the typed refusal that stops
+/// the spawn.
 pub(super) fn made(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
@@ -348,6 +397,12 @@ pub(super) fn made(
         Some(spec) if !engine.boundary.is_boxed() && is_exec_dispatch(command) => {
             match unboxed(engine, ids, spec) {
                 Ok(unboxed) => Made::Ready(unboxed),
+                Err(refusal) => Made::Refused(refusal),
+            }
+        }
+        Some(spec) if !engine.boundary.is_boxed() && spec.max_cpus.is_some() => {
+            match model_cpu_overlay(ids.attempt, spec) {
+                Ok(overlay) => Made::InheritedOverlay(overlay),
                 Err(refusal) => Made::Refused(refusal),
             }
         }

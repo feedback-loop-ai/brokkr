@@ -9,7 +9,6 @@
 //! Each attempt owns its whole process tree (#403, `tree`); unproven cleanup
 //! carries unresolved `Cleanup` beside the outcome and parks.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +28,7 @@ use crate::{
 };
 mod attempts;
 mod deadline;
+mod env;
 mod evidence;
 mod launched;
 mod limits;
@@ -46,6 +46,7 @@ pub mod usage;
 use attempts::{Attempt, Unspawned};
 pub use deadline::By;
 use deadline::{Arm, Deadline};
+pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
@@ -78,22 +79,6 @@ pub enum SpawnError {
     /// spawn: nothing was spawned (fix round 0106b1r9, E1).
     #[error("refused to spawn driver {command}: its deadline passed before the fork")]
     Late { command: String },
-}
-
-/// The environment a driver starts in (decision 0046 ruling 4; design
-/// DD18). `Inherit` is the engine's own environment — every model site
-/// under every boundary, because its harness needs the operator's keys,
-/// and every driver before this enum existed. `Exactly` is a composed
-/// table and nothing else: an unboxed exec dispatch under `harness` or
-/// `open` starts from an empty environment holding the box's own
-/// allow-list, so the credentials the environment carried never reach
-/// the script. A named two-variant enum rather than an `Option`, because
-/// a `None` at a spawn site would read as *no environment*, the opposite
-/// of inheriting the engine's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SpawnEnv {
-    Inherit,
-    Exactly(BTreeMap<String, String>),
 }
 
 /// One read of the driver's stdout, as its reader thread hands it over.
@@ -297,9 +282,7 @@ impl DriverProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let SpawnEnv::Exactly(table) = env {
-            builder.env_clear().envs(table);
-        }
+        env.apply(&mut builder);
         // Armed at the fork, under the registry's lock (fix round 0106b1r9).
         let at_fork = || deadline.map_or(Some(None), |arm| arm.at_fork().map(Some));
         let spawned = Attempt::spawn_at(&mut builder, host, at_fork);

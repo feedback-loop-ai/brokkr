@@ -248,11 +248,14 @@ pub brokkr_hands::hands::cpu::CpuBudgetError::Affinity::cpus: alloc::vec::Vec<us
 pub brokkr_hands::hands::cpu::CpuBudgetError::Affinity::source: core::io::error::Error
 pub brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv
 pub brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv::value: alloc::string::String
+pub brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity
+pub brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity::source: core::io::error::Error
 pub struct brokkr_hands::hands::cpu::CpuBudget
 impl brokkr_hands::hands::cpu::CpuBudget
 pub fn brokkr_hands::hands::cpu::CpuBudget::apply_env_to_command(&self, &mut std::process::Command, bool)
 pub fn brokkr_hands::hands::cpu::CpuBudget::apply_to_env_map(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
 pub fn brokkr_hands::hands::cpu::CpuBudget::detect(core::option::Option<usize>) -> core::result::Result<brokkr_hands::hands::cpu::CpuBudget, brokkr_hands::hands::cpu::CpuBudgetError>
+pub fn brokkr_hands::hands::cpu::CpuBudget::inherited_env_overlay(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::cpu::CpuBudget::with_affinity<R>(&self, impl core::ops::function::FnOnce() -> R) -> core::result::Result<R, brokkr_hands::hands::cpu::CpuBudgetError>
 pub mod brokkr_hands::hands::environment
 pub fn brokkr_hands::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)

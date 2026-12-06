@@ -731,6 +731,7 @@ pub fn brokkr_protocol::process::usage::trees_now(&[u32]) -> core::option::Optio
 pub enum brokkr_protocol::process::SpawnEnv
 pub brokkr_protocol::process::SpawnEnv::Exactly(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
 pub brokkr_protocol::process::SpawnEnv::Inherit
+pub brokkr_protocol::process::SpawnEnv::InheritWith(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
 pub enum brokkr_protocol::process::SpawnError
 pub brokkr_protocol::process::SpawnError::EmptyCommand
 pub brokkr_protocol::process::SpawnError::Late

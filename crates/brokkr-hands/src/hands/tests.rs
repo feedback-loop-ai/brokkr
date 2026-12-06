@@ -649,7 +649,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
         let (k, h) = (cargo.display(), home.display());
         let cpu_hints = cpu::CpuBudget::detect(spec.max_cpus)
             .unwrap()
-            .concurrency_env_hints(|_| false)
+            .concurrency_env_hints(|_| None)
             .into_iter()
             .map(|(name, value)| format!("--setenv {name} {value}"))
             .collect::<Vec<_>>()

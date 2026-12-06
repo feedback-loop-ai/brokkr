@@ -784,3 +784,111 @@ fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
     );
     assert_eq!(engine2.store.seat_trees(&engine2.run_id).unwrap().len(), 0);
 }
+
+#[test]
+fn non_exec_model_seat_propagates_max_cpus_under_harness_and_open_boundaries() {
+    use brokkr_protocol::process::{DriverProcess, SpawnEnv};
+
+    let model_cmd = vec![
+        "brokkr".to_string(),
+        "driver".to_string(),
+        "codex".to_string(),
+    ];
+    let capped = HandsSpec {
+        network: true,
+        binds: Vec::new(),
+        max_cpus: Some(1),
+    };
+
+    for boundary in [Boundary::Harness, Boundary::Open] {
+        let (_dir, mut eng) = engine(single_body(model_cmd.clone()));
+        eng.boundary = boundary;
+        eng.network_prefix = Some(false);
+
+        // Uncapped model seat (max_cpus: None) keeps plain SpawnEnv::Inherit.
+        let uncapped_spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&HandsSpec::default()),
+            None,
+            "r.json",
+        );
+        assert_eq!(uncapped_spawn.refusal, None);
+        assert_eq!(uncapped_spawn.env, SpawnEnv::Inherit);
+
+        // Capped model seat (max_cpus: Some(1)) propagates BROKKR_MAX_CPUS and
+        // concurrency hints via SpawnEnv::InheritWith without writing a seat-tree row.
+        let spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&capped),
+            None,
+            "r.json",
+        );
+        assert_eq!(spawn.refusal, None);
+        let SpawnEnv::InheritWith(ref overlay) = spawn.env else {
+            panic!(
+                "expected SpawnEnv::InheritWith for {boundary:?}, got {:?}",
+                spawn.env
+            );
+        };
+        assert_eq!(
+            overlay.get("BROKKR_MAX_CPUS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            overlay.get("BROKKR_EFFECTIVE_CPUS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(eng.store.seat_trees(&eng.run_id).unwrap(), vec![]);
+
+        // End-to-end spawn via DriverProcess: inherited env (CARGO_MANIFEST_DIR) stays
+        // intact while the model driver receives BROKKR_MAX_CPUS=1 and bounded hints.
+        let probe_dir = tempfile::tempdir().unwrap();
+        let out_file = probe_dir.path().join("env.txt");
+        let probe_cmd = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!(
+                r#"printf '%s|%s|%s|%s|%s|%s' "${{CARGO_MANIFEST_DIR:+inherited}}" "$BROKKR_MAX_CPUS" "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" > '{}'"#,
+                out_file.display()
+            ),
+        ];
+        let _report = DriverProcess::spawn(&probe_cmd, probe_dir.path(), None, &spawn.env)
+            .unwrap()
+            .run_attempt("run", "eff", "att", "work", serde_json::json!({}), |_| {});
+        let observed = std::fs::read_to_string(&out_file).unwrap();
+        assert_eq!(observed, "inherited|1|1|1|1|1");
+    }
+
+    // model_cpu_overlay_with fails closed via Unready::CpuBudget on invalid budget.
+    let err = model_cpu_overlay_with(
+        ATTEMPT,
+        &capped,
+        |_| {
+            Err(brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity {
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+            })
+        },
+        |_| unreachable!("overlay must not build on detect error"),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        &err,
+        Unready::CpuBudget {
+            attempt,
+            cause: brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity { source },
+        } if attempt == ATTEMPT && source.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "the CPU budget for attempt '{ATTEMPT}' is invalid: \
+             could not read current Linux CPU affinity mask: EPERM"
+        )
+    );
+}
