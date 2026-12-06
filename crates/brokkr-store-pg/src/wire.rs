@@ -11,7 +11,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use crate::config::PgConfig;
+use crate::config::{
+    is_private_or_local_ip, validate_plaintext_host, PgConfig, ERR_RESOLVED_HOST_NOT_PRIVATE,
+};
 use crate::scram::ScramClient;
 pub(crate) use crate::wire_codec::{checked_wire_len, push_cstr};
 use crate::wire_codec::{
@@ -110,8 +112,22 @@ pub struct PgClient {
 impl PgClient {
     /// Connect to PostgreSQL using `config`, complete startup & authentication,
     /// and wait for `ReadyForQuery`.
+    ///
+    /// Plaintext `postgres://` connections are restricted to local or private
+    /// addresses (decision 0137): `config.host` is checked before resolution
+    /// and every resolved `SocketAddr` is verified before any TCP dial.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        let addrs: Vec<SocketAddr> = config.host_port().to_socket_addrs()?.collect();
+        Self::connect_with_resolver(config, |host_port| {
+            host_port.to_socket_addrs().map(Iterator::collect)
+        })
+    }
+
+    pub(crate) fn connect_with_resolver<F>(config: &PgConfig, resolve: F) -> Result<Self, PgError>
+    where
+        F: FnOnce((&str, u16)) -> std::io::Result<Vec<SocketAddr>>,
+    {
+        validate_plaintext_host(&config.host)?;
+        let addrs = resolve(config.host_port())?;
         let stream = connect_first_reachable(&addrs, &config.host, config.connect_timeout)?;
         stream.set_read_timeout(Some(config.io_timeout))?;
         stream.set_write_timeout(Some(config.io_timeout))?;
@@ -621,11 +637,52 @@ fn require_password(config: &PgConfig) -> Result<&str, PgError> {
         .ok_or_else(|| PgError::Auth("server requested password authentication".into()))
 }
 
+/// Verify that every resolved socket address is in an admitted local or
+/// private range before any TCP dial occurs (decision 0137).
+pub(crate) fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<(), PgError> {
+    for addr in addrs {
+        if !is_private_or_local_ip(addr.ip()) {
+            return Err(PgError::InvalidUrl(ERR_RESOLVED_HOST_NOT_PRIVATE));
+        }
+    }
+    Ok(())
+}
+
+const MAX_DIAGNOSTIC_HOST_BYTES: usize = 128;
+
+fn escape_diagnostic_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn bounded_diagnostic_host(host: &str) -> String {
+    if host.len() <= MAX_DIAGNOSTIC_HOST_BYTES {
+        return escape_diagnostic_controls(host);
+    }
+    let mut end = MAX_DIAGNOSTIC_HOST_BYTES;
+    while !host.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}...(truncated, {} bytes)",
+        escape_diagnostic_controls(&host[..end]),
+        host.len()
+    )
+}
+
 pub(crate) fn connect_first_reachable(
     addrs: &[SocketAddr],
     host: &str,
     timeout: Duration,
 ) -> Result<TcpStream, PgError> {
+    validate_resolved_addrs(addrs)?;
     let mut last_err = None;
     for addr in addrs {
         match TcpStream::connect_timeout(addr, timeout) {
@@ -634,7 +691,10 @@ pub(crate) fn connect_first_reachable(
         }
     }
     Err(last_err.map_or_else(
-        || proto(format!("could not resolve host '{host}'")),
+        || {
+            let shown = bounded_diagnostic_host(host);
+            proto(format!("could not resolve host '{shown}'"))
+        },
         PgError::Io,
     ))
 }

@@ -1,7 +1,11 @@
 //! PostgreSQL connection configuration parsed from `postgres://` URLs.
+//!
+//! Plaintext `postgres://` and `postgresql://` connections are restricted to
+//! local and private hosts (decision 0137); remote and public multi-host
+//! access goes through `https://` `HttpStore` (`#1463`).
 
 use std::fmt;
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use crate::PgError;
@@ -12,6 +16,50 @@ pub const DEFAULT_PORT: u16 = 5432;
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default TCP read/write timeout.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+macro_rules! admitted_ranges_text {
+    () => {
+        "loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local"
+    };
+}
+
+macro_rules! remote_remedy_text {
+    () => {
+        "use a local TLS tunnel/proxy today, or planned https:// HttpStore (#1463) for remote/public access; decision 0137"
+    };
+}
+
+pub(crate) const ERR_HOST_NOT_PRIVATE: &str = concat!(
+    "plaintext postgres:// host must be a local or private address (",
+    admitted_ranges_text!(),
+    "; ",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_RESOLVED_HOST_NOT_PRIVATE: &str = concat!(
+    "plaintext postgres:// host resolved to a non-private address (",
+    admitted_ranges_text!(),
+    "; ",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_SSLMODE_UNSUPPORTED: &str = concat!(
+    "sslmode is not supported: plaintext postgres:// is restricted to local or private hosts (",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_NON_CANONICAL_IPV4: &str =
+    "non-canonical IPv4 host literal is not allowed; use dotted-quad notation (decision 0137)";
+pub(crate) const ERR_HOST_EMPTY_LABEL: &str =
+    "host must not contain an empty label or trailing dot";
+pub(crate) const ERR_INVALID_IPV6_HOST: &str = "invalid IPv6 host literal";
+pub(crate) const ERR_IPV6_ZONE_ESCAPE: &str =
+    "IPv6 zone identifier in URL must be escaped with %25 (RFC 6874)";
+pub(crate) const ERR_IPV6_ZONE_LINK_LOCAL_ONLY: &str =
+    "IPv6 zone identifier is only allowed for link-local (fe80::/10) addresses";
+pub(crate) const ERR_IPV6_ZONE_INVALID: &str = "invalid IPv6 zone identifier";
+pub(crate) const ERR_HOST_PERCENT_OUTSIDE_ZONE: &str =
+    "host must not contain '%' outside a bracketed IPv6 zone";
 
 /// Connection settings for [`crate::PgStore`] and its port adapters.
 #[derive(Clone, PartialEq, Eq)]
@@ -45,7 +93,12 @@ impl PgConfig {
     /// Parse a `postgres://` or `postgresql://` connection URL with
     /// `user[:password]@host[:port]/database` authority and path, refusing
     /// missing components, fragments, invalid percent-escapes, NUL bytes,
-    /// non-IPv6 bracketed hosts, or unknown query parameters.
+    /// non-IPv6 bracketed hosts, non-private/non-local IP literals,
+    /// non-canonical `inet_aton` IPv4 spellings, trailing-dot hosts,
+    /// malformed or non-link-local IPv6 zone identifiers (link-local
+    /// `fe80::/10` accepts RFC 6874 `%25<zone>` decoding to non-empty UTF-8
+    /// without control characters), `sslmode`, or unknown query
+    /// parameters (decision 0137).
     pub fn parse(url: &str) -> Result<Self, PgError> {
         if url.as_bytes().contains(&0) {
             return Err(PgError::InvalidUrl(
@@ -111,7 +164,11 @@ impl PgConfig {
 
     fn formatted_host(&self) -> String {
         if self.host.contains(':') {
-            format!("[{}]", self.host)
+            if let Some((addr, zone)) = self.host.split_once('%') {
+                format!("[{addr}%25{}]", percent_encode_component(zone))
+            } else {
+                format!("[{}]", self.host)
+            }
         } else {
             percent_encode_component(&self.host)
         }
@@ -202,13 +259,134 @@ fn parse_userinfo(userinfo: &str) -> Result<(String, Option<String>), PgError> {
     Ok((user, password))
 }
 
+/// Whether `ip` falls inside an admitted local or private range for plaintext
+/// `postgres://` connections (decision 0137):
+///
+/// - IPv4 loopback (`127.0.0.0/8`), RFC 1918 private (`10/8`, `172.16/12`,
+///   `192.168/16`), RFC 3927 link-local (`169.254/16`), and RFC 6598 shared
+///   address space (`100.64/10`, CGNAT and private overlays such as Tailscale).
+/// - IPv6 loopback (`::1`), RFC 4193 unique-local (`fc00::/7`), and RFC 4291
+///   unicast link-local (`fe80::/10`).
+/// - IPv4-mapped IPv6 (`::ffff:0:0/96`) is unwrapped and checked against the
+///   IPv4 allowlist so public or unspecified IPv4 addresses cannot bypass via
+///   an IPv6 literal.
+///
+/// Unspecified (`0.0.0.0`, `::`), broadcast, multicast, documentation, and
+/// globally routable public addresses are refused.
+pub(crate) fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_or_local_ipv4(v4),
+            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        },
+    }
+}
+
+fn is_private_or_local_ipv4(v4: Ipv4Addr) -> bool {
+    let [first, second, ..] = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || (first == 100 && (64..=127).contains(&second))
+}
+
+// Callers (`validate_plaintext_host`) reject any empty dot-separated label
+// first (pinned by `config_and_wire_refuse_numeric_ipv4_and_trailing_dot_hosts`),
+// so `part` is non-empty here.
+fn is_inet_aton_part(part: &str) -> bool {
+    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        part.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Detect non-canonical `inet_aton` numeric IPv4 spellings (1 to 4 dot-separated
+/// decimal, octal, or `0x`/`0X` hex parts) after canonical `IpAddr` parsing
+/// has already been attempted.
+fn is_numeric_ipv4_spelling(host: &str) -> bool {
+    let mut count = 0usize;
+    for part in host.split('.') {
+        count += 1;
+        if count > 4 || !is_inet_aton_part(part) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_rfc3986_unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+}
+
+fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
+    let v6 = addr_part
+        .parse::<Ipv6Addr>()
+        .map_err(|_| PgError::InvalidUrl(ERR_INVALID_IPV6_HOST))?;
+    if !is_private_or_local_ip(IpAddr::V6(v6)) {
+        return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
+    }
+    if !v6.is_unicast_link_local() {
+        return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_LINK_LOCAL_ONLY));
+    }
+    if zone.is_empty() || zone.chars().any(char::is_control) {
+        return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
+    }
+    Ok(())
+}
+
+/// Validate a plaintext `postgres://` host before DNS resolution or dialing
+/// (decision 0137): refuse empty hosts, trailing dots, non-canonical
+/// `inet_aton` IPv4 spellings, malformed or non-link-local IPv6 zone
+/// identifiers, and any IPv4 or IPv6 literal outside
+/// [`is_private_or_local_ip`]. Hostnames pass here and are checked again on
+/// every resolved `SocketAddr` before any TCP connect.
+pub(crate) fn validate_plaintext_host(host: &str) -> Result<(), PgError> {
+    if host.is_empty() {
+        return Err(PgError::InvalidUrl("host must not be empty"));
+    }
+    if let Some((addr_part, zone)) = host.split_once('%') {
+        return validate_zoned_ipv6(addr_part, zone);
+    }
+    if host.split('.').any(str::is_empty) {
+        return Err(PgError::InvalidUrl(ERR_HOST_EMPTY_LABEL));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_private_or_local_ip(ip) {
+            return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
+        }
+        return Ok(());
+    }
+    if is_numeric_ipv4_spelling(host) {
+        return Err(PgError::InvalidUrl(ERR_NON_CANONICAL_IPV4));
+    }
+    Ok(())
+}
+
+fn parse_bracketed_ipv6_host(bracketed: &str) -> Result<String, PgError> {
+    let host = if let Some((addr_part, after_pct)) = bracketed.split_once('%') {
+        let raw_zone = after_pct
+            .strip_prefix("25")
+            .ok_or(PgError::InvalidUrl(ERR_IPV6_ZONE_ESCAPE))?;
+        let zone = decode_percent(raw_zone, PercentDecodeMode::Ipv6Zone)?;
+        format!("{addr_part}%{zone}")
+    } else {
+        bracketed
+            .parse::<Ipv6Addr>()
+            .map_err(|_| PgError::InvalidUrl(ERR_INVALID_IPV6_HOST))?;
+        bracketed.to_string()
+    };
+    validate_plaintext_host(&host)?;
+    Ok(host)
+}
+
 fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
     if let Some(after_open) = hostport.strip_prefix('[') {
-        let (host, rest) = after_open
+        let (bracketed, rest) = after_open
             .split_once(']')
             .ok_or(PgError::InvalidUrl("unclosed IPv6 host bracket"))?;
-        host.parse::<Ipv6Addr>()
-            .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+        let host = parse_bracketed_ipv6_host(bracketed)?;
         let port = match rest {
             "" => DEFAULT_PORT,
             _ => parse_port(
@@ -216,21 +394,22 @@ fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
                     .ok_or(PgError::InvalidUrl("expected :port after IPv6 host"))?,
             )?,
         };
-        return Ok((host.to_string(), port));
+        return Ok((host, port));
     }
     let (raw_host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (h, parse_port(p)?),
         None => (hostport, DEFAULT_PORT),
     };
     let host = decode_cstr_component(raw_host)?;
-    if host.is_empty() {
-        return Err(PgError::InvalidUrl("host must not be empty"));
-    }
     if host.contains(':') {
         return Err(PgError::InvalidUrl(
             "IPv6 host must be enclosed in brackets",
         ));
     }
+    if host.contains('%') {
+        return Err(PgError::InvalidUrl(ERR_HOST_PERCENT_OUTSIDE_ZONE));
+    }
+    validate_plaintext_host(&host)?;
     Ok((host, port))
 }
 
@@ -261,6 +440,7 @@ fn parse_query_options(
             "connect_timeout" => connect = parse_timeout_secs(val)?,
             "io_timeout" => io = parse_timeout_secs(val)?,
             "search_path" => search_path = Some(validate_search_path(val)?),
+            "sslmode" => return Err(PgError::InvalidUrl(ERR_SSLMODE_UNSUPPORTED)),
             _ => return Err(PgError::InvalidUrl("unsupported query parameter")),
         }
     }
@@ -297,7 +477,7 @@ fn percent_encode_component(raw: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(raw.len());
     for &b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+        if is_rfc3986_unreserved(b) {
             out.push(b as char);
         } else {
             let _ = write!(out, "%{b:02X}");
@@ -306,16 +486,32 @@ fn percent_encode_component(raw: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
+enum PercentDecodeMode {
+    Component,
+    Ipv6Zone,
+}
+
 fn decode_cstr_component(raw: &str) -> Result<String, PgError> {
+    decode_percent(raw, PercentDecodeMode::Component)
+}
+
+fn decode_percent(raw: &str, mode: PercentDecodeMode) -> Result<String, PgError> {
+    let (hex_err, unreserved_only) = match mode {
+        PercentDecodeMode::Component => ("invalid percent-encoding", false),
+        PercentDecodeMode::Ipv6Zone => (ERR_IPV6_ZONE_INVALID, true),
+    };
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hi = hex_nibble(bytes.get(i + 1).copied())?;
-            let lo = hex_nibble(bytes.get(i + 2).copied())?;
+            let hi = hex_nibble(bytes.get(i + 1).copied(), hex_err)?;
+            let lo = hex_nibble(bytes.get(i + 2).copied(), hex_err)?;
             out.push((hi << 4) | lo);
             i += 3;
+        } else if unreserved_only && !is_rfc3986_unreserved(bytes[i]) {
+            return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
         } else {
             out.push(bytes[i]);
             i += 1;
@@ -329,11 +525,11 @@ fn decode_cstr_component(raw: &str) -> Result<String, PgError> {
     String::from_utf8(out).map_err(|_| PgError::InvalidUrl("invalid UTF-8 in percent-escape"))
 }
 
-fn hex_nibble(byte: Option<u8>) -> Result<u8, PgError> {
+fn hex_nibble(byte: Option<u8>, err: &'static str) -> Result<u8, PgError> {
     match byte {
         Some(b'0'..=b'9') => Ok(byte.unwrap() - b'0'),
         Some(b'a'..=b'f') => Ok(byte.unwrap() - b'a' + 10),
         Some(b'A'..=b'F') => Ok(byte.unwrap() - b'A' + 10),
-        _ => Err(PgError::InvalidUrl("invalid percent-encoding")),
+        _ => Err(PgError::InvalidUrl(err)),
     }
 }
