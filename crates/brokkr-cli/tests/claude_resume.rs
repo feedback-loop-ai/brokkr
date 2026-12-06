@@ -188,16 +188,11 @@ fn fake_versioned_claude(root: &Path) -> PathBuf {
     let script = format!(
         r#"#!/bin/sh
 set -eu
-LC_ALL=C
-export LC_ALL
 if [ "${{1:-}}" = "--version" ]; then
   printf '%s (Claude Code)\n' '{ver}'
   exit 0
 fi
-case "$0" in
-  */*) root_dir=${{0%/*}}; root_dir=${{root_dir:-/}} ;;
-  *) root_dir=. ;;
-esac
+root_dir=${{0%/*}}
 count_file="$root_dir/call.count"
 n=0
 if [ -f "$count_file" ]; then
@@ -206,34 +201,21 @@ fi
 n=$((n + 1))
 printf '%s' "$n" > "$count_file"
 printf '%s\n' "$@" > "$root_dir/argv-$n.log"
-prompt=$(cat; printf x)
-prompt=${{prompt%x}}
-nl='
-'
-slash=/
-[ "$root_dir" = / ] && slash=""
-buf="${{nl}}${{prompt}}${{nl}}"
-prefix="${{nl}}    ${{root_dir}}${{slash}}"
-target=""
-while :; do
-  case "$buf" in
-    *"$prefix"*)
-      rest=${{buf#*"$prefix"}}
-      cand=${{rest%%"${{nl}}"*}}
-      case "$cand" in
-        *.json)
-          target="${{root_dir}}${{slash}}${{cand}}"
-          break
-          ;;
-      esac
-      buf="${{nl}}${{rest}}"
-      ;;
-    *)
-      break
-      ;;
-  esac
-done
-[ -n "$target" ] || {{ printf 'missing result target in prompt\n' >&2; exit 2; }}
+prompt=$(cat)
+before='to exactly this file:
+
+    '
+after='
+
+with the shape:'
+case "$prompt" in
+  *"$before"*) rest=${{prompt##*"$before"}} ;;
+  *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
+esac
+case "$rest" in
+  /*"$after"*) target=${{rest%%"$after"*}} ;;
+  *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
+esac
 case "$n" in
   1)
     mkdir -p "$HOME/.claude/projects/repo"
@@ -524,8 +506,10 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     };
     let quoted_root = base.join(dir_name);
     let target = quoted_root.join("result.json");
+    let realms_decoy = quoted_root.join("realms.json");
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
+    write(&realms_decoy, b"untouched\n");
     let bin = fake_versioned_claude(&quoted_root);
     let run_fake = |prompt: &[u8]| {
         let mut child = Command::new("/bin/sh")
@@ -534,8 +518,6 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
             .envs([
                 ("HOME", fake_home.as_os_str()),
                 ("PATH", OsStr::new("/usr/bin:/bin")),
-                ("LANG", OsStr::new("C.UTF-8")),
-                ("LC_ALL", OsStr::new("C.UTF-8")),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -547,15 +529,18 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         child.wait_with_output().expect("wait fake claude")
     };
 
-    let mut decoys = Vec::new();
-    decoys.extend_from_slice(b"Read bundle.json\n    /other/decoy.json\n    ");
-    decoys.extend_from_slice(quoted_root.as_os_str().as_bytes());
-    decoys.extend_from_slice(b"/not-a-result\n");
-
-    let mut prompt = decoys.clone();
-    prompt.extend_from_slice(b"    ");
-    prompt.extend_from_slice(target.as_os_str().as_bytes());
-    prompt.extend_from_slice(b"\n    /later/other.json\n");
+    let before = b"to exactly this file:\n\n    ";
+    let after = b"\n\nwith the shape:\n";
+    let footer = |path: &Path| [before.as_slice(), path.as_os_str().as_bytes(), after].concat();
+    let prompt = [
+        b"Read realms:\n    ".as_slice(),
+        realms_decoy.as_os_str().as_bytes(),
+        b"\n",
+        &footer(&realms_decoy),
+        &footer(&target),
+        after,
+    ]
+    .concat();
 
     let out = run_fake(&prompt);
     assert!(
@@ -575,11 +560,22 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         serde_json::from_str::<Value>(&std::fs::read_to_string(&target).unwrap()).unwrap(),
         json!({"result": "complete", "notes": "visit 1 done"})
     );
+    assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
 
-    let bad = run_fake(&decoys);
-    assert_eq!(bad.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8_lossy(&bad.stderr),
-        "missing result target in prompt\n"
-    );
+    let decoy = quoted_root.join("decoy.json");
+    let dangling = quoted_root.join("dangling.json");
+    let missing_before = [decoy.as_os_str().as_bytes(), after].concat();
+    let missing_after = [before.as_slice(), dangling.as_os_str().as_bytes(), b"\n"].concat();
+    let empty_target = [before.as_slice(), after].concat();
+    for bad_prompt in [
+        missing_before.as_slice(),
+        missing_after.as_slice(),
+        empty_target.as_slice(),
+    ] {
+        let bad = run_fake(bad_prompt);
+        assert_eq!(bad.status.code(), Some(2));
+        assert_eq!(bad.stderr, b"missing result target in prompt\n");
+    }
+    assert!(!decoy.exists());
+    assert!(!dangling.exists());
 }
