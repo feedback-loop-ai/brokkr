@@ -686,3 +686,16 @@ Alternatives weighed, each rejected on evidence rather than taste:
   the route overlay a DSH adapter's route declares by path and SHA-256 in
   the adapter's own data (#1052). The earlier note's text is preserved
   rather than rewritten.
+- **2026-12-06 — per-model route overlays on one measured route (#1588).**
+  The operator ruled that a measured route may carry several models, each
+  once qualified, with its own one-model overlay file. A DSH adapter's
+  object route entry therefore takes `egress` and either the single
+  route-wide `overlay` (unchanged) or a non-empty per-model `overlays`
+  object keyed by plain model id (the concrete pin after the route's
+  leading segment), each entry checked by the same path, byte-bound and
+  SHA-256 rules. A seat hiring a model on an `overlays` route composes and
+  binds that model's entry; hiring a model with no entry refuses at
+  composition rather than starting without a `--patch` or borrowing
+  another model's entry. One overlay file still names one model, and the
+  driver's closed reader and measured routes do not change. This note is
+  appended; earlier notes are preserved rather than rewritten.

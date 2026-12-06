@@ -131,6 +131,13 @@ fn every_lowering_refusal_reads_as_it_always_has() {
              exactly and refused rather than run unrestricted, until decision 0065 slice \
              one's lowering proves its delivery (design D5.3)",
         ),
+        (
+            CapabilityGap::RouteOverlayMissing {
+                route: "dashscope".to_string(),
+                model: "glm-5.4".to_string(),
+            },
+            "route 'dashscope' declares per-model overlays and has no entry for 'glm-5.4'",
+        ),
     ] {
         assert_eq!(gap.to_string(), expected);
     }

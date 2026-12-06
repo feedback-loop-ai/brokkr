@@ -348,29 +348,73 @@ overlay:
 }
 ```
 
+When one measured route carries several models, each with its own
+one-model overlay file, the object form may declare per-model `overlays`
+instead of a single `overlay`:
+
+```json
+{
+  "routes": {
+    "dashscope": {
+      "egress": "uncontracted",
+      "overlays": {
+        "glm-5.4": {
+          "file": "overlays/dashscope-glm-5.4.yml",
+          "sha256": "<64 lowercase hexadecimal characters>"
+        },
+        "qwen3.8-max": {
+          "file": "overlays/dashscope-qwen3.8-max.yml",
+          "sha256": "<64 lowercase hexadecimal characters>"
+        }
+      }
+    }
+  }
+}
+```
+
+An object route entry carries `egress` and exactly one of `overlay` or
+`overlays`. Under `overlays`, each key is the model's id on that route —
+the concrete pin after the route's own leading segment (`dashscope/glm-5.4`
+on route `dashscope` has the key `glm-5.4`) — and must be a plain model id
+(1 to 80 characters, starting with an ASCII letter or digit, followed by
+ASCII letters, digits, `.`, `_` or `-`). A route name stays what the
+driver measured: per-model `overlays` lets one measured route carry
+multiple models without inventing new route names, and each overlay file
+still names one model (the pinned id).
+
 `file` is relative to the adapter file's own directory, may hold no `..`
 component, and must resolve — through symlinks — inside that directory to
 a regular file within the route overlay's byte bound. `sha256` must be
 exactly 64 lowercase hexadecimal characters and equal the file's digest.
 Only an adapter whose driver admits a route overlay may declare one: `dsh`
-today. Load refuses, naming the adapter, the route and the field and never
-the value: an unknown route or overlay key; a missing `egress`, `overlay`,
-`file` or `sha256`; an overlay that is not an object; an absolute or `..`
-path; a path that resolves through a symlink outside the adapter's
-directory; a missing file or one naming a directory; an over-bound file; a
-malformed digest or one that differs from the file's; and any adapter
-dispatching a driver other than `dsh`.
+today. Load refuses, naming the adapter, the route and the field (and the
+plain model key for an entry under `overlays`) and never a path, a digest,
+a file's content or an invalid key: an unknown route or overlay key; a
+missing `egress`, `overlay`, `file` or `sha256`; both `overlay` and
+`overlays` on the same route; an `overlay` or `overlays` that is not an
+object; an empty `overlays` object; a key under `overlays` that is empty
+or not a plain model id; an absolute or `..` path; a path that resolves
+through a symlink outside the adapter's directory; a missing file or one
+naming a directory; an over-bound file; a malformed digest or one that
+differs from the file's; and any adapter dispatching a driver other than
+`dsh`.
 
-The engine composes the declared route's overlay as one `--patch` on a
-seat whose concrete model resolves through that route, spelled relative
-to the run's working directory, and binds it to the declared digest. The
-driver still reads the file once, requires digest equality, validates the
-closed grammar and checks the pinned provider. The library must sit
-inside the run's tree: a declared file outside the working directory
-binds nothing, and the driver refuses the start with `PatchUnbound`
-rather than running without the overlay it was told to carry. A seat
-composed with both a declared overlay and an authored `--patch` refuses at
-compile, naming both; no precedence is invented.
+The engine composes the declared route's overlay (the single `overlay`, or
+the hired model id's entry under `overlays`) as one `--patch` on a seat
+whose concrete model resolves through that route, spelled relative to the
+run's working directory, and binds it to the declared digest. Because an
+adapter's `models` is a catalogue, an alias on a route with `overlays` may
+have no entry there and the adapter still loads; however, any seat that
+hires such a model (anywhere in its model chain, primary or fallback) is
+refused where it is composed, naming the adapter, the route and the model,
+and never composes without a `--patch` or borrows another model's entry.
+The driver still reads the file once, requires digest equality, validates
+the closed grammar and checks the pinned provider and pinned model. The
+library must sit inside the run's tree: a declared file outside the
+working directory binds nothing, and the driver refuses the start with
+`PatchUnbound` rather than running without the overlay it was told to
+carry. A seat composed with both a declared overlay and an authored
+`--patch` refuses at compile, naming both; no precedence is invented.
 
 ### The alias catalogue
 

@@ -11,7 +11,7 @@ use super::{
     capability_gap, declared_permissions, declared_template, driver_template, lower_allow,
     native_alias, route_is_effortless, Adapter, Adapters, Agent, Availability, BoundaryFragments,
     CapabilityGap, ChainEntry, Composition, DeclaredDialect, DeclaredRouteOverlay, HarnessHands,
-    Intent, Lowering, Presence, ResolveError, ServingInputs,
+    Intent, Lowering, Presence, ResolveError, RouteOverlayLookup, ServingInputs,
 };
 
 /// Compose one candidate, or refuse. A lookup and a join: there is no
@@ -244,6 +244,36 @@ pub(super) fn tool_application(
     Ok(application)
 }
 
+/// Resolve a route's overlay lookup before composing: a route with per-model
+/// `overlays` and no entry for this model id refuses here rather than composing
+/// without a `--patch` (#1588).
+fn compose_entry(
+    agent: &Agent,
+    adapter: &Adapter,
+    model: &str,
+    concrete: &str,
+    boundary: brokkr_core::realms::Boundary,
+    overlay: RouteOverlayLookup<'_, '_>,
+    workdir: &Path,
+) -> Result<Composition, ResolveError> {
+    let declared = match overlay {
+        RouteOverlayLookup::None => None,
+        RouteOverlayLookup::Declared(overlay) => Some(overlay),
+        RouteOverlayLookup::MissingModel { route, model: id } => {
+            return Err(capability_gap(
+                agent,
+                adapter,
+                model,
+                CapabilityGap::RouteOverlayMissing {
+                    route: route.to_string(),
+                    model: id.to_string(),
+                },
+            ));
+        }
+    };
+    compose(agent, adapter, model, concrete, boundary, declared, workdir)
+}
+
 pub(super) fn entry_for(
     agent: &Agent,
     adapters: &Adapters,
@@ -269,17 +299,18 @@ pub(super) fn entry_for(
         };
     };
     let presence = availability.presence(&adapter.provider);
-    let route_overlay = adapters.route_overlay(&adapter.provider, concrete);
+    let overlay_lookup = adapters.route_overlay_lookup(&adapter.provider, concrete);
+    let route_overlay = overlay_lookup.declared();
     let route_credential = super::route_credential::for_adapter(adapter, concrete);
     // The flat fields are projections of the composition, never a second
     // derivation beside it; a refused entry keeps only its typed intent.
-    let (argv, effort, hands_fragment, gap, lowering) = match compose(
+    let (argv, effort, hands_fragment, gap, lowering) = match compose_entry(
         agent,
         adapter,
         model,
         concrete,
         boundary,
-        route_overlay,
+        overlay_lookup,
         workdir,
     ) {
         Ok(composition) => (
