@@ -35,6 +35,7 @@ mod gpt_flash_shape;
 mod inline_resume;
 mod landing_shape;
 mod library_data;
+mod loopback_boundary;
 mod node_recipe_gates;
 mod portable_fast;
 mod preflight_shape;
