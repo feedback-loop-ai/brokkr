@@ -8,7 +8,11 @@ use std::process::{Command, Stdio};
 use crate::env_guard::EnvGuard;
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 
-use super::{run_with_cpu_budget, spawn_harness, Unstarted};
+use super::cpu::{budgeted_output_with, budgeted_succeeds_with};
+use super::{
+    budgeted_output, budgeted_succeeds, observed_version_with, run_with_cpu_budget, spawn_harness,
+    Unstarted,
+};
 
 #[test]
 fn spawn_harness_propagates_bounded_concurrency_hints_and_respects_overrides() {
@@ -254,7 +258,9 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
         parts[4]
     );
 
-    // Invalid BROKKR_MAX_CPUS fails closed in observed_version_in without running the probe.
+    // Invalid budget or affinity failure fails closed in observed_version_with
+    // without mutating process-global BROKKR_MAX_CPUS to an invalid value and
+    // without running the probe child.
     let marker = dir.path().join("probe_must_not_run");
     env.set("MARKER", &marker);
     let marker_cmd = vec![
@@ -262,11 +268,136 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
         "-c".to_string(),
         r#"touch "$MARKER"; printf 'codex-cli 0.153.4\n'"#.to_string(),
     ];
-    env.set("BROKKR_MAX_CPUS", "0");
-    assert_eq!(observed_version_in(&marker_cmd, ".", &[]), None);
+    assert_eq!(
+        observed_version_with(
+            &marker_cmd,
+            ".",
+            &[],
+            |_| Err(CpuBudgetError::InvalidMaxCpusEnv {
+                value: "0".to_string(),
+            }),
+            |budget, spawn| budget.with_affinity(spawn),
+        ),
+        None
+    );
+    assert!(!marker.exists());
+    assert_eq!(
+        observed_version_with(
+            &marker_cmd,
+            ".",
+            &[],
+            |_| CpuBudget::detect(Some(1)),
+            |_, _| Err(CpuBudgetError::Affinity {
+                cpus: vec![0],
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+            }),
+        ),
+        None
+    );
     assert!(!marker.exists());
 
     // Affinity narrowing failure on spawned::output fails closed without running child.
-    env.set("BROKKR_MAX_CPUS", "1");
     assert_affinity_refusal_blocks(&marker, crate::process::spawned::output);
+}
+
+#[test]
+fn budgeted_output_and_succeeds_enforce_cpu_budget_and_fail_closed() {
+    let mut env = EnvGuard::lock();
+    env.set("BROKKR_MAX_CPUS", "1");
+    env.set("RUST_TEST_THREADS", "8");
+    env.remove("CARGO_BUILD_JOBS");
+    env.remove("PYTEST_XDIST_AUTO_NUM_WORKERS");
+
+    let script = if cfg!(target_os = "linux") {
+        r#"printf '%s|%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" "$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)""#
+    } else {
+        r#"printf '%s|%s|%s|%s|nonlinux' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS""#
+    };
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", script]);
+    let out = budgeted_output(&mut cmd).unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let parts: Vec<&str> = stdout.split('|').collect();
+    assert_eq!(parts.len(), 5, "unexpected stdout: {stdout:?}");
+    assert_eq!(&parts[..4], &["1", "1", "1", "1"]);
+    if cfg!(target_os = "linux") {
+        assert!(
+            parts[4].trim().parse::<usize>().is_ok(),
+            "expected budgeted_output pinned to 1 Linux CPU, got {:?}",
+            parts[4]
+        );
+    }
+
+    // budgeted_succeeds returns true on success and false on nonzero exit.
+    let mut ok_cmd = Command::new("/bin/sh");
+    ok_cmd.args(["-c", "exit 0"]);
+    assert!(budgeted_succeeds(&mut ok_cmd));
+    let mut fail_cmd = Command::new("/bin/sh");
+    fail_cmd.args(["-c", "exit 1"]);
+    assert!(!budgeted_succeeds(&mut fail_cmd));
+
+    // Both doors fail closed without running the child on budget or affinity errors.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("must_not_run");
+    let mut blocked_out = Command::new("/bin/sh");
+    blocked_out
+        .args(["-c", r#"touch "$MARKER""#])
+        .env("MARKER", &marker);
+    let io_err = budgeted_output_with(
+        &mut blocked_out,
+        |_| {
+            Err(CpuBudgetError::InvalidMaxCpusEnv {
+                value: "0".to_string(),
+            })
+        },
+        |budget, spawn| budget.with_affinity(spawn),
+    )
+    .unwrap_err();
+    assert_eq!(
+        io_err.to_string(),
+        "BROKKR_MAX_CPUS must be an integer >= 1, got '0'"
+    );
+    assert!(!marker.exists());
+
+    let mut blocked_ok = Command::new("/bin/sh");
+    blocked_ok
+        .args(["-c", r#"touch "$MARKER""#])
+        .env("MARKER", &marker);
+    assert!(!budgeted_succeeds_with(
+        &mut blocked_ok,
+        |_| CpuBudget::detect(Some(1)),
+        |_, _| Err(CpuBudgetError::Affinity {
+            cpus: vec![0],
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+        }),
+    ));
+    assert!(!marker.exists());
+
+    // End-to-end probe caller (`dsh_sandbox::bwrap_usable`) narrows Linux CPU
+    // affinity and clamps BROKKR_EFFECTIVE_CPUS under BROKKR_MAX_CPUS=1.
+    #[cfg(target_os = "linux")]
+    {
+        let probe = crate::executable::install(
+            dir.path(),
+            "fake-bwrap",
+            r#"#!/bin/sh
+[ "$BROKKR_EFFECTIVE_CPUS" = "1" ] || exit 2
+cpus=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)
+case "$cpus" in
+  ''|*[!0-9]*) exit 3 ;;
+  *) printf -- "- id: timer\n  name: '@deepseek-ai/cordis-plugin-timer'\n"; exit 0 ;;
+esac
+"#,
+        );
+        assert!(crate::dsh_sandbox::bwrap_usable(&probe));
+        assert_eq!(
+            crate::adapters::dsh_hands::composition_gate(
+                Command::new(&probe),
+                crate::adapters::dsh_hands::Release::V0_2_2,
+                crate::adapters::dsh_hands::Mode::ReadOnly,
+            ),
+            Err(crate::adapters::dsh_hands::Composition::NoHands)
+        );
+    }
 }

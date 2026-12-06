@@ -489,7 +489,7 @@ pub(crate) fn composition_gate(
     release: Release,
     mode: Mode,
 ) -> Result<(), Composition> {
-    composition::composed_with(command, release, mode, crate::process::spawned::output)
+    composition::composed_with(command, release, mode, super::spawn::budgeted_output)
 }
 
 /// dsh's startup outcome, classified once from the RAW captured stderr

@@ -806,6 +806,12 @@ fn model_seat_fixture(boundary: Boundary) -> (tempfile::TempDir, Engine, Vec<Str
 fn non_exec_model_seat_propagates_max_cpus_under_harness_and_open_boundaries() {
     use brokkr_protocol::process::{DriverProcess, SpawnEnv};
 
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.remove("BROKKR_MAX_CPUS");
+    env.remove("RUST_TEST_THREADS");
+    env.remove("CARGO_BUILD_JOBS");
+    env.remove("PYTEST_XDIST_AUTO_NUM_WORKERS");
+
     for boundary in [Boundary::Harness, Boundary::Open] {
         let (_dir, mut eng, model_cmd, capped) = model_seat_fixture(boundary);
 

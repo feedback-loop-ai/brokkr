@@ -9,8 +9,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use thiserror::Error;
 
+mod cpu;
 #[cfg(test)]
 mod cpu_tests;
+
+use cpu::{budget_with_affinity, budgeted_output_with, run_with_cpu_budget};
+pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
@@ -151,28 +155,6 @@ impl FoldDisposition {
     }
 }
 
-fn budget_with_affinity<T>(
-    budget: &CpuBudget,
-    spawn: &mut dyn FnMut() -> std::io::Result<T>,
-) -> Result<std::io::Result<T>, CpuBudgetError> {
-    budget.with_affinity(spawn)
-}
-
-fn run_with_cpu_budget<T>(
-    mut builder: Command,
-    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
-    with_affinity: impl FnOnce(
-        &CpuBudget,
-        &mut dyn FnMut() -> std::io::Result<T>,
-    ) -> Result<std::io::Result<T>, CpuBudgetError>,
-    mut run: impl FnMut(&mut Command) -> std::io::Result<T>,
-) -> Result<T, Unstarted> {
-    let budget = detect(None)?;
-    budget.apply_env_to_command(&mut builder, true);
-    let mut run_spawn = || run(&mut builder);
-    with_affinity(&budget, &mut run_spawn)?.map_err(Unstarted::Spawn)
-}
-
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
 fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
@@ -237,7 +219,7 @@ pub(super) fn harness_command_in(
 /// Ask a harness binary for its version through the same command builder
 /// ([`harness_command_in`], applying [`super::mcp::unbind`] and `env` with no
 /// bound secrets) and the same CPU-budgeted, affinity-narrowed registered child
-/// handling (`process::spawned::output` through [`run_with_cpu_budget`]) as
+/// handling (`process::spawned::output` through [`budgeted_output_with`]) as
 /// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
 /// 0056 ruling 5, #1227, #1572).
 pub(super) fn observed_version_in(
@@ -245,15 +227,31 @@ pub(super) fn observed_version_in(
     workdir: &str,
     env: &[(&str, &str)],
 ) -> Option<String> {
+    observed_version_with(
+        command,
+        workdir,
+        env,
+        CpuBudget::detect,
+        budget_with_affinity,
+    )
+}
+
+/// Closure seam for [`observed_version_in`] accepting CPU-budget detection and
+/// affinity hooks so fail-closed refusal tests need not mutate process-global
+/// `BROKKR_MAX_CPUS` to an invalid value.
+pub(super) fn observed_version_with(
+    command: &[String],
+    workdir: &str,
+    env: &[(&str, &str)],
+    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
+    with_affinity: impl FnOnce(
+        &CpuBudget,
+        &mut dyn FnMut() -> std::io::Result<std::process::Output>,
+    ) -> Result<std::io::Result<std::process::Output>, CpuBudgetError>,
+) -> Option<String> {
     let output = lost::observing(|| {
-        let builder = harness_command_in(command, workdir, env, &[]).ok()?;
-        run_with_cpu_budget(
-            builder,
-            CpuBudget::detect,
-            budget_with_affinity,
-            crate::process::spawned::output,
-        )
-        .ok()
+        let mut builder = harness_command_in(command, workdir, env, &[]).ok()?;
+        budgeted_output_with(&mut builder, detect, with_affinity).ok()
     })?;
     if !output.status.success() {
         return None;

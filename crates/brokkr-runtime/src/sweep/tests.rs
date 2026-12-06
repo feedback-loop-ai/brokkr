@@ -7,8 +7,6 @@
 //! filesystem, a partial removal records nothing, an absent path closes, and
 //! the hands half records what the reaper removed and names what it kept.
 
-#[path = "../../../../tests/support/env_guard.rs"]
-mod env_guard;
 mod gone;
 mod reaped;
 mod rooted;
@@ -27,7 +25,7 @@ use brokkr_store::{Store, Swept as Closed};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use env_guard::EnvGuard;
+use crate::env_guard::EnvGuard;
 
 use super::*;
 use crate::engine::{Cause, Named};

@@ -75,25 +75,22 @@ fn cgroup_v2_path_mountinfo_and_hierarchy_walk_preserve_spaces_and_mount_root() 
         Some(Path::new("/kubepods/pod1"))
     );
     assert_eq!(parse_cgroup_v2_path(b"12:pids:/v1-only\n"), None);
-    // Strip only \r/\n; preserve legal trailing spaces and non-UTF-8 bytes.
+    // `/proc/self/cgroup` is LF-only; preserve exact path bytes including
+    // legal trailing spaces, `\r`, and non-UTF-8 bytes.
     assert_eq!(
         parse_cgroup_v2_path(b"0::/tenant/job \n"),
         Some(Path::new("/tenant/job "))
     );
     assert_eq!(
-        parse_cgroup_v2_path(b"0::/tenant/job \r\n"),
-        Some(Path::new("/tenant/job "))
-    );
-    assert_eq!(
-        parse_cgroup_v2_path(b"0::/tenant/job \r\r\n"),
-        Some(Path::new("/tenant/job "))
+        parse_cgroup_v2_path(b"0::/tenant/job\r\n"),
+        Some(Path::new("/tenant/job\r"))
     );
     assert_eq!(
         parse_cgroup_v2_path(b"12:pids:/bad-\xff\n0::/tenant/job\n"),
         Some(Path::new("/tenant/job"))
     );
     assert_eq!(
-        parse_cgroup_v2_path(b"0::/tenant\xff/job \r\n"),
+        parse_cgroup_v2_path(b"0::/tenant\xff/job \n"),
         Some(Path::new(OsStr::from_bytes(b"/tenant\xff/job ")))
     );
 
@@ -209,6 +206,14 @@ fn resolve_cgroup_cpu_max_paths_walks_every_matching_cgroup2_mount() {
             PathBuf::from("/cg/tenant/cpu.max"),
             PathBuf::from("/cg/cpu.max"),
         ]
+    );
+    assert_eq!(
+        resolve_cgroup_cpu_max_paths(
+            root,
+            Path::new(OsStr::from_bytes(b"/tenant/job-\xff")),
+            None,
+        )[0],
+        PathBuf::from(OsStr::from_bytes(b"/sys/fs/cgroup/tenant/job-\xff/cpu.max"))
     );
 }
 
@@ -327,8 +332,34 @@ fn mountinfo_non_utf8_unrelated_mount_does_not_drop_capped_cgroup_v2_ancestor() 
         read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_nonutf8_v1, &proc_mi),
         Some(2)
     );
+    // A cgroup v2 leaf whose name ends in `\r` must keep its trailing CR so
+    // its own tighter `cpu.max` (1 CPU vs ancestor 2 CPUs) is read verbatim.
+    let cr_leaf = tenant_dir.join("job\r");
+    std::fs::create_dir_all(&cr_leaf).unwrap();
+    std::fs::write(cr_leaf.join("cpu.max"), "100000 100000\n").unwrap();
+    let proc_cg_cr = dir.path().join("proc_cgroup_cr");
+    std::fs::write(&proc_cg_cr, b"0::/tenant/job\r\n").unwrap();
+    assert_eq!(
+        read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_cr, &proc_mi),
+        Some(1)
+    );
+
+    // Non-UTF-8 bytes in the cgroup v2 leaf name itself: on Linux (where raw
+    // non-UTF-8 directory entries are valid), bind the leaf's own tighter
+    // `cpu.max` (1 CPU vs ancestor 2 CPUs) so lossy UTF-8 conversion fails.
     let proc_cg_nonutf8_v2 = dir.path().join("proc_cgroup_nonutf8_v2");
     std::fs::write(&proc_cg_nonutf8_v2, b"0::/tenant/job-\xff\n").unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let nonutf8_leaf = tenant_dir.join(OsStr::from_bytes(b"job-\xff"));
+        std::fs::create_dir_all(&nonutf8_leaf).unwrap();
+        std::fs::write(nonutf8_leaf.join("cpu.max"), "100000 100000\n").unwrap();
+        assert_eq!(
+            read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_nonutf8_v2, &proc_mi),
+            Some(1)
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(
         read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_nonutf8_v2, &proc_mi),
         Some(2)

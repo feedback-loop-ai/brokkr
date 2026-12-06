@@ -362,20 +362,16 @@ pub(crate) fn parse_cpu_max(content: &str) -> Option<usize> {
 }
 
 /// Extract the unified cgroup v2 relative path from Linux `/proc/self/cgroup`
-/// raw bytes (the line prefixed by `b"0::"`), stripping only `\r`/`\n` so legal
-/// trailing spaces and non-UTF-8 bytes in cgroup directory names are preserved
-/// and an unrelated non-UTF-8 line never discards the cgroup v2 quota.
+/// raw bytes (the LF-terminated line prefixed by `b"0::"`), preserving exact
+/// path bytes — including trailing spaces, `\r`, and non-UTF-8 bytes — so an
+/// unrelated non-UTF-8 line or unusual leaf name never discards the cgroup v2
+/// quota.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_cgroup_v2_path(proc_cgroup: &[u8]) -> Option<&Path> {
     proc_cgroup
         .split(|&b| b == b'\n')
         .find_map(|line| line.strip_prefix(b"0::"))
-        .map(|mut path| {
-            while let Some(stripped) = path.strip_suffix(b"\r") {
-                path = stripped;
-            }
-            Path::new(OsStr::from_bytes(path))
-        })
+        .map(|path| Path::new(OsStr::from_bytes(path)))
 }
 
 /// One `cgroup2` mount parsed from Linux `/proc/self/mountinfo`.

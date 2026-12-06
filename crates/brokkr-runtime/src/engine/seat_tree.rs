@@ -314,6 +314,8 @@ pub(super) fn unboxed(
     )
 }
 
+/// Detect the CPU budget for `attempt` from `spec.max_cpus` through the
+/// injected detector, mapping any budget error to [`Unready::CpuBudget`].
 fn detect_seat_budget(
     attempt: &str,
     spec: &HandsSpec,
