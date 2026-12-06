@@ -56,9 +56,9 @@ pub(super) fn crew_file(bytes: &[u8], path: &Path) -> Result<CrewFile, CrewError
         path: path.to_path_buf(),
         reason: error.to_string(),
     })?;
-    let value = parse_strict(text).map_err(|reason| CrewError::StrictJson {
+    let value = parse_strict(text).map_err(|error| CrewError::StrictJson {
         path: path.to_path_buf(),
-        reason,
+        reason: error.to_string(),
     })?;
     serde_json::from_value(value).map_err(|error| CrewError::ParseCrewFile {
         path: path.to_path_buf(),

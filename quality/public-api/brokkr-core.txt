@@ -3,7 +3,7 @@ pub mod brokkr_core
 pub mod brokkr_core::canonical
 pub const brokkr_core::canonical::ZERO_HASH: &str
 pub fn brokkr_core::canonical::is_sha256_hex(&str) -> bool
-pub fn brokkr_core::canonical::parse_strict(&str) -> core::result::Result<serde_json::value::Value, alloc::string::String>
+pub fn brokkr_core::canonical::parse_strict(&str) -> core::result::Result<serde_json::value::Value, serde_json::error::Error>
 pub fn brokkr_core::canonical::sha256_bytes(&[u8]) -> alloc::string::String
 pub fn brokkr_core::canonical::sha256_hex(&serde_json::value::Value) -> alloc::string::String
 pub fn brokkr_core::canonical::to_bytes(&serde_json::value::Value) -> alloc::vec::Vec<u8>

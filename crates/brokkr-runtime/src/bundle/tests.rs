@@ -1997,3 +1997,35 @@ fn a_compile_expands_brokkr_to_the_executable_it_is_handed() {
     let manifests = bundles.map(|bundle| bundle.manifest_digest());
     assert_eq!(manifests, [(); 3].map(|()| entered.manifest_digest()));
 }
+
+/// [`managed_outcome_controls`] maps an unreadable outcome plan directly to
+/// [`CompileError::Invalid`] with the typed refusal's exact text (#353).
+#[test]
+fn managed_outcome_controls_refuses_unreadable_plan() {
+    use crate::capabilities::{NativeContribution, NativePlan, Outcome};
+    use brokkr_protocol::native_controls::{ManagedRefusal, NativeExpectation};
+    let outcome = Outcome {
+        provider: "codex".into(),
+        harness: "codex".into(),
+        model: None,
+        held: BTreeMap::new(),
+        not_held: BTreeMap::new(),
+        notices: Vec::new(),
+        native: NativePlan::Known {
+            declaration: "codex".into(),
+            on: Vec::new(),
+            off: Vec::new(),
+            controls: Value::Null,
+            contribution: Box::new(NativeContribution::default()),
+            expected: NativeExpectation::Known {
+                held: Vec::new(),
+                denied: Vec::new(),
+            },
+        },
+    };
+    let expected = ManagedRefusal::NoAuthority.to_string();
+    match managed_outcome_controls(&outcome) {
+        Err(CompileError::Invalid(message)) => assert_eq!(message, expected),
+        other => panic!("expected Invalid refusal, got {other:?}"),
+    }
+}

@@ -28,3 +28,23 @@ impl Candidate {
         }
     }
 }
+
+pub(super) fn tool_permissions_gap(
+    agent: &str,
+    provider: &str,
+    model: &str,
+    gap: Option<&str>,
+) -> super::ResolveError {
+    let capability =
+        super::CapabilityGap::LowerAllow(super::LowerAllowRefusal::ToolPermissionsUnsupported {
+            gap: gap.map(str::to_string),
+            holder: "agent".to_string(),
+            allow: vec!["cargo".to_string(), "git".to_string()],
+        });
+    super::ResolveError::Capability {
+        agent: agent.to_string(),
+        provider: provider.to_string(),
+        model: model.to_string(),
+        capability: Box::new(capability),
+    }
+}

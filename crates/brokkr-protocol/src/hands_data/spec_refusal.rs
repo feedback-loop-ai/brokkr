@@ -1,10 +1,10 @@
 //! Why a site's `hands` spec was refused (decision 0043; decision 0046
 //! ruling 1).
 //!
-//! `HandsSpec::checked` refuses in this one cause, one variant per check,
+//! `HandsSpec::parse` refuses in this one cause, one variant per check,
 //! so a test can name the check that fired. A bind entry's own refusal
 //! travels inside it typed. Its `Display` is the operator's text byte for
-//! byte; `HandsSpec::parse` is the one place it becomes text (#353).
+//! byte (#353).
 
 use super::bind_refusal::BindRefusal;
 use super::BOUNDARY_IS_THE_REALMS;

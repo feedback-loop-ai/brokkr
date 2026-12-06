@@ -195,7 +195,7 @@ pub(crate) fn run_codex_on_hold(
         bindings,
     };
     let mut forward = |data: &Emitted| emit(data);
-    let mut stage = |_: &str| Err(PromptStageError("unused".into()));
+    let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
     let mut run = DriverRun::new(probe, &mut forward, &mut stage);
     CodexDriver
         .run_attempt(hold, &ctx, &mut run)

@@ -44,7 +44,7 @@ pub(super) fn read_layer(
     let parsed = brokkr_core::canonical::parse_strict(&text)
         .map_err(|problem| LayerRefusal::Parse {
             file: &file,
-            problem,
+            problem: problem.to_string(),
         })
         .map_err(refused)?;
     let document: Map<String, Value> = serde_json::from_value(parsed)?;

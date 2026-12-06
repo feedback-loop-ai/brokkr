@@ -52,7 +52,7 @@ Usage: brokkr hands serve [OPTIONS] --workdir <WORKDIR> --artifacts <ARTIFACTS>
     spellings and every valid JSON form `Sealed` accepts (including serde's
     positional array form) is admitted identically;
   - spec: `serde_json::from_str::<serde_json::Value>` followed by
-    `HandsSpec::checked`, matching the plain spelling on every input.
+    `HandsSpec::parse`, matching the plain spelling on every input.
 - **Refusal diagnostics.** On `hands serve` and `hands exec`, the refusals made
   about a document given in the plain spelling (`--reach` or `--spec`: not
   JSON, not a valid sealed reach, or not a valid hands spec) preserve main's

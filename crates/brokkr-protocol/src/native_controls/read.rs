@@ -45,7 +45,7 @@ impl super::Serving<'_> {
 /// it stands at, in the fixed words [`read_state`] renders: an option's
 /// canonical name and a grammar's fixed cause, never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Unread {
+pub enum Unread {
     #[error(
         "carries '{0}' (argument {1}), whose value names no sandbox class: read-only, \
          workspace-write or danger-full-access"
@@ -56,9 +56,9 @@ pub(crate) enum Unread {
     #[error("carries '{0}' (argument {1}), a session selector other than a rejoin's")]
     Selector(&'static str, usize),
     #[error("carries '{0}' (argument {1}), whose value {2}")]
-    Listed(&'static str, usize, &'static str),
+    Listed(&'static str, usize, grammar::ManagedPatternRefusal),
     #[error("carries '--config' (argument {0}), whose value {1}")]
-    Unbounded(usize, &'static str),
+    Unbounded(usize, grammar::SettingRefusal),
     #[error(
         "carries '--config' (argument {0}) into the '{1}' configuration in a spelling or with a \
          value whose meaning is not established, so it is read as neither ON nor OFF"
@@ -86,7 +86,7 @@ fn listed(node: &Node, at: usize) -> Result<Vec<String>, Unread> {
     let mut patterns = Vec::new();
     for value in &node.values {
         let read = grammar::managed_patterns(value)
-            .map_err(|cause| Unread::Listed(node.name(), at, cause))?;
+            .map_err(|refusal| Unread::Listed(node.name(), at, refusal))?;
         patterns.extend(read.into_iter().map(str::to_string));
     }
     Ok(patterns)
@@ -173,12 +173,7 @@ fn controlled(node: &Node) -> Result<Expressed, Unread> {
 /// stands, and the definition expresses nothing of its own. Each isolation
 /// option is its own effect, and a feature toggle the engine does not
 /// compose refuses (U9c1; SI2).
-pub(crate) fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, String> {
-    expressed(command, bound).map_err(|fault| fault.to_string())
-}
-
-/// [`read_state`], its fault typed.
-pub(crate) fn expressed(command: &Command, bound: Bound<'_>) -> Result<State, Unread> {
+pub(crate) fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, Unread> {
     let profile = grammar::profile(command, bound)?;
     let mut state = State::default();
     for node in &command.nodes {

@@ -38,6 +38,12 @@ pub mod grammar;
 mod listed;
 pub mod mcp;
 pub(crate) mod read;
+mod refusal;
+pub use refusal::{
+    DeclaredValueRefusal, DecodeRefusal, FaultKind, FieldFault, LaunchArgumentsRefusal,
+    ManagedRefusal, ReassembleRefusal, RebuildRefusal, RecordRefusal, ServingRefusal,
+    VerifiedRoleRefusal,
+};
 
 use descriptor::{CompositionKind, DeliveryCheck};
 use grammar::{Command, Effect, ListKind};
@@ -49,6 +55,7 @@ pub use mcp::{
     authored_server_conflict, mcp_config, SealedBroker, SealedServers, Transport, ARTIFACT_ROOT,
 };
 use read::read_state;
+pub use read::Unread;
 
 /// One list flag of a harness's tool selection, as its adapter names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,11 +182,13 @@ pub fn known_powers(harness: &str) -> &'static [&'static str] {
 
 /// An array of strings at `path`, or what is wrong with it. `None` where
 /// the member is absent, which its caller rules on.
-fn strings(value: Option<&Value>, path: &str) -> Result<Option<Vec<String>>, String> {
+fn strings(value: Option<&Value>, path: &str) -> Result<Option<Vec<String>>, DecodeRefusal> {
     let Some(value) = value else {
         return Ok(None);
     };
-    let wrong = || format!("'{path}' is not an array of strings");
+    let wrong = || DecodeRefusal::NotStringArray {
+        path: path.to_string(),
+    };
     value
         .as_array()
         .ok_or_else(wrong)?
@@ -190,22 +199,26 @@ fn strings(value: Option<&Value>, path: &str) -> Result<Option<Vec<String>>, Str
 }
 
 /// The same array where the plan must carry it.
-fn required(plan: &Value, key: &str, path: &str) -> Result<Vec<String>, String> {
-    strings(plan.get(key), path)?.ok_or_else(|| format!("'{path}' is missing"))
+fn required(plan: &Value, key: &str, path: &str) -> Result<Vec<String>, DecodeRefusal> {
+    strings(plan.get(key), path)?.ok_or_else(|| DecodeRefusal::Missing {
+        path: path.to_string(),
+    })
 }
 
-fn text(value: Option<&Value>, path: &str) -> Result<String, String> {
+fn text(value: Option<&Value>, path: &str) -> Result<String, DecodeRefusal> {
     value
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| format!("'{path}' is not a string"))
+        .ok_or_else(|| DecodeRefusal::NotString {
+            path: path.to_string(),
+        })
 }
 
-fn list_flag(flags: &Value, list: &str) -> Result<ListFlag, String> {
+fn list_flag(flags: &Value, list: &str) -> Result<ListFlag, DecodeRefusal> {
     let path = format!("selection.flags.{list}");
     let value = flags
         .get(list)
-        .ok_or_else(|| format!("'{path}' is missing"))?;
+        .ok_or_else(|| DecodeRefusal::Missing { path: path.clone() })?;
     Ok(ListFlag {
         flag: text(value.get("flag"), &format!("{path}.flag"))?,
         separator: text(value.get("separator"), &format!("{path}.separator"))?,
@@ -217,9 +230,9 @@ fn list_flag(flags: &Value, list: &str) -> Result<ListFlag, String> {
 /// selection with half a flag mapping is a refusal, because every default
 /// an error could fall back to — no argv, no guard, no list — is a launch
 /// with a control missing.
-fn decode(plan: &Value) -> Result<Controls, String> {
+fn decode(plan: &Value) -> Result<Controls, DecodeRefusal> {
     if !plan.is_object() {
-        return Err("it is not an object".to_string());
+        return Err(DecodeRefusal::NotObject);
     }
     match text(plan.get("inventory"), "inventory")?.as_str() {
         "known" => {}
@@ -236,14 +249,16 @@ fn decode(plan: &Value) -> Result<Controls, String> {
             })
         }
         // The value is the plan's, and is not echoed (rebuild unit 12-fix-e).
-        _ => return Err("'inventory' is not known or unmeasured".to_string()),
+        _ => return Err(DecodeRefusal::InvalidInventory),
     }
     let mut guards = Vec::new();
     let listed = plan
         .get("guards")
-        .ok_or("'guards' is missing")?
+        .ok_or_else(|| DecodeRefusal::Missing {
+            path: "guards".to_string(),
+        })?
         .as_array()
-        .ok_or("'guards' is not an array")?;
+        .ok_or(DecodeRefusal::GuardsNotArray)?;
     for (index, guard) in listed.iter().enumerate() {
         // A list a guard does not carry guards nothing on that axis; one it
         // carries in the wrong shape is refused like everything else.
@@ -275,7 +290,9 @@ fn decode(plan: &Value) -> Result<Controls, String> {
             flags: {
                 let flags = selection
                     .get("flags")
-                    .ok_or("'selection.flags' is missing")?;
+                    .ok_or_else(|| DecodeRefusal::Missing {
+                        path: "selection.flags".to_string(),
+                    })?;
                 Some([
                     list_flag(flags, "include")?,
                     list_flag(flags, "allow")?,
@@ -289,7 +306,7 @@ fn decode(plan: &Value) -> Result<Controls, String> {
     // plan holds is the composition's to judge.
     let mut admits = BTreeMap::new();
     if let Some(listed) = plan.get("admits") {
-        let listed = listed.as_object().ok_or("'admits' is not an object")?;
+        let listed = listed.as_object().ok_or(DecodeRefusal::AdmitsNotObject)?;
         for (capability, tools) in listed {
             // A key is said only where it is a capability name.
             let path = match capability_name(capability) {
@@ -314,19 +331,19 @@ fn decode(plan: &Value) -> Result<Controls, String> {
         guards,
         ..Controls::default()
     };
-    dsh::complete_plan(plan, controls).map_err(|cause| cause.to_string())
+    dsh::complete_plan(plan, controls)
 }
 
 /// The provenance a plan of either inventory carries. Absent, the plan
 /// types nothing (see [`Provenance`]); present in the wrong shape, it is
 /// refused like everything else.
-fn provenance(plan: &Value) -> Result<Provenance, String> {
+fn provenance(plan: &Value) -> Result<Provenance, DecodeRefusal> {
     let hands = match plan.get("hands") {
         None => 0,
         Some(count) => count
             .as_u64()
             .and_then(|count| usize::try_from(count).ok())
-            .ok_or("'hands' is not a count of arguments")?,
+            .ok_or(DecodeRefusal::InvalidHandsCount)?,
     };
     let local = strings(plan.get("local"), "local")?.unwrap_or_default();
     Ok(Provenance { hands, local })
@@ -335,25 +352,14 @@ fn provenance(plan: &Value) -> Result<Provenance, String> {
 /// Read the engine's plan out of a driver input. `Ok(None)` is a driver
 /// no ruling engine launched; an explicit `null` is refused, and so is a
 /// plan that cannot be read.
-pub fn managed(input: &Value) -> Result<Option<Controls>, String> {
+pub fn managed(input: &Value) -> Result<Option<Controls>, ManagedRefusal> {
     let Some(plan) = input.get("native_controls") else {
         return Ok(None);
     };
     if plan.is_null() {
-        return Err(
-            "refusing to invoke the agent CLI: the engine computed no capability authority for \
-             this site, and a harness is never launched on its own defaults — everything is off \
-             until the realm lists it (decision 0065 ruling 4)"
-                .to_string(),
-        );
+        return Err(ManagedRefusal::NoAuthority);
     }
-    decode(plan).map(Some).map_err(|problem| {
-        bounded_line(&format!(
-            "refusing to invoke the agent CLI: the engine's capability plan for this site \
-             cannot be read ({problem}). A plan is never repaired into an empty one: a harness \
-             launched on a guess is launched on its own defaults (decision 0066 ruling 2)"
-        ))
-    })
+    decode(plan).map(Some).map_err(ManagedRefusal::Unreadable)
 }
 
 /// The first AUTHORED argument that would contend with a managed native
@@ -682,34 +688,22 @@ fn seat_arguments(input: &Value) -> String {
 pub fn launch_arguments(
     input: &Value,
     extra: &[String],
-) -> Result<(Vec<String>, Vec<String>), String> {
-    let refused = |problem: &str| {
-        bounded_line(&format!(
-            "refusing to invoke the agent CLI: {problem}. What a recipe authored and what the \
-             engine composed are judged apart, and an argv whose provenance is unknown is never \
-             trusted by its bytes (decision 0066 ruling 4)"
-        ))
-    };
+) -> Result<(Vec<String>, Vec<String>), LaunchArgumentsRefusal> {
     let Some(recorded) = input
         .get("launch_arguments")
         .filter(|value| !value.is_null())
     else {
-        return Err(refused(
-            "the engine recorded no provenance for this site's arguments",
-        ));
+        return Err(LaunchArgumentsRefusal::Missing);
     };
     let part = |key: &str| {
         strings(recorded.get(key), key)
             .ok()
             .flatten()
-            .ok_or_else(|| refused("the engine's record of this site's arguments cannot be read"))
+            .ok_or(LaunchArgumentsRefusal::Unreadable)
     };
     let (authored, managed) = (part("authored")?, part("managed")?);
     if authored.iter().chain(&managed).ne(extra.iter()) {
-        return Err(refused(
-            "the engine's record of this site's arguments does not reassemble the arguments the \
-             driver was handed",
-        ));
+        return Err(LaunchArgumentsRefusal::Mismatch);
     }
     Ok((authored, managed))
 }
@@ -1001,24 +995,16 @@ impl LaunchRecord {
     /// reason, an argument — is echoed, and nothing is repaired into an
     /// empty or default value. The old `authored`/`managed` pair is not a
     /// record and does not decode as one.
-    pub fn decode(record: Option<&Value>) -> Result<LaunchRecord, String> {
-        decode_record(record).map_err(|(path, problem)| {
-            format!(
-                "refusing the private launch record: '{path}' {problem}; a record is never \
-                 repaired into an empty or default one (decision 0065 slice one, design D5.7)"
-            )
-        })
+    pub fn decode(record: Option<&Value>) -> Result<LaunchRecord, RecordRefusal> {
+        decode_record(record).map_err(RecordRefusal)
     }
 }
 
-/// One decoding problem: the fixed field path and what is wrong there.
-type Fault = (String, &'static str);
-
-fn member<'a>(object: &'a Value, key: &str, path: &str) -> Result<&'a Value, Fault> {
+fn member<'a>(object: &'a Value, key: &str, path: &str) -> Result<&'a Value, FieldFault> {
     let at = || format!("{path}.{key}");
     match object.get(key) {
-        None => Err((at(), "is missing")),
-        Some(Value::Null) => Err((at(), "is null")),
+        None => Err(FieldFault::new(at(), FaultKind::Missing)),
+        Some(Value::Null) => Err(FieldFault::new(at(), FaultKind::Null)),
         Some(value) => Ok(value),
     }
 }
@@ -1028,12 +1014,12 @@ fn closed<'a>(
     value: &'a Value,
     path: &str,
     members: &[&str],
-) -> Result<&'a serde_json::Map<String, Value>, Fault> {
+) -> Result<&'a serde_json::Map<String, Value>, FieldFault> {
     let object = value
         .as_object()
-        .ok_or_else(|| (path.to_string(), "is not an object"))?;
+        .ok_or_else(|| FieldFault::new(path, FaultKind::NotObject))?;
     if object.keys().any(|key| !members.contains(&key.as_str())) {
-        return Err((path.to_string(), "carries an unknown member"));
+        return Err(FieldFault::new(path, FaultKind::UnknownMember));
     }
     for key in members {
         member(value, key, path)?;
@@ -1041,15 +1027,17 @@ fn closed<'a>(
     Ok(object)
 }
 
-fn string(value: &Value, path: String) -> Result<String, Fault> {
+fn string(value: &Value, path: String) -> Result<String, FieldFault> {
     value
         .as_str()
         .map(str::to_string)
-        .ok_or((path, "is not a string"))
+        .ok_or_else(|| FieldFault::new(path, FaultKind::NotString))
 }
 
-fn string_list(value: &Value, path: String) -> Result<Vec<String>, Fault> {
-    let items = value.as_array().ok_or((path.clone(), "is not an array"))?;
+fn string_list(value: &Value, path: String) -> Result<Vec<String>, FieldFault> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| FieldFault::new(path.clone(), FaultKind::NotArray))?;
     items
         .iter()
         .enumerate()
@@ -1064,15 +1052,15 @@ fn tagged<'a>(
     path: &str,
     kinds: &[&'static str],
     members: impl Fn(&str) -> Members,
-) -> Result<(&'static str, &'a Value), Fault> {
+) -> Result<(&'static str, &'a Value), FieldFault> {
     if !value.is_object() {
-        return Err((path.to_string(), "is not an object"));
+        return Err(FieldFault::new(path, FaultKind::NotObject));
     }
     let word = string(member(value, "kind", path)?, format!("{path}.kind"))?;
     let kind = *kinds
         .iter()
         .find(|known| **known == word)
-        .ok_or_else(|| (format!("{path}.kind"), "names no known kind"))?;
+        .ok_or_else(|| FieldFault::new(format!("{path}.kind"), FaultKind::UnknownKind))?;
     let mut expected = vec!["kind"];
     expected.extend(members(kind));
     closed(value, path, &expected)?;
@@ -1092,25 +1080,23 @@ type Members = &'static [&'static str];
     clippy::too_many_lines,
     reason = "baseline 2026-09-29, decision 0065 slice one merged with main; split after #319"
 )]
-fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
+fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, FieldFault> {
     let record = match record {
-        None => return Err(("record".to_string(), "is missing")),
-        Some(Value::Null) => return Err(("record".to_string(), "is null")),
+        None => return Err(FieldFault::new("record", FaultKind::Missing)),
+        Some(Value::Null) => return Err(FieldFault::new("record", FaultKind::Null)),
         Some(record) => record,
     };
     closed(record, "record", &["segments", "expected"])?;
     let listed = member(record, "segments", "record")?
         .as_array()
-        .ok_or(("record.segments".to_string(), "is not an array"))?;
+        .ok_or_else(|| FieldFault::new("record.segments", FaultKind::NotArray))?;
     let mut segments = Vec::with_capacity(listed.len());
     for (index, segment) in listed.iter().enumerate() {
         let path = format!("record.segments[{index}]");
         closed(segment, &path, &["origin", "argv"])?;
         let word = string(&segment["origin"], format!("{path}.origin"))?;
-        let origin = Origin::parse(&word).ok_or((
-            format!("{path}.origin"),
-            "is not one of authored, template, local, hands or native",
-        ))?;
+        let origin = Origin::parse(&word)
+            .ok_or_else(|| FieldFault::new(format!("{path}.origin"), FaultKind::InvalidOrigin))?;
         segments.push(Segment {
             origin,
             argv: string_list(&segment["argv"], format!("{path}.argv"))?,
@@ -1144,9 +1130,9 @@ fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
     )?;
     let native = match kind {
         "known" => {
-            let listed = native["held"]
-                .as_array()
-                .ok_or((format!("{native_path}.held"), "is not an array"))?;
+            let listed = native["held"].as_array().ok_or_else(|| {
+                FieldFault::new(format!("{native_path}.held"), FaultKind::NotArray)
+            })?;
             let mut held = Vec::with_capacity(listed.len());
             for (index, power) in listed.iter().enumerate() {
                 let path = format!("{native_path}.held[{index}]");
@@ -1154,10 +1140,9 @@ fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
                 held.push(HeldPower {
                     capability: string(&power["capability"], format!("{path}.capability"))?,
                     tools: string_list(&power["tools"], format!("{path}.tools"))?,
-                    restrictions: power["restrictions"]
-                        .as_object()
-                        .cloned()
-                        .ok_or((format!("{path}.restrictions"), "is not an object"))?,
+                    restrictions: power["restrictions"].as_object().cloned().ok_or_else(|| {
+                        FieldFault::new(format!("{path}.restrictions"), FaultKind::NotObject)
+                    })?,
                 });
             }
             NativeExpectation::Known {
@@ -1211,7 +1196,7 @@ fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
             let path = format!("{at}.argv");
             let argv = string_list(&template["argv"], path.clone())?;
             if argv.is_empty() {
-                return Err((path, "is empty"));
+                return Err(FieldFault::new(path, FaultKind::Empty));
             }
             TemplateExpectation::Declared(argv)
         }
@@ -1363,30 +1348,21 @@ impl SealedServing {
     /// a fixed field path and numeric positions, and nothing supplied is
     /// echoed. Nothing is repaired into an empty or default input: an
     /// empty fragment is sealed as one.
-    pub fn decode(inputs: Option<&Value>) -> Result<SealedServing, String> {
-        decode_serving(inputs).map_err(|(path, problem)| {
-            format!(
-                "refusing the sealed serving inputs: '{path}' {problem}; the inputs a final \
-                 command is rebuilt from are never repaired into empty or default ones, nor \
-                 recovered from its argv (rebuild unit 14a2; design D5.7, D6)"
-            )
-        })
+    pub fn decode(inputs: Option<&Value>) -> Result<SealedServing, ServingRefusal> {
+        decode_serving(inputs).map_err(ServingRefusal)
     }
 }
 
-fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, Fault> {
+fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, FieldFault> {
     let root = "serving";
     let inputs = match inputs {
-        None => return Err((root.to_string(), "is missing")),
-        Some(Value::Null) => return Err((root.to_string(), "is null")),
+        None => return Err(FieldFault::new(root, FaultKind::Missing)),
+        Some(Value::Null) => return Err(FieldFault::new(root, FaultKind::Null)),
         Some(inputs) => inputs,
     };
     closed(inputs, root, &["dialect", "pins", "spec", "isolation"])?;
-    let unread = (
-        "serving.isolation".to_string(),
-        "is not an MCP isolation intent",
-    );
-    let isolation = crate::object::one(&inputs["isolation"]).map_err(|_| unread)?;
+    let isolation = crate::object::one(&inputs["isolation"])
+        .map_err(|_| FieldFault::new("serving.isolation", FaultKind::NotIsolationIntent))?;
     let (dialect, at) = (&inputs["dialect"], "serving.dialect");
     let members = ["permissions", "sandbox", "hands", "boundary", "stands"];
     closed(dialect, at, &members)?;
@@ -1429,7 +1405,7 @@ fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, Fault> {
 /// lenient — `"workspace"` and omitted members default — so a sealed one
 /// must also be exactly the form the engine writes, one spelling per
 /// declaration.
-fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, Fault> {
+fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, FieldFault> {
     let typed = only("typed", &["declaration"]);
     let (kind, spec) = tagged(spec, "serving.spec", &["none", "typed"], typed)?;
     if kind != "typed" {
@@ -1437,10 +1413,12 @@ fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, Fau
     }
     let (declaration, path) = (&spec["declaration"], "serving.spec.declaration");
     let parsed = crate::hands_data::HandsSpec::parse(declaration)
-        .map_err(|_| (path.to_string(), "is not a hands declaration"))?;
+        .map_err(|_| FieldFault::new(path, FaultKind::NotHandsDeclaration))?;
     if parsed.to_value() != *declaration {
-        let cause = "is not a hands declaration's canonical form";
-        return Err((path.to_string(), cause));
+        return Err(FieldFault::new(
+            path,
+            FaultKind::NonCanonicalHandsDeclaration,
+        ));
     }
     Ok(Some(parsed))
 }
@@ -1454,7 +1432,7 @@ fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, Fau
 /// contributions reassembles the same bytes, so their recorded origins are
 /// read from the record, not inferred here; and a record that reassembles
 /// is not thereby the engine's, nor its command's meaning checked.
-pub fn reassemble(segments: &[Segment], argv: &[String]) -> Result<(), String> {
+pub fn reassemble(segments: &[Segment], argv: &[String]) -> Result<(), ReassembleRefusal> {
     let recorded = flatten(segments);
     if recorded == argv {
         return Ok(());
@@ -1464,14 +1442,11 @@ pub fn reassemble(segments: &[Segment], argv: &[String]) -> Result<(), String> {
         .zip(argv)
         .position(|(left, right)| left != right)
         .unwrap_or(recorded.len().min(argv.len()));
-    Err(format!(
-        "refusing the private launch record: its segments do not reassemble the arguments \
-         supplied; they first differ at argument {first} ({} recorded, {} supplied), and an \
-         argument whose origin is not recorded is never trusted by its bytes (decision 0065 \
-         slice one, design D5.7)",
-        recorded.len(),
-        argv.len()
-    ))
+    Err(ReassembleRefusal {
+        first,
+        recorded: recorded.len(),
+        supplied: argv.len(),
+    })
 }
 
 /// Materialize one plan's native contribution as a single native segment,
@@ -1727,7 +1702,7 @@ pub fn judge_final_with(
     expected: &Expected,
     dialect: Dialect<'_>,
     serving: Serving<'_>,
-    rebuild: impl FnOnce(ServingShape, &Composed) -> Result<Vec<String>, &'static str>,
+    rebuild: impl FnOnce(ServingShape, &Composed) -> Result<Vec<String>, RebuildRefusal>,
 ) -> Result<(), Refusal> {
     let refuse = |problem: Vec<Piece<'_>>| unchecked(harness, problem);
     // A modelled harness has both its grammar and the shape its driver
@@ -1756,7 +1731,7 @@ pub fn judge_final_with(
     let state = read_state(&parsed.command, serving.bound()).map_err(|cause| {
         refuse(vec![
             Piece::Words("cannot be read: it "),
-            Piece::Grammar(cause),
+            Piece::Grammar(cause.to_string()),
         ])
     })?;
     let (authored, fragment) = sealed_inputs(table, controls, expected, dialect, serving)?;
@@ -1776,7 +1751,7 @@ pub fn judge_final_with(
     let composition = read_state(&recomposed, serving.bound()).map_err(|cause| {
         refuse(vec![
             Piece::Words("recomposes from its sealed inputs a command that cannot be read: it "),
-            Piece::Grammar(cause),
+            Piece::Grammar(cause.to_string()),
         ])
     })?;
     // Delivery is judged on the command handed over, before any rebuild
@@ -1793,7 +1768,7 @@ pub fn judge_final_with(
                 "rebuilds no serving command from its sealed inputs and the engine's serving \
                  choices: ",
             ),
-            Piece::Words(cause),
+            Piece::Grammar(cause.to_string()),
         ])
     })?;
     let arguments = command.len().max(rebuilt.len());
@@ -2165,7 +2140,7 @@ fn sealed_inputs(
         Err(cause) => {
             return refuse(vec![
                 Piece::Words("was planned with native controls that cannot be read: it "),
-                Piece::Grammar(cause),
+                Piece::Grammar(cause.to_string()),
             ])
         }
     };
@@ -2499,20 +2474,14 @@ pub const ROLE_TEXT: &str = "role_text";
 /// role, or it is refused before any provider work: a launch whose
 /// charter the door did not hand over is a launch whose instructions
 /// nothing answered for (second council H6).
-pub fn verified_role(input: &Value) -> Result<(), String> {
+pub fn verified_role(input: &Value) -> Result<(), VerifiedRoleRefusal> {
     let named = input
         .get("role_path")
         .and_then(Value::as_str)
         .is_some_and(|role| !role.is_empty());
     match named && !input.get(ROLE_TEXT).is_some_and(Value::is_string) {
         false => Ok(()),
-        true => Err(
-            "refusing to invoke the agent CLI: the engine named a charter for this site but \
-             handed over none of its text. What a seat is told is read once, where the pin is \
-             compared; a driver that opened the path itself would read whatever it said by \
-             then (decision 0066 ruling 5)"
-                .to_string(),
-        ),
+        true => Err(VerifiedRoleRefusal::MissingRoleText),
     }
 }
 
@@ -2685,39 +2654,39 @@ pub fn parse_origin(
 /// of run `0065-rebuild-unit-11-see-the-uni-1d1020cd`). A directory's value
 /// is a path, which launch containment judges. The cause never echoes a
 /// value.
-pub fn declared_values(harness: &str, node: &grammar::Node) -> Result<(), String> {
+pub fn declared_values(harness: &str, node: &grammar::Node) -> Result<(), DeclaredValueRefusal> {
     match node.spec.effect {
         Effect::List(_) => {
             for (index, value) in node.values.iter().enumerate() {
-                grammar::managed_patterns(value)
-                    .map_err(|cause| format!("value {} {cause}", index + 1))?;
+                grammar::managed_patterns(value).map_err(|refusal| {
+                    DeclaredValueRefusal::ListValue {
+                        position: index + 1,
+                        refusal,
+                    }
+                })?;
             }
             Ok(())
         }
         Effect::Config => {
             for (index, value) in node.values.iter().enumerate() {
-                grammar::launch_setting(value)
-                    .map_err(|cause| format!("value {} {cause}", index + 1))?;
+                grammar::launch_setting(value).map_err(|refusal| {
+                    DeclaredValueRefusal::ConfigValue {
+                        position: index + 1,
+                        refusal,
+                    }
+                })?;
             }
             Ok(())
         }
         Effect::Control(grammar::Power::Permission) if !node.values.is_empty() => {
             let classes = CLASSES.map(SandboxIntent::word);
             if descriptor::sandbox_flag(harness) == Some(node.name()) {
-                if classes.contains(&node.values[0].as_str()) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "names a value outside its bounded set: {}",
-                        classes.join(", ")
-                    ))
+                match classes.contains(&node.values[0].as_str()) {
+                    true => Ok(()),
+                    false => Err(DeclaredValueRefusal::SandboxOutOfBounds),
                 }
             } else {
-                Err(
-                    "is a permission control whose values the engine records no bounded \
-                          set for, so no declared value of it can be read"
-                        .to_string(),
-                )
+                Err(DeclaredValueRefusal::UnboundedPermissionControl)
             }
         }
         _ => Ok(()),

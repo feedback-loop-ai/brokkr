@@ -782,7 +782,7 @@ pub(crate) fn regular(file: &Path) -> io::Result<Vec<u8>> {
 fn config(bytes: &[u8]) -> Result<HostConfig, Problem> {
     let shape::Object(written) = serde_json::from_slice::<shape::Object<WrittenHost>>(bytes)?;
     brokkr_core::canonical::parse_strict(&String::from_utf8_lossy(bytes))
-        .map_err(Problem::Repeated)?;
+        .map_err(|error| Problem::Repeated(error.to_string()))?;
     HostConfig::try_from(written)
 }
 

@@ -12,6 +12,42 @@ pub const ACCESS: &str = "seat_access";
 /// The longest tool identifier a hands notice may carry, in ASCII bytes.
 pub const TOOL_IDENTIFIER_LIMIT: usize = 128;
 
+/// Why a tool identifier was refused (#353): one variant per check, whose
+/// `Display` reproduces the operator's text byte for byte.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ToolIdentifierRefusal {
+    /// The text is empty or exceeds [`TOOL_IDENTIFIER_LIMIT`] ASCII bytes.
+    #[error("must be 1 to {TOOL_IDENTIFIER_LIMIT} ASCII bytes; it is {len} bytes")]
+    Length { len: usize },
+    /// The text does not match `^[A-Za-z_][A-Za-z0-9_]*$`.
+    #[error("must match ^[A-Za-z_][A-Za-z0-9_]*$")]
+    Charset,
+}
+
+/// Why a [`HandsNotice`] declaration was refused (#353): one variant per
+/// check, whose `Display` reproduces the operator's text byte for byte.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoticeRefusal {
+    /// The value is not a JSON object.
+    #[error("must be an object with exactly 'workspace_tool' and 'discovery_tool'")]
+    NotObject,
+    /// The object carries a member outside [`HandsNotice::MEMBERS`].
+    #[error("has unknown member '{key}'; only 'workspace_tool' and 'discovery_tool' are allowed")]
+    UnknownMember { key: String },
+    /// A required member is absent.
+    #[error("is missing '{name}'")]
+    Missing { name: &'static str },
+    /// A required member is present but not a string.
+    #[error("'{name}' must be a string")]
+    NotString { name: &'static str },
+    /// A required member is a string that is not a valid tool identifier.
+    #[error("'{name}' {refusal}")]
+    InvalidIdentifier {
+        name: &'static str,
+        refusal: ToolIdentifierRefusal,
+    },
+}
+
 /// A provider's hands-discovery declaration (decision 0069): the
 /// two tool identifiers a boxed seat needs when its harness may defer MCP
 /// tools behind a search tool — the workspace tool, and the tool that
@@ -31,28 +67,25 @@ impl HandsNotice {
 
     /// Read a declaration, refusing every other shape with the rule it
     /// broke. The caller supplies the provider and field context.
-    pub fn parse(value: &Value) -> Result<HandsNotice, String> {
+    pub fn parse(value: &Value) -> Result<HandsNotice, NoticeRefusal> {
         let Some(object) = value.as_object() else {
-            return Err(
-                "must be an object with exactly 'workspace_tool' and 'discovery_tool'".into(),
-            );
+            return Err(NoticeRefusal::NotObject);
         };
         if let Some(key) = object
             .keys()
             .find(|key| !HandsNotice::MEMBERS.contains(&key.as_str()))
         {
-            return Err(format!(
-                "has unknown member '{key}'; only 'workspace_tool' and 'discovery_tool' are allowed"
-            ));
+            return Err(NoticeRefusal::UnknownMember { key: key.clone() });
         }
-        let member = |name: &str| -> Result<String, String> {
+        let member = |name: &'static str| -> Result<String, NoticeRefusal> {
             match object.get(name) {
-                None => Err(format!("is missing '{name}'")),
+                None => Err(NoticeRefusal::Missing { name }),
                 Some(Value::String(text)) => {
-                    tool_identifier(text).map_err(|rule| format!("'{name}' {rule}"))?;
+                    tool_identifier(text)
+                        .map_err(|refusal| NoticeRefusal::InvalidIdentifier { name, refusal })?;
                     Ok(text.clone())
                 }
-                Some(_) => Err(format!("'{name}' must be a string")),
+                Some(_) => Err(NoticeRefusal::NotString { name }),
             }
         };
         Ok(HandsNotice {
@@ -80,12 +113,9 @@ impl HandsNotice {
 
 /// A tool identifier: 1 to [`TOOL_IDENTIFIER_LIMIT`] ASCII bytes matching
 /// `^[A-Za-z_][A-Za-z0-9_]*$`. A byte check, not a pattern engine.
-pub fn tool_identifier(text: &str) -> Result<(), String> {
+pub fn tool_identifier(text: &str) -> Result<(), ToolIdentifierRefusal> {
     if text.is_empty() || text.len() > TOOL_IDENTIFIER_LIMIT {
-        return Err(format!(
-            "must be 1 to {TOOL_IDENTIFIER_LIMIT} ASCII bytes; it is {} bytes",
-            text.len()
-        ));
+        return Err(ToolIdentifierRefusal::Length { len: text.len() });
     }
     let bytes = text.as_bytes();
     let head = bytes[0].is_ascii_alphabetic() || bytes[0] == b'_';
@@ -93,7 +123,10 @@ pub fn tool_identifier(text: &str) -> Result<(), String> {
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
     if !(head && tail) {
-        return Err("must match ^[A-Za-z_][A-Za-z0-9_]*$".into());
+        return Err(ToolIdentifierRefusal::Charset);
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

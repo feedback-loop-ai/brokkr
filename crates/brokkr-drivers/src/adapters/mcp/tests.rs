@@ -1108,3 +1108,44 @@ fn dsh_hands_no_overlay_value_represents_are_refused() {
         Some("/bin/brokkr".into())
     );
 }
+
+/// A paired launch whose `native_controls` or `launch_record` fails to decode
+/// is refused at [`served`] with the decoder's exact text (#353).
+#[test]
+fn served_refuses_unreadable_controls_and_launch_record() {
+    use crate::native_controls::{LaunchRecord, ManagedRefusal, Serving};
+    let serving = SealedServing::default().value();
+    let null_plan = json!({
+        "native_controls": Value::Null,
+        "launch_record": {},
+        SERVING_INPUTS: serving.clone(),
+    });
+    assert_eq!(
+        served(
+            "claude",
+            Vec::new(),
+            &[],
+            &Edge::new(&null_plan),
+            Serving::default(),
+        ),
+        Err(ManagedRefusal::NoAuthority.to_string()),
+    );
+    let bad_record = json!({
+        "native_controls": claude_plan(&[], &[], &[]),
+        "launch_record": Value::Null,
+        SERVING_INPUTS: serving,
+    });
+    let expected = LaunchRecord::decode(Some(&Value::Null))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        served(
+            "claude",
+            Vec::new(),
+            &[],
+            &Edge::new(&bad_record),
+            Serving::default(),
+        ),
+        Err(expected),
+    );
+}

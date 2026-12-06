@@ -34,12 +34,7 @@ fn an_absent_plan_composes_nothing_and_a_null_plan_refuses() {
     assert_eq!(managed(&json!({"phase": "implement"})), Ok(None));
     assert_eq!(
         managed(&json!({"native_controls": null})),
-        Err(
-            "refusing to invoke the agent CLI: the engine computed no capability authority for \
-             this site, and a harness is never launched on its own defaults — everything is off \
-             until the realm lists it (decision 0065 ruling 4)"
-                .to_string()
-        )
+        Err(ManagedRefusal::NoAuthority)
     );
 }
 
@@ -263,11 +258,15 @@ fn a_plan_is_read_whole_and_a_malformed_one_refuses_naming_its_fault() {
             "'selection.flags.include.flag' is not a string",
         ),
     ] {
-        assert_eq!(broken(edit), unreadable(problem), "{problem}");
+        assert_eq!(
+            broken(edit).map_err(|refusal| refusal.to_string()),
+            unreadable(problem),
+            "{problem}"
+        );
     }
     assert_eq!(
         managed(&json!({"native_controls": []})),
-        unreadable("it is not an object")
+        Err(ManagedRefusal::Unreadable(DecodeRefusal::NotObject))
     );
     for (plan, problem) in [
         (
@@ -284,7 +283,7 @@ fn a_plan_is_read_whole_and_a_malformed_one_refuses_naming_its_fault() {
         ),
     ] {
         assert_eq!(
-            managed(&json!({"native_controls": plan})),
+            managed(&json!({"native_controls": plan})).map_err(|refusal| refusal.to_string()),
             unreadable(problem),
             "{problem}"
         );
@@ -3309,14 +3308,19 @@ fn every_refusal_line_is_one_bounded_line_naming_no_payload() {
             json!({"inventory": "known", "provider": "claude", "harness": "claude", "on": [],
                    "off": [], "argv": [], "guards": [], "admits": {v: [7]}}),
         ] {
-            bounded(&managed(&json!({"native_controls": plan})).unwrap_err());
+            bounded(
+                &managed(&json!({"native_controls": plan}))
+                    .unwrap_err()
+                    .to_string(),
+            );
         }
         bounded(
             &launch_arguments(
                 &json!({"launch_arguments": {"authored": [v], "managed": []}}),
                 &[],
             )
-            .unwrap_err(),
+            .unwrap_err()
+            .to_string(),
         );
         reached.extend(BUILT.with(|built| {
             built
@@ -3440,17 +3444,10 @@ fn provenance_is_a_recorded_fact_that_must_reassemble_the_argv() {
         launch_arguments(&recorded(&[], &[]), &[]),
         Ok((Vec::new(), Vec::new()))
     );
-    let refused = |problem: &str| {
-        Err(format!(
-            "refusing to invoke the agent CLI: {problem}. What a recipe authored and what the \
-             engine composed are judged apart, and an argv whose provenance is unknown is never \
-             trusted by its bytes (decision 0066 ruling 4)"
-        ))
-    };
     for input in [json!({}), json!({"launch_arguments": null})] {
         assert_eq!(
             launch_arguments(&input, &extra),
-            refused("the engine recorded no provenance for this site's arguments"),
+            Err(LaunchArgumentsRefusal::Missing),
             "{input}"
         );
     }
@@ -3463,7 +3460,7 @@ fn provenance_is_a_recorded_fact_that_must_reassemble_the_argv() {
     ] {
         assert_eq!(
             launch_arguments(&input, &extra),
-            refused("the engine's record of this site's arguments cannot be read"),
+            Err(LaunchArgumentsRefusal::Unreadable),
             "{input}"
         );
     }
@@ -3486,10 +3483,7 @@ fn provenance_is_a_recorded_fact_that_must_reassemble_the_argv() {
     ] {
         assert_eq!(
             launch_arguments(&input, &extra),
-            refused(
-                "the engine's record of this site's arguments does not reassemble the arguments \
-                 the driver was handed"
-            ),
+            Err(LaunchArgumentsRefusal::Mismatch),
             "{input}"
         );
     }
@@ -4277,10 +4271,21 @@ fn the_private_reader_refuses_each_malformed_member_with_its_full_cause() {
     assert_eq!(rows.len(), 63);
     // Every row reaches its own exact assertion; the bound is D6's 512
     // scalars, and no cause carries the sentinel it was handed.
+    assert_bounded_decode_refusals(&rows, LaunchRecord::decode);
+}
+
+/// NCC "Unit 3 reassembly checks every argument in order": a valid record
+/// reassembles its exact argv, empty strings included; an added, dropped,
+/// replaced or distinctly reordered argument refuses with the full cause
+/// naming the first differing position and both lengths, never a value.
+fn assert_bounded_decode_refusals<T: std::fmt::Debug + PartialEq, E: std::fmt::Display>(
+    rows: &[(&str, Option<Value>, String)],
+    decode: fn(Option<&Value>) -> Result<T, E>,
+) {
     let failures: Vec<String> =
         rows.iter()
-            .filter_map(|(label, record, expected)| {
-                let observed = LaunchRecord::decode(record.as_ref());
+            .filter_map(|(label, input, expected)| {
+                let observed = decode(input.as_ref()).map_err(|refusal| refusal.to_string());
                 let bounded = observed.as_ref().err().is_some_and(|cause| {
                     cause.chars().count() <= 512 && !cause.contains("SENTINEL")
                 });
@@ -4297,10 +4302,6 @@ fn the_private_reader_refuses_each_malformed_member_with_its_full_cause() {
     );
 }
 
-/// NCC "Unit 3 reassembly checks every argument in order": a valid record
-/// reassembles its exact argv, empty strings included; an added, dropped,
-/// replaced or distinctly reordered argument refuses with the full cause
-/// naming the first differing position and both lengths, never a value.
 #[test]
 fn reassembly_checks_every_argument_in_order() {
     let segments = vec![
@@ -4322,13 +4323,12 @@ fn reassembly_checks_every_argument_in_order() {
         "--mcp-config",
         "{hands_mcp_json}",
     ]);
-    let differ = |first: usize, recorded: usize, supplied: usize| {
-        Err(format!(
-            "refusing the private launch record: its segments do not reassemble the arguments \
-             supplied; they first differ at argument {first} ({recorded} recorded, {supplied} \
-             supplied), and an argument whose origin is not recorded is never trusted by its \
-             bytes (decision 0065 slice one, design D5.7)"
-        ))
+    let differ = |first, recorded, supplied| {
+        Err(ReassembleRefusal {
+            first,
+            recorded,
+            supplied,
+        })
     };
     let with = |edit: &dyn Fn(&mut Vec<String>)| {
         let mut supplied = exact.clone();
@@ -4338,8 +4338,7 @@ fn reassembly_checks_every_argument_in_order() {
     let mut reordered = segments.clone();
     reordered.swap(1, 2);
     let padded = [segments.clone(), vec![segment(Origin::Native, &[])]].concat();
-    type Reassembled = (&'static str, Result<(), String>, Result<(), String>);
-    let rows: Vec<Reassembled> = vec![
+    let rows = [
         ("exact", reassemble(&segments, &exact), Ok(())),
         ("an empty record over no argv", reassemble(&[], &[]), Ok(())),
         (
@@ -5571,21 +5570,15 @@ fn a_prompt_value_is_data_and_never_absorbs_a_control() {
     reason = "baseline 2026-09-29, decision 0065 slice one merged with main; split after #319"
 )]
 fn a_codex_assignment_has_a_bounded_meaning_or_refuses() {
-    use grammar::{setting, Setting};
-    const NOT_ASSIGNMENT: &str = "is not a KEY=VALUE configuration assignment";
-    const MALFORMED: &str = "assigns through a key the grammar cannot read: each dotted part is a \
-                             bare name or a quoted one without escapes, within 16 parts and 256 \
-                             bytes";
-    const NO_VALUE: &str = "assigns no value";
-    const UNCLASSIFIED: &str =
-        "assigns a key no bounded meaning is modelled for, so it is refused \
-                                rather than passed through as opaque configuration";
-    const EFFORT: &str = "assigns 'model_reasoning_effort' a value outside its bounded levels \
-                          (none, minimal, low, medium, high, xhigh, max)";
+    use grammar::{setting, Setting, SettingRefusal};
+    use SettingRefusal::{
+        EffortOutOfBounds as EFFORT, MalformedKey as MALFORMED, NoValue as NO_VALUE,
+        NotAssignment as NOT_ASSIGNMENT, Unclassified as UNCLASSIFIED,
+    };
     let capability = |table| Ok(Setting::Capability(table));
     let long_key = format!("{}=1", "k".repeat(257));
     let deep_key = format!("{}=1", ["a"; 17].join("."));
-    let rows: Vec<(&str, Result<Setting, &str>)> = vec![
+    let rows: Vec<(&str, Result<Setting, SettingRefusal>)> = vec![
         // The engine's own compositions.
         (
             "model_reasoning_effort=\"high\"",
@@ -5684,7 +5677,7 @@ fn a_codex_assignment_has_a_bounded_meaning_or_refuses() {
     // Each occurrence is classified on its own: a harmless assignment on
     // either side of a forbidden one cannot erase it, and an unclassified
     // one refuses rather than reading as inert.
-    let judged = |written: &[&str]| -> Vec<Result<bool, &'static str>> {
+    let judged = |written: &[&str]| -> Vec<Result<bool, SettingRefusal>> {
         grammar::parse("codex", &argv(written))
             .expect("a modelled harness")
             .expect("the assignments parse")
@@ -5719,15 +5712,13 @@ fn a_codex_assignment_has_a_bounded_meaning_or_refuses() {
 /// fixed cause.
 #[test]
 fn a_managed_list_is_bounded_in_its_patterns_and_separator() {
-    use grammar::{managed_patterns, managed_separator};
-    const EMPTY: &str = "joins an empty pattern: a doubled, leading or trailing separator";
-    const NAME: &str = "names a tool that is not a plain name of ASCII letters, digits and '_' \
-                        leading with a letter, within 128 bytes";
-    const SPECIFIER: &str = "carries a specifier that is not one parenthesized, nonempty run \
-                             within 256 bytes without a parenthesis, comma, quote, backslash or \
-                             control character";
-    const COUNT: &str = "joins more than 64 patterns";
-    const SEPARATOR: &str = "is not the one separator a managed tool list is joined with, ','";
+    use grammar::{
+        managed_patterns, managed_separator, ManagedPatternRefusal, ManagedSeparatorRefusal,
+    };
+    use ManagedPatternRefusal::{
+        EmptyPattern as EMPTY, InvalidName as NAME, InvalidSpecifier as SPECIFIER,
+        TooManyPatterns as COUNT,
+    };
     let shipped = "Bash(cargo:*),Bash(git:*),Bash(python3:*),Bash(.venv/bin/pytest:*),Bash(ls:*),\
                    Bash(rg:*),Bash(mkdir:*),Bash(npm:*),Bash(npx:*),Bash(node:*),\
                    Bash(gh pr view:*),Bash(gh run view:*),Bash(specify:*),Bash(codex:*),\
@@ -5774,10 +5765,14 @@ fn a_managed_list_is_bounded_in_its_patterns_and_separator() {
     for separator in [" ", ";", "", ",,", ", "] {
         assert_eq!(
             managed_separator(separator),
-            Err(SEPARATOR),
+            Err(ManagedSeparatorRefusal),
             "{separator:?}"
         );
     }
+    assert_eq!(
+        ManagedSeparatorRefusal.to_string(),
+        "is not the one separator a managed tool list is joined with, ','"
+    );
 }
 
 /// A complete serving command places its subcommands and trailing

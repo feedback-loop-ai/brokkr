@@ -312,24 +312,7 @@ fn sealed_serving_inputs_refuse_each_tampered_member_with_its_full_cause() {
     assert_eq!(rows.len(), 28);
     // Every row reaches its own exact assertion; no cause carries the
     // sentinel it was handed.
-    let failures: Vec<String> =
-        rows.iter()
-            .filter_map(|(label, inputs, expected)| {
-                let observed = SealedServing::decode(inputs.as_ref());
-                let bounded = observed.as_ref().err().is_some_and(|cause| {
-                    cause.chars().count() <= 512 && !cause.contains("SENTINEL")
-                });
-                (observed.as_ref() != Err(expected) || !bounded)
-                    .then(|| format!("row {label}:\n  left:  {observed:?}\n  right: {expected:?}"))
-            })
-            .collect();
-    assert!(
-        failures.is_empty(),
-        "{} of {} rows failed:\n{}",
-        failures.len(),
-        rows.len(),
-        failures.join("\n")
-    );
+    assert_bounded_decode_refusals(&rows, SealedServing::decode);
 }
 
 #[test]
@@ -385,7 +368,10 @@ fn start_isolation_and_its_broker_are_objects() {
         *input.pointer_mut(path).unwrap() = array;
         assert_eq!(
             decode_serving(Some(&input)),
-            Err(("serving.isolation".into(), "is not an MCP isolation intent")),
+            Err(FieldFault::new(
+                "serving.isolation",
+                FaultKind::NotIsolationIntent
+            )),
             "{path}"
         );
     }
@@ -398,14 +384,8 @@ fn start_isolation_and_its_broker_are_objects() {
 #[test]
 fn a_sealed_isolation_intent_is_read_closed_and_never_defaulted() {
     let valid = full_serving().value();
-    let refused = |problem: &str| {
-        Err(format!(
-            "refusing the sealed serving inputs: 'serving.isolation' {problem}; the inputs a final \
-             command is rebuilt from are never repaired into empty or default ones, nor recovered \
-             from its argv (rebuild unit 14a2; design D5.7, D6)"
-        ))
-    };
-    let unread = refused("is not an MCP isolation intent");
+    let refused = |kind: FaultKind| Err(ServingRefusal(FieldFault::new("serving.isolation", kind)));
+    let unread = refused(FaultKind::NotIsolationIntent);
     let edit = |change: fn(&mut Value)| {
         let mut inputs = valid.clone();
         change(&mut inputs["isolation"]);
@@ -413,7 +393,10 @@ fn a_sealed_isolation_intent_is_read_closed_and_never_defaulted() {
     };
     let mut absent = valid.clone();
     absent.as_object_mut().unwrap().remove("isolation");
-    assert_eq!(SealedServing::decode(Some(&absent)), refused("is missing"));
+    assert_eq!(
+        SealedServing::decode(Some(&absent)),
+        refused(FaultKind::Missing)
+    );
     type Change = fn(&mut Value);
     let cases: [(&str, Change); 4] = [
         ("fence missing", |intent| {

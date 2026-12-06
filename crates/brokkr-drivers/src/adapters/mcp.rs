@@ -110,7 +110,7 @@ impl<'a> Edge<'a> {
         let inputs = self.input.get(SERVING_INPUTS)?;
         Some(
             self.sealed
-                .get_or_init(|| SealedServing::decode(Some(inputs))),
+                .get_or_init(|| SealedServing::decode(Some(inputs)).map_err(|r| r.to_string())),
         )
     }
 }
@@ -292,16 +292,16 @@ pub(crate) fn served(
         (Some(record), Some(sealed)) => (record, sealed),
         _ => return Err(UNPAIRED.to_string()),
     };
-    let Some(controls) = managed(input)? else {
+    let Some(controls) = managed(input).map_err(|refusal| refusal.to_string())? else {
         return Err(UNPAIRED.to_string());
     };
-    let record = LaunchRecord::decode(Some(record))?;
+    let record = LaunchRecord::decode(Some(record)).map_err(|refusal| refusal.to_string())?;
     let sealed = sealed.as_ref().map_err(Clone::clone)?;
     // The whole ordered record, not only its authored segments, must
     // reassemble the arguments this driver was handed: a record emptied,
     // reordered or grown around them has no origin to read the recipe's
     // words by, and is refused (NCC; tasks 15.1 and 15.2).
-    reassemble(&record.segments, handed)?;
+    reassemble(&record.segments, handed).map_err(|refusal| refusal.to_string())?;
     let authored: Vec<String> = record
         .segments
         .iter()

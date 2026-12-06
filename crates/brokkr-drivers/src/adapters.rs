@@ -28,6 +28,8 @@ mod composite;
 mod discovery;
 mod dsh_effort;
 mod dsh_hands;
+pub(crate) mod dsh_pin;
+pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
 mod dsh_overlay;
 pub(crate) mod dsh_stderr;
@@ -74,10 +76,10 @@ pub use final_check::{check_final, Checked};
 // reads stay here, and the rest have their one path in `adapter_data`.
 #[cfg(test)]
 use crate::adapter_data::CLAUDE_SELECTORS_BARE;
-use crate::adapter_data::{dsh_route, tool_identifier, ServingShape};
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
 };
+use crate::adapter_data::{tool_identifier, ServingShape};
 pub use crate::drivers::claude::{claude_command, lanetally_command};
 #[cfg(test)]
 use crate::drivers::claude::{
@@ -2040,20 +2042,17 @@ fn stage_prompt_with<Create, WritePrompt>(
     prompt: &str,
     create: Create,
     write_prompt: WritePrompt,
-) -> Result<tempfile::NamedTempFile, String>
+) -> Result<tempfile::NamedTempFile, PromptStageError>
 where
     Create: FnOnce() -> std::io::Result<tempfile::NamedTempFile>,
     WritePrompt: FnOnce(&mut tempfile::NamedTempFile, &[u8]) -> std::io::Result<()>,
 {
-    let mut file = io_context(create(), "could not stage the prompt")?;
-    io_context(
-        write_prompt(&mut file, prompt.as_bytes()),
-        "could not stage the prompt",
-    )?;
+    let mut file = create().map_err(PromptStageError::Create)?;
+    write_prompt(&mut file, prompt.as_bytes()).map_err(PromptStageError::Write)?;
     Ok(file)
 }
 
-fn stage_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, String> {
+fn stage_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, PromptStageError> {
     stage_prompt_with(
         prompt,
         || {
@@ -2259,7 +2258,7 @@ pub(crate) fn composed_launch_with_overlay(
     String,
 > {
     use crate::native_controls as controls;
-    let Some(plan) = controls::managed(input)? else {
+    let Some(plan) = controls::managed(input).map_err(|refusal| refusal.to_string())? else {
         return Ok((
             controls::Composed {
                 extra: extra.to_vec(),
@@ -2268,8 +2267,9 @@ pub(crate) fn composed_launch_with_overlay(
             None,
         ));
     };
-    controls::verified_role(input)?;
-    let (authored, fragment) = controls::launch_arguments(input, extra)?;
+    controls::verified_role(input).map_err(|refusal| refusal.to_string())?;
+    let (authored, fragment) =
+        controls::launch_arguments(input, extra).map_err(|refusal| refusal.to_string())?;
     // The authored part is parsed against the harness's grammar before it
     // is judged, at this boundary exactly as at compile: one parser, so a
     // spelling admitted here cannot be one the compiler read differently
@@ -2302,14 +2302,14 @@ pub(crate) fn serving_command(
     shape: ServingShape,
     serving: &crate::native_controls::Serving<'_>,
     composed: &crate::native_controls::Composed,
-) -> Result<Vec<String>, &'static str> {
+) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
+    use crate::native_controls::RebuildRefusal;
     let program = serving.program;
     let dsh_only = serving.overlay.is_some() || serving.stream || serving.prompt.is_some();
     match shape {
-        ServingShape::Claude | ServingShape::Codex if dsh_only => Err(
-            "a staged overlay, a stream shape or a prompt argument, which only a dsh command \
-             carries, while this harness reads its prompt on stdin",
-        ),
+        ServingShape::Claude | ServingShape::Codex if dsh_only => {
+            Err(RebuildRefusal::DshOnlyOnStdinHarness)
+        }
         ServingShape::Claude => Ok(claude_serving(
             program,
             &[composed.extra.as_slice(), &composed.managed].concat(),
@@ -2333,24 +2333,24 @@ pub(crate) fn serving_command(
             )
             .map(|(command, _)| command)
             .map_err(|token| match token {
-                "sandbox-unavailable" => "a rejoin its driver declines, no class to re-impose",
-                "unsupported-sandbox" => "a rejoin its driver declines, an unsupported class",
-                _ => "a rejoin its driver declines, an argument a rejoin cannot carry",
+                "sandbox-unavailable" => RebuildRefusal::CodexRejoinSandboxUnavailable,
+                "unsupported-sandbox" => RebuildRefusal::CodexRejoinUnsupportedSandbox,
+                _ => RebuildRefusal::CodexRejoinUncarriableArgument,
             }),
         },
         ServingShape::Dsh => {
             let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
-                return Err("no staged overlay or no prompt, which every dsh command carries");
+                return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
             };
             if serving.session.is_some() && !serving.stream {
-                return Err("a rejoin without the stream reading a dsh rejoin is spawned under");
+                return Err(RebuildRefusal::DshRejoinWithoutStream);
             }
             let mut command = dsh_command(program, overlay, serving.stream, serving.session);
             command.push(prompt.to_string());
             Ok(command)
         }
-        ServingShape::Qoder => Err("a qoder command, which no modelled grammar reads back"),
-        ServingShape::Agy => Err("an agy command, which no modelled grammar reads back"),
+        ServingShape::Qoder => Err(RebuildRefusal::UnmodelledQoder),
+        ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
     }
 }
 
@@ -3722,7 +3722,7 @@ fn invoke_with_stager(
     bindings: &[secret::BoundSecret],
     probe: bool,
     emit: &mut impl FnMut(&Emitted),
-    mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, String>,
+    mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
     let Pinned { binary: bin, extra } = pinned;
     // MB4: every spawn of this attempt, probe and model alike, removes its sealed names.
@@ -3745,8 +3745,7 @@ fn invoke_with_stager(
     };
     let mut probe = ProbeAnswer::new(probe);
     let mut forward = |data: &Emitted| emit(data);
-    let mut typed_stage = |p: &str| stage(p).map_err(PromptStageError);
-    let mut run = DriverRun::new(&mut probe, &mut forward, &mut typed_stage);
+    let mut run = DriverRun::new(&mut probe, &mut forward, &mut stage);
     let invocation = Driver::of(kind)
         .invoke(&ctx, &mut run)
         .map_err(|e| e.to_string())?;
@@ -3770,43 +3769,6 @@ fn invoke_with_stager(
     Ok(invocation)
 }
 
-/// One pinned model, as dsh addresses it: a provider route in the
-/// profile tree and a model id that route serves. `<id>` alone is the
-/// official DeepSeek route ([`served_route`]'s one rule, the compile's
-/// pin reading it too); `<provider>/<id>` names another route the
-/// profile declares — `dashscope/qwen3.8-max` for Model Studio. The
-/// split is on the FIRST slash, exactly as decision 0036 ruling 2 reads
-/// a concrete id: the route is the first segment and everything after
-/// it is the id the route serves. That id may carry slashes of its own,
-/// because an aggregator's catalogue names models as `<vendor>/<name>`
-/// — `meta-contributor/meta/muse-spark-1.3-contributor` is the
-/// `meta-contributor` route serving OpenRouter's `meta/muse-spark-…` —
-/// and the driver has no business reading a vendor's naming as a
-/// second route. Every segment is one plain identifier and none is
-/// empty, so nothing that reaches the YAML overlay can open a row.
-pub(crate) struct DshModel<'a> {
-    pub(crate) provider: &'a str,
-    pub(crate) model: &'a str,
-}
-
-pub(crate) fn parse_dsh_model(pinned: &str) -> Result<DshModel<'_>, String> {
-    let plain = |part: &str| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
-    };
-    let (provider, model) = (dsh_route(pinned), split_route(pinned).1);
-    if !plain(provider) || !model.split('/').all(plain) {
-        return Err(
-            "dsh driver: the pinned model is not `<id>` or `<provider>/<id>` of plain \
-             identifiers (the id may carry slashes between plain segments)"
-                .to_string(),
-        );
-    }
-    Ok(DshModel { provider, model })
-}
-
 /// The pinned-model row of the seat overlay, in the loader-patch
 /// grammar dsh composes after every bundle and profile layer, staged
 /// over an injected file so the two ways staging can fail — no file, a
@@ -3822,28 +3784,13 @@ fn dsh_model_overlay_in(
     model: &str,
     create: impl FnOnce() -> std::io::Result<tempfile::NamedTempFile>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let body = dsh_model_row(model)?;
+    let body = dsh_pin::dsh_model_row(model)?;
     let mut file = io_context(create(), "could not stage the dsh model overlay")?;
     io_context(
         file.write_all(body.as_bytes()),
         "could not write the dsh model overlay",
     )?;
     Ok(file)
-}
-
-/// The pinned-model row alone, so the one per-seat overlay can place the
-/// validated route rows ahead of it (design D6 mechanism 1; AS3).
-fn dsh_model_row(model: &str) -> Result<String, String> {
-    let DshModel { provider, model } = parse_dsh_model(model)?;
-    Ok(format!(
-        "# Written by `brokkr driver dsh` for one seat: the pinned model, as the\n\
-         # overlay dsh's launcher composes last. A patch replaces the targeted\n\
-         # row's whole config, so the provider is restated beside the model.\n\
-         - id: agent-default-model\n\
-         \x20 config:\n\
-         \x20   provider: {provider}\n\
-         \x20   model: {model}\n"
-    ))
 }
 
 /// A DSH storage refusal: its own fixed category, and the errno text the
@@ -4363,7 +4310,7 @@ fn run_seat_with(
     // spawned, so no turn can have begun.
     if input.get("native_controls").is_some() {
         if let Err(error) = crate::native_controls::verified_role(&input) {
-            probe::determinate_failure(send, &effect_id, &attempt_id, error);
+            probe::determinate_failure(send, &effect_id, &attempt_id, error.to_string());
             return;
         }
     }
