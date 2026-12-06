@@ -743,53 +743,61 @@ fn masked_reference_keeps_nothing_and_records_none() {
 }
 
 /// #1227 Y3: any operator HOME rejected by the shared run-view home rule
-/// (relative path, or an absolute path containing a newline) keeps nothing,
-/// records `none`, and emits `KeepNotice::Parent(Pe::InvalidReference)`.
+/// (an absolute path containing a newline through the driver, or a relative
+/// path passed directly to the keeper — the driver edge itself now refuses a
+/// relative HOME at launch per #1325) keeps nothing, records `none`, and emits
+/// `KeepNotice::Parent(Pe::InvalidReference)`.
 #[test]
 fn home_rejected_by_reader_rule_keeps_nothing_and_records_none() {
     let stdout = clean_turn_stdout();
-    for (label, newline) in [("relative", false), ("newline", true)] {
-        let mut world = World::new();
-        let bin = fake_agy_with_transcript(
-            &world.seat(),
-            UUID,
-            sample_transcript().as_bytes(),
-            stdout.as_bytes(),
-            true,
-            0,
-        );
-        let bad_home = if newline {
-            let dir = world.operator_home().join("bad\nline");
-            let token_rel = ".gemini/antigravity-cli/antigravity-oauth-token";
-            let token_dst = dir.join(token_rel);
-            std::fs::create_dir_all(token_dst.parent().unwrap()).unwrap();
-            std::fs::copy(world.operator_home().join(token_rel), &token_dst).unwrap();
-            dir
-        } else {
-            relative_path_to(&world.operator_home())
-        };
-        let input = declared_input(&world);
-        world.env.set("BROKKR_AGY_BIN", &bin);
-        world.env.set("HOME", &bad_home);
-        let messages = run_seat_with_input(input.clone(), false);
-        assert!(world.homes_gone(), "{label}");
-        let kept = kept_file(&bad_home);
-        assert!(!kept.exists(), "{label}: rejected HOME must keep nothing");
-        assert!(
-            checkpoint_transcripts(&messages)
-                .iter()
-                .all(|t| t == &json!({"kind": "none", "locator": "", "home": ""})),
-            "{label}"
-        );
-        let inv = super::drive_flash(&bin, StartMode::default(), &input, &[])
-            .expect("rejected HOME turn still completes");
-        assert_eq!(
-            inv.stderr,
-            format!("{}\n", KeepNotice::Parent(Pe::InvalidReference)),
-            "{label}"
-        );
-        assert!(!kept.exists(), "{label}");
-    }
+    let mut world = World::new();
+    let bin = fake_agy_with_transcript(
+        &world.seat(),
+        UUID,
+        sample_transcript().as_bytes(),
+        stdout.as_bytes(),
+        true,
+        0,
+    );
+    let bad_home = {
+        let dir = world.operator_home().join("bad\nline");
+        let token_rel = ".gemini/antigravity-cli/antigravity-oauth-token";
+        let token_dst = dir.join(token_rel);
+        std::fs::create_dir_all(token_dst.parent().unwrap()).unwrap();
+        std::fs::copy(world.operator_home().join(token_rel), &token_dst).unwrap();
+        dir
+    };
+    let input = declared_input(&world);
+    world.env.set("BROKKR_AGY_BIN", &bin);
+    world.env.set("HOME", &bad_home);
+    let messages = run_seat_with_input(input.clone(), false);
+    assert!(world.homes_gone(), "newline");
+    let kept = kept_file(&bad_home);
+    assert!(!kept.exists(), "newline: rejected HOME must keep nothing");
+    assert!(
+        checkpoint_transcripts(&messages)
+            .iter()
+            .all(|t| t == &json!({"kind": "none", "locator": "", "home": ""})),
+        "newline"
+    );
+    let inv = super::drive_flash(&bin, StartMode::default(), &input, &[])
+        .expect("rejected HOME turn still completes");
+    assert_eq!(
+        inv.stderr,
+        format!("{}\n", KeepNotice::Parent(Pe::InvalidReference)),
+        "newline"
+    );
+    assert!(!kept.exists(), "newline");
+
+    // The keeper's own rule still rejects a relative operator_home directly (#1227 Y3).
+    let engine_home = world.path("engine-relative-check");
+    plant_transcript(&engine_home, UUID, sample_transcript().as_bytes());
+    let rel_home = relative_path_to(&world.operator_home());
+    assert_eq!(
+        keep(UUID, &engine_home, Some(&rel_home), &[]),
+        Err(KeepNotice::Parent(Pe::InvalidReference))
+    );
+    assert!(!kept_file(&rel_home).exists(), "relative");
 }
 
 /// #1227 Y3 (native-home rule): a drive-prefixed or UNC HOME passes portable

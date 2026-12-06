@@ -852,12 +852,17 @@ fn written(mcp: &Value) -> Written<'_> {
 }
 
 /// A root holding a signed-in operator HOME and an empty temporary root:
-/// the root, the operator's HOME and the temporary root.
+/// the root, the operator's HOME and the temporary root. Every directory the
+/// reaper will judge is explicitly mode 0700 so the fixture does not depend
+/// on the caller's umask (#1558).
 fn home_root() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let operator = operator_home(root.path());
     let temp = root.path().join("temp");
     std::fs::create_dir(&temp).unwrap();
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700)).unwrap();
     (root, operator, temp)
 }
 
@@ -1771,4 +1776,5 @@ mod last;
 mod rejoin;
 pub(crate) mod rejoin_launch;
 mod resolved;
+mod roots;
 mod whole;

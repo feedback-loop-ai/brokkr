@@ -40,6 +40,7 @@ mod home;
 mod keep;
 mod rejoin;
 mod restore;
+mod roots;
 
 #[cfg(test)]
 use super::mcp::McpRefusal;
@@ -306,8 +307,9 @@ fn turn_with(
     invoke_with(&prepared, mode, input, prompt, bindings, emit, on_restore)
 }
 
-/// Validate bindings, compose native controls, and prepare the engine HOME
-/// before any kept conversation is touched (#1227 L7).
+/// Validate bindings, compose native controls, settle the driver's roots,
+/// and prepare the engine HOME before any kept conversation is touched
+/// (#1227 L7, #1325).
 pub(crate) fn plan_turn(
     bin: &str,
     extra: &[String],
@@ -315,23 +317,40 @@ pub(crate) fn plan_turn(
     offered: bool,
     bindings: &[secret::BoundSecret],
 ) -> Result<Prepared, Ended> {
+    plan_turn_in(
+        bin,
+        extra,
+        input,
+        offered,
+        bindings,
+        (std::env::temp_dir(), std::env::var_os(HOME)),
+    )
+}
+
+/// [`plan_turn`] given raw `(temp_dir, HOME)` values so tests can drive root
+/// settling through a launch without mutating the test process's `TMPDIR`
+/// (#1325).
+fn plan_turn_in(
+    bin: &str,
+    extra: &[String],
+    input: &Value,
+    offered: bool,
+    bindings: &[secret::BoundSecret],
+    (temp, operator): (PathBuf, Option<std::ffi::OsString>),
+) -> Result<Prepared, Ended> {
     let bound = |name: &&str| bindings.iter().any(|binding| binding.name() == *name);
     if let Some(name) = OWNED.into_iter().find(bound) {
         return Err(LaunchError::Owned(name).into());
     }
     let composed = super::composed_launch("agy", extra, input)?;
-    let (temp, operator) = (std::env::temp_dir(), std::env::var_os("HOME"));
-    let homes = Homes {
-        temp: &temp,
-        operator: operator.as_deref().map(Path::new),
-    };
+    let settled = roots::SettledRoots::settle(temp, operator)?;
     let brokkr = mcp::engine_executable();
     Ok(prepared(
         bin,
         &composed.extra,
         input,
         offered,
-        homes,
+        settled.homes(),
         &brokkr,
     )?)
 }
@@ -539,7 +558,7 @@ fn concluded(
     let result_exists = result_file.exists();
     let began_work = fold.worked();
     let stderr = match signed_out {
-        true => SIGN_IN_WITHHELD.to_string(),
+        true => plain_evidence(SIGN_IN_WITHHELD.as_bytes(), bindings),
         false => captured.evidence(|raw| plain_evidence(raw, bindings)),
     };
     if launch.is_unsettled() {
