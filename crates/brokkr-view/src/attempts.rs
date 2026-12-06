@@ -6,7 +6,7 @@
 //! ruling 7), which the writer keeps and the analytics readout and the
 //! recipe's graph share (decision 0071 ruling 5).
 
-use crate::meter::{add_usage, fold_usage, Metering};
+use crate::meter::{sum_usage, Metering};
 use crate::TokenUsage;
 use brokkr_core::summary::{checkpoints, sites, Checkpoint, Site as Read};
 use brokkr_core::EventEnvelope;
@@ -53,18 +53,10 @@ impl Site {
     /// What the checkpoints `keeps` holds metered, by the rule
     /// [`Metering`] states.
     pub(crate) fn usage(&self, keeps: Keeps) -> Option<TokenUsage> {
-        let mut turns = TokenUsage::default();
-        let mut session = TokenUsage::default();
-        for metered in self.kept(keeps) {
-            if let Some(usage) = metered.meter.usage() {
-                if metered.meter.turn() {
-                    add_usage(&mut turns, usage);
-                } else if metered.session {
-                    add_usage(&mut session, usage);
-                }
-            }
-        }
-        fold_usage(self.by, turns, session)
+        sum_usage(
+            self.kept(keeps)
+                .filter_map(|metered| metered.meter.counted(self.by, metered.session)),
+        )
     }
 
     fn kept<'a>(&'a self, keeps: Keeps<'a>) -> impl Iterator<Item = &'a Checkpoint> + 'a {

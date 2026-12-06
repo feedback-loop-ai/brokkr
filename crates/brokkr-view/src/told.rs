@@ -4,7 +4,7 @@
 //! after it, its cells, its activity, its terminal line and its node, reads
 //! one shape whichever way the run view was read.
 
-use brokkr_core::seat::meter::{self, add_usage, fold_usage, Meter, Metering};
+use brokkr_core::seat::meter::{self, sum_usage, Meter, Metering};
 pub(crate) use brokkr_core::seat::row::Finish;
 use brokkr_core::seat::row::{Member, SeatFacts};
 use brokkr_core::seat::{reported_cost, TokenUsage};
@@ -120,16 +120,6 @@ fn session_usage(part: &Build) -> Option<TokenUsage> {
     meter::once(&mut meters);
     let session = part.session.as_ref().map(Meter::of);
     let by = Metering::of(&meters, session.as_ref());
-    let mut turn_usage = TokenUsage::default();
-    for meter in meters.iter().filter(|meter| meter.turn()) {
-        if let Some(usage) = meter.usage() {
-            add_usage(&mut turn_usage, usage);
-        }
-    }
-    let session_usage = session
-        .as_ref()
-        .and_then(Meter::usage)
-        .cloned()
-        .unwrap_or_default();
-    fold_usage(by, turn_usage, session_usage)
+    let counted = meters.iter().filter_map(|meter| meter.counted(by, false));
+    sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
 }

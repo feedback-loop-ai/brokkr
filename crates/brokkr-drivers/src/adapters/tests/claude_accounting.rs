@@ -593,6 +593,24 @@ fn resumed_model_usage_edge_cases_fail_closed_without_double_counting() {
     assert!(meta.get("model_usage").is_none());
 }
 
+fn succeeded_result(
+    kind: AdapterKind,
+    extra: &[String],
+    start: &Value,
+    offer: Option<&str>,
+) -> Value {
+    let mut messages = Vec::new();
+    run_seat(kind, extra, start, offer, &mut |m| messages.push(m));
+    match messages.pop() {
+        Some(Body::Result {
+            status: ResultStatus::Succeeded,
+            result: Some(seat_result),
+            ..
+        }) => seat_result,
+        other => panic!("expected succeeded Body::Result, got: {other:?}"),
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
@@ -635,24 +653,7 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
     cfg["result_path"] = json!(result);
     let start = json!({"effect_id": "fx-forge", "attempt_id": "att-1", "input": cfg});
     let extra = ["--permission-mode", "acceptEdits"].map(String::from);
-    let mut messages = Vec::new();
-    run_seat(
-        AdapterKind::Claude,
-        &extra,
-        &start,
-        Some(offered),
-        &mut |m| {
-            messages.push(m);
-        },
-    );
-    let Some(Body::Result {
-        status: ResultStatus::Succeeded,
-        result: Some(seat_result),
-        ..
-    }) = messages.last()
-    else {
-        panic!("expected succeeded Body::Result, got: {messages:?}");
-    };
+    let seat_result = succeeded_result(AdapterKind::Claude, &extra, &start, Some(offered));
     assert_eq!(seat_result["result"], "complete");
     assert_eq!(seat_result["notes"], "legitimate seat note");
     assert_eq!(seat_result["input_tokens"], 110);
@@ -669,6 +670,44 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
             "child-forged driver field `{stripped}` survived into Body::Result: {seat_result}"
         );
     }
+}
+
+#[test]
+fn exec_result_preserves_script_authored_accounting_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = dir.path().join("result.json");
+    let authored = json!({
+        "result": "complete",
+        "notes": "exec script note",
+        "output_tokens": 5,
+        "total_cost_usd": 0.25
+    });
+    let shim = executable(
+        dir.path(),
+        "exec-accounting",
+        &format!(
+            "#!/bin/sh\n\
+             cat > {result} <<'EOF'\n{authored}\nEOF\n\
+             exit 0\n",
+            result = result.display()
+        ),
+    );
+    let start = json!({
+        "effect_id": "fx-exec",
+        "attempt_id": "att-1",
+        "input": {
+            "prompt": "run",
+            "workdir": dir.path(),
+            "result_path": result
+        }
+    });
+    let extra = [shim.to_string_lossy().into_owned()];
+    let seat_result = succeeded_result(AdapterKind::Exec, &extra, &start, None);
+    assert_eq!(seat_result["result"], "complete");
+    assert_eq!(seat_result["model"], MODEL_NOT_APPLICABLE);
+    assert_eq!(seat_result["effort"], EFFORT_NOT_APPLICABLE);
+    assert_eq!(seat_result["output_tokens"], 5);
+    assert_eq!(seat_result["total_cost_usd"], 0.25);
 }
 
 #[test]

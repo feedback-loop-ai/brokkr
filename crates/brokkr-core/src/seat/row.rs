@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use super::meter::{add_usage, fold_usage, Meter, Metering};
+use super::meter::{sum_usage, Meter, Metering};
 use super::{TokenUsage, Transcript};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
@@ -601,14 +601,8 @@ fn usage(part: &[&SeatRow], session: Option<&Session>) -> Option<TokenUsage> {
     let session = session.map(|session| &session.meter);
     let turns = || part.iter().filter_map(|row| row.metered.as_deref());
     let by = Metering::of(turns(), session);
-    let mut turn_usage = TokenUsage::default();
-    for meter in turns() {
-        if let Some(usage) = meter.usage() {
-            add_usage(&mut turn_usage, usage);
-        }
-    }
-    let session_usage = session.and_then(Meter::usage).cloned().unwrap_or_default();
-    fold_usage(by, turn_usage, session_usage)
+    let counted = turns().filter_map(|meter| meter.counted(by, false));
+    sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
 }
 
 /// A participant's own facts, from its rows and its request's effect.

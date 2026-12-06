@@ -1473,43 +1473,113 @@ fn cache_write_tier_overflow_does_not_repopulate_across_rows_or_persistence() {
     }
 }
 
+/// Assert participant facts, per-site `counted` folds, and `seat_costs` all
+/// report the same `(cache_write, 5m, 1h)` tuple for `"implement"`.
+fn assert_implement_cache_tiers(
+    events: &[EventEnvelope],
+    expected_write: u64,
+    expected_5m: Option<u64>,
+    expected_1h: Option<u64>,
+) {
+    let account = Account::whole("run", events);
+    let part = facts(account.seats())[0].usage.clone().unwrap();
+    let sites = crate::summary::sites(events);
+    let by_sites = crate::seat::meter::sum_usage(sites.iter().flat_map(|site| {
+        site.metered
+            .iter()
+            .filter_map(|cp| cp.meter.counted(site.metering, cp.session))
+    }))
+    .unwrap();
+    let (cost_map, _) = crate::seat::seat_costs(events);
+    let seat_json = serde_json::to_value(&cost_map["implement"]).unwrap();
+    let expected = (Some(expected_write), expected_5m, expected_1h);
+    assert_eq!(
+        (
+            part.cache_write_tokens,
+            part.cache_write_5m_tokens,
+            part.cache_write_1h_tokens,
+        ),
+        expected
+    );
+    assert_eq!(
+        (
+            by_sites.cache_write_tokens,
+            by_sites.cache_write_5m_tokens,
+            by_sites.cache_write_1h_tokens,
+        ),
+        expected
+    );
+    assert_eq!(seat_json["cache_write_tokens"], expected_write);
+    assert_eq!(
+        seat_json
+            .get("cache_write_5m_tokens")
+            .and_then(serde_json::Value::as_u64),
+        expected_5m
+    );
+    assert_eq!(
+        seat_json
+            .get("cache_write_1h_tokens")
+            .and_then(serde_json::Value::as_u64),
+        expected_1h
+    );
+}
+
+fn turn_cp(input: u64, write: u64, tier: Option<(&str, u64)>) -> serde_json::Value {
+    let mut cp = json!({
+        "step": "seat-turn",
+        "turn": 1,
+        "input_tokens": input,
+        "output_tokens": 1,
+        "cache_write_tokens": write
+    });
+    if let Some((key, value)) = tier {
+        cp[key] = json!(value);
+    }
+    cp
+}
+
+fn finish_cp(input: u64, output: u64, extra: &[(&str, u64)]) -> serde_json::Value {
+    let mut cp = json!({
+        "step": "claude-code-session-finished",
+        "input_tokens": input,
+        "output_tokens": output
+    });
+    for (key, value) in extra {
+        cp[*key] = json!(value);
+    }
+    cp
+}
+
 /// Multi-attempt settled Claude participants preserve measured cache-write tiers
 /// from every attempt's turns rather than dropping earlier attempts behind the
-/// last session record, agreeing with `seat_costs`.
+/// last session record, agreeing with `seat_costs` and per-site folds.
 #[test]
 fn multi_attempt_settled_claude_participant_preserves_all_attempts_cache_tiers() {
     let events = implement_attempts(&[
         (
             "a1",
             vec![
-                json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
-                       "cache_write_tokens": 40, "cache_write_5m_tokens": 40}),
-                json!({"step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 10,
-                       "cache_write_tokens": 40, "cache_write_5m_tokens": 40}),
+                turn_cp(100, 40, Some(("cache_write_5m_tokens", 40))),
+                finish_cp(
+                    100,
+                    10,
+                    &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+                ),
             ],
         ),
         (
             "a2",
             vec![
-                json!({"step": "seat-turn", "turn": 1, "input_tokens": 120, "output_tokens": 1,
-                       "cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
-                json!({"step": "claude-code-session-finished", "input_tokens": 120, "output_tokens": 20,
-                       "cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
+                turn_cp(120, 5, Some(("cache_write_1h_tokens", 5))),
+                finish_cp(
+                    120,
+                    20,
+                    &[("cache_write_tokens", 5), ("cache_write_1h_tokens", 5)],
+                ),
             ],
         ),
     ]);
-    let account = Account::whole("run", &events);
-    let projected = facts(account.seats());
-    let usage = projected[0].usage.as_ref().expect("usage present");
-    assert_eq!(usage.cache_write_tokens, Some(45));
-    assert_eq!(usage.cache_write_5m_tokens, Some(40));
-    assert_eq!(usage.cache_write_1h_tokens, Some(5));
-
-    let (cost_map, _) = crate::seat::seat_costs(&events);
-    let seat_json = serde_json::to_value(&cost_map["implement"]).unwrap();
-    assert_eq!(seat_json["cache_write_tokens"], 45);
-    assert_eq!(seat_json["cache_write_5m_tokens"], 40);
-    assert_eq!(seat_json["cache_write_1h_tokens"], 5);
+    assert_implement_cache_tiers(&events, 45, Some(40), Some(5));
 }
 
 /// A `session-started` checkpoint carrying token counters still records
@@ -1531,4 +1601,32 @@ fn session_started_checkpoint_never_meters_tokens_across_surfaces() {
     assert_eq!(from_journal, from_rows);
     let seat_json = serde_json::to_value(&from_journal["implement"]).unwrap();
     assert!(seat_json.get("input_tokens").is_none());
+}
+
+/// On a mixed-source retry where attempt 1 turns omit cache-write tiers and
+/// attempt 2 turns report them, participant facts, per-site `counted` folds,
+/// and `seat_costs` agree identically on cache-write tiers.
+#[test]
+fn mixed_source_retry_cache_tiers_match_across_participant_site_and_costs() {
+    let events = implement_attempts(&[
+        (
+            "a1",
+            vec![
+                turn_cp(100, 40, None),
+                finish_cp(
+                    100,
+                    10,
+                    &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+                ),
+            ],
+        ),
+        (
+            "a2",
+            vec![
+                turn_cp(120, 15, Some(("cache_write_1h_tokens", 15))),
+                finish_cp(120, 20, &[]),
+            ],
+        ),
+    ]);
+    assert_implement_cache_tiers(&events, 55, None, Some(15));
 }

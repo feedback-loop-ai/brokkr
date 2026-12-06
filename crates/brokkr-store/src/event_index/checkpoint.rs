@@ -118,7 +118,8 @@ pub(super) fn declared() -> String {
 /// `ALTER` each as SQLite has no `ADD COLUMN IF NOT EXISTS`, presence asked
 /// rather than an error swallowed. The two shared with a park's are already
 /// there.
-pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn add_columns(conn: &Connection) -> Result<bool, StoreError> {
+    let mut added = false;
     for column in COLUMNS.iter().filter(|column| !EXISTING.contains(column)) {
         let present = crate::schema::holds(conn, "event_index", [*column])?;
         if !present {
@@ -129,9 +130,10 @@ pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
                 ),
                 [],
             )?;
+            added = true;
         }
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Does every index of the event index stand, the checkpoint-stale one

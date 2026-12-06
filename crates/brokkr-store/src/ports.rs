@@ -498,7 +498,7 @@ pub fn started_feature_of(events: &[EventEnvelope]) -> Option<&str> {
 }
 
 /// Validate every incoming envelope's seat record (`checkpoint` / `result`)
-/// and marked `settled_members` against the stricter [`SeatRecordVersion`] of
+/// and marked `settled_members` against the older [`SeatRecordVersion`] of
 /// the persisted `manifest` and `RunStarted`'s `/manifest/engine`.
 pub(crate) fn validate_seat_records(
     manifest: &Value,

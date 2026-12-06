@@ -200,13 +200,16 @@ impl SeatRecordVersion {
     /// The contract a run writes under, from the `engine` its manifest
     /// names. The append fence and the export and verify sweeps all ask
     /// this, so they cannot read one run two ways. A manifest that names
-    /// no engine is read under v1: the older contract is the safe
-    /// reading, because it admits strictly less.
+    /// no engine is read under v1: the older contract refuses fields newer
+    /// contracts added (while `v9` additionally tightens count decoding on
+    /// `0.17`+ records by refusing JSON float-encoded integers like `5.0`).
     pub(crate) fn of_manifest(engine: Option<&str>) -> SeatRecordVersion {
         engine.map_or(SeatRecordVersion::V1, SeatRecordVersion::of_engine)
     }
 
-    /// The stricter (older) of two seat-record contract versions.
+    /// The older of two seat-record contract versions, capping admitted
+    /// fields at the older contract (while `v9` additionally tightens
+    /// integer count decoding on `0.17`+ records over `v1..v8`).
     pub(crate) fn stricter(self, other: Self) -> Self {
         if (self as u8) <= (other as u8) {
             self

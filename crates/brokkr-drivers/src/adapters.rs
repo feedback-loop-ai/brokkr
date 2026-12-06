@@ -4658,16 +4658,7 @@ fn run_seat_with(
     if let Some(result) = seat_result.as_object_mut() {
         result.insert("model".into(), Value::String(served_model));
         result.insert("effort".into(), Value::String(applied_effort));
-        for key in RESULT_RECORD_FIELDS {
-            match result_record.get(key) {
-                Some(value) => {
-                    result.insert(key.into(), value.clone());
-                }
-                None => {
-                    result.remove(key);
-                }
-            }
-        }
+        apply_result_record(kind, result, &result_record);
     }
     send(Body::Result {
         refusal: None,
@@ -4677,6 +4668,38 @@ fn run_seat_with(
         result: Some(seat_result),
         error: None,
     });
+}
+
+/// Overlay driver-folded accounting onto the seat's result object. Model
+/// harness adapters own [`RESULT_RECORD_FIELDS`] and strip any key absent from
+/// `result_record` so seat-authored JSON cannot forge omitted fields; `Exec`
+/// scripts carry no harness stream fold, so script-authored fields pass through
+/// to the store's `seat-record` validation fence.
+fn apply_result_record(
+    kind: AdapterKind,
+    result: &mut Map<String, Value>,
+    result_record: &Map<String, Value>,
+) {
+    let strip_unreported = match kind {
+        AdapterKind::Exec => false,
+        AdapterKind::Claude
+        | AdapterKind::Lanetally
+        | AdapterKind::Codex
+        | AdapterKind::Dsh
+        | AdapterKind::Qoder
+        | AdapterKind::Agy => true,
+    };
+    for key in RESULT_RECORD_FIELDS {
+        match result_record.get(key) {
+            Some(value) => {
+                result.insert(key.into(), value.clone());
+            }
+            None if strip_unreported => {
+                result.remove(key);
+            }
+            None => {}
+        }
+    }
 }
 
 /// The longest session handle this adapter will hold. Every provider's

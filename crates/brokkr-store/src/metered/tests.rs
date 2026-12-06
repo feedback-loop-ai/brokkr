@@ -5,7 +5,7 @@
 
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::concluded;
-use brokkr_core::seat::meter::{add_usage, fold_usage};
+use brokkr_core::seat::meter::sum_usage;
 use brokkr_core::seat::row::{Datum, SeatRow};
 use brokkr_core::stamp::parse_millis;
 use brokkr_core::summary::{
@@ -118,27 +118,13 @@ fn core_reads(
                 started_ms: site.at,
                 metering: site.metering,
                 reported: kept.iter().any(|checkpoint| checkpoint.reported),
-                usage: fold_kept(site.metering, &kept),
+                usage: sum_usage(kept.into_iter().filter_map(|checkpoint| {
+                    checkpoint.meter.counted(site.metering, checkpoint.session)
+                })),
             });
         }
     }
     (spends, sorted_sites(held))
-}
-
-fn fold_kept(metering: Metering, kept: &[&brokkr_core::summary::Checkpoint]) -> Option<TokenUsage> {
-    let mut turns = TokenUsage::default();
-    let mut session = TokenUsage::default();
-    for checkpoint in kept {
-        let Some(usage) = checkpoint.meter.usage() else {
-            continue;
-        };
-        if checkpoint.meter.turn() {
-            add_usage(&mut turns, usage);
-        } else if checkpoint.session {
-            add_usage(&mut session, usage);
-        }
-    }
-    fold_usage(metering, turns, session)
 }
 
 /// The writer's `opened` key of the site the run's seats opened `site_index`
@@ -1930,4 +1916,53 @@ fn window_sites_four_term_tier_overflow_does_not_repopulate_tiers() {
     assert_eq!(usage.cache_write_tokens, Some(u64::MAX));
     assert_eq!(usage.cache_write_5m_tokens, None);
     assert_eq!(usage.cache_write_1h_tokens, None);
+}
+
+#[test]
+fn window_sites_settled_cache_tiers_are_additive_across_disjoint_windows() {
+    let at = "2026-04-01T12:00:00Z";
+    let mut j = Journal::new("r-win");
+    j.started_recipe(at, Some("brokkr"), Some("self"));
+    j.phase(at, "implement");
+    j.effect(at, "fx", "a1", "anthropic");
+    j.checkpoint(
+        "2026-04-01T12:00:10Z",
+        "fx",
+        "a1",
+        json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+               "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+    );
+    j.checkpoint(
+        "2026-04-01T12:00:20Z",
+        "fx",
+        "a1",
+        json!({"step": "seat-turn", "turn": 2, "input_tokens": 200, "output_tokens": 1}),
+    );
+    j.checkpoint(
+        "2026-04-01T12:00:25Z",
+        "fx",
+        "a1",
+        json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+               "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+    );
+    let (_dir, store, _events) = j.plant();
+
+    let read = |from: &str, to: &str| {
+        let mut out = Vec::new();
+        store
+            .window_sites(ms(from), ms(to), None, SiteOrder::RecipeProvider, |site| {
+                out.push(site.usage.clone());
+            })
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        out.pop().unwrap().unwrap()
+    };
+    let whole = read("2026-04-01T11:59:00Z", "2026-04-01T12:01:00Z");
+    let first = read("2026-04-01T11:59:00Z", "2026-04-01T12:00:15Z");
+    let second = read("2026-04-01T12:00:15Z", "2026-04-01T12:01:00Z");
+    assert_eq!(sum_usage([first, second].into_iter()).unwrap(), whole);
+    assert_eq!(whole.cache_write_tokens, Some(60));
+    assert_eq!(whole.cache_write_5m_tokens, Some(40));
+    assert_eq!(whole.cache_write_1h_tokens, Some(20));
+    assert_eq!(whole.output_tokens, Some(50));
 }

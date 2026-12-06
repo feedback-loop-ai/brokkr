@@ -1309,7 +1309,6 @@ pub fn brokkr_core::seat::meter::Meter::turn(&self) -> bool
 pub fn brokkr_core::seat::meter::Meter::usage(&self) -> core::option::Option<&brokkr_core::seat::TokenUsage>
 pub fn brokkr_core::seat::meter::add_usage(&mut brokkr_core::seat::TokenUsage, &brokkr_core::seat::TokenUsage)
 pub fn brokkr_core::seat::meter::counted(brokkr_core::seat::meter::Metering, bool, bool, core::option::Option<brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
-pub fn brokkr_core::seat::meter::fold_usage(brokkr_core::seat::meter::Metering, brokkr_core::seat::TokenUsage, brokkr_core::seat::TokenUsage) -> core::option::Option<brokkr_core::seat::TokenUsage>
 pub fn brokkr_core::seat::meter::once<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a mut brokkr_core::seat::meter::Meter>)
 pub fn brokkr_core::seat::meter::sum_usage(impl core::iter::traits::iterator::Iterator<Item = brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
 pub mod brokkr_core::seat::row

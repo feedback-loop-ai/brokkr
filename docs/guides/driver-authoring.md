@@ -239,10 +239,15 @@ What a driver has to do to participate:
   transcript as a `cost-state` record and restores the newest one on
   `--resume`. The claude driver reads that record before it launches and
   subtracts it once from the latest cumulative `result` (never summing
-  cumulative `modelUsage` across queued results), and fails closed by
-  omitting `total_cost_usd` and `model_usage` on a resumed launch when
-  the prior `cost-state` baseline is absent, corrupt, or regressed,
-  while keeping incremental `result.usage` tokens intact.
+  cumulative `modelUsage` across queued results). On a resumed launch, it
+  fails closed by omitting both `total_cost_usd` and `model_usage` when
+  the prior `cost-state` record is absent, ambiguous, corrupt, or lacks a
+  valid `totalCostUSD` (or when cumulative `total_cost_usd` regresses);
+  when `totalCostUSD` reconciles cleanly while `modelUsage` is malformed,
+  incomplete (such as an unlisted model when `hasUnknownModelCost` is not
+  absent/`false`), or regressed, only `model_usage` is omitted and the
+  independently verified `total_cost_usd` delta is retained. Incremental
+  `result.usage` tokens stay intact in both cases.
 
 What the ENGINE checks before it offers you anything (decision 0030
 ruling 4, generalised by proposed decision 0056 rulings 1 and 2). Every
