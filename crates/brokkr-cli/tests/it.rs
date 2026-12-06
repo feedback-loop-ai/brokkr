@@ -8,6 +8,8 @@
 // `crate::<name>`.
 #[path = "support/built.rs"]
 mod built;
+#[path = "../../../tests/support/contracts_tree.rs"]
+mod contracts_tree;
 #[path = "support/engine.rs"]
 mod engine;
 #[path = "support/fake_office.rs"]

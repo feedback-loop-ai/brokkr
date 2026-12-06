@@ -130,6 +130,15 @@ fn members(metadata: &Metadata) -> Vec<&Package> {
         .collect()
 }
 
+/// Every workspace member package name, read from Cargo's typed metadata
+/// (decision 0071 rulings 3 and 5).
+pub(crate) fn workspace_member_names() -> BTreeSet<String> {
+    members(metadata())
+        .into_iter()
+        .map(|package| package.name.clone())
+        .collect()
+}
+
 /// Every edge between two workspace crates that is not a dev edge, as
 /// `(parent, child)`: the graph the shipped crates link, which the crate
 /// diagram in `ARCHITECTURE.md` draws (#364). Cargo reads every table form,

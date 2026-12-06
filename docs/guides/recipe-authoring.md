@@ -898,6 +898,7 @@ naming the rule and the known set.
 |---|---|---|
 | bare name | a boolean input, by name | `skip_verify`, `fixes_applied`, `spec_defect`, `has_security_residual`, `high_risk_uncovered`, `drift_detected`, `dirty_worktrees`, `fixes_docs_only` |
 | `strategy_in` | whether the engine-owned `strategy` is one of a non-empty array of delivery classes | `chore`, `feature`, `design`, `engine`, `escalate` |
+| `drift_in` | whether the read-only analysis judge reported artifact drift in one of a non-empty array of phases | `specify`, `design`, `tasks` |
 | `blocked_by_in` | whether a blocked seat's declared `blocked_by` is one of a non-empty array of blockers ([below](#a-blocked-seat-its-environment-or-the-work)) | `environment`, `work` |
 | `<counter>_gte` | numeric threshold | `consecutive_failures` |
 | `visits_<phase>_gte` | how many times the run has entered `<phase>` | any phase **this table** declares |

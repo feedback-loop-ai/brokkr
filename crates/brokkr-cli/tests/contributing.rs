@@ -974,9 +974,32 @@ fn the_by_hand_checks_are_the_workflows_checks() {
             "no row writes `{line}`, which LOCAL_ONLY holds as a local extra"
         );
     }
+    let total_word = crate::doc_truth::workspace_truth::english_count(MAIN_REQUIRES.len());
     let contributing = std::fs::read_to_string(root.join("CONTRIBUTING.md")).unwrap();
-    assert!(contributing.contains("preserves the twelve exact checks"));
-    assert!(guide.contains("twelve required checks"));
+    let expected_contributing = format!("preserves the {total_word} exact checks");
+    let expected_guide = format!("{total_word} required checks");
+    assert!(
+        contributing.contains(&expected_contributing),
+        "CONTRIBUTING.md does not name `{expected_contributing}` (live count = {})",
+        MAIN_REQUIRES.len()
+    );
+    assert!(
+        guide.contains(&expected_guide),
+        "contributing-by-hand.md does not name `{expected_guide}` (live count = {})",
+        MAIN_REQUIRES.len()
+    );
+    let ci_count = MAIN_REQUIRES
+        .iter()
+        .filter(|&&(_, _, file)| file == "ci.yml")
+        .count();
+    let expected_ci = format!(
+        "{} jobs in [`../../.github/workflows/ci.yml`]",
+        crate::doc_truth::workspace_truth::english_count(ci_count)
+    );
+    assert!(
+        guide.contains(&expected_ci),
+        "contributing-by-hand.md ci.yml job count drifted from live MAIN_REQUIRES ({ci_count})"
+    );
 }
 
 /// `.github/branch-protection.json`: the checked-in snapshot of what

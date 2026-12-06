@@ -18,10 +18,18 @@ pub(crate) fn workspace() -> PathBuf {
         .to_path_buf()
 }
 
-/// One row's `Version` and `Reader` cells, read from `versioning.md`.
+/// One row's `Version`, `Reader` and `State` cells, read from `versioning.md`.
 pub(crate) struct Row {
     pub(crate) version: String,
     pub(crate) reader: String,
+    pub(crate) state: String,
+}
+
+impl Row {
+    /// Whether this row's lifecycle state is `retired (0.N)`.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.state.starts_with("retired (") && self.state.ends_with(')')
+    }
 }
 
 /// The one table. `brokkr-core`'s clippy configuration forbids filesystem
@@ -61,6 +69,7 @@ pub(crate) fn row(file: &str) -> Row {
     Row {
         version: cells[0].to_string(),
         reader: cells[5].to_string(),
+        state: cells[6].to_string(),
     }
 }
 

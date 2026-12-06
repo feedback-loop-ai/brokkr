@@ -47,6 +47,12 @@ const COPIED: [(&str, &[&str], &[Copy]); 2] = [
     ),
 ];
 
+/// The portable recipe names, derived from [`COPIED`] as their single home
+/// (decision 0071 ruling 5).
+pub(crate) fn portable_names() -> std::collections::BTreeSet<&'static str> {
+    COPIED.iter().map(|(name, _, _)| *name).collect()
+}
+
 /// `add`'s report, line for line, of `recipes` shelved and `copied` into
 /// `folder`; each copy is the library's bytes.
 fn assert_reported(stderr: &str, folder: &Path, recipes: &[&str], copied: &[Copy]) {

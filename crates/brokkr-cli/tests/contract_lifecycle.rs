@@ -18,6 +18,9 @@ use brokkr_core::{
 };
 use serde_json::{json, Value};
 
+#[path = "contract_lifecycle/windows.rs"]
+pub(crate) mod windows;
+
 /// The guide that holds the table, from the workspace root.
 pub(crate) const GUIDE: &str = "docs/guides/versioning.md";
 
@@ -103,7 +106,7 @@ fn readerless_finding(row: &Row) -> Option<String> {
     ))
 }
 
-fn workspace() -> PathBuf {
+pub(super) fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/")
@@ -246,7 +249,7 @@ pub(crate) enum Class {
 }
 
 impl Class {
-    fn parse(value: &str) -> Option<Class> {
+    pub(super) fn parse(value: &str) -> Option<Class> {
         match value {
             "journal" => Some(Class::Journal),
             "input" => Some(Class::Input),
@@ -342,7 +345,7 @@ pub(crate) fn engine_line(value: &str) -> bool {
 }
 
 /// The engine line's minor number, from a `0.N` cell.
-fn minor(line: &str) -> u64 {
+pub(super) fn minor(line: &str) -> u64 {
     line.strip_prefix("0.")
         .and_then(|minor| minor.parse().ok())
         .expect("a closed engine line")
@@ -448,17 +451,10 @@ pub(crate) fn date_form(value: &str) -> bool {
             .all(|(at, b)| matches!(at, 4 | 7) || b.is_ascii_digit())
 }
 
-/// The files under `contracts/*.schema.json`, from the tree.
+/// Every contract file under `contracts/` (excluding only top-level `README.md`),
+/// from the workspace's single shared reader.
 fn tree_files() -> BTreeSet<String> {
-    let dir = workspace().join("contracts");
-    std::fs::read_dir(&dir)
-        .expect("contracts/")
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            name.ends_with(".schema.json")
-                .then(|| format!("contracts/{name}"))
-        })
-        .collect()
+    crate::contracts_tree::files(&workspace())
 }
 
 /// The set of `File` cells, both ways against the tree.
@@ -480,6 +476,27 @@ fn the_table_names_every_contract_file_and_no_other() {
     assert_eq!(
         fileless[0].version, "forge.phase-machine/v1",
         "the file-less row is ruling 5's label"
+    );
+}
+
+/// Removal control (#361, decision 0071 ruling 9): a new file under `contracts/`
+/// with any suffix other than `.schema.json` or inside a subdirectory is still
+/// reported by the shared tree reader (only top-level `README.md` is excluded).
+#[test]
+fn non_schema_or_nested_contract_files_cannot_escape_tree_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("README.md"), "# contracts\n").unwrap();
+    std::fs::write(dir.path().join("a.v1.schema.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("unexpected.json"), "{}").unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested/b.v1.schema.json"), "{}").unwrap();
+    assert_eq!(
+        crate::contracts_tree::files_in(dir.path()),
+        BTreeSet::from([
+            "contracts/a.v1.schema.json".to_string(),
+            "contracts/nested/b.v1.schema.json".to_string(),
+            "contracts/unexpected.json".to_string(),
+        ])
     );
 }
 
@@ -855,7 +872,7 @@ fn schema_of(row: &Row) -> serde_json::Value {
 /// The row's own schema, named by its `Version` cell, admits `instance`.
 /// The label and the schema file are bound together: moving a cell moves
 /// the schema its instance is held to, and a label naming no file refuses.
-fn instance_satisfies_row(row: &Row, instance: &serde_json::Value) -> Option<String> {
+pub(super) fn instance_satisfies_row(row: &Row, instance: &serde_json::Value) -> Option<String> {
     if row.file == FILELESS {
         // Ruling 5 records the one label that has no schema file.
         return None;
@@ -880,10 +897,14 @@ fn instance_satisfies_row(row: &Row, instance: &serde_json::Value) -> Option<Str
     }
 }
 
-/// Drive the provider-wait extension's one reader: a valid `waits` entry
-/// (with its `probes` answer beside it) loads, and the row's own schema
-/// admits the instance first.
-fn drive_provider_waits(row: &Row) -> Vec<String> {
+/// Outcome of probing a public loader with a schema-valid instance of a row.
+enum LoadProbe {
+    SchemaMismatch(String),
+    Admitted,
+    Refused,
+}
+
+fn probe_provider_waits(row: &Row) -> LoadProbe {
     let mut wait = serde_json::json!({
         "provider": "claude", "route": "first", "words": "rate_limit",
         "retry_after_seconds": 30, "seconds": 30,
@@ -903,52 +924,43 @@ fn drive_provider_waits(row: &Row) -> Vec<String> {
         }]
     });
     if let Some(finding) = instance_satisfies_row(row, &payload) {
-        return vec![finding];
+        return LoadProbe::SchemaMismatch(finding);
     }
     let event = envelope(brokkr_core::EventType::EffectFailed, payload, 1);
-    let waits = brokkr_core::provider_waits(&event)
-        .expect("a wait loads")
-        .expect("the extension is present");
-    assert_eq!(waits.len(), 1, "one wait entry loads");
-    assert_eq!(waits[0].rounds, 2);
-    assert_eq!(waits[0].held.is_some(), held);
-    Vec::new()
+    match brokkr_core::provider_waits(&event) {
+        Ok(Some(waits))
+            if waits.len() == 1 && waits[0].rounds == 2 && waits[0].held.is_some() == held =>
+        {
+            LoadProbe::Admitted
+        }
+        _ => LoadProbe::Refused,
+    }
 }
 
-/// Drive the park-cause extension's one reader: a valid `cause` object
-/// loads as the one variant it names, and the row's own schema admits the
-/// instance first (decision 0106 ruling 1).
-fn drive_park_cause(row: &Row) -> Vec<String> {
+fn probe_park_cause(row: &Row) -> LoadProbe {
     let cause = serde_json::json!({
         "kind": "infrastructure",
         "retryable": false,
         "detail": "the attempt ended indeterminate"
     });
     if let Some(finding) = instance_satisfies_row(row, &cause) {
-        return vec![finding];
+        return LoadProbe::SchemaMismatch(finding);
     }
     let event = envelope(
         brokkr_core::EventType::RunParked,
         serde_json::json!({"reason": "parked", "cause": cause}),
         1,
     );
-    let loaded = brokkr_core::ParkCause::read(&event)
-        .expect("a v1 cause loads")
-        .expect("the extension is present");
-    assert_eq!(
-        loaded,
-        brokkr_core::ParkCause::Infrastructure {
+    match brokkr_core::ParkCause::read(&event) {
+        Ok(Some(brokkr_core::ParkCause::Infrastructure {
             retryable: false,
-            detail: "the attempt ended indeterminate".into(),
-        }
-    );
-    Vec::new()
+            detail,
+        })) if detail == "the attempt ended indeterminate" => LoadProbe::Admitted,
+        _ => LoadProbe::Refused,
+    }
 }
 
-/// Drive the effect-usage extension's one reader: a panel's `usage` on an
-/// ending loads as one measured driver per member, and the row's own
-/// schema admits the instance first (decision 0112 ruling 4).
-fn drive_usage(row: &Row) -> Vec<String> {
+fn probe_usage(row: &Row) -> LoadProbe {
     let measures = serde_json::json!({
         "peak_memory_bytes": 4096, "mean_memory_bytes": 2048,
         "peak_load_millicores": 1500, "mean_load_millicores": 700,
@@ -956,7 +968,7 @@ fn drive_usage(row: &Row) -> Vec<String> {
     });
     let usage = serde_json::json!({"usage": {"members": {"a": measures, "b": measures}}});
     if let Some(finding) = instance_satisfies_row(row, &usage) {
-        return vec![finding];
+        return LoadProbe::SchemaMismatch(finding);
     }
     let mut ending = usage;
     ending["effect_id"] = "e".into();
@@ -976,14 +988,14 @@ fn drive_usage(row: &Row) -> Vec<String> {
         envelope(brokkr_core::EventType::EffectFailed, ending, 3),
     ];
     let rows = brokkr_view::recipe_usage(&[run], None);
-    assert_eq!(rows.len(), 1, "one phase of one recipe loads");
-    assert_eq!((rows[0].measured, rows[0].unmeasured), (2, 0));
-    Vec::new()
+    if rows.len() == 1 && (rows[0].measured, rows[0].unmeasured) == (2, 0) {
+        LoadProbe::Admitted
+    } else {
+        LoadProbe::Refused
+    }
 }
 
-/// Drive the evidence archive's one reader: a valid inventory loads, and
-/// the row's own schema admits the instance first (decision 0105 ruling 2).
-fn drive_archive(row: &Row) -> Vec<String> {
+fn probe_archive(row: &Row) -> LoadProbe {
     let instance = serde_json::json!({
         "format": "brokkr.evidence-archive.v1",
         "root": "/evidence/root",
@@ -993,16 +1005,17 @@ fn drive_archive(row: &Row) -> Vec<String> {
         "total_bytes": 3
     });
     if let Some(finding) = instance_satisfies_row(row, &instance) {
-        return vec![finding];
+        return LoadProbe::SchemaMismatch(finding);
     }
     let bytes = serde_json::to_vec(&instance).unwrap();
-    brokkr_runtime::engine::evidence::read_archive(&bytes).expect("a v1 archive inventory loads");
-    Vec::new()
+    if brokkr_runtime::engine::evidence::read_archive(&bytes).is_ok() {
+        LoadProbe::Admitted
+    } else {
+        LoadProbe::Refused
+    }
 }
 
-/// The fold reading `operator-repair.v1`: a repaired journal folds, its
-/// late tail kept and never applied.
-fn drive_repair(row: &Row) -> Vec<String> {
+fn probe_repair(row: &Row) -> LoadProbe {
     let args = serde_json::json!({
         "first_seq": 4,
         "last_seq": 4,
@@ -1011,7 +1024,7 @@ fn drive_repair(row: &Row) -> Vec<String> {
         "reason": "the tail is evidence"
     });
     if let Some(finding) = instance_satisfies_row(row, &args) {
-        return vec![finding];
+        return LoadProbe::SchemaMismatch(finding);
     }
     let events = [
         envelope(
@@ -1044,25 +1057,78 @@ fn drive_repair(row: &Row) -> Vec<String> {
             5,
         ),
     ];
-    let state = brokkr_core::fold::fold(&events).expect("a v1 repair folds");
-    assert_eq!(state.late_tail.map(|tail| tail.last_seq), Some(4));
-    Vec::new()
+    match brokkr_core::fold::fold(&events) {
+        Ok(state) if state.late_tail.as_ref().map(|tail| tail.last_seq) == Some(4) => {
+            LoadProbe::Admitted
+        }
+        _ => LoadProbe::Refused,
+    }
 }
 
-/// Drive the public loader a `load` row names with an instance of the row's
-/// version, and require it to load. The instance is validated against the
-/// row's own schema file first; a row whose label names another file never
-/// reaches its loader.
-fn drive_load(row: &Row, item: &str) -> Vec<String> {
+fn probe_manifest_v14(row: &Row) -> LoadProbe {
+    let manifest = serde_json::json!({
+        "engine": "0.12.0",
+        "event_schema": 1,
+        "database_schema": 1,
+        "driver_protocol": 1,
+        "bundle_name": "self",
+        "files": {},
+        "capabilities": {
+            "realm": brokkr_runtime::capabilities::UNMAPPED,
+            "grants": {},
+            "definitions": {},
+            "dialects": {},
+            "sites": {}
+        },
+        "queue_entry": {"entry": 1, "claim": 2}
+    });
+    if let Some(finding) = instance_satisfies_row(row, &manifest) {
+        return LoadProbe::SchemaMismatch(finding);
+    }
+    match brokkr_core::dispatch::bundle_manifest_from_run(&manifest) {
+        Ok(loaded) if loaded.get("queue_entry").is_none() => LoadProbe::Admitted,
+        _ => LoadProbe::Refused,
+    }
+}
+
+fn probe_closings(row: &Row) -> LoadProbe {
+    let args = serde_json::json!({
+        "findings": [1],
+        "by": {"realm": null, "run_id": "run", "seq": 1},
+        "reason": "the finding is closed"
+    });
+    if let Some(finding) = instance_satisfies_row(row, &args) {
+        return LoadProbe::SchemaMismatch(finding);
+    }
+    let event = envelope(
+        brokkr_core::EventType::OperatorCommanded,
+        serde_json::json!({
+            "command": brokkr_core::residual::SUPERSEDE,
+            "operator": "operator",
+            "args": args
+        }),
+        1,
+    );
+    if brokkr_core::residual::closings(&[event]).len() == 1 {
+        LoadProbe::Admitted
+    } else {
+        LoadProbe::Refused
+    }
+}
+
+fn probe_public_load(row: &Row, item: &str) -> LoadProbe {
     match item {
         "brokkr_core::policy::Machine::from_table" => {
             let bytes = std::fs::read(workspace().join("policy/phase-machine.json")).unwrap();
             let table: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             if let Some(finding) = instance_satisfies_row(row, &table) {
-                return vec![finding];
+                return LoadProbe::SchemaMismatch(finding);
             }
-            brokkr_core::policy::Machine::from_table(&table).expect("the frozen table loads");
-            Vec::new()
+            if brokkr_core::policy::Machine::from_table(&table).is_ok() {
+                LoadProbe::Admitted
+            } else {
+                LoadProbe::Refused
+            }
         }
         "brokkr_core::envelope::verify_chain" => {
             let event = envelope(
@@ -1072,83 +1138,59 @@ fn drive_load(row: &Row, item: &str) -> Vec<String> {
             );
             let instance = serde_json::to_value(&event).expect("the envelope is JSON");
             if let Some(finding) = instance_satisfies_row(row, &instance) {
-                return vec![finding];
+                return LoadProbe::SchemaMismatch(finding);
             }
-            brokkr_core::envelope::verify_chain(&[event]).expect("a v1 envelope loads");
-            Vec::new()
-        }
-        "brokkr_core::dispatch::bundle_manifest_from_run" => {
-            let manifest = serde_json::json!({
-                "engine": "0.12.0",
-                "event_schema": 1,
-                "database_schema": 1,
-                "driver_protocol": 1,
-                "bundle_name": "self",
-                "files": {},
-                "capabilities": {
-                    "realm": brokkr_runtime::capabilities::UNMAPPED,
-                    "grants": {},
-                    "definitions": {},
-                    "dialects": {},
-                    "sites": {}
-                },
-                "queue_entry": {"entry": 1, "claim": 2}
-            });
-            if let Some(finding) = instance_satisfies_row(row, &manifest) {
-                return vec![finding];
+            if brokkr_core::envelope::verify_chain(&[event]).is_ok() {
+                LoadProbe::Admitted
+            } else {
+                LoadProbe::Refused
             }
-            let loaded = brokkr_core::dispatch::bundle_manifest_from_run(&manifest)
-                .expect("a v14 manifest loads");
-            assert!(
-                loaded.get("queue_entry").is_none(),
-                "the v14 queue claim is read and dropped"
-            );
-            Vec::new()
         }
-        "brokkr_core::residual::closings" => {
-            let args = serde_json::json!({
-                "findings": [1],
-                "by": {"realm": null, "run_id": "run", "seq": 1},
-                "reason": "the finding is closed"
-            });
-            if let Some(finding) = instance_satisfies_row(row, &args) {
-                return vec![finding];
-            }
-            let event = envelope(
-                brokkr_core::EventType::OperatorCommanded,
-                serde_json::json!({
-                    "command": brokkr_core::residual::SUPERSEDE,
-                    "operator": "operator",
-                    "args": args
-                }),
-                1,
-            );
-            let marks = brokkr_core::residual::closings(&[event]);
-            assert_eq!(marks.len(), 1, "a v1 supersede annotation loads");
-            Vec::new()
-        }
-        "brokkr_core::fold::fold" => drive_repair(row),
+        "brokkr_core::dispatch::bundle_manifest_from_run" => probe_manifest_v14(row),
+        "brokkr_core::residual::closings" => probe_closings(row),
+        "brokkr_core::fold::fold" => probe_repair(row),
         "brokkr_core::seat::boundary_entries" => {
             let payload = serde_json::json!({
                 "boundary": [{"member": "m", "boundary": "namespace", "gate": false}]
             });
             if let Some(finding) = instance_satisfies_row(row, &payload) {
-                return vec![finding];
+                return LoadProbe::SchemaMismatch(finding);
             }
-            let entries = brokkr_core::seat::boundary_entries(&payload);
-            assert_eq!(entries.len(), 1, "a v1 boundary entry loads");
-            Vec::new()
+            if brokkr_core::seat::boundary_entries(&payload).len() == 1 {
+                LoadProbe::Admitted
+            } else {
+                LoadProbe::Refused
+            }
         }
-        "brokkr_core::provider_waits" => drive_provider_waits(row),
-        "brokkr_core::ParkCause::read" => drive_park_cause(row),
-        "brokkr_view::recipe_usage" => drive_usage(row),
-        "brokkr_runtime::engine::evidence::read_archive" => drive_archive(row),
+        "brokkr_core::provider_waits" => probe_provider_waits(row),
+        "brokkr_core::ParkCause::read" => probe_park_cause(row),
+        "brokkr_view::recipe_usage" => probe_usage(row),
+        "brokkr_runtime::engine::evidence::read_archive" => probe_archive(row),
         other => panic!("{other} is not a public loader this check knows"),
     }
 }
 
+/// Drive the public loader a `load` row names with an instance of the row's
+/// version. Active rows must load; retired rows must be refused (decision
+/// 0082 ruling 3).
+fn drive_load(row: &Row, item: &str) -> Vec<String> {
+    let retired = matches!(State::parse(&row.state), Some(State::Retired(_)));
+    match (retired, probe_public_load(row, item)) {
+        (_, LoadProbe::SchemaMismatch(finding)) => vec![finding],
+        (false, LoadProbe::Admitted) | (true, LoadProbe::Refused) => Vec::new(),
+        (false, LoadProbe::Refused) => vec![format!(
+            "{GUIDE}:{}: {}: the loader refused active version '{}'",
+            row.line, row.file, row.version
+        )],
+        (true, LoadProbe::Admitted) => vec![format!(
+            "{GUIDE}:{}: {}: the loader still admits retired version '{}'",
+            row.line, row.file, row.version
+        )],
+    }
+}
+
 /// The workspace's engine line minor, from `Cargo.toml`, as data.
-fn workspace_minor() -> u64 {
+pub(super) fn workspace_minor() -> u64 {
     let text = std::fs::read_to_string(workspace().join("Cargo.toml")).unwrap();
     text.lines()
         .find_map(|line| {
@@ -1262,70 +1304,117 @@ fn bind_set(rows: &[Row]) -> Vec<String> {
     findings
 }
 
+fn check_reader_row(row: &Row, private: &BTreeMap<&str, &str>, findings: &mut Vec<String>) {
+    let Some(reader) = Reader::parse(&row.reader) else {
+        return;
+    };
+    let retired = matches!(State::parse(&row.state), Some(State::Retired(_)));
+    match reader {
+        Reader::None => {
+            if let Some(finding) = readerless_finding(row) {
+                findings.push(finding);
+            }
+        }
+        Reader::Set(_) => {}
+        Reader::Dispatch(item) => {
+            let contract = dispatched_contract(&item, row.number());
+            if contract != Some(row.file.as_str()) {
+                findings.push(format!(
+                    "{GUIDE}:{}: {}: the dispatch source names {contract:?}",
+                    row.line, row.file
+                ));
+            }
+            if matches!(
+                State::parse(&row.state),
+                Some(State::Reader | State::Retired(_))
+            ) {
+                bind_dispatch(row, row.number(), findings);
+            }
+        }
+        Reader::Label(item) => {
+            let actual = label_value(&item);
+            if retired && actual == row.version {
+                findings.push(format!(
+                    "{GUIDE}:{}: {}: the label still admits retired version '{}'",
+                    row.line, row.file, row.version
+                ));
+            } else if !retired && actual != row.version {
+                findings.push(format!(
+                    "{GUIDE}:{}: {}: the label reads '{actual}'",
+                    row.line, row.file
+                ));
+            }
+        }
+        Reader::Load(item) => {
+            if let Some(expected) = private.get(row.file.as_str()) {
+                if *expected != format!("load {item}") {
+                    findings.push(format!(
+                        "{GUIDE}:{}: {}: the private reader is not the one this check names",
+                        row.line, row.file
+                    ));
+                }
+            } else {
+                findings.extend(drive_load(row, &item));
+            }
+        }
+        Reader::Schema(item) => {
+            if private.get(row.file.as_str()) != Some(&format!("schema {item}").as_str()) {
+                findings.push(format!(
+                    "{GUIDE}:{}: {}: a schema source must be private and checked in its crate",
+                    row.line, row.file
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn every_reader_cell_drives_the_source_its_kind_names() {
     let rows = rows();
     let private: BTreeMap<&str, &str> = PRIVATE.into_iter().collect();
     let mut findings = bind_set(&rows);
     for row in &rows {
-        let Some(reader) = Reader::parse(&row.reader) else {
-            continue;
-        };
-        match reader {
-            Reader::None => {
-                if let Some(finding) = readerless_finding(row) {
-                    findings.push(finding);
-                }
-            }
-            Reader::Set(_) => {}
-            Reader::Dispatch(item) => {
-                let contract = dispatched_contract(&item, row.number());
-                if contract != Some(row.file.as_str()) {
-                    findings.push(format!(
-                        "{GUIDE}:{}: {}: the dispatch source names {contract:?}",
-                        row.line, row.file
-                    ));
-                }
-                if matches!(
-                    State::parse(&row.state),
-                    Some(State::Reader | State::Retired(_))
-                ) {
-                    bind_dispatch(row, row.number(), &mut findings);
-                }
-            }
-            Reader::Label(item) => {
-                if label_value(&item) != row.version {
-                    findings.push(format!(
-                        "{GUIDE}:{}: {}: the label reads '{}'",
-                        row.line,
-                        row.file,
-                        label_value(&item)
-                    ));
-                }
-            }
-            Reader::Load(item) => {
-                if let Some(expected) = private.get(row.file.as_str()) {
-                    if *expected != format!("load {item}") {
-                        findings.push(format!(
-                            "{GUIDE}:{}: {}: the private reader is not the one this check names",
-                            row.line, row.file
-                        ));
-                    }
-                } else {
-                    findings.extend(drive_load(row, &item));
-                }
-            }
-            Reader::Schema(item) => {
-                if private.get(row.file.as_str()) != Some(&format!("schema {item}").as_str()) {
-                    findings.push(format!(
-                        "{GUIDE}:{}: {}: a schema source must be private and checked in its crate",
-                        row.line, row.file
-                    ));
-                }
-            }
-        }
+        check_reader_row(row, &private, &mut findings);
     }
     assert_eq!(findings, Vec::<String>::new(), "a reader does not bind");
+}
+
+/// Removal control for decision 0082 ruling 3: a `retired` load or label row
+/// fails when the live loader or constant still admits its version.
+#[test]
+fn retired_load_and_label_rows_refuse_when_reader_still_admits() {
+    let private: BTreeMap<&str, &str> = PRIVATE.into_iter().collect();
+    let all = rows();
+    for (file, expected_fragment) in [
+        (
+            "contracts/provider-wait.v1.schema.json",
+            "the loader still admits retired version 'provider-wait/v1'",
+        ),
+        (
+            FILELESS,
+            "the loader still admits retired version 'forge.phase-machine/v1'",
+        ),
+        (
+            "contracts/driver-protocol.v1.schema.json",
+            "the label still admits retired version 'forge-driver/v1'",
+        ),
+    ] {
+        let mut planted = all
+            .iter()
+            .find(|r| r.file == file)
+            .expect("row exists")
+            .clone();
+        planted.state = "retired (0.20)".to_string();
+        let mut findings = Vec::new();
+        check_reader_row(&planted, &private, &mut findings);
+        assert_eq!(
+            findings,
+            vec![format!(
+                "{GUIDE}:{}: {}: {expected_fragment}",
+                planted.line, planted.file
+            )]
+        );
+    }
 }
 
 /// Ruling 4: the reader-less rows are exactly the two additive payload
@@ -1406,6 +1495,47 @@ fn the_file_less_row_is_ruling_five_and_loads_the_frozen_table() {
     assert_eq!(
         drive_load(&row, "brokkr_core::policy::Machine::from_table"),
         Vec::<String>::new()
+    );
+}
+
+/// Decision 0082 ruling 5 + #361: while `policy/phase-machine.json` is the
+/// sole frozen `forge.phase-machine/v1` instance (bound above), every shipped
+/// recipe policy table under `recipes/*/policy.json` (including
+/// `recipes/preflight`) declares `forge.phase-machine/v2` and loads cleanly.
+#[test]
+fn every_shipped_recipe_policy_declares_v2_and_loads() {
+    let root = workspace();
+    let mut checked = BTreeSet::new();
+    for entry in std::fs::read_dir(root.join("recipes")).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("bundle.json").is_file() {
+            continue;
+        }
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let policy_path = dir.join("policy.json");
+        if policy_path.is_file() {
+            let raw = std::fs::read_to_string(&policy_path).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(
+                value["schema"].as_str(),
+                Some(brokkr_core::policy::TABLE_SCHEMA_V2),
+                "recipes/{name}/policy.json must declare forge.phase-machine/v2"
+            );
+        }
+        let resolved = brokkr_runtime::bundle::compose::resolve(&dir)
+            .unwrap_or_else(|err| panic!("recipes/{name} failed to compose: {err}"));
+        assert_eq!(
+            resolved.table["schema"].as_str(),
+            Some(brokkr_core::policy::TABLE_SCHEMA_V2),
+            "composed policy for recipes/{name} must declare forge.phase-machine/v2"
+        );
+        brokkr_core::policy::Machine::from_table(&resolved.table)
+            .unwrap_or_else(|err| panic!("composed recipes/{name} policy failed to load: {err}"));
+        checked.insert(name);
+    }
+    assert!(
+        checked.contains("preflight") && checked.contains("fast") && checked.contains("triage"),
+        "expected shipped recipe policy tables to be checked, got {checked:?}"
     );
 }
 

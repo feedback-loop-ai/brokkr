@@ -238,6 +238,10 @@ fn invalid_header_fixtures_have_named_refusals() {
     let row = crate::contract_lifecycle::row("contracts/work-order.v1.schema.json");
     assert_eq!(row.version, "work-order/v1");
     assert_eq!(row.reader, "load brokkr_core::work_order::Header::read");
+    assert!(
+        !row.is_retired(),
+        "retired row must not be admitted by its loader"
+    );
     let (header, _) = split_header(ASSIGNED).unwrap();
     assert_eq!(Header::read(&header).unwrap().state, WorkOrderState::Ruled);
 }

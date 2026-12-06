@@ -11,6 +11,7 @@
 # they name as documentation, which a page named anywhere else is not.
 # crates/brokkr-cli/tests/contributing/docs_lane.rs holds the list complete:
 # a test file that reads documentation it does not name must be here.
+brokkr-cli test:it contract_lifecycle:: crates/brokkr-cli/tests/contract_lifecycle.rs crates/brokkr-cli/tests/contract_lifecycle/
 brokkr-cli test:it contributing:: crates/brokkr-cli/tests/contributing.rs crates/brokkr-cli/tests/contributing/
 brokkr-cli test:it decisions_index:: crates/brokkr-cli/tests/decisions_index.rs crates/brokkr-cli/tests/decisions_index/
 brokkr-cli test:it diagrams:: crates/brokkr-cli/tests/diagrams.rs

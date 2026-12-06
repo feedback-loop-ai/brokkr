@@ -3,7 +3,7 @@
 Status: accepted — operator ruled in chat 2026-10-12
 Date: 2026-10-11
 
-Built: partial (#361) — slice 1 built rulings 1, 2, 4 and 5 (the table, its check and the minting rule); ruling 3's windows, retirement and FROZEN binding are unbuilt
+Built: partial (#361) — rulings 1, 2, 4, 5 and ruling 3's windows, doctor-warning drive, retirement checks, retired-reader refusals and FROZEN binding are built (landing line 0.17); brokkr-store's retired-engine refusal awaits the first reader removal at 0.18 (Ruled item 7)
 
 ## Context
 

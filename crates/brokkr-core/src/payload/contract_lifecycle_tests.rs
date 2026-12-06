@@ -10,6 +10,10 @@ fn the_lifecycle_row_names_the_phase_entered_reader_and_a_v1_head_loads() {
     let row = crate::contract_lifecycle::row("contracts/phase-entered-head.v1.schema.json");
     assert_eq!(row.version, "phase-entered-head/v1");
     assert_eq!(row.reader, "load brokkr_core::payload::PhaseEntered::read");
+    assert!(
+        !row.is_retired(),
+        "retired row must not be admitted by its loader"
+    );
     let head = "0123456789abcdef0123456789abcdef01234567";
     let event = crate::contract_lifecycle::event(
         EventType::PhaseEntered,

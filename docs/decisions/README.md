@@ -61,6 +61,18 @@ that disagrees:
   supersedes, directly or along the walk; any other such line is unused
   and refused. A superseded decision keeps a minting only when exactly
   one successor its pointer names carries the line.
+- **`Extends the reader of:`** lengthens a journal contract version's
+  3-minor-line reader window past its computed deadline, one line per
+  file, exactly `Extends the reader of: contracts/<file> to <0.N>`
+  (decision 0082 ruling 3). The decision must be `accepted` and
+  unsuperseded, and any line no lifecycle row names is unused and
+  refused.
+- **`Retires the reader of:`** schedules an input contract version's
+  reader removal, one line per file, exactly
+  `Retires the reader of: contracts/<file> in <0.N>, warned from <0.M>`
+  with `0.M` earlier than `0.N` (decision 0082 ruling 3). The decision
+  must be `accepted` and unsuperseded, and any line no lifecycle row
+  names is unused and refused.
 - **Pointers** name the decisions this one acts on, and those decisions
   answer. `Amends: NNNN` (it adds to or changes part of another, the
   rest standing) is answered by `Amended by:`; `Supersedes in part: NNNN`

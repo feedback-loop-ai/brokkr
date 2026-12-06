@@ -18,25 +18,15 @@ use crate::contract_lifecycle::{self, Minted};
 /// ruling, with the exact cell each row writes. The list only shrinks.
 ///
 /// `realms.v7` left the list when decision 0075 was accepted on 2026-10-12.
+/// `realms.v5`, `run-manifest.v10` (0057) and `phase-entered-head.v1` (0039)
+/// left the list when those decisions were accepted on 2026-11-26 (#1428).
 /// `panel-carry.v1`, minted under decision 0093 after this rule was
 /// accepted, was never on it: the operator accepted 0093 on 2026-10-30
 /// rather than widen a list that only shrinks.
-const PENDING: [(&str, &str); 8] = [
+const PENDING: [(&str, &str); 5] = [
     (
         "contracts/seat-record.v5.schema.json",
         "0056, enacted, pending acceptance",
-    ),
-    (
-        "contracts/realms.v5.schema.json",
-        "0057, enacted, pending acceptance",
-    ),
-    (
-        "contracts/run-manifest.v10.schema.json",
-        "0057, enacted, pending acceptance",
-    ),
-    (
-        "contracts/phase-entered-head.v1.schema.json",
-        "0039, enacted, pending acceptance",
     ),
     (
         "contracts/effect-cleanup.v1.schema.json",
@@ -611,6 +601,31 @@ fn unused_keep_lines(ledger: &Ledger, rows: &[contract_lifecycle::Row]) -> Vec<S
     findings
 }
 
+/// A ruling 2 `PENDING` entry whose row no longer carries the pending or
+/// withdrawn form is refused as unused, so the list shrinks as rulings land
+/// (decision 0082 ruling 2, decision 0071 ruling 6).
+fn unused_pending_entries(
+    pending: &[(&str, &str)],
+    rows: &[contract_lifecycle::Row],
+) -> Vec<String> {
+    let mut findings = Vec::new();
+    for &(file, _) in pending {
+        let used = rows.iter().any(|row| {
+            row.file == file
+                && matches!(
+                    contract_lifecycle::minted_form(&row.minted),
+                    Some(Minted::Listed(_) | Minted::Withdrawn(_))
+                )
+        });
+        if !used {
+            findings.push(format!(
+                "{file}: listed in PENDING, and its row no longer carries a pending or withdrawn marker"
+            ));
+        }
+    }
+    findings
+}
+
 /// Every row's `Minted under` cell, and every keep line, against the ledger.
 pub(super) fn check() {
     let ledger = Ledger::read();
@@ -621,6 +636,7 @@ pub(super) fn check() {
         findings.extend(minted_row(&ledger, row));
     }
     findings.extend(unused_keep_lines(&ledger, &rows));
+    findings.extend(unused_pending_entries(&PENDING, &rows));
     assert_eq!(
         findings,
         Vec::<String>::new(),
@@ -972,6 +988,37 @@ fn an_open_minted_cell_refuses_naming_it() {
         minted_row(&fixture_ledger(Vec::new()), &row),
         vec![
             "contracts/run-manifest.v14.schema.json: the Minted under cell '0093, enacted' is not a closed form"
+                .to_string()
+        ]
+    );
+}
+
+/// 0082 ruling 2: the closed `PENDING` list only shrinks; an entry whose row
+/// has dropped the marker refuses by name.
+#[test]
+fn an_unused_pending_entry_refuses_naming_the_file() {
+    let row = contract_lifecycle::Row {
+        line: 1,
+        version: "forge.realms/v5".to_string(),
+        file: "contracts/realms.v5.schema.json".to_string(),
+        class: "input".to_string(),
+        minted: "0057".to_string(),
+        writer: "operator".to_string(),
+        reader: "set brokkr_core::realms::SCHEMAS".to_string(),
+        state: "reader".to_string(),
+        last_written: String::new(),
+        reader_until: "decision".to_string(),
+    };
+    assert_eq!(
+        unused_pending_entries(
+            &[(
+                "contracts/realms.v5.schema.json",
+                "0057, enacted, pending acceptance"
+            )],
+            &[row],
+        ),
+        vec![
+            "contracts/realms.v5.schema.json: listed in PENDING, and its row no longer carries a pending or withdrawn marker"
                 .to_string()
         ]
     );

@@ -20,7 +20,11 @@ const NO_WINDOWS: &str = "decision 0063: the hosts are Linux and macOS";
 /// Never built, as `docs/history/target-architecture.md`'s status records.
 const NEVER_BUILT: &str = "never built (#364): the DeepSeek harness is the built-in dsh adapter";
 
-const RETIRED: [Retired; 8] = [
+/// The decision that replaced the legacy trust tiers with realm boundaries.
+const BOUNDARY_NAMED: &str =
+    "decision 0046: replaced by the realm's boundary (namespace, seatbelt, container, harness or open)";
+
+const RETIRED: [Retired; 10] = [
     // Lowercase `windows` alone is a context window; opening a hyphenated
     // word it is a runner label (`windows-latest`, `windows-2022`).
     Retired {
@@ -64,6 +68,16 @@ const RETIRED: [Retired; 8] = [
         spellings: &["bundles/"],
         why: "decision 0078 moved Brokkr's own bundles into `recipes/` (#359)",
         cite: None,
+    },
+    Retired {
+        spellings: &["policy-confined"],
+        why: BOUNDARY_NAMED,
+        cite: Some(46),
+    },
+    Retired {
+        spellings: &["public-evidence-only"],
+        why: BOUNDARY_NAMED,
+        cite: Some(46),
     },
 ];
 
@@ -247,5 +261,24 @@ fn a_retired_term_is_read_true_only_beside_its_decisions_number() {
     assert_eq!(
         retired_terms(&docs, &[]),
         ["docs/guides/n.md:1: names `Windows`, retired: decision 0063: the hosts are Linux and macOS"]
+    );
+}
+
+#[test]
+fn retired_trust_tiers_are_refused_unless_citing_decision_0046() {
+    let docs = [doc(
+        "docs/guides/t.md",
+        "Decision 0046 replaced `policy-confined` and `public-evidence-only`.
+             
+             Run seats as `policy-confined` or `public-evidence-only`.
+",
+    )
+    .unwrap()];
+    assert_eq!(
+        retired_terms(&docs, &[]),
+        [
+            format!("docs/guides/t.md:3: names `policy-confined`, retired: {BOUNDARY_NAMED}"),
+            format!("docs/guides/t.md:3: names `public-evidence-only`, retired: {BOUNDARY_NAMED}"),
+        ]
     );
 }

@@ -11,6 +11,10 @@ fn the_lifecycle_row_names_the_provenance_reader_and_a_v1_start_loads() {
     let row = crate::contract_lifecycle::row("contracts/effect-provenance.v1.schema.json");
     assert_eq!(row.version, "effect-provenance/v1");
     assert_eq!(row.reader, "load brokkr_core::seat::row::Seats::note");
+    assert!(
+        !row.is_retired(),
+        "retired row must not be admitted by its loader"
+    );
     let mut seats = Seats::default();
     seats.note(&crate::contract_lifecycle::event(
         EventType::EffectRequested,
