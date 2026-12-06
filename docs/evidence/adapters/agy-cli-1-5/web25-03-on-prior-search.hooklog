@@ -1,0 +1,1 @@
+{"keys": ["artifactDirectoryPath", "conversationId", "cwd", "hookEventName", "lastUserInput", "modelName", "rootConversationId", "stepIdx", "toolCall", "transcriptPath", "workspacePaths"], "toolCall": {"args": {"query": "IANA example.com reserved domain"}, "id": "call_7175119252041651786", "name": "search_web"}}

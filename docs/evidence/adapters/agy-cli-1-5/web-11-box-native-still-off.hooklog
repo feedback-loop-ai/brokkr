@@ -1,0 +1,1 @@
+{"keys": ["artifactDirectoryPath", "conversationId", "cwd", "hookEventName", "lastUserInput", "modelName", "stepIdx", "toolCall", "transcriptPath", "workspacePaths"], "toolCall": {"args": {"CommandLine": "uname -s", "WaitMsBeforeAsync": 5000, "toolSummary": "Run uname -s"}, "id": "call_3255493786750166719", "name": "run_command"}}
