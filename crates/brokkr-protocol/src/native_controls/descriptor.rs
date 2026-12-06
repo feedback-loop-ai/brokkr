@@ -45,10 +45,12 @@ pub(super) enum CompositionKind {
     /// Refuses raw argv controls and composes a typed DSH web overlay
     /// (`dsh`).
     DshOverlay,
-    /// Refuses raw argv controls and carries no overlay (`exec`).
+    /// Refuses raw argv controls, tool-list flags and overlays (`exec`,
+    /// `agy`). An `agy` seat reads its gate grant out-of-band from the
+    /// decoded plan's held capabilities and admissions.
     ArgvFree,
     /// Carries controls as opaque driver input data without a modelled
-    /// grammar (`qoder`, `agy`, and unknown custom drivers).
+    /// grammar (`qoder`, and unknown custom drivers).
     Opaque,
 }
 
@@ -194,6 +196,8 @@ static AGY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Agy,
     command_name: "agy",
     serving_shape: Some(ServingShape::Agy),
+    known_powers: &["web-search"],
+    composition: CompositionKind::ArgvFree,
     ..OPAQUE_BASE
 };
 

@@ -423,33 +423,74 @@ fn an_engine_run_of_an_agy_print_timeout_journals_its_words() {
     assert!(!succeeded, "{journal}");
 }
 
+fn gate_mode_answer(listed: &[&str], tool: &str) -> String {
+    let mut args = vec!["driver", "agy", "--", "--gate"];
+    args.extend_from_slice(listed);
+    let mut gate = crate::built::brokkr(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = json!({"hookEventName": "PreToolUse", "toolCall": {"name": tool}});
+    let mut stdin = gate.stdin.take().unwrap();
+    stdin.write_all(call.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = gate.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 /// The gate mode `brokkr driver agy -- --gate <name>...` answers one hook
 /// call: a listed tool is left to agy's rules, another is denied by name.
 #[test]
 fn the_gate_mode_answers_one_hook_call_by_the_tools_own_name() {
-    let answer = |name: &str| {
-        let mut gate =
-            crate::built::brokkr(["driver", "agy", "--", "--gate", "read_file", "run_command"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-        let call = json!({"hookEventName": "PreToolUse", "toolCall": {"name": name}});
-        let mut stdin = gate.stdin.take().unwrap();
-        stdin.write_all(call.to_string().as_bytes()).unwrap();
-        drop(stdin);
-        let output = gate.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
+    let listed = ["read_file", "run_command"];
     assert_eq!(
-        answer("run_command"),
+        gate_mode_answer(&listed, "run_command"),
         "{\"decision\":\"deny_unless_prior_grant\"}\n"
     );
     assert_eq!(
-        answer("search_web"),
+        gate_mode_answer(&listed, "search_web"),
         "{\"decision\":\"deny\",\"reason\":\"the engine's gate does not offer the tool \
          search_web\"}\n"
+    );
+}
+
+/// S1 (#1269): the built binary's gate mode answers `search_web` with
+/// `deny_unless_prior_grant` when `search_web` is on the gate's list (both
+/// native and boxed lists) and denies it by name when unlisted.
+#[test]
+fn the_gate_mode_answers_search_web_prior_grant_when_listed_and_denies_when_unlisted() {
+    let prior = "{\"decision\":\"deny_unless_prior_grant\"}\n";
+    let denied = |name: &str| {
+        format!(
+            "{{\"decision\":\"deny\",\"reason\":\"the engine's gate does not offer the tool {name}\"}}\n"
+        )
+    };
+    let native_on = [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_command",
+        "manage_task",
+        "search_web",
+    ];
+    assert_eq!(gate_mode_answer(&native_on, "search_web"), prior);
+    assert_eq!(
+        gate_mode_answer(&["call_mcp_tool", "search_web"], "search_web"),
+        prior
+    );
+    assert_eq!(
+        gate_mode_answer(&["call_mcp_tool", "search_web"], "call_mcp_tool"),
+        prior
+    );
+    assert_eq!(
+        gate_mode_answer(&["call_mcp_tool", "search_web"], "run_command"),
+        denied("run_command")
+    );
+    assert_eq!(
+        gate_mode_answer(&["call_mcp_tool"], "search_web"),
+        denied("search_web")
     );
 }
 
@@ -1300,8 +1341,18 @@ fn run_agy_driver_with_engine_input(
     root_dir: &Path,
     op_home: &Path,
     offered: &str,
-    engine_input: Value,
+    mut engine_input: Value,
 ) -> (Value, Vec<String>) {
+    // The engine ran an opaque wrapper (`harness: "<custom>"`); bind the
+    // capability plan to `agy` so agy's known-power floor (#1269) admits the
+    // direct `brokkr driver agy` invocation while leaving `resume_context`
+    // and serving inputs untouched.
+    if let Some(controls) = engine_input
+        .get_mut("native_controls")
+        .and_then(Value::as_object_mut)
+    {
+        controls.insert("harness".to_string(), json!("agy"));
+    }
     const L2C_02: &str =
         include_str!("../../../docs/evidence/adapters/agy-cli-1-5/l2c-02-rejoin-kept.ndjson");
     let result_path = PathBuf::from(engine_input["result_path"].as_str().unwrap());

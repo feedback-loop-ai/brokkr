@@ -103,6 +103,8 @@ const EXPECTED: [Expected; 7] = [
         kind: AdapterKind::Agy,
         name: "agy",
         shape: Some(ServingShape::Agy),
+        powers: &["web-search"],
+        comp: CompositionKind::ArgvFree,
         ..OPAQUE_EXPECTED
     },
     Expected {

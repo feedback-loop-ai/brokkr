@@ -40,3 +40,6 @@ pub(super) fn floor(provider: &str, controls: &Controls) -> Result<(), Failure> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

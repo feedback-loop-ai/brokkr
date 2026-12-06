@@ -1,0 +1,19 @@
+{
+  "schema": "brokkr.tool-dialect/v1",
+  "name": "agy-native-search",
+  "serves": "web-search",
+  "kind": "provider-native",
+  "provider": "agy",
+  "adapter_key": "web-search",
+  "tools": ["search_web"],
+  "classes": ["reads", "egress"],
+  "egress": "uncontracted",
+  "sends": {
+    "description": "A free-text query the model composes — possibly from the repository it just read — sent to Antigravity CLI's built-in search_web tool, which the provider runs.",
+    "seat_composed": true
+  },
+  "restrictions": {
+    "type": "object",
+    "additionalProperties": false
+  }
+}

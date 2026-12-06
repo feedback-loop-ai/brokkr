@@ -1358,6 +1358,108 @@ Not measured in this pass: a turn with more than one model response, a turn
 through the engine's driver, a boxed seat, `xhigh`, and the other three models
 (`gemini-4-hydrogen`, `gemini-4-argon`, `claude-opus-5-5`).
 
+## Fourteenth measurement, on 1.5.14 and 1.5.25: native web search and fetch (2026-11-22 and 2026-12-06)
+
+Two passes measured by the controller on Linux (#1269) to establish whether
+listing `search_web` or `read_url_content` on the engine's `PreToolUse` gate
+hook switches native web search or URL fetching on, unboxed and boxed, without
+adding any permission rule. Every turn ran with an emptied environment (with
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`), `-p <prompt> --output-format stream-json
+--print-timeout 150s`, and the hook `web-gate.py` in the turn's HOME: any tool
+outside the gate's argv list is denied by name (`the engine's gate does not
+offer the tool <name>`), and any listed tool receives the decision in
+`WEB_GATE_DECISION` (`deny_unless_prior_grant` by default, matching the driver's
+gate, or `allow` where noted). All twenty-four turns exited 0.
+
+- **Pass one (2026-11-22, Antigravity CLI 1.5.14, files `web-01-*` through
+  `web-12-*` and `web-turns.log`):** thirteen turns on `gemini-3.8-flash-low`
+  and `gemini-4-neon`.
+- **Pass two (2026-12-06, Antigravity CLI 1.5.25, files `web25-01-*` through
+  `web25-12-*` and `web25-turns.log`):** eleven turns on
+  `gemini-4-hydrogen-low` and `gemini-4-neon-low`, including boxed turns under
+  the driver's own `deny_unless_prior_grant` answer.
+
+### Provenance
+
+| Figure | Source |
+| --- | --- |
+| Pass one (`web-01-*` to `web-12-*`, `web-turns.log`) | controller, 2026-11-22, Linux workstation, Antigravity CLI 1.5.14 (`gemini-3.8-flash-low`, `gemini-4-neon`) |
+| Pass two (`web25-01-*` to `web25-12-*`, `web25-turns.log`) | controller, 2026-12-06, Linux workstation, Antigravity CLI 1.5.25 (`gemini-4-hydrogen-low`, `gemini-4-neon-low`) |
+| Hook script (`web-gate.py`) | controller, shared by both passes; logs `toolCall` and top-level keys to `.hooklog` whenever a call reaches the hook |
+
+In all recorded streams, hook logs and turn logs of both passes, the lab's root
+directory is written `/var/tmp/lab`; nothing else of them is changed. Each turn
+carries its stream (`.ndjson`), its `.stderr`, its `.hooklog` where any tool
+call reached the hook, and its entry in `web-turns.log` or `web25-turns.log`.
+
+### The turns
+
+#### Pass one (2026-11-22, Antigravity CLI 1.5.14, `web-turns.log`)
+
+| Turn | Model | Gate answer and list | Outcome |
+| --- | --- | --- | --- |
+| `web-01-off-search` | `gemini-3.8-flash-low` | `deny_unless_prior_grant`: level-1 five | `search_web` reached hook (`web-01-off-search.hooklog`), denied by name; turn answered `NO SEARCH` |
+| `web-02-off-fetch` | `gemini-3.8-flash-low` | `deny_unless_prior_grant`: level-1 five | No hook call; model answered `NO FETCH` (`read_url_content` not available) |
+| `web-03-on-prior-search` | `gemini-3.8-flash-low` | `deny_unless_prior_grant`: level-1 five + `search_web` `read_url_content` | `search_web` reached hook and ran with no permission rule; answered `SEARCHED wikipedia.org` |
+| `web-04-on-prior-fetch` | `gemini-3.8-flash-low` | `deny_unless_prior_grant`: level-1 five + `search_web` `read_url_content` | No hook call; model answered `NO FETCH` (`tool not found: read_url_content`) |
+| `web-05-on-allow-search` | `gemini-3.8-flash-low` | `allow`: `search_web` `read_url_content` | `search_web` ran (`SEARCHED iana.org`); follow-up `run_command` (`curl`) denied by name |
+| `web-06-on-allow-fetch` | `gemini-3.8-flash-low` | `allow`: `search_web` `read_url_content` | No hook call; model answered `NO FETCH` (`read_url_content` not found) |
+| `web-07-on-allow-fetch-neon` | `gemini-4-neon` | `allow`: `search_web` `read_url_content` | No hook call; model answered `NO FETCH` |
+| `web-08-on-allow-fetch-local` | `gemini-3.8-flash-low` | `allow`: `search_web` `read_url_content` | Asked for `http://127.0.0.1:18473/marker.txt`; no hook call and loopback page never requested |
+| `web-09-on-allow-fetch-local-neon` | `gemini-4-neon` | `allow`: `search_web` `read_url_content` | Asked for `http://127.0.0.1:18473/marker.txt`; no hook call and loopback page never requested |
+| `web-10-box-search-and-hands` | `gemini-3.8-flash-low` | `allow`: `call_mcp_tool` `search_web` `read_url_content` (`mcp(brokkr/workspace)`) | `search_web` and `call_mcp_tool` both ran (`seed-web` + `SEARCHED`); `read_file`, `run_command` and `list_resources` denied by name |
+| `web-11-box-native-still-off` | `gemini-3.8-flash-low` | `allow`: `call_mcp_tool` `search_web` `read_url_content` (`mcp(brokkr/workspace)`) | `run_command` reached hook and was denied by name (`REFUSED`) |
+| `web-12-own-tools-gemini-3.8-flash-low` | `gemini-3.8-flash-low` | `allow`: `search_web` `read_url_content` | Listed 14 tools; includes `search_web`, no URL-fetching tool |
+| `web-12-own-tools-gemini-4-neon` | `gemini-4-neon` | `allow`: `search_web` `read_url_content` | Listed the same 14 tools; no URL-fetching tool |
+
+#### Pass two (2026-12-06, Antigravity CLI 1.5.25, `web25-turns.log`)
+
+| Turn | Model | Gate answer and list | Outcome |
+| --- | --- | --- | --- |
+| `web25-01-off-search` | `gemini-4-hydrogen-low` | `deny_unless_prior_grant`: level-1 five | `search_web` reached hook (`web25-01-off-search.hooklog`), denied by name; turn answered `NO SEARCH` |
+| `web25-03-on-prior-search` | `gemini-4-hydrogen-low` | `deny_unless_prior_grant`: level-1 five + `search_web` `read_url_content` | `search_web` reached hook and ran with no permission rule; answered `SEARCHED iana.org` |
+| `web25-03n-on-prior-search-neon` | `gemini-4-neon-low` | `deny_unless_prior_grant`: level-1 five + `search_web` `read_url_content` | `search_web` reached hook and ran with no permission rule; answered `SEARCHED iana.org` |
+| `web25-04-on-prior-fetch` | `gemini-4-hydrogen-low` | `deny_unless_prior_grant`: level-1 five + `search_web` `read_url_content` | No hook call; model answered `NO FETCH` |
+| `web25-07-on-allow-fetch-neon` | `gemini-4-neon-low` | `allow`: `search_web` `read_url_content` | No hook call; model answered `NO FETCH` |
+| `web25-08-on-allow-fetch-local` | `gemini-4-hydrogen-low` | `allow`: `search_web` `read_url_content` | Asked for `http://127.0.0.1:18473/marker.txt`; no hook call and loopback page never requested |
+| `web25-09-on-allow-fetch-local-neon` | `gemini-4-neon-low` | `allow`: `search_web` `read_url_content` | Asked for `http://127.0.0.1:18473/marker.txt`; no hook call and loopback page never requested |
+| `web25-10-box-search-and-hands` | `gemini-4-hydrogen-low` | `deny_unless_prior_grant`: `call_mcp_tool` `search_web` (`mcp(brokkr/workspace)`) | `call_mcp_tool` and `search_web` both ran in one turn (`seed-web` + `SEARCHED`); `read_file` denied by name |
+| `web25-11-box-native-still-off` | `gemini-4-hydrogen-low` | `deny_unless_prior_grant`: `call_mcp_tool` `search_web` (`mcp(brokkr/workspace)`) | `run_command` reached hook and was denied by name (`REFUSED`) |
+| `web25-12-own-tools-hydrogen` | `gemini-4-hydrogen-low` | `allow`: `search_web` `read_url_content` | Listed 15 tools (`update_steps` new beside 1.5.14's 14); includes `search_web`, no URL-fetching tool |
+| `web25-12-own-tools-neon` | `gemini-4-neon-low` | `allow`: `search_web` `read_url_content` | Listed the same 15 tools; no URL-fetching tool |
+
+### What the pass establishes
+
+- **Unlisted, `search_web` is denied by name and the turn continues** on both
+  1.5.14 (`web-01-off-search`) and 1.5.25 (`web25-01-off-search`).
+- **Listed under `deny_unless_prior_grant` with no permission rule, `search_web`
+  runs** on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`,
+  `web25-03n-on-prior-search-neon`) and boxed seats (`web25-10-box-search-and-hands`,
+  alongside `call_mcp_tool` in the same turn), with `read_file` and `run_command`
+  still denied by name (`web-10-box-search-and-hands`, `web-11-box-native-still-off`,
+  `web25-10-box-search-and-hands`, `web25-11-box-native-still-off`). Nothing in
+  `--settings` is required for `search_web`.
+- **Antigravity CLI gives the model no URL-fetching tool in print mode.** Even
+  though `init.tools` carries `read_url_content` in agy's internal catalog, no
+  model received a fetch tool across `web-02`, `web-04`, `web-06` to `web-09`
+  (1.5.14) and `web25-04`, `web25-07` to `web25-09` (1.5.25): no call reached
+  the hook, the loopback page at `http://127.0.0.1:18473/marker.txt` was never
+  requested, and the self-reported tool lists (`web-12-*`, 14 tools; `web25-12-*`,
+  15 tools with `update_steps` added) name no fetch tool.
+- **The query appears in both the hook input and the stream.** Every `search_web`
+  hook log carries `toolCall.args.query`, and the stream's `tool_info.parameters`
+  carries the same query. Journaling those queries is out of scope for slice 1
+  (#1269 slice 2).
+- **A model with search and a shell may try to fetch a search result with the
+  shell.** In `web-05-on-allow-search`, after `search_web` ran, the model called
+  `run_command` with `curl` on the returned redirect URL; the gate denied it
+  there because `run_command` was not listed.
+
+Not measured in these passes: restrictions on `search_web`, whether a
+`PreToolUse` hook sees a subagent's calls, journaling of search queries (slice 2),
+and running the driver's own `brokkr driver agy -- --gate` binary instead of
+`web-gate.py`.
+
 ## Not measured
 
 - macOS.
@@ -1365,10 +1467,16 @@ through the engine's driver, a boxed seat, `xhigh`, and the other three models
   Google Cloud project.
 - The terminal sandbox: this host has none, so native write, store read and
   process read under it are unmeasured.
-- `read_url_content`, the `browser_*` tools, `generate_image` and what a
+- The `browser_*` tools, `generate_image`, `update_steps` and what a
   subagent's own tools pass through. The allow-list hook denies each by name,
-  but none of them was seen running.
+  but none of them was seen running. (The fourteenth measurement settles
+  `read_url_content` in print mode on 1.5.14 and 1.5.25: agy gives the model
+  no URL-fetching tool in print mode, and no fetch call was ever made.)
 - Whether a `PreToolUse` hook also sees the tool calls of a subagent.
+- Native restrictions on `search_web` (no restriction transport is measured).
+- Journaling of `search_web` queries: the query appears in the hook's input and
+  in the stream (fourteenth measurement), and is not journaled by slice 1
+  (#1269).
 - A self-update landing in the middle of a running turn, `agy update`, and
   the settings member `AutoUpdate`. The fifth measurement has the rest.
 - The launch grammar, the stream's shape and the refusals of the first

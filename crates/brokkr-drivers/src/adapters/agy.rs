@@ -403,7 +403,13 @@ fn prepared_with(
     });
     let launch = launch(bin, &isolated.argv, hands)?;
     let workdir = home::resolved(workdir)?;
-    let hooks = gate::hooks(brokkr, hands)?;
+    // `plan_turn_in` validates `native_controls` through `composed_launch`
+    // before `prepared` runs (removal-control test:
+    // `web_search::plan_turn_refuses_invalid_native_controls_before_preparing`).
+    let controls = crate::native_controls::managed(input)
+        .expect("composed_launch already validated native_controls");
+    let web_search = gate::web_search(controls.as_ref())?;
+    let hooks = gate::hooks(brokkr, hands, web_search)?;
     let written = Written {
         mcp: &served.document,
         hooks: &hooks,

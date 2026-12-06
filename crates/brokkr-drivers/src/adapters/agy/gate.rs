@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Hands, LaunchError};
 use crate::adapters::AdapterKind;
+use crate::native_controls::Controls;
 use crate::object::Member;
 
 /// The driver's own word that turns it into the gate: `brokkr driver agy --
@@ -43,14 +44,67 @@ const LISTED: [&str; 5] = [
 /// no other, and the gate reads its name alone.
 const MCP_TOOL: &str = "call_mcp_tool";
 
-/// The names the gate of a launch with `hands` is handed: the level-1 list
-/// where they are native, and [`MCP_TOOL`] alone where they are boxed, so
-/// every native call is denied by name (`box-other-natives`).
-fn listed(hands: Hands<'_>) -> &'static [&'static str] {
-    match hands {
-        Hands::Native => &LISTED,
-        Hands::Boxed(_, _) => &[MCP_TOOL],
+/// The abstract capability whose grant adds [`WEB_SEARCH_TOOL`] to the gate's
+/// list (#1269).
+const WEB_SEARCH_CAPABILITY: &str = "web-search";
+
+/// The one native web tool the driver can add to its gate when the capability
+/// plan holds [`WEB_SEARCH_CAPABILITY`] and admits it (#1269). The name has
+/// one home here: no adapter data or plan can place another tool on the gate.
+const WEB_SEARCH_TOOL: &str = "search_web";
+
+/// Whether the launch's capability plan grants `web-search` for the gate
+/// (#1269).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WebSearch {
+    Off,
+    On,
+}
+
+/// Read `web-search` admission for the gate from the decoded capability plan
+/// `controls`, or refuse any plan that admits a tool other than
+/// [`WEB_SEARCH_TOOL`], admits it without holding [`WEB_SEARCH_CAPABILITY`],
+/// or holds [`WEB_SEARCH_CAPABILITY`] without admitting [`WEB_SEARCH_TOOL`]
+/// (#1269).
+pub(super) fn web_search(controls: Option<&Controls>) -> Result<WebSearch, LaunchError> {
+    let Some(controls) = controls else {
+        return Ok(WebSearch::Off);
+    };
+    let held = controls
+        .held
+        .iter()
+        .any(|capability| capability == WEB_SEARCH_CAPABILITY);
+    let mut admitted = false;
+    for (capability, tools) in &controls.admits {
+        for tool in tools {
+            if tool != WEB_SEARCH_TOOL || capability != WEB_SEARCH_CAPABILITY || !held {
+                return Err(LaunchError::UnadmittedTool(tool.clone()));
+            }
+            admitted = true;
+        }
     }
+    if held && !admitted {
+        return Err(LaunchError::UnadmittedWebSearch);
+    }
+    Ok(match admitted {
+        true => WebSearch::On,
+        false => WebSearch::Off,
+    })
+}
+
+/// The names the gate of a launch with `hands` and `web_search` is handed:
+/// the level-1 list where they are native, [`MCP_TOOL`] alone where they are
+/// boxed (`box-other-natives`), and [`WEB_SEARCH_TOOL`] appended when the
+/// capability plan holds `web-search` (#1269).
+fn listed(hands: Hands<'_>, web_search: WebSearch) -> Vec<&'static str> {
+    let mut names = match hands {
+        Hands::Native => LISTED.to_vec(),
+        Hands::Boxed(_, _) => vec![MCP_TOOL],
+    };
+    if web_search == WebSearch::On {
+        names.push(WEB_SEARCH_TOOL);
+    }
+    names
 }
 
 /// How long agy waits on the hook, in seconds (the record: "`timeout` is
@@ -153,10 +207,14 @@ struct Hook {
 /// list of `hands` ([`listed`]). agy runs the command with a shell (the
 /// record), so every word of it is quoted for one. A `brokkr` whose path
 /// is not UTF-8 names no command.
-pub(super) fn hooks(brokkr: &Path, hands: Hands<'_>) -> Result<String, LaunchError> {
+pub(super) fn hooks(
+    brokkr: &Path,
+    hands: Hands<'_>,
+    web_search: WebSearch,
+) -> Result<String, LaunchError> {
     let program = brokkr.to_str().ok_or(LaunchError::Unnamed)?;
     let mut words = vec![program, "driver", "agy", "--", GATE];
-    words.extend(listed(hands));
+    words.extend(listed(hands, web_search));
     let quoted: Vec<String> = words.into_iter().map(quoted).collect();
     let hook = Hook {
         kind: "command",

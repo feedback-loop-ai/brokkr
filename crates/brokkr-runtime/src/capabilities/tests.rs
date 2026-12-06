@@ -771,11 +771,28 @@ fn a_native_declaration_states_both_halves_or_says_why_it_cannot() {
         entry(&|raw| raw["unmeasured"] = json!("and also known")),
         "adapter 'test-native' 'native_capabilities' at '': it does not satisfy '/oneOf'"
     );
+    let mut selecting = json!({"known": {"web-search": {
+        "capability": "web-search", "tools": ["lookup"],
+        "on": {"default": "measured on by default"},
+        "off": {"selection": {"include": [], "allow": [], "deny": ["lookup"]}},
+        "restrictions": {"unsupported": "none"},
+        "evidence": {"source": "s", "scope": "s", "limitations": []}}}});
     assert_eq!(
-        entry(&|raw| raw["known"]["web-search"]["off"] =
-            json!({"selection": {"include": [], "allow": [], "deny": ["lookup"]}})),
-        "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
-         control, but the adapter declares no 'selection' list flags to express it with"
+        NativeInventory::parse("adapter 'test-native'", Some(&selecting))
+            .unwrap()
+            .check_declared("adapter 'test-native'", "claude"),
+        Err(
+            "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
+             control, but the adapter declares no 'selection' list flags to express it with"
+                .to_string()
+        )
+    );
+    selecting["known"]["web-search"]["off"] = json!({"default": "off"});
+    assert_eq!(
+        NativeInventory::parse("adapter 'test-native'", Some(&selecting))
+            .unwrap()
+            .check_declared("adapter 'test-native'", "claude"),
+        Ok(())
     );
     for (template, slots) in [
         (json!(["--restrict"]), 0),
@@ -1965,6 +1982,7 @@ fn the_harness_an_adapter_dispatches_is_the_token_after_the_driver_word() {
         assert_eq!(harness_of(&command), harness, "{command:?}");
     }
 }
+mod agy_web;
 mod attribution;
 pub(crate) mod binding;
 mod dialect_policy;

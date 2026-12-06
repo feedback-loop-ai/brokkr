@@ -190,6 +190,23 @@ pub(crate) enum LaunchError {
     /// driver cannot read as a declared root session kind (#1227).
     #[error("refusing to invoke the agent CLI: {0}")]
     DeclaredRootSessionKind(#[source] crate::InvalidDeclaredRootSessionKind),
+    /// A capability plan admitted a tool other than `search_web` (or admitted
+    /// `search_web` without holding `web-search`) for an agy seat (#1269):
+    /// only `search_web` can ever be added to the gate from a plan.
+    #[error(
+        "refusing to invoke the agent CLI: the capability plan admits tool '{0}' for an agy \
+         seat, which brokkr driver agy does not place on its gate; only 'search_web' is \
+         admitted through the gate (#1269)"
+    )]
+    UnadmittedTool(String),
+    /// A capability plan held `web-search` for an agy seat without admitting
+    /// `search_web` (#1269): the gate never widens without an admitted tool.
+    #[error(
+        "refusing to invoke the agent CLI: the capability plan holds 'web-search' for an agy \
+         seat without admitting 'search_web', which brokkr driver agy refuses rather than \
+         dropping (#1269)"
+    )]
+    UnadmittedWebSearch,
 }
 
 /// How a seat ended with no invocation, typed until [`drive`] renders it

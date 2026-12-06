@@ -45,6 +45,7 @@ mod dialect;
 mod gates;
 mod grants;
 pub(crate) mod manifest;
+mod selection;
 use crate::bundle::SeatClass;
 use binding::Unserved;
 pub(crate) use binding::ABSENT_EGRESS_MINIMUM;
@@ -657,15 +658,6 @@ impl NativeInventory {
             .get("selection")
             .map(|flags| serde_json::from_value(flags.clone()).expect("validated above"));
         for (key, native) in &known {
-            let selects = [&native.on, &native.off]
-                .iter()
-                .any(|disposition| matches!(disposition, Disposition::Selection(_)));
-            if selects && selection.is_none() {
-                return Err(format!(
-                    "{what} 'native_capabilities' key '{key}' uses a selection control, but the \
-                     adapter declares no 'selection' list flags to express it with"
-                ));
-            }
             if let Transport::Argv(template) = &native.restrictions {
                 let slots = template
                     .iter()
@@ -692,31 +684,15 @@ impl NativeInventory {
     /// driver) has no final command the engine reads, so nothing is asked
     /// of it here. No refusal echoes a declared token.
     pub fn check_declared(&self, what: &str, harness: &str) -> Result<(), String> {
-        use launch::grammar::{self, ListKind};
+        use launch::grammar;
         let NativeInventory::Known { known, selection } = self else {
             return Ok(());
         };
         let Some(table) = grammar::grammar(harness) else {
             return Ok(());
         };
+        selection::check_selection(what, harness, table, known, selection.as_ref())?;
         let what = format!("{what} 'native_capabilities'");
-        if let Some(flags) = selection {
-            for (slot, kind, list) in [
-                ("include", ListKind::Include, &flags.include),
-                ("allow", ListKind::Allow, &flags.allow),
-                ("deny", ListKind::Deny, &flags.deny),
-            ] {
-                if grammar::list_of(harness, &list.flag) != Some(kind) {
-                    return Err(format!(
-                        "{what} selection '{slot}' flag {} is not what the '{harness}' grammar \
-                         reads as the '{slot}' tool list",
-                        table.label(&list.flag)
-                    ));
-                }
-                grammar::managed_separator(&list.separator)
-                    .map_err(|cause| format!("{what} selection '{slot}' separator {cause}"))?;
-            }
-        }
         let empty = String::from_utf8_lossy(&to_bytes(&json!({}))).into_owned();
         for (key, native) in known {
             for (half, disposition) in [("ON", &native.on), ("OFF", &native.off)] {
@@ -1702,18 +1678,18 @@ impl Authority {
             denied: capabilities(&off).into_iter().map(str::to_string).collect(),
             argv,
             overlay,
-            selection: launch::Selection {
-                include: lists.include,
-                allow: lists.allow,
-                deny: lists.deny,
-                flags: selection.as_ref().map(|flags| {
-                    [
+            selection: selection
+                .as_ref()
+                .map_or_else(launch::Selection::default, |flags| launch::Selection {
+                    include: lists.include,
+                    allow: lists.allow,
+                    deny: lists.deny,
+                    flags: Some([
                         typed(&flags.include),
                         typed(&flags.allow),
                         typed(&flags.deny),
-                    ]
+                    ]),
                 }),
-            },
         };
         Ok(NativePlan::Known {
             declaration: declaration.to_string(),

@@ -741,8 +741,18 @@ the list is answered `deny_unless_prior_grant`, so what no rule or the
 mode grants becomes a tool error the model sees, and the turn goes on.
 Any other tool, and a call the gate cannot read, is denied, naming the
 tool. That list is an unboxed seat's; a boxed seat's gate lists
-`call_mcp_tool` alone ([below](#a-boxed-agy-seat)). Web tools are never
-offered at level 1.
+`call_mcp_tool` alone ([below](#a-boxed-agy-seat)). Native `web-search`
+stays off until a realm grants it through the `agy-native-search` dialect:
+when a seat's capability plan holds `web-search` and admits `search_web`,
+the driver appends `search_web` to the gate's list (both unboxed and
+boxed), with the same `deny_unless_prior_grant` answer and no `--settings`
+rule; any other tool name a plan tries to admit is refused before anything
+is written to the engine's HOME. Native `web-fetch` cannot be switched on,
+because Antigravity CLI 1.5.14 and 1.5.25 give the model no URL-fetching
+tool in print mode (and any unlisted tool call is denied by name). A model
+that holds both search and a shell may still fetch a URL with the shell,
+which on an unboxed seat follows the seat's own command authority and on a
+boxed seat has no network.
 
 **A command without a box runs on a terminal.** A command an unboxed agy
 seat runs through agy's own `run_command` is given a pseudo-terminal as
@@ -766,10 +776,13 @@ unboxed launch, and nothing else does:
   for the seat's worktree;
 - the one `--settings` value holds the engine's one rule,
   `mcp(brokkr/workspace)`, and nothing else;
-- the gate's command lists `call_mcp_tool` alone, so `read_file`,
+- the gate's command lists `call_mcp_tool` alone — plus `search_web` when
+  the seat's capability plan holds `web-search` — so `read_file`,
   `write_file`, `edit_file`, `run_command`, `manage_task` and every other
-  native tool is denied by name as a tool error the model sees, and the
-  turn goes on (`box-engine-workspace-tool-v14`, `box-other-natives-v14`);
+  unlisted native tool is denied by name as a tool error the model sees,
+  and the turn goes on (`box-engine-workspace-tool-v14`,
+  `box-other-natives-v14`, `web25-10-box-search-and-hands`,
+  `web25-11-box-native-still-off`);
 - the launch carries no `--mode`, as every boxed turn of the record ran,
   so a native edit the gate somehow missed would need an approval nobody
   can give, and agy's soft denial fails the turn as any denial does.
@@ -1721,7 +1734,7 @@ and what such a driver then does is its own.
 | `lanetally` | `unmeasured` | The wrapper forwards argv to claude, and forwarding is not confinement. Claude's declarations and evidence are not inherited. |
 | `exec` | `unmeasured` | The engine cannot certify what an arbitrary child program reaches. Its hands, boundary and command authority are decisions 0043 and 0046's, unchanged. |
 | `qoder` (example, not shipped in `adapters/`) | `web-fetch` → `WebFetch`, `web-search` → `WebSearch`; ON is `unsupported`, OFF is the driver's default | The driver always passes `--tools Read Edit Write Glob Grep Bash`, and the record shows that `--tools` with names restricts the built-ins to those names. That the list leaves both web tools out is init's tool list, not a refused live call. Ambient MCP isolation is measured for the cold and replacement shapes without hands ([below](#measured-mcp-isolation)); a boxed shape is not. |
-| `agy` (example, not shipped in `adapters/`) | `web-fetch` → `read_url_content`, `web-search` → `search_web`; ON is `unsupported`, OFF is the driver's default | The engine HOME's one `PreToolUse` hook denies by name every tool outside `read_file`, `write_file`, `edit_file`, `run_command` and `manage_task`. `search_web` runs with no rule and under deny rules (`web-search-default`, `web-search-deny-rules`), and the gate denied it by name while the turn went on (`gate-prior-grant`). `read_url_content` was never seen running, so its denial is the gate's rule by name, not a refused live call. Whether a hook sees a subagent's calls is not measured. |
+| `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). Restrictions on `search_web`, whether a hook sees a subagent's calls, and search-query journaling are not measured or built here. |
 
 Every "unmeasured" above is the controller's to measure, and
 `brokkr doctor` prints each beside the realm it matters to.

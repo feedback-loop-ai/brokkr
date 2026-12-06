@@ -1777,4 +1777,5 @@ mod rejoin;
 pub(crate) mod rejoin_launch;
 mod resolved;
 mod roots;
+mod web_search;
 mod whole;
