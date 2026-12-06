@@ -27,7 +27,7 @@
 //!
 //! A site's in-window facts are folded while the stream passes them, never
 //! collected: `reported` is whether any in-window checkpoint reported a
-//! cost, and `usage` is brokkr-core's [`counted`] over each in-window
+//! cost, and `usage` is brokkr-core's [`fold_usage`] over each in-window
 //! checkpoint's stored `turn`, `session` and tokens, in Rust ("SQL decides
 //! nothing", #1009). A turn whose usage repeats its site's last message
 //! adds none, as the whole-run reading's `meter::once` recorded on its row.
@@ -45,7 +45,7 @@
 use std::sync::LazyLock;
 
 use brokkr_core::page::Lane;
-use brokkr_core::seat::meter::{add_usage, counted, Metering};
+use brokkr_core::seat::meter::{add_usage, fold_usage, Metering};
 use brokkr_core::seat::{finish_usage, TokenUsage};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Row, StatementStatus};
@@ -203,7 +203,6 @@ impl Store {
         let bounds = bounds(from, to, realm);
         let mut rows = statement.query(params_from_iter(bounds))?;
         let mut folded = Folding::default();
-        let mut metering = Metering::Session;
         while let Some(row) = rows.next()? {
             let key = (
                 required_text(row, 0)?.to_string(),
@@ -213,10 +212,10 @@ impl Store {
                 if let Some(held) = folded.held.take() {
                     folded.emit(&held, &mut visit);
                 }
-                metering = folded.begin(key, row)?;
+                folded.begin(key, row)?;
             }
             if row.get::<_, i64>(11)? == 0 {
-                folded.checkpoint(metering, row)?;
+                folded.checkpoint(row)?;
             }
         }
         drop(rows);
@@ -486,7 +485,8 @@ struct Held {
 #[derive(Default)]
 struct Facts {
     reported: bool,
-    usage: TokenUsage,
+    turns: TokenUsage,
+    session: TokenUsage,
 }
 
 /// The site the stream is folding, its held columns and its in-window
@@ -500,9 +500,8 @@ struct Folding {
 }
 
 impl Folding {
-    /// Start folding the site `key`, whose columns are on `row`, and give
-    /// back the rule its in-window checkpoints count by.
-    fn begin(&mut self, key: (String, u64), row: &Row<'_>) -> Result<Metering, StoreError> {
+    /// Start folding the site `key`, whose columns are on `row`.
+    fn begin(&mut self, key: (String, u64), row: &Row<'_>) -> Result<(), StoreError> {
         self.key = Some(key);
         self.facts = Facts::default();
         self.held = Some(Held {
@@ -518,26 +517,24 @@ impl Folding {
             started_ms: row.get(9)?,
             metering: metering(row, 10)?,
         });
-        Ok(self
-            .held
-            .as_ref()
-            .expect("begin sets the site it folds")
-            .metering)
+        Ok(())
     }
 
     /// Fold one in-window checkpoint of the current site: whether it
     /// reported a cost, and what its tokens add under the site's rule. A
     /// turn whose usage repeats the site's last message adds none, as
     /// `meter::once` already decided on its row.
-    fn checkpoint(&mut self, metering: Metering, row: &Row<'_>) -> Result<(), StoreError> {
+    fn checkpoint(&mut self, row: &Row<'_>) -> Result<(), StoreError> {
         self.facts.reported |= row.get::<_, Option<i64>>(14)?.is_some_and(|set| set != 0);
         let turn = row.get::<_, Option<i64>>(15)?.is_some_and(|set| set != 0);
         let session = row.get::<_, Option<i64>>(16)?.is_some_and(|set| set != 0);
         let repeat = row.get::<_, Option<i64>>(17)?.is_some_and(|set| set != 0);
-        let usage = usage(row, 18)?;
-        let counted = counted(metering, turn, session, usage.filter(|_| !repeat));
-        if let Some(counted) = counted {
-            add_usage(&mut self.facts.usage, &counted);
+        if let Some(usage) = usage(row, 18)?.filter(|_| !repeat) {
+            if turn {
+                add_usage(&mut self.facts.turns, &usage);
+            } else if session {
+                add_usage(&mut self.facts.session, &usage);
+            }
         }
         Ok(())
     }
@@ -557,7 +554,11 @@ impl Folding {
             started_ms: held.started_ms,
             metering: held.metering,
             reported: self.facts.reported,
-            usage: finish_usage(self.facts.usage.clone()),
+            usage: fold_usage(
+                held.metering,
+                self.facts.turns.clone(),
+                self.facts.session.clone(),
+            ),
         });
     }
 }

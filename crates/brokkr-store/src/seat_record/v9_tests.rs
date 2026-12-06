@@ -301,7 +301,7 @@ fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
 
     // Legacy v1..v8 records without any v9 fields remain valid under v9.
     for legacy in [
-        json!({"step": "seat-turn", "turn": 1, "model": "claude-opus-5-5", "input_tokens": 100, "cache_read_tokens": 80, "cache_write_tokens": 20}),
+        json!({"step": "seat-turn", "turn": 1, "inner_checkpoints": 1, "model": "claude-opus-5-5", "input_tokens": 100, "cache_read_tokens": 80, "cache_write_tokens": 20}),
         json!({"step": "transcript", "model": "not reported", "transcript": {"kind": "fixture-trail", "locator": "t-1", "home": "/h"}}),
         json!({"result": "complete", "inputs": {}, "notes": "ok", "model": "claude-opus-5-5", "effort": "high", "output_tokens": 50, "reasoning_output_tokens": 20}),
     ] {
@@ -359,7 +359,10 @@ fn v9_refuses_float_encoded_integers_on_v9_records_while_staying_additive_on_v8(
             "v9 must refuse float-encoded count in {raw}"
         );
     }
+}
 
+#[test]
+fn v9_refuses_float_encoded_v8_shared_and_inner_checkpoint_counts_while_v8_stays_non_strict() {
     // Under v9, strict `u64` integer decoding applies to ALL integer count
     // fields even when no v9-only accounting fields are present, while v8
     // legacy validation remains untouched.
@@ -396,6 +399,10 @@ fn v9_refuses_float_encoded_integers_on_v9_records_while_staying_additive_on_v8(
         (
             r#"{"step": "claude-code-session-finished", "num_turns": 2.0}"#,
             "/num_turns",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "inner_checkpoints": 1.0}"#,
+            "/inner_checkpoints",
         ),
     ];
     for (raw, expected_path) in v8_shared_floats {

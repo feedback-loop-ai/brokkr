@@ -606,16 +606,20 @@ baseline in transcript `cost-state` records.
    Optional `model_usage` maps 1..=16 valid `$defs/model` keys to positive token
    counters and non-negative finite `cost_usd`. Resumed Claude launches subtract
    the newest valid pre-launch `cost-state` baseline once across queued `result`
-   rows and fail closed (omitting `total_cost_usd` and `model_usage`) whenever
-   the baseline is absent, corrupt, ambiguous, or regressed, whenever
-   `hasUnknownModelCost` is not absent/`false` and an unlisted model appears, or
-   whenever cumulative `total_cost_usd` or `modelUsage` regresses.
+   rows: when the baseline is absent, corrupt, ambiguous, or regressed, or when
+   cumulative `total_cost_usd` regresses, both `total_cost_usd` and
+   `model_usage` are omitted fail-closed; when `hasUnknownModelCost` is not
+   absent/`false` and an unlisted model appears (or when `modelUsage` regresses
+   while `total_cost_usd` stays independently reconciled against `totalCostUSD`),
+   `model_usage` is omitted fail-closed while the independently verified
+   `total_cost_usd` delta is retained.
 4. **Strict `u64` count decoding on `v9`.** Every integer count field of a `v9`
    seat record (`input_tokens`, `output_tokens`, `cache_read_tokens`,
    `cache_write_tokens`, `cache_write_5m_tokens`, `cache_write_1h_tokens`,
-   `reasoning_output_tokens`, `turn`, `num_turns`, and every `model_usage.*`
-   count) must decode as `u64`; JSON float-encoded integers (`1.0`, `10.0`) are
-   refused under `v9` while `v1..v8` legacy validation stays unchanged.
+   `reasoning_output_tokens`, `turn`, `num_turns`, `inner_checkpoints`, and
+   every `model_usage.*` count) must decode as `u64`; JSON float-encoded
+   integers (`1.0`, `10.0`) are refused under `v9` while `v1..v8` legacy
+   validation stays unchanged.
 
 ### Enforcement binding
 

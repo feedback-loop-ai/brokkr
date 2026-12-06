@@ -1,4 +1,4 @@
-use super::meter::{counted, once, sum_usage, Meter, Metering};
+use super::meter::{add_usage, counted, fold_usage, once, sum_usage, Meter, Metering};
 use super::*;
 use serde_json::json;
 
@@ -256,8 +256,6 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
     let settled_turn = Some(TokenUsage {
         output_tokens: None,
         reasoning_output_tokens: None,
-        cache_write_5m_tokens: None,
-        cache_write_1h_tokens: None,
         ..usage()
     });
     let settled_session = Some(TokenUsage {
@@ -265,8 +263,8 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
         output_tokens: Some(2),
         cache_read_tokens: None,
         cache_write_tokens: None,
-        cache_write_5m_tokens: Some(3),
-        cache_write_1h_tokens: Some(5),
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         reasoning_output_tokens: Some(1),
         total_tokens: None,
     });
@@ -487,21 +485,37 @@ fn sum_usage_drops_cache_write_tiers_on_u64_saturation_and_orphans() {
     assert_eq!(finish_usage(orphan_5m), None);
     assert_eq!(finish_usage(orphan_1h), None);
 
-    // Non-overflowing tier sum exceeding cache_write_tokens also drops tiers.
-    let exceeded = finish_usage(TokenUsage {
-        cache_write_tokens: Some(10),
-        cache_write_5m_tokens: Some(6),
-        cache_write_1h_tokens: Some(5),
-        ..TokenUsage::default()
-    })
-    .unwrap();
-    assert_eq!(exceeded.cache_write_tokens, Some(10));
-    assert_eq!(exceeded.cache_write_5m_tokens, None);
-    assert_eq!(exceeded.cache_write_1h_tokens, None);
+    // Non-overflowing tier sum exceeding cache_write_tokens, or overflowing
+    // `5m + 1h` beneath a non-saturated parent total, also drops tiers.
+    for (write_5m, write_1h) in [(6, 5), (u64::MAX, 1)] {
+        let exceeded = finish_usage(TokenUsage {
+            cache_write_tokens: Some(10),
+            cache_write_5m_tokens: Some(write_5m),
+            cache_write_1h_tokens: Some(write_1h),
+            ..TokenUsage::default()
+        })
+        .unwrap();
+        assert_eq!(exceeded.cache_write_tokens, Some(10));
+        assert_eq!(exceeded.cache_write_5m_tokens, None);
+        assert_eq!(exceeded.cache_write_1h_tokens, None);
+    }
 }
 
 #[test]
 fn settled_claude_session_retains_consistent_cache_tiers_and_drops_inconsistent_ones() {
+    let fold_site = |turns: &[Meter], session: &Meter| {
+        let by = Metering::of(turns.iter(), Some(session));
+        assert_eq!(by, Metering::Settled);
+        let mut turn_usage = TokenUsage::default();
+        for m in turns {
+            if let Some(u) = m.usage() {
+                add_usage(&mut turn_usage, u);
+            }
+        }
+        fold_usage(by, turn_usage, session.usage().cloned().unwrap_or_default()).unwrap()
+    };
+
+    // Case 1: turns report cache_write_tokens without tiers; finish settles tiers.
     let turns = [
         checkpoint(
             "seat-turn",
@@ -522,17 +536,7 @@ fn settled_claude_session_retains_consistent_cache_tiers_and_drops_inconsistent_
             "cache_write_1h_tokens": 20
         }),
     );
-    assert_eq!(
-        Metering::of(turns.iter(), Some(&consistent_session)),
-        Metering::Settled
-    );
-    let kept = sum_usage(
-        turns
-            .iter()
-            .filter_map(|m| m.counted(Metering::Settled, false))
-            .chain(consistent_session.counted(Metering::Settled, true)),
-    )
-    .unwrap();
+    let kept = fold_site(&turns, &consistent_session);
     assert_eq!(kept.cache_write_tokens, Some(60));
     assert_eq!(kept.cache_write_5m_tokens, Some(40));
     assert_eq!(kept.cache_write_1h_tokens, Some(20));
@@ -550,16 +554,55 @@ fn settled_claude_session_retains_consistent_cache_tiers_and_drops_inconsistent_
             "cache_write_1h_tokens": 30
         }),
     );
-    let dropped = sum_usage(
-        turns
-            .iter()
-            .filter_map(|m| m.counted(Metering::Settled, false))
-            .chain(inconsistent_session.counted(Metering::Settled, true)),
-    )
-    .unwrap();
+    let dropped = fold_site(&turns, &inconsistent_session);
     assert_eq!(dropped.cache_write_tokens, Some(60));
     assert_eq!(dropped.cache_write_5m_tokens, None);
     assert_eq!(dropped.cache_write_1h_tokens, None);
+
+    // Case 2 (split A): turns carry cache_write_tokens + tiers; finish carries
+    // only settled output_tokens — measured tiers from turns are retained.
+    let turn_with_tiers = [checkpoint(
+        "seat-turn",
+        json!({
+            "input_tokens": 100,
+            "output_tokens": 1,
+            "cache_write_tokens": 40,
+            "cache_write_5m_tokens": 40
+        }),
+    )];
+    let output_only_finish =
+        checkpoint("claude-code-session-finished", json!({"output_tokens": 50}));
+    let split_a = fold_site(&turn_with_tiers, &output_only_finish);
+    assert_eq!(split_a.cache_write_tokens, Some(40));
+    assert_eq!(split_a.cache_write_5m_tokens, Some(40));
+    assert_eq!(split_a.cache_write_1h_tokens, None);
+    assert_eq!(split_a.output_tokens, Some(50));
+
+    // Case 3 (split B): turns carry only input/output (no cache_write_tokens);
+    // finish carries cache_write_tokens + tiers — both parent and tiers survive.
+    let turn_without_writes = [checkpoint(
+        "seat-turn",
+        json!({"input_tokens": 100, "output_tokens": 1}),
+    )];
+    let split_b = fold_site(&turn_without_writes, &consistent_session);
+    assert_eq!(split_b.input_tokens, Some(100));
+    assert_eq!(split_b.output_tokens, Some(50));
+    assert_eq!(split_b.cache_write_tokens, Some(60));
+    assert_eq!(split_b.cache_write_5m_tokens, Some(40));
+    assert_eq!(split_b.cache_write_1h_tokens, Some(20));
+
+    // Case 4 (windowed slice with no turns): finish alone contributes only
+    // output and reasoning so disjoint windows never double-count cache writes.
+    let finish_only = fold_usage(
+        Metering::Settled,
+        TokenUsage::default(),
+        consistent_session.usage().cloned().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(finish_only.output_tokens, Some(50));
+    assert_eq!(finish_only.cache_write_tokens, None);
+    assert_eq!(finish_only.cache_write_5m_tokens, None);
+    assert_eq!(finish_only.cache_write_1h_tokens, None);
 }
 
 #[test]

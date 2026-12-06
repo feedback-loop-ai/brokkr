@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::meter::Meter;
+use crate::seat::meter::{is_finishing_step, Meter};
 use crate::seat::reported_cost;
 use crate::stamp::parse_millis;
 
@@ -89,7 +89,7 @@ impl Checkpoint {
 /// Whether `record` finishes a session: its step ends with
 /// "-session-finished", the mark every driver's finishing step bears.
 fn is_session(record: &serde_json::Value) -> bool {
-    field(record, "step").is_some_and(|step| step.ends_with("-session-finished"))
+    is_finishing_step(field(record, "step"))
 }
 
 /// Which site a checkpoint belongs to: the site its start opened, or, for

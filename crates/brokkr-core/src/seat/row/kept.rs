@@ -33,7 +33,7 @@ use super::{
     Turned,
 };
 use crate::seat::costs::{EffectAccounting, Usage};
-use crate::seat::meter::{Meter, Metering, TierTaint};
+use crate::seat::meter::{Meter, Metering};
 use crate::seat::{finish_usage, TokenUsage, Transcript};
 use crate::stamp::parse_millis;
 use crate::summary::{Bounded, MODEL_BYTES, NAME_BYTES};
@@ -360,7 +360,6 @@ impl<I: Iterator<Item = Datum>> Take<I> {
                 turn,
                 settles,
                 usage,
-                tiers_tainted: TierTaint(false),
             })),
             (None, Some(_)) => None,
         }

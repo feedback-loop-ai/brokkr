@@ -19,10 +19,8 @@ impl FactSource for FourSiteOverflow {
     }
 }
 
-#[test]
-fn recipe_sites_four_term_tier_overflow_matches_one_shot_sum_usage() {
-    let half = i64::MAX as u64;
-    let mk = |write, t5m, t1h| SiteFact {
+fn site_with_writes(write: u64, t5m: Option<u64>, t1h: Option<u64>) -> SiteFact {
+    SiteFact {
         realm: "brokkr".into(),
         recipe: Some("self".into()),
         open: true,
@@ -37,13 +35,10 @@ fn recipe_sites_four_term_tier_overflow_matches_one_shot_sum_usage() {
             cache_write_1h_tokens: t1h,
             ..TokenUsage::default()
         }),
-    };
-    let sites = vec![
-        mk(half, Some(half), None),
-        mk(half, Some(half), None),
-        mk(2, None, Some(2)),
-        mk(5, None, Some(5)),
-    ];
+    }
+}
+
+fn assert_sites_overflow_matches_one_shot(sites: Vec<SiteFact>) {
     let one_shot = sum_usage(sites.iter().filter_map(|s| s.usage.clone())).unwrap();
     let source = FourSiteOverflow { sites };
     let key = ("brokkr".to_string(), "self".to_string());
@@ -55,4 +50,26 @@ fn recipe_sites_four_term_tier_overflow_matches_one_shot_sum_usage() {
     assert_eq!(folded.cache_write_5m_tokens, None);
     assert_eq!(folded.cache_write_1h_tokens, None);
     assert_eq!(folded, one_shot);
+}
+
+#[test]
+fn recipe_sites_four_term_tier_overflow_matches_one_shot_sum_usage() {
+    let half = i64::MAX as u64;
+    assert_sites_overflow_matches_one_shot(vec![
+        site_with_writes(half, Some(half), None),
+        site_with_writes(half, Some(half), None),
+        site_with_writes(2, None, Some(2)),
+        site_with_writes(5, None, Some(5)),
+    ]);
+}
+
+#[test]
+fn recipe_sites_finalized_saturated_site_plus_later_site_does_not_repopulate_tiers() {
+    // Site 1 already finalized at u64::MAX with tiers cleared (as metered.rs
+    // yields after site 1 overflowed); site 2 adds 1h=5. Folding must not
+    // repopulate cache_write_1h_tokens.
+    assert_sites_overflow_matches_one_shot(vec![
+        site_with_writes(u64::MAX, None, None),
+        site_with_writes(5, None, Some(5)),
+    ]);
 }

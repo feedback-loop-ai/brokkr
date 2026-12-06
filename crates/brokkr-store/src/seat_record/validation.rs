@@ -97,7 +97,7 @@ fn validated_by(
         let strict = version.carries_v9_accounting();
         check_subsets(result, at, strict, &refuse)?;
         if strict {
-            for key in ["turn", "num_turns"] {
+            for key in ["turn", "num_turns", "inner_checkpoints"] {
                 u64_count(result, key, at, true, &refuse)?;
             }
             check_cache_write_tiers(result, at, &refuse)?;

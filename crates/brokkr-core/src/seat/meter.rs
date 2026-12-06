@@ -48,18 +48,6 @@ pub fn sum_usage(usages: impl Iterator<Item = TokenUsage>) -> Option<TokenUsage>
     finish_usage(sum)
 }
 
-/// Latch remembering whether folding dropped cache-write tiers fail-closed;
-/// excluded from [`Meter`] equality so a persisted [`SeatRow`](super::row::SeatRow)
-/// round-trips equal without adding a SQLite column.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TierTaint(pub(crate) bool);
-
-impl PartialEq for TierTaint {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
 /// One checkpoint's metering, read once: the tokens it carries, whether
 /// it is one of its seat's turns, and whether, as a Claude session record
 /// reporting output, it settles the output its seat's turns streamed.
@@ -68,7 +56,6 @@ pub struct Meter {
     pub(crate) turn: bool,
     pub(crate) settles: bool,
     pub(crate) usage: Option<TokenUsage>,
-    pub(crate) tiers_tainted: TierTaint,
 }
 
 /// Which of a seat's checkpoints meter it: its turns when any of them
@@ -163,19 +150,24 @@ pub fn once<'a>(meters: impl IntoIterator<Item = &'a mut Meter>) {
 impl Meter {
     pub fn of(checkpoint: &Value) -> Meter {
         let step = checkpoint.get("step").and_then(Value::as_str);
-        let usage = token_usage(std::iter::once(checkpoint));
+        let turn = is_turn_step(step);
+        let finishing = is_finishing_step(step);
+        // Only turn and finishing session steps carry metered token usage;
+        // `session-started` and intermediate steps never meter tokens, matching
+        // `seat_costs` and `summary::checkpoint` (decision 0071 rulings 5 and 7).
+        let usage = (turn || finishing)
+            .then(|| token_usage(std::iter::once(checkpoint)))
+            .flatten();
         // `claude-code-` and `claude-lanetally-session-finished`: the
         // driver's own step, the one mark a journal already written bears.
-        let claude =
-            step.is_some_and(|step| step.starts_with("claude-")) && is_finishing_step(step);
+        let claude = step.is_some_and(|step| step.starts_with("claude-")) && finishing;
         Meter {
-            turn: is_turn_step(step),
+            turn,
             settles: claude
                 && usage
                     .as_ref()
                     .is_some_and(|usage| usage.output_tokens.is_some()),
             usage,
-            tiers_tainted: TierTaint(false),
         }
     }
 
@@ -201,32 +193,9 @@ impl Meter {
 
     /// This turn and `next` as one: their tokens summed by
     /// [`sum_usage`], so the turns a seat's row keeps beside its first
-    /// count as they would one by one. If folding drops cache-write tiers
-    /// fail-closed (for example on `5m + 1h` overflow), `tiers_tainted`
-    /// latches so a subsequent fold cannot repopulate partial tiers.
+    /// count as they would one by one.
     pub(crate) fn and(mut self, next: &Meter) -> Meter {
-        let mut sum = TokenUsage::default();
-        let mut had_tiers = false;
-        for usage in [&self.usage, &next.usage].into_iter().flatten() {
-            had_tiers |=
-                usage.cache_write_5m_tokens.is_some() || usage.cache_write_1h_tokens.is_some();
-            add_usage(&mut sum, usage);
-        }
-        let mut tainted = self.tiers_tainted.0 || next.tiers_tainted.0;
-        if tainted {
-            sum.cache_write_5m_tokens = None;
-            sum.cache_write_1h_tokens = None;
-        }
-        let finished = finish_usage(sum);
-        if had_tiers
-            && finished.as_ref().is_none_or(|usage| {
-                usage.cache_write_5m_tokens.is_none() && usage.cache_write_1h_tokens.is_none()
-            })
-        {
-            tainted = true;
-        }
-        self.usage = finished;
-        self.tiers_tainted = TierTaint(tainted);
+        self.usage = sum_usage([self.usage, next.usage.clone()].into_iter().flatten());
         self
     }
 
@@ -255,16 +224,70 @@ pub fn counted(
         Metering::Settled if turn => usage.map(|usage| TokenUsage {
             output_tokens: None,
             reasoning_output_tokens: None,
-            cache_write_5m_tokens: None,
-            cache_write_1h_tokens: None,
             ..usage
         }),
         Metering::Settled => usage.filter(|_| session).map(|usage| TokenUsage {
             output_tokens: usage.output_tokens,
             reasoning_output_tokens: usage.reasoning_output_tokens,
-            cache_write_5m_tokens: usage.cache_write_5m_tokens,
-            cache_write_1h_tokens: usage.cache_write_1h_tokens,
             ..TokenUsage::default()
         }),
+    }
+}
+
+/// Combine a site's accumulated turn usage and finishing session usage under
+/// `by`: the one home shared by seat rows, run-view participant scans,
+/// analytics attempts, and windowed SQLite site reads (decision 0071 rulings
+/// 5 and 7).
+///
+/// Under [`Metering::Settled`], turns own input, cache-read, and cache-write
+/// counters (including split cache-write tiers when turns report them, so
+/// multi-attempt participants sum every attempt's measured tiers). When turns
+/// are present in the slice and carry `cache_write_tokens` without tiers, the
+/// session record's tiers are inherited and checked against the turns'
+/// `cache_write_tokens`; when turns carry no `cache_write_tokens` at all, the
+/// session record's `cache_write_tokens` and tiers are inherited. When turns
+/// are absent from a windowed slice of a settled site, only the session
+/// record's output and reasoning tokens are counted so disjoint windows never
+/// double-count cache writes.
+pub fn fold_usage(by: Metering, turns: TokenUsage, session: TokenUsage) -> Option<TokenUsage> {
+    match by {
+        Metering::Turns => finish_usage(turns),
+        Metering::Session => finish_usage(session),
+        Metering::Settled => {
+            let has_turns = turns != TokenUsage::default();
+            let turns_have_tiers =
+                turns.cache_write_5m_tokens.is_some() || turns.cache_write_1h_tokens.is_some();
+            let (cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens) = if !has_turns {
+                (None, None, None)
+            } else if turns_have_tiers {
+                (
+                    turns.cache_write_tokens,
+                    turns.cache_write_5m_tokens,
+                    turns.cache_write_1h_tokens,
+                )
+            } else if turns.cache_write_tokens.is_some() {
+                (
+                    turns.cache_write_tokens,
+                    session.cache_write_5m_tokens,
+                    session.cache_write_1h_tokens,
+                )
+            } else {
+                (
+                    session.cache_write_tokens,
+                    session.cache_write_5m_tokens,
+                    session.cache_write_1h_tokens,
+                )
+            };
+            finish_usage(TokenUsage {
+                input_tokens: turns.input_tokens,
+                output_tokens: session.output_tokens,
+                cache_read_tokens: turns.cache_read_tokens,
+                cache_write_tokens,
+                cache_write_5m_tokens,
+                cache_write_1h_tokens,
+                reasoning_output_tokens: session.reasoning_output_tokens,
+                total_tokens: None,
+            })
+        }
     }
 }

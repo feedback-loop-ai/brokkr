@@ -5,7 +5,7 @@
 
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::concluded;
-use brokkr_core::seat::meter::sum_usage;
+use brokkr_core::seat::meter::{add_usage, fold_usage};
 use brokkr_core::seat::row::{Datum, SeatRow};
 use brokkr_core::stamp::parse_millis;
 use brokkr_core::summary::{
@@ -118,13 +118,27 @@ fn core_reads(
                 started_ms: site.at,
                 metering: site.metering,
                 reported: kept.iter().any(|checkpoint| checkpoint.reported),
-                usage: sum_usage(kept.into_iter().filter_map(|checkpoint| {
-                    checkpoint.meter.counted(site.metering, checkpoint.session)
-                })),
+                usage: fold_kept(site.metering, &kept),
             });
         }
     }
     (spends, sorted_sites(held))
+}
+
+fn fold_kept(metering: Metering, kept: &[&brokkr_core::summary::Checkpoint]) -> Option<TokenUsage> {
+    let mut turns = TokenUsage::default();
+    let mut session = TokenUsage::default();
+    for checkpoint in kept {
+        let Some(usage) = checkpoint.meter.usage() else {
+            continue;
+        };
+        if checkpoint.meter.turn() {
+            add_usage(&mut turns, usage);
+        } else if checkpoint.session {
+            add_usage(&mut session, usage);
+        }
+    }
+    fold_usage(metering, turns, session)
 }
 
 /// The writer's `opened` key of the site the run's seats opened `site_index`

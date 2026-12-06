@@ -64,9 +64,14 @@ pub fn add_token(total: &mut Option<u64>, count: Option<u64>) {
 }
 
 /// Drop split cache-write tier counters fail-closed whenever
-/// `cache_write_tokens` is absent, `5m + 1h` overflows `u64`, or `5m + 1h`
-/// exceeds `cache_write_tokens` (for example after saturating addition at
-/// `u64::MAX`).
+/// `cache_write_tokens` is absent or saturated (`u64::MAX`), `5m + 1h`
+/// overflows `u64`, or `5m + 1h` exceeds `cache_write_tokens`.
+///
+/// Treating `cache_write_tokens == u64::MAX` as saturated guarantees that
+/// folding across turns, seat rows, persisted rows, panel members, and
+/// analytics sites is associative and matches one-shot [`meter::sum_usage`]
+/// without per-accumulator taint state: once `cache_write_tokens` saturates,
+/// no later term can repopulate partial tiers.
 pub(crate) fn enforce_cache_write_tiers(
     total: Option<u64>,
     write_5m: &mut Option<u64>,
@@ -76,10 +81,11 @@ pub(crate) fn enforce_cache_write_tiers(
         return;
     }
     let valid = total.is_some_and(|total| {
-        write_5m
-            .unwrap_or(0)
-            .checked_add(write_1h.unwrap_or(0))
-            .is_some_and(|sum| sum <= total)
+        total < u64::MAX
+            && write_5m
+                .unwrap_or(0)
+                .checked_add(write_1h.unwrap_or(0))
+                .is_some_and(|sum| sum <= total)
     });
     if !valid {
         *write_5m = None;
