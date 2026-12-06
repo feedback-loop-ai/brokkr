@@ -495,18 +495,19 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
 
     let (_home, base) = root();
     // macOS APFS rejects invalid UTF-8 filenames, so include raw 0xff on Linux
-    // alongside apostrophe, glob/backslash, closing delimiter, and newlines.
+    // alongside apostrophe, glob/backslash, opening/closing delimiters, and newlines.
     let prefix: &[u8] = if cfg!(target_os = "linux") {
         b"tmp'quoted-[a]\\\xff"
     } else {
         b"tmp'quoted-[a]\\"
     };
-    let dir_bytes = [prefix, b"\n\nwith the shape:\nends-in-nl\n"].concat();
+    let before: &[u8] = b"to exactly this file:\n\n    ";
+    let after: &[u8] = b"\n\nwith the shape:\n";
+    let dir_bytes = [prefix, after, before, b"\nends-in-nl\n"].concat();
     let quoted_root = base.join(OsStr::from_bytes(&dir_bytes));
     let truncated = base.join(OsStr::from_bytes(prefix));
     let target = quoted_root.join("result.json");
     let realms_decoy = quoted_root.join("realms.json");
-    let later = quoted_root.join("later.json");
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
     write(&realms_decoy, b"untouched\n");
@@ -528,17 +529,13 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         child.wait_with_output().expect("wait fake claude")
     };
 
-    let before = b"to exactly this file:\n\n    ";
-    let after = b"\n\nwith the shape:\n";
-    let footer = |p: &Path| [before.as_slice(), p.as_os_str().as_bytes(), after].concat();
+    let footer = |p: &Path| [before, p.as_os_str().as_bytes(), after].concat();
     let prompt = [
         b"Read realms:\n    ".as_slice(),
         realms_decoy.as_os_str().as_bytes(),
         b"\n",
         &footer(&realms_decoy),
         &footer(&target),
-        b"\n    ",
-        later.as_os_str().as_bytes(),
         after,
         b"trailing\n",
     ]
@@ -556,7 +553,6 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     let body: Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
     assert_eq!(body, json!({"result": "complete", "notes": "visit 1 done"}));
     assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
-    assert!(!later.exists(), "later.json must not exist");
     assert!(!truncated.exists(), "truncated sibling must not exist");
 
     std::fs::remove_dir_all(fake_home.join(".claude")).unwrap();
@@ -564,10 +560,11 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     let dangling = quoted_root.join("dangling.json");
     let bad_prompts = [
         [b"decoy.json".as_slice(), after].concat(),
+        [b"    ".as_slice(), root_bytes, b"/unmarked.json", after].concat(),
         footer(Path::new("relative.json")),
         [footer(&realms_decoy), footer(Path::new("relative.json"))].concat(),
-        [before.as_slice(), dangling.as_os_str().as_bytes(), b"\n"].concat(),
-        [before.as_slice(), root_bytes, b"/", after, after].concat(),
+        [before, dangling.as_os_str().as_bytes(), b"\n"].concat(),
+        [before, root_bytes, b"/", after, after].concat(),
     ];
     for bad_prompt in &bad_prompts {
         let _ = std::fs::remove_file(quoted_root.join("call.count"));
@@ -577,7 +574,12 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     }
     assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
     assert!(!fake_home.join(".claude").exists());
-    for name in ["decoy.json", "relative.json", "dangling.json"] {
+    for name in [
+        "decoy.json",
+        "unmarked.json",
+        "relative.json",
+        "dangling.json",
+    ] {
         assert!(!quoted_root.join(name).exists(), "{name} must not exist");
     }
     assert!(!fake_home.join("relative.json").exists());
