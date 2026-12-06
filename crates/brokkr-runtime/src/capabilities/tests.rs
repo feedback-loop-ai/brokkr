@@ -786,30 +786,55 @@ fn a_native_declaration_states_both_halves_or_says_why_it_cannot() {
 }
 
 #[test]
-fn a_modelled_grammar_selection_control_requires_list_flags_while_default_needs_none() {
-    let mut selecting = json!({"known": {"web-search": {
-        "capability": "web-search", "tools": ["lookup"],
-        "on": {"default": "measured on by default"},
-        "off": {"selection": {"include": [], "allow": [], "deny": ["lookup"]}},
-        "restrictions": {"unsupported": "none"},
-        "evidence": {"source": "s", "scope": "s", "limitations": []}}}});
-    assert_eq!(
-        NativeInventory::parse("adapter 'test-native'", Some(&selecting))
-            .unwrap()
-            .check_declared("adapter 'test-native'", "claude"),
-        Err(
-            "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
-             control, but the adapter declares no 'selection' list flags to express it with"
-                .to_string()
-        )
+fn a_selection_control_requires_list_flags_for_every_non_exempt_harness() {
+    let expected = "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
+                    control, but the adapter declares no 'selection' list flags to express it with"
+        .to_string();
+    let entry = |on: Value, off: Value| {
+        json!({"known": {"web-search": {
+            "capability": "web-search", "tools": ["lookup"],
+            "on": on, "off": off,
+            "restrictions": {"unsupported": "none"},
+            "evidence": {"source": "s", "scope": "s", "limitations": []}}}})
+    };
+    let on_sel = entry(
+        json!({"selection": {"include": ["lookup"], "allow": [], "deny": []}}),
+        json!({"default": "off"}),
     );
-    selecting["known"]["web-search"]["off"] = json!({"default": "off"});
-    assert_eq!(
-        NativeInventory::parse("adapter 'test-native'", Some(&selecting))
-            .unwrap()
-            .check_declared("adapter 'test-native'", "claude"),
-        Ok(())
+    let off_sel = entry(
+        json!({"default": "measured on by default"}),
+        json!({"selection": {"include": [], "allow": [], "deny": ["lookup"]}}),
     );
+    let defaults = entry(
+        json!({"default": "measured on by default"}),
+        json!({"default": "off"}),
+    );
+    for harness in [
+        "claude",
+        "lanetally",
+        "codex",
+        "dsh",
+        "qoder",
+        "exec",
+        "custom-driver",
+    ] {
+        for raw in [&on_sel, &off_sel] {
+            assert_eq!(
+                NativeInventory::parse("adapter 'test-native'", Some(raw))
+                    .unwrap()
+                    .check_declared("adapter 'test-native'", harness),
+                Err(expected.clone()),
+                "{harness}"
+            );
+        }
+        assert_eq!(
+            NativeInventory::parse("adapter 'test-native'", Some(&defaults))
+                .unwrap()
+                .check_declared("adapter 'test-native'", harness),
+            Ok(()),
+            "{harness}"
+        );
+    }
 }
 
 // ------------------------------------------------------------ authority

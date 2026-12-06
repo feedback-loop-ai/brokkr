@@ -187,7 +187,7 @@ fn prepared_refusal(input: &Value) -> LaunchError {
         panic!("a refused launch makes no HOME")
     };
     let seat = argv(&["--model", FLASH]);
-    prepared_with("agy", &seat, input, false, at, never)
+    prepared_with("agy", &seat, input, false, None, at, never)
         .err()
         .unwrap()
 }

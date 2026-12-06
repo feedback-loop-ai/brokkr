@@ -111,9 +111,19 @@ fn plan_admitting_another_tool_is_refused_before_writing_any_hook_document() {
             json!({"web-search": [tool]}),
         );
         let input = with_plan(base, &extra, plan);
-        let refused = prepared_with("agy", &seat, &input, false, (homes, Path::new("/b")), never)
-            .err()
-            .unwrap();
+        let (_, controls) =
+            crate::adapters::composed_launch_with_controls("agy", &seat, &input).unwrap();
+        let refused = prepared_with(
+            "agy",
+            &seat,
+            &input,
+            false,
+            controls.as_ref(),
+            (homes, Path::new("/b")),
+            never,
+        )
+        .err()
+        .unwrap();
         assert!(
             matches!(refused, LaunchError::UnadmittedTool(ref name) if name == tool),
             "{label}: {refused:?}"
@@ -121,9 +131,9 @@ fn plan_admitting_another_tool_is_refused_before_writing_any_hook_document() {
     }
 }
 
-/// S3 + removal-control test for `prepared_with`'s `expect` on `managed(input)`:
-/// `plan_turn_in` refuses invalid `native_controls`, unanswered `web-search`
-/// (floor), and unconsumed plan `argv` or DSH `overlay` before `prepared` runs.
+/// S3: `plan_turn_in` refuses invalid `native_controls`, unanswered
+/// `web-search` (floor), and unconsumed plan `argv` before `prepared` runs,
+/// pinning each exact refusal message.
 #[test]
 fn plan_turn_refuses_invalid_native_controls_before_preparing() {
     let world = World::new();
@@ -138,7 +148,12 @@ fn plan_turn_refuses_invalid_native_controls_before_preparing() {
         .err()
         .unwrap()
         .to_string();
-    assert!(err.contains("computed no capability authority"), "{err}");
+    assert_eq!(
+        err,
+        "refusing to invoke the agent CLI: the engine computed no capability authority for \
+         this site, and a harness is never launched on its own defaults — everything is off \
+         until the realm lists it (decision 0065 ruling 4)"
+    );
 
     // Floor: unanswered web-search refuses before prepared runs.
     let unanswered = with_plan(
@@ -150,9 +165,12 @@ fn plan_turn_refuses_invalid_native_controls_before_preparing() {
         .err()
         .unwrap()
         .to_string();
-    assert!(
-        err.contains("provider 'agy' is known to carry native capability 'web-search'"),
-        "{err}"
+    assert_eq!(
+        err,
+        "refusing to invoke the agent CLI: provider 'agy' is known to carry native capability \
+         'web-search', and the capability plan neither holds it nor switches it off; a known native power \
+         is launched only with a delivered control for it, never on what absence implies \
+         (decision 0066 ruling 1)"
     );
 
     // Unconsumed plan argv refuses before prepared runs.
@@ -163,8 +181,10 @@ fn plan_turn_refuses_invalid_native_controls_before_preparing() {
         .err()
         .unwrap()
         .to_string();
-    assert!(
-        err.contains("managed arguments for provider 'agy'"),
-        "{err}"
+    assert_eq!(
+        err,
+        "refusing to invoke the agent CLI: the capability plan carries managed arguments for \
+         provider 'agy', which its launch does not consume; a control that cannot reach the \
+         final command is refused rather than recorded and dropped (decision 0066 ruling 3)"
     );
 }

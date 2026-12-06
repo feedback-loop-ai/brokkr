@@ -77,8 +77,13 @@ pub(super) fn web_search(controls: Option<&Controls>) -> Result<WebSearch, Launc
     let mut admitted = false;
     for (capability, tools) in &controls.admits {
         for tool in tools {
-            if tool != WEB_SEARCH_TOOL || capability != WEB_SEARCH_CAPABILITY || !held {
+            if tool != WEB_SEARCH_TOOL {
                 return Err(LaunchError::UnadmittedTool(tool.clone()));
+            }
+            if capability != WEB_SEARCH_CAPABILITY || !held {
+                return Err(LaunchError::UnheldWebSearchAdmission {
+                    capability: capability.clone(),
+                });
             }
             admitted = true;
         }

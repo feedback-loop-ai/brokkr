@@ -301,25 +301,45 @@ fn gate_web_search_reads_only_search_web_and_refuses_any_other_admission() {
         Err(LaunchError::UnadmittedTool(ref tool)) if tool == "run_command"
     ));
 
-    // Admitting search_web under another capability refuses.
+    // Admitting search_web under another capability refuses with UnheldWebSearchAdmission.
     let other_cap = Controls {
         admits: BTreeMap::from([("web-fetch".to_string(), names(&["search_web"]))]),
         ..held.clone()
     };
-    assert!(matches!(
-        web_search(Some(&other_cap)),
-        Err(LaunchError::UnadmittedTool(ref tool)) if tool == "search_web"
-    ));
+    let other_cap_err = web_search(Some(&other_cap)).unwrap_err();
+    assert!(
+        matches!(
+            other_cap_err,
+            LaunchError::UnheldWebSearchAdmission { ref capability } if capability == "web-fetch"
+        ),
+        "{other_cap_err:?}"
+    );
+    assert_eq!(
+        other_cap_err.to_string(),
+        "refusing to invoke the agent CLI: the capability plan admits 'search_web' under \
+         capability 'web-fetch' for an agy seat, which brokkr driver agy places on its gate only \
+         when 'web-search' is held and admits it (#1269)"
+    );
 
-    // Admitting search_web while web-search is not held refuses.
+    // Admitting search_web while web-search is not held refuses with UnheldWebSearchAdmission.
     let unheld_admit = Controls {
         held: names(&["web-fetch"]),
         ..held.clone()
     };
-    assert!(matches!(
-        web_search(Some(&unheld_admit)),
-        Err(LaunchError::UnadmittedTool(ref tool)) if tool == "search_web"
-    ));
+    let unheld_err = web_search(Some(&unheld_admit)).unwrap_err();
+    assert!(
+        matches!(
+            unheld_err,
+            LaunchError::UnheldWebSearchAdmission { ref capability } if capability == "web-search"
+        ),
+        "{unheld_err:?}"
+    );
+    assert_eq!(
+        unheld_err.to_string(),
+        "refusing to invoke the agent CLI: the capability plan admits 'search_web' under \
+         capability 'web-search' for an agy seat, which brokkr driver agy places on its gate only \
+         when 'web-search' is held and admits it (#1269)"
+    );
 
     // Holding web-search without admitting search_web refuses.
     let empty_admit = Controls {

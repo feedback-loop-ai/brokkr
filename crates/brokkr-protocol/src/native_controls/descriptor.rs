@@ -71,6 +71,22 @@ pub(super) enum McpCarrier {
     OutOfBand,
 }
 
+/// How a harness delivers a `Disposition::Selection` declared in an adapter
+/// file (#1269).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionDelivery {
+    /// Delivered through CLI list flags declared in the adapter's top-level
+    /// `selection` mapping (the default for every harness with a modelled CLI
+    /// grammar, and every other harness that does not deliver selections
+    /// out-of-band).
+    ListFlags,
+    /// Delivered out-of-band by the driver's own gate hook without CLI list
+    /// flags (`agy`): only an ON selection whose `include` matches the entry's
+    /// `tools` (with `allow` and `deny` empty) is valid, and a top-level
+    /// `selection` flags mapping is refused.
+    OutOfBandGate,
+}
+
 /// How [`super::delivered`] proves a final command delivers its plan's
 /// capability denials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +115,7 @@ pub(crate) struct HarnessDescriptor {
     pub(super) final_argv: FinalArgvShape,
     pub(super) known_powers: &'static [&'static str],
     pub(super) composition: CompositionKind,
+    pub(super) selection_delivery: SelectionDelivery,
     pub(super) mcp: McpCarrier,
     pub(super) delivery: DeliveryCheck,
     pub(super) sandbox_flag: Option<&'static str>,
@@ -115,6 +132,7 @@ static CLAUDE: HarnessDescriptor = HarnessDescriptor {
     final_argv: FinalArgvShape::Flat,
     known_powers: &["web-search", "web-fetch"],
     composition: CompositionKind::ToolLists,
+    selection_delivery: SelectionDelivery::ListFlags,
     mcp: McpCarrier::ClaudeDocument,
     delivery: DeliveryCheck::ToolLists,
     sandbox_flag: None,
@@ -131,6 +149,7 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     final_argv: FinalArgvShape::Flat,
     known_powers: &[],
     composition: CompositionKind::ToolLists,
+    selection_delivery: SelectionDelivery::ListFlags,
     mcp: McpCarrier::ClaudeDocument,
     delivery: DeliveryCheck::ToolLists,
     sandbox_flag: None,
@@ -147,6 +166,7 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     final_argv: FinalArgvShape::CodexExec,
     known_powers: &["web-search"],
     composition: CompositionKind::ManagedArgv,
+    selection_delivery: SelectionDelivery::ListFlags,
     mcp: McpCarrier::CodexConfig,
     delivery: DeliveryCheck::MeasuredOff,
     sandbox_flag: Some("--sandbox"),
@@ -163,6 +183,7 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     final_argv: FinalArgvShape::DshFixed,
     known_powers: &["web-search", "web-fetch"],
     composition: CompositionKind::DshOverlay,
+    selection_delivery: SelectionDelivery::ListFlags,
     mcp: McpCarrier::DshOverlay,
     delivery: DeliveryCheck::None,
     sandbox_flag: None,
@@ -180,6 +201,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     final_argv: FinalArgvShape::Flat,
     known_powers: &[],
     composition: CompositionKind::Opaque,
+    selection_delivery: SelectionDelivery::ListFlags,
     mcp: McpCarrier::OutOfBand,
     delivery: DeliveryCheck::None,
     sandbox_flag: None,
@@ -198,6 +220,7 @@ static AGY: HarnessDescriptor = HarnessDescriptor {
     serving_shape: Some(ServingShape::Agy),
     known_powers: &["web-search"],
     composition: CompositionKind::ArgvFree,
+    selection_delivery: SelectionDelivery::OutOfBandGate,
     ..OPAQUE_BASE
 };
 
@@ -233,6 +256,12 @@ pub(crate) fn by_name(harness: &str) -> Option<&'static HarnessDescriptor> {
 /// Whether `harness` composes and checks tool include/allow/deny lists.
 pub(super) fn supports_tool_lists(harness: &str) -> bool {
     by_name(harness).is_some_and(|d| d.composition == CompositionKind::ToolLists)
+}
+
+/// Whether `harness`'s driver delivers an ON `selection` out-of-band without
+/// CLI `selection` list flags (#1269).
+pub(super) fn delivers_flagless_selection(harness: &str) -> bool {
+    by_name(harness).is_some_and(|d| d.selection_delivery == SelectionDelivery::OutOfBandGate)
 }
 
 /// The bounded sandbox-class option flag for `harness`, if any.

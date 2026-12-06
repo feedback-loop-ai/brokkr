@@ -136,3 +136,223 @@ fn agy_example_holds_web_search_with_dialect_denies_without_and_drops_web_fetch(
         "{reason}"
     );
 }
+
+fn selection_entry(tools: &[&str], on: Value, off: Value, flags: Option<Value>) -> Value {
+    let mut doc = json!({
+        "known": {
+            "web-search": {
+                "capability": "web-search",
+                "tools": tools,
+                "on": on,
+                "off": off,
+                "restrictions": {"unsupported": "none"},
+                "evidence": {"source": "s", "scope": "s", "limitations": []}
+            }
+        }
+    });
+    if let Some(flags) = flags {
+        doc["selection"] = flags;
+    }
+    doc
+}
+
+/// FA.1 & FA.5: Qoder, exec and custom drivers are NOT exempted from requiring
+/// top-level `selection` list flags; a flagless OFF selection refuses at load
+/// with main's exact words (and with top-level flags loads cleanly for opaque
+/// harnesses without a modelled grammar).
+#[test]
+fn flagless_off_selection_refuses_qoder_exec_and_custom_drivers_with_mains_words() {
+    let raw = selection_entry(
+        &["WebSearch"],
+        json!({"default": "measured on"}),
+        json!({"selection": {"include": [], "allow": [], "deny": ["WebSearch"]}}),
+        None,
+    );
+    let parsed = NativeInventory::parse("adapter 'custom'", Some(&raw)).unwrap();
+    let expected = "adapter 'custom' 'native_capabilities' key 'web-search' uses a selection \
+                    control, but the adapter declares no 'selection' list flags to express it with"
+        .to_string();
+    for harness in ["qoder", "exec", "custom-driver"] {
+        assert_eq!(
+            parsed.check_declared("adapter 'custom'", harness),
+            Err(expected.clone()),
+            "{harness}"
+        );
+    }
+
+    // With top-level selection flags, unmodelled harnesses still load as on main.
+    let with_flags = selection_entry(
+        &["WebSearch"],
+        json!({"default": "measured on"}),
+        json!({"selection": {"include": [], "allow": [], "deny": ["WebSearch"]}}),
+        Some(json!({
+            "include": {"flag": "--tools", "separator": ","},
+            "allow": {"flag": "--allow", "separator": ","},
+            "deny": {"flag": "--deny", "separator": ","}
+        })),
+    );
+    let parsed_with_flags = NativeInventory::parse("adapter 'custom'", Some(&with_flags)).unwrap();
+    for harness in ["qoder", "exec", "custom-driver"] {
+        assert_eq!(
+            parsed_with_flags.check_declared("adapter 'custom'", harness),
+            Ok(()),
+            "{harness}"
+        );
+    }
+}
+
+fn assert_agy_refused(label: &str, raw: Value, expected: &str) {
+    let parsed = NativeInventory::parse("adapter 'agy'", Some(&raw)).unwrap();
+    assert_eq!(
+        parsed.check_declared("adapter 'agy'", "agy"),
+        Err(expected.to_string()),
+        "{label}"
+    );
+}
+
+/// FA.2 & FA.5: an `agy` adapter refuses an OFF selection, an ON selection
+/// setting `allow` or `deny`, and any top-level `selection` flags mapping at
+/// load, naming the key and half and echoing no declared token.
+#[test]
+fn agy_refuses_off_selection_allow_deny_and_top_level_flags_at_load() {
+    assert_agy_refused(
+        "off-selection",
+        selection_entry(
+            &["search_web"],
+            json!({"default": "on"}),
+            json!({"selection": {"include": [], "allow": [], "deny": ["search_web"]}}),
+            None,
+        ),
+        "adapter 'agy' 'native_capabilities' key 'web-search' OFF uses a selection control, \
+         which harness 'agy' cannot deliver without list flags",
+    );
+    let allow_or_deny = "adapter 'agy' 'native_capabilities' key 'web-search' ON selection sets \
+                         'allow' or 'deny', which harness 'agy' cannot deliver without list flags";
+    assert_agy_refused(
+        "on-allow-non-empty",
+        selection_entry(
+            &["search_web"],
+            json!({"selection": {"include": ["search_web"], "allow": ["search_web"], "deny": []}}),
+            json!({"default": "off"}),
+            None,
+        ),
+        allow_or_deny,
+    );
+    assert_agy_refused(
+        "on-deny-non-empty",
+        selection_entry(
+            &["search_web"],
+            json!({"selection": {"include": [], "allow": [], "deny": ["search_web"]}}),
+            json!({"default": "off"}),
+            None,
+        ),
+        allow_or_deny,
+    );
+    assert_agy_refused(
+        "top-level-selection-flags",
+        selection_entry(
+            &["search_web"],
+            json!({"selection": {"include": ["search_web"], "allow": [], "deny": []}}),
+            json!({"default": "off"}),
+            Some(json!({
+                "include": {"flag": "--tools", "separator": ","},
+                "allow": {"flag": "--allow", "separator": ","},
+                "deny": {"flag": "--deny", "separator": ","}
+            })),
+        ),
+        "adapter 'agy' 'native_capabilities' declares 'selection' list flags, which harness \
+         'agy' does not accept because its driver delivers tool selections out-of-band",
+    );
+}
+
+/// FA.2 & FA.5: an `agy` ON selection whose `include` is not the entry's exact
+/// `tools` (empty, a subset, or another tool name) refuses at load without
+/// echoing any declared token.
+#[test]
+fn agy_refuses_on_selection_whose_include_does_not_match_tools_at_load() {
+    let expected = "adapter 'agy' 'native_capabilities' key 'web-search' ON selection 'include' \
+                    must match the entry's 'tools', which is the only selection harness 'agy' \
+                    delivers without list flags";
+    for (label, tools, include) in [
+        ("empty", &["search_web"][..], &[][..]),
+        (
+            "subset",
+            &["search_web", "extra_tool"][..],
+            &["search_web"][..],
+        ),
+        ("other-name", &["search_web"][..], &["run_command"][..]),
+    ] {
+        assert_agy_refused(
+            label,
+            selection_entry(
+                tools,
+                json!({"selection": {"include": include, "allow": [], "deny": []}}),
+                json!({"default": "off"}),
+                None,
+            ),
+            expected,
+        );
+    }
+}
+
+/// FA.3: even if an unchecked flagless inventory reaches `Authority::resolve`
+/// directly, `native_plan` refuses non-exempt selections rather than silently
+/// discarding their lists.
+#[test]
+fn native_plan_never_drops_flagless_selection_lists_even_without_check_declared() {
+    let ask_search = asks(json!({"web-search": "wants"}));
+
+    // Unchecked Qoder OFF selection without flags refuses in native_plan.
+    let qoder_raw = selection_entry(
+        &["WebSearch"],
+        json!({"default": "on"}),
+        json!({"selection": {"include": [], "allow": [], "deny": ["WebSearch"]}}),
+        None,
+    );
+    let qoder_native = (
+        NativeInventory::parse("adapter 'qoder'", Some(&qoder_raw)).unwrap(),
+        "digest".to_string(),
+    );
+    let (_dir_q, auth_q) = agy_world(json!({}));
+    let qoder_serving = Serving {
+        provider: "qoder",
+        harness: "qoder",
+        model: None,
+        native: Some((&qoder_native.0, &qoder_native.1)),
+        unloaded: None,
+        authored: &[],
+        written: &[],
+        fragment: &[],
+        provenance: launch::Provenance::NONE,
+        auth: &[],
+    };
+    assert_eq!(
+        auth_q.resolve(&ask_search, &qoder_serving).unwrap_err(),
+        "seat 'research' (office 'researcher') in realm 'private': adapter 'qoder' \
+         'native_capabilities' key 'web-search' uses a selection control, but the adapter declares \
+         no 'selection' list flags to express it with"
+    );
+
+    // Unchecked agy ON selection setting `deny` refuses in native_plan.
+    let agy_bad_raw = selection_entry(
+        &["search_web"],
+        json!({"selection": {"include": [], "allow": [], "deny": ["search_web"]}}),
+        json!({"default": "off"}),
+        None,
+    );
+    let agy_bad = (
+        NativeInventory::parse("adapter 'agy'", Some(&agy_bad_raw)).unwrap(),
+        "digest".to_string(),
+    );
+    let (_dir_a, auth_a) = agy_world(json!({
+        "web-search": {"dialect": "agy-native-search"}
+    }));
+    assert_eq!(
+        auth_a
+            .resolve(&ask_search, &agy_serving(&agy_bad))
+            .unwrap_err(),
+        "seat 'research' (office 'researcher') in realm 'private': adapter 'agy' \
+         'native_capabilities' key 'web-search' ON selection sets 'allow' or 'deny', which harness \
+         'agy' cannot deliver without list flags"
+    );
+}
