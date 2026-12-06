@@ -52,6 +52,7 @@ pub struct Bind {
 pub struct HandsSpec {
     pub network: bool,
     pub binds: Vec<Bind>,
+    pub max_cpus: Option<usize>,
 }
 
 impl HandsSpec {
@@ -82,7 +83,7 @@ impl HandsSpec {
         if object.contains_key("boundary") {
             return Err(SpecRefusal::Boundary);
         }
-        let known = ["kind", "network", "binds"];
+        let known = ["kind", "network", "binds", "max_cpus"];
         if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
             return Err(SpecRefusal::UnknownKey { key: key.clone() });
         }
@@ -107,21 +108,46 @@ impl HandsSpec {
                 binds.push(Bind::checked(entry).map_err(SpecRefusal::Bind)?);
             }
         }
-        Ok(HandsSpec { network, binds })
+        let max_cpus = match object.get("max_cpus") {
+            None => None,
+            Some(value) => match value.as_u64().filter(|n| *n >= 1) {
+                Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+                None => {
+                    return Err(SpecRefusal::MaxCpus {
+                        got: value.to_string(),
+                    });
+                }
+            },
+        };
+        Ok(HandsSpec {
+            network,
+            binds,
+            max_cpus,
+        })
     }
 
     /// The spec as data again: what the manifest pins and what
     /// `brokkr hands serve --spec` is handed.
     pub fn to_value(&self) -> Value {
-        json!({
-            "kind": "workspace",
-            "network": self.network,
-            "binds": self.binds.iter().map(|bind| json!({
-                "path": bind.path,
-                "mode": bind.mode.name(),
-                "mask": bind.mask,
-            })).collect::<Vec<_>>(),
-        })
+        let mut object = Map::new();
+        object.insert("kind".to_string(), json!("workspace"));
+        object.insert("network".to_string(), json!(self.network));
+        object.insert(
+            "binds".to_string(),
+            json!(self
+                .binds
+                .iter()
+                .map(|bind| json!({
+                    "path": bind.path,
+                    "mode": bind.mode.name(),
+                    "mask": bind.mask,
+                }))
+                .collect::<Vec<_>>()),
+        );
+        if let Some(max_cpus) = self.max_cpus {
+            object.insert("max_cpus".to_string(), json!(max_cpus));
+        }
+        Value::Object(object)
     }
 }
 

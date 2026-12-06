@@ -55,7 +55,7 @@ impl Bounded<'_> {
             masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(&inner), "namespace")?;
-        let spawned = boxed.launch(bwrap, |bwrap| {
+        let spawned = boxed.launch_io(bwrap, |bwrap| {
             let bwrap = bwrap
                 .current_dir("/")
                 .env_clear()
@@ -139,11 +139,12 @@ impl Passed<'_> {
             masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(command), "namespace")?;
-        let ran = boxed.launch(bwrap, |bwrap| {
+        let spawned = boxed.launch_io(bwrap, |bwrap| {
             let bwrap = bwrap.current_dir("/").env_clear();
-            crate::process::spawned::status(bwrap.env("PATH", "/usr/bin:/bin"))
+            crate::process::spawned::spawn(bwrap.env("PATH", "/usr/bin:/bin"))
         });
-        let status = io_context(ran, "could not spawn bwrap")?;
+        let mut child = io_context(spawned, "could not spawn bwrap")?;
+        let status = io_context(child.wait(), "wait")?;
         Ok(status.code().unwrap_or(-1))
     }
 }

@@ -717,3 +717,213 @@ fn the_protocols_run_state_names_are_the_engines() {
         Ok(state.as_path())
     );
 }
+
+#[test]
+fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
+    let (_dir, mut eng) = engine(single_body(vec!["driver".into()]));
+    eng.network_prefix = Some(false);
+    let spec = HandsSpec {
+        network: false,
+        binds: Vec::new(),
+        max_cpus: Some(1),
+    };
+    let built = unboxed(&mut eng, ids(), &spec).unwrap();
+    assert_eq!(
+        built.env.get("BROKKR_MAX_CPUS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("BROKKR_EFFECTIVE_CPUS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("RUST_TEST_THREADS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built.env.get("CARGO_BUILD_JOBS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        built
+            .env
+            .get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+            .map(String::as_str),
+        Some("1")
+    );
+
+    // Invalid CPU budget refuses before recording any seat tree row.
+    let (_dir2, mut engine2) = engine(single_body(vec!["driver".into()]));
+    let refused = unboxed_with(&mut engine2, ids(), &HandsSpec::default(), |_| {
+        Err(
+            brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv {
+                value: "0".to_string(),
+            },
+        )
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            Unready::CpuBudget { attempt, cause }
+                if attempt == ATTEMPT
+                    && matches!(
+                        cause,
+                        brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv { value }
+                            if value == "0"
+                    )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the CPU budget for attempt '{ATTEMPT}' is invalid: \
+             BROKKR_MAX_CPUS must be an integer >= 1, got '0'"
+        )
+    );
+    assert_eq!(engine2.store.seat_trees(&engine2.run_id).unwrap().len(), 0);
+}
+
+fn model_seat_fixture(boundary: Boundary) -> (tempfile::TempDir, Engine, Vec<String>, HandsSpec) {
+    let model_cmd = vec![
+        "brokkr".to_string(),
+        "driver".to_string(),
+        "codex".to_string(),
+    ];
+    let capped = HandsSpec {
+        network: true,
+        binds: Vec::new(),
+        max_cpus: Some(1),
+    };
+    let (dir, mut eng) = engine(single_body(model_cmd.clone()));
+    eng.boundary = boundary;
+    eng.network_prefix = Some(false);
+    (dir, eng, model_cmd, capped)
+}
+
+#[test]
+fn non_exec_model_seat_propagates_max_cpus_under_harness_and_open_boundaries() {
+    use brokkr_protocol::process::{DriverProcess, SpawnEnv};
+
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.remove("BROKKR_MAX_CPUS");
+    env.remove("RUST_TEST_THREADS");
+    env.remove("CARGO_BUILD_JOBS");
+    env.remove("PYTEST_XDIST_AUTO_NUM_WORKERS");
+
+    for boundary in [Boundary::Harness, Boundary::Open] {
+        let (_dir, mut eng, model_cmd, capped) = model_seat_fixture(boundary);
+
+        // Uncapped model seat (max_cpus: None) keeps plain SpawnEnv::Inherit.
+        let uncapped_spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&HandsSpec::default()),
+            None,
+            "r.json",
+        );
+        assert_eq!(uncapped_spawn.refusal, None);
+        assert_eq!(uncapped_spawn.env, SpawnEnv::Inherit);
+
+        // Capped model seat (max_cpus: Some(1)) propagates BROKKR_MAX_CPUS and
+        // concurrency hints via SpawnEnv::InheritWith without writing a seat-tree row.
+        let spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&capped),
+            None,
+            "r.json",
+        );
+        assert_eq!(spawn.refusal, None);
+        let SpawnEnv::InheritWith(ref overlay) = spawn.env else {
+            panic!(
+                "expected SpawnEnv::InheritWith for {boundary:?}, got {:?}",
+                spawn.env
+            );
+        };
+        assert_eq!(
+            overlay.get("BROKKR_MAX_CPUS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            overlay.get("BROKKR_EFFECTIVE_CPUS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(eng.store.seat_trees(&eng.run_id).unwrap(), vec![]);
+
+        // End-to-end spawn via DriverProcess: inherited env (CARGO_MANIFEST_DIR) stays
+        // intact while the model driver receives BROKKR_MAX_CPUS=1 and bounded hints.
+        // Write to a relative file in probe_dir (the child's workdir) so spaces,
+        // apostrophes, or non-UTF-8 bytes in TMPDIR never distort the output path.
+        let probe_dir = tempfile::tempdir().unwrap();
+        let probe_cmd = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            r#"printf '%s|%s|%s|%s|%s|%s' "${CARGO_MANIFEST_DIR:+inherited}" "$BROKKR_MAX_CPUS" "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" > env.txt"#
+                .to_string(),
+        ];
+        let _report = DriverProcess::spawn(
+            &probe_cmd,
+            probe_dir.path(),
+            None,
+            &SpawnEnv::InheritWith(overlay.clone()),
+        )
+        .unwrap()
+        .run_attempt("run", "eff", "att", "work", serde_json::json!({}), |_| {});
+        let observed = std::fs::read_to_string(probe_dir.path().join("env.txt")).unwrap();
+        assert_eq!(observed, "inherited|1|1|1|1|1");
+    }
+}
+
+#[test]
+fn made_with_fails_closed_for_capped_model_seat_without_falling_back_to_inherit() {
+    let eperm = || {
+        Err(brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity {
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+        })
+    };
+    let expected_refusal = format!(
+        "the CPU budget for attempt '{ATTEMPT}' is invalid: \
+         could not read current Linux CPU affinity mask: EPERM"
+    );
+
+    for boundary in [Boundary::Harness, Boundary::Open] {
+        let (_dir, mut eng, model_cmd, capped) = model_seat_fixture(boundary);
+
+        // Direct `made_with` check binds the exact `Made::Refused(Unready::CpuBudget)` variant.
+        let refused_made = made_with(&mut eng, ids(), Some(&capped), &model_cmd, |_| eperm());
+        assert!(matches!(
+            &refused_made,
+            Made::Refused(Unready::CpuBudget {
+                attempt,
+                cause: brokkr_hands::hands::cpu::CpuBudgetError::ReadAffinity { source },
+            }) if attempt == ATTEMPT && source.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        assert!(refused_made.unboxed().is_none());
+
+        // End-to-end `Engine::compose_at` check on the actual capped spec: failing
+        // budget detection populates `spawn.refusal`, never falls back to an unrefused
+        // `SpawnEnv::Inherit`, and writes no seat-tree row.
+        DETECT_BUDGET.with_borrow_mut(|slot| *slot = Some(Box::new(move |_| eperm())));
+        let refused_spawn = eng.compose_at(
+            None,
+            ids(),
+            false,
+            model_cmd.clone(),
+            Some(&capped),
+            None,
+            "r.json",
+        );
+        assert_eq!(
+            refused_spawn.refusal.as_deref(),
+            Some(expected_refusal.as_str())
+        );
+        assert_eq!(refused_spawn.env, SpawnEnv::Inherit);
+        assert_eq!(eng.store.seat_trees(&eng.run_id).unwrap(), vec![]);
+    }
+}

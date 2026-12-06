@@ -1974,7 +1974,7 @@ pub struct brokkr_runtime::engine::SiteSpawn
 pub brokkr_runtime::engine::SiteSpawn::argv: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::engine::SiteSpawn::charter: core::option::Option<brokkr_runtime::bundle::CharterPin>
 pub brokkr_runtime::engine::SiteSpawn::class: core::option::Option<brokkr_runtime::bundle::SeatClass>
-pub brokkr_runtime::engine::SiteSpawn::env: brokkr_protocol::process::SpawnEnv
+pub brokkr_runtime::engine::SiteSpawn::env: brokkr_protocol::process::env::SpawnEnv
 pub brokkr_runtime::engine::SiteSpawn::record: core::option::Option<brokkr_protocol::native_controls::LaunchRecord>
 pub brokkr_runtime::engine::SiteSpawn::refusal: core::option::Option<alloc::string::String>
 pub brokkr_runtime::engine::SiteSpawn::rewalk: core::option::Option<std::path::PathBuf>

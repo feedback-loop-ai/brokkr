@@ -1,5 +1,6 @@
 mod endings;
 mod entry;
+mod max_cpus;
 mod walk_908;
 use super::*;
 use crate::argv::tests::ENGINE;
