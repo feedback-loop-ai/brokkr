@@ -201,6 +201,11 @@ fn compile_seat(
     // agent hands the wrapped seat resolved so the synthetic
     // validator's hands law sees the same site it always did.
     if phase == phase_name::VERIFY && wrapped_verify.is_some() {
+        super::replay::refuse_deduplicates(
+            phase,
+            raw,
+            super::replay::ReplaySiteContext::WrappedVerify,
+        )?;
         *verify_agent_hands = agent_seat.as_ref().and_then(resolved_hands);
     }
     judge_seat_driver(compiler, at, phase, raw, &body, &agent_seat, wrapped_verify)?;
@@ -691,11 +696,23 @@ pub(super) fn charter_pins(sites: &BTreeMap<String, SiteFacts>) -> CharterPins {
     charters
 }
 
-/// Serialize a site's [`HandsSpec`] for frozen `run-manifest.v14`: keeps
-/// `kind`, `network`, and `binds` while omitting runtime `max_cpus`
+/// Serialize a site's [`HandsSpec`] for frozen `run-manifest.v14` (and `v15`):
+/// keeps `kind`, `network`, and `binds` while omitting runtime `max_cpus`
 /// (`additionalProperties: false`).
 pub(super) fn manifest_hands_spec(spec: &brokkr_hands::hands::HandsSpec) -> Value {
     let mut manifest = spec.clone();
     manifest.max_cpus = None;
     manifest.to_value()
+}
+
+/// Attach optional manifest extensions (`crew` and `replay`) once the base
+/// manifest and sites are assembled, keeping `bundle.rs` within its line ceiling.
+pub(super) fn pin_extensions(
+    crew: Option<&super::crew::ResolvedCrew>,
+    sites: &BTreeMap<String, super::SiteFacts>,
+    manifest: &mut Value,
+) -> Option<brokkr_core::crew::CrewManifestRecord> {
+    let crew_record = super::crew::bind::pin_crew_manifest(crew, manifest);
+    super::replay::pin_manifest(sites, manifest);
+    crew_record
 }

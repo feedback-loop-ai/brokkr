@@ -167,6 +167,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let mut probe = ProbeAnswer::new(false);
     let mut emit = |_: &crate::adapters::step::Emitted| {};
@@ -212,6 +213,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let mut plan = DshDriver.plan_launch(&stream_ctx, false).unwrap();
     plan.launch.stream_json = true;

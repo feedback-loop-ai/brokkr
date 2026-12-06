@@ -84,7 +84,12 @@ fn sequence(steps: Vec<SequenceStep>) -> SeatBody {
 
 /// A sequence engine with the standard host and a test clock.
 fn sequence_engine(dir: &Path, body: SeatBody, attempts: u64) -> Engine {
-    let mut engine = started(dir, body, work(attempts));
+    sequence_engine_worktree(dir, body, attempts, &[])
+}
+
+/// [`sequence_engine`] with worktree-only reach pinned for executed step sites.
+fn sequence_engine_worktree(dir: &Path, body: SeatBody, attempts: u64, sites: &[&str]) -> Engine {
+    let mut engine = started_with_reach(dir, "work", body, work(attempts), sites);
     engine.cooldown.host = Some(host(dir, 1, 10));
     with_clock(engine).0
 }
@@ -442,7 +447,35 @@ fn past_maximum_saying(dir: &Path, said: &str) -> SeatBody {
 fn a_step_panels_refused_member_records_its_tag_and_probes_its_own_spawn() {
     own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let engine = driven(dir.path(), refusing_panel_sequence(dir.path()), 2);
+    let mut n = driver(
+        dir.path(),
+        "n",
+        &["succeed", "succeed"],
+        Probed::Answer,
+        None,
+        "codex",
+        "second",
+    );
+    n[2] = format!("printf 'worktree\\n' >> \"$PWD/n.worktree\"; {}", n[2]);
+    let body = sequence(vec![
+        panel_step(
+            "review",
+            two_member_panel(refusing_m(dir.path()), n),
+            &["reviewed", "complete"],
+        ),
+        publish_step(dir.path()),
+    ]);
+    let mut engine = sequence_engine_worktree(dir.path(), body, 2, &["work:review:n"]);
+    assert_eq!(
+        engine.hands_for("work:review:n"),
+        Some(HandsSpec {
+            network: false,
+            binds: Vec::new(),
+            max_cpus: None,
+        }),
+        "executing bundle must bind genuine namespace hands for the worktree-only sibling"
+    );
+    engine.drive().unwrap();
     let waits = one_wait(&engine, dir.path());
     assert_eq!(waits[0]["site"], "review:m");
     assert_eq!(waits[0]["provider"], "claude");
@@ -451,10 +484,15 @@ fn a_step_panels_refused_member_records_its_tag_and_probes_its_own_spawn() {
         logs(dir.path(), "m"),
         ["attempt:refuse", "probe", "attempt:succeed"]
     );
-    // A succeeded member re-runs with the whole step, from step 1.
+    // A succeeded member re-runs with the whole step, from step 1, writing
+    // inside its confined worktree on both attempts.
     assert_eq!(
         logs(dir.path(), "n"),
         ["attempt:succeed", "attempt:succeed"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("work/n.worktree")).unwrap(),
+        "worktree\nworktree\n"
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("m.seat")).unwrap(),
@@ -511,7 +549,13 @@ fn a_later_steps_refusal_restarts_the_sequence_from_step_one() {
         ),
         publish_step(dir.path()),
     ]);
-    let engine = driven(dir.path(), body, 2);
+    let mut engine = sequence_engine_worktree(
+        dir.path(),
+        body,
+        2,
+        &["work:draft", "work:review", "work:publish"],
+    );
+    engine.drive().unwrap();
     let waits = one_wait(&engine, dir.path());
     assert_eq!(waits[0]["site"], "review");
     assert_eq!(
@@ -746,7 +790,7 @@ fn attempt_of(engine: &Engine) -> String {
 /// claim: its probe's admission is refused, and the run parks naming it.
 #[cfg(target_os = "linux")]
 fn refused_probe(dir: &Path, body: SeatBody) -> Engine {
-    let mut engine = started(dir, body, work(2));
+    let mut engine = started_with_reach(dir, "work", body, work(2), &["work:review:n"]);
     engine.cooldown.host = Some(host(dir, 1, 10));
     let (mut engine, now) = with_clock(engine);
     let Claimed { _stand, clock } =

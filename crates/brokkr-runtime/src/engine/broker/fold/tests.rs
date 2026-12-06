@@ -29,7 +29,7 @@ use super::*;
 use crate::engine::artifacts::tests::{sha, Provisioned};
 use crate::engine::broker::admission::tests::evidence_leased;
 use crate::engine::capability_calls::SettledEvent;
-use crate::engine::tests::{checkpointing_command, engine, report, single_body};
+use crate::engine::tests::{checkpointing_command, report, single_body};
 use crate::engine::Selection;
 
 thread_local! {
@@ -72,9 +72,13 @@ struct Site {
 
 impl Site {
     /// One plan, retaining its responses where `retained`, and a spawn
-    /// sealed with its broker, running `argv`.
-    fn new(retained: bool, argv: Vec<String>) -> Site {
-        let (dir, mut engine) = engine(single_body(Vec::new()));
+    /// sealed with its broker, running `argv`, with `worktree_sites` pinned
+    /// worktree-only.
+    fn new_with_sites(retained: bool, argv: Vec<String>, worktree_sites: &[&str]) -> Site {
+        let (dir, mut engine) = crate::engine::effect_replay::tests::worktree_engine(
+            single_body(Vec::new()),
+            worktree_sites,
+        );
         let (home, at) = evidence_leased(&mut engine, ATTEMPT);
         let repo = at.parent().unwrap().file_name().unwrap().to_str().unwrap();
         let attempt = Provisioned::new(&at, [repo, &engine.run_id, ATTEMPT]);
@@ -97,9 +101,20 @@ impl Site {
         }
     }
 
-    /// A site whose spawn is never run.
+    /// One plan, retaining its responses where `retained`, and a spawn
+    /// sealed with its broker, running `argv`, on a worktree-only `work` site.
+    fn new(retained: bool, argv: Vec<String>) -> Site {
+        Site::new_with_sites(retained, argv, &["work"])
+    }
+
+    /// A worktree-only site whose spawn is never run.
     fn folding() -> Site {
         Site::new(false, vec!["must-not-run".into()])
+    }
+
+    /// An unboxed site holding a brokered capability whose spawn is never run.
+    fn unboxed_folding() -> Site {
+        Site::new_with_sites(false, vec!["must-not-run".into()], &[])
     }
 
     /// The attempt begun again at the journal's head now.
@@ -1098,7 +1113,18 @@ fn concluded(
     let input = serving_input(&spawn);
     let engine = &mut site.engine;
     let run = engine.run_driver(EFFECT, ATTEMPT, "work", &spawn, input, deadline, None, None)?;
-    engine.conclude_single(EFFECT, ATTEMPT, run, &Selection::new(), None)?;
+    let prior = engine.store.load(&engine.run_id)?;
+    engine.conclude_single_at(
+        crate::engine::effect_replay::SingleTarget {
+            events: &prior,
+            site_label: "work",
+            effect_id: EFFECT,
+            attempt_id: ATTEMPT,
+            boundary: None,
+        },
+        run,
+        &Selection::new(),
+    )?;
     let mut events = engine.store.load(&engine.run_id)?;
     Ok(events.pop().unwrap())
 }

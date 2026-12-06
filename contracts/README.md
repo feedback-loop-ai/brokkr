@@ -1347,3 +1347,23 @@ Each `.json` file holds one definition with the same shape as a shipped file
 under `crates/brokkr-cli/trackers/`. Adopter files extend the shipped set
 in filename byte order. A duplicate tracker word, invalid definition or
 unreadable path refuses the command. Bare workspaces use the shipped set.
+
+
+## Effect replay safety and identity delivery (decision 0006 2026-10-11 addendum, #434; proposed decision 0140)
+
+Three additive contract files land beside the frozen v1 family and `run-manifest.v14` (which is now pinned by digest beside the frozen files):
+
+| Contract | File | Consumers |
+|---|---|---|
+| Driver replay identity extension | `driver-replay.v1.schema.json` | brokkr-protocol, brokkr-drivers (`exec`), brokkr-runtime |
+| Effect replay safety evidence | `effect-replay.v1.schema.json` | brokkr-core (`replay`), brokkr-runtime (`engine/effect_replay.rs`) |
+| Run manifest with pinned replay declarations | `run-manifest.v15.schema.json` | brokkr-runtime (`bundle/replay.rs`, `engine/start.rs`), brokkr-store export/resume |
+
+`driver-replay/v1` publishes the optional `idempotency_key` field on `start`,
+`resume`, and `accepted` under `forge-driver/v1`. `effect-replay/v1` publishes
+the optional `replay` evidence object at `event_schema: 1` (never read by
+`fold`), recording the typed replay-safety basis for every automatic retry and
+replay-safety park. `run-manifest.v15` is `v14` plus one optional `replay` map
+from single-body `exec` site name to `"deduplicates"`, absent when no site
+declares `deduplicates` so non-adopting bundles keep their v14 digest byte for
+byte.

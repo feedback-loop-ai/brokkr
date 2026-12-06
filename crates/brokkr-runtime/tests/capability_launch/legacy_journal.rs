@@ -747,7 +747,36 @@ fn driven(observing: Option<&str>) -> (tempfile::TempDir, PathBuf, Engine) {
     }
     let world = world(&root, "claude-native-search");
     let bundle = bundle(&root, &world);
-    let (engine, state) = drive(&root, world, bundle, "Feature: legacy");
+    let (mut engine, mut state) = drive(&root, world, bundle, "Feature: legacy");
+    // Unboxed seats `resumed` and `replaced` each park once on mid-session
+    // failure (decision 0140), so the operator retries both parked attempts.
+    let mut parks = 0;
+    for _ in 0..2 {
+        assert_eq!(
+            state.run.status(),
+            Status::AwaitingOperator,
+            "expected unboxed seat park {} of 2",
+            parks + 1
+        );
+        parks += 1;
+        let outcome = brokkr_runtime::operator_command(
+            &mut engine.store,
+            &engine.run_id,
+            brokkr_core::fold::OperatorCommand::Retry,
+            "operator",
+            "retry parked unboxed attempt",
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                brokkr_runtime::FencedCommandOutcome::Accepted { .. }
+            ),
+            "{outcome:?}"
+        );
+        state = engine.drive().unwrap().state;
+    }
+    assert_eq!(parks, 2);
     assert_eq!(state.run.status(), Status::Completed, "{:?}", state.run);
     (dir, root, engine)
 }

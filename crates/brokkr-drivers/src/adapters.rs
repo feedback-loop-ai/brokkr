@@ -46,6 +46,7 @@ pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
 pub(crate) mod refusal;
+use refusal::masked_refusal;
 pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
@@ -668,6 +669,7 @@ fn io_context<T>(result: std::io::Result<T>, context: &str) -> Result<T, String>
 struct Pinned<'a> {
     binary: &'a str,
     extra: &'a [String],
+    idempotency_key: Option<&'a str>,
 }
 
 /// Under #1247 ruling (a), a broken pipe means the exec command declined its
@@ -3751,7 +3753,11 @@ fn invoke_with_stager(
     emit: &mut impl FnMut(&Emitted),
     mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
-    let Pinned { binary: bin, extra } = pinned;
+    let Pinned {
+        binary: bin,
+        extra,
+        idempotency_key,
+    } = pinned;
     // MB4: every spawn of this attempt, probe and model alike, removes its sealed names.
     let _removing = mcp::Removing::attempt(input);
     let workdir = input
@@ -3769,6 +3775,7 @@ fn invoke_with_stager(
         input,
         session,
         bindings,
+        idempotency_key,
     };
     let mut probe = ProbeAnswer::new(probe);
     let mut forward = |data: &Emitted| emit(data);
@@ -4185,6 +4192,7 @@ fn run_seat(
     // before it invokes anything, so this is only the present-and-true
     // case.
     let probe = matches!(probe::requested(start), Ok(true));
+    let idempotency_key = start.get("idempotency_key").and_then(Value::as_str);
     lost::answered(send, |mut send| {
         run_seat_with(
             kind,
@@ -4195,6 +4203,7 @@ fn run_seat(
                 let pinned = Pinned {
                     binary: &binary,
                     extra,
+                    idempotency_key,
                 };
                 let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
                 invoke_with_stager(
@@ -4210,36 +4219,6 @@ fn run_seat(
                 )
             },
         );
-    })
-}
-
-/// The one choke point a refusal's evidence passes through before it
-/// crosses the driver boundary (decision 0012): every invocation path,
-/// ordinary seat and probe alike, reports its refusal through this.
-fn masked_refusal(
-    refusal: Option<PreSessionRefusal>,
-    bindings: &[secret::BoundSecret],
-) -> Option<PreSessionRefusal> {
-    refusal.map(|refusal| {
-        // Masking is the LAST rewrite (decision 0012). A prefix of the
-        // masked text holds no substring the whole lacks, so a pure
-        // truncation to the reader's bound cannot rebuild a value; any
-        // other rewrite after the mask — a whitespace collapse, say —
-        // could rejoin a value the mask left split. So the only bound
-        // applied after masking is `chars().take`, at a char boundary.
-        // Masking replaces a value with its bound NAME, and a name longer
-        // than the value can grow the line past the reader's bound, so it
-        // must be cut (decision 0103 ruling 1(a), #991 fix round b).
-        // Under the bound the masked words cross byte for byte.
-        let masked = secret::mask_text(refusal.words().as_bytes(), bindings);
-        let words = if masked.chars().count() > crate::REFUSAL_WORDS_LIMIT {
-            masked.chars().take(crate::REFUSAL_WORDS_LIMIT).collect()
-        } else {
-            masked
-        };
-        // The words were non-empty and masking never empties a line, so
-        // the truncation cannot hand the reader an empty `words` to refuse.
-        refusal.with_words(words)
     })
 }
 
@@ -4265,6 +4244,7 @@ fn run_seat_with(
     let input = start.get("input").cloned().unwrap_or(json!({}));
     let effect_id = start["effect_id"].as_str().unwrap_or("").to_string();
     let attempt_id = start["attempt_id"].as_str().unwrap_or("").to_string();
+    let echo_key = probe::echo_idempotency_key(kind, start);
     // Decision 0103 ruling 4(a): a start's probe marker is typed here,
     // before anything launches. A present field that is not the marker is
     // refused by name, never read as an ordinary attempt.
@@ -4361,6 +4341,7 @@ fn run_seat_with(
                 send,
                 &effect_id,
                 &attempt_id,
+                echo_key,
                 &mut accepted_sent,
                 &mut buffered,
             );
@@ -4380,19 +4361,15 @@ fn run_seat_with(
             // `accepted` exactly as it always was, so only the refusal
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
-            if !accepted_sent && !probe {
-                send(Body::Accepted {
-                    effect_id: effect_id.clone(),
-                    attempt_id: attempt_id.clone(),
-                    session_ref: None,
-                });
-                for (_, row) in buffered.drain(..) {
-                    send(Body::Checkpoint {
-                        effect_id: effect_id.clone(),
-                        attempt_id: attempt_id.clone(),
-                        data: row,
-                    });
-                }
+            if !probe {
+                probe::accept_and_flush(
+                    send,
+                    &effect_id,
+                    &attempt_id,
+                    echo_key,
+                    &mut accepted_sent,
+                    &mut buffered,
+                );
             }
             lost::invocation_failed(send, effect_id, attempt_id, error);
             return;
@@ -4488,6 +4465,7 @@ fn run_seat_with(
         send,
         &effect_id,
         &attempt_id,
+        echo_key,
         &mut accepted_sent,
         &mut buffered,
     );

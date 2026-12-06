@@ -35,6 +35,7 @@ impl Scripted {
             effect_id: EID.into(),
             attempt_id: AID.into(),
             session_ref: None,
+            idempotency_key: None,
         })];
         for data in checkpoints {
             bodies.push(wire(Body::Checkpoint {

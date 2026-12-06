@@ -6,7 +6,9 @@ use std::process::Command;
 
 use serde_json::{json, Map, Value};
 
-use super::tests::{driven, driven_over, driver, ended, ended_in, reported, unhurried};
+use super::tests::{
+    driven, driven_over, driven_worktree, driver, ended, ended_in, reported, unhurried,
+};
 use crate::bundle::{GateAssessment, SeatClass};
 use crate::engine::heads::{HeadReads, Observed};
 use crate::engine::tests::{bundle, git_commit, own_engine, single_body, state};
@@ -588,7 +590,7 @@ fn a_seat_supplied_covered_or_follow_ups_fails_the_attempt() {
     ] {
         let mut result = json!({"result": "complete"});
         result[field] = value;
-        let (_dir, events) = driven(single_body(driver(&result)), true);
+        let (_dir, events) = driven_worktree(single_body(driver(&result)), true);
         assert!(
             ended(&events, EventType::EffectSucceeded).is_empty(),
             "{field}"

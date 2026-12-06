@@ -1617,3 +1617,47 @@ fn the_refused_record_is_closed_and_reads_back() {
         );
     }
 }
+
+/// Decision 0006's 2026-10-11 addendum (rulings 3, 4, and 7; #434):
+/// `run-manifest/v15` is v14 with one OPTIONAL `replay` map from site name to
+/// `"deduplicates"`, and no other clause moved.
+#[test]
+fn the_v15_manifest_schema_adds_only_an_optional_replay_map() {
+    use serde_json::json;
+    assert_eq!(
+        titled("contracts/run-manifest.v15.schema.json"),
+        "Forge run manifest v15"
+    );
+    let [schema, v14] = published(["run-manifest.v15", "run-manifest.v14"]);
+    let mut carried = schema.clone();
+    let properties = carried["properties"].as_object_mut().unwrap();
+    assert!(properties.remove("replay").is_some());
+    for key in ["$id", "title", "description"] {
+        carried[key] = v14[key].clone();
+    }
+    assert_eq!(carried, v14, "v15 moved a clause v14 defines");
+
+    let v15 = contract("contracts/run-manifest.v15.schema.json");
+    let v14_val = jsonschema::draft7::new(&v14).unwrap();
+    let mut plain = v12_manifest(json!({}));
+    plain["capabilities"]["sites"]["research"]["candidates"][0]["model_pins"] =
+        json!({"read": [{"id": "opus-5"}]});
+    assert!(v14_val.is_valid(&plain) && v15.is_valid(&plain), "{plain}");
+
+    let with_replay = |replay: serde_json::Value| {
+        let mut manifest = plain.clone();
+        manifest["replay"] = replay;
+        manifest
+    };
+    let admitted = with_replay(json!({"implement": "deduplicates"}));
+    assert!(v15.is_valid(&admitted) && !v14_val.is_valid(&admitted));
+    for refused in [
+        json!(null),
+        json!({}),
+        json!({"implement": "none"}),
+        json!({"implement": "idempotent"}),
+        json!({"implement": true}),
+    ] {
+        assert!(!v15.is_valid(&with_replay(refused.clone())), "{refused}");
+    }
+}

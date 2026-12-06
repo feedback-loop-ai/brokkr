@@ -1,7 +1,7 @@
 //! Synthetic journal and protocol fixtures shared by carry and operator proofs.
 use super::record::{PanelRecord, PanelSpan, Tag};
 use crate::bundle::{SeatClass, SequenceStep};
-use crate::engine::tests::{driver_command, engine, git_commit, member, step_body};
+use crate::engine::tests::{driver_command, git_commit, member, step_body};
 use crate::engine::*;
 
 pub(crate) fn clean() -> AttemptOutcome {
@@ -109,7 +109,8 @@ pub(crate) fn parked_record(
     secrets: bool,
     record: impl FnOnce(&mut Value),
 ) -> (tempfile::TempDir, Engine) {
-    let (dir, mut runtime) = engine(body);
+    let (dir, mut runtime) =
+        crate::engine::effect_replay::tests::worktree_engine(body, &["work:a", "work:b", "work:c"]);
     if secrets {
         runtime.bundle.seats.get_mut("work").unwrap().secrets = vec!["TOKEN".into()];
         runtime.secrets_file = Some(dir.path().join("ops.env"));

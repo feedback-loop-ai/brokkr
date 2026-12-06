@@ -27,6 +27,7 @@ fn answers(kind: AdapterKind, extra: &[String], input: Value, offered: bool) -> 
         effect_id: "effect".into(),
         attempt_id: "attempt".into(),
         session_ref: HANDLE.into(),
+        idempotency_key: None,
     });
     let mut wire = vec![hello];
     wire.extend(offered.then(|| serde_json::to_string(&offer).unwrap()));

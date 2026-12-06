@@ -95,6 +95,20 @@ pub(super) fn driven(body: SeatBody, gate: bool) -> (tempfile::TempDir, Vec<Even
     })
 }
 
+/// [`driven`], with worktree-only reach pinned for `work` so refused-result
+/// retry fixtures exercise bounded retry under decision 0034 / proposed 0140.
+pub(super) fn driven_worktree(
+    body: SeatBody,
+    gate: bool,
+) -> (tempfile::TempDir, Vec<EventEnvelope>) {
+    driven_with(body, |compiled| {
+        if gate {
+            compiled.seats.get_mut("work").unwrap().gate = GateAssessment::AllGate;
+        }
+        crate::engine::effect_replay::tests::pin_worktree_reach(&mut compiled.manifest, &["work"]);
+    })
+}
+
 /// [`driven`], with the bundle shaped by `shape` first, in a worktree
 /// that is a git repository with one commit.
 pub(super) fn driven_with(
@@ -291,7 +305,7 @@ fn a_seat_supplied_site_a_duplicate_id_and_a_bad_id_each_fail_the_attempt() {
     ];
     for (findings, gate, refusal) in cases {
         let result = json!({"result": "complete", "findings": findings});
-        let (_dir, events) = driven(single_body(driver(&result)), gate);
+        let (_dir, events) = driven_worktree(single_body(driver(&result)), gate);
         assert!(
             ended(&events, EventType::EffectSucceeded).is_empty(),
             "{refusal}"

@@ -174,7 +174,10 @@ fn a_driver_that_did_not_spawn_is_a_failed_start_without_a_missing_ledger() {
     site.spawn.refusal = Some("the door refused it".into());
     let last = concluded(&mut site, Duration::from_secs(10)).unwrap();
     let error = json!({
-        "effect_id": EFFECT, "attempt_id": ATTEMPT, "error": "driver did not spawn: the door refused it",
+        "effect_id": EFFECT,
+        "attempt_id": ATTEMPT,
+        "error": "driver did not spawn: the door refused it",
+        "replay": {"basis": "pre_session_refusal"},
     });
     assert_eq!(
         (last.event_type, last.payload),
@@ -250,7 +253,12 @@ fn a_driver_killed_at_its_deadline_settles_its_interrupted_call() {
     let mut last = concluded(&mut site, Duration::from_secs(1)).unwrap();
     let reason = "attempt exceeded its 1s deadline and was killed; its process tree is gone, and \
                   what it did is unknown; driver stderr: empty";
-    let killed = json!({"effect_id": EFFECT, "attempt_id": ATTEMPT, "reason": reason});
+    let killed = json!({
+        "effect_id": EFFECT,
+        "attempt_id": ATTEMPT,
+        "reason": reason,
+        "replay": {"basis": "uncertain_outcome_undeclared"},
+    });
     // What the tracker measured of the real tree (decision 0112) is the
     // ending's, beside what the kill left, and is set aside here.
     last.payload.as_object_mut().unwrap().remove("usage");

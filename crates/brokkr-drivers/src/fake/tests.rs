@@ -12,6 +12,7 @@ fn start(seat: &str) -> Body {
         attempt_id: "attempt".into(),
         seat: seat.into(),
         input: json!({}),
+        idempotency_key: None,
     }
 }
 

@@ -345,6 +345,8 @@ fn killed(reason: &str) -> AttemptReport {
         checkpoints: Vec::new(),
         stderr: String::new(),
         accepted: true,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
         deadline_killed: true,
         usage: None,
     }
@@ -581,7 +583,30 @@ fn failed_driver(dir: &Path) -> Vec<String> {
 
 fn started(dir: &Path, body: SeatBody, limits: Limits) -> Engine {
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
+    let mut sites = vec!["work".to_string()];
+    match &body {
+        SeatBody::Invocation(Invocation::Panel { members, .. }) => {
+            sites.extend(members.iter().map(|m| format!("work:{}", m.name)));
+        }
+        SeatBody::Sequence { steps } => {
+            for step in steps {
+                sites.push(format!("work:{}", step.name));
+                if let crate::bundle::StepBody::Invocation(Invocation::Panel { members, .. }) =
+                    &step.body
+                {
+                    sites.extend(
+                        members
+                            .iter()
+                            .map(|m| format!("work:{}:{}", step.name, m.name)),
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    let site_refs: Vec<&str> = sites.iter().map(String::as_str).collect();
     let mut compiled = bundle(dir, body);
+    crate::engine::effect_replay::tests::pin_worktree_reach(&mut compiled.manifest, &site_refs);
     compiled.seats.get_mut("work").unwrap().limits = limits;
     std::fs::create_dir_all(dir.join("work")).unwrap();
     Engine::start(store, compiled, "Feature", Some(dir.join("work"))).unwrap()

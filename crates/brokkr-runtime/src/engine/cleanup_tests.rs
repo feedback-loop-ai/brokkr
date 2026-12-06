@@ -56,6 +56,7 @@ fn a_seat_not_proven_over_parks_with_its_received_result() {
                 "state": "unresolved",
                 "reason": "its descendants 41, 42 were still running after the kill",
             },
+            "replay": {"basis": "cleanup_unresolved"},
         })
     );
 }
@@ -118,6 +119,7 @@ fn a_refused_checkpoint_keeps_the_received_result_beside_an_unresolved_cleanup()
             ),
             "received": {"status": "succeeded", "result": result},
             "cleanup": {"state": "unresolved", "reason": group},
+            "replay": {"basis": "cleanup_unresolved"},
         })
     );
 }
@@ -249,7 +251,12 @@ fn the_cleanup_fields_are_the_published_extension() {
         "../../../../contracts/effect-cleanup.v1.schema.json"
     ))
     .unwrap();
+    let replay_schema: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/effect-replay.v1.schema.json"
+    ))
+    .unwrap();
     let validator = jsonschema::draft7::new(&schema).unwrap();
+    let replay_validator = jsonschema::draft7::new(&replay_schema).unwrap();
     let v1 = ["attempt_id", "effect_id", "reason"];
     let lost = || AttemptOutcome::Indeterminate {
         reason: "lost".into(),
@@ -257,8 +264,11 @@ fn the_cleanup_fields_are_the_published_extension() {
     let proven = parked(report(lost(), ""));
     assert_eq!(
         proven.as_object().unwrap().keys().collect::<Vec<_>>(),
-        v1.iter().collect::<Vec<_>>()
+        ["attempt_id", "effect_id", "reason", "replay"]
+            .iter()
+            .collect::<Vec<_>>()
     );
+    assert!(replay_validator.is_valid(&proven), "{proven}");
     let refused_kill = AttemptReport {
         cleanup: Cleanup::Unresolved {
             reason: Unsettled::Reap { pid: 9 },
@@ -278,11 +288,21 @@ fn the_cleanup_fields_are_the_published_extension() {
         ]),
     });
     let seat = parked(unresolved(json!({"result": "complete"}), Unsettled::Stderr));
-    for payload in [seat.clone(), parked(refused_kill), panel] {
+    for (payload, expect_replay) in [
+        (seat.clone(), true),
+        (parked(refused_kill), true),
+        (panel, false),
+    ] {
         assert!(validator.is_valid(&payload), "{payload}");
+        assert_eq!(payload.get("replay").is_some(), expect_replay, "{payload}");
+        if expect_replay {
+            assert!(replay_validator.is_valid(&payload), "{payload}");
+        }
         for field in payload.as_object().unwrap().keys() {
             assert!(
-                v1.contains(&field.as_str()) || schema["properties"].get(field).is_some(),
+                v1.contains(&field.as_str())
+                    || schema["properties"].get(field).is_some()
+                    || replay_schema["properties"].get(field).is_some(),
                 "{field} is not published"
             );
         }

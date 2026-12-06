@@ -21,6 +21,7 @@ fn accepted_message(effect: &str, attempt: &str, session: Option<&str>) -> Strin
         effect_id: effect.into(),
         attempt_id: attempt.into(),
         session_ref: session.map(str::to_owned),
+        idempotency_key: None,
     })
 }
 

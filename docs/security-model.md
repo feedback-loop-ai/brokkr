@@ -808,6 +808,56 @@ an instruction:
   The operator reviews the branch, pushes and merges. That review is the
   last check.
 
+## Effect replay safety and retry limits
+
+Process termination does not authorize retrying external side effects
+(decision 0006's 2026-10-11 addendum, accepted 2026-10-12; proposed
+decision 0140). A settled cleanup (`Cleanup::Settled`) proves only that
+the attempt's local process tree ended; it is never proof of rollback,
+locally or remotely.
+
+Brokkr governs automatic retries through a closed, journaled matrix
+(`contracts/effect-replay.v1.schema.json`):
+
+- **Known pre-session / pre-acceptance refusal** (spawn failure, handshake
+  error before `start`, or classified pre-session refusal before
+  `accepted` and any checkpoint): no executor began work, so bounded
+  automatic retry and model-chain fallback proceed within `max_attempts`.
+- **Process timeout / deadline kill and lost result after acceptance**:
+  side-effect commit status is unknown, so the attempt ends
+  `effect/indeterminate` and parks by default. Automatic retry is
+  permitted ONLY on a single-body `exec` site whose operator-pinned
+  declaration in `run-manifest/v15` is `replay: "deduplicates"` (naming
+  `{idempotency_key}` in its command template), whose cleanup is
+  `Cleanup::Settled`, which hit no decision 0079 transport limit, and
+  whose `accepted` message echoed the effect's exact `idempotency_key`
+  byte for byte (`driver-replay/v1`). Every attempt keeps the same
+  `effect_id` and `idempotency_key` while minting a distinct `attempt_id`.
+  An operator `retry` of a parked `deduplicates` effect preserves its
+  `effect_id` and `idempotency_key`.
+- **Partial side effect (post-acceptance executor failure)**: retries
+  automatically within `max_attempts` ONLY when the pinned run manifest
+  proves worktree-only reach — boxed hands (`namespace`, `seatbelt`, or
+  `container`), `hands.network == false`, no writable `rw` host binds,
+  and no held capability of class `writes`. Any seat with network enabled,
+  an unboxed or `open`/`harness` boundary, a writable `rw` host bind, a
+  held `writes` capability, or any unreadable manifest fact parks
+  `effect/indeterminate`, even on a `deduplicates` site (distinct from an
+  engine-refused succeeded result on a pinned `deduplicates` single `exec`
+  with settled cleanup and exact `accepted` identity echo, which retries
+  with `received.status = "refused"`).
+- **Transport limit exceeded and unresolved cleanup**: always park
+  `effect/indeterminate`, even on a site declared `deduplicates`.
+- **No wire string earns replay authority**: `capabilities.supports`,
+  checkpoints, result fields, and stderr never grant automatic retry.
+
+**Limits outside Brokkr's control.** Brokkr does not promise general
+exactly-once execution. Arbitrary remote actions inside a networked or
+unboxed agent session, git pushes made from inside a session, provider
+usage already billed, and whether an operator-declared `deduplicates`
+`exec` command honestly deduplicates on `{idempotency_key}` lie outside
+what the engine can observe or roll back.
+
 ## Known limitations
 
 - **No seccomp filter in the box**

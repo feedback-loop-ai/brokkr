@@ -161,6 +161,7 @@ fn two_engines_driver_child() {
         effect_id: effect_id.clone(),
         attempt_id: attempt_id.clone(),
         session_ref: Some("session".into()),
+        idempotency_key: None,
     });
     // The live telemetry. Each one becomes an append on the shared
     // journal by the engine's own hand, paced the way a real seat paces

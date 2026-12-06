@@ -613,11 +613,13 @@ fn a_refused_early_ending_is_the_attempts_failure_and_parks() {
         .expect("a refused ending is the attempt's failure, never an engine error");
     let events = engine.store.load(&run_id).unwrap();
 
-    let failed = events
-        .iter()
-        .find(|event| event.event_type == brokkr_core::envelope::EventType::EffectFailed)
-        .expect("effect/failed names the refused ending");
-    let error = failed.payload["error"].as_str().unwrap();
+    // Unboxed review steps park indeterminate on a refused early ending so
+    // automatic retry never replays unboxed side effects (decision 0034 ruling
+    // 6; proposed decision 0140).
+    let error = unboxed_refusal_reason(
+        &events,
+        "effect/indeterminate names the refused ending on an unboxed seat",
+    );
     assert!(error.contains("positions"), "{error}");
     assert!(
         error.contains("violates contracts/seat-record.v"),
@@ -636,9 +638,12 @@ fn a_refused_early_ending_is_the_attempts_failure_and_parks() {
     let parked = events
         .iter()
         .find(|event| event.event_type == brokkr_core::envelope::EventType::RunParked)
-        .expect("the exhausted attempt parks");
+        .expect("the indeterminate attempt parks");
     let reason = parked.payload["reason"].as_str().unwrap();
-    assert!(reason.contains("failed 1 of 1 attempt"), "{reason}");
+    assert!(
+        reason.contains("violates contracts/seat-record.v"),
+        "{reason}"
+    );
     assert_eq!(
         end.state.run.status(),
         brokkr_core::Status::AwaitingOperator
@@ -1500,11 +1505,10 @@ fn the_engine_admits_residual_with_unflagged_medium_finding_and_fast_routes_to_i
 
     let omitted = r#"{"result":"residual","inputs":{"max_residual_severity":"medium","has_security_residual":true},"findings":[{"id":"med-sec","file":"crates/brokkr-runtime/src/engine.rs","line":1,"summary":"medium security residual","severity":"medium"}],"notes":"missing security boolean"}"#;
     let (bad_events, _, bad_end) = drive(fast_review_bundle(omitted));
-    let bad_failed = bad_events
-        .iter()
-        .find(|event| event.event_type == brokkr_core::envelope::EventType::EffectFailed)
-        .expect("a finding omitting the required security boolean fails admission");
-    let bad_error = bad_failed.payload["error"].as_str().unwrap();
+    let bad_error = unboxed_refusal_reason(
+        &bad_events,
+        "a finding omitting the required security boolean parks an unboxed seat",
+    );
     assert!(
         bad_error.contains(
             "finding 0 is not a finding record: a repository-relative file, an optional positive \
@@ -1675,17 +1679,36 @@ fn triage_top_level_panel_bundle(base: &Bundle, panel_answers: &[(&str, &str)]) 
     bundle
 }
 
+/// Extract the `reason` of an unboxed seat's `effect/indeterminate` refusal
+/// after asserting its `partial_side_effect_beyond_worktree` (`unboxed`) basis.
+fn unboxed_refusal_reason<'a>(
+    events: &'a [brokkr_core::envelope::EventEnvelope],
+    expect_msg: &str,
+) -> &'a str {
+    let indeterminate = events
+        .iter()
+        .find(|event| event.event_type == brokkr_core::envelope::EventType::EffectIndeterminate)
+        .expect(expect_msg);
+    assert_eq!(
+        indeterminate.payload["replay"],
+        serde_json::json!({
+            "basis": "partial_side_effect_beyond_worktree",
+            "gap": {"kind": "unboxed"}
+        })
+    );
+    indeterminate.payload["reason"].as_str().unwrap()
+}
+
 /// Assert that driving `bundle` fails at admission with ruling 1 work-site
 /// refusal and parks awaiting operator.
 fn assert_work_site_refusal(bundle: Bundle) {
     let work_refusal = "the result carries 'findings' from a work site: only a gate reports \
                         findings (decision 0109 ruling 1)";
     let (events, _, end) = drive(bundle);
-    let failed = events
-        .iter()
-        .find(|event| event.event_type == brokkr_core::envelope::EventType::EffectFailed)
-        .expect("a work-class panel member carrying findings fails the attempt");
-    let error = failed.payload["error"].as_str().unwrap();
+    let error = unboxed_refusal_reason(
+        &events,
+        "a work-class panel member carrying findings parks an unboxed seat",
+    );
     assert!(error.contains(work_refusal), "unexpected error: {error}");
     assert_eq!(
         end.state.run.status(),

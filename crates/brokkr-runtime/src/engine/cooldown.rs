@@ -436,14 +436,7 @@ pub(super) fn terminal<'a>(
 
 /// The seat the journal requested this effect for, when it names one.
 pub(super) fn effect_seat<'a>(events: &'a [EventEnvelope], effect_id: &str) -> Option<&'a str> {
-    events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.event_type == EventType::EffectRequested
-                && event.payload.get("effect_id").and_then(Value::as_str) == Some(effect_id)
-        })
-        .and_then(|event| event.payload.get("seat").and_then(Value::as_str))
+    super::effect_replay::requested_field(events, effect_id, "seat")
 }
 
 /// The episode's record through one effect: the rounds each site has

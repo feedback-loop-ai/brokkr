@@ -1354,6 +1354,95 @@ pub const brokkr_core::realms::SCHEMA_V7: &str
 pub const brokkr_core::realms::SCHEMA_V8: &str
 pub const brokkr_core::realms::SCHEMA_V9: &str
 pub fn brokkr_core::realms::is_name(&str) -> bool
+pub mod brokkr_core::replay
+pub enum brokkr_core::replay::ReachGap
+pub brokkr_core::replay::ReachGap::NetworkOn
+pub brokkr_core::replay::ReachGap::Unboxed
+pub brokkr_core::replay::ReachGap::UnboxedBoundary
+pub brokkr_core::replay::ReachGap::UnboxedBoundary::boundary: alloc::string::String
+pub brokkr_core::replay::ReachGap::UnreadableBoundary
+pub brokkr_core::replay::ReachGap::UnreadableCapabilities
+pub brokkr_core::replay::ReachGap::UnreadableHands
+pub brokkr_core::replay::ReachGap::UnreadableManifest
+pub brokkr_core::replay::ReachGap::WritableBind
+pub brokkr_core::replay::ReachGap::WritableBind::path: alloc::string::String
+pub brokkr_core::replay::ReachGap::WritesCapability
+pub brokkr_core::replay::ReachGap::WritesCapability::capability: alloc::string::String
+pub enum brokkr_core::replay::ReceivedStatus
+pub brokkr_core::replay::ReceivedStatus::Indeterminate
+pub brokkr_core::replay::ReceivedStatus::Refused
+pub enum brokkr_core::replay::ReplayBasis
+pub brokkr_core::replay::ReplayBasis::CleanupUnresolved
+pub brokkr_core::replay::ReplayBasis::DeduplicatedReplay
+pub brokkr_core::replay::ReplayBasis::DeduplicatedReplay::declaration: brokkr_core::replay::ReplayMode
+pub brokkr_core::replay::ReplayBasis::DeduplicatedReplay::delivering_attempt_id: alloc::string::String
+pub brokkr_core::replay::ReplayBasis::DeduplicatedReplay::idempotency_key: alloc::string::String
+pub brokkr_core::replay::ReplayBasis::DeduplicatedReplay::received: brokkr_core::replay::ReceivedOutcome
+pub brokkr_core::replay::ReplayBasis::DeduplicatedSucceeded
+pub brokkr_core::replay::ReplayBasis::DeduplicatedSucceeded::declaration: brokkr_core::replay::ReplayMode
+pub brokkr_core::replay::ReplayBasis::DeduplicatedSucceeded::delivering_attempt_id: alloc::string::String
+pub brokkr_core::replay::ReplayBasis::DeduplicatedSucceeded::idempotency_key: alloc::string::String
+pub brokkr_core::replay::ReplayBasis::IdentityNotDelivered
+pub brokkr_core::replay::ReplayBasis::IdentityNotDelivered::declaration: brokkr_core::replay::ReplayMode
+pub brokkr_core::replay::ReplayBasis::IdentityNotDelivered::expected_idempotency_key: alloc::string::String
+pub brokkr_core::replay::ReplayBasis::PartialSideEffectBeyondWorktree
+pub brokkr_core::replay::ReplayBasis::PartialSideEffectBeyondWorktree::gap: brokkr_core::replay::ReachGap
+pub brokkr_core::replay::ReplayBasis::PreSessionRefusal
+pub brokkr_core::replay::ReplayBasis::TransportLimitExceeded
+pub brokkr_core::replay::ReplayBasis::UncertainOutcomeUndeclared
+pub brokkr_core::replay::ReplayBasis::WorktreeOnlyFailure
+impl brokkr_core::replay::ReplayBasis
+pub fn brokkr_core::replay::ReplayBasis::read(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, brokkr_core::replay::ReplayEvidenceError>
+pub enum brokkr_core::replay::ReplayDecision
+pub brokkr_core::replay::ReplayDecision::ParkIndeterminate
+pub brokkr_core::replay::ReplayDecision::ParkIndeterminate::basis: brokkr_core::replay::ReplayBasis
+pub brokkr_core::replay::ReplayDecision::ParkIndeterminate::reason: alloc::string::String
+pub brokkr_core::replay::ReplayDecision::RetryableFailed
+pub brokkr_core::replay::ReplayDecision::RetryableFailed::basis: brokkr_core::replay::ReplayBasis
+pub brokkr_core::replay::ReplayDecision::RetryableFailed::error: alloc::string::String
+pub enum brokkr_core::replay::ReplayEvidenceError
+pub brokkr_core::replay::ReplayEvidenceError::EmptyField(&'static str)
+pub brokkr_core::replay::ReplayEvidenceError::Malformed(alloc::string::String)
+pub brokkr_core::replay::ReplayEvidenceError::WrongDeclaration
+pub enum brokkr_core::replay::ReplayMode
+pub brokkr_core::replay::ReplayMode::Deduplicates
+pub brokkr_core::replay::ReplayMode::None
+impl brokkr_core::replay::ReplayMode
+pub const fn brokkr_core::replay::ReplayMode::as_str(self) -> &'static str
+pub const fn brokkr_core::replay::ReplayMode::is_deduplicating(self) -> bool
+pub fn brokkr_core::replay::ReplayMode::parse(&str) -> core::result::Result<Self, brokkr_core::replay::ReplayModeError>
+pub enum brokkr_core::replay::ReplayModeError
+pub brokkr_core::replay::ReplayModeError::NotAString
+pub brokkr_core::replay::ReplayModeError::Unknown(alloc::string::String)
+pub enum brokkr_core::replay::TerminalInput
+pub brokkr_core::replay::TerminalInput::Failed
+pub brokkr_core::replay::TerminalInput::Failed::error: alloc::string::String
+pub brokkr_core::replay::TerminalInput::Indeterminate
+pub brokkr_core::replay::TerminalInput::Indeterminate::reason: alloc::string::String
+pub brokkr_core::replay::TerminalInput::Refused
+pub brokkr_core::replay::TerminalInput::Refused::reason: alloc::string::String
+pub enum brokkr_core::replay::WorktreeReach
+pub brokkr_core::replay::WorktreeReach::BeyondWorktree(brokkr_core::replay::ReachGap)
+pub brokkr_core::replay::WorktreeReach::WorktreeOnly
+pub struct brokkr_core::replay::AttemptReplayContext<'a>
+pub brokkr_core::replay::AttemptReplayContext::accepted_idempotency_key: core::option::Option<&'a str>
+pub brokkr_core::replay::AttemptReplayContext::attempt_id: &'a str
+pub brokkr_core::replay::AttemptReplayContext::cleanup_settled: bool
+pub brokkr_core::replay::AttemptReplayContext::declaration: brokkr_core::replay::ReplayMode
+pub brokkr_core::replay::AttemptReplayContext::idempotency_key: core::option::Option<&'a str>
+pub brokkr_core::replay::AttemptReplayContext::reach: brokkr_core::replay::WorktreeReach
+pub brokkr_core::replay::AttemptReplayContext::start_failure: bool
+pub brokkr_core::replay::AttemptReplayContext::transport_limit_exceeded: bool
+pub struct brokkr_core::replay::ReceivedOutcome
+pub brokkr_core::replay::ReceivedOutcome::reason: alloc::string::String
+pub brokkr_core::replay::ReceivedOutcome::status: brokkr_core::replay::ReceivedStatus
+impl brokkr_core::replay::ReceivedOutcome
+pub fn brokkr_core::replay::ReceivedOutcome::indeterminate(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn brokkr_core::replay::ReceivedOutcome::refused(impl core::convert::Into<alloc::string::String>) -> Self
+pub const brokkr_core::replay::IDEMPOTENCY_KEY_PLACEHOLDER: &str
+pub fn brokkr_core::replay::classify_terminal(&brokkr_core::replay::AttemptReplayContext<'_>, brokkr_core::replay::TerminalInput) -> brokkr_core::replay::ReplayDecision
+pub fn brokkr_core::replay::read_replay_declaration(core::option::Option<&serde_json::value::Value>, &str) -> brokkr_core::replay::ReplayMode
+pub fn brokkr_core::replay::read_worktree_reach(core::option::Option<&serde_json::value::Value>, &str) -> brokkr_core::replay::WorktreeReach
 pub mod brokkr_core::residual
 pub enum brokkr_core::residual::Claim
 pub brokkr_core::residual::Claim::HighRiskUncovered

@@ -12,7 +12,8 @@ use time::Duration as TimeDuration;
 use super::held_charge::{hold_route, sleeping};
 use super::held_start::{before_route_here, retried_panel_engine};
 use super::panel::{
-    b_only_panel, plain_engine, route_host, shared_log, two_candidate_panel, two_route_drivers,
+    b_only_panel, plain_engine_worktree, route_host, shared_log, two_candidate_panel,
+    two_route_drivers,
 };
 use super::probe_rounds::{append_second_row_on, second_run};
 use super::*;
@@ -53,7 +54,7 @@ fn mixed_panel(dir: &Path, inline: bool) -> (Engine, Arc<Mutex<OffsetDateTime>>)
     } else {
         two_candidate_panel(a, b)
     };
-    let mut engine = plain_engine(dir, body, 2);
+    let mut engine = plain_engine_worktree(dir, body, 2, &["work:a"]);
     let served = Served {
         id: "claude/first".into(),
         route: Some("first".into()),

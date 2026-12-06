@@ -395,13 +395,23 @@ fn an_unheld_or_unattributable_native_call_fails_its_attempt_through_the_shipped
         assert_eq!(status, Status::AwaitingOperator, "{cause}");
         let events = engine.store.load(&engine.run_id).unwrap();
         assert_eq!(journaled(&events, &root, seat, &[]), wanted, "{cause}");
-        let failed = events
+        // Unboxed seats park on a post-acceptance checkpoint refusal rather
+        // than retrying automatically (decision 0034 ruling 6; proposed 0140).
+        let parked = events
             .iter()
-            .rfind(|event| event.event_type == EventType::EffectFailed)
+            .rfind(|event| event.event_type == EventType::EffectIndeterminate)
             .unwrap();
         assert_eq!(
-            failed.payload["error"],
-            format!("{cause}; driver stderr: empty")
+            parked.payload["replay"],
+            json!({"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "unboxed"}})
+        );
+        assert_eq!(
+            parked.payload["reason"],
+            format!(
+                "{cause}; seat reach is not proven to be its worktree \
+                 (seat has no boxed hands in the pinned manifest), so automatic retry \
+                 is refused to avoid repeating external side effects; driver stderr: empty"
+            )
         );
         settles(&engine, &events, Status::AwaitingOperator);
     }

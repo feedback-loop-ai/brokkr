@@ -100,3 +100,20 @@ pub(crate) fn dialect_attempt_outcome(run: DriverRun, evidence: &mut Unproven) -
         }
     }
 }
+
+/// Replay-safety facts extracted from a dialect step's driver run before
+/// consuming it: executed site labels (empty only when the driver never began
+/// work) and whether a decision 0079 transport limit was exceeded (#434).
+pub(crate) fn dialect_step_replay_facts(run: &DriverRun, label: &str) -> (Vec<String>, bool) {
+    match run {
+        DriverRun::SpawnFailed(_) => (Vec::new(), false),
+        DriverRun::Ran(report) => {
+            let executed = if super::super::failed_to_start(report) {
+                Vec::new()
+            } else {
+                vec![label.to_string()]
+            };
+            (executed, report.transport_limit_exceeded)
+        }
+    }
+}

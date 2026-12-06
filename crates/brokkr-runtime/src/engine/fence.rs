@@ -206,6 +206,7 @@ impl Engine {
                     payload,
                     attempt_id,
                     stderr: self.stderr.active.take(),
+                    executed_sites: std::mem::take(&mut self.active_sites),
                 });
                 return Err(contended.into());
             }
@@ -241,6 +242,7 @@ impl Engine {
         };
         let envelope = landed.envelope;
         if terminal {
+            self.active_sites.clear();
             self.stderr
                 .landed(event_type, envelope.attempt_id.as_deref());
         }

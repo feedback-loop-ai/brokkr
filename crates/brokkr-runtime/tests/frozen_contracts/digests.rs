@@ -11,7 +11,21 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 62] = [
+const FROZEN: [(&str, &str); 65] = [
+    // Decision 0006's 2026-10-11 addendum (#434; proposed decision 0140) adds
+    // `driver-replay.v1`, `effect-replay.v1`, and `run-manifest.v15` beside v14.
+    (
+        "contracts/driver-replay.v1.schema.json",
+        "503755a4c0bec513ba94c8a6e500b36c5d468225aa3561c69f5e604c270dc705",
+    ),
+    (
+        "contracts/effect-replay.v1.schema.json",
+        "a0e16a9235d18f8e9b8d4ab865251ce1601acc56f249bca1c437b11e97d13e08",
+    ),
+    (
+        "contracts/run-manifest.v15.schema.json",
+        "32407ac59dfddc91e9127225911382b9de92f68de1b1cd47deea4290b0c8e24e",
+    ),
     // Decision 0126 adds v9 beside v8 and pins both.
     (
         "contracts/realms.v8.schema.json",

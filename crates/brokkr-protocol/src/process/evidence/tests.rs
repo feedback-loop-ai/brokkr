@@ -75,11 +75,13 @@ fn a_message_is_named_by_its_wire_type_alone() {
             attempt_id: attempt_id.clone(),
             seat: "seat".into(),
             input: serde_json::json!({}),
+            idempotency_key: None,
         },
         Body::Resume {
             effect_id: effect_id.clone(),
             attempt_id: attempt_id.clone(),
             session_ref: "session".into(),
+            idempotency_key: None,
         },
         Body::Cancel {
             effect_id: effect_id.clone(),
@@ -95,6 +97,7 @@ fn a_message_is_named_by_its_wire_type_alone() {
             effect_id: effect_id.clone(),
             attempt_id: attempt_id.clone(),
             session_ref: None,
+            idempotency_key: None,
         },
         Body::Checkpoint {
             effect_id: effect_id.clone(),

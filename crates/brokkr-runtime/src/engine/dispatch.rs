@@ -49,6 +49,7 @@ pub(super) struct Dispatch<'a> {
     pub(super) site_name: &'a str,
     pub(super) body: ExecutableBody<'a>,
     pub(super) gate: bool,
+    pub(super) events: &'a [EventEnvelope],
 }
 
 /// How an attempt's provisioning is done: normally [`Engine::provision`],
@@ -172,6 +173,7 @@ impl Engine {
             site_name: &site_name,
             body,
             gate: seat.body.selected_is_gate(strategy, seat.has_gate()),
+            events,
         };
         let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
         let protected = self.bundle.is_protected_phase(&phase);
@@ -577,6 +579,7 @@ impl Engine {
                     selection,
                 ),
             ExecutableBody::Sequence { steps } => self.execute_sequence(
+                at.events,
                 &SequenceAt::new(at.effect_id, at.attempt_id, at.site_name),
                 steps,
                 &input,
@@ -590,6 +593,8 @@ impl Engine {
             ExecutableBody::Invocation(Invocation::Single { .. }) => {
                 let spawn = single.expect("a single seat composed its command");
                 let plan = selection.plan(&None);
+                self.active_idempotency_key =
+                    super::effect_replay::requested_idempotency_key(at.events, at.effect_id);
                 let mut run = self.run_driver(
                     at.effect_id,
                     at.attempt_id,
@@ -602,7 +607,17 @@ impl Engine {
                 )?;
                 deadline.name(&mut run);
                 let boundary = self.site_boundary(at.site_name);
-                self.conclude_single(at.effect_id, at.attempt_id, run, selection, boundary)
+                self.conclude_single_at(
+                    super::effect_replay::SingleTarget {
+                        events: at.events,
+                        site_label: at.site_name,
+                        effect_id: at.effect_id,
+                        attempt_id: at.attempt_id,
+                        boundary,
+                    },
+                    run,
+                    selection,
+                )
             }
         }
     }
@@ -780,14 +795,7 @@ fn rewalk_refusal(bundle: &Bundle, spawn: &SiteSpawn, (layer, key): (String, Str
 
 /// The input digest recorded when `effect_id` was requested.
 fn requested_digest(events: &[EventEnvelope], effect_id: &str) -> Result<String, EngineError> {
-    events
-        .iter()
-        .rev()
-        .find(|e| {
-            e.event_type == EventType::EffectRequested
-                && e.payload.get("effect_id").and_then(Value::as_str) == Some(effect_id)
-        })
-        .and_then(|e| e.payload.get("input_digest").and_then(Value::as_str))
+    super::effect_replay::requested_field(events, effect_id, "input_digest")
         .map(str::to_string)
         .ok_or_else(|| {
             let detail = format!("no requested event for {effect_id}");

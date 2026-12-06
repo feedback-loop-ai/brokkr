@@ -257,6 +257,7 @@ impl Engine {
             site_name,
             body,
             gate: picked.gate,
+            events: &[],
         }
     }
 

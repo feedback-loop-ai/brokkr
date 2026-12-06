@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use super::super::{argv_for, Engine, EngineError};
 use super::{
-    dialect_attempt_outcome, expand_dialect_argv, needs_change, retained_stderr, SequenceRun,
-    StepAt, StepInputKind, StepRun, StepVerdict, Unproven,
+    dialect_attempt_outcome, dialect_step_replay_facts, expand_dialect_argv, needs_change,
+    retained_stderr, SequenceRun, StepAt, StepInputKind, StepRun, StepVerdict, Unproven,
 };
 use crate::bundle::{dialect_results, DialectExecution};
 
@@ -84,6 +84,8 @@ impl Engine {
         // tell after the step's terminal event, so a validator killed by
         // a signal still leaves its diagnostic tail (#1199).
         let stderr = retained_stderr(&driven);
+        let (executed_sites, transport_limit_exceeded) =
+            dialect_step_replay_facts(&driven, &at.label);
         Ok(StepVerdict::Goes(StepRun {
             record: None,
             outcome: dialect_attempt_outcome(driven, &mut unproven),
@@ -91,6 +93,8 @@ impl Engine {
             refused: Vec::new(),
             unproven,
             stderr,
+            executed_sites,
+            transport_limit_exceeded,
         }))
     }
 }

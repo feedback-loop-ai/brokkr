@@ -161,10 +161,7 @@ pub(super) fn invoke_case(
     emit: &mut impl FnMut(&Value),
 ) -> Result<Invocation, String> {
     let binary = crate::overrides::read(Override::of_driver(kind)).unwrap();
-    let pinned = Pinned {
-        binary: &binary,
-        extra,
-    };
+    let pinned = Pinned::of(&binary, extra);
     invoke_with_stager(
         kind,
         pinned,
@@ -220,6 +217,7 @@ fn exec_template_resolves_secret_refs_to_env_references_never_values() {
         "/w",
         "",
         &bindings,
+        None,
     );
     assert_eq!(resolved, "curl -H 'auth: $GH_TOKEN' /w/x");
     assert!(
@@ -232,7 +230,7 @@ fn exec_template_resolves_secret_refs_to_env_references_never_values() {
 fn exec_template_leaves_undeclared_refs_untouched() {
     // Compile refuses these in real bundles; standalone driver use
     // must still never invent a resolution.
-    let resolved = resolve_exec_part("{{secret:OTHER}}", "/w", "", &[]);
+    let resolved = resolve_exec_part("{{secret:OTHER}}", "/w", "", &[], None);
     assert_eq!(resolved, "{{secret:OTHER}}");
 }
 
@@ -521,10 +519,7 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
     let mut steps = Vec::new();
     let staged = invoke_with_stager(
         AdapterKind::Exec,
-        Pinned {
-            binary: "exec",
-            extra: &tpl,
-        },
+        Pinned::of("exec", &tpl),
         "prompt",
         &json!({}),
         None,
@@ -3460,6 +3455,7 @@ fn the_resume_message_hands_one_session_to_the_next_seat_and_no_other() {
         effect_id: "fx".into(),
         attempt_id: "a1".into(),
         session_ref: THREAD.into(),
+        idempotency_key: None,
     }))
     .unwrap();
     let extra = vec!["--sandbox".to_string(), "read-only".into()];
@@ -7729,6 +7725,7 @@ fn a_miscorrelated_duplicate_or_unnegotiated_offer_launches_nothing() {
             effect_id: effect.into(),
             attempt_id: attempt.into(),
             session_ref: handle.into(),
+            idempotency_key: None,
         }))
         .unwrap()
     };

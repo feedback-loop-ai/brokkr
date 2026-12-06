@@ -9,6 +9,7 @@
 use brokkr_core::envelope::EventType;
 use brokkr_core::policy::CHANGE;
 use brokkr_core::realms::Boundary;
+use brokkr_core::replay::ReplayBasis;
 use brokkr_protocol::AttemptOutcome;
 use serde_json::{json, Map, Value};
 
@@ -40,7 +41,9 @@ pub(in crate::engine) use compose::StepComposition;
 pub(in crate::engine) use step_facts::binds_its_word;
 pub(crate) use step_facts::needs_change;
 use step_facts::{declares_change, retained_stderr, vocabulary_problem};
-pub(super) use step_facts::{dialect_attempt_outcome, expand_dialect_argv, nearest_change};
+pub(super) use step_facts::{
+    dialect_attempt_outcome, dialect_step_replay_facts, expand_dialect_argv, nearest_change,
+};
 
 /// Where a step leaves its attempt, at each stage of settling it.
 enum StepVerdict<T> {
@@ -76,6 +79,7 @@ impl<'a> SequenceAt<'a> {
 
 /// One sequence attempt's facts, the same for every step.
 struct SequenceRun<'a> {
+    events: &'a [brokkr_core::envelope::EventEnvelope],
     effect_id: &'a str,
     attempt_id: &'a str,
     seat_name: &'a str,
@@ -100,6 +104,10 @@ struct Carried {
     /// A deterministic dialect check's failing step and result, which
     /// neither an early ending nor the final step may contradict.
     deterministic_failure: Option<(String, String)>,
+    /// Site labels of earlier steps (single steps, dialect steps, and panel
+    /// members) that ran past acceptance in this attempt, checked for
+    /// worktree-only reach if a later step fails or is refused (#434).
+    executed_sites: Vec<String>,
 }
 
 /// One step, placed in its sequence.
@@ -134,6 +142,21 @@ struct StepRun {
     /// A single or dialect step driver's retained stderr. A panel step
     /// or a driver that never spawned has no single stream to name.
     stderr: Option<String>,
+    /// Site labels in this step that ran past acceptance — every single step,
+    /// dialect step, or panel member whose driver did not fail to start,
+    /// whether it succeeded, failed, or was refused (#434).
+    executed_sites: Vec<String>,
+    /// Whether any driver in this step exceeded a decision 0079 transport limit.
+    transport_limit_exceeded: bool,
+}
+
+/// Evidence carried from a step's execution into post-result checks and
+/// seat-record refusals: a panel step's record, and any sites that failed to
+/// start (#1199).
+#[derive(Clone, Copy)]
+struct StepEvidence<'a> {
+    record: Option<&'a PanelRecord>,
+    start_failures: &'a [Site],
 }
 
 /// The results a step may report: the seat's own for the final step, which
@@ -281,6 +304,7 @@ impl Engine {
     /// only the step that ends the attempt reaches the terminal words.
     pub(super) fn execute_sequence(
         &mut self,
+        events: &[brokkr_core::envelope::EventEnvelope],
         at: &SequenceAt<'_>,
         steps: &[SequenceStep],
         seq_input: &Value,
@@ -288,6 +312,7 @@ impl Engine {
         selection: &Selection,
     ) -> Result<(), EngineError> {
         let run = SequenceRun {
+            events,
             effect_id: at.effect_id,
             attempt_id: at.attempt_id,
             seat_name: at.seat_name,
@@ -305,6 +330,7 @@ impl Engine {
                 run.phase(),
             ),
             deterministic_failure: None,
+            executed_sites: Vec::new(),
         };
         for (index, step) in steps.iter().enumerate() {
             let at = run.step_at(index, step, &carried);
@@ -418,10 +444,18 @@ impl Engine {
                 refused: Vec::new(),
                 unproven: Unproven::Proven,
                 stderr,
+                executed_sites: Vec::new(),
+                transport_limit_exceeded: false,
             },
             DriverRun::Ran(report) => {
-                let start_failures = if failed_to_start(&report) {
+                let began = !failed_to_start(&report);
+                let start_failures = if began {
+                    Vec::new()
+                } else {
                     vec![Some(at.step.name.clone())]
+                };
+                let executed_sites = if began {
+                    vec![at.label.clone()]
                 } else {
                     Vec::new()
                 };
@@ -429,6 +463,7 @@ impl Engine {
                     std::slice::from_ref(&(at.step.name.clone(), report.clone())),
                     "",
                 );
+                let transport_limit_exceeded = report.transport_limit_exceeded;
                 StepRun {
                     record: None,
                     start_failures,
@@ -436,6 +471,8 @@ impl Engine {
                     unproven: Unproven::seat(&report),
                     outcome: report.settled_outcome(),
                     stderr,
+                    executed_sites,
+                    transport_limit_exceeded,
                 }
             }
         })
@@ -482,8 +519,10 @@ impl Engine {
             .then_some(run.selection.carry.as_ref())
             .flatten();
         let start_failures = start_failure_sites(&reports, &tag_prefix);
+        let executed_sites = super::effect_replay::panel_executed_sites(&at.label, &reports);
         let refused = refused_members(&reports, &tag_prefix);
         let unproven = Unproven::panel(&reports);
+        let transport_limit_exceeded = reports.iter().any(|(_, r)| r.transport_limit_exceeded);
         let name = run.bound.deadline.panel_namer(&reports);
         let (join, members) = (PanelJoin::of(aggregate, members), (reports, stamped));
         let mut outcome = outcome_under(&join, plan, members, &record.span, run.attempt_id)?;
@@ -495,6 +534,8 @@ impl Engine {
             unproven,
             outcome: outcome.outcome(),
             stderr: None,
+            executed_sites,
+            transport_limit_exceeded,
         })
     }
 
@@ -514,24 +555,20 @@ impl Engine {
         let boundary = self.site_boundary(&at.label);
         let start_failures = ran.start_failures.clone();
         let record = ran.record.clone();
-        let StepVerdict::Goes(result) = self.step_result(run, at, ran, boundary)? else {
+        let StepVerdict::Goes(result) = self.step_result(run, at, ran, boundary, carried)? else {
             return Ok(StepVerdict::Ended);
         };
-        // A step's result the fence refuses (decision 0034, ruling
-        // 6) fails the attempt at that step, with the same facts a
-        // step that failed on its own would carry.
-        let refused = |mut refusal: String| {
-            run.bound.deadline.name_words(&mut refusal);
-            run.failed_payload(at, &refusal, &start_failures)
+        let evidence = StepEvidence {
+            record: record.as_ref(),
+            start_failures: &start_failures,
         };
-        let ran = (record.as_ref(), &refused);
-        self.settle_result(run, at, result, boundary, carried, ran)
+        self.settle_result(run, at, result, boundary, carried, evidence)
     }
 
     /// A step's successful result, through the checks a step before the
     /// last answers and the change it names, to the attempt's success or
-    /// the step's checkpoint; `record` is a panel step's evidence, and
-    /// `refused` builds the failure a fence turns that result into.
+    /// the step's checkpoint; `evidence` carries a panel step's record and
+    /// any start-failure sites into refusal handling.
     fn settle_result(
         &mut self,
         run: &SequenceRun,
@@ -539,11 +576,11 @@ impl Engine {
         result: Value,
         boundary: Option<Boundary>,
         carried: &mut Carried,
-        (record, refused): (Option<&PanelRecord>, &impl Fn(String) -> Value),
+        evidence: StepEvidence<'_>,
     ) -> Result<StepVerdict<()>, EngineError> {
         if !run.is_last(at) {
-            let ran = (record, refused);
-            let StepVerdict::Goes(()) = self.between_steps(run, at, &result, carried, ran)? else {
+            let StepVerdict::Goes(()) = self.between_steps(run, at, &result, carried, evidence)?
+            else {
                 return Ok(StepVerdict::Ended);
             };
         }
@@ -551,9 +588,9 @@ impl Engine {
             return Ok(StepVerdict::Ended);
         };
         if run.is_last(at) {
-            self.finish_sequence(run, at, result, carried, refused)
+            self.finish_sequence_with(run, at, &result, None, carried, evidence)
         } else {
-            self.checkpoint_step(run, at, result, boundary, carried, refused)
+            self.checkpoint_step(run, at, (result, boundary), carried, evidence)
         }
     }
 
@@ -566,16 +603,37 @@ impl Engine {
         at: &StepAt,
         ran: StepRun,
         boundary: Option<Boundary>,
+        carried: &mut Carried,
     ) -> Result<StepVerdict<Value>, EngineError> {
         match ran.outcome {
             AttemptOutcome::Succeeded { result } => {
+                carried.executed_sites.extend(ran.executed_sites);
                 Ok(StepVerdict::Goes(stamp_boundary(result, boundary)))
             }
             AttemptOutcome::Failed { error } => {
-                let mut payload = run.failed_payload(at, &error, &ran.start_failures);
-                if let Some(record) = ran.record {
-                    record.stamp(&mut payload);
+                let mut executed = carried.executed_sites.clone();
+                executed.extend(ran.executed_sites);
+                let manifest = super::effect_replay::pinned_manifest(run.events);
+                if let Some((site, gap)) =
+                    super::effect_replay::sequence_partial_side_effect_gap(manifest, &executed)
+                {
+                    let payload = beyond_worktree_step_payload(
+                        run,
+                        at,
+                        &error,
+                        (&site, gap),
+                        ran.unproven,
+                        ran.record.as_ref(),
+                    );
+                    return self.append_step_indeterminate(run, payload, &ran.refused);
                 }
+                let basis = if executed.is_empty() {
+                    ReplayBasis::PreSessionRefusal
+                } else {
+                    ReplayBasis::WorktreeOnlyFailure
+                };
+                let mut payload = run.failed_payload(at, &error, &ran.start_failures);
+                stamp_step_payload(&mut payload, &basis, ran.record.as_ref());
                 let terminal = self.step_terminal(run.effect_id, payload, &ran.refused, true)?;
                 let _ = self.end_failed::<()>(run, terminal.payload)?;
                 if let Some(park) = terminal.park {
@@ -583,20 +641,9 @@ impl Engine {
                 }
                 Ok(StepVerdict::Ended)
             }
-            AttemptOutcome::Indeterminate { reason } => {
-                let mut payload = json!(Indeterminate {
-                    effect_id: run.effect_id,
-                    attempt_id: run.attempt_id,
-                    reason: format!("sequence step '{}': {reason}", at.step.name),
-                    unproven: ran.unproven
-                });
-                if let Some(record) = ran.record {
-                    record.stamp(&mut payload);
-                }
-                let terminal = self.step_terminal(run.effect_id, payload, &ran.refused, false)?;
-                let attempt = Some(run.attempt_id.to_owned());
-                self.append(EventType::EffectIndeterminate, terminal.payload, attempt)?;
-                Ok(StepVerdict::Ended)
+            AttemptOutcome::Indeterminate { ref reason } => {
+                let reason = reason.clone();
+                self.conclude_step_indeterminate(run, at, ran, reason)
             }
         }
     }
@@ -616,15 +663,14 @@ impl Engine {
         at: &StepAt,
         result: &Value,
         carried: &mut Carried,
-        (record, refused): (Option<&PanelRecord>, &impl Fn(String) -> Value),
+        evidence: StepEvidence<'_>,
     ) -> Result<StepVerdict<()>, EngineError> {
-        if let Some(mut problem) = vocabulary_problem(at.step, result) {
-            run.bound.deadline.name_words(&mut problem);
-            let mut payload = run.failed_payload(at, &problem, &[]);
-            if let Some(record) = record {
-                record.stamp(&mut payload);
-            }
-            return self.end_failed(run, payload);
+        if let Some(problem) = vocabulary_problem(at.step, result) {
+            let vocab = StepEvidence {
+                record: evidence.record,
+                start_failures: &[],
+            };
+            return self.end_refused_step(run, at, carried, vocab, problem);
         }
         // A deterministic dialect check's failure is recorded before any
         // ending is decided, so an early ending passes the same
@@ -646,7 +692,7 @@ impl Engine {
         // the step may report, or a hard word from the phase's table. The
         // journal names the step and why it ended.
         if let Some(why) = run.ends_sequence(at, result) {
-            return self.end_sequence_on(run, at, result, why, refused, carried);
+            return self.finish_sequence_with(run, at, result, Some(why), carried, evidence);
         }
         Ok(StepVerdict::Goes(()))
     }
@@ -681,86 +727,132 @@ impl Engine {
         Ok(StepVerdict::Goes(()))
     }
 
-    /// The last step's result is the attempt's, unless it contradicts a
-    /// deterministic dialect check's failure, which parks. The success
-    /// names the step that produced it, as an early ending's does, so a
-    /// reader files its verdict under that step (fix round 0109a1r4, K6).
-    fn finish_sequence(
-        &mut self,
-        run: &SequenceRun,
-        at: &StepAt,
-        result: Value,
-        carried: &Carried,
-        refused: impl FnOnce(String) -> Value,
-    ) -> Result<StepVerdict<()>, EngineError> {
-        if let StepVerdict::Ended = self.refuse_contradiction(run, at, &result, carried)? {
-            return Ok(StepVerdict::Ended);
-        }
-        let (effect_id, attempt_id) = (run.effect_id, run.attempt_id);
-        let refused = match self.record_ending_gate_step(run, at, &result)? {
-            Ok(()) => refused,
-            Err(refusal) => return self.end_failed(run, refused(refusal.to_string())),
-        };
-        let payload = super::payloads::effect_succeeded_step(
-            effect_id,
-            attempt_id,
-            &result,
-            &at.step.name,
-            None,
-        );
-        self.append_succeeded_under_fence(payload, attempt_id, refused)?;
-        Ok(StepVerdict::Ended)
-    }
-
-    /// A step before the last journals its result as a checkpoint, which
-    /// the later steps then read; a checkpoint the seat record refuses
-    /// fails the attempt.
-    fn checkpoint_step(
-        &mut self,
-        run: &SequenceRun,
-        at: &StepAt,
-        result: Value,
-        boundary: Option<Boundary>,
-        carried: &mut Carried,
-        refused: impl FnOnce(String) -> Value,
-    ) -> Result<StepVerdict<()>, EngineError> {
-        let result = self.stamp_step_covered(run.effect_id, result);
-        if let Err(refusal) = self.journal_step_record(run, at, &result, boundary)? {
-            return self.end_failed(run, refused(refusal.to_string()));
-        }
-        carried.prior_results.insert(at.step.name.clone(), result);
-        Ok(StepVerdict::Goes(()))
-    }
-
-    /// End the sequence on a compiled word, journaling the step and why
-    /// beside the result under the same seat-record fence as a final
-    /// step's result (decision 0034). A result that contradicts a
-    /// deterministic dialect check's failure parks here first, exactly as
-    /// it would at the final step.
-    fn end_sequence_on(
+    /// End the sequence at its final step (`why: None`) or on a compiled word
+    /// (`why: Some(why)`), naming the step that produced it (fix round
+    /// 0109a1r4, K6) under the seat-record fence (decision 0034; amended by
+    /// proposed decision 0140). A result contradicting a deterministic dialect
+    /// check's failure parks here first.
+    fn finish_sequence_with(
         &mut self,
         run: &SequenceRun,
         at: &StepAt,
         result: &Value,
-        why: &'static str,
-        refused: &impl Fn(String) -> Value,
+        why: Option<&'static str>,
         carried: &Carried,
+        evidence: StepEvidence<'_>,
     ) -> Result<StepVerdict<()>, EngineError> {
         if let StepVerdict::Ended = self.refuse_contradiction(run, at, result, carried)? {
             return Ok(StepVerdict::Ended);
         }
         if let Err(refusal) = self.record_ending_gate_step(run, at, result)? {
-            return self.end_failed(run, refused(refusal.to_string()));
+            return self.end_refused_step(run, at, carried, evidence, refusal.to_string());
         }
         let payload = super::payloads::effect_succeeded_step(
             run.effect_id,
             run.attempt_id,
             result,
             &at.step.name,
-            Some(why),
+            why,
         );
-        self.append_succeeded_under_fence(payload, run.attempt_id, refused)?;
+        self.active_sites = carried.executed_sites.clone();
+        self.append_succeeded_under_fence(payload, run.attempt_id, |engine, refusal| {
+            engine
+                .end_refused_step(run, at, carried, evidence, refusal.to_string())
+                .map(|_: StepVerdict<()>| ())
+        })?;
         Ok(StepVerdict::Ended)
+    }
+
+    fn conclude_step_indeterminate<T>(
+        &mut self,
+        run: &SequenceRun,
+        at: &StepAt,
+        ran: StepRun,
+        reason: String,
+    ) -> Result<StepVerdict<T>, EngineError> {
+        let basis = super::effect_replay::indeterminate_replay_basis(
+            &ran.unproven,
+            ran.transport_limit_exceeded,
+        );
+        let mut payload = json!(Indeterminate {
+            effect_id: run.effect_id,
+            attempt_id: run.attempt_id,
+            reason: format!("sequence step '{}': {reason}", at.step.name),
+            unproven: ran.unproven,
+        });
+        stamp_step_payload(&mut payload, &basis, ran.record.as_ref());
+        self.append_step_indeterminate(run, payload, &ran.refused)
+    }
+
+    fn append_step_indeterminate<T>(
+        &mut self,
+        run: &SequenceRun,
+        payload: Value,
+        refused: &[super::cooldown::RefusedMember],
+    ) -> Result<StepVerdict<T>, EngineError> {
+        let terminal = self.step_terminal(run.effect_id, payload, refused, false)?;
+        let attempt = Some(run.attempt_id.to_owned());
+        self.append(EventType::EffectIndeterminate, terminal.payload, attempt)?;
+        Ok(StepVerdict::Ended)
+    }
+
+    /// A step before the last journals its result as a checkpoint, which
+    /// the later steps then read; a checkpoint the seat record refuses
+    /// fails or parks the attempt under the replay reach gate.
+    fn checkpoint_step(
+        &mut self,
+        run: &SequenceRun,
+        at: &StepAt,
+        (result, boundary): (Value, Option<Boundary>),
+        carried: &mut Carried,
+        evidence: StepEvidence<'_>,
+    ) -> Result<StepVerdict<()>, EngineError> {
+        let result = self.stamp_step_covered(run.effect_id, result);
+        if let Err(refusal) = self.journal_step_record(run, at, &result, boundary)? {
+            return self.end_refused_step(run, at, carried, evidence, refusal.to_string());
+        }
+        carried.prior_results.insert(at.step.name.clone(), result);
+        Ok(StepVerdict::Goes(()))
+    }
+
+    /// Conclude a step whose result or checkpoint was refused after
+    /// acceptance: parks `effect/indeterminate` if any executed site sits
+    /// beyond its worktree, or journals `effect/failed` with
+    /// `worktree_only_failure` when every executed site is proven confined
+    /// (decision 0034 ruling 6; proposed decision 0140).
+    fn end_refused_step<T>(
+        &mut self,
+        run: &SequenceRun,
+        at: &StepAt,
+        carried: &Carried,
+        evidence: StepEvidence<'_>,
+        mut refusal: String,
+    ) -> Result<StepVerdict<T>, EngineError> {
+        run.bound.deadline.name_words(&mut refusal);
+        let manifest = super::effect_replay::pinned_manifest(run.events);
+        if let Some((site, gap)) = super::effect_replay::sequence_partial_side_effect_gap(
+            manifest,
+            &carried.executed_sites,
+        ) {
+            let payload = beyond_worktree_step_payload(
+                run,
+                at,
+                &refusal,
+                (&site, gap),
+                Unproven::Proven,
+                evidence.record,
+            );
+            let attempt = Some(run.attempt_id.to_owned());
+            self.append(EventType::EffectIndeterminate, payload, attempt)?;
+            return Ok(StepVerdict::Ended);
+        }
+        let mut payload = run.failed_payload(at, &refusal, evidence.start_failures);
+        stamp_step_payload(
+            &mut payload,
+            &ReplayBasis::WorktreeOnlyFailure,
+            evidence.record,
+        );
+        self.end_failed(run, payload)
     }
 
     /// Journal the attempt's `effect/failed` and end it.
@@ -800,4 +892,43 @@ impl Engine {
         )
         .map(|_| StepVerdict::Ended)
     }
+}
+
+fn stamp_step_payload(payload: &mut Value, basis: &ReplayBasis, record: Option<&PanelRecord>) {
+    super::effect_replay::attach_replay_basis(payload, basis);
+    if let Some(record) = record {
+        record.stamp(payload);
+    }
+}
+
+/// Build an `effect/indeterminate` payload naming the executed sequence site
+/// whose reach is not proven confined to its worktree (`effect-replay/v1`).
+fn beyond_worktree_step_payload(
+    run: &SequenceRun,
+    at: &StepAt,
+    error: &str,
+    (site, gap): (&str, brokkr_core::replay::ReachGap),
+    unproven: Unproven,
+    record: Option<&PanelRecord>,
+) -> Value {
+    let reason = format!(
+        "sequence step '{}': {error}; site '{site}' reach is not proven to be its \
+         worktree ({gap}), so automatic retry is refused to avoid repeating \
+         external side effects",
+        at.step.name
+    );
+    let mut payload = json!(Indeterminate {
+        effect_id: run.effect_id,
+        attempt_id: run.attempt_id,
+        reason,
+        unproven,
+    });
+    super::effect_replay::attach_replay_basis(
+        &mut payload,
+        &ReplayBasis::PartialSideEffectBeyondWorktree { gap },
+    );
+    if let Some(record) = record {
+        record.stamp(&mut payload);
+    }
+    payload
 }

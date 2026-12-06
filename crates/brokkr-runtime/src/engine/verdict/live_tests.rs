@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 
-use super::tests::{checkpointing, driven, ended, reported};
+use super::tests::{checkpointing, driven_worktree, ended, reported};
 use crate::bundle::SiteKey;
 use crate::engine::tests::{own_engine, single_body};
 use brokkr_core::envelope::{EventEnvelope, EventType};
@@ -25,7 +25,7 @@ fn planted() -> Value {
 /// live before an otherwise valid success; each attempt's failure text.
 fn refused(checkpoint: Value, gate: bool) -> (Vec<EventEnvelope>, Vec<String>) {
     let body = single_body(checkpointing(&[checkpoint], &json!({"result": "complete"})));
-    let (_dir, events) = driven(body, gate);
+    let (_dir, events) = driven_worktree(body, gate);
     assert!(ended(&events, EventType::EffectSucceeded).is_empty());
     let errors = ended(&events, EventType::EffectFailed)
         .iter()

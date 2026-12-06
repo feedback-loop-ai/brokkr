@@ -57,6 +57,7 @@ impl Stream {
             let pinned = Pinned {
                 binary: self.shim.to_str().unwrap(),
                 extra,
+                idempotency_key: None,
             };
             invoke_with_stager(
                 kind,

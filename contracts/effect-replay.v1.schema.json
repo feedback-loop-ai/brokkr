@@ -1,0 +1,176 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/effect-replay.v1.json",
+  "title": "Forge effect replay safety evidence v1 (an additive payload extension at event_schema 1)",
+  "description": "Decision 0006's 2026-10-11 addendum (accepted 2026-10-12), rulings 2, 4, and 5 (#434; proposed decision 0140): the optional, absent-by-default `replay` payload field on `effect/failed`, `effect/indeterminate`, and `effect/succeeded` (for declared deduplicating sites). Legal at event_schema 1 under the additive extension rule in contracts/README.md: optional, absent on non-adopting happy-path runs, published here as a numbered extension schema, and never read by fold.",
+  "type": "object",
+  "properties": {
+    "replay": {
+      "$ref": "#/definitions/replay"
+    }
+  },
+  "definitions": {
+    "replay": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["basis"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "pre_session_refusal" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "worktree_only_failure" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis", "declaration", "idempotency_key", "delivering_attempt_id", "received"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "deduplicated_replay" },
+            "declaration": { "const": "deduplicates" },
+            "idempotency_key": { "type": "string", "minLength": 1 },
+            "delivering_attempt_id": { "type": "string", "minLength": 1 },
+            "received": { "$ref": "#/definitions/received_outcome" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis", "declaration", "idempotency_key", "delivering_attempt_id"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "deduplicated_succeeded" },
+            "declaration": { "const": "deduplicates" },
+            "idempotency_key": { "type": "string", "minLength": 1 },
+            "delivering_attempt_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "uncertain_outcome_undeclared" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis", "declaration", "expected_idempotency_key"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "identity_not_delivered" },
+            "declaration": { "const": "deduplicates" },
+            "expected_idempotency_key": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "transport_limit_exceeded" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "cleanup_unresolved" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["basis", "gap"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "partial_side_effect_beyond_worktree" },
+            "gap": { "$ref": "#/definitions/reach_gap" }
+          }
+        }
+      ]
+    },
+    "received_outcome": {
+      "type": "object",
+      "required": ["status", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["indeterminate", "refused"] },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "reach_gap": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "unboxed" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "boundary"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "unboxed_boundary" },
+            "boundary": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "network_on" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "path"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "writable_bind" },
+            "path": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "capability"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "writes_capability" },
+            "capability": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "unreadable_hands" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "unreadable_boundary" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "unreadable_capabilities" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "unreadable_manifest" } }
+        }
+      ]
+    }
+  }
+}

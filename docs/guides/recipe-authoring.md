@@ -237,6 +237,7 @@ so it cannot smuggle a route around review.
 | `agent` | The library form (decision 0016): `"agent": "implementer"` resolves charter, driver, limits and declared inputs from `agents/`. Mutually exclusive with the inline form. |
 | `inputs` | The typed facts this seat may supply (decision 0007). Defaults to the non-engine-owned inputs this phase's own rules reference. Anything undeclared is dropped before evaluation and never enters the journal record. |
 | `limits` | `max_attempts` and `timeout_seconds`. Defaults: one attempt, 3600 seconds. |
+| `replay` | Closed vocabulary `none` (default) or `deduplicates` (decision 0006's 2026-10-11 addendum; proposed decision 0140). `deduplicates` is valid only on a single-body `exec` site (or `select` arm that is one) whose command template names `{idempotency_key}`, and authorizes automatic retry of a deadline kill, lost result, or engine-refused succeeded result when cleanup settles and `accepted` echoes the effect's exact `idempotency_key`. Refused on agents, model harnesses, panels, sequences, and non-`exec` commands. |
 | `tools` | The seat's typed local tools (decision 0065, slice one): `allow`, the local commands a Claude seat may run, and `sandbox`, a Codex seat's class. The engine lowers them onto the harness as its own contribution; a recipe never writes the flags. See [the tools a seat is given](#the-tools-a-seat-is-given). |
 | `capabilities` | What the seat's office asks for, by abstract name, `requires` or `wants`; only the realm grants. See [capabilities](agent-library.md#capabilities). A capability the realm grants through an `mcp` dialect is served by Brokkr's broker, and on Linux only at a Claude seat with workspace `hands` in a `namespace` realm; a seat without hands refuses even a `wants` of it, and on macOS every `mcp` grant refuses ([security model](../security-model.md#mcp-capabilities-through-the-broker)). |
 | `from` | `"folder"`, the one word it takes (decision [0091](../decisions/0091-a-portable-recipes-verify-and-ship-are-the-folders-own.md)): the seat is the folder's own. Compiled where a `.brokkr/` folder stands, the seat takes its `driver` and `hands` from the folder bundle's own declaration of the same seat in `.brokkr/bundle.json`, which must be a `{brokkr} driver exec` dispatch of its own pinned script with the same `class` and `results`, and must declare its `hands`; the `class`, `results` and `limits` stay the recipe's, and the folder's layer is pinned under a `@folder/<name>` manifest key and walked at every spawn. Where no folder stands, the seat's own `driver` and `hands` run, so it must declare them. Such a seat writes only `class`, `results`, `limits`, `driver`, `hands` and `from`, and a folder bundle declares its own seat rather than taking one through its `extends`. |
@@ -524,12 +525,16 @@ member. A panel aggregate that cannot read a member's payload emits
 `result: "__member-schema-invalid__"` — deliberately not in any
 vocabulary, so that the seat's declared-results check rejects it and the
 run parks with the member evidence attached. On a *non-final* step the
-step's own vocabulary check rejects it instead: the attempt fails with
-the panel's evidence stamped on it, and is retried within the seat's
-limits like any failed attempt (decision 0006). A non-final gate step's
-word, or a panel step's aggregate, that its binding to its findings and
-the seat's residual pair refuses (decision 0109 ruling 2) fails the
-attempt in the same place. Neither is ever handed to the next step as an
+step's own vocabulary check rejects it instead, with the panel's evidence
+stamped on it: when every executed site is proven worktree-only, the
+attempt ends `effect/failed` and is retried within the seat's limits
+(decision 0006); on any seat not proven worktree-only, it parks
+`effect/indeterminate` with typed `replay` evidence instead of
+re-executing an unboxed session (proposed decision 0140). A non-final
+gate step's word, a non-final step's checkpoint record, or a panel step's
+aggregate that its binding to its findings and the seat's residual pair
+refuses (decision 0109 ruling 2) ends in the same place under the same
+worktree-reach gate. Neither is ever handed to the next step as an
 ordinary string, so the floor a later step's charter needs is for the
 worst result inside the vocabulary.
 

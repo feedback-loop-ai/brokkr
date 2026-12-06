@@ -3515,7 +3515,7 @@ fn two_boxed_sites() -> Value {
 /// 0065), which every compiled bundle writes and v9 cannot admit.
 fn v9() -> jsonschema::Validator {
     let schema: Value = serde_json::from_slice(
-        &std::fs::read(workspace().join("contracts/run-manifest.v14.schema.json")).unwrap(),
+        &std::fs::read(workspace().join("contracts/run-manifest.v15.schema.json")).unwrap(),
     )
     .unwrap();
     jsonschema::draft7::new(&schema).unwrap()

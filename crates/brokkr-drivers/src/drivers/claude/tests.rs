@@ -378,6 +378,7 @@ pub(crate) fn run_claude_on_hold(
         input: &input,
         session: session.as_deref(),
         bindings,
+        idempotency_key: None,
     };
     let state = open_claude_stream(driver.transcript_kind(), session.as_deref())
         .map_err(|error| error.to_string())?;

@@ -5,6 +5,9 @@
 //! `sh`: each logs every message the engine sends it, reports a session
 //! id of its own per invocation, and answers. What the engine offered is
 //! therefore read off the wire the driver actually saw, never inferred.
+use super::effect_replay::tests::{
+    assert_unboxed_parked_reason, run_retrying_parked, worktree_bundle,
+};
 use super::tests::{step_body, templated};
 use super::*;
 use crate::agents::{Candidate, HarnessHands};
@@ -13,6 +16,25 @@ use brokkr_core::{fold::Status, policy::Machine};
 use brokkr_protocol::{Body, Message};
 use std::collections::BTreeMap;
 mod journal;
+fn with_clean_review_and_route(
+    dir: &std::path::Path,
+    layer: &std::path::Path,
+    mut seats: BTreeMap<String, Seat>,
+    digest: &str,
+) -> Bundle {
+    seats.insert(
+        "review".into(),
+        seat(
+            single(driver(dir, "review", &["clean"]), Vec::new()),
+            &["clean"],
+            1,
+        ),
+    );
+    let mut bundle = worktree_bundle(bundle(layer, seats));
+    bundle.manifest["files"] = json!({ "route.yml": digest });
+    bundle
+}
+
 /// work → review → work → done: the phase machine's own way back into a
 /// seat, which is the re-entry the ruling names beside the retry.
 fn machine() -> Machine {
@@ -426,18 +448,13 @@ fn a_retry_and_a_re_entry_both_resume_the_thread_the_seat_last_held() {
             2,
         ),
     );
-    seats.insert(
-        "review".into(),
-        seat(
-            single(
-                driver(dir.path(), "review", &["residual", "clean"]),
-                Vec::new(),
-            ),
-            &["residual", "clean"],
-            1,
-        ),
+    let review = seat(
+        single(driver(dir.path(), "review", &["residual", "clean"]), vec![]),
+        &["residual", "clean"],
+        1,
     );
-    let events = run(dir.path(), bundle(dir.path(), seats));
+    seats.insert("review".into(), review);
+    let events = run(dir.path(), worktree_bundle(bundle(dir.path(), seats)));
 
     // Three invocations of the work seat: the first attempt, the retry
     // that follows its failure, and the re-entry after review sent the
@@ -2375,16 +2392,7 @@ fn a_valid_route_overlay_binds_on_an_offered_start_too() {
         "work".into(),
         seat(single(argv, vec![candidate]), &["complete"], 2),
     );
-    seats.insert(
-        "review".into(),
-        seat(
-            single(driver(dir.path(), "review", &["clean"]), Vec::new()),
-            &["clean"],
-            1,
-        ),
-    );
-    let mut bundle = bundle(&layer, seats);
-    bundle.manifest["files"] = json!({ "route.yml": digest.clone() });
+    let bundle = with_clean_review_and_route(dir.path(), &layer, seats, &digest);
 
     run(dir.path(), bundle);
 
@@ -2675,16 +2683,7 @@ fn an_offered_dsh_start_carries_the_recorded_home_at_the_single_site() {
         "work".to_string(),
         seat(single(argv, vec![candidate]), &["complete"], 2),
     );
-    seats.insert(
-        "review".into(),
-        seat(
-            single(driver(&root, "review", &["clean"]), Vec::new()),
-            &["clean"],
-            1,
-        ),
-    );
-    let mut bundle = bundle(&layer, seats);
-    bundle.manifest["files"] = json!({ "route.yml": digest.clone() });
+    let bundle = with_clean_review_and_route(&root, &layer, seats, &digest);
     let events = run(&root, bundle);
 
     let starts: Vec<Value> = received(&root, "work")
@@ -3014,16 +3013,7 @@ fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
             2,
         ),
     );
-    seats.insert(
-        "review".into(),
-        seat(
-            single(driver(&root, "review", &["clean"]), Vec::new()),
-            &["clean"],
-            1,
-        ),
-    );
-    let mut bundle = bundle(&layer, seats);
-    bundle.manifest["files"] = json!({ "route.yml": digest.clone() });
+    let mut bundle = with_clean_review_and_route(&root, &layer, seats, &digest);
     dsh_served(&mut bundle, "work", &candidate);
     let events = run(&root, bundle);
 
@@ -3436,7 +3426,7 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
         },
     );
     dsh_served(&mut bundle, "work", &candidate);
-    let events = run(&root, bundle);
+    let events = run_retrying_parked(&root, bundle, 3);
 
     // The journal first, before any assertion that presumes the attempts
     // went well; every surface it searched is asserted to exist below.
@@ -3553,13 +3543,12 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
     };
     let failed: Vec<&EventEnvelope> = events
         .iter()
-        .filter(|event| event.event_type == EventType::EffectFailed)
+        .filter(|event| event.event_type == EventType::EffectIndeterminate)
         .collect();
     assert_eq!(failed.len(), 3, "{failed:?}");
     for (n, event) in failed.iter().enumerate() {
         assert_eq!(event.attempt_id.as_deref(), Some(attempts[n]));
-        let n = n + 1;
-        assert_eq!(event.payload["error"], dsh_failed(n), "attempt {n}");
+        assert_unboxed_parked_reason(event, &dsh_failed(n + 1), &format!("attempt {}", n + 1));
     }
     assert!(
         events.iter().any(|event| {

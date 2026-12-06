@@ -623,6 +623,7 @@ pub(crate) fn fake_driver(
         state,
         model,
         effort,
+        mcp_config: _,
     }: FakeDriverArgs,
 ) -> Result<ExitCode> {
     brokkr_drivers::fake::run_fake_driver(&script, &state, model.as_deref(), effort.as_deref())?;

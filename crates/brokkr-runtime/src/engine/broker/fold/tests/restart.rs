@@ -206,6 +206,13 @@ fn indeterminate() -> (EventType, Value) {
     ending(EventType::EffectIndeterminate, "reason", RESTARTED)
 }
 
+/// The restarted engine's worktree-only `effect/failed` end with typed replay basis.
+fn worktree_failed(cause: &str) -> (EventType, Value) {
+    let (event, mut payload) = ending(EventType::EffectFailed, "error", cause);
+    payload["replay"] = json!({"basis": "worktree_only_failure"});
+    (event, payload)
+}
+
 /// The refusal of a conflicting run on the worktree of the run `run`.
 fn held_by(run: &str) -> Result<(), Unadmitted> {
     Err(Unadmitted::Evidence(Conflict::Held(run.into())))
@@ -340,7 +347,7 @@ fn a_peer_that_moves_the_journal_refuses_the_restarts_end() {
             let events = engine.store.load(&engine.run_id).unwrap();
             (engine.current_cause, engine.fence) = tip_of(&events);
             peer();
-            engine.restarted(&effect, ATTEMPT)
+            engine.restarted(&events, &effect, ATTEMPT)
         };
         let (expected, found) = match after_its_calls {
             true => (folded + 2, folded + 3),
@@ -401,7 +408,7 @@ fn a_restart_finds_a_lost_commit_and_fails_with_the_sessions_exact_cause() {
             .collect();
         let run = site.engine.run_id.clone();
         committed(&mut site.engine.store, &run, &rows[..rows.len().min(1)]);
-        let failed = ending(EventType::EffectFailed, "error", cause);
+        let failed = worktree_failed(cause);
         assert_eq!(restart(&mut site), failed, "{cause}");
         assert_eq!(site.rows(), rows, "{cause}");
         let lost = Err(Unadmitted::Identity(Unknown::Lost));
@@ -427,7 +434,7 @@ fn a_restart_names_the_exact_cause_its_calls_leave() {
     });
     made(&two.attempt.dir().join("plan-1.json.ledger"), &wiki);
     let protocol = Failure::Protocol.to_string();
-    let failed = ending(EventType::EffectFailed, "error", &protocol);
+    let failed = worktree_failed(&protocol);
 
     let partial = Site::folding();
     partial.laid(&Fault::Partial.ledger(&partial));
@@ -907,4 +914,53 @@ fn operator_conclude_folds_nothing_of_a_recoverable_attempt() {
         (concluded.to_vec(), vec![])
     );
     assert_eq!(recheck(&held), Ok(()));
+}
+
+/// Proposed decision 0140 (#434): a restarted brokered `Closed` failure passes
+/// through the worktree-reach gate. On an unboxed site holding a brokered
+/// capability, even `Failure::Refused(Refusal::Establishment)` with zero calls
+/// parks `effect/indeterminate` with `partial_side_effect_beyond_worktree` so
+/// `fold` never silently replays the unboxed site.
+#[test]
+fn a_restart_parks_an_unboxed_sites_closed_failure_indeterminate_without_replay() {
+    let mut site = Site::unboxed_folding();
+    let failure = Failure::Refused(Refusal::Establishment);
+    site.serve(|mut ledger| {
+        ledger.fail(failure.clone());
+        ledger.close().unwrap();
+    });
+    site.settled_at_work();
+    let (event, payload) = restart(&mut site);
+    assert_eq!(event, EventType::EffectIndeterminate, "{payload}");
+    assert_eq!(
+        payload["replay"],
+        json!({
+            "basis": "partial_side_effect_beyond_worktree",
+            "gap": {"kind": "unboxed"}
+        })
+    );
+    let reason = payload["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(&failure.to_string()),
+        "expected failure cause in reason: {reason}"
+    );
+    assert!(
+        reason.contains("site 'work' reach is not proven to be its worktree"),
+        "expected reach gap in reason: {reason}"
+    );
+    assert!(
+        !reason.contains("  "),
+        "expected no collapsed double space in reason: {reason}"
+    );
+    let events = site.engine.store.load(&site.engine.run_id).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.event_type == EventType::EffectFailed),
+        "unboxed restart must not emit retryable effect/failed: {events:?}"
+    );
+    assert!(
+        site.released(),
+        "reservation should release after settlement"
+    );
 }

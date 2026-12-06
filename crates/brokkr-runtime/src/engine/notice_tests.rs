@@ -1530,7 +1530,8 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
     // Decision 0065 slice one closed each vocabulary over two more keys,
     // `capabilities` and `tools`, written right after `hands` (0091: `from`).
     let seat_keys = "results, inputs, limits, secrets, class, agent, role, driver, hands, \
-                     capabilities, tools, panel, aggregate, sequence, select, from, snapshot";
+                     capabilities, tools, panel, aggregate, sequence, select, from, snapshot, \
+                     replay";
     let hands_key =
         "bundle: seat 'work' hands: hands has unknown key 'notice'; known: kind, network, \
          binds, max_cpus (decision 0043)"
@@ -1569,7 +1570,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
             site_key(
                 "work:m",
                 "hands_notice",
-                "class, agent, role, driver, hands, capabilities, tools",
+                "class, agent, role, driver, hands, capabilities, tools, replay",
             ),
         ),
         (
@@ -1584,7 +1585,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
                 "work:s",
                 "hands_notice",
                 "name, results, class, agent, role, driver, hands, capabilities, tools, panel, \
-                 aggregate, dialect",
+                 aggregate, dialect, replay",
             ),
         ),
         (
@@ -1593,7 +1594,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
                 "work:engine",
                 "hands_notice",
                 "class, agent, role, driver, hands, capabilities, tools, panel, aggregate, \
-                 sequence",
+                 sequence, replay",
             ),
         ),
         (

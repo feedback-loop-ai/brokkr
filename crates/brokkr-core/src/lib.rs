@@ -23,6 +23,7 @@ pub mod park;
 mod payload;
 pub mod policy;
 pub mod realms;
+pub mod replay;
 pub mod residual;
 pub mod seat;
 pub mod shape;

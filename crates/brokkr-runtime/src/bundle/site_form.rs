@@ -478,6 +478,7 @@ const SEAT_KEYS: &[&str] = &[
     "select",
     "from",
     "snapshot",
+    "replay",
 ];
 
 const BODY_KEYS: &[&str] = &[
@@ -491,6 +492,7 @@ const BODY_KEYS: &[&str] = &[
     "panel",
     "aggregate",
     "sequence",
+    "replay",
 ];
 
 /// The keys a PANEL MEMBER may write. Narrower than a seat's: a member
@@ -505,6 +507,7 @@ const MEMBER_KEYS: &[&str] = &[
     "hands",
     "capabilities",
     "tools",
+    "replay",
 ];
 
 /// The keys a SEQUENCE STEP may write: a member's, plus its name, plus
@@ -522,6 +525,7 @@ const STEP_KEYS: &[&str] = &[
     "panel",
     "aggregate",
     "dialect",
+    "replay",
 ];
 
 /// A `tools` declaration beside a panel, sequence or select is refused

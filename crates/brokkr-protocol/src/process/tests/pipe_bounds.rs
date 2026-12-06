@@ -49,6 +49,7 @@ fn a_driver_that_stops_reading_cannot_hold_the_shutdown_write() {
             attempt_id: "attempt".into(),
             seat: "seat".into(),
             input: json!({"pad": pad}),
+            idempotency_key: None,
         })
     };
     // The driver's stdin is a pipe measured here. The greeting is read

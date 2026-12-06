@@ -800,6 +800,7 @@ fn label_value(item: &str) -> &'static str {
     match item {
         "brokkr_protocol::PROTO" => brokkr_protocol::PROTO,
         "brokkr_protocol::DRIVER_REFUSAL_SCHEMA" => brokkr_protocol::DRIVER_REFUSAL_SCHEMA,
+        "brokkr_protocol::DRIVER_REPLAY_SCHEMA" => brokkr_protocol::DRIVER_REPLAY_SCHEMA,
         "brokkr_core::dispatch::DISPATCH_SCHEMA_V2" => brokkr_core::dispatch::DISPATCH_SCHEMA_V2,
         "brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2" => {
             brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2
@@ -1166,6 +1167,7 @@ fn probe_public_load(row: &Row, item: &str) -> LoadProbe {
         "brokkr_core::ParkCause::read" => probe_park_cause(row),
         "brokkr_view::recipe_usage" => probe_usage(row),
         "brokkr_runtime::engine::evidence::read_archive" => probe_archive(row),
+        "brokkr_core::replay::ReplayBasis::read" => probe_replay_basis(row),
         other => panic!("{other} is not a public loader this check knows"),
     }
 }
@@ -1780,4 +1782,23 @@ fn work_order_vocabularies_agree_with_the_header_schema() {
     }
     let condition_enum = &schema["properties"]["edges"]["items"]["properties"]["condition"]["enum"];
     assert_eq!(condition_enum.as_array().unwrap().len(), conditions.count());
+}
+
+fn probe_replay_basis(row: &Row) -> LoadProbe {
+    let payload = serde_json::json!({
+        "replay": {
+            "basis": "deduplicated_replay",
+            "declaration": "deduplicates",
+            "idempotency_key": "run-1:3",
+            "delivering_attempt_id": "att-1",
+            "received": { "status": "indeterminate", "reason": "deadline killed" }
+        }
+    });
+    if let Some(finding) = instance_satisfies_row(row, &payload) {
+        return LoadProbe::SchemaMismatch(finding);
+    }
+    match brokkr_core::replay::ReplayBasis::read(&payload) {
+        Ok(Some(_)) => LoadProbe::Admitted,
+        _ => LoadProbe::Refused,
+    }
 }

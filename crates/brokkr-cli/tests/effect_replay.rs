@@ -37,12 +37,109 @@ fn killed() -> String {
     )
 }
 
-/// The journal of a run, in `dir`, of one implement seat whose driver is
-/// `driver`, allowed two attempts of a hang's deadline each.
-fn journal(dir: &Path, driver: &[String], feature: &str) -> Vec<Value> {
+/// Initialize a minimal git repo and bundle skeleton under `dir` with signing
+/// disabled so tests work offline without a live GPG agent.
+fn init_bundle_repo(dir: &Path) {
+    if !dir.join(".git").exists() {
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("README.md"), "# repo\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
+    }
     std::fs::create_dir_all(dir.join("bundle/roles")).unwrap();
     std::fs::write(dir.join("bundle/policy.json"), policy()).unwrap();
     std::fs::write(dir.join("bundle/roles/work.md"), "# work\n").unwrap();
+}
+
+/// Write a `fake-driver` script for `implement` under `dir` and return its argv.
+fn fake_implement_argv(dir: &Path, entries: Value) -> Vec<String> {
+    let script = dir.join("script.json");
+    std::fs::write(
+        &script,
+        json!({"seats": {"implement": entries}}).to_string(),
+    )
+    .unwrap();
+    let state = dir.join("state");
+    crate::built_argv!([
+        "fake-driver",
+        "--script",
+        script.to_str().unwrap(),
+        "--state",
+        state.to_str().unwrap(),
+    ])
+}
+
+/// Enable workspace `hands` on a hired agent and its measured adapter.
+fn attach_workspace_hands(dir: &Path, agent_name: &str, adapter_name: &str, hands: Value) {
+    let ap = dir.join(format!("agents/{agent_name}.json"));
+    let mut agent: Value = serde_json::from_str(&std::fs::read_to_string(&ap).unwrap()).unwrap();
+    agent["hands"] = hands;
+    std::fs::write(&ap, serde_json::to_string(&agent).unwrap()).unwrap();
+
+    let adp = dir.join(format!("adapters/{adapter_name}.json"));
+    let mut adapter: Value = serde_json::from_str(&std::fs::read_to_string(&adp).unwrap()).unwrap();
+    adapter["hands"] = json!({"workspace": ["--mcp-config", "{hands_mcp_json}"]});
+    std::fs::write(
+        &adp,
+        serde_json::to_string(&crate::fake_office::measured(adapter)).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Build a `deduplicates` exec seat definition backed by `shim`.
+fn dedup_shim_seat(shim: &Path, timeout_seconds: u64) -> Value {
+    json!({
+        "results": ["complete", "fail"],
+        "role": "roles/work.md",
+        "driver": {"command": [shim.to_str().unwrap(), "driver", "exec", "--", "echo", "{idempotency_key}"]},
+        "limits": {"max_attempts": 2, "timeout_seconds": timeout_seconds},
+        "replay": "deduplicates",
+    })
+}
+
+/// Run a temporary deduplicating `exec` scenario with a fresh commit marker and ledger.
+fn run_dedup_exec(
+    lose_attempt_one: &str,
+    max_attempts: u64,
+    timeout_seconds: u64,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    std::path::PathBuf,
+    String,
+    Vec<Value>,
+) {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let commits = outside.path().join("commits");
+    let ledger = outside.path().join("ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    let implement = dedup_exec_implement(
+        &ledger,
+        &commits,
+        lose_attempt_one,
+        max_attempts,
+        timeout_seconds,
+    );
+    let (run, events) = run_custom_bundle(dir.path(), None, implement, None);
+    (dir, outside, commits, run, events)
+}
+
+/// The journal of a run, in `dir`, of one implement seat whose driver is
+/// `driver`, allowed two attempts of a hang's deadline each.
+fn journal(dir: &Path, driver: &[String], feature: &str) -> Vec<Value> {
+    init_bundle_repo(dir);
     let timeout = crate::engine::HANG_DEADLINE_SECONDS;
     let limits = json!({"max_attempts": 2, "timeout_seconds": timeout});
     let mut implement = json!({"results": ["complete", "fail"], "role": "roles/work.md",
@@ -62,18 +159,9 @@ fn journal(dir: &Path, driver: &[String], feature: &str) -> Vec<Value> {
     let bundle = json!({"name": "replay", "policy": "policy.json",
                         "seats": {"implement": implement, "review": review}});
     std::fs::write(dir.join("bundle/bundle.json"), bundle.to_string()).unwrap();
-    let db = dir.join("forge.db").to_string_lossy().into_owned();
-    let (run, _) = crate::engine::run_in(dir, feature, Path::new(&db));
-    let out = dir.join("journal").to_string_lossy().into_owned();
-    let export = [
-        "journal", "export", "--run", &run, "--out", &out, "--db", &db,
-    ];
-    crate::engine::printed_in(dir, &export);
-    let ndjson = std::fs::read_to_string(Path::new(&out).join(format!("{run}.ndjson"))).unwrap();
-    ndjson
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    let db = dir.join("forge.db");
+    let (run, _) = crate::engine::run_in(dir, feature, &db);
+    export_events(dir, &db, &run)
 }
 
 /// How many events of `kind` the journal holds.
@@ -111,22 +199,10 @@ fn exec(script: &str) -> Vec<String> {
 #[test]
 fn a_deadline_kill_with_attempts_left_parks_after_one_attempt() {
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("script.json");
-    let entries =
-        json!([{"behavior": "hang"}, {"behavior": "succeed", "result": {"result": "complete"}}]);
-    std::fs::write(
-        &script,
-        json!({"seats": {"implement": entries}}).to_string(),
-    )
-    .unwrap();
-    let state = dir.path().join("state");
-    let driver = crate::built_argv!([
-        "fake-driver",
-        "--script",
-        script.to_str().unwrap(),
-        "--state",
-        state.to_str().unwrap(),
-    ]);
+    let driver = fake_implement_argv(
+        dir.path(),
+        json!([{"behavior": "hang"}, {"behavior": "succeed", "result": {"result": "complete"}}]),
+    );
     let events = journal(dir.path(), &driver, "replay");
     parked_after_one_attempt(&events, &killed(), "");
 }
@@ -199,4 +275,509 @@ fn a_driver_advertising_replay_on_the_wire_parks() {
     let driver = ["sh".to_string(), "-c".into(), script];
     let events = journal(dir.path(), &driver, "replay");
     parked_after_one_attempt(&events, &killed(), "");
+}
+
+/// Write an executable shell shim at `path`.
+fn write_shim(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Export a run's journal from `db` under `dir`.
+fn export_events(dir: &Path, db: &Path, run: &str) -> Vec<Value> {
+    let out = dir.join(format!("journal-{run}"));
+    let (out_s, db_s) = (out.to_str().unwrap(), db.to_str().unwrap());
+    crate::engine::printed_in(
+        dir,
+        &[
+            "journal", "export", "--run", run, "--out", out_s, "--db", db_s,
+        ],
+    );
+    let raw = std::fs::read_to_string(out.join(format!("{run}.ndjson"))).unwrap();
+    raw.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Build a bundle with a custom `implement` seat and a passing `review` seat,
+/// and run it through the CLI.
+fn run_custom_bundle(
+    dir: &Path,
+    beside: Option<&Path>,
+    implement: Value,
+    realms: Option<Value>,
+) -> (String, Vec<Value>) {
+    init_bundle_repo(dir);
+    let review_script = r#"rp=$(grep -o '/[^[:space:]]*\.json' | tail -n 1); mkdir -p "$(dirname "$rp")"; printf '{"result":"clean"}\n' > "$rp""#;
+    let review = json!({
+        "results": ["clean"],
+        "role": "roles/work.md",
+        "driver": {"command": exec(review_script)},
+    });
+    let bundle = json!({
+        "name": "replay",
+        "policy": "policy.json",
+        "seats": {"implement": implement, "review": review},
+    });
+    std::fs::write(dir.join("bundle/bundle.json"), bundle.to_string()).unwrap();
+    let db = dir.join("forge.db");
+    let bundle_path = dir.join("bundle");
+    let mut args = vec![
+        "run".to_string(),
+        "--bundle".into(),
+        bundle_path.to_str().unwrap().into(),
+        "--feature".into(),
+        "replay".into(),
+        "--db".into(),
+        db.to_str().unwrap().into(),
+    ];
+    if let Some(realms_val) = realms {
+        let rp = dir.join("realms.json");
+        std::fs::write(&rp, realms_val.to_string()).unwrap();
+        args.push("--realms".into());
+        args.push(rp.to_str().unwrap().into());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let stderr = if let Some(beside_dir) = beside {
+        let out = crate::engine::brokkr_in(dir, &arg_refs)
+            .env("HOME", crate::engine::home_in(beside_dir))
+            .env("TMPDIR", beside_dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    } else {
+        crate::engine::printed_in(dir, &arg_refs).1
+    };
+    let run = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("run started: "))
+        .unwrap_or_else(|| panic!("run id on stderr: {stderr}"))
+        .trim()
+        .to_string();
+    let events = export_events(dir, &db, &run);
+    (run, events)
+}
+
+/// Decision 0006's 2026-10-11 addendum, ruling 4: a deduplicating `exec`
+/// executor receives the exact same effect identity (`{idempotency_key}`)
+/// across distinct `attempt_id`s, commits its side effect strictly once, and
+/// reconciles to completion after both a lost result and a deadline kill.
+#[test]
+fn a_deduplicating_executor_sees_one_identity_and_acts_once() {
+    for (case, lose_attempt_one) in [("lost result", "exit 0"), ("deadline kill", "sleep 30")] {
+        let (_dir, _outside, commits, _run, events) = run_dedup_exec(lose_attempt_one, 2, 2);
+
+        assert_eq!(count(&events, "run/completed"), 1, "{case}: {events:?}");
+        let req = events
+            .iter()
+            .find(|e| e["type"] == "effect/requested" && e["payload"]["seat"] == "implement")
+            .unwrap();
+        let ikey = req["payload"]["idempotency_key"].as_str().unwrap();
+        let effect_id = req["payload"]["effect_id"].as_str().unwrap();
+
+        let started: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "effect/started" && e["payload"]["effect_id"] == effect_id)
+            .collect();
+        assert_eq!(started.len(), 2, "{case}: two attempts");
+        let a1 = started[0]["payload"]["attempt_id"].as_str().unwrap();
+        let a2 = started[1]["payload"]["attempt_id"].as_str().unwrap();
+        assert_ne!(a1, a2, "{case}: distinct attempt_ids");
+
+        let failed = events
+            .iter()
+            .find(|e| e["type"] == "effect/failed" && e["payload"]["effect_id"] == effect_id)
+            .unwrap();
+        assert_eq!(failed["payload"]["replay"]["basis"], "deduplicated_replay");
+        assert_eq!(failed["payload"]["replay"]["declaration"], "deduplicates");
+        assert_eq!(failed["payload"]["replay"]["idempotency_key"], ikey);
+        assert_eq!(failed["payload"]["replay"]["delivering_attempt_id"], a1);
+        assert_eq!(
+            failed["payload"]["replay"]["received"]["status"],
+            "indeterminate"
+        );
+
+        let succeeded = events
+            .iter()
+            .find(|e| e["type"] == "effect/succeeded" && e["payload"]["effect_id"] == effect_id)
+            .unwrap();
+        assert_eq!(
+            succeeded["payload"]["replay"]["basis"],
+            "deduplicated_succeeded"
+        );
+        assert_eq!(succeeded["payload"]["replay"]["idempotency_key"], ikey);
+        assert_eq!(succeeded["payload"]["replay"]["delivering_attempt_id"], a2);
+
+        // Action performed strictly once!
+        assert_eq!(
+            std::fs::read(&commits).unwrap(),
+            b"x",
+            "{case}: side effect must be committed strictly once"
+        );
+    }
+
+    // Security ruling (#434 / decision 0006 ruling 2): an unboxed `deduplicates`
+    // exec echoing its key and exiting nonzero (executor-reported failure) MUST
+    // park `partial_side_effect_beyond_worktree` with NO automatic retry.
+    let (_dir, _outside, commits, _run, events) = run_dedup_exec("exit 1", 2, 5);
+    assert_eq!(count(&events, "effect/started"), 1, "{events:?}");
+    assert_eq!(count(&events, "effect/failed"), 0, "{events:?}");
+    assert_eq!(count(&events, "run/parked"), 1, "{events:?}");
+    let indet = events
+        .iter()
+        .find(|e| e["type"] == "effect/indeterminate")
+        .unwrap();
+    assert_eq!(
+        indet["payload"]["replay"]["basis"],
+        "partial_side_effect_beyond_worktree"
+    );
+    assert_eq!(std::fs::read(&commits).unwrap(), b"x");
+}
+
+/// Decision 0006's 2026-10-11 addendum, ruling 4: a site declared
+/// `deduplicates` still parks when its driver's `accepted` omits or
+/// mismatches the effect's `idempotency_key`.
+#[test]
+fn an_undelivered_identity_parks() {
+    for (case, accepted_extra) in [
+        ("v1 omitted", ""),
+        ("wrong echo", r#","idempotency_key":"forged-key""#),
+    ] {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let commits = outside.path().join("commits");
+        let shim = dir.path().join("fake-exec-shim.sh");
+        write_shim(
+            &shim,
+            &format!(
+                r#"
+read -r hello
+printf '{{"proto":"forge-driver/v1","msg_id":"c","type":"capabilities","driver":"exec","version":"1","supports":[]}}\n'
+read -r start
+eid=$(printf '%s' "$start" | sed -n 's/.*"effect_id":"\([^"]*\)".*/\1/p')
+aid=$(printf '%s' "$start" | sed -n 's/.*"attempt_id":"\([^"]*\)".*/\1/p')
+printf '{{"proto":"forge-driver/v1","msg_id":"a","type":"accepted","effect_id":"%s","attempt_id":"%s","session_ref":null{accepted_extra}}}\n' "$eid" "$aid"
+printf x >> "{commits}"
+exit 0
+"#,
+                commits = commits.display(),
+            ),
+        );
+        let implement = dedup_shim_seat(&shim, 5);
+        let (_run, events) = run_custom_bundle(dir.path(), None, implement, None);
+
+        assert_eq!(count(&events, "effect/started"), 1, "{case}");
+        assert_eq!(count(&events, "effect/failed"), 0, "{case}");
+        assert_eq!(count(&events, "run/parked"), 1, "{case}");
+        let indet = events
+            .iter()
+            .find(|e| e["type"] == "effect/indeterminate")
+            .unwrap();
+        assert_eq!(
+            indet["payload"]["replay"]["basis"], "identity_not_delivered",
+            "{case}: {indet}"
+        );
+        assert_eq!(std::fs::read(&commits).unwrap(), b"x", "{case}");
+    }
+}
+
+/// Decision 0079 ruling 3 stands over `deduplicates`: a driver past the
+/// frame limit parks after one attempt even when declared `deduplicates` and
+/// its `accepted` echoed the exact `idempotency_key`.
+#[test]
+fn a_transport_limit_end_parks_even_when_declared_and_delivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let shim = dir.path().join("flood-shim.sh");
+    write_shim(
+        &shim,
+        r#"
+read -r hello
+printf '{"proto":"forge-driver/v1","msg_id":"c","type":"capabilities","driver":"exec","version":"1","supports":[]}\n'
+read -r start
+eid=$(printf '%s' "$start" | sed -n 's/.*"effect_id":"\([^"]*\)".*/\1/p')
+aid=$(printf '%s' "$start" | sed -n 's/.*"attempt_id":"\([^"]*\)".*/\1/p')
+ikey=$(printf '%s' "$start" | sed -n 's/.*"idempotency_key":"\([^"]*\)".*/\1/p')
+printf '{"proto":"forge-driver/v1","msg_id":"a","type":"accepted","effect_id":"%s","attempt_id":"%s","session_ref":null,"idempotency_key":"%s"}\n' "$eid" "$aid" "$ikey"
+python3 -c 'import sys; sys.stdout.write("x" * (17 * 1024 * 1024) + "\n"); sys.stdout.flush()'
+"#,
+    );
+    let implement = dedup_shim_seat(&shim, 10);
+    let (_run, events) = run_custom_bundle(dir.path(), None, implement, None);
+
+    assert_eq!(count(&events, "effect/started"), 1);
+    assert_eq!(count(&events, "effect/failed"), 0);
+    assert_eq!(count(&events, "run/parked"), 1);
+    let indet = events
+        .iter()
+        .find(|e| e["type"] == "effect/indeterminate")
+        .unwrap();
+    assert_eq!(
+        indet["payload"]["replay"]["basis"], "transport_limit_exceeded",
+        "{indet}"
+    );
+    let reason = indet["payload"]["reason"].as_str().unwrap();
+    assert!(reason.contains("limit"), "{reason}");
+}
+
+/// Decision 0006's 2026-10-11 addendum, rulings 4 and 7: an operator's
+/// `retry` of a parked `deduplicates` effect reuses the parked effect's own
+/// `effect_id` and `idempotency_key`, so the executor deduplicates across the
+/// operator-triggered retry as well.
+#[test]
+fn an_operator_retry_keeps_the_effect_identity() {
+    let (dir, _outside, commits, run, events_before) = run_dedup_exec("exit 0", 1, 5);
+    assert_eq!(count(&events_before, "run/parked"), 1);
+    assert_eq!(std::fs::read(&commits).unwrap(), b"x");
+
+    let db = dir.path().join("forge.db");
+    let bundle = dir.path().join("bundle");
+    crate::engine::printed_in(
+        dir.path(),
+        &[
+            "runs",
+            "operator",
+            "--run",
+            &run,
+            "--reason",
+            "reconcile deduplicated effect",
+            "--db",
+            db.to_str().unwrap(),
+            "retry",
+        ],
+    );
+    crate::engine::printed_in(
+        dir.path(),
+        &[
+            "resume",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--run",
+            &run,
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+
+    let events = export_events(dir.path(), &db, &run);
+    assert_eq!(count(&events, "run/completed"), 1, "{events:?}");
+    let reqs: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "effect/requested" && e["payload"]["seat"] == "implement")
+        .collect();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "two requests for the retried deduplicates effect"
+    );
+    assert_eq!(
+        reqs[0]["payload"]["effect_id"],
+        reqs[1]["payload"]["effect_id"]
+    );
+    assert_eq!(
+        reqs[0]["payload"]["idempotency_key"],
+        reqs[1]["payload"]["idempotency_key"]
+    );
+    let starts: Vec<&Value> = events
+        .iter()
+        .filter(|e| {
+            e["type"] == "effect/started"
+                && e["payload"]["effect_id"] == reqs[0]["payload"]["effect_id"]
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert_ne!(
+        starts[0]["payload"]["attempt_id"],
+        starts[1]["payload"]["attempt_id"]
+    );
+    assert_eq!(
+        std::fs::read(&commits).unwrap(),
+        b"x",
+        "operator retry must not commit twice"
+    );
+}
+
+/// Decision 0006's 2026-10-11 addendum, ruling 2 (partial-side-effect row):
+/// a post-acceptance `failed` report retries automatically ONLY when the
+/// pinned manifest proves worktree-only reach (boxed hands, network off, no
+/// `writes` capability), and parks on unboxed, network-on, or `open`-boundary
+/// seats.
+#[test]
+fn a_reported_failure_on_a_seat_beyond_its_worktree_parks() {
+    let run_case = |hands: Option<Value>, realms: Option<Value>| -> Vec<Value> {
+        let (dir, beside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let driver = fake_implement_argv(
+            dir.path(),
+            json!([
+                {"behavior": "fail", "error": "partial write failed"},
+                {"behavior": "succeed", "result": {"result": "complete"}},
+            ]),
+        );
+        let limits = json!({"max_attempts": 2, "timeout_seconds": 30});
+        crate::fake_office::hire_limited(
+            dir.path(),
+            ["reach-office", "reach"],
+            json!(driver),
+            Some(limits),
+        );
+        if let Some(h) = hands {
+            attach_workspace_hands(dir.path(), "reach-office", "reach", h);
+        }
+        let implement = json!({"results": ["complete", "fail"], "agent": "reach-office"});
+        run_custom_bundle(dir.path(), Some(beside.path()), implement, realms).1
+    };
+
+    // 1. Boxed (`namespace`) + network: false + no writes -> RETRIES and completes!
+    let wt_events = run_case(Some(json!({"kind": "workspace", "network": false})), None);
+    assert_eq!(count(&wt_events, "run/completed"), 1, "{wt_events:?}");
+    let failed = wt_events
+        .iter()
+        .find(|e| e["type"] == "effect/failed")
+        .unwrap();
+    assert_eq!(
+        failed["payload"]["replay"]["basis"],
+        "worktree_only_failure"
+    );
+
+    // 2. Unboxed (no hands) -> PARKS after 1 attempt!
+    let unboxed_events = run_case(None, None);
+    assert_eq!(count(&unboxed_events, "effect/started"), 1);
+    assert_eq!(count(&unboxed_events, "run/parked"), 1);
+    let indet = unboxed_events
+        .iter()
+        .find(|e| e["type"] == "effect/indeterminate")
+        .unwrap();
+    assert_eq!(
+        indet["payload"]["replay"]["basis"],
+        "partial_side_effect_beyond_worktree"
+    );
+    assert_eq!(indet["payload"]["replay"]["gap"]["kind"], "unboxed");
+
+    // 3. Network enabled -> PARKS after 1 attempt!
+    let net_events = run_case(Some(json!({"kind": "workspace", "network": true})), None);
+    assert_eq!(count(&net_events, "effect/started"), 1);
+    assert_eq!(count(&net_events, "run/parked"), 1);
+    let indet = net_events
+        .iter()
+        .find(|e| e["type"] == "effect/indeterminate")
+        .unwrap();
+    assert_eq!(indet["payload"]["replay"]["gap"]["kind"], "network_on");
+
+    // 4. Open boundary -> PARKS after 1 attempt!
+    let realms = json!({
+        "schema": "forge.realms/v9",
+        "journal": "forge.db",
+        "realms": [{
+            "name": "open-realm",
+            "path": ".",
+            "default_branch": "main",
+            "boundary": "open"
+        }]
+    });
+    let open_events = run_case(
+        Some(json!({"kind": "workspace", "network": false})),
+        Some(realms),
+    );
+    assert_eq!(count(&open_events, "effect/started"), 1);
+    assert_eq!(count(&open_events, "run/parked"), 1);
+    let indet = open_events
+        .iter()
+        .find(|e| e["type"] == "effect/indeterminate")
+        .unwrap();
+    assert_eq!(
+        indet["payload"]["replay"]["gap"]["kind"],
+        "unboxed_boundary"
+    );
+}
+
+/// Decision 0006's 2026-10-11 addendum, ruling 2: a worktree-only seat whose
+/// first attempt writes a marker in the worktree and reports failure retries
+/// on that same worktree so the retry reads the marker and succeeds.
+#[test]
+fn a_reported_failure_retries_on_the_tree_the_attempt_left() {
+    let (dir, beside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let shim = dir.path().join("worktree-driver.sh");
+    write_shim(
+        &shim,
+        r#"
+read -r hello
+printf '{"proto":"forge-driver/v1","msg_id":"c","type":"capabilities","driver":"wt","version":"1","supports":[]}\n'
+read -r start
+eid=$(printf '%s' "$start" | sed -n 's/.*"effect_id":"\([^"]*\)".*/\1/p')
+aid=$(printf '%s' "$start" | sed -n 's/.*"attempt_id":"\([^"]*\)".*/\1/p')
+printf '{"proto":"forge-driver/v1","msg_id":"a","type":"accepted","effect_id":"%s","attempt_id":"%s","session_ref":null}\n' "$eid" "$aid"
+if [ ! -f ".attempt-marker" ]; then
+    printf 'left-by-attempt-1\n' > ".attempt-marker"
+    printf '{"proto":"forge-driver/v1","msg_id":"r","type":"result","effect_id":"%s","attempt_id":"%s","status":"failed","result":null,"error":"failed after local edit"}\n' "$eid" "$aid"
+else
+    seen=$(cat ".attempt-marker")
+    printf '{"proto":"forge-driver/v1","msg_id":"r","type":"result","effect_id":"%s","attempt_id":"%s","status":"succeeded","result":{"result":"complete","notes":"%s"},"error":null}\n' "$eid" "$aid" "$seen"
+fi
+"#,
+    );
+    let limits = json!({"max_attempts": 2, "timeout_seconds": 30});
+    crate::fake_office::hire_limited(
+        dir.path(),
+        ["wt-office", "wt"],
+        json!([shim.to_str().unwrap()]),
+        Some(limits),
+    );
+    attach_workspace_hands(
+        dir.path(),
+        "wt-office",
+        "wt",
+        json!({"kind": "workspace", "network": false}),
+    );
+
+    let implement = json!({"results": ["complete", "fail"], "agent": "wt-office"});
+    let (_run, events) = run_custom_bundle(dir.path(), Some(beside.path()), implement, None);
+    assert_eq!(count(&events, "run/completed"), 1, "{events:?}");
+    let succeeded = events
+        .iter()
+        .find(|e| e["type"] == "effect/succeeded")
+        .unwrap();
+    assert_eq!(succeeded["payload"]["result"]["notes"], "left-by-attempt-1");
+}
+
+fn dedup_exec_implement(
+    ledger: &std::path::Path,
+    commits: &std::path::Path,
+    lose_attempt_one: &str,
+    max_attempts: u64,
+    timeout_seconds: u64,
+) -> Value {
+    let script = format!(
+        r#"
+ikey="$1"
+prompt=$(cat)
+rp=$(printf '%s' "$prompt" | grep -o '/[^[:space:]]*\.json' | tail -n 1)
+safe=$(printf '%s' "$ikey" | tr ':' '_')
+marker="{ledger}/$safe"
+if [ ! -f "$marker" ]; then
+    printf x >> "{commits}"
+    printf '%s\n' "$ikey" > "$marker"
+    {lose_attempt_one}
+fi
+mkdir -p "$(dirname "$rp")"
+printf '{{"result":"complete"}}\n' > "$rp"
+"#,
+        ledger = ledger.display(),
+        commits = commits.display(),
+    );
+    let cmd = crate::built_argv!([
+        "driver",
+        "exec",
+        "--",
+        "sh",
+        "-c",
+        &script,
+        "dedup",
+        "{idempotency_key}",
+    ]);
+    json!({
+        "results": ["complete", "fail"],
+        "role": "roles/work.md",
+        "driver": {"command": cmd},
+        "limits": {"max_attempts": max_attempts, "timeout_seconds": timeout_seconds},
+        "replay": "deduplicates",
+    })
 }

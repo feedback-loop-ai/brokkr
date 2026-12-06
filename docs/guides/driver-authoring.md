@@ -318,7 +318,7 @@ exactly as it does for a driver the machine cannot reach.
 | You send `result: failed` with no `accepted` and no checkpoint | `failed` | A **fail-to-start**: the next model in the chain is hired (decision 0016). |
 | Your process exits **without** `accepted` and without a result | `indeterminate`, reason `driver exited before accepting the attempt` | The run **parks**. |
 | Your process exits **after** `accepted` and without a result | `indeterminate`, reason `driver exited after accepting, before a result — attempt cannot be established as complete` | The run **parks**. |
-| You send `result` with `status: "failed"` | `failed` | A retry may follow, inside the seat's `max_attempts`; after `accepted` it is the SAME model, and the chain does not fall back. |
+| You send `result` with `status: "failed"` | `failed` (worktree-only reach) or `indeterminate` (beyond worktree) | After `accepted`, retries automatically inside `max_attempts` on the SAME model ONLY when the pinned manifest proves worktree-only reach (boxed hands, `hands.network == false`, no writable `rw` host binds, no `writes` capability); every other seat — including an unboxed `deduplicates` `exec` that exited nonzero or reported `failed` — parks `indeterminate` (decision 0006's 2026-10-11 addendum; proposed decision 0140). |
 | You violate the protocol in the handshake, before `start` | `failed` (driver defect) | A retry is a new attempt: nothing began. |
 | You violate the protocol after `start`: a foreign id, a message out of place, an unreadable line, a wrong `proto` | `indeterminate`, the violation's own words followed by `; no result was read after start, and what the attempt did is unknown` | The run **parks**: no result was read, so what the attempt did is unknown (decision 0006's 2026-10-11 addendum). |
 | You send `result` with `status: "succeeded"` and no `result` payload | `indeterminate`, reason `succeeded result carried no payload; no result was read after start, and what the attempt did is unknown` | The run **parks**, as for any end after `start` with no result read; a line the engine refused past a limit outranks it (decision 0079 ruling 3). |
@@ -386,12 +386,17 @@ They must **not** carry prose, commands, or reasoning. A model's output,
 a shell command line, a diff, a rationale: none of these belong in a
 seat record. Numeric accounting is absent when a harness does not report it;
 zero and string sentinels are not measurements and must not be written.
-The journal enforces this at the write (decision 0034, ruling 6): a
-checkpoint or result outside the vocabulary is refused before it is
-sealed, and the attempt that sent it fails with the refusal as its
-error. A seat's own result file is part of this — a key the contract
-does not name, written beside `result`, `inputs` and `notes`, fails the
-attempt.
+The journal enforces this at the write (decision 0034, ruling 6; amended
+by proposed decision 0140): a checkpoint or result outside the vocabulary
+is refused before it is sealed. When every executed site is proven
+worktree-only (or a pinned `deduplicates` single `exec` whose driver succeeded
+echoes its `idempotency_key` with settled cleanup, recorded with
+`received.status = "refused"`), the attempt ends as `effect/failed`
+with the refusal as its error so bounded retry applies; on any seat not
+proven worktree-only, the attempt parks `effect/indeterminate` with typed
+`replay` evidence instead of re-executing an unboxed session. A seat's
+own result file is part of this — a key the contract does not name,
+written beside `result`, `inputs` and `notes`, is refused the same way.
 Before export the Looper bridge hashes targets and withholds
 transcript locators outright (only `observed-redacted` leaves), and the
 full session transcript stays wherever your harness put it.
@@ -706,19 +711,23 @@ The seat's `limits` in the bundle bound every attempt:
   The kill proves that the processes ended, not what they did first, so
   the run parks for the operator (decision 0006's 2026-10-11 addendum).
   You will not receive a `cancel` first.
-- **`max_attempts`** (default 1). A failure known to precede your
-  executor's work, or one your executor reported, may be retried, with a
-  fresh `attempt_id`, up to this limit. Exhausting it parks the run.
+- **`max_attempts`** (default 1). A pre-session refusal known to precede
+  your executor's work, a post-acceptance failure on a seat whose pinned
+  manifest proves worktree-only reach, or a deduplicated uncertain end
+  under `replay: "deduplicates"` and `driver-replay/v1` may be retried,
+  with the same `effect_id` and `idempotency_key` and a fresh
+  `attempt_id`, up to this limit. Exhausting it parks the run.
 
 Brokkr does not promise exactly-once execution. It promises three
 things (decision 0006's 2026-10-11 addendum, ruling 6):
 
 - an attempt known not to have begun may be repeated;
-- an attempt whose result was not read is repeated only on an exec site
-  that is its effect's whole body, that the operator declared to
-  deduplicate on the effect's identity, and whose driver delivered that
-  identity; never after a transport-limit end or an engine restart. No
-  site can be declared so yet, so today every such attempt parks;
+- an attempt whose result was not read is repeated only on a single-body
+  `exec` site pinned `replay: "deduplicates"` in `run-manifest/v15`
+  whose command names `{idempotency_key}`, whose cleanup is settled,
+  which hit no transport limit, and whose `accepted` message echoed the
+  effect's exact `idempotency_key` (`driver-replay/v1`); never after a
+  transport-limit end, an unresolved cleanup, or an engine restart;
 - every other uncertain end is the operator's to judge.
 
 A settled cleanup proves that the local process tree ended. It is never

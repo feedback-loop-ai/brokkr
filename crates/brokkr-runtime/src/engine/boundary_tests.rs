@@ -3896,7 +3896,7 @@ fn every_panel_spawn_rechecks_its_layer_and_journals_a_moved_member_failure() {
                 .conclude_single(
                     "effect",
                     "attempt",
-                    DriverRun::Ran(super::tests::report(outcome, "")),
+                    DriverRun::Ran(super::effect_replay::tests::unspawned_report(outcome)),
                     &Selection::new(),
                     None,
                 )

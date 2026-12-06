@@ -50,7 +50,7 @@ impl Engine {
                 self.enter_phase(&initial, &state)
             }
             Cursor::EnterPhase { phase } => self.enter_phase(&phase, &state),
-            Cursor::RequestEffect => self.request_or_finish(&state),
+            Cursor::RequestEffect => self.request_or_finish(events, &state),
             Cursor::ExecuteEffect {
                 effect_id,
                 seat,
@@ -62,7 +62,7 @@ impl Engine {
                 effect_id,
                 attempt_id,
                 ..
-            } => self.restarted(&effect_id, &attempt_id),
+            } => self.restarted(events, &effect_id, &attempt_id),
             Cursor::Decide { result, .. } => self.decide(&state, result),
             Cursor::Park { reason } => self.park_at_cursor(events, &state, reason),
             Cursor::Stop => self.stop_at_cursor(events),

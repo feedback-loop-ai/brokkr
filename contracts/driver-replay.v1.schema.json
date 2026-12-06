@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/driver-replay.v1.json",
+  "title": "Forge driver replay identity extension v1 (an additive extension of forge-driver/v1)",
+  "description": "Decision 0006's 2026-10-11 addendum (accepted 2026-10-12), ruling 4 (#434): the optional, absent-by-default `idempotency_key` field carried on `start`, `resume`, and `accepted` under `forge-driver/v1`. The engine delivers the effect's stable `idempotency_key` (from `effect/requested`) on every attempt while keeping `attempt_id` distinct per attempt. A driver that supports `driver-replay/v1` (such as the built-in `exec` driver) echoes the exact `idempotency_key` in `accepted` as proof of delivery. The echo alone confers no replay authority: authority comes exclusively from the operator's pinned `replay: \"deduplicates\"` declaration in `run-manifest/v15`. A v1 driver that omits `idempotency_key` from `accepted` never earns replay authority.",
+  "type": "object",
+  "properties": {
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "On `start` and `resume`: the effect's stable identity (`{run_id}:{seq}` from `effect/requested`), identical across retries while `attempt_id` changes. On `accepted`: the driver's byte-exact echo of that identity, proving delivery."
+    }
+  }
+}
