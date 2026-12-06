@@ -1699,6 +1699,7 @@ pub(super) fn drive_flash_ended(
     let pinned = super::super::Pinned {
         binary: &binary,
         extra: &extra,
+        idempotency_key: None,
     };
     turn(pinned, mode, ("prompt", input, bindings), emit)
 }

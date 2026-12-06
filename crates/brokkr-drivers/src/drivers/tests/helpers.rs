@@ -189,6 +189,7 @@ pub(crate) fn launch_ctx<'a>(
         input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     }
 }
 

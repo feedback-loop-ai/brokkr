@@ -323,7 +323,7 @@ fn a_drift_reports_every_moved_witness_in_one_table() {
 fn every_witness_manifest_satisfies_the_v9_contract_it_claims() {
     let root = workspace();
     let schema: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.join("contracts/run-manifest.v14.schema.json")).unwrap(),
+        &std::fs::read(root.join("contracts/run-manifest.v15.schema.json")).unwrap(),
     )
     .unwrap();
     let validator = jsonschema::draft7::new(&schema).unwrap();

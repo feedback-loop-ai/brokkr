@@ -49,6 +49,7 @@ pub(super) fn driven_with(
     let pinned = super::super::super::Pinned {
         binary: &binary,
         extra: &extra,
+        idempotency_key: None,
     };
     let mut rows = Vec::new();
     let turn = drive(
@@ -355,6 +356,7 @@ fn pinned_on<T>(bin: &Path, then: impl FnOnce(super::super::super::Pinned<'_>) -
     then(super::super::super::Pinned {
         binary: &binary,
         extra: &extra,
+        idempotency_key: None,
     })
 }
 

@@ -14,6 +14,7 @@ use std::path::Path;
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::EngineMarker;
 use brokkr_core::realms::Boundary;
+use brokkr_core::replay::ReplayBasis;
 use brokkr_protocol::{AttemptOutcome, AttemptReport, Cleanup};
 use brokkr_store::Store;
 use serde_json::{json, Value};
@@ -114,20 +115,31 @@ impl Engine {
         let events = self.store.load(&self.run_id)?;
         let unproven = Unproven::panel(&reports);
         let carry = selection.carry.as_ref();
-        // One line, as `disposed`'s refusal callsites: the exact-coverage
-        // gate reads a multi-line call's `?` edge as its own region.
+        let beyond_reach = super::effect_replay::panel_partial_side_effect_gap(
+            super::effect_replay::pinned_manifest(&events),
+            seat_name,
+            &reports,
+        );
+        let all_start_failed = reports.iter().all(|(_, r)| failed_to_start(r));
+        let transport_limit_exceeded = reports.iter().any(|(_, r)| r.transport_limit_exceeded);
+        self.active_sites = super::effect_replay::panel_executed_sites(seat_name, &reports);
         let name = bound.deadline.panel_namer(&reports);
         let members = (reports, stamped);
         let mut outcome = outcome_under(&join, carry, members, &record.span, attempt_id)?;
         name(&mut outcome);
         match outcome.outcome() {
             AttemptOutcome::Indeterminate { reason } => {
+                let basis = super::effect_replay::indeterminate_replay_basis(
+                    &unproven,
+                    transport_limit_exceeded,
+                );
                 let mut payload = json!(Indeterminate {
                     effect_id,
                     attempt_id,
                     reason,
                     unproven
                 });
+                super::effect_replay::attach_replay_basis(&mut payload, &basis);
                 record.stamp(&mut payload);
                 let terminal =
                     self.panel_rate_limit_terminal(&events, effect_id, payload, &refused, false);
@@ -138,22 +150,19 @@ impl Engine {
                 )?;
             }
             AttemptOutcome::Failed { error } => {
-                let mut payload = super::payloads::effect_failed(effect_id, attempt_id, &error);
-                // Per member, not per attempt: a member that failed to
-                // start advances its OWN chain index, and a member that
-                // ran does not.
-                start_failure_fields(&mut payload, selection, start_failures);
-                record.stamp(&mut payload);
-                let terminal =
-                    self.panel_rate_limit_terminal(&events, effect_id, payload, &refused, true);
-                self.append(
-                    EventType::EffectFailed,
-                    terminal.payload,
-                    Some(attempt_id.to_string()),
-                )?;
-                if let Some(park) = terminal.park {
-                    self.park(&park)?;
-                }
+                self.conclude_panel_failed(PanelFailure {
+                    effect_id,
+                    attempt_id,
+                    error,
+                    unproven,
+                    beyond_reach,
+                    all_start_failed,
+                    start_failures,
+                    record: &record,
+                    events: &events,
+                    refused: &refused,
+                    selection,
+                })?;
             }
             AttemptOutcome::Succeeded { result } => {
                 // The aggregate is the engine's own record — `result`,
@@ -533,6 +542,8 @@ fn unspawned(error: &str) -> AttemptReport {
         // Nothing ran, so nothing was accepted: the structural
         // fail-to-start predicate holds.
         accepted: false,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
         // No process existed for a watchdog to kill.
         deadline_killed: false,
         usage: None,
@@ -651,5 +662,80 @@ impl super::SitePlan {
             self.context.kinds.declared_transcript_kind().as_ref(),
             root_kind.as_ref(),
         );
+    }
+}
+
+struct PanelFailure<'a> {
+    effect_id: &'a str,
+    attempt_id: &'a str,
+    error: String,
+    unproven: Unproven,
+    beyond_reach: Option<(String, brokkr_core::replay::ReachGap)>,
+    all_start_failed: bool,
+    start_failures: Vec<Option<String>>,
+    record: &'a PanelRecord,
+    events: &'a [brokkr_core::EventEnvelope],
+    refused: &'a [super::cooldown::RefusedMember],
+    selection: &'a Selection,
+}
+
+impl Engine {
+    fn conclude_panel_failed(&mut self, failure: PanelFailure<'_>) -> Result<(), EngineError> {
+        if let Some((member, gap)) = failure.beyond_reach {
+            let reason = format!(
+                "{}; panel member '{member}' reach is not proven to be its worktree ({gap}), \
+                 so automatic retry is refused to avoid repeating external side effects",
+                failure.error
+            );
+            let mut payload = json!(Indeterminate {
+                effect_id: failure.effect_id,
+                attempt_id: failure.attempt_id,
+                reason,
+                unproven: failure.unproven,
+            });
+            super::effect_replay::attach_replay_basis(
+                &mut payload,
+                &ReplayBasis::PartialSideEffectBeyondWorktree { gap },
+            );
+            failure.record.stamp(&mut payload);
+            let terminal = self.panel_rate_limit_terminal(
+                failure.events,
+                failure.effect_id,
+                payload,
+                failure.refused,
+                false,
+            );
+            let attempt = Some(failure.attempt_id.to_string());
+            self.append(EventType::EffectIndeterminate, terminal.payload, attempt)?;
+            return Ok(());
+        }
+        let mut payload =
+            super::payloads::effect_failed(failure.effect_id, failure.attempt_id, &failure.error);
+        let basis = if failure.all_start_failed {
+            ReplayBasis::PreSessionRefusal
+        } else {
+            ReplayBasis::WorktreeOnlyFailure
+        };
+        super::effect_replay::attach_replay_basis(&mut payload, &basis);
+        // Per member, not per attempt: a member that failed to start advances
+        // its OWN chain index, and a member that ran does not.
+        start_failure_fields(&mut payload, failure.selection, failure.start_failures);
+        failure.record.stamp(&mut payload);
+        let terminal = self.panel_rate_limit_terminal(
+            failure.events,
+            failure.effect_id,
+            payload,
+            failure.refused,
+            true,
+        );
+        self.append(
+            EventType::EffectFailed,
+            terminal.payload,
+            Some(failure.attempt_id.to_string()),
+        )?;
+        if let Some(park) = terminal.park {
+            self.park(&park)?;
+        }
+        Ok(())
     }
 }

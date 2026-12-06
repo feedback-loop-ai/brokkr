@@ -55,6 +55,8 @@ pub(crate) enum PromptStageError {
 pub(crate) enum DriverError {
     #[error("exec driver needs a command template after '--'")]
     EmptyExecTemplate,
+    #[error("exec command names `{{idempotency_key}}` but start carried no idempotency_key")]
+    MissingIdempotencyKey,
     #[error(
         "refusing to invoke the agent CLI: the seat's arguments carry '{selector}', which \
          selects, copies or relocates a conversation. The engine decides which session an \
@@ -118,6 +120,7 @@ pub(crate) struct LaunchContext<'a> {
     pub(crate) input: &'a Value,
     pub(crate) session: Option<&'a str>,
     pub(crate) bindings: &'a [secret::BoundSecret],
+    pub(crate) idempotency_key: Option<&'a str>,
 }
 
 /// Mutable execution hooks passed into [`HarnessDriver::execute`] and

@@ -122,11 +122,20 @@ messages! {
             /// present and `true` only under `driver-refusal/v1`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             probe: Option<Probe>,
+            /// Decision 0006's 2026-10-11 addendum, ruling 4 (`driver-replay/v1`):
+            /// the effect's stable identity, carried across retries while
+            /// `attempt_id` stays distinct per attempt.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            idempotency_key: Option<String>,
         },
         Resume {
             effect_id: String,
             attempt_id: String,
             session_ref: String,
+            /// Decision 0006's 2026-10-11 addendum, ruling 4 (`driver-replay/v1`):
+            /// the effect's stable identity, carried on resume alongside `start`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            idempotency_key: Option<String>,
         },
         Cancel {
             effect_id: String,
@@ -150,6 +159,11 @@ messages! {
             attempt_id: String,
             #[serde(default)]
             session_ref: Option<String>,
+            /// Decision 0006's 2026-10-11 addendum, ruling 4 (`driver-replay/v1`):
+            /// the driver's byte-exact echo of the `idempotency_key` delivered
+            /// in `start`, proving delivery. Absent for v1 drivers.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            idempotency_key: Option<String>,
         },
         Checkpoint {
             effect_id: String,

@@ -17,11 +17,13 @@ fn engine_messages() -> Vec<EngineMessage> {
             seat: "seat".into(),
             input: json!({"prompt": "go"}),
             probe: probe(),
+            idempotency_key: None,
         },
         EngineMessage::Resume {
             effect_id: "effect".into(),
             attempt_id: "attempt".into(),
             session_ref: "session".into(),
+            idempotency_key: None,
         },
         EngineMessage::Cancel {
             effect_id: "effect".into(),
@@ -43,6 +45,7 @@ fn driver_messages() -> Vec<DriverMessage> {
             effect_id: "effect".into(),
             attempt_id: "attempt".into(),
             session_ref: Some("session".into()),
+            idempotency_key: None,
         },
         DriverMessage::Checkpoint {
             effect_id: "effect".into(),

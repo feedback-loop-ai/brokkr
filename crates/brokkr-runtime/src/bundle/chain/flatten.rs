@@ -95,6 +95,7 @@ pub(in crate::bundle) fn flatten_chain(
     };
     manifest["chain"] =
         serde_json::to_value(&chain_record).expect("chain manifest record serializes");
+    super::super::replay::pin_manifest(&merged.sites, &mut manifest);
 
     let crew_record = top_crew.map(|top_crew| {
         let base_recipe_digest = base_recipe_digest_of(&manifest, Some(&chain_record));

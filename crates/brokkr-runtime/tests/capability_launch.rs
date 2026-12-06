@@ -4985,7 +4985,7 @@ fn an_ungranted_requirement_refuses_compilation_at_every_site_form() {
 fn every_authority_axis_moves_the_manifest_digest_and_identical_inputs_do_not() {
     let operator = Operator::new();
     let schema: Value = serde_json::from_slice(
-        &std::fs::read(workspace().join("contracts/run-manifest.v14.schema.json")).unwrap(),
+        &std::fs::read(workspace().join("contracts/run-manifest.v15.schema.json")).unwrap(),
     )
     .unwrap();
     let v14 = jsonschema::draft7::new(&schema).unwrap();

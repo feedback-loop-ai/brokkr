@@ -249,8 +249,12 @@ pub(crate) fn run_in(dir: &Path, feature: &str, db: &Path) -> (String, String) {
 /// taken off (#1199).
 pub(crate) fn told_of_last_failure<'s>(db: &Path, run: &str, stderr: &'s str) -> Vec<&'s str> {
     let events = brokkr_store::Store::open(db).unwrap().load(run).unwrap();
-    let failed =
-        (events.iter()).rfind(|event| event.event_type == brokkr_core::EventType::EffectFailed);
+    let failed = (events.iter()).rfind(|event| {
+        matches!(
+            event.event_type,
+            brokkr_core::EventType::EffectFailed | brokkr_core::EventType::EffectIndeterminate
+        )
+    });
     let attempt = failed.expect("a failed attempt").payload["attempt_id"].as_str();
     let prefix = format!("{}: driver stderr: ", attempt.unwrap());
     let told = stderr.lines().filter_map(|line| line.strip_prefix(&prefix));

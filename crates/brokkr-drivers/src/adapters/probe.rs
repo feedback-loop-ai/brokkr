@@ -141,6 +141,7 @@ pub(super) fn report_answer(
                 effect_id: effect_id.clone(),
                 attempt_id: attempt_id.clone(),
                 session_ref: None,
+                idempotency_key: None,
             });
             send(crate::Body::Checkpoint {
                 effect_id: effect_id.clone(),
@@ -198,6 +199,7 @@ pub(super) fn determinate_failure(
         effect_id: effect_id.to_string(),
         attempt_id: attempt_id.to_string(),
         session_ref: None,
+        idempotency_key: None,
     });
     send(crate::Body::Result {
         refusal: None,
@@ -216,6 +218,7 @@ pub(super) fn accept_and_flush(
     send: &mut impl FnMut(crate::Body),
     effect_id: &str,
     attempt_id: &str,
+    idempotency_key: Option<&str>,
     accepted_sent: &mut bool,
     buffered: &mut Vec<(Step, Value)>,
 ) {
@@ -227,6 +230,7 @@ pub(super) fn accept_and_flush(
         effect_id: effect_id.to_string(),
         attempt_id: attempt_id.to_string(),
         session_ref: None,
+        idempotency_key: idempotency_key.map(str::to_string),
     });
     for (_, row) in buffered.drain(..) {
         send(crate::Body::Checkpoint {
@@ -263,3 +267,12 @@ pub(crate) fn fold_capturing<T>(
 
 #[cfg(test)]
 mod tests;
+
+/// Extract the `idempotency_key` to echo in `accepted` (`driver-replay/v1`,
+/// decision 0006's 2026-10-11 addendum, ruling 4). Only the built-in `exec`
+/// driver echoes it; model harnesses never claim delivery.
+pub(super) fn echo_idempotency_key(kind: AdapterKind, start: &Value) -> Option<&str> {
+    (kind == AdapterKind::Exec)
+        .then(|| start.get("idempotency_key").and_then(Value::as_str))
+        .flatten()
+}

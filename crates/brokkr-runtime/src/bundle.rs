@@ -59,6 +59,7 @@ mod pinned_refusal;
 use pinned_refusal::PinnedScriptRefusal;
 mod pins;
 mod reference;
+mod replay;
 mod route_credential;
 pub use route_credential::RouteCredentialSite;
 mod route_policy;
@@ -429,6 +430,9 @@ pub type DriverDigests = Map<String, Value>;
 pub struct SiteFacts {
     pub inline_resume: Option<Value>,
     pub pin_drivers: Option<DriverDigests>,
+    /// Operator-declared replay mode for this site (`none` unless a single-body
+    /// `exec` site declared `deduplicates`, decision 0006 2026-10-11 addendum).
+    pub replay: brokkr_core::replay::ReplayMode,
     pub hands: HandsState,
     pub record: Option<Value>,
     pub driver: Option<DriverDigests>,
@@ -1086,7 +1090,7 @@ impl Bundle {
         )?;
         let folder = resolved.pin_folder(&mut manifest);
         resolved.check_leaf(manifest["files"].as_object().expect("manifest files"))?;
-        let crew_record = crew::bind::pin_crew_manifest(crew.as_ref(), &mut manifest);
+        let crew_record = assemble::pin_extensions(crew.as_ref(), &sites, &mut manifest);
         let charters = assemble::charter_pins(&sites);
         Ok(Bundle {
             declared_kinds,

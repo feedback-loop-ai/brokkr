@@ -313,15 +313,17 @@ impl Engine {
     /// of U8e2's first run, J1 of its second; decision 0029).
     pub(in crate::engine) fn restarted(
         &mut self,
+        events: &[EventEnvelope],
         effect: &str,
         attempt: &str,
     ) -> Result<(), EngineError> {
         let adoption = self.readopted(attempt).map_err(Unreleased::standing)?;
         let Some((held, drivers)) = adoption else {
-            return self.ended_restarted([effect, attempt], &[]);
+            return self.ended_restarted(events, [effect, attempt], &[], &[]);
         };
         self.held = Some(held);
         let mut tallies = Vec::with_capacity(drivers.len());
+        let sites: Vec<String> = drivers.iter().map(|driver| driver.site.clone()).collect();
         for driver in &drivers {
             let Some(begun) = &driver.begun else {
                 continue;
@@ -329,31 +331,35 @@ impl Engine {
             let pinned = Brokers::Pinned(&driver.site);
             tallies.push(self.tally([effect, attempt], pinned, begun, |_| {})?);
         }
-        let ran = self.ended_restarted([effect, attempt], &tallies);
+        let ran = self.ended_restarted(events, [effect, attempt], &tallies, &sites);
         self.settle(attempt, ran)
     }
 
     /// The attempt `ids` names, which a restarted engine found in flight,
     /// journaled as its drivers' `tallies` leave it ([`restarted`]):
     /// indeterminate, saying why its completion cannot be established, or
-    /// failed by the cause its calls fail it with.
+    /// failed by the cause its calls fail it with when every executed site is
+    /// proven worktree-only (proposed decision 0140).
     fn ended_restarted(
         &mut self,
+        events: &[EventEnvelope],
         [effect, attempt]: [&str; 2],
         tallies: &[Tally],
+        sites: &[String],
     ) -> Result<(), EngineError> {
         let (event, _, said) = restarted(tallies);
-        let ended = match event {
-            EventType::EffectFailed => {
-                crate::engine::payloads::into_value(&crate::engine::payloads::EffectFailedPayload {
-                    effect_id: effect,
-                    attempt_id: attempt,
-                    error: &said,
-                })
-            }
-            _ => crate::engine::payloads::into_value(
-                &crate::engine::payloads::EffectIndeterminatePayload::new(effect, attempt, &said),
-            ),
+        let (event, ended) = if event == EventType::EffectFailed {
+            crate::engine::effect_replay::restarted_failure_terminal(
+                events,
+                sites,
+                [effect, attempt],
+                said,
+            )
+        } else {
+            (
+                event,
+                crate::engine::payloads::effect_indeterminate(effect, attempt, &said),
+            )
         };
         self.append(event, ended, Some(attempt.to_string()))
             .map(drop)

@@ -644,6 +644,10 @@ pub(super) struct FakeDriverArgs {
     /// reached the composed command and nothing further.
     #[arg(long)]
     pub(super) effort: Option<String>,
+    /// Accepted when a boxed-hands fake adapter expands `{hands_mcp_json}`
+    /// into its workspace fragment for hermetic worktree-reach proofs.
+    #[arg(long, hide = true)]
+    pub(super) mcp_config: Option<String>,
 }
 
 #[derive(clap::Subcommand)]

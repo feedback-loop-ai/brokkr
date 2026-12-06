@@ -350,8 +350,14 @@ fn a_refusal_before_the_session_still_descends_within_its_bound() {
 #[test]
 fn a_mid_session_failure_does_not_fall_back() {
     let ws = Workspace::new();
-    ws.write("adapters/fake.json", ws.fake_adapter("fake", "second"));
-    ws.write("adapters/other.json", ws.fake_adapter("other", "third"));
+    for (prov, model) in [("fake", "second"), ("other", "third")] {
+        let mut a = ws.fake_adapter(prov, model);
+        a["hands"] = json!({"workspace": ["--mcp-config", "{hands_mcp_json}"]});
+        ws.write(
+            &format!("adapters/{prov}.json"),
+            crate::fake_office::measured(a),
+        );
+    }
     ws.script(json!({"seats": {
         "implement": [
             {"behavior": "fail", "error": "quota wall at turn forty"},
@@ -364,11 +370,41 @@ fn a_mid_session_failure_does_not_fall_back() {
         json!(["second", "third"]),
         Some(json!({"max_attempts": 2, "timeout_seconds": 60})),
     );
+    let mut worker: Value = serde_json::from_str(
+        &std::fs::read_to_string(ws.dir.path().join("agents/worker.json")).unwrap(),
+    )
+    .unwrap();
+    worker["hands"] = json!({"kind": "workspace", "network": false});
+    ws.write("agents/worker.json", worker);
     ws.bundle(json!({
         "implement": {"results": ["complete"], "agent": "worker"},
         "review": ws.inline_review(),
     }));
-    let run_id = ws.run();
+    let beside = tempfile::tempdir().unwrap();
+    let (bundle, db) = (ws.path().join("bundle"), ws.db());
+    let out = crate::engine::brokkr_in(
+        ws.path(),
+        &[
+            "run",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--feature",
+            "fallback",
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    )
+    .env("HOME", crate::engine::home_in(beside.path()))
+    .env("TMPDIR", beside.path())
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let run_id = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("run started: "))
+        .unwrap_or_else(|| panic!("run id on stderr: {stderr}"))
+        .trim()
+        .to_string();
     let events = ws.events(&run_id);
 
     let attempts: Vec<&Value> = of_type(&events, "effect/started")

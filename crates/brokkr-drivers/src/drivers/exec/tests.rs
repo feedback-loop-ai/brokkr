@@ -144,12 +144,13 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
         input: &input,
         session: None,
         bindings: &bindings,
+        idempotency_key: None,
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     assert!(plan.needs_prompt_file);
     assert_eq!(plan.state_argv, None);
     assert_eq!(
-        plan.resolve_command(ctx.workdir, "/tmp/staged-prompt.md", ctx.bindings),
+        plan.resolve_command(ctx.workdir, "/tmp/staged-prompt.md", ctx.bindings, None),
         vec![
             "bash".to_string(),
             "./scripts/verify-seat.sh".to_string(),
@@ -174,7 +175,7 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
     let inline_plan = ExecDriver.plan_launch(&inline_ctx, false).unwrap();
     assert!(!inline_plan.needs_prompt_file);
     assert_eq!(
-        inline_plan.resolve_command(inline_ctx.workdir, "", inline_ctx.bindings),
+        inline_plan.resolve_command(inline_ctx.workdir, "", inline_ctx.bindings, None),
         vec![
             "bash".to_string(),
             "-c".to_string(),
@@ -194,6 +195,21 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
         empty_err.to_string(),
         "exec driver needs a command template after '--'"
     );
+
+    // Template naming `{idempotency_key}` without an attempt key refuses loudly.
+    let key_template = ["echo".to_string(), "{idempotency_key}".to_string()];
+    let key_seat = SeatArgv::parse_for(AdapterKind::Exec, &key_template);
+    let key_ctx = LaunchContext {
+        seat: &key_seat,
+        ..ctx
+    };
+    let key_err = ExecDriver.plan_launch(&key_ctx, false).unwrap_err();
+    assert!(matches!(key_err, DriverError::MissingIdempotencyKey));
+    let ok_ctx = LaunchContext {
+        idempotency_key: Some("run-1:3"),
+        ..key_ctx
+    };
+    assert!(ExecDriver.plan_launch(&ok_ctx, false).is_ok());
 }
 
 #[test]
@@ -212,6 +228,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let mut emitted = Vec::new();
     let mut probe = ProbeAnswer::new(false);
@@ -305,6 +322,7 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     let with_stderr =
@@ -370,6 +388,7 @@ fn exec_driver_preserves_caller_tmpdir_on_verify_phase() {
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     let (inv, _) =

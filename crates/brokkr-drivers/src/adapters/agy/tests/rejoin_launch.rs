@@ -1277,6 +1277,7 @@ fn f2_workspace_admission_runs_after_restore_before_spawn() {
     let pinned = crate::adapters::Pinned {
         binary: bin.to_str().unwrap(),
         extra: &["--model".into(), FLASH.into()],
+        idempotency_key: None,
     };
     let res = super::super::turn_with(
         pinned,

@@ -12,6 +12,7 @@ use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::HandsSpec;
 use serde_json::{Map, Value};
 
+use super::replay::{self, ReplaySiteContext};
 use super::site_form::{classify, CaseShape, MemberShape, SeatShape, CASE, MEMBER, SEAT};
 use super::{
     built_in_model_driver, command_parts, enforce_model_policy, parse_class, parse_command,
@@ -134,6 +135,7 @@ impl<'a> SiteCompiler<'a> {
             self.agents.adapters()?;
         }
         let shape = super::crew::bind::check_seat_binding(self.crew.as_mut(), phase, shape)?;
+        refuse_non_inline_replay(phase, raw, shape)?;
         match shape {
             SeatShape::Agent => {
                 let (agent_seat, body) = self.parse_agent_seat(at, phase, raw)?;
@@ -180,9 +182,13 @@ impl<'a> SiteCompiler<'a> {
         raw: &Value,
     ) -> Result<SeatBody, CompileError> {
         let written = self.inline_written(at, phase, raw, true)?;
+        let role_path = parse_role(at.dir, phase, raw, self.charters, &mut self.sites)?;
+        let command = parse_command((self.engine, at.dir), phase, raw, at.secrets)?;
+        let mode = replay::validate_inline_single(phase, raw, &command)?;
+        self.sites.entry(phase.to_string()).or_default().replay = mode;
         Ok(SeatBody::Invocation(Invocation::Single {
-            role_path: parse_role(at.dir, phase, raw, self.charters, &mut self.sites)?,
-            command: parse_command((self.engine, at.dir), phase, raw, at.secrets)?,
+            role_path,
+            command,
             candidates: Vec::new(),
             written,
             class: parse_class(phase, raw)?,
@@ -226,8 +232,12 @@ impl<'a> SiteCompiler<'a> {
         let shape = classify(what, raw, &CASE)?;
         let shape = super::crew::bind::check_case_binding(self.crew.as_mut(), what, shape)?;
         match shape {
-            CaseShape::Agent => self.parse_agent_case(at, what, raw),
+            CaseShape::Agent => {
+                replay::refuse_deduplicates(what, raw, ReplaySiteContext::Agent)?;
+                self.parse_agent_case(at, what, raw)
+            }
             CaseShape::Panel => {
+                replay::refuse_deduplicates(what, raw, ReplaySiteContext::Panel)?;
                 let (members, aggregate) = self.parse_panel(at, what, raw)?;
                 refuse_class_without_a_driver(what, raw)?;
                 Ok(SeatBody::Invocation(Invocation::Panel {
@@ -236,6 +246,7 @@ impl<'a> SiteCompiler<'a> {
                 }))
             }
             CaseShape::Sequence => {
+                replay::refuse_deduplicates(what, raw, ReplaySiteContext::Sequence)?;
                 // Its steps say its fact: a_selected_sequence_holds_no_dialect_step.
                 let (steps, _) = parse_sequence(self, at, what, raw)?;
                 refuse_class_without_a_driver(what, raw)?;
@@ -273,9 +284,13 @@ impl<'a> SiteCompiler<'a> {
     ) -> Result<SeatBody, CompileError> {
         let written = self.inline_written(at, what, raw, false)?;
         let class = self.judge(at, what, raw, &[], None)?;
+        let role_path = parse_role(at.dir, what, raw, self.charters, &mut self.sites)?;
+        let command = parse_command((self.engine, at.dir), what, raw, at.secrets)?;
+        let mode = replay::validate_inline_single(what, raw, &command)?;
+        self.sites.entry(what.to_string()).or_default().replay = mode;
         Ok(SeatBody::Invocation(Invocation::Single {
-            role_path: parse_role(at.dir, what, raw, self.charters, &mut self.sites)?,
-            command: parse_command((self.engine, at.dir), what, raw, at.secrets)?,
+            role_path,
+            command,
             candidates: Vec::new(),
             written,
             class,
@@ -346,6 +361,7 @@ impl<'a> SiteCompiler<'a> {
     ) -> Result<PanelMember, CompileError> {
         let site = format!("{what}:{name}");
         let shape = classify(&site, raw, &MEMBER)?;
+        replay::refuse_deduplicates(&site, raw, ReplaySiteContext::Panel)?;
         let shape = super::crew::bind::check_member_binding(self.crew.as_mut(), &site, shape)?;
         let (role_path, command, candidates, agent_hands, written, declared) = match shape {
             MemberShape::Inline => {
@@ -568,6 +584,21 @@ fn refuse_results_beyond_agent(
             ceiling.join(", ")
         ))),
     }
+}
+
+fn refuse_non_inline_replay(
+    phase: &str,
+    raw: &Value,
+    shape: SeatShape,
+) -> Result<(), CompileError> {
+    let context = match shape {
+        SeatShape::Agent => ReplaySiteContext::Agent,
+        SeatShape::Panel => ReplaySiteContext::Panel,
+        SeatShape::Sequence => ReplaySiteContext::Sequence,
+        SeatShape::Select => ReplaySiteContext::Select,
+        SeatShape::Inline => return Ok(()),
+    };
+    replay::refuse_deduplicates(phase, raw, context)
 }
 
 #[cfg(test)]

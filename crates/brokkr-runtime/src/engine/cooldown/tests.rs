@@ -81,6 +81,19 @@ fn started(dir: &Path, body: SeatBody, limits: Limits) -> Engine {
 /// A seat with the limits this test needs, whose worktree is `tree` under
 /// `dir`, over `dir`'s one journal: two runs in two worktrees share it.
 fn started_in(dir: &Path, tree: &str, body: SeatBody, limits: Limits) -> Engine {
+    started_with_reach(dir, tree, body, limits, &[])
+}
+
+/// [`started_in`], additionally pinning worktree-only reach for `sites` so
+/// mixed-panel and multi-step retry tests prove confinement for executed sites
+/// (proposed decision 0140).
+fn started_with_reach(
+    dir: &Path,
+    tree: &str,
+    body: SeatBody,
+    limits: Limits,
+    sites: &[&str],
+) -> Engine {
     std::fs::create_dir_all(dir.join(tree)).unwrap();
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
     let mut compiled = bundle(dir, body);
@@ -90,7 +103,27 @@ fn started_in(dir: &Path, tree: &str, body: SeatBody, limits: Limits) -> Engine 
     // the production pass and claim can judge its journal (fix round
     // 0106b1r5, M1).
     compiled.manifest["capabilities"] = json!({"sites": {}});
-    Engine::start(store, compiled, "Feature", Some(dir.join(tree))).unwrap()
+    if !sites.is_empty() {
+        crate::engine::effect_replay::tests::pin_worktree_reach(&mut compiled.manifest, sites);
+        let spec = HandsSpec {
+            network: false,
+            binds: Vec::new(),
+            max_cpus: None,
+        };
+        for site in sites {
+            compiled.hands.insert((*site).to_string(), spec.clone());
+            compiled.sites.entry((*site).to_string()).or_default().hands =
+                crate::bundle::HandsState::Hands(spec.clone());
+        }
+    }
+    let mut engine = Engine::start(store, compiled, "Feature", Some(dir.join(tree))).unwrap();
+    if !sites.is_empty() {
+        let home = dir.canonicalize().unwrap().join("seat-home");
+        std::fs::create_dir_all(&home).unwrap();
+        crate::engine::seat_tree::HOME.set(Some(home));
+        engine.boundary = brokkr_core::realms::Boundary::Namespace;
+    }
+    engine
 }
 
 /// A single-seat engine over the unused command, with `attempts` allowed:
@@ -1800,6 +1833,8 @@ fn report(
         checkpoints,
         stderr: String::new(),
         accepted: true,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
         deadline_killed: false,
         usage: None,
     }

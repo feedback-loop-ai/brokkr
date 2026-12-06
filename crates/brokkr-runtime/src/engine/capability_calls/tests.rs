@@ -109,6 +109,7 @@ fn driver_calls(harness: &Harness, bound: bool) -> Vec<Value> {
                 "allowed_results":["complete"], "feature":"f", "phase":"work",
                 "role_path":"/dev/null", "secrets":names, "secrets_file":store,
             }),
+            idempotency_key: None,
         },
     ]
     .map(|body| serde_json::to_string(&Message::new(body)).unwrap() + "\n")

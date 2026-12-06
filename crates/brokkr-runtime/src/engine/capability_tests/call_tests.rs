@@ -111,7 +111,7 @@ fn in_flight() -> (tempfile::TempDir, Engine, String) {
         .enter_phase("work", &state(None, Cursor::Start))
         .unwrap();
     engine
-        .request_or_finish(&state(Some("work"), Cursor::RequestEffect))
+        .request_or_finish(&[], &state(Some("work"), Cursor::RequestEffect))
         .unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
     let effect = events.last().unwrap().payload["effect_id"].clone();

@@ -221,6 +221,7 @@ pub(super) fn step_body(
         raw: step_raw,
         ..
     } = step;
+    super::replay::refuse_deduplicates(what, step_raw, super::replay::ReplaySiteContext::Sequence)?;
     let shape = super::crew::bind::check_step_binding(compiler.crew.as_mut(), what, shape)?;
     let mut agent_hands = None;
     let body = match shape {

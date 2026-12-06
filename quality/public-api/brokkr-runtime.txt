@@ -1333,6 +1333,7 @@ pub brokkr_runtime::bundle::SiteFacts::inline_template: core::option::Option<bro
 pub brokkr_runtime::bundle::SiteFacts::local: core::option::Option<brokkr_runtime::agents::LocalTools>
 pub brokkr_runtime::bundle::SiteFacts::pin_drivers: core::option::Option<brokkr_runtime::bundle::DriverDigests>
 pub brokkr_runtime::bundle::SiteFacts::record: core::option::Option<serde_json::value::Value>
+pub brokkr_runtime::bundle::SiteFacts::replay: brokkr_core::replay::ReplayMode
 impl brokkr_runtime::bundle::SiteFacts
 pub fn brokkr_runtime::bundle::SiteFacts::hands_spec(&self) -> core::option::Option<&brokkr_protocol::hands_data::spec::HandsSpec>
 pub fn brokkr_runtime::bundle::SiteFacts::inline_serving(&self) -> core::option::Option<brokkr_runtime::agents::ServingInputs>

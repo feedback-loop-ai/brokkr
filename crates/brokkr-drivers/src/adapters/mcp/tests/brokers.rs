@@ -135,6 +135,7 @@ fn a_brokered_start_confines_its_driver_first_and_refuses_where_it_cannot() {
             attempt_id: "a".into(),
             seat: "work".into(),
             input,
+            idempotency_key: None,
         });
         let mut output = Vec::new();
         let frames = format!("{hello}\n{start}\n");
@@ -552,6 +553,7 @@ fn attempt(holdings: &[Holding<'_>], session: Option<&str>) -> Vec<String> {
     let pinned = Pinned {
         binary: &bin,
         extra: &extra,
+        idempotency_key: None,
     };
     let (prompt, emit) = ("prompt", &mut |_: &crate::adapters::Emitted| {});
     let claude = AdapterKind::Claude;

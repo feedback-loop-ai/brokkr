@@ -30,15 +30,18 @@ pub(crate) struct ExecPlan {
 }
 
 impl ExecPlan {
-    /// Resolve `{workdir}`, `{prompt_file}`, and `{{secret:NAME}}` across the
-    /// validated template into the outgoing argv through [`ArgvBuilder`].
+    /// Resolve `{workdir}`, `{prompt_file}`, `{idempotency_key}`, and
+    /// `{{secret:NAME}}` across the validated template into the outgoing argv
+    /// through [`ArgvBuilder`].
     pub(crate) fn resolve_command(
         &self,
         workdir: &str,
         prompt_path: &str,
         bindings: &[secret::BoundSecret],
+        idempotency_key: Option<&str>,
     ) -> Vec<String> {
-        let resolve = |part: &str| resolve_exec_part(part, workdir, prompt_path, bindings);
+        let resolve =
+            |part: &str| resolve_exec_part(part, workdir, prompt_path, bindings, idempotency_key);
         ArgvBuilder::new(resolve(&self.program))
             .args(self.args.iter().map(|part| resolve(part)))
             .build()
@@ -77,6 +80,13 @@ impl HarnessDriver for ExecDriver {
             return Err(DriverError::EmptyExecTemplate);
         };
         let needs_prompt_file = template.iter().any(|part| part.contains("{prompt_file}"));
+        if template
+            .iter()
+            .any(|part| part.contains(brokkr_core::replay::IDEMPOTENCY_KEY_PLACEHOLDER))
+            && ctx.idempotency_key.is_none()
+        {
+            return Err(DriverError::MissingIdempotencyKey);
+        }
         let state_argv = ctx
             .input
             .pointer("/dialect_exec/state")
@@ -118,7 +128,8 @@ impl HarnessDriver for ExecDriver {
             .as_ref()
             .map(|file| file.path().to_string_lossy().into_owned())
             .unwrap_or_default();
-        let command = plan.resolve_command(ctx.workdir, &prompt_path, ctx.bindings);
+        let command =
+            plan.resolve_command(ctx.workdir, &prompt_path, ctx.bindings, ctx.idempotency_key);
         let stdin = prompt_file.is_none().then_some(ctx.prompt);
         let out = run_cli(&command, stdin, ctx.workdir, ctx.bindings)
             .map_err(DriverError::ExecCommand)?;
@@ -195,10 +206,14 @@ pub(crate) fn resolve_exec_part(
     workdir: &str,
     prompt_path: &str,
     bindings: &[secret::BoundSecret],
+    idempotency_key: Option<&str>,
 ) -> String {
     let mut part = part
         .replace("{workdir}", workdir)
         .replace("{prompt_file}", prompt_path);
+    if let Some(key) = idempotency_key {
+        part = part.replace(brokkr_core::replay::IDEMPOTENCY_KEY_PLACEHOLDER, key);
+    }
     for binding in bindings {
         part = part.replace(
             &format!("{{{{secret:{}}}}}", binding.name()),

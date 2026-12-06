@@ -182,6 +182,7 @@ fn handshake_and_eof_defects_fail_closed() {
                 effect_id: "effect".into(),
                 attempt_id: "attempt".into(),
                 session_ref: None,
+                idempotency_key: None
             })
         ),
     ] {
@@ -206,6 +207,7 @@ fn handshake_and_eof_defects_fail_closed() {
             effect_id: "effect".into(),
             attempt_id: "attempt".into(),
             session_ref: Some("session".into()),
+            idempotency_key: None
         })
     );
     assert!(matches!(
@@ -227,6 +229,7 @@ fn attempt_loop_refuses_foreign_and_malformed_terminal_messages() {
                 effect_id: "foreign".into(),
                 attempt_id: "attempt".into(),
                 session_ref: None,
+                idempotency_key: None,
             },
             format!("driver accepted a different effect: {held}"),
         ),
@@ -460,6 +463,7 @@ fn a_refused_driver_field_is_never_copied_into_the_outcome() {
                 effect_id: MARKER.into(),
                 attempt_id: "attempt".into(),
                 session_ref: None,
+                idempotency_key: None,
             },
         ),
         foreign(
@@ -757,6 +761,7 @@ fn accepted() -> String {
         effect_id: "effect".into(),
         attempt_id: "attempt".into(),
         session_ref: None,
+        idempotency_key: None,
     })
 }
 
@@ -1192,6 +1197,8 @@ fn an_unresolved_cleanup_is_acted_on_as_indeterminate() {
         checkpoints: Vec::new(),
         stderr: String::new(),
         accepted: true,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
         deadline_killed: false,
         usage: None,
     };

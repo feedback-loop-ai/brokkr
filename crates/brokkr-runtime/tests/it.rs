@@ -30,6 +30,7 @@ mod chains;
 mod crews;
 mod crucible_review_sequence;
 mod dispatch_seam;
+mod effect_replay_safety;
 mod fenced_commands;
 mod frozen_contracts;
 mod gpt_flash_shape;

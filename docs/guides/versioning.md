@@ -47,7 +47,7 @@ the README's contributing section:
 Three things follow, and all three are enforced rather than trusted:
 
 1. **New version files sit beside the old ones.** `contracts/` today
-   contains separately numbered `run-manifest.v1` through `.v14` files.
+   contains separately numbered `run-manifest.v1` through `.v15` files.
    A later version does not replace or edit the earlier versions.
 2. **A version cannot quietly widen.** Schemas set
    `additionalProperties: false` and the loaders refuse unknown fields.
@@ -86,7 +86,7 @@ at `event_schema: 1` is listed in the lifecycle table below.
 There are **two** manifest lineages, not one line, and conflating them
 is the mistake to avoid.
 
-**The local lineage: `run-manifest.v1` → `v3` → `v4` → `v5` → `v6` → `v7` → `v8` → `v9` → `v10` → `v11` → `v12` → `v13` → `v14`.**
+**The local lineage: `run-manifest.v1` → `v3` → `v4` → `v5` → `v6` → `v7` → `v8` → `v9` → `v10` → `v11` → `v12` → `v13` → `v14` → `v15`.**
 
 - `v3` is `v1`'s bytes plus one optional `agents` property (decision
   0016), absent when no seat references an agent — so every
@@ -184,7 +184,8 @@ ruling 3).
 | `run-manifest/v11` | `contracts/run-manifest.v11.schema.json` | journal | 0065 | none | none | record | | |
 | `run-manifest/v12` | `contracts/run-manifest.v12.schema.json` | journal | 0065 | none | none | record | | |
 | `run-manifest/v13` | `contracts/run-manifest.v13.schema.json` | journal | operator ruling 2026-10-10 (#430, PR #621), enacted, pending acceptance | none | none | record | | |
-| `run-manifest/v14` | `contracts/run-manifest.v14.schema.json` | journal | 0095 | engine crates/brokkr-runtime/src/engine/start.rs | load brokkr_core::dispatch::bundle_manifest_from_run | current | | |
+| `run-manifest/v14` | `contracts/run-manifest.v14.schema.json` | journal | 0095 | none | none | record | | |
+| `run-manifest/v15` | `contracts/run-manifest.v15.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/start.rs | load brokkr_core::dispatch::bundle_manifest_from_run | current | | |
 | `forge-run-manifest/v2` | `contracts/run-manifest.v2.schema.json` | journal | no decision (PR #28), enacted, pending acceptance | Looper | label brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2 | current | | |
 | `seat-record/v1` | `contracts/seat-record.v1.schema.json` | journal | 0034 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.7 | 0.17 |
 | `seat-record/v2` | `contracts/seat-record.v2.schema.json` | journal | 0035 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.17 |
@@ -211,10 +212,12 @@ ruling 3).
 | `event-envelope/v1` | `contracts/event-envelope.v1.schema.json` | journal | 0003 | engine crates/brokkr-core/src/envelope.rs | load brokkr_core::envelope::verify_chain | current | | |
 | `forge-driver/v1` | `contracts/driver-protocol.v1.schema.json` | input | 0003 | drivers | label brokkr_protocol::PROTO | current | | decision |
 | `driver-refusal/v1` | `contracts/driver-refusal.v1.schema.json` | input | 0103 | drivers | label brokkr_protocol::DRIVER_REFUSAL_SCHEMA | current | | decision |
+| `driver-replay/v1` | `contracts/driver-replay.v1.schema.json` | input | 0006 (2026-10-11 addendum) | drivers | label brokkr_protocol::DRIVER_REPLAY_SCHEMA | current | | decision |
 | `forge-dispatch/v2` | `contracts/dispatch-envelope.v2.schema.json` | input | no decision (PR #28), enacted, pending acceptance | Looper | label brokkr_core::dispatch::DISPATCH_SCHEMA_V2 | current | | decision |
 | `effect-provenance/v1` | `contracts/effect-provenance.v1.schema.json` | journal | 0016 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::row::Seats::note | current | | |
 | `effect-boundary/v1` | `contracts/effect-boundary.v1.schema.json` | journal | 0046 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::boundary_entries | current | | |
 | `effect-cleanup/v1` | `contracts/effect-cleanup.v1.schema.json` | journal | 0006 (2026-09-27 addendum), enacted, pending acceptance | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
+| `effect-replay/v1` | `contracts/effect-replay.v1.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/effect_replay.rs | load brokkr_core::replay::ReplayBasis::read | current | | |
 | `phase-entered-head/v1` | `contracts/phase-entered-head.v1.schema.json` | journal | 0039 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::payload::PhaseEntered::read | current | | |
 | `phase-entered-case/v1` | `contracts/phase-entered-case.v1.schema.json` | journal | 0041 | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
 | `operator-ending/v1` | `contracts/operator-ending.v1.schema.json` | journal | 0064 | operator | load brokkr_core::ending::operator_ending | current | | |

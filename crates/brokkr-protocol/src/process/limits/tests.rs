@@ -306,6 +306,7 @@ fn a_refused_line_outranks_a_protocol_violation_read_before_it() {
         effect_id: "other".into(),
         attempt_id: "attempt".into(),
         session_ref: None,
+        idempotency_key: None,
     });
     let driver = Driver::playing(vec![foreign, vec![b'x'; 513]]);
 

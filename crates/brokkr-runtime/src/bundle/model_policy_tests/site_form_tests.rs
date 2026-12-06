@@ -22,7 +22,7 @@ fn each_site_meets_its_own_form() {
         (
             panel(body()),
             "bundle: seat 'work:a' has unknown key 'panel'; known: class, agent, role, driver, \
-             hands, capabilities, tools. The site vocabulary is closed because a declaration \
+             hands, capabilities, tools, replay. The site vocabulary is closed because a declaration \
              this compiler cannot see is a declaration that was never made — a misspelled \
              'class' would leave a gate reading as work (decision 0021 ruling 1)",
         ),

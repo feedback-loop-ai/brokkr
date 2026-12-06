@@ -38,16 +38,20 @@ pub(super) fn quiet_command(
 /// A store and an engine sharing one journal file, the engine started
 /// and its `run/started` landed — the state the production engine was in
 /// when it met the lock.
-fn started(dir: &Path) -> Engine {
+fn started_with(dir: &Path, compiled: Bundle) -> Engine {
     std::fs::create_dir_all(dir.join("work")).unwrap();
     let store = Store::open(&dir.join("realm.db")).unwrap();
     Engine::start(
         store,
-        bundle(dir, single_body(vec!["missing-driver".into()])),
+        compiled,
         "Feature: contention",
         Some(dir.join("work")),
     )
     .unwrap()
+}
+
+fn started(dir: &Path) -> Engine {
+    started_with(dir, bundle(dir, single_body(vec!["missing-driver".into()])))
 }
 
 /// The contention the store hands up, built without having to lose a
@@ -320,7 +324,10 @@ fn a_refusal_and_a_defect_both_pass_through_untouched() {
 /// A started engine walked to `EffectInFlight`: its attempt is open and
 /// its checkpoints would stream in now.
 pub(super) fn in_flight(dir: &Path) -> Engine {
-    let mut engine = started(dir);
+    in_flight_engine(started(dir))
+}
+
+fn in_flight_engine(mut engine: Engine) -> Engine {
     let run_id = engine.run_id.clone();
     for (event_type, payload) in [
         (EventType::PhaseEntered, json!({"phase": "work"})),
@@ -1229,7 +1236,12 @@ fn failing_with_cap(dir: &Path, max_attempts: u64) -> (Engine, super::tests::dri
     let mut command = super::tests::driver_command("effect-1", "attempt-1", failed);
     command[2] = format!("printf '%s\n' '{FAILURE_STDERR}' >&2; {}", command[2]);
     let patience = std::time::Duration::from_millis(25);
-    let mut engine = driving(dir, single_body(command), patience);
+    let compiled = super::effect_replay::tests::with_worktree_reach(
+        seating_within(dir, single_body(command), UNHURRIED_SECONDS),
+        &["work"],
+    );
+    let mut engine = started_with(dir, compiled);
+    engine.store.set_patience(patience).unwrap();
     engine
         .bundle
         .seats
@@ -1238,13 +1250,7 @@ fn failing_with_cap(dir: &Path, max_attempts: u64) -> (Engine, super::tests::dri
         .limits
         .max_attempts = max_attempts;
     engine.drive_once().unwrap();
-    let mut request = super::tests::requested(&engine, "effect-1").payload;
-    request["phase"] = json!("work");
-    request["seat"] = json!("work");
-    request["idempotency_key"] = json!("work:test");
-    engine
-        .append(EventType::EffectRequested, request, None)
-        .unwrap();
+    super::effect_replay::tests::request_work_effect(&mut engine, "effect-1");
     let watch = super::tests::driver_stderr::Watch::on_db(dir.join("realm.db"), &mut engine);
     (engine, watch)
 }
@@ -1626,7 +1632,17 @@ fn held_success(attempt_id: &str, result: Value) -> checkpoints::HeldOutcome {
         payload: json!({"effect_id": "effect-1", "attempt_id": attempt_id, "result": result}),
         attempt_id: Some(attempt_id.into()),
         stderr: None,
+        executed_sites: Vec::new(),
     }
+}
+
+fn land_refused_held(mut engine: Engine, held: checkpoints::HeldOutcome) -> EventEnvelope {
+    engine.held_outcome = Some(held);
+    let end = engine
+        .lawful_end_under_contention(contended("append"))
+        .expect("a refusal of a held result is an outcome, not an error");
+    assert!(end.is_none(), "the drive ended instead of going on");
+    engine.store.load(&engine.run_id).unwrap().pop().unwrap()
 }
 
 /// A held result the seat-record fence refuses once the lock lets go is
@@ -1635,14 +1651,7 @@ fn held_success(attempt_id: &str, result: Value) -> checkpoints::HeldOutcome {
 #[test]
 fn a_held_result_the_fence_refuses_settles_the_attempt_indeterminate() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = in_flight(dir.path());
-    engine.held_outcome = Some(held_success("attempt-1", json!({})));
-    let end = engine
-        .lawful_end_under_contention(contended("append"))
-        .expect("a refusal of a held result is an outcome, not an error");
-    assert!(end.is_none(), "the drive ended instead of going on");
-    let events = engine.store.load(&engine.run_id).unwrap();
-    let last = events.last().unwrap();
+    let last = land_refused_held(in_flight(dir.path()), held_success("attempt-1", json!({})));
     assert_eq!(
         (last.event_type, &last.payload),
         (
@@ -1652,9 +1661,181 @@ fn a_held_result_the_fence_refuses_settles_the_attempt_indeterminate() {
                 "attempt_id": "attempt-1",
                 "reason": "the journal refused the result a peer's lock had held back: seat \
                            record at journal seq 5 violates contracts/seat-record.v8.schema.json \
-                           at /",
+                           at /; seat reach is not proven to be its worktree (seat has no boxed \
+                           hands in the pinned manifest), so automatic retry is refused to avoid \
+                           repeating external side effects",
+                "replay": {
+                    "basis": "partial_side_effect_beyond_worktree",
+                    "gap": {"kind": "unboxed"}
+                }
             })
         )
+    );
+}
+
+/// Proposed decision 0140 (#434): when a worktree-only single seat's held
+/// result is refused by the seat-record fence after lock contention clears,
+/// `land_held_outcome` preserves the bounded retry as `effect/failed` with
+/// `replay.basis = "worktree_only_failure"` instead of dropping it to an
+/// indeterminate park.
+#[test]
+fn a_held_result_the_fence_refuses_preserves_retryable_failed_for_worktree_only_seat() {
+    let dir = tempfile::tempdir().unwrap();
+    let compiled = crate::engine::effect_replay::tests::with_worktree_reach(
+        bundle(dir.path(), single_body(vec!["missing-driver".into()])),
+        &["work"],
+    );
+    let last = land_refused_held(
+        in_flight_engine(started_with(dir.path(), compiled)),
+        held_success("attempt-1", json!({})),
+    );
+    assert_eq!(
+        (last.event_type, &last.payload),
+        (
+            EventType::EffectFailed,
+            &json!({
+                "effect_id": "effect-1",
+                "attempt_id": "attempt-1",
+                "error": "the journal refused the result a peer's lock had held back: seat \
+                          record at journal seq 5 violates contracts/seat-record.v8.schema.json \
+                          at /",
+                "replay": {
+                    "basis": "worktree_only_failure"
+                }
+            })
+        )
+    );
+}
+
+/// Proposed decision 0140 (#434): a held succeeded result that fails the fence
+/// on an unboxed pinned `deduplicates` single `exec` gets bounded
+/// `deduplicated_replay` retry (`received.status = "refused"`) when the held
+/// payload carries the attempt's `deduplicated_succeeded` echo, and parks
+/// `identity_not_delivered` when the echo is absent or from another attempt.
+#[test]
+fn a_held_refused_result_on_deduplicates_exec_matches_uncontended_retry_rules() {
+    let run_case = |req_key: Option<&str>, stamped_attempt: Option<&str>| -> EventEnvelope {
+        let dir = tempfile::tempdir().unwrap();
+        let mut compiled = bundle(dir.path(), single_body(vec!["missing-driver".into()]));
+        compiled.manifest["replay"] = json!({"work": "deduplicates"});
+        let mut engine = started_with(dir.path(), compiled);
+        let run_id = engine.run_id.clone();
+        let mut requested = json!({"effect_id": "effect-1", "seat": "work"});
+        if let Some(key) = req_key {
+            requested["idempotency_key"] = json!(key);
+        }
+        for (kind, payload) in [
+            (EventType::PhaseEntered, json!({"phase": "work"})),
+            (EventType::EffectRequested, requested),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "effect-1", "attempt_id": "attempt-1"}),
+            ),
+        ] {
+            engine
+                .store
+                .append_next(&run_id, kind, payload, None, None)
+                .unwrap();
+        }
+        let mut held = held_success("attempt-1", json!({}));
+        if let Some(delivering) = stamped_attempt {
+            held.payload["replay"] = json!({
+                "basis": "deduplicated_succeeded",
+                "declaration": "deduplicates",
+                "idempotency_key": req_key.unwrap_or("run:3"),
+                "delivering_attempt_id": delivering,
+            });
+        }
+        land_refused_held(engine, held)
+    };
+
+    let retried = run_case(Some("run:3"), Some("attempt-1"));
+    assert_eq!(retried.event_type, EventType::EffectFailed, "{retried:?}");
+    assert_eq!(retried.payload["replay"]["basis"], "deduplicated_replay");
+    assert_eq!(retried.payload["replay"]["declaration"], "deduplicates");
+    assert_eq!(retried.payload["replay"]["idempotency_key"], "run:3");
+    assert_eq!(
+        retried.payload["replay"]["delivering_attempt_id"],
+        "attempt-1"
+    );
+    assert_eq!(retried.payload["replay"]["received"]["status"], "refused");
+    assert_eq!(
+        retried.payload["replay"]["received"]["reason"],
+        retried.payload["error"]
+    );
+
+    for bad in [None, Some("attempt-0")] {
+        let parked = run_case(Some("run:3"), bad);
+        assert_eq!(
+            parked.event_type,
+            EventType::EffectIndeterminate,
+            "{parked:?}"
+        );
+        assert_eq!(parked.payload["replay"]["basis"], "identity_not_delivered");
+    }
+
+    let missing_key = run_case(None, Some("attempt-1"));
+    assert_eq!(missing_key.event_type, EventType::EffectIndeterminate);
+    assert_eq!(
+        missing_key.payload["replay"],
+        json!({
+            "basis": "partial_side_effect_beyond_worktree",
+            "gap": {"kind": "unboxed"}
+        })
+    );
+}
+
+/// Proposed decision 0140 (#434): a held final record for a sequence or panel
+/// evaluates reach across the actual executed sites (`work:first`, `work:last`),
+/// never the enclosing parent seat `work` (which holds no `hands` entry).
+#[test]
+fn a_held_refused_composite_result_evaluates_actual_executed_sites() {
+    let run_case = |boxed_sites: &[&str], executed: &[&str]| -> EventEnvelope {
+        let dir = tempfile::tempdir().unwrap();
+        let compiled = crate::engine::effect_replay::tests::with_worktree_reach(
+            bundle(dir.path(), single_body(vec!["missing-driver".into()])),
+            boxed_sites,
+        );
+        let engine = in_flight_engine(started_with(dir.path(), compiled));
+        let mut held = held_success("attempt-1", json!({}));
+        held.executed_sites = executed.iter().map(|s| (*s).to_string()).collect();
+        land_refused_held(engine, held)
+    };
+
+    // Parent `work` has no `hands`, yet both executed sequence sites are boxed -> retries.
+    let boxed_seq = run_case(&["work:first", "work:last"], &["work:first", "work:last"]);
+    assert_eq!(
+        boxed_seq.event_type,
+        EventType::EffectFailed,
+        "{boxed_seq:?}"
+    );
+    assert_eq!(
+        boxed_seq.payload["replay"],
+        json!({"basis": "worktree_only_failure"})
+    );
+
+    // One executed site unboxed -> parks naming that exact executed site and reach clause.
+    let unboxed_last = run_case(&["work:first"], &["work:first", "work:last"]);
+    assert_eq!(
+        unboxed_last.event_type,
+        EventType::EffectIndeterminate,
+        "{unboxed_last:?}"
+    );
+    assert_eq!(
+        unboxed_last.payload["replay"],
+        json!({
+            "basis": "partial_side_effect_beyond_worktree",
+            "gap": {"kind": "unboxed"}
+        })
+    );
+    let reason = unboxed_last.payload["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("site 'work:last' reach is not proven to be its worktree"),
+        "expected executed site name in reason: {reason}"
+    );
+    assert!(
+        !reason.contains("  "),
+        "expected no collapsed double space in reason: {reason}"
     );
 }
 

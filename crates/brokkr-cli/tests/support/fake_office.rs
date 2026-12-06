@@ -164,3 +164,36 @@ pub(crate) fn of(aggregate: &str) -> Value {
         _ => body(),
     }
 }
+
+/// Give the fixture workspace's `fake-office` agent and `fake` adapter
+/// worktree-only boxed hands (`network: false`, `--mcp-config`) so tests of
+/// bounded post-acceptance retry satisfy decision 0006's partial-side-effect
+/// reach rule (#434).
+pub(crate) fn box_office(root: &Path) {
+    let agent_path = root.join("agents/fake-office.json");
+    if let Ok(raw) = std::fs::read_to_string(&agent_path) {
+        let mut agent: Value = serde_json::from_str(&raw).unwrap();
+        agent["hands"] = json!({"kind": "workspace", "network": false});
+        std::fs::write(&agent_path, serde_json::to_string(&agent).unwrap()).unwrap();
+    }
+    let adapter_path = root.join("adapters/fake.json");
+    if let Ok(raw) = std::fs::read_to_string(&adapter_path) {
+        let mut adapter: Value = serde_json::from_str(&raw).unwrap();
+        adapter["hands"] = json!({"workspace": ["--mcp-config", "{hands_mcp_json}"]});
+        let adapter = measured(adapter);
+        std::fs::write(&adapter_path, serde_json::to_string(&adapter).unwrap()).unwrap();
+    }
+}
+
+/// Update `seats.<phase>.limits` in `<root>/bundle/bundle.json` and, when
+/// `max_attempts > 1`, box `fake-office` for worktree-only reach (#434).
+pub(crate) fn set_seat_limits(root: &Path, phase: &str, max_attempts: u64, timeout_seconds: u64) {
+    let path = root.join("bundle/bundle.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["seats"][phase]["limits"] =
+        json!({"max_attempts": max_attempts, "timeout_seconds": timeout_seconds});
+    std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+    if max_attempts > 1 {
+        box_office(root);
+    }
+}

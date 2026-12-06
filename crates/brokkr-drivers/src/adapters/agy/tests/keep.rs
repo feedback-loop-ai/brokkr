@@ -1195,6 +1195,7 @@ fn run_single_observation_case(
             let pinned = super::super::super::Pinned {
                 binary: &binary,
                 extra: &extra,
+                idempotency_key: None,
             };
             let inv = drive(
                 pinned,

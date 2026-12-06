@@ -112,6 +112,7 @@ fn run_fake_session(
                 attempt_id,
                 seat,
                 input,
+                idempotency_key: _,
             } => {
                 let counter_file = state_dir.join(attempt_file_name(&seat));
                 let attempt_index: usize = std::fs::read_to_string(&counter_file)
@@ -134,6 +135,7 @@ fn run_fake_session(
                     effect_id: effect_id.clone(),
                     attempt_id: attempt_id.clone(),
                     session_ref: Some(format!("fake-session-{seat}-{attempt_index}")),
+                    idempotency_key: None,
                 })?;
 
                 // The pinned model, echoed back as evidence. Absent

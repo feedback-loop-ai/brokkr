@@ -8,6 +8,10 @@ mod park_cause;
 mod supersede;
 use super::boundary_tests::sealed_tests::{boxed, boxed_a, REACH_ARG};
 use super::conclude_tests::invariant;
+use super::effect_replay::tests::{
+    worktree_driver, worktree_engine, worktree_engine_failing, worktree_engine_failing_sites,
+    worktree_seated,
+};
 use super::sequence::{dialect_attempt_outcome, expand_dialect_argv, nearest_change, SequenceAt};
 use super::verdict::covered_tests::{
     enter_review, enter_review_at, review_inputs, reviewing, reviewing_on,
@@ -156,16 +160,20 @@ pub(super) fn draft_then_finish(
             results: drafted.iter().map(|result| result.to_string()).collect(),
             body: draft,
         },
-        uncompiled_sequence_step! {
-            name: "finish".into(),
-            class: SeatClass::Work,
-            results: vec!["pass".into(), "fail".into()],
-            body: StepBody::Invocation(Invocation::Panel {
-                members,
-                aggregate: Aggregate::UnanimousPass,
-            }),
-        },
+        unanimous_panel_step("finish", members),
     ]
+}
+
+pub(super) fn unanimous_panel_step(name: &str, members: Vec<PanelMember>) -> SequenceStep {
+    uncompiled_sequence_step! {
+        name: name.into(),
+        class: SeatClass::Work,
+        results: vec!["pass".into(), "fail".into()],
+        body: StepBody::Invocation(Invocation::Panel {
+            members,
+            aggregate: Aggregate::UnanimousPass,
+        }),
+    }
 }
 
 /// Test-only: mirror a compiled `inline_resume` projection into the
@@ -850,18 +858,7 @@ fn ship_inputs(engine: &mut Engine, recorded: Value, at: usize) -> Value {
 }
 
 pub(super) fn report(outcome: AttemptOutcome, stderr: &str) -> AttemptReport {
-    AttemptReport {
-        outcome,
-        refused: None,
-        refusal: None,
-        cleanup: Cleanup::Settled,
-        session_ref: Some("session".into()),
-        checkpoints: vec![json!({"step":"inner"})],
-        stderr: stderr.into(),
-        accepted: true,
-        deadline_killed: false,
-        usage: None,
-    }
+    effect_replay::test_report(outcome, stderr)
 }
 
 /// Run a test sequence body on the seat's own limit, `seconds`.
@@ -874,6 +871,7 @@ pub(super) fn run_sequence(
     selection: &Selection,
 ) -> Result<(), EngineError> {
     engine.execute_sequence(
+        &engine.store.load(&engine.run_id).unwrap_or_default(),
         at,
         steps,
         input,
@@ -952,6 +950,7 @@ pub(super) fn accepted(effect_id: &str, attempt_id: &str, session: Option<&str>)
         effect_id: effect_id.into(),
         attempt_id: attempt_id.into(),
         session_ref: session.map(str::to_string),
+        idempotency_key: None,
     })
 }
 
@@ -1721,7 +1720,7 @@ fn a_composed_run_resumes_and_refuses_when_its_base_moved() {
 fn request_finish_input_and_execute_refusals_are_journaled() {
     let (_dir, mut engine) = engine(single_body(vec!["missing-driver".into()]));
     assert_eq!(
-        invariant(engine.request_or_finish(&state(None, Cursor::RequestEffect))),
+        invariant(engine.request_or_finish(&[], &state(None, Cursor::RequestEffect))),
         ("cursor has phase", "RequestEffect with no phase".into())
     );
 
@@ -1733,7 +1732,7 @@ fn request_finish_input_and_execute_refusals_are_journaled() {
         current.last_decision = Some(decided(
             json!({"from":"review","result":"x","rule_id":"SECURITY"}),
         ));
-        terminal.request_or_finish(&current).unwrap();
+        terminal.request_or_finish(&[], &current).unwrap();
         let last = terminal.store.load(&terminal.run_id).unwrap();
         let expected = if phase == "stop" {
             EventType::RunStopped
@@ -1743,7 +1742,7 @@ fn request_finish_input_and_execute_refusals_are_journaled() {
         assert_eq!(last.last().unwrap().event_type, expected);
     }
     engine
-        .request_or_finish(&state(Some("work"), Cursor::RequestEffect))
+        .request_or_finish(&[], &state(Some("work"), Cursor::RequestEffect))
         .unwrap();
     let missing = "no seat for phase 'missing' (compile enforces this)";
     assert_eq!(
@@ -3017,7 +3016,7 @@ fn start_append_and_running_cursor_storage_failures_propagate() {
 
     let (_kept, mut requested) = engine_failing("effect/requested");
     assert!(requested
-        .request_or_finish(&state(Some("work"), Cursor::RequestEffect))
+        .request_or_finish(&[], &state(Some("work"), Cursor::RequestEffect))
         .is_err());
 
     let (_kept, mut exhausted) = engine_failing("run/parked");
@@ -3468,7 +3467,7 @@ fn execute_conclusion_and_checkpoint_storage_failures_propagate() {
         ),
     ];
     for (event_type, outcome) in cases {
-        let (_kept, mut engine) = engine_failing(event_type);
+        let (_kept, mut engine) = effect_replay::tests::worktree_engine_failing(event_type);
         assert!(engine
             .conclude_single("effect", "attempt", outcome, &Selection::new(), None)
             .is_err());
@@ -3670,14 +3669,7 @@ fn panel_and_sequence_storage_failures_propagate() {
             body: step_body(vec!["missing-driver".into()]),
         },
     ];
-    let input = json!({
-        "feature":"feature", "phase":"work", "workdir":".",
-        "allowed_results":["complete"], "context":{},
-        "steps":[
-            {"role_path":"role.md", "result_path":"first.json"},
-            {"role_path":"role.md", "result_path":"second.json"}
-        ],
-    });
+    let input = two_step_input();
     let (dir, mut between_steps) = engine(single_body(vec!["driver".into()]));
     fail_event(&dir.path().join("forge.db"), "sequence-step-finished");
     assert!(run_sequence(
@@ -3731,15 +3723,9 @@ fn panel_and_sequence_storage_failures_propagate() {
             body: step_body(vec!["must-not-run".into()]),
         },
     ];
-    let invalid_input = json!({
-        "feature":"feature", "phase":"work", "workdir":".",
-        "allowed_results":["complete"], "context":{},
-        "steps":[
-            {"role_path":"role.md", "result_path":"first.json"},
-            {"role_path":"role.md", "result_path":"second.json"}
-        ],
-    });
-    let (_kept, mut invalid_sequence) = engine_failing("effect/failed");
+    let invalid_input = two_step_input();
+    let (_kept, mut invalid_sequence) =
+        worktree_engine_failing_sites("effect/failed", &["work:invalid"]);
     assert!(run_sequence(
         &mut invalid_sequence,
         &SequenceAt::new("effect", "attempt", "work"),
@@ -4073,7 +4059,7 @@ fn a_run_in_a_world_with_a_crossing_records_the_digest_it_stood_on() {
     let schema: Value = serde_json::from_slice(
         &std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../contracts/run-manifest.v14.schema.json"),
+                .join("../../contracts/run-manifest.v15.schema.json"),
         )
         .unwrap(),
     )
@@ -4596,9 +4582,10 @@ fn a_non_final_sequence_result_is_enforced_before_it_becomes_prior_context() {
                 }),
             },
         ];
-        let (_dir, mut engine) = engine(SeatBody::Sequence {
+        let seq = SeatBody::Sequence {
             steps: steps.clone(),
-        });
+        };
+        let (_dir, mut engine) = worktree_engine(seq, &["work:draft"]);
         let input = vocabulary_input(&engine);
         run_vocabulary(&mut engine, &steps, &input).unwrap();
         let events = engine.store.load(&engine.run_id).unwrap();
@@ -5720,7 +5707,7 @@ fn a_refused_checkpoint_becomes_the_attempts_outcome_once_its_driver_ends() {
 
 #[test]
 fn a_refused_result_ends_a_single_seat_as_a_failed_attempt() {
-    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut driven) = worktree_seated("effect");
     driven
         .conclude_single(
             "effect",
@@ -5749,8 +5736,7 @@ fn a_refused_result_ends_a_single_seat_as_a_failed_attempt() {
 
     // The failed ending itself cannot be written: the storage error
     // propagates, as every other one does.
-    let (dir, mut driven) = engine(single_body(vec!["driver".into()]));
-    fail_event(&dir.path().join("forge.db"), "effect/failed");
+    let (_dir, mut driven) = worktree_engine_failing("effect/failed");
     assert!(driven
         .conclude_single(
             "effect",
@@ -5769,7 +5755,7 @@ fn a_refused_result_ends_a_single_seat_as_a_failed_attempt() {
 
 #[test]
 fn a_panel_members_refused_checkpoint_fails_that_member_alone() {
-    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut driven) = worktree_driver(&["work:refused", "work:clean"]);
     let refused = checkpointing_command(
         "effect",
         "attempt",
@@ -5901,7 +5887,7 @@ fn a_last_gate_steps_refused_record_fails_the_attempt_at_that_step() {
             ),
         )
     };
-    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut driven) = worktree_driver(&["work:judge"]);
     run_sequence(
         &mut driven,
         &SequenceAt::new("effect", "attempt", "work"),
@@ -5925,7 +5911,7 @@ fn a_last_gate_steps_refused_record_fails_the_attempt_at_that_step() {
 #[test]
 fn a_sequence_steps_refused_result_fails_the_attempt_at_that_step() {
     // The last step's result carries a field the contract does not admit.
-    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut driven) = worktree_driver(&["work:last"]);
     let last = step(
         "last",
         driver_command(
@@ -5962,7 +5948,7 @@ fn a_sequence_steps_refused_result_fails_the_attempt_at_that_step() {
             result: json!({"result":"complete", "model":"a configured guess"}),
         },
     );
-    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut driven) = worktree_driver(&["work:first"]);
     run_sequence(
         &mut driven,
         &SequenceAt::new("effect", "attempt", "work"),
@@ -5986,7 +5972,7 @@ fn a_sequence_steps_refused_result_fails_the_attempt_at_that_step() {
     // step-finished checkpoint fails for a reason that is not the fence:
     // both propagate.
     for needle in ["effect/failed", "sequence-step-finished"] {
-        let (dir, mut driven) = engine(single_body(vec!["driver".into()]));
+        let (dir, mut driven) = worktree_driver(&["work:first"]);
         fail_event(&dir.path().join("forge.db"), needle);
         let first = match needle {
             "effect/failed" => first_command.clone(),

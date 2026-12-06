@@ -26,7 +26,6 @@ use brokkr_protocol::AttemptOutcome;
 use brokkr_store::{Store, StoreError};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::agents::kinds::{SeatKinds, UNDECLARED};
 use crate::agents::{Candidate, Lowering, ResultDoor};
@@ -61,6 +60,7 @@ mod cursor;
 mod decide;
 mod dispatch;
 pub(crate) use dispatch::{spawn_site, Door};
+mod effect_replay;
 mod fence;
 mod heads;
 mod input;
@@ -536,6 +536,11 @@ pub struct Engine {
     /// (decision 0046 ruling 4; design DD15). Never journaled.
     network_prefix: Option<bool>,
     replay: replay::Replay,
+    active_idempotency_key: Option<String>,
+    /// Site labels that ran past acceptance in the composite attempt currently
+    /// landing (sequence steps or panel members), moved into [`HeldOutcome`] if
+    /// journal contention holds the terminal back. Never journaled.
+    active_sites: Vec<String>,
     /// The attempt's terminal event a peer's lock kept out, carried to
     /// the lawful end (#394). Never journaled as such.
     held_outcome: Option<checkpoints::HeldOutcome>,
@@ -631,6 +636,8 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         covering: None,
         network_prefix: None,
         replay: Default::default(),
+        active_idempotency_key: None,
+        active_sites: Vec::new(),
         held_outcome: None,
         usage: Default::default(),
         fence: None,
@@ -919,17 +926,25 @@ impl Engine {
         let held = self.held_outcome.take();
         let mut state = self.replay.caught_up(&mut self.store, &self.run_id)?;
         if let Run::Running(Cursor::EffectInFlight {
-            effect_id,
-            attempt_id,
+            ref effect_id,
+            ref attempt_id,
+            ref seat,
             ..
         }) = state.run
         {
             (self.current_cause, self.fence) = fence::tip_of(&self.replay.events);
-            if let Some(held) = held.filter(|held| held.attempt_id.as_ref() == Some(&attempt_id)) {
-                self.land_held_outcome(held, &effect_id)?;
+            if let Some(held) = held.filter(|held| held.attempt_id.as_ref() == Some(attempt_id)) {
+                self.land_held_outcome(
+                    held,
+                    seat,
+                    state.strategy_for(seat),
+                    effect_id,
+                    attempt_id,
+                )?;
                 return Ok(None);
             }
-            let settled = payloads::effect_indeterminate(&effect_id, &attempt_id, &reason);
+            let settled = payloads::effect_indeterminate(effect_id, attempt_id, &reason);
+            let attempt_id = attempt_id.clone();
             self.settle_contended_attempt(kept_stderr, settled, attempt_id)?;
             state = self.replay.caught_up(&mut self.store, &self.run_id)?;
         }
@@ -952,23 +967,39 @@ impl Engine {
 
     /// Journal the attempt's held outcome through the per-member path a
     /// terminal the lock never held takes (fix round 0109a1r8, M5). A
-    /// result the fence still refuses settles the attempt indeterminate,
-    /// the refusal named, and a park loses nothing.
+    /// result the fence still refuses passes through the unified replay
+    /// refusal classifier: composite seats check every actual executed site,
+    /// and single seats preserve `worktree_only_failure` or pinned
+    /// `deduplicated_replay` (`received.status = "refused"`), parking all
+    /// others as `effect/indeterminate` with `replay` evidence.
     fn land_held_outcome(
         &mut self,
         held: checkpoints::HeldOutcome,
+        seat: &str,
+        strategy: Option<&str>,
         effect_id: &str,
+        attempt_id: &str,
     ) -> Result<(), EngineError> {
-        let attempt_id = held.attempt_id.clone();
+        let held_attempt_id = held.attempt_id.clone();
+        let accepted_key = effect_replay::held_echoed_key(&held.payload, attempt_id);
+        let executed_sites = held.executed_sites;
         self.stderr.active = held.stderr;
         let landed = match self.append_settled(held.event_type, held.payload, held.attempt_id) {
             Err(EngineError::Store(StoreError::SeatRecord(refusal))) => {
                 let reason = format!(
                     "the journal refused the result a peer's lock had held back: {refusal}"
                 );
-                let settled =
-                    payloads::effect_indeterminate_opt(effect_id, attempt_id.as_deref(), &reason);
-                self.append(EventType::EffectIndeterminate, settled, attempt_id)
+                let body = self.bundle.seats.get(seat).map(|seat| &seat.body);
+                let site = effect_replay::site_label_for(seat, strategy, body);
+                let (event_type, settled) = effect_replay::refused_held_outcome(
+                    &self.replay.events,
+                    &site,
+                    &executed_sites,
+                    [effect_id, attempt_id],
+                    accepted_key.as_deref(),
+                    reason,
+                );
+                self.append(event_type, settled, held_attempt_id)
             }
             landed => landed,
         };
@@ -1010,7 +1041,11 @@ impl Engine {
         self.append_settled(event_type, payload, attempt_id)
     }
 
-    fn request_or_finish(&mut self, state: &RunState) -> Result<(), EngineError> {
+    fn request_or_finish(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+    ) -> Result<(), EngineError> {
         let phase = phase_of(state, "RequestEffect with no phase")?;
         if self.bundle.machine.terminal.contains(&phase) {
             if stops_run(&self.bundle.machine, &phase) {
@@ -1026,15 +1061,16 @@ impl Engine {
             }
             return Ok(());
         }
-        let effect_id = Uuid::new_v4().to_string();
+        let seat_body = self.bundle.seats.get(&phase).map(|s| &s.body);
+        let (effect_id, idempotency_key) =
+            effect_replay::next_effect_identity(events, &self.run_id, state, &phase, seat_body);
         let input = self.seat_input(state, &phase, &effect_id)?;
         let digest = brokkr_core::canonical::sha256_hex(&input);
-        let seq = state.seq + 1;
         let req = payloads::into_value(&payloads::EffectRequestedPayload {
             effect_id: &effect_id,
             phase: &phase,
             seat: &phase,
-            idempotency_key: format!("{}:{seq}", self.run_id),
+            idempotency_key,
             input_digest: digest,
         });
         self.append(EventType::EffectRequested, req, None)?;
@@ -1477,79 +1513,6 @@ impl Engine {
         false
     }
 
-    /// Conclude a single-driver attempt with its terminal effect event.
-    /// A failed or indeterminate outcome names the driver's stderr by
-    /// content-free evidence, its masked tail told to the engine's own
-    /// stderr (#1199); a spawn failure has no stderr and names none.
-    fn conclude_single(
-        &mut self,
-        effect_id: &str,
-        attempt_id: &str,
-        run: DriverRun,
-        selection: &Selection,
-        boundary: Option<Boundary>,
-    ) -> Result<(), EngineError> {
-        self.usage.seat(attempt_id, &run);
-        let report = match run {
-            DriverRun::SpawnFailed(error) => {
-                // A driver binary that is absent satisfies the structural
-                // predicate trivially: nothing was accepted and nothing
-                // checkpointed, because nothing ran.
-                let mut payload = payloads::effect_failed(effect_id, attempt_id, &error);
-                start_failure_fields(&mut payload, selection, vec![None]);
-                self.append(
-                    EventType::EffectFailed,
-                    payload,
-                    Some(attempt_id.to_string()),
-                )?;
-                return Ok(());
-            }
-            DriverRun::Ran(report) => report,
-        };
-        let start_failure = failed_to_start(&report);
-        let unproven = Unproven::seat(&report);
-        let outcome = report.settled_outcome();
-        self.stderr.active = Some(report.stderr);
-        match outcome {
-            AttemptOutcome::Succeeded { result } => {
-                let result = stamp_boundary(result, boundary);
-                self.append_succeeded(effect_id, attempt_id, result, |refusal| {
-                    payloads::effect_failed(effect_id, attempt_id, &refusal)
-                })?;
-            }
-            AttemptOutcome::Failed { error } => {
-                let mut payload = payloads::effect_failed(effect_id, attempt_id, &error);
-                if start_failure {
-                    start_failure_fields(&mut payload, selection, vec![None]);
-                    // A typed refusal is a FAILURE TO START (decision 0053);
-                    // a mid-session rate limit stays decision 0016's and
-                    // never waits or falls back.
-                    self.rate_limit_terminal(effect_id, payload, report.refusal.as_deref())?
-                        .journal(self, attempt_id)?;
-                } else {
-                    self.append(
-                        EventType::EffectFailed,
-                        payload,
-                        Some(attempt_id.to_string()),
-                    )?;
-                }
-            }
-            AttemptOutcome::Indeterminate { reason } => {
-                self.append(
-                    EventType::EffectIndeterminate,
-                    json!(Indeterminate {
-                        effect_id,
-                        attempt_id,
-                        reason,
-                        unproven,
-                    }),
-                    Some(attempt_id.to_string()),
-                )?;
-            }
-        }
-        Ok(())
-    }
-
     /// Spawn one driver and run one attempt, journaling its live
     /// checkpoints as they stream — member-tagged when `member_tag`
     /// names a sequence step. `plan` is this site's resume plan: the
@@ -1600,6 +1563,11 @@ impl Engine {
             Err(e) => return Ok(DriverRun::SpawnFailed(format!("driver did not spawn: {e}"))),
             Ok(started) => started,
         };
+        let idempotency_key = self
+            .active_idempotency_key
+            .take()
+            .filter(|_| member_tag.is_none());
+        let process = process.with_idempotency_key(idempotency_key);
         // A checkpoint the seat-record fence refuses (decision 0034, ruling
         // 6) does not stop the driver, which would only lose its stderr,
         // but the attempt is already lost: no later checkpoint is journaled,
@@ -1654,23 +1622,6 @@ impl Engine {
         let report = self.folded([effect_id, attempt_id, driver_seat], spawn, begun, report)?;
         let judged = verdict::judged(report, stamp.as_ref(), driver_seat);
         Ok(DriverRun::Ran(judged.journaled()))
-    }
-
-    /// Append the attempt's successful result — or, when the journal
-    /// refuses that result under the seat-record fence (decision 0034,
-    /// ruling 6), the failure the refusal is. The failed payload is the
-    /// caller's to build, because each seat shape carries its own facts
-    /// on a failed attempt (its stderr's evidence, the sites that failed to
-    /// start); the closure receives the refusal's text and nothing else.
-    fn append_succeeded(
-        &mut self,
-        effect_id: &str,
-        attempt_id: &str,
-        result: Value,
-        failed: impl FnOnce(String) -> Value,
-    ) -> Result<(), EngineError> {
-        let payload = payloads::effect_succeeded(effect_id, attempt_id, &result);
-        self.append_succeeded_under_fence(payload, attempt_id, failed)
     }
 }
 
@@ -2006,6 +1957,7 @@ fn failed_to_start(report: &AttemptReport) -> bool {
         && !report.accepted
         && report.checkpoints.is_empty()
         && !report.deadline_killed
+        && report.refused.is_none()
 }
 
 /// The fail-to-start fields for a terminal `effect/failed` payload —

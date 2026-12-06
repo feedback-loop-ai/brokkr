@@ -134,9 +134,21 @@ enum Ended {
 #[derive(Default)]
 struct Account {
     accepted: bool,
+    accepted_idempotency_key: Option<String>,
     session_ref: Option<String>,
     refusal: Option<PreSessionRefusal>,
     retained: Retained,
+}
+
+/// Terminal facts gathered by the attempt loop for [`DriverProcess::finish`]
+/// (decision 0071 ruling 10 parameter object).
+struct FinishParts {
+    session_ref: Option<String>,
+    checkpoints: Vec<Value>,
+    accepted: bool,
+    accepted_idempotency_key: Option<String>,
+    transport_limit_exceeded: bool,
+    refusal: Option<PreSessionRefusal>,
 }
 
 pub struct DriverProcess {
@@ -153,6 +165,9 @@ pub struct DriverProcess {
     /// `start` carries the marker, and only a driver that advertised it
     /// is ever sent one.
     probe: bool,
+    /// Decision 0006's 2026-10-11 addendum, ruling 4 (`driver-replay/v1`):
+    /// optional stable effect identity carried on `start` and `resume`.
+    idempotency_key: Option<String>,
     /// Dropping the sender disarms the watchdog; `finish` joins the
     /// thread before it reaps, so no kill can land after the reap.
     watchdog: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
@@ -321,6 +336,7 @@ impl DriverProcess {
             stderr,
             timed_out,
             probe: false,
+            idempotency_key: None,
             watchdog,
             deadline,
             started: Instant::now(),
@@ -337,6 +353,14 @@ impl DriverProcess {
     /// brokkr-runtime's `engine::cooldown`.
     pub fn probing(mut self) -> Self {
         self.probe = true;
+        self
+    }
+
+    /// Attach the effect's stable `idempotency_key` to this invocation's
+    /// `start` and `resume` messages (`driver-replay/v1`, decision 0006's
+    /// 2026-10-11 addendum, ruling 4).
+    pub fn with_idempotency_key(mut self, key: Option<String>) -> Self {
+        self.idempotency_key = key;
         self
     }
 
@@ -430,14 +454,7 @@ impl DriverProcess {
     /// End the attempt's tree and report `standing`'s outcome, unless a
     /// line the reader refused outranks it. The slot is read once stdout
     /// is closed, when the reader has refused all it ever will.
-    fn finish(
-        mut self,
-        standing: Standing,
-        session_ref: Option<String>,
-        checkpoints: Vec<Value>,
-        accepted: bool,
-        refusal: Option<PreSessionRefusal>,
-    ) -> AttemptReport {
+    fn finish(mut self, standing: Standing, parts: FinishParts) -> AttemptReport {
         // Disarm the watchdog and wait it out before shutdown, so a slow
         // exit is not killed by it and no kill lands after the reap.
         if let Some((disarm, watchdog)) = self.watchdog.take() {
@@ -462,22 +479,27 @@ impl DriverProcess {
             Ok(stderr) => (stderr, ended),
             Err(_) => (String::new(), ended.and(Err(Unsettled::Stderr))),
         };
-        let outcome = match standing {
-            Standing::Final(outcome) => outcome,
-            Standing::Yielding(outcome) => self.refused.get().map_or(outcome, Exceeded::outcome),
+        let (outcome, transport_limit_exceeded) = match standing {
+            Standing::Final(outcome) => (outcome, parts.transport_limit_exceeded),
+            Standing::Yielding(outcome) => match self.refused.get() {
+                Some(exceeded) => (exceeded.outcome(), true),
+                None => (outcome, parts.transport_limit_exceeded),
+            },
         };
         AttemptReport {
             outcome,
             refused: None,
-            refusal: refusal.map(Box::new),
+            refusal: parts.refusal.map(Box::new),
             cleanup: match ended {
                 Ok(()) => Cleanup::Settled,
                 Err(reason) => Cleanup::Unresolved { reason },
             },
-            session_ref,
-            checkpoints,
+            session_ref: parts.session_ref,
+            checkpoints: parts.checkpoints,
             stderr,
-            accepted,
+            accepted: parts.accepted,
+            accepted_idempotency_key: parts.accepted_idempotency_key,
+            transport_limit_exceeded,
             // Read after the watchdog is joined and the tree ended, so
             // the bit is the one that decided this attempt's end.
             deadline_killed: self.timed_out.load(Ordering::SeqCst),
@@ -625,6 +647,7 @@ impl DriverProcess {
                 effect_id: effect_id.to_string(),
                 attempt_id: attempt_id.to_string(),
                 session_ref,
+                idempotency_key: self.idempotency_key.clone(),
             }) {
                 let ended = self.unsent(format!("could not send resume: {e}"));
                 return self.end(ended, account);
@@ -636,6 +659,7 @@ impl DriverProcess {
             seat: seat.to_string(),
             input,
             probe: self.probe.then_some(Probe),
+            idempotency_key: self.idempotency_key.clone(),
         }) {
             let ended = self.unsent(format!("could not send start: {e}"));
             return self.end(ended, account);
@@ -691,6 +715,7 @@ impl DriverProcess {
                 effect_id: eid,
                 attempt_id: aid,
                 session_ref,
+                idempotency_key,
             } => {
                 if let Some(ended) =
                     refuse_foreign("driver accepted a different", current, (&eid, &aid))
@@ -698,6 +723,7 @@ impl DriverProcess {
                     return Some(ended);
                 }
                 account.accepted = true;
+                account.accepted_idempotency_key = idempotency_key;
                 account.session_ref = session_ref;
                 None
             }
@@ -748,34 +774,56 @@ impl DriverProcess {
     fn end(self, ended: Ended, account: Account) -> AttemptReport {
         let Account {
             accepted,
+            accepted_idempotency_key,
             session_ref,
             refusal,
             retained,
         } = account;
-        let standing = match ended {
-            Ended::Failed(error) => return self.broken(AttemptOutcome::Failed { error }, accepted),
-            Ended::Unread(error) => return self.broken(unread(&error), accepted),
-            Ended::Lost => Standing::Yielding(self.eof_outcome(accepted)),
-            Ended::Reached(standing) => standing,
-            Ended::Exceeded(exceeded) => Standing::Final(exceeded.outcome()),
+        let (standing, transport_limit_exceeded) = match ended {
+            Ended::Failed(error) => {
+                return self.broken(
+                    AttemptOutcome::Failed { error },
+                    accepted,
+                    accepted_idempotency_key,
+                )
+            }
+            Ended::Unread(error) => {
+                return self.broken(unread(&error), accepted, accepted_idempotency_key)
+            }
+            Ended::Lost => (Standing::Yielding(self.eof_outcome(accepted)), false),
+            Ended::Reached(standing) => (standing, false),
+            Ended::Exceeded(exceeded) => (Standing::Final(exceeded.outcome()), true),
         };
         self.finish(
             standing,
-            session_ref,
-            retained.checkpoints,
-            accepted,
-            refusal,
+            FinishParts {
+                session_ref,
+                checkpoints: retained.checkpoints,
+                accepted,
+                accepted_idempotency_key,
+                transport_limit_exceeded,
+                refusal,
+            },
         )
     }
 
     /// End an attempt the driver broke off with a protocol violation.
-    fn broken(self, outcome: AttemptOutcome, accepted: bool) -> AttemptReport {
+    fn broken(
+        self,
+        outcome: AttemptOutcome,
+        accepted: bool,
+        accepted_idempotency_key: Option<String>,
+    ) -> AttemptReport {
         self.finish(
             Standing::Yielding(outcome),
-            None,
-            Vec::new(),
-            accepted,
-            None,
+            FinishParts {
+                session_ref: None,
+                checkpoints: Vec::new(),
+                accepted,
+                accepted_idempotency_key,
+                transport_limit_exceeded: false,
+                refusal: None,
+            },
         )
     }
 }

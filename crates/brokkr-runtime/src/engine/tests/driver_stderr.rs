@@ -144,12 +144,18 @@ fn terminal_text(events: &[EventEnvelope], event_type: EventType, field: &str) -
         .to_string()
 }
 
-fn executed(command: Vec<String>) -> (tempfile::TempDir, Engine, Watch) {
-    let (dir, mut driven) = engine(single_body(command));
-    let watch = Watch::on(&dir, &mut driven);
-    let requested = requested(&driven, "effect");
-    execute_work(&mut driven, &[requested]).unwrap();
+fn run_work_and_tell(driven: &mut Engine) {
+    let mut events = driven.store.load(&driven.run_id).unwrap();
+    events.push(requested(driven, "effect"));
+    execute_work(driven, &events).unwrap();
     driven.stderr.tell(&mut driven.told);
+}
+
+fn executed(command: Vec<String>) -> (tempfile::TempDir, Engine, Watch) {
+    let (dir, mut driven) =
+        crate::engine::effect_replay::tests::worktree_engine(single_body(command), &["work"]);
+    let watch = Watch::on(&dir, &mut driven);
+    run_work_and_tell(&mut driven);
     (dir, driven, watch)
 }
 
@@ -193,7 +199,10 @@ fn an_indeterminate_attempt_journals_its_stderr_by_evidence_alone() {
 
 /// The sequence engine whose one step runs `command`, its stderr watched.
 fn sequenced(command: Vec<String>) -> (tempfile::TempDir, Engine, Watch) {
-    let (dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (dir, mut driven) = crate::engine::effect_replay::tests::worktree_engine(
+        single_body(vec!["driver".into()]),
+        &["work:failing"],
+    );
     let watch = Watch::on(&dir, &mut driven);
     run_sequence(
         &mut driven,
@@ -250,11 +259,12 @@ fn a_sequence_step_indeterminate_journals_its_stderr_before_it_is_told() {
 /// from settling: its terminal event is journaled whole.
 #[test]
 fn a_tell_to_a_closed_stderr_still_settles_the_attempt() {
-    let (_dir, mut driven) = engine(single_body(saying(failing())));
+    let (_dir, mut driven) = crate::engine::effect_replay::tests::worktree_engine(
+        single_body(saying(failing())),
+        &["work"],
+    );
     driven.told = Box::new(Closed);
-    let requested = requested(&driven, "effect");
-    execute_work(&mut driven, &[requested]).unwrap();
-    driven.stderr.tell(&mut driven.told);
+    run_work_and_tell(&mut driven);
     assert_eq!(failed_error(&driven), format!("boom; {}", evidence()));
 }
 
@@ -282,7 +292,7 @@ fn a_spawn_failure_names_no_stderr() {
         format!(
             "{{\"attempt_id\":\"{attempt}\",\"effect_id\":\"effect\",\"error\":\
              \"driver did not spawn: failed to spawn driver /nonexistent/brokkr-1199-driver: \
-             No such file or directory (os error 2)\"}}"
+             No such file or directory (os error 2)\",\"replay\":{{\"basis\":\"pre_session_refusal\"}}}}"
         )
     );
     assert_eq!(
@@ -600,7 +610,10 @@ fn a_fenced_steps_tail_is_told_after_its_failure() {
         (vec![last], step_input()),
         (vec![first, never], two_step_input()),
     ] {
-        let (dir, mut driven) = engine(single_body(vec!["driver".into()]));
+        let (dir, mut driven) = crate::engine::effect_replay::tests::worktree_engine(
+            single_body(vec!["driver".into()]),
+            &["work:fenced"],
+        );
         let watch = Watch::on(&dir, &mut driven);
         let at = SequenceAt::new("effect", "attempt", "work");
         run_sequence(&mut driven, &at, &steps, &input, 5, &Selection::new()).unwrap();
@@ -642,7 +655,7 @@ impl std::io::Write for BlockingTell {
 }
 
 fn assert_park_precedes_tell(body: SeatBody, ending: EventType) -> Vec<EventEnvelope> {
-    let (dir, mut driven) = engine(body);
+    let (dir, mut driven) = crate::engine::effect_replay::tests::worktree_engine(body, &["work"]);
     driven
         .bundle
         .seats
@@ -768,7 +781,10 @@ fn a_nonfinal_step_with_an_undeclared_word_names_and_tells_its_stderr() {
 /// `steps` run as the `work` seat's sequence over `input`, the engine's
 /// stderr watched.
 fn watched_sequence(steps: &[SequenceStep], input: &Value) -> (tempfile::TempDir, Engine, Watch) {
-    let (dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    let (dir, mut driven) = crate::engine::effect_replay::tests::worktree_engine(
+        single_body(vec!["driver".into()]),
+        &["work:first"],
+    );
     let watch = Watch::on(&dir, &mut driven);
     let at = SequenceAt::new("effect", "attempt", "work");
     run_sequence(&mut driven, &at, steps, input, 5, &Selection::new()).unwrap();

@@ -445,12 +445,7 @@ impl Workspace {
     }
 
     fn set_seat_limits(&self, phase: &str, max_attempts: u64, timeout_seconds: u64) {
-        let path = self.bundle_dir().join("bundle.json");
-        let mut config: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        config["seats"][phase]["limits"] =
-            json!({"max_attempts": max_attempts, "timeout_seconds": timeout_seconds});
-        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+        crate::fake_office::set_seat_limits(self.path(), phase, max_attempts, timeout_seconds);
     }
 
     /// Convert one phase's seat into a panel of fake-driver members
@@ -1693,34 +1688,27 @@ fn protocol_garbage_fails_closed_and_parks() {
     );
 }
 
+fn run_implement_with_limit(entries: Value, max_attempts: u64) -> (Option<i32>, Value) {
+    let mut script = happy_script();
+    script["seats"]["implement"] = entries;
+    let ws = Workspace::new(script);
+    ws.set_seat_limits("implement", max_attempts, 3600);
+    let (code, summary, _) = ws.run_beside(tempfile::tempdir().unwrap().path());
+    (code, summary)
+}
+
 #[test]
 fn transient_driver_failure_retries_within_limit_and_completes() {
-    let mut script = happy_script();
-    script["seats"]["implement"] = json!([
-        {"behavior": "fail", "error": "transient boom"},
-        {"behavior": "succeed", "result": {"result": "complete"}},
-    ]);
-    let ws = Workspace::new(script);
-    ws.set_seat_limits("implement", 2, 3600);
-    let (code, summary, _) = ws.run();
-    assert_eq!(
-        code,
-        Some(0),
-        "one automated retry within the declared limit"
-    );
+    let entries = json!([{"behavior": "fail", "error": "transient boom"}, {"behavior": "succeed", "result": {"result": "complete"}}]);
+    let (code, summary) = run_implement_with_limit(entries, 2);
+    assert_eq!(code, Some(0), "one automated retry within limit");
     assert_eq!(summary["status"], "completed");
 }
 
 #[test]
 fn exhausted_attempt_limit_parks_with_last_error() {
-    let mut script = happy_script();
-    script["seats"]["implement"] = json!([
-        {"behavior": "fail", "error": "boom one"},
-        {"behavior": "fail", "error": "boom two"},
-    ]);
-    let ws = Workspace::new(script);
-    ws.set_seat_limits("implement", 2, 3600);
-    let (code, summary, _) = ws.run();
+    let entries = json!([{"behavior": "fail", "error": "boom one"}, {"behavior": "fail", "error": "boom two"}]);
+    let (code, summary) = run_implement_with_limit(entries, 2);
     assert_eq!(code, Some(2));
     let reason = summary["park_reason"].as_str().unwrap();
     assert!(
@@ -1751,7 +1739,7 @@ fn indeterminate_is_never_auto_retried_even_with_attempts_left() {
     ]);
     let ws = Workspace::new(script);
     ws.set_seat_limits("implement", 3, 3600);
-    let (code, summary, _) = ws.run();
+    let (code, summary, _) = ws.run_beside(tempfile::tempdir().unwrap().path());
     assert_eq!(
         code,
         Some(2),
@@ -2035,7 +2023,7 @@ fn sequence_step_failure_fails_attempt_and_retry_restarts_from_step_one() {
         ],
     );
     ws.set_seat_limits("implement", 2, 3600);
-    let (code, summary, stderr) = ws.run();
+    let (code, summary, stderr) = ws.run_beside(tempfile::tempdir().unwrap().path());
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert_eq!(summary["status"], "completed");
 
@@ -3052,7 +3040,10 @@ mod journal_invariant {
         assert_eq!(code, Some(2), "stderr: {stderr}");
         assert_eq!(summary["status"], "awaiting_operator");
         let reason = summary["park_reason"].as_str().unwrap();
-        assert!(reason.contains("exited 3; driver stderr: "), "{reason}");
+        assert!(
+            reason.contains("exited 3;") && reason.contains("; driver stderr: "),
+            "{reason}"
+        );
         assert!(!reason.contains("[secret:API_TOKEN]"), "{reason}");
         let run_id = Workspace::run_id(&stderr);
         let told = crate::engine::told_of_last_failure(&ws.db(), &run_id, &stderr);

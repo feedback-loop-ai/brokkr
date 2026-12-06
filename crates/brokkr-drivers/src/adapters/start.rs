@@ -147,6 +147,7 @@ pub(crate) fn hello_and_start(input: Value) -> (String, String) {
         attempt_id: "attempt".into(),
         seat: "work".into(),
         input,
+        idempotency_key: None,
     });
     (hello, start)
 }
@@ -174,3 +175,14 @@ fn session(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl<'a> super::Pinned<'a> {
+    pub(super) fn of(binary: &'a str, extra: &'a [String]) -> Self {
+        Self {
+            binary,
+            extra,
+            idempotency_key: None,
+        }
+    }
+}

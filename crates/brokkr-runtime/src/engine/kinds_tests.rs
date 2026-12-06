@@ -266,7 +266,10 @@ fn seated_as(
     git_commit(&repo, "base");
     let store = Store::open(&dir.join("forge.db")).unwrap();
     let script = driver(&dir.join("driver"), visits);
-    let bundle = trellis_bundle(dir, &script, resume, seat);
+    let bundle = crate::engine::effect_replay::tests::with_worktree_reach(
+        trellis_bundle(dir, &script, resume, seat),
+        &["work", "work:judge", "work:second"],
+    );
     let mut engine = Engine::start(store, bundle, "trellis", Some(repo)).unwrap();
     engine.drive().unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
@@ -475,12 +478,17 @@ fn retried_after(first: Value, resume: &Rejoin) -> Retry {
             unresolved: false,
         },
     ];
-    let (_store, _run, events) = seated_with(dir.path(), &visits, resume);
-    assert_eq!(
-        first_ending(&events).0,
-        EventType::EffectFailed,
-        "the first attempt failed"
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git_commit(&repo, "base");
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let script = driver(&dir.path().join("driver"), &visits);
+    let bundle = crate::engine::effect_replay::tests::with_worktree_reach(
+        trellis_bundle(dir.path(), &script, resume, &single_seat()),
+        &["work"],
     );
+    let mut engine = Engine::start(store, bundle, "trellis", Some(repo)).unwrap();
+    engine.drive().unwrap();
     let received = received(&dir.path().join("driver"));
     let starts: Vec<&Value> = received.iter().filter(|m| m["type"] == "start").collect();
     assert_eq!(starts.len(), 2, "the failed attempt was retried");

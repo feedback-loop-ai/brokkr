@@ -39,6 +39,11 @@ pub const PROTO: &str = "forge-driver/v1";
 /// it.
 pub const DRIVER_REFUSAL_SCHEMA: &str = "driver-refusal/v1";
 
+/// The numbered extension schema publishing optional `idempotency_key`
+/// delivery on `start` and `resume` and echo on `accepted` (decision 0006
+/// 2026-10-11 addendum, ruling 4; proposed decision 0140).
+pub const DRIVER_REPLAY_SCHEMA: &str = "driver-replay/v1";
+
 /// The class a provider's pre-session refusal falls into (decision 0103
 /// ruling 1(a)). Closed: an unknown class is refused where it is read,
 /// never mapped onto the nearest known one.
@@ -437,6 +442,14 @@ pub struct AttemptReport {
     /// construction — decision 0016's mid-session boundary mechanised
     /// rather than described.
     pub accepted: bool,
+    /// The exact `idempotency_key` echoed by the driver's `accepted` message
+    /// under `driver-replay/v1` (decision 0006's 2026-10-11 addendum, ruling 4).
+    /// `None` when the driver omitted it (e.g. a v1 driver) or never accepted.
+    pub accepted_idempotency_key: Option<String>,
+    /// True when this attempt ended because a transport limit of decision 0079
+    /// was exceeded (`Exceeded`). Surfaced as a typed fact so the engine never
+    /// sniffs reason prose when deciding replay safety (decision 0079 ruling 3).
+    pub transport_limit_exceeded: bool,
     /// Did the ENGINE's own deadline watchdog end this attempt? A kill
     /// proves the process tree gone and nothing about what the attempt
     /// did, so its outcome is `Indeterminate` and it parks (decision

@@ -729,6 +729,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let plan = driver.plan_launch(&ctx, false).unwrap();
     let mut probe = ProbeAnswer::new(false);
@@ -1093,6 +1094,7 @@ fn run_held_on_epipe_rejects_unabsorbed_exit_zero() {
         input: &input,
         session: None,
         bindings: &[],
+        idempotency_key: None,
     };
     let closed_plan = driver.plan_launch(&closed_ctx, false).unwrap();
     let mut closed_probe = ProbeAnswer::new(false);

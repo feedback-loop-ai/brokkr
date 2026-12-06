@@ -71,7 +71,11 @@ fn conclude(engine: &mut Engine, attempt_id: &str, run: DriverRun) -> EventEnvel
 /// its report has it, and the same ending without one keeps its v1 keys.
 #[test]
 fn each_ending_carries_the_attempt_s_usage_and_omits_it_without() {
-    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    let (_dir, mut engine) = crate::engine::effect_replay::tests::worktree_engine(
+        single_body(vec!["driver".into()]),
+        &["work"],
+    );
+    crate::engine::effect_replay::tests::request_work_effect(&mut engine, "effect");
     for (index, (outcome, event_type)) in outcomes().into_iter().enumerate() {
         let measured = report(outcome.clone(), Some(MEASURED));
         let ending = conclude(&mut engine, &format!("m{index}"), DriverRun::Ran(measured));
@@ -200,7 +204,10 @@ fn a_sequence_attempt_s_ending_carries_each_step_driver_s_usage() {
     let body = crate::bundle::SeatBody::Sequence {
         steps: steps.clone(),
     };
-    let (_dir, mut engine) = engine(body);
+    let (_dir, mut engine) = crate::engine::effect_replay::tests::worktree_engine(
+        body,
+        &["work:draft", "work:finish:left", "work:finish:right"],
+    );
     let input = vocabulary_input(&engine);
     run_vocabulary(&mut engine, &steps, &input).unwrap();
     let journal = engine.store.load(&engine.run_id).unwrap();

@@ -170,6 +170,9 @@ pub(super) struct HeldOutcome {
     pub(super) payload: Value,
     pub(super) attempt_id: Option<String>,
     pub(super) stderr: Option<String>,
+    /// Site labels that ran past acceptance in a composite attempt (sequence
+    /// steps or panel members); empty for single-driver seats.
+    pub(super) executed_sites: Vec<String>,
 }
 
 /// Why a site's checkpoints stop being journaled: the seat-record fence

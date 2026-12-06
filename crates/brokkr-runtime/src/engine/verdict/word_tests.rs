@@ -428,7 +428,16 @@ fn a_non_final_gate_steps_refused_word_fails_the_attempt_and_no_later_step_runs(
     let review = SeatBody::Sequence {
         steps: vec![judge, chief],
     };
-    let (_dir, events) = reviewed(review, &PAIR);
+    let (_dir, events) = driven_with(
+        single_body(driver(&json!({"result": "complete"}))),
+        |compiled| {
+            reviewing(compiled, review, &PAIR);
+            crate::engine::effect_replay::tests::pin_worktree_reach(
+                &mut compiled.manifest,
+                &["review:judge"],
+            );
+        },
+    );
     let failed: Vec<&Value> = (events.iter())
         .filter(|event| event.event_type == EventType::EffectFailed)
         .map(|event| &event.payload)

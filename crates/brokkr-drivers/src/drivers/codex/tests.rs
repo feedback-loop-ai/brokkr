@@ -193,6 +193,7 @@ pub(crate) fn run_codex_on_hold(
         input: &input,
         session: None,
         bindings,
+        idempotency_key: None,
     };
     let mut forward = |data: &Emitted| emit(data);
     let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));

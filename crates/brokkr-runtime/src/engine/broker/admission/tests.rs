@@ -1680,11 +1680,20 @@ fn every_steps_door_rechecks_the_lease_its_attempt_holds() {
         let reservation = host.reservation(&worktree(&engine), &engine.run_id);
         let ran = dir.path().join("ran");
         removing(&mut engine, &reservation, &ran, panel);
-        let effect = requested(&engine, "effect");
-        execute_work(&mut engine, &[effect]).unwrap();
+        let mut events = engine.store.load(&engine.run_id).unwrap();
+        events.push(requested(&engine, "effect"));
+        execute_work(&mut engine, &events).unwrap();
         let lost = Unadmitted::Identity(Unknown::Lost).to_string();
         let (event, payload) = last(&engine);
-        assert_eq!(event, EventType::EffectFailed, "{payload}");
+        // Step 1 ran outside any box and mutated external state (removed the
+        // reservation), so decision 0140 parks the attempt as indeterminate
+        // rather than retrying step 1 automatically.
+        assert_eq!(event, EventType::EffectIndeterminate, "{payload}");
+        assert_eq!(
+            payload["replay"],
+            json!({"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "unboxed"}}),
+            "{payload}"
+        );
         let refused = match panel {
             false => format!("sequence step 'finish': driver did not spawn: {lost}"),
             true => format!(
@@ -1692,7 +1701,12 @@ fn every_steps_door_rechecks_the_lease_its_attempt_holds() {
                  {lost}"
             ),
         };
-        assert_eq!(payload["error"], refused, "lifted {lifted}");
+        let expected = format!(
+            "{refused}; site 'work:draft' reach is not proven to be its worktree (seat has no \
+             boxed hands in the pinned manifest), so automatic retry is refused to avoid repeating \
+             external side effects"
+        );
+        assert_eq!(payload["reason"], expected, "lifted {lifted}");
         assert!(!reservation.exists(), "the first step ran and removed it");
         assert!(!ran.exists(), "panel {panel}: the next step never started");
     }

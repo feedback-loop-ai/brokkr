@@ -219,6 +219,14 @@ fn reviewed_as(review: SeatBody) -> (tempfile::TempDir, Vec<EventEnvelope>) {
 fn review_shaped(review: SeatBody) -> impl FnOnce(&mut Bundle) {
     move |compiled: &mut Bundle| {
         compiled.machine = drift_refusing();
+        if let SeatBody::Invocation(Invocation::Panel { members, .. }) = &review {
+            let sites: Vec<String> = members
+                .iter()
+                .map(|member| format!("review:{}", member.name))
+                .collect();
+            let refs: Vec<&str> = sites.iter().map(String::as_str).collect();
+            crate::engine::effect_replay::tests::pin_worktree_reach(&mut compiled.manifest, &refs);
+        }
         let seat = compiled.seats.get_mut("review").unwrap();
         seat.body = review;
         seat.gate = GateAssessment::AllGate;
@@ -432,6 +440,7 @@ fn held_back(dir: &std::path::Path, engine: Engine) -> Engine {
         payload,
         attempt_id: failed.attempt_id.clone(),
         stderr: None,
+        executed_sites: Vec::new(),
     });
     let contended = brokkr_store::StoreError::Contended {
         operation: "append",
@@ -496,7 +505,16 @@ fn a_poisoned_non_final_panel_steps_admitted_finding_stays_visible() {
             step_body(driver(&json!({"result": "clean"}))),
         ),
     ];
-    let (_dir, events) = reviewed_as(SeatBody::Sequence { steps });
+    let (_dir, events) = driven_with(
+        single_body(driver(&json!({"result": "complete"}))),
+        |compiled| {
+            review_shaped(SeatBody::Sequence { steps })(compiled);
+            crate::engine::effect_replay::tests::pin_worktree_reach(
+                &mut compiled.manifest,
+                &["review:positions:a", "review:positions:b"],
+            );
+        },
+    );
     assert_eq!(
         kept(&events, Scope::Seat("review:positions:a".into())),
         ["mine"]

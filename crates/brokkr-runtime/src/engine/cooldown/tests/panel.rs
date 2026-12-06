@@ -64,7 +64,19 @@ fn writer_panel() -> SeatBody {
 
 /// An engine over `body` with two attempts under the standard host.
 pub(super) fn plain_engine(dir: &Path, body: SeatBody, attempts: u64) -> Engine {
-    panel_engine(dir, body, attempts, route_host(dir, (1, 10), (1, 10)))
+    plain_engine_worktree(dir, body, attempts, &[])
+}
+
+/// [`plain_engine`] with worktree-only reach pinned for executed panel members.
+pub(super) fn plain_engine_worktree(
+    dir: &Path,
+    body: SeatBody,
+    attempts: u64,
+    sites: &[&str],
+) -> Engine {
+    let mut engine = started_with_reach(dir, "work", body, work(attempts), sites);
+    engine.cooldown.host = Some(route_host(dir, (1, 10), (1, 10)));
+    with_clock(engine).0
 }
 
 /// A refused member the writer tests hand to the terminal.
@@ -250,7 +262,7 @@ pub(super) fn two_route_engine(
     attempts: u64,
 ) -> Engine {
     let body = two_route_panel(dir, a_verdicts, b_verdicts, a_probed, b_probed);
-    let mut engine = plain_engine(dir, body, attempts);
+    let mut engine = plain_engine_worktree(dir, body, attempts, &["work:a", "work:b"]);
     // The short deadline only where a member's probe hangs to be ended by
     // it (#1110).
     let limits = [a_probed, b_probed]
@@ -781,7 +793,7 @@ fn an_indeterminate_member_parks_with_the_refused_members_wait_and_no_probe() {
     let dir = tempfile::tempdir().unwrap();
     let a = indeterminate_once(dir.path(), "a");
     let body = b_only_panel(dir.path(), a);
-    let mut engine = plain_engine(dir.path(), body, 2);
+    let mut engine = plain_engine_worktree(dir.path(), body, 2, &["work:b"]);
     engine.drive().unwrap();
     let terminal = last_terminal(&engine);
     assert_eq!(terminal.event_type, EventType::EffectIndeterminate);
@@ -947,7 +959,7 @@ fn each_member_advances_its_own_chain() {
         ),
         member("b", vec![candidate("claude", "claude/first", b)]),
     ]);
-    let mut engine = plain_engine(dir.path(), body, 2);
+    let mut engine = plain_engine_worktree(dir.path(), body, 2, &["work:b"]);
     engine.drive().unwrap();
     assert_eq!(
         logs(dir.path(), "a-first"),

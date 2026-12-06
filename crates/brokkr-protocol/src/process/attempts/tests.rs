@@ -1349,10 +1349,14 @@ fn a_descendant_the_table_reads_gone_settles_the_attempt() {
         Standing::Final(crate::AttemptOutcome::Succeeded {
             result: serde_json::json!({"result": "complete"}),
         }),
-        None,
-        Vec::new(),
-        true,
-        None,
+        crate::process::FinishParts {
+            session_ref: None,
+            checkpoints: Vec::new(),
+            accepted: true,
+            accepted_idempotency_key: None,
+            transport_limit_exceeded: false,
+            refusal: None,
+        },
     );
     PLANTED_KILL.with(|planted| *planted.borrow_mut() = None);
     assert_eq!(report.cleanup, crate::Cleanup::Settled);

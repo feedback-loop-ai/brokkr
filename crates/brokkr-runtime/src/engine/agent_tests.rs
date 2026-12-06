@@ -210,6 +210,8 @@ fn the_fail_to_start_predicate_reads_only_structure() {
         accepted,
         deadline_killed: false,
         usage: None,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
     };
     assert!(failed_to_start(&failed(false, Vec::new())));
     // Accepted: the session opened, so this is 0006's territory.
@@ -240,18 +242,24 @@ fn the_fail_to_start_predicate_reads_only_structure() {
             reason: "lost".into(),
         },
     ] {
-        assert!(!failed_to_start(&AttemptReport {
-            outcome,
-            refused: None,
-            refusal: None,
-            cleanup: Cleanup::Settled,
-            session_ref: None,
-            checkpoints: Vec::new(),
-            stderr: String::new(),
-            accepted: false,
-            deadline_killed: false,
-            usage: None,
-        }));
+        assert!(!failed_to_start(&unaccepted_report(outcome)));
+    }
+}
+
+fn unaccepted_report(outcome: AttemptOutcome) -> AttemptReport {
+    AttemptReport {
+        outcome,
+        refused: None,
+        refusal: None,
+        cleanup: Cleanup::Settled,
+        session_ref: None,
+        checkpoints: Vec::new(),
+        stderr: String::new(),
+        accepted: false,
+        deadline_killed: false,
+        usage: None,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
     }
 }
 
@@ -291,6 +299,8 @@ fn start_failure_sites_names_the_members_that_never_started() {
         accepted,
         deadline_killed: false,
         usage: None,
+        accepted_idempotency_key: None,
+        transport_limit_exceeded: false,
     };
     let reports = vec![("a".to_string(), report(false)), ("b".into(), report(true))];
     assert_eq!(start_failure_sites(&reports, ""), vec![Some("a".into())]);
@@ -420,20 +430,9 @@ fn a_pre_session_refusal_advances_the_chain_and_keeps_its_reason() {
         .conclude_single(
             "effect",
             "attempt",
-            DriverRun::Ran(AttemptReport {
-                refusal: None,
-                outcome: AttemptOutcome::Failed {
-                    error: reason.into(),
-                },
-                refused: None,
-                cleanup: Cleanup::Settled,
-                session_ref: None,
-                checkpoints: Vec::new(),
-                stderr: String::new(),
-                accepted: false,
-                deadline_killed: false,
-                usage: None,
-            }),
+            DriverRun::Ran(unaccepted_report(AttemptOutcome::Failed {
+                error: reason.into(),
+            })),
             &selection,
             None,
         )
