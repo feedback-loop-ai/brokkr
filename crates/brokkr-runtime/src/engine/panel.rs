@@ -28,9 +28,9 @@ use super::carry::{
 use super::cooldown::refused_members;
 use super::dispatch::deadline::AttemptBound;
 use super::{
-    argv_for, checkpoints, copy_secret_binding_facts, failed_to_start, resume, spawn_site,
-    stamp_boundary, start_failure_fields, tag_member, Calls, Checkpoints, Door, DriverRun, Engine,
-    EngineError, Indeterminate, Selection, Site, SiteSpawn, Unproven,
+    argv_for, checkpoints, copy_secret_binding_facts, failed_to_start, resume, stamp_boundary,
+    start_failure_fields, tag_member, Calls, Checkpoints, Door, DriverRun, Engine, EngineError,
+    Indeterminate, Selection, Site, SiteSpawn, Unproven,
 };
 use crate::agents::kinds::{SeatKinds, UNDECLARED};
 use crate::bundle::{
@@ -482,10 +482,17 @@ impl MemberRun {
         on_checkpoint: impl FnMut(&Value),
     ) -> DriverRun {
         let door = held.map(|held| Door::of(held, &self.driver_seat, begun));
-        let spawned = spawn_site(bundle, &self.spawn, &self.input, workdir, deadline, door);
+        let spawned = crate::snapshot::spawn_site_isolated(
+            (bundle, &self.driver_seat),
+            &self.spawn,
+            &self.input,
+            workdir,
+            deadline,
+            door,
+        );
         // The door's own input, carrying the charter text it verified for
         // this member.
-        let (process, input) = match spawned {
+        let (process, input, _verify_tmp) = match spawned {
             Ok(spawned) => spawned,
             Err(refused) => return DriverRun::SpawnFailed(refused),
         };

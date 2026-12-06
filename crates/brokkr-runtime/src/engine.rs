@@ -5,6 +5,7 @@
 //! in here decides a transition — only the policy does.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -59,7 +60,7 @@ pub(crate) mod cooldown;
 mod cursor;
 mod decide;
 mod dispatch;
-use dispatch::{spawn_site, Door};
+pub(crate) use dispatch::{spawn_site, Door};
 mod fence;
 mod heads;
 mod input;
@@ -84,7 +85,8 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod payloads;
-mod worktree;
+pub(crate) mod worktree;
+#[cfg(test)]
 use worktree::git_dirty;
 pub use worktree::git_head;
 mod replay;
@@ -612,6 +614,8 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         entry: None,
         store,
         boundary: bundle.boundary,
+        heads: heads::HeadReads::for_bundle(&bundle),
+        trees: heads::TreeReads::for_bundle(&bundle),
         bundle,
         run_id,
         feature,
@@ -625,8 +629,6 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         cooldown: Default::default(),
         spans: Default::default(),
         covering: None,
-        heads: Default::default(),
-        trees: Default::default(),
         network_prefix: None,
         replay: Default::default(),
         held_outcome: None,
@@ -1450,15 +1452,28 @@ impl Engine {
     /// per engine process, in the dispatch's environment, and remembered
     /// (design DD15). Linux only; nothing anywhere reports the answer.
     #[cfg(target_os = "linux")]
-    fn network_narrowing(&mut self, env: &BTreeMap<String, String>, uid: u32, gid: u32) -> bool {
-        *self
-            .network_prefix
-            .get_or_insert_with(|| brokkr_hands::hands::probe_network_prefix(env, uid, gid))
+    fn network_narrowing(
+        &mut self,
+        env: &BTreeMap<String, String>,
+        env_os: Option<&BTreeMap<OsString, OsString>>,
+        uid: u32,
+        gid: u32,
+    ) -> bool {
+        *self.network_prefix.get_or_insert_with(|| match env_os {
+            Some(os_env) => seat_tree::probe_network_prefix_os(os_env, uid, gid),
+            None => brokkr_hands::hands::probe_network_prefix(env, uid, gid),
+        })
     }
 
     /// Off every other host: no `unshare` to ask, no probe spawned.
     #[cfg(not(target_os = "linux"))]
-    fn network_narrowing(&mut self, _env: &BTreeMap<String, String>, _uid: u32, _gid: u32) -> bool {
+    fn network_narrowing(
+        &mut self,
+        _env: &BTreeMap<String, String>,
+        _env_os: Option<&BTreeMap<OsString, OsString>>,
+        _uid: u32,
+        _gid: u32,
+    ) -> bool {
         false
     }
 
@@ -1578,11 +1593,13 @@ impl Engine {
         let stamp = plan.map(|plan| plan.context.clone());
         // The door returns the very input the driver is sent, its verified charter text in it.
         let door = (self.held.as_ref()).map(|held| Door::of(held, driver_seat, begun.as_ref()));
-        let (process, input) =
-            match spawn_site(&self.bundle, spawn, &input, &workdir, deadline, door) {
-                Err(e) => return Ok(DriverRun::SpawnFailed(format!("driver did not spawn: {e}"))),
-                Ok(started) => started,
-            };
+        let site = (&self.bundle, driver_seat);
+        let (process, input, _verify_tmp) = match crate::snapshot::spawn_site_isolated(
+            site, spawn, &input, &workdir, deadline, door,
+        ) {
+            Err(e) => return Ok(DriverRun::SpawnFailed(format!("driver did not spawn: {e}"))),
+            Ok(started) => started,
+        };
         // A checkpoint the seat-record fence refuses (decision 0034, ruling
         // 6) does not stop the driver, which would only lose its stderr,
         // but the attempt is already lost: no later checkpoint is journaled,

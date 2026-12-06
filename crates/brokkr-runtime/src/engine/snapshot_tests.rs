@@ -1,0 +1,496 @@
+//! End-to-end hermetic integration tests for the opt-in deterministic verify
+//! snapshot step and isolated verification `TMPDIR` hygiene (proposed decision
+//! 0139, #1571).
+
+use std::path::{Path, PathBuf};
+
+use brokkr_core::envelope::EventType;
+use brokkr_core::fold::{fold, RunState, Status};
+use brokkr_store::Store;
+use serde_json::{json, Value};
+
+use crate::bundle::{Bundle, GateAssessment};
+use crate::engine::tests::git_commit;
+use crate::engine::worktree::git_candidate;
+use crate::engine::{git_head, Engine};
+use crate::snapshot::tests::git_ok;
+use crate::snapshot::{DEFAULT_AUTHOR_EMAIL, DEFAULT_AUTHOR_NAME};
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn new_committed_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("bundle");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let base_head = git_commit(&repo, "base");
+    (dir, bundle_dir, repo, base_head)
+}
+
+fn drive_bundle(
+    dir: &Path,
+    bundle_dir: &Path,
+    repo: &Path,
+    verify_body: &str,
+    snapshot: Option<Value>,
+) -> Engine {
+    let bundle = compile_verify_bundle(bundle_dir, verify_body, snapshot);
+    let mut engine = start_engine(bundle, &dir.join("forge.db"), repo);
+    engine.drive().unwrap();
+    engine
+}
+
+fn decision_for(engine: &Engine, from_phase: &str) -> Value {
+    decisions(engine)
+        .into_iter()
+        .find(|d| d["from"] == from_phase)
+        .unwrap()
+}
+
+/// Minimal `forge-driver/v1` shell script that runs `body` before reporting
+/// `result_word`.
+fn driver_script(body: &str, result_word: &str) -> String {
+    format!(
+        r#"
+read -r hello
+printf '%s\n' '{{"proto":"forge-driver/v1","msg_id":"cap","type":"capabilities","driver":"test","version":"1","supports":[]}}'
+read -r start
+effect_id=$(printf '%s' "$start" | sed -n 's/.*"effect_id":"\([^"]*\)".*/\1/p')
+attempt_id=$(printf '%s' "$start" | sed -n 's/.*"attempt_id":"\([^"]*\)".*/\1/p')
+printf '{{"proto":"forge-driver/v1","msg_id":"accepted","type":"accepted","effect_id":"%s","attempt_id":"%s","session_ref":null}}\n' "$effect_id" "$attempt_id"
+{body}
+printf '{{"proto":"forge-driver/v1","msg_id":"result","type":"result","effect_id":"%s","attempt_id":"%s","status":"succeeded","result":{{"result":"{result_word}"}},"error":null}}\n' "$effect_id" "$attempt_id"
+read -r done
+"#
+    )
+}
+
+/// Compile a real bundle (`verify` -> `review` -> `ship` -> `done`) with
+/// optional `snapshot` declaration on `verify`.
+fn compile_verify_bundle(bundle_dir: &Path, verify_body: &str, snapshot: Option<Value>) -> Bundle {
+    std::fs::write(bundle_dir.join("role.md"), "# role\n").unwrap();
+    std::fs::write(
+        bundle_dir.join("policy.json"),
+        json!({
+            "schema": "forge.phase-machine/v2",
+            "phases": ["verify", "review", "ship", "done", "stop"],
+            "initial": "verify",
+            "terminal": ["done", "stop"],
+            "rules": [
+                {"id": "VERIFIED", "from": "verify", "result": "pass", "next": "review", "reason": "verified"},
+                {"id": "VERIFY_FAIL", "from": "verify", "result": "fail", "next": "stop", "severity": "hard", "reason": "failed"},
+                {"id": "REVIEWED", "from": "review", "result": "clean", "next": "ship", "reason": "clean"},
+                {"id": "SHIPPED", "from": "ship", "result": "shipped", "next": "done", "reason": "shipped"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut verify_seat = json!({
+        "results": ["pass", "fail"],
+        "class": "work",
+        "role": "role.md",
+        "driver": {"command": ["sh", "-c", driver_script(verify_body, "pass")]}
+    });
+    if let Some(cfg) = snapshot {
+        verify_seat["snapshot"] = cfg;
+    }
+    let bundle_json = json!({
+        "name": "snapshot-test",
+        "policy": "policy.json",
+        "protected_phase": "review",
+        "seats": {
+            "verify": verify_seat,
+            "review": {
+                "results": ["clean"],
+                "class": "work",
+                "role": "role.md",
+                "driver": {"command": ["sh", "-c", driver_script("", "clean")]}
+            },
+            "ship": {
+                "results": ["shipped"],
+                "class": "work",
+                "role": "role.md",
+                "driver": {"command": ["sh", "-c", driver_script("", "shipped")]}
+            }
+        }
+    });
+    std::fs::write(bundle_dir.join("bundle.json"), bundle_json.to_string()).unwrap();
+    let root = workspace_root();
+    let mut compiled =
+        Bundle::compile_with(bundle_dir, &root.join("agents"), &root.join("adapters")).unwrap();
+    for phase in ["verify", "review", "ship"] {
+        compiled.seats.get_mut(phase).unwrap().gate = GateAssessment::AllGate;
+    }
+    compiled
+}
+
+fn start_engine(bundle: Bundle, db: &Path, repo: &Path) -> Engine {
+    let store = Store::open(db).unwrap();
+    Engine::start(
+        store,
+        bundle,
+        "snapshot integration",
+        Some(repo.to_path_buf()),
+    )
+    .unwrap()
+}
+
+fn folded_state(engine: &Engine) -> RunState {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    fold(&events).unwrap()
+}
+
+fn decisions(engine: &Engine) -> Vec<Value> {
+    engine
+        .store
+        .load(&engine.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == EventType::TransitionDecided)
+        .map(|e| e.payload)
+        .collect()
+}
+
+#[test]
+fn dirty_tree_refusal_remains_intact_when_snapshot_is_omitted() {
+    let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
+    std::fs::write(repo.join("uncommitted.txt"), "dirty work\n").unwrap();
+
+    let engine = drive_bundle(dir.path(), &bundle_dir, &repo, "", None);
+    let folded = folded_state(&engine);
+    assert_eq!(folded.run.status(), Status::AwaitingOperator);
+    assert_eq!(folded.phase.as_deref(), Some("verify"));
+    let decided = decisions(&engine);
+    assert_eq!(decided.len(), 1);
+    assert!(decided[0]["next"].is_null());
+    assert_eq!(decided[0]["problem"], "verification candidate is dirty");
+    assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
+}
+
+#[test]
+fn opt_in_snapshot_commits_cleanly_isolates_tmpdir_and_binds_head_through_ship() {
+    let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
+    let tmp_log = dir.path().join("verify-tmpdir.log");
+    std::fs::write(repo.join("base.txt"), "updated\n").unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/deliverable.rs"), "pub fn ok() {}\n").unwrap();
+
+    for scratch in [
+        ".forge/results/prior.json",
+        ".brokkr/state/local.db",
+        ".tmp/sparse-dummy.bin",
+        ".pytest-tmp/test0/cache.dat",
+        "build/.tmp/cache",
+        "custom-scratch/ignore.me",
+    ] {
+        let p = repo.join(scratch);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "scratch\n").unwrap();
+    }
+
+    let verify_body = format!(
+        r#"
+test -n "$TMPDIR" && test -d "$TMPDIR" || exit 11
+test "$TMPDIR" = "$TMP" && test "$TMPDIR" = "$TEMP" || exit 12
+printf 'transient-payload' > "$TMPDIR/verify-dummy.bin"
+printf '%s\n' "$TMPDIR" > '{log}'
+"#,
+        log = tmp_log.display()
+    );
+    let engine = drive_bundle(
+        dir.path(),
+        &bundle_dir,
+        &repo,
+        &verify_body,
+        Some(json!({"ignore": ["custom-scratch/"]})),
+    );
+    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    let (new_head, new_tree) = git_candidate(&repo).unwrap();
+    assert_ne!(new_head, base_head);
+
+    let verify_decision = decision_for(&engine, "verify");
+    assert_eq!(verify_decision["next"], "review");
+    assert_eq!(
+        verify_decision["inputs"]["verified_candidate"],
+        json!({"head": new_head, "tree": new_tree})
+    );
+    let ship_decision = decision_for(&engine, "ship");
+    assert_eq!(ship_decision["inputs"]["dirty_worktrees"], json!(false));
+
+    let author = git_ok(&repo, &["log", "-1", "--format=%an|%ae"]);
+    assert_eq!(
+        author,
+        format!("{DEFAULT_AUTHOR_NAME}|{DEFAULT_AUTHOR_EMAIL}")
+    );
+
+    let tracked: Vec<String> = git_ok(&repo, &["ls-tree", "-r", "--name-only", "HEAD"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(tracked, vec!["base.txt", "src/deliverable.rs"]);
+
+    let recorded_tmp = PathBuf::from(std::fs::read_to_string(&tmp_log).unwrap().trim());
+    let canonical_repo = std::fs::canonicalize(&repo).unwrap();
+    assert!(
+        !recorded_tmp.starts_with(&canonical_repo) && !recorded_tmp.starts_with(&repo),
+        "verify TMPDIR must be outside worktree: {}",
+        recorded_tmp.display()
+    );
+    assert!(
+        !recorded_tmp.exists(),
+        "isolated verify TMPDIR must be cleaned up after the step: {}",
+        recorded_tmp.display()
+    );
+}
+
+#[test]
+fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
+    let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
+    let (_, base_tree) = git_candidate(&repo).unwrap();
+
+    let engine = drive_bundle(dir.path(), &bundle_dir, &repo, "", Some(json!(true)));
+    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
+    assert_eq!(git_ok(&repo, &["rev-list", "--count", "HEAD"]), "1");
+    let verify_decision = decision_for(&engine, "verify");
+    assert_eq!(
+        verify_decision["inputs"]["verified_candidate"],
+        json!({"head": base_head, "tree": base_tree})
+    );
+}
+
+#[test]
+fn transient_tmpdir_files_never_enter_git_tree_while_worktree_leaks_still_park() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("bundle-clean");
+    let repo = dir.path().join("repo-clean");
+    let tmp_log = dir.path().join("clean-tmpdir.log");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let base_head = git_commit(&repo, "base");
+    let verify_body = format!(
+        r#"
+dd if=/dev/zero of="$TMPDIR/sparse.bin" bs=1 count=0 seek=1048576 2>/dev/null || printf 'x' > "$TMPDIR/sparse.bin"
+printf '%s\n' "$TMPDIR" > '{log}'
+"#,
+        log = tmp_log.display()
+    );
+    // Even WITHOUT snapshot enabled, verify's isolated TMPDIR keeps transient files out of the tree.
+    let bundle = compile_verify_bundle(&bundle_dir, &verify_body, None);
+    let mut engine = start_engine(bundle, &dir.path().join("clean.db"), &repo);
+    engine.drive().unwrap();
+
+    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
+    assert!(git_ok(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
+    let recorded_tmp = PathBuf::from(std::fs::read_to_string(&tmp_log).unwrap().trim());
+    assert!(!recorded_tmp.exists());
+
+    // Conversely, a non-scratch file leaked directly into the worktree during verify MUST still park.
+    let leak_bundle_dir = dir.path().join("bundle-leak");
+    let leak_repo = dir.path().join("repo-leak");
+    std::fs::create_dir_all(&leak_bundle_dir).unwrap();
+    std::fs::create_dir_all(&leak_repo).unwrap();
+    git_commit(&leak_repo, "base");
+
+    let leak_bundle = compile_verify_bundle(
+        &leak_bundle_dir,
+        "printf 'leaked' > leaked-artifact.txt",
+        Some(json!(true)),
+    );
+    let mut leak_engine = start_engine(leak_bundle, &dir.path().join("leak.db"), &leak_repo);
+    leak_engine.drive().unwrap();
+
+    assert_eq!(
+        folded_state(&leak_engine).run.status(),
+        Status::AwaitingOperator
+    );
+    let verify_decision = decisions(&leak_engine)
+        .into_iter()
+        .find(|d| d["from"] == "verify")
+        .unwrap();
+    assert!(verify_decision["next"].is_null());
+    assert_eq!(
+        verify_decision["problem"],
+        "verification candidate is dirty"
+    );
+}
+
+#[test]
+fn snapshot_failure_on_non_git_workdir_fails_attempt_before_running_verify_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("bundle");
+    let non_repo = dir.path().join("not-a-repo");
+    let marker = dir.path().join("verify-ran.marker");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    std::fs::create_dir_all(&non_repo).unwrap();
+
+    let body = format!("printf 'ran' > '{}'", marker.display());
+    let bundle = compile_verify_bundle(&bundle_dir, &body, Some(json!(true)));
+    let mut engine = start_engine(bundle, &dir.path().join("forge.db"), &non_repo);
+    engine.drive().unwrap();
+
+    assert!(
+        !marker.exists(),
+        "verify driver must not run when snapshot fails"
+    );
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let failed = events
+        .iter()
+        .find(|e| e.event_type == EventType::EffectFailed)
+        .expect("snapshot failure records EffectFailed");
+    let error = failed.payload["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("snapshot requires a git worktree"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn head_reads_scope_safe_directory_only_when_snapshot_opted_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_ok(&repo, &["init", "-q"]);
+
+    let plain_dir = dir.path().join("bundle-plain");
+    let opted_dir = dir.path().join("bundle-opted");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    std::fs::create_dir_all(&opted_dir).unwrap();
+
+    let plain_bundle = compile_verify_bundle(&plain_dir, "true", None);
+    let opted_bundle = compile_verify_bundle(&opted_dir, "true", Some(json!(true)));
+
+    let plain_engine = start_engine(plain_bundle, &dir.path().join("plain.db"), &repo);
+    let opted_engine = start_engine(opted_bundle, &dir.path().join("opted.db"), &repo);
+
+    assert!(matches!(
+        plain_engine.heads,
+        crate::engine::heads::HeadReads::Git {
+            safe_directory: false
+        }
+    ));
+    assert!(matches!(
+        opted_engine.heads,
+        crate::engine::heads::HeadReads::Git {
+            safe_directory: true
+        }
+    ));
+}
+
+#[test]
+fn snapshot_preflight_refuses_filter_and_merge_before_arming_span_and_lock_in_stage() {
+    // 1. Active clean filter on a tracked file whose byte length stays equal
+    //    must be refused in `start_dispatch` BEFORE `arm_observation` runs `git diff`.
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("bundle-filter");
+    let repo = dir.path().join("repo-filter");
+    let filter_marker = dir.path().join("filter-executed.marker");
+    let driver_marker = dir.path().join("driver-executed.marker");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let base_head = git_commit(&repo, "base");
+    let orig = std::fs::read_to_string(repo.join("base.txt")).unwrap();
+    let same_len: String = orig
+        .chars()
+        .map(|c| if c == '\n' { '\n' } else { 'Z' })
+        .collect();
+    assert_eq!(same_len.len(), orig.len());
+    std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    let clean_cmd = format!("sh -c 'printf ran > \"{}\"; cat'", filter_marker.display());
+    git_ok(
+        &repo,
+        &["config", "--local", "filter.evil.clean", &clean_cmd],
+    );
+    std::fs::write(repo.join("base.txt"), same_len).unwrap();
+
+    let body = format!("printf ran > '{}'", driver_marker.display());
+    let bundle = compile_verify_bundle(&bundle_dir, &body, Some(json!(true)));
+    let mut engine = start_engine(bundle, &dir.path().join("filter.db"), &repo);
+    engine.drive().unwrap();
+
+    assert!(
+        !filter_marker.exists(),
+        "clean filter must never execute during start_dispatch arm_observation"
+    );
+    assert!(
+        !driver_marker.exists(),
+        "verify driver must not execute when preflight refuses content filter"
+    );
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let failed = events
+        .iter()
+        .find(|e| e.event_type == EventType::EffectFailed)
+        .expect("preflight filter refusal records EffectFailed");
+    assert!(
+        failed.payload["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("filter.evil.clean"),
+        "unexpected error payload: {:?}",
+        failed.payload
+    );
+    assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
+
+    // 2. In-progress MERGE_HEAD is refused before arming span or launching driver.
+    let merge_bundle_dir = dir.path().join("bundle-merge");
+    let merge_repo = dir.path().join("repo-merge");
+    std::fs::create_dir_all(&merge_bundle_dir).unwrap();
+    std::fs::create_dir_all(&merge_repo).unwrap();
+    let merge_base = git_commit(&merge_repo, "base");
+    std::fs::write(
+        merge_repo.join(".git/MERGE_HEAD"),
+        format!("{merge_base}\n"),
+    )
+    .unwrap();
+    let merge_bundle = compile_verify_bundle(&merge_bundle_dir, &body, Some(json!(true)));
+    let mut merge_engine = start_engine(merge_bundle, &dir.path().join("merge.db"), &merge_repo);
+    merge_engine.drive().unwrap();
+    assert!(!driver_marker.exists());
+    let merge_failed = merge_engine
+        .store
+        .load(&merge_engine.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.event_type == EventType::EffectFailed)
+        .expect("in-progress MERGE_HEAD records EffectFailed");
+    assert!(merge_failed.payload["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("MERGE_HEAD"));
+
+    // 3. Pre-existing `.git/index.lock` passes preflight and fails inside `run_snapshot_stage`.
+    let lock_bundle_dir = dir.path().join("bundle-lock");
+    let lock_repo = dir.path().join("repo-lock");
+    std::fs::create_dir_all(&lock_bundle_dir).unwrap();
+    std::fs::create_dir_all(&lock_repo).unwrap();
+    git_commit(&lock_repo, "base");
+    let lock_path = lock_repo.join(".git/index.lock");
+    std::fs::write(&lock_path, "held").unwrap();
+    let lock_bundle = compile_verify_bundle(&lock_bundle_dir, &body, Some(json!(true)));
+    let mut lock_engine = start_engine(lock_bundle, &dir.path().join("lock.db"), &lock_repo);
+    lock_engine.drive().unwrap();
+    assert!(!driver_marker.exists());
+    let lock_failed = lock_engine
+        .store
+        .load(&lock_engine.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.event_type == EventType::EffectFailed)
+        .expect("held index.lock records EffectFailed in run_snapshot_stage");
+    assert!(lock_failed.payload["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("index lock already held"));
+}

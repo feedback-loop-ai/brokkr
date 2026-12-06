@@ -347,3 +347,234 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
     .unwrap();
     assert!(matches!(exec_err, DriverError::ExecCommand(ref msg) if msg == &base_err));
 }
+
+#[test]
+fn exec_driver_preserves_caller_tmpdir_on_verify_phase() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("repo");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let workdir_str = workdir.to_string_lossy().into_owned();
+    let expected_tmp = std::env::var("TMPDIR").unwrap_or_default();
+
+    let input = json!({"phase": "verify"});
+    let cmd: Vec<String> = ["sh", "-c", r#"printf '%s' "${TMPDIR:-}""#]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let seat = SeatArgv::parse_for(AdapterKind::Exec, &cmd);
+    let ctx = LaunchContext {
+        bin: "exec",
+        seat: &seat,
+        prompt: "",
+        workdir: &workdir_str,
+        input: &input,
+        session: None,
+        bindings: &[],
+    };
+    let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
+    let (inv, _) =
+        crate::drivers::tests::helpers::run_with(false, |run| ExecDriver.execute(plan, &ctx, run))
+            .unwrap();
+    assert_eq!(inv.exit_code, 0);
+    assert_eq!(
+        inv.notes.trim(),
+        expected_tmp,
+        "ExecDriver must preserve runtime/boxed TMPDIR instead of spawning a second temp dir"
+    );
+}
+
+#[test]
+fn stage_prompt_outside_in_skips_roots_inside_workdir() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("worktree");
+    let inside = workdir.join(".tmp");
+    let outside = dir.path().join("outside");
+    let missing = dir.path().join("does-not-exist");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let readonly = dir.path().join("readonly");
+    std::fs::create_dir_all(&readonly).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let canonical_workdir = std::fs::canonicalize(&workdir).unwrap();
+    let staged = crate::adapters::stage_prompt_outside_in(
+        "verify prompt",
+        Some(&canonical_workdir),
+        &[
+            missing,
+            inside.clone(),
+            workdir.clone(),
+            readonly.clone(),
+            outside.clone(),
+        ],
+    )
+    .unwrap();
+    std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = staged.path().to_path_buf();
+    assert!(
+        path.starts_with(&outside),
+        "staged under {}",
+        path.display()
+    );
+    assert!(!path.starts_with(&workdir));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "verify prompt");
+    drop(staged);
+    assert!(!path.exists());
+
+    // Fails closed when every candidate root lies inside workdir.
+    let err = crate::adapters::stage_prompt_outside_in(
+        "verify prompt",
+        Some(&canonical_workdir),
+        &[inside, workdir],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("could not stage the prompt"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn stage_prompt_outside_with_falls_back_to_current_dir_when_workdir_omitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("current-worktree");
+    let inside_cwd = cwd.join(".tmp");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&inside_cwd).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Omitted workdir falls back to current_dir, skipping roots inside cwd.
+    let staged = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(cwd.clone()),
+        &[inside_cwd.clone(), cwd.clone(), outside.clone()],
+    )
+    .unwrap();
+    assert!(staged.path().starts_with(&outside));
+    assert!(!staged.path().starts_with(&cwd));
+
+    // Fails closed when workdir is omitted and every candidate lies inside cwd.
+    let err = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(cwd.clone()),
+        &[inside_cwd.clone(), cwd.clone()],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("could not stage the prompt"),
+        "got: {err}"
+    );
+
+    // Explicit workdir (including a non-existent path whose canonicalize falls
+    // back verbatim) takes precedence over current_dir.
+    let staged_explicit = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        outside.to_str().unwrap(),
+        || Ok(cwd.clone()),
+        &[outside.clone(), inside_cwd.clone()],
+    )
+    .unwrap();
+    assert!(staged_explicit.path().starts_with(&inside_cwd));
+    let missing_workdir = dir.path().join("nonexistent-workdir-1571");
+    let staged_missing = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        missing_workdir.to_str().unwrap(),
+        || Ok(cwd.clone()),
+        std::slice::from_ref(&outside),
+    )
+    .unwrap();
+    assert!(staged_missing.path().starts_with(&outside));
+
+    let staged_default = crate::adapters::stage_prompt("default body").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(staged_default.path()).unwrap(),
+        "default body"
+    );
+
+    // If current_dir fails when workdir is omitted, staging fails closed.
+    let err_no_cwd = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Err(std::io::Error::other("cwd removed")),
+        std::slice::from_ref(&outside),
+    )
+    .unwrap_err();
+    assert!(
+        err_no_cwd
+            .to_string()
+            .contains("could not stage the prompt"),
+        "got: {err_no_cwd}"
+    );
+}
+
+#[test]
+fn stage_prompt_outside_with_guards_enclosing_git_root_and_allows_non_git_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let repo_src = repo.join("src");
+    let repo_scratch = repo.join("scratch");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&repo_src).unwrap();
+    std::fs::create_dir_all(&repo_scratch).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // cwd = /repo/src, TMPDIR = /repo/scratch -> refuses /repo/scratch, stages outside /repo.
+    let staged = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(repo_src.clone()),
+        &[repo_scratch.clone(), outside.clone()],
+    )
+    .unwrap();
+    assert!(staged.path().starts_with(&outside));
+    assert!(!staged.path().starts_with(&repo));
+
+    // Only candidate inside enclosing git root -> fails closed.
+    let err = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(repo_src),
+        std::slice::from_ref(&repo_scratch),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("could not stage the prompt"),
+        "got: {err}"
+    );
+
+    // Linked worktree (`.git` file, not directory) is also recognized as enclosing repo root.
+    let linked = dir.path().join("linked");
+    let linked_src = linked.join("src");
+    let linked_scratch = linked.join("scratch");
+    std::fs::create_dir_all(&linked_src).unwrap();
+    std::fs::create_dir_all(&linked_scratch).unwrap();
+    std::fs::write(
+        linked.join(".git"),
+        "gitdir: /nonexistent
+",
+    )
+    .unwrap();
+    let staged_linked = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(linked_src),
+        &[linked_scratch, outside.clone()],
+    )
+    .unwrap();
+    assert!(staged_linked.path().starts_with(&outside));
+
+    // cwd = / with no enclosing .git root -> does not block /tmp staging.
+    let staged_at_root = crate::adapters::stage_prompt_outside_with(
+        "prompt body",
+        "",
+        || Ok(std::path::PathBuf::from("/")),
+        &[std::path::PathBuf::from("/tmp")],
+    )
+    .unwrap();
+    assert!(staged_at_root.path().starts_with("/tmp"));
+}

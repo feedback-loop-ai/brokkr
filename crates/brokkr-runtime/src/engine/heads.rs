@@ -20,27 +20,52 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
 
-use super::{git_head, Engine, EngineError};
+use super::worktree::git_head_scoped;
+use super::{Engine, EngineError};
 
 mod tree;
 
 /// One read of the HEAD of a repository.
+#[cfg(test)]
 type ReadHead = dyn Fn(&Path) -> Option<String> + Send + Sync;
 
-/// Where the engine reads HEAD: git, or a planned sequence in a test. A
-/// closure seam (decision 0071 ruling 2): one substitutable function.
-pub(super) struct HeadReads(Box<ReadHead>);
+/// Where the engine reads HEAD: git (strictly unscoped by default, or scoped
+/// with `-c safe.directory=<repo>` when the run opts into verify snapshotting),
+/// or a planned sequence in a test (decision 0071 ruling 2).
+pub(super) enum HeadReads {
+    Git {
+        safe_directory: bool,
+    },
+    #[cfg(test)]
+    Scripted(Box<ReadHead>),
+}
 
+#[cfg(test)]
 impl Default for HeadReads {
     fn default() -> HeadReads {
-        HeadReads(Box::new(git_head))
+        HeadReads::Git {
+            safe_directory: false,
+        }
     }
 }
 
 impl HeadReads {
+    /// Choose scoped `safe.directory` for opted-in snapshot runs so gate spans
+    /// and `ship` drift checks read the same commit, keeping non-opted runs
+    /// strictly unscoped (#1571).
+    pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
+        HeadReads::Git {
+            safe_directory: crate::snapshot::verify_snapshot(bundle).is_some(),
+        }
+    }
+
     /// The repository's HEAD at `repo`, as this seam reads it now.
     pub(super) fn read(&self, repo: &Path) -> Option<String> {
-        (self.0)(repo)
+        match self {
+            Self::Git { safe_directory } => git_head_scoped(repo, *safe_directory),
+            #[cfg(test)]
+            Self::Scripted(read) => read(repo),
+        }
     }
 
     /// A seam that answers `plan` in order, one head per read, and then
@@ -48,7 +73,7 @@ impl HeadReads {
     /// read with no sleep and no racing commit.
     #[cfg(test)]
     pub(super) fn scripted(plan: &[&str]) -> HeadReads {
-        HeadReads(Box::new(scripted_reads(
+        HeadReads::Scripted(Box::new(scripted_reads(
             plan.iter().map(|head| Some(head.to_string())).collect(),
             Arc::default(),
         )))
@@ -60,13 +85,15 @@ type ReadTree = dyn Fn(&Path) -> Option<tree::Snapshot> + Send + Sync;
 /// Where the engine reads the tracked tree for an armed span (0071 ruling 2).
 pub(super) struct TreeReads(Box<ReadTree>);
 
-impl Default for TreeReads {
-    fn default() -> Self {
-        Self(Box::new(tree::read))
-    }
-}
-
 impl TreeReads {
+    /// Choose scoped `safe.directory` for opted-in snapshot runs so gate-span
+    /// tree reads agree with `HeadReads`, keeping non-opted runs strictly
+    /// unscoped (#1571).
+    pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
+        let safe_directory = crate::snapshot::verify_snapshot(bundle).is_some();
+        Self(Box::new(move |repo| tree::read(repo, safe_directory)))
+    }
+
     fn read(&self, repo: &Path) -> Option<tree::Snapshot> {
         (self.0)(repo)
     }

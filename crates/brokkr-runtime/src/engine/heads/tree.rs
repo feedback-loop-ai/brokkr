@@ -49,17 +49,23 @@ impl Snapshot {
     }
 }
 
-pub(super) fn read(repo: &Path) -> Option<Snapshot> {
+pub(super) fn read(repo: &Path, safe_directory: bool) -> Option<Snapshot> {
     Some(Snapshot {
-        worktree: read_diff(repo, &[])?,
-        index: read_diff(repo, &["--cached"])?,
-        flagged: read_flags(repo)?,
+        worktree: read_diff(repo, &[], safe_directory)?,
+        index: read_diff(repo, &["--cached"], safe_directory)?,
+        flagged: read_flags(repo, safe_directory)?,
     })
 }
 
-fn git(repo: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.current_dir(repo).args([
+fn git(repo: &Path, safe_directory: bool) -> Command {
+    let mut command = if safe_directory {
+        crate::snapshot::git_in_worktree(repo)
+    } else {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(repo);
+        cmd
+    };
+    command.args([
         "-c",
         "core.fileMode=true",
         "-c",
@@ -85,9 +91,9 @@ fn stdout(command: &mut Command) -> Option<Vec<u8>> {
 /// One diff supplies both the NUL-delimited paths and the corresponding
 /// binary-capable patches. Hashing each patch separately lets us name changes
 /// to an already dirty tree, including paths restored to HEAD.
-fn read_diff(repo: &Path, options: &[&str]) -> Option<Diff> {
+fn read_diff(repo: &Path, options: &[&str], safe_directory: bool) -> Option<Diff> {
     let bytes = stdout(
-        git(repo)
+        git(repo, safe_directory)
             .args([
                 "diff",
                 "--raw",
@@ -133,8 +139,15 @@ enum FileReading {
     Missing,
 }
 
-fn read_flags(repo: &Path) -> Option<Flagged> {
-    let bytes = stdout(git(repo).args(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))?;
+fn read_flags(repo: &Path, safe_directory: bool) -> Option<Flagged> {
+    let bytes = stdout(git(repo, safe_directory).args([
+        "ls-files",
+        "-v",
+        "-z",
+        "--full-name",
+        "--",
+        ":/",
+    ]))?;
     let paths = flagged_paths(&bytes)?;
     if paths.is_empty() {
         return Some(Flagged::new());
@@ -143,7 +156,7 @@ fn read_flags(repo: &Path) -> Option<Flagged> {
     // Git paths above are relative to the worktree even when the operated
     // directory is below it. Git names that worktree, skipping any invalid
     // .git on the way up.
-    let output = stdout(git(repo).args(["rev-parse", "--show-toplevel"]));
+    let output = stdout(git(repo, safe_directory).args(["rev-parse", "--show-toplevel"]));
     let root = worktree_root(repo, output.as_deref())?;
     paths
         .into_iter()
@@ -324,7 +337,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let absent = dir.path().join("missing");
-        assert_eq!(read(&absent).map(|_| ()), None);
+        assert_eq!(read(&absent, false).map(|_| ()), None);
         assert_eq!(read_flagged_file(dir.path(), b"../outside"), None);
         assert_eq!(missing(io::ErrorKind::PermissionDenied.into()), None);
     }

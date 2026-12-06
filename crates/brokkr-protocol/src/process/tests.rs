@@ -1,6 +1,8 @@
 use super::*;
 use rustix::process::Pid;
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 
 mod attempt_correlation;
 mod direction;
@@ -702,6 +704,43 @@ fn a_driver_inherits_or_receives_exactly_the_selected_environment() {
     )
     .unwrap();
     assert_eq!(stdout_text(&overlaid), "inherited\noverlaid\n");
+
+    // InheritOverlay preserves inherited env while applying lossless OsString overrides.
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let raw_value = OsStr::from_bytes(b"raw-\xff-val").to_os_string();
+    let overlay_out = dir.path().join("overlay.bin");
+    let os_overlay = BTreeMap::from([(OsString::from("BROKKR_ENV_PROBE"), raw_value.clone())]);
+    let overlay_cmd = command(&format!(
+        r#"printf '%s\n' "${{CARGO_MANIFEST_DIR:+inherited}}" && printf '%s' "$BROKKR_ENV_PROBE" > '{}'"#,
+        overlay_out.display()
+    ));
+    let os_overlaid = DriverProcess::spawn(
+        &overlay_cmd,
+        dir.path(),
+        None,
+        &SpawnEnv::InheritOverlay(os_overlay),
+    )
+    .unwrap();
+    assert_eq!(stdout_text(&os_overlaid), "inherited\n");
+    assert_eq!(std::fs::read(&overlay_out).unwrap(), b"raw-\xff-val");
+
+    // ExactlyOs clears inherited env and sets lossless OsString entries.
+    let exact_os_out = dir.path().join("exact_os.bin");
+    let exact_os_table = BTreeMap::from([(OsString::from("BROKKR_ENV_PROBE"), raw_value)]);
+    let exact_os_cmd = command(&format!(
+        r#"printf '%s\n' "${{CARGO_MANIFEST_DIR:-cleared}}" && printf '%s' "$BROKKR_ENV_PROBE" > '{}'"#,
+        exact_os_out.display()
+    ));
+    let exact_os = DriverProcess::spawn(
+        &exact_os_cmd,
+        dir.path(),
+        None,
+        &SpawnEnv::ExactlyOs(exact_os_table),
+    )
+    .unwrap();
+    assert_eq!(stdout_text(&exact_os), "cleared\n");
+    assert_eq!(std::fs::read(&exact_os_out).unwrap(), b"raw-\xff-val");
 }
 
 /// Everything the driver printed, up to EOF.

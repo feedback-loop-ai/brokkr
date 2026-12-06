@@ -16,8 +16,14 @@ use brokkr_core::realms::LEGACY_REALM_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::worktree::{git_candidate, read_tree_counting, TreeReading, Untracked};
-use super::{artifact_failures, artifact_problem, git_dirty, phase_of, Engine, EngineError};
+#[cfg(test)]
+use super::git_dirty;
+#[cfg(test)]
+use super::worktree::git_candidate;
+use super::worktree::{
+    git_candidate_scoped, git_dirty_with_excludes, read_tree_with_excludes, TreeReading, Untracked,
+};
+use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
 use crate::phase_name;
 
@@ -117,8 +123,9 @@ impl Engine {
     /// ship are held to it (decision 0122 ruling 1). The table determines
     /// what passes: no verifier result word is assumed.
     fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
+        let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
-            CandidateDuty::Bind => match candidate_reading(&self.repo) {
+            CandidateDuty::Bind => match candidate_reading(&self.repo, excludes) {
                 CandidateReading::Verified(candidate) => {
                     payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
                 }
@@ -172,7 +179,8 @@ impl Engine {
         let expected = (verified.inputs.as_ref())
             .and_then(|inputs| inputs.get(VERIFIED_CANDIDATE))
             .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
-        match (expected, candidate_reading(&self.repo)) {
+        let excludes = self.verified_scratch_excludes();
+        match (expected, candidate_reading(&self.repo, excludes)) {
             (None, CandidateReading::NoCommit) => {}
             (None, _) => park(
                 payload,
@@ -284,8 +292,16 @@ impl Engine {
         }
         if phase == phase_name::SHIP {
             let head = self.heads.read(repo);
-            ship_inputs(state, (repo, head), realm.as_deref(), inputs);
+            let excludes = self.verified_scratch_excludes();
+            ship_inputs(state, (repo, head), realm.as_deref(), excludes, inputs);
         }
+    }
+
+    /// Configured scratch exclusions when the `verify` seat explicitly opts into
+    /// deterministic snapshotting; empty otherwise, preserving decision 0122's
+    /// strict untracked-file check unchanged.
+    fn verified_scratch_excludes(&self) -> &[String] {
+        crate::snapshot::verify_snapshot(&self.bundle).map_or(&[], |cfg| cfg.ignore.as_slice())
     }
 
     /// The decision payload: the table's ruling on (`phase`, `result`)
@@ -434,9 +450,10 @@ fn ship_inputs(
     state: &RunState,
     (repo, head): (&Path, Option<String>),
     realm: Option<&str>,
+    excludes: &[String],
     inputs: &mut Map<String, Value>,
 ) {
-    let dirty = git_dirty(repo);
+    let dirty = git_dirty_with_excludes(repo, excludes);
     inputs.insert("dirty_worktrees".into(), Value::Bool(dirty));
     // Fail-closed: when the protected phase RECORDED heads,
     // ship always answers the drift question. A repo that
@@ -496,11 +513,11 @@ pub(super) fn docs_only_between(repo: &Path, from: &str, to: &str) -> Option<boo
 /// status git refuses or cannot run is unclean. The two reads are one
 /// pass; a writer racing them produces a pair no later clean pass
 /// reproduces, which parks, never admits.
-fn candidate_reading(repo: &Path) -> CandidateReading {
-    let Some((head, tree)) = git_candidate(repo) else {
+fn candidate_reading(repo: &Path, excludes: &[String]) -> CandidateReading {
+    let Some((head, tree)) = git_candidate_scoped(repo, !excludes.is_empty()) else {
         return CandidateReading::NoCommit;
     };
-    if read_tree_counting(repo, Untracked::All) == TreeReading::Clean {
+    if read_tree_with_excludes(repo, Untracked::All, excludes) == TreeReading::Clean {
         CandidateReading::Verified(VerifiedCandidate { head, tree })
     } else {
         CandidateReading::Unclean
@@ -518,3 +535,7 @@ fn park(payload: &mut Value, problem: &str) {
 #[cfg(test)]
 #[path = "candidate_binding_tests.rs"]
 mod candidate_binding_tests;
+
+#[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod snapshot_tests;
