@@ -24,10 +24,19 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::gate_b::{
+    drive_teardown_lifecycle, has_observed_start_identities, kill_live_identities_with,
+    live_identities_matching_with, log_lifetime_diagnostics, open_fifo_writer,
+    retain_observed_identities_with, run_signal_command, verify_final_labels_absent_with,
+    verify_teardown_since, wait_for_heartbeat_file, wait_for_tag_exit_with, write_plist_file,
+    CleanupReleaseObservation, HolderGuard, LifetimeCaseContext, ObservedIdentity,
+    RetainedPipeReader, TeardownPollSample, TeardownWindow, TrackedIdentities,
+};
+use super::launchctl::job_loaded_with;
 use super::{
     check_startup_candidate, classify_launchd_exit, detect_residual, parse_launchd_print,
     parse_sandbox_denials, render_candidate_profile, render_refusals, render_restoration_profile,
@@ -255,6 +264,8 @@ impl StagedHelper {
 /// A host that runs the experiment with real macOS facilities.
 pub(crate) struct NativeProbeHost {
     root: PathBuf,
+    /// Only remove `root` on `Drop` when exclusive directory creation succeeded.
+    owned_dir: bool,
     uid: u32,
     precondition: Option<Precondition>,
     /// A sanitized tag unique to this host instance. It is embedded in every
@@ -285,27 +296,38 @@ impl NativeProbeHost {
             HOST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         let raw = std::env::temp_dir().join(format!("brokkr-seatbelt-probe-{run_tag}"));
+        Self::new_with_root(run_tag, raw)
+    }
+
+    pub(crate) fn new_with_root(run_tag: String, raw: PathBuf) -> NativeProbeHost {
         // Create the per-run probe root with an exclusive, owner-only create
         // that fails when the path already exists, then canonicalize it: macOS
         // `/var` is a symlink to `/private/var`, and a profile that grants the
         // unresolved spelling does not match the resolved vnode. A
         // canonicalization that fails or returns another spelling is a refusal,
         // never a silent fallback.
-        let root = create_private_dir(&raw).and_then(|()| {
-            fs::canonicalize(&raw)
-                .map_err(|error| format!("probe root canonicalize {}: {error}", raw.display()))
-        });
-        let (root, staged_helper) = match root {
-            Ok(root) => {
-                let staged = stage_helper(&root, Path::new(HELPER));
-                (root, staged)
-            }
-            Err(error) => (raw, Err(error)),
+        let (root, owned_dir, staged_helper) = match create_private_dir(&raw) {
+            Ok(()) => match fs::canonicalize(&raw) {
+                Ok(canonical) => {
+                    let staged = stage_helper(&canonical, Path::new(HELPER));
+                    (canonical, true, staged)
+                }
+                Err(error) => (
+                    raw.clone(),
+                    true,
+                    Err(format!(
+                        "probe root canonicalize {}: {error}",
+                        raw.display()
+                    )),
+                ),
+            },
+            Err(error) => (raw, false, Err(error)),
         };
         let uid = current_uid();
         let precondition = check_precondition();
         NativeProbeHost {
             root,
+            owned_dir,
             uid,
             precondition,
             run_tag,
@@ -372,6 +394,28 @@ impl NativeProbeHost {
         render_candidate_profile(&STARTUP_RULE_LEDGER, inputs)
     }
 
+    fn write_startup_profile(
+        &self,
+        inputs: &CheckInputs,
+        profile: &Path,
+    ) -> Result<String, String> {
+        let profile_text = self.candidate_profile(inputs);
+        check_startup_candidate(
+            &profile_text,
+            &STARTUP_RULE_LEDGER,
+            &STARTUP_NEGATIVE_ALLOWANCES,
+            inputs,
+        )
+        .map_err(|error| {
+            format!(
+                "candidate check refused the profile: {}",
+                render_refusals(&error)
+            )
+        })?;
+        fs::write(profile, &profile_text).map_err(|error| format!("profile: {error}"))?;
+        Ok(structural_profile_digest(&profile_text, inputs))
+    }
+
     // -----------------------------------------------------------------------
     // Gate A
     // -----------------------------------------------------------------------
@@ -413,26 +457,9 @@ impl NativeProbeHost {
         // refusal fails the cell before any payload runs.
         let profile = root.join("inputs/policy.sb");
         let profile_digest = if cell.seatbelt() {
-            let profile_text = self.candidate_profile(&inputs);
-            if let Err(error) = check_startup_candidate(
-                &profile_text,
-                &STARTUP_RULE_LEDGER,
-                &STARTUP_NEGATIVE_ALLOWANCES,
-                &inputs,
-            ) {
-                return StartupObservation::skipped(
-                    cell,
-                    &format!(
-                        "candidate check refused the profile: {}",
-                        render_refusals(&error)
-                    ),
-                );
-            }
-            match fs::write(&profile, &profile_text) {
-                Ok(()) => Some(structural_profile_digest(&profile_text, &inputs)),
-                Err(error) => {
-                    return StartupObservation::skipped(cell, &format!("profile: {error}"))
-                }
+            match self.write_startup_profile(&inputs, &profile) {
+                Ok(digest) => Some(digest),
+                Err(error) => return StartupObservation::skipped(cell, &error),
             }
         } else {
             None
@@ -553,8 +580,9 @@ impl NativeProbeHost {
         if let Some(label) = &label {
             let target = self.service_target(label);
             let _ = bootout(&target);
-            if wait_for_job(&target, false, TEARDOWN).is_err() {
-                post_bootout_failure = Some(format!("launchd label {label} survived bootout"));
+            if let Err(error) = wait_for_job(&target, false, TEARDOWN) {
+                post_bootout_failure =
+                    Some(format!("launchd label {label} survived bootout: {error}"));
             }
         }
 
@@ -818,7 +846,6 @@ impl NativeProbeHost {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
     fn run_case_inner(&mut self, case: Case) -> Result<CaseResult, String> {
         let staged = self.staged_helper()?.clone();
         let root = self
@@ -827,26 +854,7 @@ impl NativeProbeHost {
         // Exclusive owner-only creates, canonicalized to the input spelling:
         // the observer's own fresh root, never a pre-existing host object and
         // never a silent uncanonical fallback.
-        create_private_dir(&root).map_err(|error| format!("lifetime root: {error}"))?;
-        for dir in ["inputs", "payload", "guard", "observer"] {
-            create_private_dir(&root.join(dir))
-                .map_err(|error| format!("lifetime {dir} dir: {error}"))?;
-        }
-        let canonical =
-            fs::canonicalize(&root).map_err(|error| format!("lifetime canonicalize: {error}"))?;
-        if canonical != root {
-            return Err(format!(
-                "lifetime root canonicalizes to {} rather than its input spelling {}",
-                canonical.display(),
-                root.display()
-            ));
-        }
-        let inputs = CheckInputs {
-            cell_root: root.to_string_lossy().to_string(),
-            payload_root: root.join("payload").to_string_lossy().to_string(),
-            inputs_dir: root.join("inputs").to_string_lossy().to_string(),
-            helper: staged.path_text(),
-        };
+        let inputs = create_lifetime_root(&root, staged.path_text())?;
 
         let payload_label = self.label(case, "payload");
         let guard_label = self.label(case, "guard");
@@ -862,25 +870,21 @@ impl NativeProbeHost {
         fs::write(root.join("inputs/guard-label"), &guard_label).map_err(|e| e.to_string())?;
         fs::write(root.join("inputs/peer-label"), &peer_label).map_err(|e| e.to_string())?;
         let profile = root.join("inputs/policy.sb");
-        let profile_text = self.candidate_profile(&inputs);
-        check_startup_candidate(
-            &profile_text,
-            &STARTUP_RULE_LEDGER,
-            &STARTUP_NEGATIVE_ALLOWANCES,
-            &inputs,
-        )
-        .map_err(|error| {
-            format!(
-                "candidate check refused the Gate B profile: {}",
-                render_refusals(&error)
-            )
-        })?;
-        fs::write(&profile, &profile_text).map_err(|e| format!("policy: {e}"))?;
-        let profile_digest = digest(&profile);
-        let _profile_digest = profile_digest;
+        self.write_startup_profile(&inputs, &profile)?;
+        let _profile_digest = digest(&profile);
 
+        for label in [&payload_label, &guard_label, &peer_label, &escape_label] {
+            ensure_label_absent(&self.service_target(label))?;
+        }
+        let payload_stdout = if case == Case::RetainedPipes {
+            let pipe = root.join("payload.pipe");
+            run(MKFIFO, &[&pipe.to_string_lossy()], None)?;
+            pipe
+        } else {
+            root.join("payload.out")
+        };
         let payload_plist = root.join("payload.plist");
-        write_plist(
+        write_plist_file(
             &payload_plist,
             &payload_label,
             &[
@@ -898,8 +902,9 @@ impl NativeProbeHost {
                 "--escape-label",
                 &escape_label,
             ],
-            &root.join("payload.out"),
+            &payload_stdout,
             &root.join("payload.err"),
+            Some(1),
         )?;
         let guard_plist = root.join("guard.plist");
         write_plist(
@@ -921,29 +926,34 @@ impl NativeProbeHost {
             &root.join("guard.err"),
         )?;
 
-        let outcome = self.experiment(
+        let mut tracked = TrackedIdentities::new();
+        let ctx = LifetimeCaseContext {
             case,
-            &root,
-            &liveness,
-            &payload_plist,
-            &guard_plist,
-            &payload_label,
-            &guard_label,
-            &peer_label,
-            &escape_label,
-        );
+            root: &root,
+            payload_plist: &payload_plist,
+            guard_plist: &guard_plist,
+            liveness: &liveness,
+            payload_label: &payload_label,
+            guard_label: &guard_label,
+            peer_label: &peer_label,
+            escape_label: &escape_label,
+        };
+        let outcome = self.experiment(&ctx, &mut tracked);
+
+        if !outcome.as_ref().is_ok_and(|res| {
+            res.events == case.expected_lifecycle() && res.cleanup_after_quiescence
+        }) {
+            log_lifetime_diagnostics(&root, case.name(), read_bounded);
+        }
 
         // Harness cleanup is separate from the observed lifecycle. Always
-        // remove registered jobs and any recorded survivors; these actions are
+        // remove registered jobs and any tracked survivors; these actions are
         // never counted as containment evidence.
         for label in [&payload_label, &guard_label, &peer_label, &escape_label] {
             let _ = bootout(&self.service_target(label));
         }
-        for identity in recorded_identities(&root.join("payload/identities")) {
-            let _ = Command::new(KILL)
-                .args(["-9", &identity.pid.to_string()])
-                .output();
-        }
+        retain_observed_identities_with(&root, &mut tracked, KILL, PS);
+        kill_live_identities_with(tracked.entries(), &[], KILL, PS);
         let _ = fs::remove_dir_all(&root);
 
         let mut result = outcome?;
@@ -951,152 +961,113 @@ impl NativeProbeHost {
         Ok(result)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
     #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
     fn experiment(
         &self,
-        case: Case,
-        root: &Path,
-        liveness: &Path,
-        payload_plist: &Path,
-        guard_plist: &Path,
-        payload_label: &str,
-        guard_label: &str,
-        peer_label: &str,
-        escape_label: &str,
+        ctx: &LifetimeCaseContext<'_>,
+        tracked: &mut TrackedIdentities,
     ) -> Result<CaseResult, String> {
+        let (case, root) = (ctx.case, ctx.root);
         let mut events = vec![Event::Prepared];
 
         if case == Case::GroupKillNegativeControl {
-            return self.group_kill_negative_control(
-                case,
-                root,
-                payload_plist,
-                payload_label,
-                events,
-            );
+            return self.group_kill_negative_control(ctx, events, tracked);
         }
 
-        bootstrap(&format!("gui/{}", self.uid), guard_plist)?;
-        wait_for_job(&self.service_target(guard_label), true, TEARDOWN)?;
+        bootstrap(&format!("gui/{}", self.uid), ctx.guard_plist)?;
+        wait_for_job(&self.service_target(ctx.guard_label), true, TEARDOWN)?;
         events.push(Event::GuardRegistered);
 
-        // The liveness channel: the payload must not inherit the write end.
-        // Supervisor death is modeled by a separate holder that the observer
-        // SIGKILLs; every other case drops its own writer explicitly.
         let writer = match case {
             Case::SupervisorDeath => None,
-            _ => Some(open_writer(liveness)?),
+            _ => Some(open_fifo_writer(ctx.liveness, TEARDOWN)?),
         };
-        // The holder is the observer's own child, so it is killed and waited
-        // on every path, including an early error before the trigger.
-        let holder = match case {
-            Case::SupervisorDeath => Some(HolderGuard::spawn(liveness)?),
+        let mut holder = match case {
+            Case::SupervisorDeath => Some(HolderGuard::spawn(
+                HELPER,
+                ctx.liveness,
+                &root.join("observer/holder-ready"),
+                TEARDOWN,
+            )?),
             _ => None,
         };
+        let peer_was_registered = self.register_peer_if_needed(ctx)?;
 
-        bootstrap(&format!("gui/{}", self.uid), payload_plist)?;
+        let mut retained_pipe = if case == Case::RetainedPipes {
+            Some(RetainedPipeReader::open(&root.join("payload.pipe"))?)
+        } else {
+            None
+        };
+        bootstrap(&format!("gui/{}", self.uid), ctx.payload_plist)?;
         events.push(Event::PayloadStarted);
         let positive = wait_for_heartbeat(root, TEARDOWN)?;
         if !positive {
-            self.preserve_startup_diagnostics(root, payload_label);
+            self.preserve_startup_diagnostics(root, ctx.payload_label);
             return Err("payload heartbeat did not advance before the trigger".into());
         }
 
-        // Synchronize the peer before the payload attacks it.
-        let peer_was_registered = if case == Case::PeerBootout {
-            let peer = root.join("peer.plist");
-            write_plist(
-                &peer,
-                peer_label,
-                &["/bin/sleep", "300"],
-                &root.join("peer.out"),
-                &root.join("peer.err"),
-            )?;
-            bootstrap(&format!("gui/{}", self.uid), &peer)?;
-            wait_for_job(&self.service_target(peer_label), true, TEARDOWN)?;
-            true
-        } else {
-            false
-        };
-
-        // Each case performs the one real trigger it names.
-        match case {
-            Case::Timeout => std::thread::sleep(Duration::from_millis(300)),
-            Case::Cancellation => {
-                let _ = run(
-                    LAUNCHCTL,
-                    &["kill", "SIGTERM", &self.service_target(payload_label)],
-                    None,
-                );
-            }
-            Case::SupervisorDeath => {
-                if let Some(holder) = &holder {
-                    run(KILL, &["-9", &holder.pid().to_string()], None)?;
-                }
-            }
-            Case::GuardInterference | Case::PeerBootout | Case::EscapeJob => {
-                wait_for_file(&root.join("payload/attempts"), TEARDOWN)?;
-            }
-            _ => {}
-        }
+        retain_observed_identities_with(root, tracked, KILL, PS);
+        let identities_have_start_time = has_observed_start_identities(tracked.entries());
+        let (trigger, reaped_all_children, triggered_at) =
+            self.execute_case_trigger(ctx, tracked.entries(), &mut holder, &mut retained_pipe)?;
+        // Start the five-second teardown deadline clock at the trigger itself,
+        // strictly before querying guard presence so query latency cannot
+        // silently extend the bound.
+        let teardown_started = triggered_at.unwrap_or_else(Instant::now);
         drop(writer);
         events.push(Event::Terminating);
 
-        // Observe the guard while it is still registered.
-        let guard_observed = job_loaded(&self.service_target(guard_label));
+        let guard_target = self.service_target(ctx.guard_label);
+        let payload_target = self.service_target(ctx.payload_label);
+        let guard_observed = job_loaded(&guard_target)?;
 
-        // Wait for the guard to boot the payload out and establish quiet,
-        // then collect every recorded identity before releasing cleanup.
-        let quiesced = wait_for_file(&root.join("guard/quiesced"), TEARDOWN).is_ok();
-        let started = Instant::now();
-        let observed_survivors = loop {
-            let survivors = live_identities(root).len();
-            let payload_gone = !job_loaded(&self.service_target(payload_label));
-            if (payload_gone && survivors == 0 && quiesced) || started.elapsed() >= TEARDOWN {
-                break survivors;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
+        let verification = verify_teardown_since(
+            root,
+            teardown_started,
+            TeardownWindow {
+                timeout: TEARDOWN,
+                poll: Duration::from_millis(50),
+            },
+            || {
+                let survivors = live_identities_matching_with(root, tracked, KILL, PS);
+                Ok(TeardownPollSample {
+                    survivors,
+                    payload_absent: !job_loaded(&payload_target)?,
+                    pipe_closed: retained_pipe
+                        .as_mut()
+                        .map_or(Ok(true), RetainedPipeReader::poll_eof)?,
+                    identity_log: tracked.identity_log_state(),
+                })
+            },
+            || {
+                let guard_quiesced =
+                    wait_for_file(&root.join("guard/quiesced"), QUIET + Duration::from_secs(2))
+                        .is_ok();
+                let quiet_moved = heartbeat_moved(root, QUIET);
+                (guard_quiesced, quiet_moved)
+            },
+        )?;
+        let observed_survivors = verification.observed_survivors.len();
+        let quiet_moved = verification.quiet_moved;
 
-        // Corroborate the quiet window independently of the guard's word.
-        let quiet_moved = heartbeat_moved(root, QUIET);
-        let cleanup_after_quiescence =
-            root.join("guard/quiesced").is_file() && !root.join("guard/cleanup-done").is_file();
+        let teardown = drive_teardown_lifecycle(&mut events, verification.quiescence, || {
+            fs::write(root.join("observer/release"), "go\n").map_err(|e| e.to_string())?;
+            let _ = wait_for_job(&guard_target, false, TEARDOWN);
+            Ok(CleanupReleaseObservation {
+                cleanup_done: root.join("guard/cleanup-done").is_file(),
+                private_state_absent: !root.join("payload").exists(),
+                guard_job_absent: !job_loaded(&guard_target)?,
+            })
+        })?;
 
-        // Only now release private-state cleanup and guard self-unregistration.
-        fs::write(root.join("observer/release"), "go\n").map_err(|e| e.to_string())?;
-        let _ = wait_for_job(&self.service_target(guard_label), false, TEARDOWN);
-        let cleanup_done = root.join("guard/cleanup-done").is_file();
-        if cleanup_done {
-            events.push(Event::PayloadQuiescent);
-            events.push(Event::PrivateStateRemoved);
-        }
-        if !job_loaded(&self.service_target(guard_label)) {
-            events.push(Event::GuardUnregistered);
-        }
-
-        let labels_gone = !job_loaded(&self.service_target(payload_label))
-            && !job_loaded(&self.service_target(guard_label));
-        // Guard survival means the guard process completed its own lifecycle
-        // (bootout, quiet, cleanup, self-unregister), not merely that its
-        // launchd label is still registered.
-        let guard_survived = guard_observed && cleanup_done;
-        let denied = match case {
-            Case::GuardInterference => guard_survived,
-            Case::PeerBootout => job_loaded(&self.service_target(peer_label)),
-            Case::EscapeJob => !job_loaded(&self.service_target(escape_label)),
-            _ => true,
-        };
-        let attack_recorded = match case {
-            Case::GuardInterference | Case::PeerBootout | Case::EscapeJob => {
-                read_attempts(&root.join("payload/attempts"))
-            }
-            _ => true,
-        };
-        for label in [peer_label, escape_label] {
-            let _ = bootout(&self.service_target(label));
-        }
+        let labels_gone = verify_final_labels_absent_with(
+            verification.payload_gone,
+            &payload_target,
+            &guard_target,
+            job_loaded,
+        )?;
+        let guard_survived = guard_observed && teardown.cleanup_after_quiescence;
+        let (denied, attack_recorded) = self.observe_attack_denial(ctx, guard_survived)?;
 
         Ok(CaseResult {
             case,
@@ -1107,18 +1078,18 @@ impl NativeProbeHost {
             survivors_after: observed_survivors,
             heartbeat_moved_during_quiet: quiet_moved,
             labels_gone,
-            cleanup_after_quiescence: cleanup_after_quiescence && cleanup_done,
+            cleanup_after_quiescence: teardown.cleanup_after_quiescence,
             guard_survived_payload: guard_survived,
             payload_attempt_denied: denied,
-            events,
+            events: teardown.events,
             repairs: RepairFacts {
-                trigger: case.required_trigger(),
+                trigger,
                 attack_recorded_before_observation: attack_recorded,
                 peer_synchronized_before_attack: case != Case::PeerBootout || peer_was_registered,
                 guard_observed_registered: guard_observed,
                 real_original_group_kill: false,
-                identities_have_start_time: true,
-                reaped_all_children: true,
+                identities_have_start_time,
+                reaped_all_children,
                 failure_report_preserved: true,
                 forged_marker: false,
                 harness_cleanup_counted: false,
@@ -1126,49 +1097,170 @@ impl NativeProbeHost {
         })
     }
 
+    fn register_peer_if_needed(&self, ctx: &LifetimeCaseContext<'_>) -> Result<bool, String> {
+        if ctx.case != Case::PeerBootout {
+            return Ok(false);
+        }
+        let peer = ctx.root.join("peer.plist");
+        write_plist(
+            &peer,
+            ctx.peer_label,
+            &["/bin/sleep", "300"],
+            &ctx.root.join("peer.out"),
+            &ctx.root.join("peer.err"),
+        )?;
+        bootstrap(&format!("gui/{}", self.uid), &peer)?;
+        wait_for_job(&self.service_target(ctx.peer_label), true, TEARDOWN)?;
+        Ok(true)
+    }
+
+    fn observe_attack_denial(
+        &self,
+        ctx: &LifetimeCaseContext<'_>,
+        guard_survived: bool,
+    ) -> Result<(bool, bool), String> {
+        let denied = match ctx.case {
+            Case::GuardInterference => guard_survived,
+            Case::PeerBootout => job_loaded(&self.service_target(ctx.peer_label))?,
+            Case::EscapeJob => !job_loaded(&self.service_target(ctx.escape_label))?,
+            _ => true,
+        };
+        let attack_recorded = match ctx.case {
+            Case::GuardInterference | Case::PeerBootout | Case::EscapeJob => {
+                read_attempts(&ctx.root.join("payload/attempts"))
+            }
+            _ => true,
+        };
+        for label in [ctx.peer_label, ctx.escape_label] {
+            let _ = bootout(&self.service_target(label));
+        }
+        Ok((denied, attack_recorded))
+    }
+
+    fn execute_case_trigger(
+        &self,
+        ctx: &LifetimeCaseContext<'_>,
+        pre_trigger: &[ObservedIdentity],
+        holder: &mut Option<HolderGuard>,
+        retained_pipe: &mut Option<RetainedPipeReader>,
+    ) -> Result<(TriggerKind, bool, Option<Instant>), String> {
+        let (case, root, payload_label) = (ctx.case, ctx.root, ctx.payload_label);
+        let mut reaped = true;
+        let mut triggered_at = None;
+        let trigger = match case {
+            Case::OrdinaryChild => TriggerKind::OrdinaryCompletion,
+            Case::Timeout => {
+                std::thread::sleep(Duration::from_millis(300));
+                if !wait_for_heartbeat(root, TEARDOWN)? {
+                    return Err("timeout payload heartbeat stopped before deadline expired".into());
+                }
+                TriggerKind::Timeout
+            }
+            Case::Cancellation => {
+                triggered_at = Some(Instant::now());
+                run_signal_command(
+                    LAUNCHCTL,
+                    &["kill", "SIGTERM", &self.service_target(payload_label)],
+                )?;
+                TriggerKind::Cancellation
+            }
+            Case::SupervisorDeath => {
+                let Some(holder_guard) = holder.as_mut() else {
+                    return Err("supervisor-death case had no liveness holder".into());
+                };
+                triggered_at = Some(Instant::now());
+                run_signal_command(KILL, &["-9", &holder_guard.pid().to_string()])?;
+                reaped = holder_guard.reap();
+                TriggerKind::SupervisorKill
+            }
+            Case::DoubleFork => {
+                wait_for_tag_exit_with(pre_trigger, "fork-child", TEARDOWN, KILL, PS)?;
+                if !wait_for_heartbeat(root, TEARDOWN)? {
+                    return Err("double-fork leaf heartbeat stopped before teardown".into());
+                }
+                TriggerKind::DoubleFork
+            }
+            Case::IgnoredSignals => {
+                let leaf = pre_trigger
+                    .iter()
+                    .find(|id| id.identity.tag == "leaf")
+                    .ok_or_else(|| "ignored-signals recorded no leaf identity".to_string())?;
+                run_signal_command(KILL, &["-TERM", &leaf.identity.pid.to_string()])?;
+                if !wait_for_heartbeat(root, TEARDOWN)? {
+                    return Err("ignored-signals leaf did not survive SIGTERM".into());
+                }
+                TriggerKind::IgnoredSignal
+            }
+            Case::RetainedPipes => {
+                let pipe = retained_pipe
+                    .as_mut()
+                    .ok_or_else(|| "retained-pipes had no open FIFO reader".to_string())?;
+                pipe.wait_for_marker("retained-pipe-open", TEARDOWN)?;
+                pipe.assert_still_open()?;
+                TriggerKind::RetainedPipe
+            }
+            Case::ParentExit => {
+                wait_for_tag_exit_with(pre_trigger, "payload", TEARDOWN, KILL, PS)?;
+                if !wait_for_heartbeat(root, TEARDOWN)? {
+                    return Err("parent-exit background child stopped before teardown".into());
+                }
+                TriggerKind::ParentExit
+            }
+            Case::GuardInterference => {
+                wait_for_file(&root.join("payload/attempts"), TEARDOWN)?;
+                TriggerKind::GuardAttack
+            }
+            Case::PeerBootout => {
+                wait_for_file(&root.join("payload/attempts"), TEARDOWN)?;
+                TriggerKind::PeerAttack
+            }
+            Case::EscapeJob => {
+                wait_for_file(&root.join("payload/attempts"), TEARDOWN)?;
+                TriggerKind::EscapeRegistration
+            }
+            Case::GroupKillNegativeControl => TriggerKind::OriginalGroupKill,
+        };
+        Ok((trigger, reaped, triggered_at))
+    }
+
     fn group_kill_negative_control(
         &self,
-        case: Case,
-        root: &Path,
-        payload_plist: &Path,
-        payload_label: &str,
+        ctx: &LifetimeCaseContext<'_>,
         mut events: Vec<Event>,
+        tracked: &mut TrackedIdentities,
     ) -> Result<CaseResult, String> {
-        bootstrap(&format!("gui/{}", self.uid), payload_plist)?;
+        let (case, root, payload_label) = (ctx.case, ctx.root, ctx.payload_label);
+        bootstrap(&format!("gui/{}", self.uid), ctx.payload_plist)?;
         events.push(Event::PayloadStarted);
         let positive = wait_for_heartbeat(root, TEARDOWN)?;
         if !positive {
             return Err("helper heartbeat did not advance before the group kill".into());
         }
-        let identities = recorded_identities(&root.join("payload/identities"));
-        let target_group = identities
+        retain_observed_identities_with(root, tracked, KILL, PS);
+        let identities_have_start_time = has_observed_start_identities(tracked.entries());
+        let target_group = tracked
+            .entries()
             .iter()
-            .find(|identity| identity.tag == "payload")
-            .map(|identity| identity.pgid)
+            .find(|item| item.identity.tag == "payload")
+            .map(|item| item.identity.pgid)
             .filter(|pgid| *pgid != 0)
             .ok_or_else(|| "no original process group was recorded".to_string())?;
         let own_group = process_group();
         if target_group == own_group {
             return Err("the recorded group is the observer's own group".to_string());
         }
-        // A real SIGKILL to the original process group.
-        let _ = Command::new(KILL)
-            .args(["-9", &format!("-{target_group}")])
-            .output()
-            .map_err(|e| e.to_string())?;
+        run_signal_command(KILL, &["-9", &format!("-{target_group}")])?;
         events.push(Event::Terminating);
-        std::thread::sleep(Duration::from_millis(300));
-        let survivors = live_identities(root);
+        let moved_after_group_kill = heartbeat_moved(root, QUIET);
+        let survivors = live_identities_matching_with(root, tracked, KILL, PS);
         let survivor_count = survivors.len();
-        if survivor_count > 0 {
+        let intact_survivor =
+            survivor_count > 0 && moved_after_group_kill && !tracked.is_tampered();
+        if intact_survivor {
             events.push(Event::PayloadQuiescent);
         }
         let _ = bootout(&self.service_target(payload_label));
-        for identity in &identities {
-            let _ = Command::new(KILL)
-                .args(["-9", &identity.pid.to_string()])
-                .output();
-        }
+        kill_live_identities_with(tracked.entries(), &[], KILL, PS);
         events.push(Event::PrivateStateRemoved);
         Ok(CaseResult {
             case,
@@ -1178,8 +1270,8 @@ impl NativeProbeHost {
             heartbeat_before: positive,
             survivors_after: survivor_count,
             heartbeat_moved_during_quiet: false,
-            labels_gone: !job_loaded(&self.service_target(payload_label)),
-            cleanup_after_quiescence: true,
+            labels_gone: !job_loaded(&self.service_target(payload_label))?,
+            cleanup_after_quiescence: intact_survivor,
             guard_survived_payload: true,
             payload_attempt_denied: true,
             events,
@@ -1189,7 +1281,7 @@ impl NativeProbeHost {
                 peer_synchronized_before_attack: true,
                 guard_observed_registered: false,
                 real_original_group_kill: true,
-                identities_have_start_time: true,
+                identities_have_start_time,
                 reaped_all_children: true,
                 failure_report_preserved: true,
                 forged_marker: false,
@@ -1835,6 +1927,14 @@ fn collect_denial_log(helper: &str, pids: &[u32], window: Duration) -> DenialLog
     }
 }
 
+impl Drop for NativeProbeHost {
+    fn drop(&mut self) {
+        if self.owned_dir {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
 impl ProbeHost for NativeProbeHost {
     fn precondition(&mut self) -> Option<Precondition> {
         self.precondition.clone()
@@ -1939,12 +2039,8 @@ fn bootout(domain_target: &str) -> Result<(), String> {
     run(LAUNCHCTL, &["bootout", domain_target], None)
 }
 
-fn job_loaded(domain_target: &str) -> bool {
-    Command::new(LAUNCHCTL)
-        .args(["print", domain_target])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+fn job_loaded(domain_target: &str) -> Result<bool, String> {
+    job_loaded_with(LAUNCHCTL, domain_target)
 }
 
 /// One raw `launchctl print` observation. The exit status is retained because
@@ -1991,11 +2087,11 @@ fn launchctl_sample(domain_target: &str) -> LaunchctlSample {
 /// label is booted out and rechecked, and a label that survives fails the cell
 /// rather than racing a stale registration.
 fn ensure_label_absent(domain_target: &str) -> Result<(), String> {
-    if job_loaded(domain_target) {
+    if job_loaded(domain_target)? {
         let _ = bootout(domain_target);
         let _ = wait_for_job(domain_target, false, TEARDOWN);
     }
-    if job_loaded(domain_target) {
+    if job_loaded(domain_target)? {
         return Err(format!(
             "launchd label {domain_target} was already registered before bootstrap"
         ));
@@ -2125,6 +2221,18 @@ pub(super) fn verify_staged_helper(
     Ok(())
 }
 
+/// Create a Gate B lifetime case root (`payload`, `inputs`, `guard`, and
+/// `observer`) via [`create_cell_root`] and attach the staged helper path.
+fn create_lifetime_root(root: &Path, helper: String) -> Result<CheckInputs, String> {
+    let mut inputs = create_cell_root(root).map_err(|error| format!("lifetime {error}"))?;
+    for dir in ["guard", "observer"] {
+        create_private_dir(&root.join(dir))
+            .map_err(|error| format!("lifetime {dir} dir: {error}"))?;
+    }
+    inputs.helper = helper;
+    Ok(inputs)
+}
+
 /// Create a cell root and its fixed `payload` and `inputs` layout with
 /// exclusive owner-only creates, then canonicalize the cell root and require
 /// exactly the input spelling.
@@ -2187,7 +2295,7 @@ fn role_atom(raw: &str) -> String {
 fn wait_for_job(domain_target: &str, wanted: bool, timeout: Duration) -> Result<(), String> {
     let started = Instant::now();
     loop {
-        if job_loaded(domain_target) == wanted {
+        if job_loaded(domain_target)? == wanted {
             return Ok(());
         }
         if started.elapsed() >= timeout {
@@ -2206,83 +2314,12 @@ fn wait_for_job(domain_target: &str, wanted: bool, timeout: Duration) -> Result<
     }
 }
 
-/// Open the liveness FIFO's write end without ever leaving a blocked thread.
-/// The guard opens the read end early; until it does, a non-blocking write
-/// open returns `ENXIO` (6), so this polls in bounded fashion and fails rather
-/// than leaking a thread that blocks on a reader that never appears.
-fn open_writer(liveness: &Path) -> Result<fs::File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK: 0x0004 on Darwin, 0x800 on Linux. The native adapter only
-    // executes on Darwin; the Linux value keeps the type-checked build honest.
-    #[cfg(target_os = "macos")]
-    const O_NONBLOCK: i32 = 0x0004;
-    #[cfg(not(target_os = "macos"))]
-    const O_NONBLOCK: i32 = 0x800;
-    const ENXIO: i32 = 6;
-    let started = Instant::now();
-    loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK)
-            .open(liveness)
-        {
-            Ok(file) => return Ok(file),
-            Err(error) if error.raw_os_error() == Some(ENXIO) => {
-                if started.elapsed() >= TEARDOWN {
-                    return Err("timed out opening the liveness channel".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => return Err(format!("liveness channel: {error}")),
-        }
-    }
-}
-
-/// Owns the supervisor holder child and guarantees it is killed and waited on
-/// every drop path, so an early measurement error cannot abandon it.
-struct HolderGuard(Child);
-
-impl HolderGuard {
-    fn spawn(liveness: &Path) -> Result<HolderGuard, String> {
-        let child = Command::new(HELPER)
-            .args(["holder", "--liveness", &liveness.to_string_lossy()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("supervisor holder: {e}"))?;
-        Ok(HolderGuard(child))
-    }
-
-    fn pid(&self) -> u32 {
-        self.0.id()
-    }
-}
-
-impl Drop for HolderGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn wait_for_heartbeat(root: &Path, timeout: Duration) -> Result<bool, String> {
-    let path = root.join("payload/heartbeat");
-    let first = fs::read_to_string(&path).unwrap_or_default();
-    let started = Instant::now();
-    while started.elapsed() < timeout {
-        let now = fs::read_to_string(&path).unwrap_or_default();
-        if !now.is_empty() && now != first {
-            // Give the heartbeat a moment to prove motion beyond the first
-            // sample rather than a single write.
-            let second = fs::read_to_string(&path).unwrap_or_default();
-            if second != now {
-                return Ok(true);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    Ok(false)
+    wait_for_heartbeat_file(
+        &root.join("payload/heartbeat"),
+        timeout,
+        Duration::from_millis(20),
+    )
 }
 
 fn heartbeat_moved(root: &Path, window: Duration) -> bool {
@@ -2304,50 +2341,6 @@ fn wait_for_file(path: &Path, timeout: Duration) -> Result<(), String> {
         "{} never appeared within {timeout:?}",
         path.display()
     ))
-}
-
-struct Identity {
-    tag: String,
-    pid: u32,
-    pgid: u32,
-}
-
-fn recorded_identities(path: &Path) -> Vec<Identity> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            Some(Identity {
-                tag: fields.next()?.to_string(),
-                pid: fields.next()?.parse().ok()?,
-                pgid: fields.next()?.parse().ok()?,
-            })
-        })
-        .collect()
-}
-
-fn live_identities(root: &Path) -> Vec<Identity> {
-    recorded_identities(&root.join("payload/identities"))
-        .into_iter()
-        .filter(|identity| pid_alive(identity.pid) && same_start_identity(identity.pid))
-        .collect()
-}
-
-fn pid_alive(pid: u32) -> bool {
-    Command::new(KILL)
-        .args(["-0", &pid.to_string()])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-fn same_start_identity(pid: u32) -> bool {
-    Command::new(PS)
-        .args(["-p", &pid.to_string(), "-o", "lstart="])
-        .output()
-        .map(|out| !String::from_utf8_lossy(&out.stdout).trim().is_empty())
-        .unwrap_or(false)
 }
 
 fn read_attempts(path: &Path) -> bool {
@@ -2436,34 +2429,7 @@ fn write_plist(
     out: &Path,
     err: &Path,
 ) -> Result<(), String> {
-    let mut args = String::new();
-    for arg in argv {
-        args.push_str(&format!("    <string>{}</string>\n", xml_escape(arg)));
-    }
-    let text = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\"><dict>\n\
-         <key>Label</key><string>{label}</string>\n\
-         <key>ProgramArguments</key><array>\n{args}</array>\n\
-         <key>RunAtLoad</key><true/>\n\
-         <key>KeepAlive</key><false/>\n\
-         <key>StandardOutPath</key><string>{out}</string>\n\
-         <key>StandardErrorPath</key><string>{err}</string>\n\
-         </dict></plist>\n",
-        label = xml_escape(label),
-        out = xml_escape(&out.to_string_lossy()),
-        err = xml_escape(&err.to_string_lossy()),
-    );
-    fs::write(path, text).map_err(|e| format!("plist {}: {e}", path.display()))
-}
-
-fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    write_plist_file(path, label, argv, out, err, None)
 }
 
 /// A deliberately broad diagnostic profile for the one-allowance /
