@@ -11,7 +11,7 @@ for someone arriving from outside this repository.
 | [DSH operator console](dsh-console.md) | Brokkr's fleet inside a DSH web client: installing the plugin into a profile, what it shows, what its buttons press, and what is not available yet. |
 | [Stack cards](cards/) | The spine's steps 2 and 3 per language — node, bun (extends node), rust, go, python — a handful of lines each, never a second walkthrough. |
 | [Starter samples](starters/) | What `brokkr init` actually wrote, per stack, transcribed from real runs and annotated line by line. |
-| [Recipe authoring](recipe-authoring.md) | `bundle.json` + `policy.json` + `roles/` anatomy, composition via `extends`/`override`, digest identity, the rule grammar including `visits` and the reforging ladder. |
+| [Recipe authoring](recipe-authoring.md) | `bundle.json` + `policy.json` + `roles/` anatomy, composition via `extends`/`override`, digest identity, the rule grammar including `visits` and the reforging ladder, and [delivery-topology economics](recipe-authoring.md#delivery-topology-economics) with the shipped recipe audit. |
 | [Agent library](agent-library.md) | One agent definition, its ordered model chain, limits, declared inputs and tool grant, resolved once and pinned. |
 | [Provider adapters](provider-adapters.md) | The data files that map abstract models and permissions onto Claude, Codex, DSH, LaneTally and exec. |
 | [Driver authoring](driver-authoring.md) | The `forge-driver/v1` wire contract for a harness that is not Claude Code, Codex or dsh: handshake, `accepted`, checkpoints, results, deadlines, and the conformance suite as the acceptance test. |

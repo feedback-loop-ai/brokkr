@@ -144,7 +144,7 @@ fn contracts_row_findings(layout_md: &str, expected: &BTreeMap<String, u32>) -> 
 }
 
 /// Every shipped recipe directory under `recipes/` containing `bundle.json`.
-fn workspace_recipes(root: &Path) -> BTreeSet<String> {
+pub(super) fn workspace_recipes(root: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for entry in std::fs::read_dir(root.join("recipes")).expect("recipes/ exists") {
         let dir = entry.unwrap().path();
