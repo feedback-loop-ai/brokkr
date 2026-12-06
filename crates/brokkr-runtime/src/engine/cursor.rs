@@ -459,11 +459,9 @@ impl Engine {
 
     /// The `Stop` arm: the stopped row, with the operator's reason.
     fn stop_at_cursor(&mut self, events: &[EventEnvelope]) -> Result<(), EngineError> {
-        self.append(
-            EventType::RunStopped,
-            json!({"reason": operator_stop_reason(events)}),
-            None,
-        )?;
+        let reason = operator_stop_reason(events);
+        let payload = super::payloads::run_stopped(&reason);
+        self.append(EventType::RunStopped, payload, None)?;
         Ok(())
     }
 }

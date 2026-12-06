@@ -151,21 +151,34 @@ pub(super) fn head_trigger() -> String {
 /// with this build's definition? One pure read of `sqlite_master`, the
 /// statement the presence check already made, so a read that holds the
 /// summary to its schema makes no statement more than before (decision
-/// 0089 ruling 5). [`super::summary_intact`] asks it once, and a writable
-/// open replaces an older build's copy before reading anything by a value
-/// its appends never kept.
+/// 0089 ruling 5). Rows are streamed without cloning unrelated trigger
+/// bodies, so adding triggers elsewhere in the journal never inflates the
+/// read's live heap. [`super::summary_intact`] asks it once, and a
+/// writable open replaces an older build's copy before reading anything by
+/// a value its appends never kept.
 pub(crate) fn triggers_intact(conn: &Connection, names: &[&str]) -> Result<bool, StoreError> {
+    let head = head_trigger();
+    Ok(scan_triggers(conn, names, &head)?)
+}
+
+fn scan_triggers(conn: &Connection, names: &[&str], head: &str) -> rusqlite::Result<bool> {
+    let mut seen = vec![false; names.len()];
+    let mut head_matches = false;
     let mut statement =
         conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")?;
-    let found: Vec<(String, Option<String>)> = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    let present = |name: &str| found.iter().any(|(found, _)| found == name);
-    let head = head_trigger();
-    Ok(names.iter().all(|name| present(name))
-        && found
-            .iter()
-            .any(|(name, sql)| name == HEAD_TRIGGER && sql.as_deref() == Some(head.as_str())))
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let name = row.get_ref(0)?.as_str()?;
+        for (wanted, present) in names.iter().zip(&mut seen) {
+            if *wanted == name {
+                *present = true;
+            }
+        }
+        if name == HEAD_TRIGGER && row.get_ref(1)?.as_str_or_null()? == Some(head) {
+            head_matches = true;
+        }
+    }
+    Ok(seen.into_iter().all(|present| present) && head_matches)
 }
 
 /// A part of the row added after it (#909; decision 0064), with a stamp of

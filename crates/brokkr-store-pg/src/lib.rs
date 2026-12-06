@@ -37,6 +37,8 @@ mod wire;
 mod wire_codec;
 
 #[cfg(test)]
+mod append_hardening_tests;
+#[cfg(test)]
 mod claim_tests;
 #[cfg(test)]
 mod coord_tests;

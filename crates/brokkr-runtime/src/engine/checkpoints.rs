@@ -81,7 +81,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::findings::{admit_live, LiveRefusal};
 use brokkr_protocol::{AttemptOutcome, AttemptReport};
 use brokkr_store::{Chain, Rows, SeatRecordError, Store, StoreError};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::capability_calls::{self, BrokerCheckpoint, SettledEvent, Stamp};
 use super::resume::SiteContext;
@@ -520,11 +520,7 @@ impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
         // an attempt the lock refuses copies nothing of the hold (#464).
         let (effect_id, attempt_id) = (self.attempt.effect_id, self.attempt.attempt_id);
         let row = |held: &Held| {
-            json!({
-                "effect_id": effect_id,
-                "attempt_id": attempt_id,
-                "checkpoint": held.checkpoint,
-            })
+            super::payloads::effect_checkpointed(effect_id, attempt_id, &held.checkpoint)
         };
         let rows = Rows {
             rows: &self.held,

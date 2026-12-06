@@ -6,10 +6,10 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
-    checked_seq, evaluate_projection_parity, manifest_meta, missing_manifest_feature,
-    read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
-    validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionParity, ProjectionPlan,
-    StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
+    checked_seq, envelope_seq_bounds, evaluate_projection_parity, manifest_meta,
+    missing_manifest_feature, read_verified_log, rebuild_run_header, reconcile_projection_batch,
+    sort_verified_runs, validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionParity,
+    ProjectionPlan, StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -22,16 +22,18 @@ use crate::wire::{PgClient, PgRow};
 const LOCK_PROJECTED_RUN_ADVISORY_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
 const LOCK_PROJECTED_RUN_SQL: &str = "SELECT feature, bundle_name, created_at, head_seq, head_hash
      FROM brokkr_projected_runs WHERE run_id = $1 FOR UPDATE";
-const SELECT_OUT_OF_RANGE_SQL: &str =
-    "SELECT COUNT(*) FROM brokkr_projected_events WHERE run_id = $1 AND (seq < 1 OR seq > $2::bigint)";
+const SELECT_MIN_PROJECTED_SEQ_SQL: &str =
+    "SELECT seq FROM brokkr_projected_events WHERE run_id = $1 ORDER BY seq ASC LIMIT 1";
+const SELECT_MAX_PROJECTED_SEQ_SQL: &str =
+    "SELECT seq FROM brokkr_projected_events WHERE run_id = $1 ORDER BY seq DESC LIMIT 1";
 const SELECT_IN_RANGE_COUNT_SQL: &str =
     "SELECT COUNT(*) FROM brokkr_projected_events WHERE run_id = $1 AND seq >= 1 AND seq <= $2::bigint";
 const SELECT_EVENT_HASH_AT_SQL: &str =
     "SELECT event_hash FROM brokkr_projected_events WHERE run_id = $1 AND seq = $2::bigint";
-const SELECT_PREFIX_ROWS_SQL: &str =
+const SELECT_RANGE_ROWS_SQL: &str =
     "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json
      FROM brokkr_projected_events
-     WHERE run_id = $1 AND seq <= $2::bigint
+     WHERE run_id = $1 AND seq >= $2::bigint AND seq <= $3::bigint
      ORDER BY seq ASC";
 const INSERT_PROJECTED_EVENT_SQL: &str = "INSERT INTO brokkr_projected_events
         (run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload, payload_json)
@@ -451,8 +453,23 @@ fn refuse_out_of_range_events(
     head_seq: u64,
 ) -> Result<(), StoreError> {
     let limit = checked_seq(head_seq)?;
-    if query_event_count(tx, SELECT_OUT_OF_RANGE_SQL, run_id, limit)? > 0 {
-        return Err(divergent(run_id));
+    let min_res = tx
+        .query(SELECT_MIN_PROJECTED_SEQ_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    if let Some(row) = min_res.rows.first() {
+        let min_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
+        if min_seq < 1 {
+            return Err(divergent(run_id));
+        }
+    }
+    let max_res = tx
+        .query(SELECT_MAX_PROJECTED_SEQ_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    if let Some(row) = max_res.rows.first() {
+        let max_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
+        if max_seq > limit {
+            return Err(divergent(run_id));
+        }
     }
     Ok(())
 }
@@ -495,16 +512,23 @@ fn verify_stored_prefix(
     run_id: &str,
     envelopes: &[EventEnvelope],
 ) -> Result<BTreeSet<u64>, StoreError> {
-    let limit = checked_seq(envelopes.len() as u64)?.to_string();
+    let (start, limit) =
+        envelope_seq_bounds(envelopes)?.expect("verify_prefix receives non-empty prefix");
+    let start_str = start.to_string();
+    let limit_str = limit.to_string();
     let res = tx
-        .query(SELECT_PREFIX_ROWS_SQL, &[Some(run_id), Some(&limit)])
+        .query(
+            SELECT_RANGE_ROWS_SQL,
+            &[Some(run_id), Some(&start_str), Some(&limit_str)],
+        )
         .map_err(PgError::into_store_error)?;
     let mut present = BTreeSet::new();
     for row in &res.rows {
         let seq = row.get_i64(0).map_err(PgError::into_store_error)?;
-        // `refuse_out_of_range_events` already refused any `seq < 1` or `seq > head_seq`
+        // `refuse_out_of_range_events` already refused any `seq < 1` or `seq > head_seq`,
+        // and the range predicate guarantees `seq >= start`
         // (tested by `ports_tests::projection_monotonicity_repair_divergence_and_rebuild`).
-        let idx = (seq - 1) as usize;
+        let idx = (seq - start) as usize;
         let expected = &envelopes[idx];
         let indexed = Indexed::of(expected);
         let expected_payload = serde_json::to_string(&expected.payload)?;

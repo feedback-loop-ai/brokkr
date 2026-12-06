@@ -18,7 +18,6 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{concluded, OperatorCommand, Refusal};
 use brokkr_core::EventEnvelope;
 use brokkr_store::{Store, StoreError};
-use serde_json::json;
 use uuid::Uuid;
 
 use super::{accepted, decided, fenced_append, read_back, refuse, FencedCommandOutcome, Head};
@@ -73,10 +72,13 @@ fn journaled(
 ) -> Result<(), EngineError> {
     let (state, head) = decided(store, run_id, events)?;
     let command_id = Uuid::new_v4().to_string();
-    let release = OperatorCommand::Release.as_str();
-    let args = json!({"reason": reason});
     let commanded =
-        json!({"command_id": command_id, "command": release, "args": args, "operator": operator});
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: OperatorCommand::Release.as_str(),
+            operator,
+            args: crate::engine::payloads::ReasonArgs { reason },
+        });
     let moved = || EngineError::from(Unreleased::refused(Refused::Moved));
     between(store);
     let kind = EventType::OperatorCommanded;
@@ -89,7 +91,12 @@ fn journaled(
         return Ok(());
     }
     let (head, cause) = (Head::of(&commanded), commanded.event_id.as_str());
-    let payload = json!({"command_id": command_id, "operator": operator, "reason": reason});
+    let payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorDispositionPayload {
+            command_id: &command_id,
+            operator,
+            reason,
+        });
     between(store);
     let kind = EventType::OperatorAccepted;
     match fenced_append(store, run_id, &head, cause, kind, payload, None) {

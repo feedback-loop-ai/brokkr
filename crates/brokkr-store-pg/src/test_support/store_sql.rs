@@ -43,38 +43,11 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
         };
         return Ok((rows, "SELECT 1".into()));
     }
-    if norm.starts_with("SELECT seq, event_hash, envelope_json FROM brokkr_events") {
-        let run_id = pstr(params, 0);
-        let rows = db
-            .events
-            .iter()
-            .filter(|((r, _), _)| r == run_id)
-            .map(|((_, seq), (_, hash, _, _, env))| {
-                vec![Some(seq.to_string()), Some(hash.clone()), Some(env.clone())]
-            })
-            .collect();
-        return Ok((rows, "SELECT".into()));
+    if let Some(res) = exec_event_selects(db, norm, params) {
+        return res;
     }
     if norm.starts_with("INSERT INTO brokkr_events") {
-        if let Some(err) = db.force_insert_event_error.take() {
-            return Err(err);
-        }
-        let key = (pstr(params, 0).to_string(), pi64(params, 1));
-        if db.events.contains_key(&key) {
-            return Err(("23505".into(), "duplicate event".into()));
-        }
-        db.events_jsonb.insert(key.clone(), params[6].clone());
-        db.events.insert(
-            key,
-            (
-                pstr(params, 2).into(),
-                pstr(params, 3).into(),
-                pstr(params, 4).into(),
-                pstr(params, 5).into(),
-                pstr(params, 7).into(),
-            ),
-        );
-        return Ok((vec![], "INSERT 0 1".into()));
+        return exec_insert_event(db, norm, params);
     }
     if norm.starts_with("UPDATE brokkr_runs SET created_at") {
         let entry = db.runs.get_mut(pstr(params, 0)).expect("existing run");
@@ -89,6 +62,187 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
         return Ok((rows, "SELECT".into()));
     }
     exec_proj(db, norm, params)
+}
+
+fn json_doc(raw: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(raw).ok()
+}
+
+fn jsonb_event_type(db: &MockDb, run_id: &str, seq: i64) -> Option<Option<String>> {
+    let raw = db
+        .events_jsonb
+        .get(&(run_id.to_string(), seq))
+        .and_then(Option::as_deref)?;
+    Some(json_doc(raw).and_then(|doc| {
+        doc.get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }))
+}
+
+fn exec_event_selects(db: &MockDb, norm: &str, params: &[Option<String>]) -> Option<SqlRes> {
+    if norm.starts_with(
+        "SELECT stats.cnt, stats.min_seq, t.seq, t.event_hash, t.envelope_json FROM brokkr_runs r CROSS JOIN ( SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq FROM brokkr_events WHERE run_id = $1 ) stats LEFT JOIN",
+    ) {
+        let run_id = pstr(params, 0);
+        if !db.runs.contains_key(run_id) {
+            return Some(Ok((vec![], "SELECT 0".into())));
+        }
+        let range: Vec<_> = db
+            .events
+            .range((run_id.to_string(), i64::MIN)..=(run_id.to_string(), i64::MAX))
+            .collect();
+        let count = range.len() as i64;
+        let min_seq = range.first().map(|((_, seq), _)| seq.to_string());
+        let tip: Vec<_> = range.iter().rev().take(2).collect();
+        let rows = if tip.is_empty() {
+            vec![vec![Some(count.to_string()), min_seq, None, None, None]]
+        } else {
+            tip.into_iter()
+                .map(|((_, seq), (_, hash, _, _, env))| {
+                    vec![
+                        Some(count.to_string()),
+                        min_seq.clone(),
+                        Some(seq.to_string()),
+                        Some(hash.clone()),
+                        Some(env.clone()),
+                    ]
+                })
+                .collect()
+        };
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if let Some(res) = exec_event_canonical_probes(db, norm, params) {
+        return Some(res);
+    }
+    if norm.starts_with("SELECT seq, event_hash, envelope_json FROM brokkr_events") {
+        let run_id = pstr(params, 0);
+        let rows = db
+            .events
+            .iter()
+            .filter(|((r, _), _)| r == run_id)
+            .map(|((_, seq), (_, hash, _, _, env))| {
+                vec![Some(seq.to_string()), Some(hash.clone()), Some(env.clone())]
+            })
+            .collect();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    None
+}
+
+fn select_run_event_envelopes(
+    db: &MockDb,
+    run_id: &str,
+    reverse: bool,
+    mut pred: impl FnMut(i64, &str) -> bool,
+) -> SqlRes {
+    let range = db
+        .events
+        .range((run_id.to_string(), i64::MIN)..=(run_id.to_string(), i64::MAX));
+    let mut rows: Vec<_> = range
+        .filter(|((_, seq), (etype, _, _, _, _))| pred(*seq, etype))
+        .map(|((_, seq), (_, _, _, _, env))| vec![Some(seq.to_string()), Some(env.clone())])
+        .collect();
+    if reverse {
+        rows.reverse();
+    }
+    Ok((rows, "SELECT".into()))
+}
+
+fn exec_event_canonical_probes(
+    db: &MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    if norm.starts_with(
+        "SELECT seq, envelope_json FROM brokkr_events WHERE run_id = $1 AND (envelope IS NULL OR (envelope->>'type') IN (",
+    ) {
+        let run_id = pstr(params, 0);
+        return Some(select_run_event_envelopes(db, run_id, true, |seq, etype| {
+            match jsonb_event_type(db, run_id, seq) {
+                None => true,
+                Some(jtype) => {
+                    jtype.is_some_and(|t| norm.contains(&format!("'{t}'")))
+                        || norm.contains(&format!("'{etype}'"))
+                }
+            }
+        }));
+    }
+    if norm == "SELECT envelope_json FROM brokkr_events WHERE run_id = $1 AND seq = 1" {
+        let key = (pstr(params, 0).to_string(), 1);
+        let rows = db
+            .events
+            .get(&key)
+            .map(|(_, _, _, _, env)| vec![vec![Some(env.clone())]])
+            .unwrap_or_default();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if norm
+        == "SELECT seq, envelope_json FROM brokkr_events WHERE run_id = $1 AND (envelope IS NULL OR (envelope->>'type') = 'run/started' OR event_type = 'run/started') ORDER BY seq ASC"
+    {
+        let run_id = pstr(params, 0);
+        return Some(select_run_event_envelopes(db, run_id, false, |seq, etype| {
+            match jsonb_event_type(db, run_id, seq) {
+                None => true,
+                Some(jtype) => jtype.as_deref() == Some("run/started") || etype == "run/started",
+            }
+        }));
+    }
+    exec_checkpoint_and_nul_probes(db, norm, params)
+}
+
+fn exec_checkpoint_and_nul_probes(
+    db: &MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    if norm.starts_with(
+        "SELECT seq, envelope_json FROM brokkr_events WHERE run_id = $1 AND (envelope IS NOT NULL AND ((envelope->>'type') = 'effect/checkpointed' OR event_type = 'effect/checkpointed')) AND (md5(COALESCE(",
+    ) {
+        let run_id = pstr(params, 0);
+        let attempt_key = pstr(params, 1);
+        let mut rows: Vec<_> = db
+            .events
+            .range((run_id.to_string(), i64::MIN)..=(run_id.to_string(), i64::MAX))
+            .filter(|((_, seq), (etype, _, _, _, _))| {
+                let Some(raw) = db
+                    .events_jsonb
+                    .get(&(run_id.to_string(), *seq))
+                    .and_then(Option::as_deref)
+                else {
+                    return false;
+                };
+                json_doc(raw).is_some_and(|doc| {
+                    let is_cp = doc.get("type").and_then(serde_json::Value::as_str)
+                        == Some("effect/checkpointed")
+                        || etype == "effect/checkpointed";
+                    let att = doc
+                        .pointer("/payload/attempt_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    is_cp && att == attempt_key
+                })
+            })
+            .map(|((_, seq), (_, _, _, _, env))| vec![Some(seq.to_string()), Some(env.clone())])
+            .collect();
+        for (seq, raw) in &db.force_checkpoint_extra_rows {
+            rows.push(vec![Some(seq.to_string()), Some(raw.clone())]);
+        }
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if norm
+        == "SELECT seq, envelope_json FROM brokkr_events WHERE run_id = $1 AND envelope IS NULL ORDER BY seq ASC"
+    {
+        let run_id = pstr(params, 0);
+        return Some(select_run_event_envelopes(db, run_id, false, |seq, _| {
+            db.events_jsonb
+                .get(&(run_id.to_string(), seq))
+                .and_then(Option::as_deref)
+                .is_none()
+        }));
+    }
+
+    None
 }
 
 fn exec_proj(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
@@ -148,15 +302,32 @@ fn exec_proj(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
             .collect();
         return Ok((rows, "SELECT".into()));
     }
+    if norm == "SELECT seq FROM brokkr_projected_events WHERE run_id = $1 ORDER BY seq ASC LIMIT 1"
+        || norm
+            == "SELECT seq FROM brokkr_projected_events WHERE run_id = $1 ORDER BY seq DESC LIMIT 1"
+    {
+        let run_id = pstr(params, 0);
+        let mut range = db
+            .proj_events
+            .range((run_id.to_string(), i64::MIN)..=(run_id.to_string(), i64::MAX));
+        let edge = if norm.contains("DESC") {
+            range.next_back()
+        } else {
+            range.next()
+        };
+        let rows = edge
+            .map(|((_, seq), _)| vec![vec![Some(seq.to_string())]])
+            .unwrap_or_default();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm.starts_with(
         "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json FROM brokkr_projected_events",
     ) {
         let run_id = pstr(params, 0);
-        let limit = pi64(params, 1);
+        let (start, limit) = (pi64(params, 1), pi64(params, 2));
         let rows = db
             .proj_events
-            .iter()
-            .filter(|((r, s), _)| r == run_id && *s <= limit)
+            .range((run_id.to_string(), start)..=(run_id.to_string(), limit))
             .map(|((_, s), row)| projected_event_columns(*s, row))
             .collect();
         return Ok((rows, "SELECT".into()));
@@ -505,6 +676,33 @@ fn exec_insert_run(db: &mut MockDb, params: &[Option<String>]) -> SqlRes {
             pstr(params, 2).into(),
             pstr(params, 3).into(),
             pstr(params, 4).into(),
+        ),
+    );
+    Ok((vec![], "INSERT 0 1".into()))
+}
+
+fn exec_insert_event(db: &mut MockDb, _norm: &str, params: &[Option<String>]) -> SqlRes {
+    if let Some(err) = db.force_insert_event_error.take() {
+        return Err(err);
+    }
+    let key = (pstr(params, 0).to_string(), pi64(params, 1));
+    if db.events.contains_key(&key) {
+        return Err(("23505".into(), "duplicate event".into()));
+    }
+    if let Some(jsonb_raw) = params[6].as_deref() {
+        if jsonb_raw.contains("\\u0000") {
+            return Err(("22P05".into(), "unsupported Unicode escape sequence".into()));
+        }
+    }
+    db.events_jsonb.insert(key.clone(), params[6].clone());
+    db.events.insert(
+        key,
+        (
+            pstr(params, 2).into(),
+            pstr(params, 3).into(),
+            pstr(params, 4).into(),
+            pstr(params, 5).into(),
+            pstr(params, 7).into(),
         ),
     );
     Ok((vec![], "INSERT 0 1".into()))

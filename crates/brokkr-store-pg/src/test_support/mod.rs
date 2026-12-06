@@ -130,10 +130,12 @@ pub struct MockDb {
     pub schema_meta: BTreeMap<String, i64>,
     pub search_path: MockSearchPath,
     pub indexes: BTreeMap<(String, String), String>,
+    pub index_defs: BTreeMap<(String, String), String>,
     pub omit_columns: BTreeSet<(String, String)>,
     pub override_column_meta: BTreeMap<(String, String), (String, String)>,
     pub omit_checks: BTreeSet<(String, String)>,
     pub override_check_defs: BTreeMap<(String, String), String>,
+    pub force_checkpoint_extra_rows: Vec<(i64, String)>,
     pub queue_next_id: i64,
     pub queue_entries: BTreeMap<i64, QueueRow>,
     pub queue_waits: BTreeMap<(i64, i64), String>,
@@ -595,6 +597,19 @@ fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
                 "column \"priority\" does not exist".into(),
             )));
         }
+        let rest = norm
+            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
+            .expect("mock CREATE INDEX uses IF NOT EXISTS");
+        let name = rest
+            .split_whitespace()
+            .next()
+            .expect("CREATE INDEX names an index");
+        let schema = db
+            .search_path
+            .current_schema()
+            .expect("mock search_path has a current schema");
+        db.index_defs
+            .insert((schema, name.to_string()), norm.to_string());
         return Some(Ok((vec![], "CREATE INDEX".into())));
     }
     if norm.starts_with("DROP INDEX") {
@@ -609,6 +624,7 @@ fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
         db.created_tables.insert(table_name.to_string());
         return Some(Ok((vec![], "CREATE TABLE".into())));
     }
+
     if norm.starts_with("LOCK TABLE ") {
         return Some(Ok((vec![], "LOCK TABLE".into())));
     }

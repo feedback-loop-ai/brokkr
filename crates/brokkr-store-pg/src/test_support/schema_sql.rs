@@ -46,7 +46,8 @@ pub(super) fn drop_mock_index(db: &mut MockDb, norm: &str) {
     let (schema, rest) = parse_quoted_pg_ident(target);
     let after_dot = rest.trim_start().strip_prefix('.').expect("schema.index");
     let (index, _) = parse_quoted_pg_ident(after_dot);
-    db.indexes.remove(&(schema, index));
+    db.indexes.remove(&(schema.clone(), index.clone()));
+    db.index_defs.remove(&(schema, index));
 }
 
 pub(super) fn exec_schema(
@@ -73,34 +74,19 @@ pub(super) fn exec_schema(
         };
         return Some(Ok((rows, "SELECT 1".into())));
     }
+    if norm.starts_with("SELECT pg_get_indexdef(i.oid) FROM pg_index ix") {
+        let (schema, index) = (pstr(params, 0), pstr(params, 2));
+        let rows = db
+            .index_defs
+            .get(&(schema.to_string(), index.to_string()))
+            .map(|def| vec![vec![Some(def.clone())]])
+            .unwrap_or_default();
+        return Some(Ok((rows, "SELECT".into())));
+    }
     if norm
         .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
     {
-        let table = pstr(params, 0);
-        let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
-        let rows = cols
-            .iter()
-            .filter(|c| {
-                !db.omit_columns
-                    .contains(&(table.to_string(), c.name.to_string()))
-            })
-            .map(|c| {
-                let (ty, null_word) = db
-                    .override_column_meta
-                    .get(&(table.to_string(), c.name.to_string()))
-                    .map_or_else(
-                        || {
-                            (
-                                c.col_type.information_schema_type().to_string(),
-                                c.is_nullable_word().to_string(),
-                            )
-                        },
-                        |(t, n)| (t.clone(), n.clone()),
-                    );
-                vec![Some(c.name.to_string()), Some(ty), Some(null_word)]
-            })
-            .collect();
-        return Some(Ok((rows, "SELECT".into())));
+        return Some(exec_schema_columns(db, pstr(params, 0)));
     }
     if norm.starts_with("SELECT c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint") {
         let table = pstr(params, 0);
@@ -137,4 +123,29 @@ pub(super) fn exec_schema(
         return Some(Ok((rows, "SELECT".into())));
     }
     None
+}
+
+fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
+    let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
+    let rows = cols
+        .iter()
+        .filter(|c| {
+            !db.omit_columns
+                .contains(&(table.to_string(), c.name.to_string()))
+        })
+        .map(|c| {
+            let key = (table.to_string(), c.name.to_string());
+            let (ty, null_word) = db.override_column_meta.get(&key).map_or_else(
+                || {
+                    (
+                        c.col_type.information_schema_type().to_string(),
+                        c.is_nullable_word().to_string(),
+                    )
+                },
+                |(t, n)| (t.clone(), n.clone()),
+            );
+            vec![Some(c.name.to_string()), Some(ty), Some(null_word)]
+        })
+        .collect();
+    Ok((rows, "SELECT".into()))
 }

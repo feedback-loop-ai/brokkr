@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex};
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
-use serde_json::json;
 
 use super::{git_head, Engine, EngineError};
 
@@ -249,11 +248,8 @@ impl Engine {
         // EffectIndeterminate has only a reason string in the frozen event
         // contract. Keep the evidence packed there and attach its structured
         // copy to run/parked rather than widening that contract in this slice.
-        let mut payload = json!({
-            "effect_id": effect_id,
-            "attempt_id": attempt_id,
-            "reason": reason,
-        });
+        let mut payload =
+            super::payloads::effect_indeterminate_opt(effect_id, attempt_id.as_deref(), &reason);
         self.stderr
             .name(EventType::EffectIndeterminate, &mut payload)?;
         self.append_raw(EventType::EffectIndeterminate, payload, attempt_id)

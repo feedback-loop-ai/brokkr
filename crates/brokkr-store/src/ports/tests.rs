@@ -22,7 +22,7 @@ use crate::ports::{
 use crate::test_support::every_run_reads_as_its_fold;
 use crate::{
     Cooldown, CooldownAppend, Cooling, EntryId, EntryState, ImportError, NewEntry, QueueEntry,
-    Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
+    SeatRecordVersion, Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
 };
 
 // ---------------------------------------------------------------------------
@@ -78,6 +78,20 @@ impl MemEventLog {
     }
 }
 
+fn verify_mem_head(run_id: &str, events: &[EventEnvelope]) -> Result<(u64, String), StoreError> {
+    let tail: Vec<super::StoredHeadRow<'_>> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|ev| super::StoredHeadRow {
+            sql_seq: ev.seq as i64,
+            sql_hash: ev.event_hash.as_str(),
+            envelope: ev,
+        })
+        .collect();
+    super::verify_stored_head(run_id, events.len() as u64, &tail)
+}
+
 impl EventLog for MemEventLog {
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
         let mut runs = self.runs.borrow_mut();
@@ -95,12 +109,10 @@ impl EventLog for MemEventLog {
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
         let mut runs = self.runs.borrow_mut();
-        let (_, events) = runs
+        let (manifest, events) = runs
             .get_mut(run_id)
             .ok_or_else(|| StoreError::RunNotFound(run_id.to_string()))?;
-        let (found_seq, found_hash) = events
-            .last()
-            .map_or((0, ZERO_HASH), |last| (last.seq, last.event_hash.as_str()));
+        let (found_seq, found_hash) = verify_mem_head(run_id, events)?;
         if found_seq != expected_head.0 || found_hash != expected_head.1 {
             return Err(StoreError::HeadMoved {
                 expected_seq: expected_head.0,
@@ -109,6 +121,38 @@ impl EventLog for MemEventLog {
         }
         let mut seen: BTreeSet<u64> = events.iter().map(|existing| existing.seq).collect();
         validate_mem_batch(run_id, &mut seen, envelopes)?;
+        let mut existing: &[EventEnvelope] = events.as_slice();
+        super::validate_append_batch_bounded(
+            &mut existing,
+            run_id,
+            manifest,
+            (found_seq, &found_hash),
+            expected_head,
+            envelopes,
+            super::BoundedAppendChecks {
+                existing_terminal: |evs, _| {
+                    Ok(evs
+                        .iter()
+                        .rev()
+                        .find_map(|event| brokkr_core::fold::terminal_event(event.event_type)))
+                },
+                first_started: |evs, _| Ok(super::first_started_in(evs)),
+                marked_members: |evs, _, attempts| {
+                    let mut marked = BTreeMap::new();
+                    for event in evs.iter() {
+                        if event.event_type == EventType::EffectCheckpointed {
+                            super::record_marked_checkpoint(
+                                &mut marked,
+                                event.event_type,
+                                &event.payload,
+                                attempts,
+                            );
+                        }
+                    }
+                    Ok(marked)
+                },
+            },
+        )?;
         events.extend(envelopes.iter().cloned());
         Ok(())
     }
@@ -129,12 +173,11 @@ impl EventLog for MemEventLog {
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.with_run(run_id, |(_, events)| {
-            events.last().map_or_else(
-                || (0, ZERO_HASH.to_string()),
-                |last| (last.seq, last.event_hash.clone()),
-            )
-        })
+        let runs = self.runs.borrow();
+        let (_, events) = runs
+            .get(run_id)
+            .ok_or_else(|| StoreError::RunNotFound(run_id.to_string()))?;
+        verify_mem_head(run_id, events)
     }
 
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
@@ -438,6 +481,29 @@ fn v8_only_succeeded_payload() -> Value {
             }
         }
     })
+}
+
+fn v8_succeeded_event() -> NewEvent<'static> {
+    NewEvent {
+        event_type: EventType::EffectSucceeded,
+        payload: v8_only_succeeded_payload(),
+        causation_id: None,
+        attempt_id: Some("att-1"),
+        ts: "2026-11-25T10:00:05Z",
+    }
+}
+
+fn assert_v8_refused_under_v1(
+    journal: &Journal<SqlitePorts<'_>, SqlitePorts<'_>, SqlitePorts<'_>>,
+    run_id: &str,
+) {
+    let err = journal
+        .append_event(run_id, v8_succeeded_event())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::SeatRecord(ref e) if e.contract == SeatRecordVersion::V1.contract()
+    ));
 }
 
 fn append_valid_checkpoint_flow<E: EventLog, P: ProjectionStore, C: CoordinationStore>(
@@ -1075,6 +1141,18 @@ impl<P> FailingProjectionStore<P> {
     }
 }
 
+macro_rules! delegate_projection_reads {
+    () => {
+        fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+            self.inner.list_runs()
+        }
+
+        fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
+            self.inner.rebuild_from(log)
+        }
+    };
+}
+
 impl<P: ProjectionStore> ProjectionStore for FailingProjectionStore<P> {
     fn apply_envelopes(
         &self,
@@ -1096,13 +1174,7 @@ impl<P: ProjectionStore> ProjectionStore for FailingProjectionStore<P> {
         self.inner.apply_envelopes(run_id, manifest, envelopes)
     }
 
-    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        self.inner.list_runs()
-    }
-
-    fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        self.inner.rebuild_from(log)
-    }
+    delegate_projection_reads!();
 }
 
 struct InterceptingLog<'a, E> {
@@ -1334,6 +1406,7 @@ fn assert_invalid_standalone_path(bad: &std::path::Path) {
     ));
 }
 
+mod append_hardening;
 mod claim_next;
 mod coverage_edges;
 mod invariants;

@@ -209,28 +209,55 @@ pub(crate) fn record_of(event_type: EventType, payload: &Value) -> Option<&Value
     }
 }
 
-fn record_marked<'a>(marked: &mut BTreeMap<&'a str, BTreeSet<String>>, event: &'a EventEnvelope) {
+fn record_marked(marked: &mut BTreeMap<String, BTreeSet<String>>, event: &EventEnvelope) {
     if let Some(member) = marked_member(event.event_type, &event.payload) {
         let attempt = event.payload["attempt_id"].as_str().unwrap_or_default();
-        marked.entry(attempt).or_default().insert(member.to_owned());
+        marked
+            .entry(attempt.to_owned())
+            .or_default()
+            .insert(member.to_owned());
     }
 }
 
-pub(crate) fn validate_incoming(
-    existing: &[EventEnvelope],
+/// Whether any envelope in `incoming` carries a seat record or settled
+/// panel-member payloads that require contract validation.
+pub(crate) fn needs_validation(incoming: &[EventEnvelope]) -> bool {
+    incoming.iter().any(|event| {
+        record_of(event.event_type, &event.payload).is_some()
+            || settled_of(event.event_type, &event.payload)
+                .next()
+                .is_some()
+    })
+}
+
+/// Distinct `attempt_id` keys referenced by `incoming` events that carry
+/// `settled_members` payloads.
+pub(crate) fn settled_attempts(incoming: &[EventEnvelope]) -> BTreeSet<&str> {
+    incoming
+        .iter()
+        .filter(|event| {
+            settled_of(event.event_type, &event.payload)
+                .next()
+                .is_some()
+        })
+        .map(|event| event.payload["attempt_id"].as_str().unwrap_or_default())
+        .collect()
+}
+
+/// Validate `incoming` envelopes against `version` using pre-loaded
+/// engine-marked settled members per `attempt_id` (updated in-place for any
+/// checkpoint inside `incoming` itself).
+pub(crate) fn validate_incoming_with_marked(
+    marked: &mut BTreeMap<String, BTreeSet<String>>,
     incoming: &[EventEnvelope],
     version: SeatRecordVersion,
 ) -> Result<(), SeatRecordError> {
-    let mut marked: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for event in existing {
-        record_marked(&mut marked, event);
-    }
     let none = BTreeSet::new();
     for event in incoming {
         if let Some(record) = record_of(event.event_type, &event.payload) {
             validate_seat_record(record, event.seq, version)?;
         }
-        record_marked(&mut marked, event);
+        record_marked(marked, event);
         let attempt = event.payload["attempt_id"].as_str().unwrap_or_default();
         let settled = marked.get(attempt).unwrap_or(&none);
         validate_settled(
@@ -241,6 +268,18 @@ pub(crate) fn validate_incoming(
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn validate_incoming(
+    existing: &[EventEnvelope],
+    incoming: &[EventEnvelope],
+    version: SeatRecordVersion,
+) -> Result<(), SeatRecordError> {
+    let mut marked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for event in existing {
+        record_marked(&mut marked, event);
+    }
+    validate_incoming_with_marked(&mut marked, incoming, version)
 }
 
 /// The [`SeatRecordVersion`] named by the first `RunStarted` event's

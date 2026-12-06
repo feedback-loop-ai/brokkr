@@ -1,10 +1,16 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::EventLog`] (decision 0128 ruling 5).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
+use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
-    checked_seq, manifest_meta, started_feature_of, validate_append_batch, validate_import_stream,
-    validate_manifest, validate_run_id, verify_chain_checked, RunMetadata, VerifiedRun,
+    checked_seq, first_started_of, manifest_meta, record_marked_checkpoint, started_feature_of,
+    validate_append_batch_bounded, validate_import_stream, validate_manifest, validate_run_id,
+    verify_chain_checked, verify_decoded_head, BoundedAppendChecks, FirstStarted, RunMetadata,
+    VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -29,6 +35,59 @@ const SELECT_RUN_META_SQL: &str =
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
+const SELECT_HEAD_SNAPSHOT_SQL: &str = "SELECT
+        stats.cnt,
+        stats.min_seq,
+        t.seq,
+        t.event_hash,
+        t.envelope_json
+     FROM brokkr_runs r
+     CROSS JOIN (
+        SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq
+        FROM brokkr_events
+        WHERE run_id = $1
+     ) stats
+     LEFT JOIN (
+        SELECT seq, event_hash, envelope_json
+        FROM brokkr_events
+        WHERE run_id = $1
+        ORDER BY seq DESC
+        LIMIT 2
+     ) t ON TRUE
+     WHERE r.run_id = $1
+     ORDER BY t.seq DESC";
+const SELECT_FIRST_EVENT_SQL: &str =
+    "SELECT envelope_json FROM brokkr_events WHERE run_id = $1 AND seq = 1";
+static SELECT_FIRST_STARTED_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT seq, envelope_json FROM brokkr_events
+         WHERE run_id = $1 AND ({})
+         ORDER BY seq ASC",
+        crate::schema::FIRST_STARTED_PREDICATE
+    )
+});
+static SELECT_CHECKPOINT_EVENTS_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT seq, envelope_json FROM brokkr_events
+         WHERE run_id = $1
+           AND ({})
+           AND ({}) = md5($2)
+         ORDER BY seq ASC",
+        crate::schema::CHECKPOINT_PREDICATE,
+        crate::schema::CHECKPOINT_ATTEMPT_KEY_EXPR
+    )
+});
+const SELECT_NUL_ENVELOPE_EVENTS_SQL: &str = "SELECT seq, envelope_json FROM brokkr_events
+     WHERE run_id = $1 AND envelope IS NULL
+     ORDER BY seq ASC";
+static SELECT_TERMINAL_EVENT_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT seq, envelope_json FROM brokkr_events
+         WHERE run_id = $1 AND ({})
+         ORDER BY seq DESC",
+        crate::schema::terminal_predicate()
+    )
+});
 const INSERT_EVENT_SQL: &str = "INSERT INTO brokkr_events
         (run_id, seq, event_type, event_hash, prev_hash, recorded_at, envelope, envelope_json)
      VALUES ($1, $2::bigint, $3, $4, $5, $6, $7::jsonb, $8)";
@@ -118,8 +177,20 @@ pub(crate) fn append_envelopes_tx(
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     let manifest = read_manifest_query(tx, LOCK_RUN_MANIFEST_SQL, run_id)?;
-    let existing = load_verified_events(tx, run_id)?;
-    validate_append_batch(run_id, &manifest, &existing, expected_head, envelopes)?;
+    let (head_seq, head_hash) = load_verified_head(tx, run_id)?;
+    validate_append_batch_bounded(
+        tx,
+        run_id,
+        &manifest,
+        (head_seq, &head_hash),
+        expected_head,
+        envelopes,
+        BoundedAppendChecks {
+            existing_terminal: load_terminal_status,
+            first_started: load_first_started,
+            marked_members: load_marked_members,
+        },
+    )?;
     insert_events(tx, run_id, envelopes)?;
     if envelopes.first().is_some_and(|e| e.seq == 1) {
         let feature = encode_pg_text(started_feature_of(envelopes).unwrap_or(""));
@@ -158,13 +229,7 @@ pub(crate) fn import_run_stream(
 
 pub(crate) fn head(client: &mut PgClient, run_id: &str) -> Result<(u64, String), StoreError> {
     client.in_transaction(
-        |tx| {
-            ensure_run_exists(tx, run_id)?;
-            let events = load_verified_events(tx, run_id)?;
-            Ok(events.last().map_or((0, ZERO_HASH.to_string()), |last| {
-                (last.seq, last.event_hash.clone())
-            }))
-        },
+        |tx| load_verified_head(tx, run_id),
         PgError::into_store_error,
     )
 }
@@ -309,6 +374,136 @@ fn read_manifest_query(
     let manifest: Value = serde_json::from_str(raw)?;
     validate_manifest(run_id, &manifest)?;
     Ok(manifest)
+}
+
+fn decode_envelope(run_id: &str, seq: i64, raw: &str) -> Result<EventEnvelope, StoreError> {
+    serde_json::from_str(raw).map_err(|_| StoreError::Unparsed {
+        run_id: run_id.to_string(),
+        seq,
+    })
+}
+
+fn load_verified_head(tx: &mut PgClient, run_id: &str) -> Result<(u64, String), StoreError> {
+    let res = tx
+        .query(SELECT_HEAD_SNAPSHOT_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    let Some(first) = res.rows.first() else {
+        return Err(StoreError::RunNotFound(run_id.to_string()));
+    };
+    // Live `COUNT(*)` over `brokkr_events` is always non-negative (pinned by
+    // `pg_head_snapshot_is_single_atomic_query_and_schema_matches_v3`).
+    let count = first.get_i64(0).map_err(PgError::into_store_error)? as u64;
+    if let Some(min_seq) = first
+        .get_opt_i64(1)
+        .map_err(PgError::into_store_error)?
+        .filter(|seq| *seq < 1)
+    {
+        return Err(StoreError::RowBeforeChain {
+            run_id: run_id.to_string(),
+            seq: min_seq,
+        });
+    }
+    let mut decoded = Vec::with_capacity(res.rows.len());
+    for row in &res.rows {
+        let Some(sql_seq) = row.get_opt_i64(2).map_err(PgError::into_store_error)? else {
+            continue;
+        };
+        let sql_hash = row
+            .get_str(3)
+            .map_err(PgError::into_store_error)?
+            .to_string();
+        let raw_env = row.get_str(4).map_err(PgError::into_store_error)?;
+        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
+        decoded.push((sql_seq, sql_hash, envelope));
+    }
+    verify_decoded_head(run_id, count, &decoded)
+}
+
+fn load_terminal_status(tx: &mut PgClient, run_id: &str) -> Result<Option<Status>, StoreError> {
+    let res = tx
+        .query(SELECT_TERMINAL_EVENT_SQL.as_str(), &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    for row in &res.rows {
+        let sql_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
+        let raw_env = row.get_str(1).map_err(PgError::into_store_error)?;
+        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
+        if let Some(status) = terminal_event(envelope.event_type) {
+            return Ok(Some(status));
+        }
+    }
+    Ok(None)
+}
+
+fn load_first_started(tx: &mut PgClient, run_id: &str) -> Result<FirstStarted, StoreError> {
+    // Only invoked when `head_seq > 0` after `load_verified_head` proved
+    // `1..=head_seq` is contiguous (`pg_head_and_append_refuse_missing_interior_row_and_broken_head_link`).
+    let first = tx
+        .query(SELECT_FIRST_EVENT_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    let raw_env = first.rows[0]
+        .get_str(0)
+        .map_err(PgError::into_store_error)?;
+    let envelope = decode_envelope(run_id, 1, raw_env)?;
+    let probe = first_started_of(&envelope);
+    if probe != FirstStarted::None {
+        return Ok(probe);
+    }
+    let later = tx
+        .query(SELECT_FIRST_STARTED_SQL.as_str(), &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    for row in &later.rows {
+        let sql_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
+        let raw_env = row.get_str(1).map_err(PgError::into_store_error)?;
+        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
+        let probe = first_started_of(&envelope);
+        if probe != FirstStarted::None {
+            return Ok(probe);
+        }
+    }
+    Ok(FirstStarted::None)
+}
+
+fn collect_marked_rows(
+    rows: &[PgRow],
+    run_id: &str,
+    attempts: &BTreeSet<&str>,
+    marked: &mut BTreeMap<String, BTreeSet<String>>,
+) -> Result<(), StoreError> {
+    for row in rows {
+        let sql_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
+        let raw_env = row.get_str(1).map_err(PgError::into_store_error)?;
+        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
+        record_marked_checkpoint(marked, envelope.event_type, &envelope.payload, attempts);
+    }
+    Ok(())
+}
+
+fn load_marked_members(
+    tx: &mut PgClient,
+    run_id: &str,
+    attempts: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, StoreError> {
+    let mut marked = BTreeMap::new();
+    for attempt in attempts {
+        // PostgreSQL TEXT parameters reject raw `0x00` (SQLSTATE 22P05) and
+        // JSONB cannot hold `\u0000`, so NUL-bearing attempts can only live
+        // in `envelope IS NULL` rows scanned below.
+        if attempt.contains('\0') {
+            continue;
+        }
+        let res = tx
+            .query(
+                SELECT_CHECKPOINT_EVENTS_SQL.as_str(),
+                &[Some(run_id), Some(*attempt)],
+            )
+            .map_err(PgError::into_store_error)?;
+        collect_marked_rows(&res.rows, run_id, attempts, &mut marked)?;
+    }
+    let nul_rows = tx
+        .query(SELECT_NUL_ENVELOPE_EVENTS_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    collect_marked_rows(&nul_rows.rows, run_id, attempts, &mut marked)?;
+    Ok(marked)
 }
 
 fn load_verified_events(tx: &mut PgClient, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {

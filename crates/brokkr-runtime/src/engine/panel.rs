@@ -138,11 +138,7 @@ impl Engine {
                 )?;
             }
             AttemptOutcome::Failed { error } => {
-                let mut payload = json!({
-                    "effect_id": effect_id,
-                    "attempt_id": attempt_id,
-                    "error": error,
-                });
+                let mut payload = super::payloads::effect_failed(effect_id, attempt_id, &error);
                 // Per member, not per attempt: a member that failed to
                 // start advances its OWN chain index, and a member that
                 // ran does not.
@@ -168,9 +164,10 @@ impl Engine {
                 // refuse here. A refusal would be an engine defect, and
                 // it propagates as one, like any other storage error;
                 // it is not dressed as a member's failure.
+                let payload = super::payloads::effect_succeeded(effect_id, attempt_id, &result);
                 self.append(
                     EventType::EffectSucceeded,
-                    json!({"effect_id": effect_id, "attempt_id": attempt_id, "result": result}),
+                    payload,
                     Some(attempt_id.to_string()),
                 )?;
             }
@@ -414,24 +411,23 @@ impl Engine {
             .unwrap_or_else(|| "not reported".to_string());
             // The engine's own marker names the member's model, so it
             // carries the member's boundary beside it (design DD19).
-            let mut marker = EngineMarker::MemberFinished.record(json!({
-                "member": Tag::prefixed(tag_prefix, name),
-                "outcome": kind,
-                "model": model,
-                "session_ref": report.session_ref,
-                "inner_checkpoints": report.checkpoints.len(),
-            }));
+            let mut marker = EngineMarker::MemberFinished.record(super::payloads::into_value(
+                &super::payloads::MemberFinishedMarker {
+                    member: Tag::prefixed(tag_prefix, name),
+                    outcome: kind,
+                    model: &model,
+                    session_ref: &report.session_ref,
+                    inner_checkpoints: report.checkpoints.len(),
+                },
+            ));
             if let Some(site) = site {
                 marker["site_ref"] = Value::String(site.site_ref.clone());
             }
             let marker = stamp_boundary(marker, boundary);
+            let payload = super::payloads::effect_checkpointed(effect_id, attempt_id, &marker);
             self.append(
                 EventType::EffectCheckpointed,
-                json!({
-                    "effect_id": effect_id,
-                    "attempt_id": attempt_id,
-                    "checkpoint": marker,
-                }),
+                payload,
                 Some(attempt_id.to_string()),
             )?;
         }

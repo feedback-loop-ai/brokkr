@@ -151,7 +151,7 @@ fn terminal_status(tx: &Connection, run_id: &str, head: u64) -> Result<Option<St
 /// journal left above it: an index read of the terminal types alone, not
 /// a walk of the tail. The row's `type` is the event's wire name, so it is
 /// read back through brokkr-core's one terminal list.
-fn any_terminal(tx: &Connection, run_id: &str) -> Result<Option<Status>, StoreError> {
+pub(crate) fn any_terminal(tx: &Connection, run_id: &str) -> Result<Option<Status>, StoreError> {
     let mut statement = tx.prepare(TERMINAL_AT.as_str())?;
     let word: Option<String> = statement
         .query_row(params![run_id], |row| row.get(0))

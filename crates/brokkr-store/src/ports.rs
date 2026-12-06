@@ -38,6 +38,7 @@ use crate::{
     ImportError, NewEntry, QueueEntry, SeatRecordVersion, StoreError, VerifyError, BUSY_TIMEOUT,
 };
 
+mod append_ops;
 mod by_ref;
 mod claim_next;
 mod fs_log;
@@ -49,9 +50,15 @@ mod journal;
 mod projection_ops;
 mod sqlite;
 mod sqlite_coordination;
+pub(crate) mod sqlite_probes;
 mod sqlite_projection;
 mod sqlite_schema;
 
+#[doc(hidden)]
+pub use append_ops::{
+    first_started_in, first_started_of, record_marked_checkpoint, validate_append_batch_bounded,
+    verify_decoded_head, verify_stored_head, BoundedAppendChecks, FirstStarted, StoredHeadRow,
+};
 pub use claim_next::{
     screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest,
     Claimed, Judge, Judgement, Pending, Screened,
@@ -60,7 +67,7 @@ pub use fs_log::FsEventLog;
 pub use journal::{Journal, NewEvent};
 #[doc(hidden)]
 pub use projection_ops::{
-    evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
+    envelope_seq_bounds, evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
     reconcile_projection_batch, sort_verified_runs, validate_projection_apply, ProjectionBatchOps,
     ProjectionParity, ProjectionPlan, ProjectionSnapshot, StoredProjectionEvent,
     StoredProjectionRun,

@@ -292,32 +292,28 @@ impl Engine {
     /// the attempt starts on no driver and fails, saying why.
     fn refuse_changed_input(&mut self, effect_id: &str) -> Result<(), EngineError> {
         let attempt_id = self.start_refusal(effect_id)?;
-        self.append(
-            EventType::EffectFailed,
-            json!({
-                "effect_id": effect_id,
-                "attempt_id": attempt_id,
-                "error": "rebuilt seat input does not match the digest recorded \
-                          at request time; refusing to execute a different effect",
-            }),
-            Some(attempt_id),
-        )?;
+        let payload = super::payloads::effect_failed(
+            effect_id,
+            &attempt_id,
+            "rebuilt seat input does not match the digest recorded \
+             at request time; refusing to execute a different effect",
+        );
+        self.append(EventType::EffectFailed, payload, Some(attempt_id))?;
         Ok(())
     }
 
     fn start_refusal(&mut self, effect_id: &str) -> Result<String, EngineError> {
         let attempt_id = Uuid::new_v4().to_string();
-        self.append(
-            EventType::EffectStarted,
-            json!({"effect_id": effect_id, "attempt_id": attempt_id, "driver": "none"}),
-            Some(attempt_id.clone()),
-        )?;
+        let payload = super::payloads::effect_started(effect_id, &attempt_id, "none");
+        self.append(EventType::EffectStarted, payload, Some(attempt_id.clone()))?;
         Ok(attempt_id)
     }
 
     fn refuse_carry(&mut self, effect_id: &str, refusal: CarryRefusal) -> Result<(), EngineError> {
         let attempt_id = self.start_refusal(effect_id)?;
-        self.append(EventType::EffectIndeterminate, json!({"effect_id": effect_id, "attempt_id": attempt_id, "reason": refusal.to_string()}), Some(attempt_id))?;
+        let reason = refusal.to_string();
+        let payload = super::payloads::effect_indeterminate(effect_id, &attempt_id, &reason);
+        self.append(EventType::EffectIndeterminate, payload, Some(attempt_id))?;
         Ok(())
     }
 
@@ -433,11 +429,8 @@ impl Engine {
         // as a different effect.
         self.marks()
             .site(at.site_name, at.gate, selection.get(&None), input);
-        let mut started = json!({
-            "effect_id": at.effect_id,
-            "attempt_id": at.attempt_id,
-            "driver": driver_label,
-        });
+        let mut started =
+            super::payloads::effect_started(at.effect_id, at.attempt_id, &driver_label);
         self.record_sites(&mut started, provenance, at.body, at.site_name, at.gate);
         // Which session — if any — each EXECUTING MODEL SITE of this
         // attempt may rejoin, decided from journaled facts before

@@ -845,3 +845,298 @@ fn evaluate_projection_parity_checks_zero_head_listing_fields() {
         );
     }
 }
+
+#[test]
+fn append_ops_and_journal_seq_gap_edge_branches() {
+    use crate::ports::{envelope_seq_bounds, Journal, ProjectionStore, SqlitePorts};
+    use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
+    use brokkr_core::fold::Status;
+    use serde_json::{json, Value};
+
+    assert_eq!(envelope_seq_bounds(&[]).unwrap(), None);
+
+    let manifest = sample_manifest("cov-edges");
+    let e3 = super::sealed_event(
+        "cov-1",
+        3,
+        EventType::OperatorCommanded,
+        json!({"command": "note"}),
+        ZERO_HASH,
+        "2026-11-28T10:00:02Z",
+    );
+    crate::ports::append_ops::refuse_after_terminal_from(
+        "cov-1",
+        Some(Status::Completed),
+        std::slice::from_ref(&e3),
+    )
+    .unwrap();
+
+    struct SeqGapProjection(u64);
+    impl ProjectionStore for SeqGapProjection {
+        fn apply_envelopes(
+            &self,
+            _run_id: &str,
+            _manifest: Option<&Value>,
+            envelopes: &[EventEnvelope],
+        ) -> Result<(), StoreError> {
+            Err(StoreError::Chain(ChainError::SeqGap {
+                seq: envelopes[0].seq,
+                expected: self.0,
+            }))
+        }
+        fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn rebuild_from(&self, _log: &dyn EventLog) -> Result<u64, StoreError> {
+            Ok(0)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let store = crate::Store::open(&dir.path().join("journal-gap.db")).unwrap();
+    for (run_id, expected) in [("gap-zero", 0u64), ("gap-eq", 1u64)] {
+        let journal = Journal::new(
+            SqlitePorts::new(&store),
+            SeqGapProjection(expected),
+            SqlitePorts::new(&store),
+        );
+        journal.create_run(run_id, &manifest).unwrap();
+        let err = journal
+            .append_event(
+                run_id,
+                super::plain_event(
+                    EventType::RunStarted,
+                    json!({"manifest": manifest}),
+                    None,
+                    "2026-11-28T10:00:00Z",
+                ),
+            )
+            .unwrap_err();
+        assert!(matches!(err, StoreError::ProjectionLag { .. }));
+    }
+}
+
+#[test]
+fn projection_ops_and_sqlite_projection_suffix_and_seq_zero_edges() {
+    use crate::ports::ProjectionStore;
+    use brokkr_core::envelope::EventType;
+    use serde_json::json;
+
+    let dir = tempdir().unwrap();
+    let manifest = sample_manifest("cov-edges");
+    let e1 = super::sealed_event(
+        "cov-1",
+        1,
+        EventType::RunStarted,
+        json!({"manifest": manifest}),
+        ZERO_HASH,
+        "2026-11-28T10:00:00Z",
+    );
+    let e2 = super::sealed_event(
+        "cov-1",
+        2,
+        EventType::RunCompleted,
+        json!({}),
+        &e1.event_hash,
+        "2026-11-28T10:00:01Z",
+    );
+    let e3 = super::sealed_event(
+        "cov-1",
+        3,
+        EventType::OperatorCommanded,
+        json!({"command": "note"}),
+        &e2.event_hash,
+        "2026-11-28T10:00:02Z",
+    );
+
+    let proj_path = dir.path().join("proj-edges.db");
+    let proj = SqliteProjectionStore::open(&proj_path).unwrap();
+    proj.apply_envelopes(
+        "cov-1",
+        Some(&manifest),
+        &[e1.clone(), e2.clone(), e3.clone()],
+    )
+    .unwrap();
+    proj.apply_envelopes("cov-1", Some(&manifest), std::slice::from_ref(&e2))
+        .unwrap();
+    proj.apply_envelopes("cov-1", Some(&manifest), &[e2.clone(), e3.clone()])
+        .unwrap();
+
+    let mut e3_bad = e3;
+    e3_bad.payload = json!({"command": "tampered"});
+    e3_bad.event_hash = e3_bad.compute_hash();
+    assert!(matches!(
+        proj.apply_envelopes("cov-1", Some(&manifest), &[e2.clone(), e3_bad.clone()]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    let e4_after_bad = super::sealed_event(
+        "cov-1",
+        4,
+        EventType::OperatorCommanded,
+        json!({"command": "after"}),
+        &e3_bad.event_hash,
+        "2026-11-28T10:00:03Z",
+    );
+    assert!(matches!(
+        proj.apply_envelopes("cov-1", Some(&manifest), &[e2, e3_bad, e4_after_bad]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    let raw = Connection::open(&proj_path).unwrap();
+    raw.execute(
+        "INSERT INTO projected_events
+         (run_id, seq, event_id, event_type, event_hash, recorded_at, payload)
+         VALUES ('cov-1', 0, 'ev0', 'run/started', 'h0', '2026-11-28T10:00:00Z', '{}')",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    assert!(matches!(
+        proj.apply_envelopes("cov-1", Some(&manifest), &[e1]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+}
+
+#[test]
+fn sqlite_ports_incremental_fallback_and_corruption_edges() {
+    use crate::ports::{ProjectionStore, SqlitePorts};
+    use brokkr_core::envelope::EventType;
+    use serde_json::json;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("sqlite-edges.db");
+    let store = crate::Store::open(&db_path).unwrap();
+    let ports = SqlitePorts::new(&store);
+    let manifest = sample_manifest("sq-edges");
+    ports.create_run("sq-1", &manifest).unwrap();
+
+    let e1 = super::sealed_event(
+        "sq-1",
+        1,
+        EventType::RunStarted,
+        json!({"manifest": manifest}),
+        ZERO_HASH,
+        "2026-11-28T10:00:00Z",
+    );
+    let mut prev = e1.event_hash.clone();
+    let mut chain = vec![e1];
+    for (seq, phase) in [(2, "plan"), (3, "build"), (4, "verify"), (5, "done")] {
+        let ev = super::sealed_event(
+            "sq-1",
+            seq,
+            EventType::PhaseEntered,
+            json!({"phase": phase}),
+            &prev,
+            &format!("2026-11-28T10:00:0{seq}Z"),
+        );
+        prev = ev.event_hash.clone();
+        chain.push(ev);
+    }
+
+    let raw = Connection::open(&db_path).unwrap();
+    for (idx, tamper) in [
+        (0, None),
+        (1, None),
+        (
+            2,
+            Some("UPDATE run_summary SET folded_hash = 'stale-hash' WHERE run_id = 'sq-1'"),
+        ),
+        (
+            3,
+            Some("UPDATE run_summary SET folded_seq = 0 WHERE run_id = 'sq-1'"),
+        ),
+        (
+            4,
+            Some("DELETE FROM event_index WHERE run_id = 'sq-1' AND seq = 5"),
+        ),
+    ] {
+        let expected_head = if idx == 0 {
+            (0, ZERO_HASH)
+        } else {
+            (chain[idx - 1].seq, chain[idx - 1].event_hash.as_str())
+        };
+        ports
+            .append_envelopes("sq-1", expected_head, &chain[idx..=idx])
+            .unwrap();
+        if let Some(sql) = tamper {
+            raw.execute(sql, []).unwrap();
+        }
+        ports
+            .apply_envelopes("sq-1", None, &chain[idx..=idx])
+            .unwrap();
+    }
+
+    assert_sqlite_ports_divergence_and_row_before_chain(&ports, &raw, &chain);
+}
+
+fn assert_sqlite_ports_divergence_and_row_before_chain(
+    ports: &crate::ports::SqlitePorts<'_>,
+    raw: &Connection,
+    chain: &[brokkr_core::envelope::EventEnvelope],
+) {
+    use crate::ports::ProjectionStore;
+    use serde_json::json;
+
+    // Non-contiguous suffix slice refuses (540-541).
+    assert!(matches!(
+        ports.apply_envelopes("sq-1", None, &[chain[1].clone(), chain[4].clone()]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    // Same head seq with mismatched head hash refuses (544).
+    let mut e5_bad = chain[4].clone();
+    e5_bad.event_hash = "wrong-head-hash".into();
+    assert!(matches!(
+        ports.apply_envelopes("sq-1", None, &[e5_bad]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    // Head matches, but earlier envelope in range differs from stored bytes (548-549).
+    let mut e4_diff = chain[3].clone();
+    e4_diff.payload = json!({"phase": "altered"});
+    assert!(matches!(
+        ports.apply_envelopes("sq-1", None, &[e4_diff, chain[4].clone()]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    // Corrupted interior row event_hash (seq 2) triggers read_verified_range error mapping (547, probes 296).
+    raw.execute_batch(
+        "DROP TRIGGER IF EXISTS events_append_only_update;
+         UPDATE events SET event_hash = 'corrupt-mid' WHERE run_id = 'sq-1' AND seq = 2;",
+    )
+    .unwrap();
+    assert!(matches!(
+        ports.apply_envelopes("sq-1", None, &chain[1..]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    // Corrupted head row event_hash (seq 5) triggers load_verified_head error mapping (543).
+    raw.execute(
+        "UPDATE events SET event_hash = 'corrupt-head' WHERE run_id = 'sq-1' AND seq = 5",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        ports.apply_envelopes("sq-1", None, &chain[4..=4]),
+        Err(StoreError::DivergentEventLog { .. })
+    ));
+
+    // Non-chain error passes through map_chain_err unchanged (sqlite_probes.rs:206).
+    let non_chain = crate::ports::sqlite_probes::map_chain_err(
+        StoreError::RunNotFound("r".into()),
+        &StoreError::Chain,
+    );
+    assert!(matches!(non_chain, StoreError::RunNotFound(id) if id == "r"));
+
+    // Row with seq < 1 triggers refuse_row_before_chain on read_stream (118-122).
+    raw.execute_batch(
+        "DROP TRIGGER events_seq_is_a_position;
+         INSERT INTO events (run_id, seq, event_hash, envelope) VALUES ('sq-1', 0, 'h0', '{}');",
+    )
+    .unwrap();
+    assert!(matches!(
+        ports.read_stream("sq-1", 6),
+        Err(StoreError::RowBeforeChain { seq: 0, .. })
+    ));
+}

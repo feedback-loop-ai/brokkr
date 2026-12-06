@@ -5,14 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::canonical::ZERO_HASH;
-use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_core::event_index::Indexed;
 use serde_json::Value;
 
 use crate::StoreError;
 
 use super::{
-    divergent, non_empty_str, started_feature_of, validate_manifest, validate_run_id,
+    checked_seq, divergent, non_empty_str, started_feature_of, validate_manifest, validate_run_id,
     validate_started_manifests, verify_chain_checked, RunMetadata, VerifiedRun,
 };
 
@@ -273,9 +273,10 @@ fn missing_projected_events(
         .collect()
 }
 
-/// Validate `run_id`, optional `manifest`, hash-chain continuity from seq 1,
-/// and any embedded `RunStarted` manifests before opening a projection write
-/// transaction.
+/// Validate `run_id`, optional `manifest`, hash-chain continuity (either a
+/// full prefix from seq 1 or a contiguous incremental suffix starting at
+/// `seq > 1`), and any embedded `RunStarted` manifests before opening a
+/// projection write transaction.
 pub fn validate_projection_apply(
     run_id: &str,
     manifest: Option<&Value>,
@@ -285,7 +286,14 @@ pub fn validate_projection_apply(
     if let Some(m) = manifest {
         validate_manifest(run_id, m)?;
     }
-    verify_chain_checked(run_id, (0, ZERO_HASH), envelopes)?;
+    if let Some(first) = envelopes.first() {
+        let anchor = if first.seq > 1 {
+            (first.seq - 1, first.previous_hash.as_str())
+        } else {
+            (0, ZERO_HASH)
+        };
+        verify_chain_checked(run_id, anchor, envelopes)?;
+    }
     validate_started_manifests(run_id, envelopes)?;
     Ok(())
 }
@@ -307,6 +315,14 @@ pub(super) fn resolve_projection_listing<'a>(
             .filter(|r| r.head_seq > 0)
             .map(|r| r.feature.as_str())
             .filter(|s| !s.is_empty());
+        if first.seq > 1 {
+            let feature = existing_started_feature.or(manifest_feature).unwrap_or("");
+            let created_at = existing
+                .filter(|r| r.head_seq > 0)
+                .map(|r| r.created_at.as_str())
+                .unwrap_or("");
+            return (feature, created_at);
+        }
         let feature = started_feature_of(envelopes)
             .or(manifest_feature)
             .or(existing_started_feature)
@@ -342,6 +358,16 @@ pub fn missing_manifest_feature<'a>(
         return None;
     }
     manifest.and_then(|m| non_empty_str(m.get("feature")))
+}
+
+/// Return checked SQL `(first_seq, last_seq)` bounds for a non-empty envelope
+/// batch, or `Ok(None)` when `envelopes` is empty.
+#[doc(hidden)]
+pub fn envelope_seq_bounds(envelopes: &[EventEnvelope]) -> Result<Option<(i64, i64)>, StoreError> {
+    let (Some(first), Some(last)) = (envelopes.first(), envelopes.last()) else {
+        return Ok(None);
+    };
+    Ok(Some((checked_seq(first.seq)?, checked_seq(last.seq)?)))
 }
 
 type PrefixResult = Result<BTreeSet<u64>, StoreError>;
@@ -384,13 +410,23 @@ pub fn reconcile_projection_batch<'a, Ctx>(
     };
     reconcile_non_empty(
         ctx,
-        run_id,
-        envelopes,
-        last,
-        existing,
-        (feature, created_at),
+        ReconcileBatch {
+            run_id,
+            envelopes,
+            last,
+            existing,
+            listing: (feature, created_at),
+        },
         ops,
     )
+}
+
+struct ReconcileBatch<'r, 'a> {
+    run_id: &'r str,
+    envelopes: &'a [EventEnvelope],
+    last: &'a EventEnvelope,
+    existing: Option<&'a StoredProjectionRun>,
+    listing: (&'a str, &'a str),
 }
 
 fn verify_and_repair_prefix<Ctx>(
@@ -407,16 +443,99 @@ fn verify_and_repair_prefix<Ctx>(
     Ok(())
 }
 
-fn reconcile_non_empty<'a, Ctx>(
+fn verify_complete_subset<'a, Ctx>(
     ctx: &mut Ctx,
     run_id: &str,
-    envelopes: &'a [EventEnvelope],
-    last: &'a EventEnvelope,
-    existing: Option<&'a StoredProjectionRun>,
-    listing: (&'a str, &'a str),
+    row: &StoredProjectionRun,
+    envelopes: &[EventEnvelope],
+    ops: &ProjectionBatchOps<Ctx>,
+) -> Result<ProjectionPlan<'a>, StoreError> {
+    (ops.check_head)(ctx, run_id, row)?;
+    let present = (ops.verify_prefix)(ctx, run_id, envelopes)?;
+    if present.len() != envelopes.len() {
+        return Err(divergent(run_id));
+    }
+    Ok(ProjectionPlan::NoAdvance)
+}
+
+fn reconcile_suffix<'a, Ctx>(
+    ctx: &mut Ctx,
+    batch: ReconcileBatch<'_, 'a>,
     ops: ProjectionBatchOps<Ctx>,
 ) -> Result<ProjectionPlan<'a>, StoreError> {
-    let (feature, created_at) = listing;
+    let ReconcileBatch {
+        run_id,
+        envelopes,
+        last,
+        existing,
+        listing: (feature, created_at),
+    } = batch;
+    let first = &envelopes[0];
+    let Some(row) = existing.filter(|r| r.head_seq > 0) else {
+        return Err(StoreError::Chain(ChainError::SeqGap {
+            seq: first.seq,
+            expected: 1,
+        }));
+    };
+    let expected_next = row.head_seq.checked_add(1).ok_or(ChainError::SeqOverflow {
+        after: row.head_seq,
+    })?;
+    if first.seq > expected_next {
+        return Err(StoreError::Chain(ChainError::SeqGap {
+            seq: first.seq,
+            expected: expected_next,
+        }));
+    }
+    if first.seq == expected_next {
+        if first.previous_hash != row.head_hash {
+            return Err(divergent(run_id));
+        }
+        (ops.check_head)(ctx, run_id, row)?;
+        (ops.insert_events)(ctx, run_id, envelopes)?;
+        return Ok(ProjectionPlan::Advance {
+            feature,
+            created_at,
+            head_seq: last.seq,
+            head_hash: &last.event_hash,
+        });
+    }
+    if last.seq <= row.head_seq {
+        if last.seq == row.head_seq && last.event_hash != row.head_hash {
+            return Err(divergent(run_id));
+        }
+        return verify_complete_subset(ctx, run_id, row, envelopes, &ops);
+    }
+    let overlap_len = (row.head_seq - first.seq + 1) as usize;
+    let overlap = &envelopes[..overlap_len];
+    if overlap[overlap_len - 1].event_hash != row.head_hash {
+        return Err(divergent(run_id));
+    }
+    verify_and_repair_prefix(ctx, run_id, overlap, &ops)?;
+    (ops.check_head)(ctx, run_id, row)?;
+    (ops.insert_events)(ctx, run_id, &envelopes[overlap_len..])?;
+    Ok(ProjectionPlan::Advance {
+        feature,
+        created_at,
+        head_seq: last.seq,
+        head_hash: &last.event_hash,
+    })
+}
+
+fn reconcile_non_empty<'a, Ctx>(
+    ctx: &mut Ctx,
+    batch: ReconcileBatch<'_, 'a>,
+    ops: ProjectionBatchOps<Ctx>,
+) -> Result<ProjectionPlan<'a>, StoreError> {
+    if batch.envelopes[0].seq > 1 {
+        return reconcile_suffix(ctx, batch, ops);
+    }
+    let ReconcileBatch {
+        run_id,
+        envelopes,
+        last,
+        existing,
+        listing: (feature, created_at),
+    } = batch;
     let Some(row) = existing.filter(|r| r.head_seq > 0) else {
         (ops.insert_events)(ctx, run_id, envelopes)?;
         return Ok(ProjectionPlan::Advance {
@@ -427,12 +546,7 @@ fn reconcile_non_empty<'a, Ctx>(
         });
     };
     if row.head_seq > last.seq {
-        (ops.check_head)(ctx, run_id, row)?;
-        let present = (ops.verify_prefix)(ctx, run_id, envelopes)?;
-        if present.len() != envelopes.len() {
-            return Err(divergent(run_id));
-        }
-        return Ok(ProjectionPlan::NoAdvance);
+        return verify_complete_subset(ctx, run_id, row, envelopes, &ops);
     }
     if row.head_seq == last.seq {
         if row.head_hash != last.event_hash {
