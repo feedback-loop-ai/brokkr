@@ -180,6 +180,16 @@ pub fn known_powers(harness: &str) -> &'static [&'static str] {
     descriptor::by_name(harness).map_or(&[], |d| d.known_powers)
 }
 
+/// Whether `harness`'s driver delivers a native capability's ON `selection`
+/// out-of-band (through its own gate) without CLI `selection` list flags
+/// (#1269).
+///
+/// Read from the harness's descriptor table; false for every harness
+/// whose selections travel via CLI list flags and for unknown custom drivers.
+pub fn delivers_flagless_selection(harness: &str) -> bool {
+    descriptor::delivers_flagless_selection(harness)
+}
+
 /// An array of strings at `path`, or what is wrong with it. `None` where
 /// the member is absent, which its caller rules on.
 fn strings(value: Option<&Value>, path: &str) -> Result<Option<Vec<String>>, DecodeRefusal> {

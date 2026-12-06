@@ -1954,6 +1954,7 @@ fn an_office_or_evidence_with_a_control_character_cannot_split_or_forge_a_line()
     );
 }
 
+mod agy_tests;
 mod binding_tests;
 mod mcp_tests;
 mod overlay_tests;

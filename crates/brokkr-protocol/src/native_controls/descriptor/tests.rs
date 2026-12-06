@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 
 use crate::adapter_data::transcript_kind::Kind as TranscriptKind;
 use crate::adapter_data::{driver_kind, AdapterKind, ColdCommand, ServingShape};
-use crate::native_controls::{grammar, known_powers};
+use crate::native_controls::{delivers_flagless_selection, grammar, known_powers};
 
 use super::{
     by_name, composition, delivery, final_argv, mcp_carrier, of, sandbox_flag, supports_tool_lists,
-    CompositionKind, DeliveryCheck, FinalArgvShape, McpCarrier, ALL, DSH_DEFAULT_ROUTE,
+    CompositionKind, DeliveryCheck, FinalArgvShape, McpCarrier, SelectionDelivery, ALL,
+    DSH_DEFAULT_ROUTE,
 };
 
 struct Expected {
@@ -22,6 +23,7 @@ struct Expected {
     argv_shape: FinalArgvShape,
     powers: &'static [&'static str],
     comp: CompositionKind,
+    selection: SelectionDelivery,
     mcp: McpCarrier,
     deliv: DeliveryCheck,
     sandbox: Option<&'static str>,
@@ -37,6 +39,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     argv_shape: FinalArgvShape::Flat,
     powers: &[],
     comp: CompositionKind::Opaque,
+    selection: SelectionDelivery::ListFlags,
     mcp: McpCarrier::OutOfBand,
     deliv: DeliveryCheck::None,
     sandbox: None,
@@ -103,6 +106,9 @@ const EXPECTED: [Expected; 7] = [
         kind: AdapterKind::Agy,
         name: "agy",
         shape: Some(ServingShape::Agy),
+        powers: &["web-search"],
+        comp: CompositionKind::ArgvFree,
+        selection: SelectionDelivery::OutOfBandGate,
         ..OPAQUE_EXPECTED
     },
     Expected {
@@ -194,6 +200,13 @@ fn every_adapter_kind_carries_its_exact_descriptor_facts() {
             "{:?}",
             e.kind
         );
+        assert_eq!(d.selection_delivery, e.selection, "{:?}", e.kind);
+        assert_eq!(
+            delivers_flagless_selection(e.name),
+            e.selection == SelectionDelivery::OutOfBandGate,
+            "{:?}",
+            e.kind
+        );
     }
 }
 
@@ -202,6 +215,7 @@ fn unknown_harness_name_falls_back_to_opaque_defaults() {
     assert_eq!(ServingShape::of("<custom>"), None);
     assert_eq!(known_powers("<custom>"), &[] as &[&str]);
     assert!(!supports_tool_lists("<custom>"));
+    assert!(!delivers_flagless_selection("<custom>"));
     assert_eq!(sandbox_flag("<custom>"), None);
     assert_eq!(composition("<custom>"), CompositionKind::Opaque);
     assert_eq!(mcp_carrier("<custom>"), McpCarrier::OutOfBand);

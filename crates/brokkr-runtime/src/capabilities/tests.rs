@@ -771,12 +771,6 @@ fn a_native_declaration_states_both_halves_or_says_why_it_cannot() {
         entry(&|raw| raw["unmeasured"] = json!("and also known")),
         "adapter 'test-native' 'native_capabilities' at '': it does not satisfy '/oneOf'"
     );
-    assert_eq!(
-        entry(&|raw| raw["known"]["web-search"]["off"] =
-            json!({"selection": {"include": [], "allow": [], "deny": ["lookup"]}})),
-        "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
-         control, but the adapter declares no 'selection' list flags to express it with"
-    );
     for (template, slots) in [
         (json!(["--restrict"]), 0),
         (json!(["{restrictions_json}", "x{restrictions_json}"]), 2),
@@ -787,6 +781,58 @@ fn a_native_declaration_states_both_halves_or_says_why_it_cannot() {
                 "adapter 'test-native' 'native_capabilities' key 'web-search' restriction \
                  transport carries {slots} '{{restrictions_json}}' slots; it carries exactly one"
             )
+        );
+    }
+}
+
+#[test]
+fn a_selection_control_requires_list_flags_for_every_non_exempt_harness() {
+    let expected = "adapter 'test-native' 'native_capabilities' key 'web-search' uses a selection \
+                    control, but the adapter declares no 'selection' list flags to express it with"
+        .to_string();
+    let entry = |on: Value, off: Value| {
+        json!({"known": {"web-search": {
+            "capability": "web-search", "tools": ["lookup"],
+            "on": on, "off": off,
+            "restrictions": {"unsupported": "none"},
+            "evidence": {"source": "s", "scope": "s", "limitations": []}}}})
+    };
+    let on_sel = entry(
+        json!({"selection": {"include": ["lookup"], "allow": [], "deny": []}}),
+        json!({"default": "off"}),
+    );
+    let off_sel = entry(
+        json!({"default": "measured on by default"}),
+        json!({"selection": {"include": [], "allow": [], "deny": ["lookup"]}}),
+    );
+    let defaults = entry(
+        json!({"default": "measured on by default"}),
+        json!({"default": "off"}),
+    );
+    for harness in [
+        "claude",
+        "lanetally",
+        "codex",
+        "dsh",
+        "qoder",
+        "exec",
+        "custom-driver",
+    ] {
+        for raw in [&on_sel, &off_sel] {
+            assert_eq!(
+                NativeInventory::parse("adapter 'test-native'", Some(raw))
+                    .unwrap()
+                    .check_declared("adapter 'test-native'", harness),
+                Err(expected.clone()),
+                "{harness}"
+            );
+        }
+        assert_eq!(
+            NativeInventory::parse("adapter 'test-native'", Some(&defaults))
+                .unwrap()
+                .check_declared("adapter 'test-native'", harness),
+            Ok(()),
+            "{harness}"
         );
     }
 }
@@ -1841,11 +1887,24 @@ fn two_links_sharing_a_provider_and_model_carry_equal_outcomes() {
     );
 }
 
-/// What ships: two abstract definitions, five provider-native dialects
+/// Load the shipped `docs/examples/adapters/agy.json` by name in isolation so
+/// an operator's untracked `adapters/agy.json` cannot shadow it.
+fn load_shipped_agy_example(workspace: &Path) -> crate::agents::Adapters {
+    let dir = TempDir::new().unwrap();
+    std::fs::copy(
+        workspace.join("docs/examples/adapters/agy.json"),
+        dir.path().join("agy.json"),
+    )
+    .unwrap();
+    crate::agents::Adapters::load(dir.path()).unwrap()
+}
+
+/// What ships: two abstract definitions, six provider-native dialects
 /// and nothing else — no MCP server, no general tool — each dialect bound
-/// to a native key its adapter really declares, with the same tools.
+/// to a native key its shipped adapter (or, for `agy`, the shipped example
+/// `docs/examples/adapters/agy.json`) declares, with the same tools.
 #[test]
-fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
+fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters_and_examples() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let definitions = Definitions::load(&workspace).unwrap();
     for name in ["web-search", "web-fetch"] {
@@ -1855,6 +1914,7 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
         );
     }
     let adapters = crate::agents::Adapters::load(&workspace.join("adapters")).unwrap();
+    let agy_example = load_shipped_agy_example(&workspace);
     let mut shipped: Vec<String> = std::fs::read_dir(workspace.join(DIALECTS_DIR))
         .unwrap()
         .map(|entry| {
@@ -1872,6 +1932,7 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
     assert_eq!(
         shipped,
         [
+            "agy-native-search",
             "claude-native-fetch",
             "claude-native-search",
             "codex-native-search",
@@ -1888,8 +1949,12 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
         else {
             panic!("{name} is not provider-native");
         };
-        let NativeInventory::Known { known, .. } = &adapters.adapter(provider).unwrap().native
-        else {
+        let adapter = if provider == "agy" {
+            agy_example.adapter("agy").unwrap()
+        } else {
+            adapters.adapter(provider).unwrap()
+        };
+        let NativeInventory::Known { known, .. } = &adapter.native else {
             panic!("{provider} declares no known inventory");
         };
         assert_eq!(known[adapter_key].capability, dialect.serves);
@@ -1965,6 +2030,7 @@ fn the_harness_an_adapter_dispatches_is_the_token_after_the_driver_word() {
         assert_eq!(harness_of(&command), harness, "{command:?}");
     }
 }
+mod agy_web;
 mod attribution;
 pub(crate) mod binding;
 mod dialect_policy;

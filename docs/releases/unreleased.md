@@ -4,6 +4,31 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Added
 
+- **Antigravity CLI (`agy`) seats can be granted native `web-search`**
+  ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 1):
+  granting `web-search` to an `agy` seat in `realms.json` through the new
+  `agy-native-search` tool dialect (`dialects/tools/agy-native-search.json`,
+  also embedded in `brokkr-cli`) together with the updated `web-search` entry
+  from `docs/examples/adapters/agy.json` appends `search_web` to the seat's
+  `PreToolUse` gate hook list (both unboxed and boxed, with no `--settings`
+  permission rule). Without the grant, the gate's command stays byte for byte
+  unchanged, and any plan attempting to admit a tool other than `search_web`
+  for `agy` is refused before any hook document is written. `web-fetch` stays
+  `unsupported` because Antigravity CLI 1.5.14 and 1.5.25 give the model no
+  URL-fetching tool in print mode. An existing `adapters/agy.json` copied from
+  the earlier example keeps `web-search` switched off until it takes the new
+  `web-search` entry; an `adapters/agy.json` with no `web-search` entry at all
+  (or an unmeasured inventory) is now refused at launch because `web-search` is
+  a known native power of `agy` on the known-power floor. The example's
+  flagless `selection` ON entry for `web-search` holds only for `brokkr driver
+  agy`: an adapter that runs `agy` through a wrapper command of its own is
+  refused at load with `'native_capabilities' key 'web-search' uses a selection
+  control, but the adapter declares no 'selection' list flags to express it
+  with`, and must declare `web-search` ON as `unsupported` or `unmeasured`
+  instead (or declare `native_capabilities` as `unmeasured`, or supply
+  top-level `selection` list flags if the wrapper accepts them). Search-query
+  journaling is slice 2 and is not part of this change.
+
 ## Changed
 
 - **Plaintext `postgres://` is restricted to local and private hosts** (#1516,

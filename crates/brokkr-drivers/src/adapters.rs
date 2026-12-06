@@ -2239,7 +2239,7 @@ pub(crate) fn composed_launch(
     extra: &[String],
     input: &Value,
 ) -> Result<crate::native_controls::Composed, String> {
-    composed_launch_with_overlay(provider, extra, input).map(|(argv, _)| argv)
+    compose_launch_parts(provider, extra, input).map(|(argv, _, _)| argv)
 }
 
 pub(crate) fn composed_launch_with_overlay(
@@ -2253,6 +2253,35 @@ pub(crate) fn composed_launch_with_overlay(
     ),
     String,
 > {
+    compose_launch_parts(provider, extra, input).map(|(argv, web, _)| (argv, web))
+}
+
+pub(crate) fn composed_launch_with_controls(
+    provider: &str,
+    extra: &[String],
+    input: &Value,
+) -> Result<
+    (
+        crate::native_controls::Composed,
+        Option<crate::native_controls::Controls>,
+    ),
+    String,
+> {
+    compose_launch_parts(provider, extra, input).map(|(argv, _, plan)| (argv, plan))
+}
+
+fn compose_launch_parts(
+    provider: &str,
+    extra: &[String],
+    input: &Value,
+) -> Result<
+    (
+        crate::native_controls::Composed,
+        Option<crate::native_controls::dsh::Web>,
+        Option<crate::native_controls::Controls>,
+    ),
+    String,
+> {
     use crate::native_controls as controls;
     let Some(plan) = controls::managed(input).map_err(|refusal| refusal.to_string())? else {
         return Ok((
@@ -2260,6 +2289,7 @@ pub(crate) fn composed_launch_with_overlay(
                 extra: extra.to_vec(),
                 managed: Vec::new(),
             },
+            None,
             None,
         ));
     };
@@ -2275,8 +2305,9 @@ pub(crate) fn composed_launch_with_overlay(
     if let Some(conflict) = conflict {
         return Err(controls::conflict_refusal(input, &conflict));
     }
-    controls::compose_launch(provider, &authored, &fragment, &plan)
-        .map_err(|refusal| refusal.at_launch(input))
+    let (composed, web) = controls::compose_launch(provider, &authored, &fragment, &plan)
+        .map_err(|refusal| refusal.at_launch(input))?;
+    Ok((composed, web, Some(plan)))
 }
 
 /// The complete serving command one built-in driver spawns for a composed
