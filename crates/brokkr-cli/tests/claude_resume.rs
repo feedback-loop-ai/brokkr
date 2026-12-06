@@ -202,9 +202,9 @@ n=$((n + 1))
 printf '%s' "$n" > "$count_file"
 printf '%s\n' "$@" > "$root_dir/argv-$n.log"
 prompt=$(cat)
-before='to exactly this file:
+before="to exactly this file:
 
-    '
+    ${{root_dir}}/"
 after='
 
 with the shape:'
@@ -213,7 +213,7 @@ case "$prompt" in
   *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
 esac
 case "$rest" in
-  /*"$after"*) target=${{rest%%"$after"*}} ;;
+  ?*"$after"*) target="${{root_dir}}/${{rest%%"$after"*}}" ;;
   *) printf 'missing result target in prompt\n' >&2; exit 2 ;;
 esac
 case "$n" in
@@ -484,29 +484,25 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
 
 #[test]
 fn fake_versioned_claude_handles_special_bytes_in_root_path() {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsStr;
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     use std::process::{Command, Stdio};
 
     let (_home, base) = root();
-    // macOS APFS rejects invalid UTF-8 filenames, so include a raw 0xff byte
-    // alongside the apostrophe and internal + trailing newlines on Linux, and
-    // keep the apostrophe + newline checks on all Unix.
-    let dir_name: OsString = {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            OsString::from_vec(b"tmp'quoted-\xff\nends-in-nl\n".to_vec())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            OsString::from("tmp'quoted-\nends-in-nl\n")
-        }
+    // macOS APFS rejects invalid UTF-8 filenames, so include raw 0xff on Linux
+    // alongside apostrophe, closing delimiter, and internal + trailing newlines.
+    let prefix: &[u8] = if cfg!(target_os = "linux") {
+        b"tmp'quoted-\xff"
+    } else {
+        b"tmp'quoted-"
     };
-    let quoted_root = base.join(dir_name);
+    let dir_bytes = [prefix, b"\n\nwith the shape:\nends-in-nl\n"].concat();
+    let quoted_root = base.join(OsStr::from_bytes(&dir_bytes));
+    let truncated = base.join(OsStr::from_bytes(prefix));
     let target = quoted_root.join("result.json");
     let realms_decoy = quoted_root.join("realms.json");
+    let later = quoted_root.join("later.json");
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
     write(&realms_decoy, b"untouched\n");
@@ -515,10 +511,9 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         let mut child = Command::new("/bin/sh")
             .arg(&bin)
             .args(["--model", "claude-opus-5-5"])
-            .envs([
-                ("HOME", fake_home.as_os_str()),
-                ("PATH", OsStr::new("/usr/bin:/bin")),
-            ])
+            .current_dir(&fake_home)
+            .env("HOME", &fake_home)
+            .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -531,51 +526,53 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
 
     let before = b"to exactly this file:\n\n    ";
     let after = b"\n\nwith the shape:\n";
-    let footer = |path: &Path| [before.as_slice(), path.as_os_str().as_bytes(), after].concat();
+    let footer = |p: &Path| [before.as_slice(), p.as_os_str().as_bytes(), after].concat();
     let prompt = [
         b"Read realms:\n    ".as_slice(),
         realms_decoy.as_os_str().as_bytes(),
         b"\n",
         &footer(&realms_decoy),
         &footer(&target),
+        b"\n    ",
+        later.as_os_str().as_bytes(),
         after,
+        b"trailing\n",
     ]
     .concat();
 
     let out = run_fake(&prompt);
     assert!(
         out.status.success(),
-        "fake claude failed with special root: {}",
+        "fake claude failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        std::fs::read_to_string(quoted_root.join("call.count")).unwrap(),
-        "1"
-    );
-    assert_eq!(
-        read_argv(&quoted_root, 1),
-        vec!["--model".to_string(), "claude-opus-5-5".to_string()]
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&std::fs::read_to_string(&target).unwrap()).unwrap(),
-        json!({"result": "complete", "notes": "visit 1 done"})
-    );
+    let count = std::fs::read_to_string(quoted_root.join("call.count")).unwrap();
+    assert_eq!(count, "1");
+    assert_eq!(read_argv(&quoted_root, 1), ["--model", "claude-opus-5-5"]);
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(body, json!({"result": "complete", "notes": "visit 1 done"}));
     assert_eq!(std::fs::read(&realms_decoy).unwrap(), b"untouched\n");
 
-    let decoy = quoted_root.join("decoy.json");
+    let root_bytes = quoted_root.as_os_str().as_bytes();
     let dangling = quoted_root.join("dangling.json");
-    let missing_before = [decoy.as_os_str().as_bytes(), after].concat();
-    let missing_after = [before.as_slice(), dangling.as_os_str().as_bytes(), b"\n"].concat();
-    let empty_target = [before.as_slice(), after].concat();
-    for bad_prompt in [
-        missing_before.as_slice(),
-        missing_after.as_slice(),
-        empty_target.as_slice(),
-    ] {
+    let bad_prompts = [
+        [b"decoy.json".as_slice(), after].concat(),
+        [before.as_slice(), b"relative.json", after].concat(),
+        [before.as_slice(), dangling.as_os_str().as_bytes(), b"\n"].concat(),
+        [before.as_slice(), root_bytes, b"/", after].concat(),
+    ];
+    for bad_prompt in &bad_prompts {
+        let _ = std::fs::remove_file(quoted_root.join("call.count"));
         let bad = run_fake(bad_prompt);
         assert_eq!(bad.status.code(), Some(2));
         assert_eq!(bad.stderr, b"missing result target in prompt\n");
     }
-    assert!(!decoy.exists());
-    assert!(!dangling.exists());
+    for name in ["decoy.json", "relative.json", "dangling.json", "later.json"] {
+        assert!(!quoted_root.join(name).exists(), "{name} must not exist");
+    }
+    assert!(
+        !fake_home.join("relative.json").exists(),
+        "relative.json must not exist in cwd"
+    );
+    assert!(!truncated.exists(), "truncated sibling must not exist");
 }
