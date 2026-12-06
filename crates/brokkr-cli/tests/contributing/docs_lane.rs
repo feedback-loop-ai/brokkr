@@ -259,7 +259,7 @@ fn test_files(root: &Path) -> Vec<(String, String)> {
 /// instead.
 const EXEMPT: [(&str, &str); 13] = [
     (
-        "crates/brokkr-drivers/src/adapters.rs",
+        "crates/brokkr-drivers/src/adapters/prompt_stage.rs",
         "`.md` is the suffix of a staged prompt's temporary file",
     ),
     (

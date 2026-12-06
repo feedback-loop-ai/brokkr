@@ -5,6 +5,7 @@
 //! is composed here too, so `engine.rs` keeps only the call site.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -208,8 +209,9 @@ pub(super) enum Made {
     /// no row, no tree, and no environment overlay.
     NotUnboxed,
     /// The row is recorded and the tree made: the exact environment an unboxed
-    /// exec dispatch starts in.
-    Ready(Unboxed),
+    /// exec dispatch starts in, plus a lossless `OsString` table when any
+    /// path-valued entry is non-UTF-8.
+    Ready(Unboxed, Option<BTreeMap<OsString, OsString>>),
     /// An unboxed non-exec (model) seat carrying an inherited environment
     /// overlay (per-seat `BROKKR_MAX_CPUS` and bounded concurrency hints).
     InheritedOverlay(BTreeMap<String, String>),
@@ -222,21 +224,26 @@ impl Made {
     /// The environment, when the row and the tree stand.
     pub(super) fn unboxed(&self) -> Option<&Unboxed> {
         match self {
-            Made::Ready(unboxed) => Some(unboxed),
+            Made::Ready(unboxed, _) => Some(unboxed),
             Made::NotUnboxed | Made::InheritedOverlay(_) | Made::Refused(_) => None,
         }
     }
 
-    /// Apply this step's inherited environment overlay (when any) and refusal
-    /// (outranking later preparation and composition refusals) to `spawn`.
-    pub(super) fn apply(self, unrooted: Option<impl std::fmt::Display>, spawn: &mut SiteSpawn) {
+    /// Apply this step's environment overlay (a lossless non-UTF-8 exact table
+    /// or an inherited CPU-cap overlay) and refusal (outranking later
+    /// preparation and composition refusals) to `spawn`.
+    pub(super) fn apply(self, unrooted: Option<super::boxed::Unprepared>, spawn: &mut SiteSpawn) {
         let refusal = match self {
+            Made::Ready(_, Some(os_env)) => {
+                spawn.env = SpawnEnv::ExactlyOs(os_env);
+                None
+            }
             Made::InheritedOverlay(overlay) => {
                 spawn.env = SpawnEnv::InheritWith(overlay);
                 None
             }
             Made::Refused(refusal) => Some(refusal.to_string()),
-            Made::NotUnboxed | Made::Ready(_) => None,
+            Made::NotUnboxed | Made::Ready(_, None) => None,
         };
         spawn.refusal = refusal
             .or_else(|| unrooted.map(|unrooted| unrooted.to_string()))
@@ -276,9 +283,126 @@ fn home() -> Option<PathBuf> {
     return HOME.with_borrow(Clone::clone);
     #[cfg(not(test))]
     {
-        let environment: BTreeMap<String, String> = std::env::vars().collect();
-        brokkr_hands::hands::engine_home(&environment)
+        home_from_os(std::env::var_os("HOME"))
     }
+}
+
+/// Resolve the engine's canonical absolute `HOME` losslessly from raw OS bytes
+/// so valid non-UTF-8 Unix `HOME` paths are accepted verbatim rather than
+/// dropped as `Homeless` or corrupted via `to_string_lossy` (#1571).
+fn home_from_os(value: Option<OsString>) -> Option<PathBuf> {
+    let home = PathBuf::from(value?);
+    home.is_absolute()
+        .then(|| std::fs::canonicalize(home).ok())
+        .flatten()
+}
+
+/// Collect UTF-8 environment entries from raw OS environment pairs without
+/// panicking on unrelated non-UTF-8 Unix entries (#1571).
+fn utf8_env_from(vars: impl IntoIterator<Item = (OsString, OsString)>) -> BTreeMap<String, String> {
+    vars.into_iter()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+fn raw_env_var<'a>(vars: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
+    vars.iter()
+        .find_map(|(k, v)| (k.as_os_str() == OsStr::new(name)).then_some(v.as_os_str()))
+}
+
+/// Build the unboxed seat environment from raw OS pairs, returning both the
+/// UTF-8 map for `Unboxed::env` and a lossless `OsString` table whenever any
+/// path-valued entry (`HOME`, `TMPDIR`/`TMP`/`TEMP`, `PATH`, `VOLTA_HOME`, or
+/// a declared toolchain home) contains non-UTF-8 Unix bytes (#1571).
+fn build_unboxed_env(
+    vars: &[(OsString, OsString)],
+    spec: &HandsSpec,
+    identity: &[(String, String)],
+    private_home: &Path,
+    private_tmp: &Path,
+    budget: &brokkr_hands::hands::cpu::CpuBudget,
+) -> (
+    BTreeMap<String, String>,
+    Option<BTreeMap<OsString, OsString>>,
+) {
+    let engine_env = utf8_env_from(vars.iter().cloned());
+    let engine_home = raw_env_var(vars, "HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let mut env = brokkr_hands::hands::unboxed_environment(
+        &engine_env,
+        &engine_home,
+        spec,
+        identity,
+        private_home,
+        private_tmp,
+    );
+    budget.apply_to_env_map(&mut env);
+    let mut os_overrides: Vec<(&'static str, OsString)> = vec![
+        ("HOME", private_home.as_os_str().to_os_string()),
+        ("TMPDIR", private_tmp.as_os_str().to_os_string()),
+        ("TMP", private_tmp.as_os_str().to_os_string()),
+        ("TEMP", private_tmp.as_os_str().to_os_string()),
+    ];
+    if let Some(path) = raw_env_var(vars, "PATH") {
+        os_overrides.push(("PATH", path.to_os_string()));
+    }
+    if let Some((key, val)) = brokkr_hands::hands::environment::volta_home(
+        raw_env_var(vars, "VOLTA_HOME"),
+        raw_env_var(vars, "PATH"),
+        &engine_home,
+    ) {
+        os_overrides.push((key, val.into_os_string()));
+    }
+    for (key, dir) in [
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+        ("NPM_CONFIG_CACHE", ".npm"),
+    ] {
+        if env.contains_key(key) {
+            os_overrides.push((key, engine_home.join(dir).into_os_string()));
+        }
+    }
+    let needs_os = os_overrides.iter().any(|(_, val)| val.to_str().is_none());
+    let env_os = needs_os.then(|| {
+        let mut table: BTreeMap<OsString, OsString> = env
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect();
+        for (k, v) in os_overrides {
+            table.insert(OsString::from(k), v);
+        }
+        table
+    });
+    (env, env_os)
+}
+
+/// Probe whether Linux `unshare` network narrowing succeeds using raw OS `PATH`
+/// entries so a non-UTF-8 component beside `/usr/bin` never drops `PATH` or
+/// silently disables network narrowing (#1571).
+#[cfg(target_os = "linux")]
+pub(super) fn probe_network_prefix_os(
+    env: &BTreeMap<OsString, OsString>,
+    uid: u32,
+    gid: u32,
+) -> bool {
+    let Some(unshare) = env
+        .get(OsStr::new("PATH"))
+        .and_then(|path| find_executable_in_path(path, "unshare"))
+    else {
+        return false;
+    };
+    let mut argv = brokkr_hands::hands::network_prefix(uid, gid);
+    argv.push("true".to_string());
+    let mut command = std::process::Command::new(unshare);
+    brokkr_protocol::process::spawned::succeeds(command.args(&argv[1..]).env_clear().envs(env))
+}
+
+#[cfg(target_os = "linux")]
+fn find_executable_in_path(path: &OsStr, binary: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(binary))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Record the rooted attempt before opening or making its scratch tree.
@@ -299,21 +423,6 @@ fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, U
     anchored(ids.attempt, &keyed)
 }
 
-/// Test wrapper calling [`unboxed_with`] with the host CPU budget detector.
-#[cfg(test)]
-pub(super) fn unboxed(
-    engine: &mut Engine,
-    ids: AttemptIds<'_>,
-    spec: &HandsSpec,
-) -> Result<Unboxed, Unready> {
-    unboxed_with(
-        engine,
-        ids,
-        spec,
-        brokkr_hands::hands::cpu::CpuBudget::detect,
-    )
-}
-
 /// Detect the CPU budget for `attempt` from `spec.max_cpus` through the
 /// injected detector, mapping any budget error to [`Unready::CpuBudget`].
 fn detect_seat_budget(
@@ -330,12 +439,12 @@ fn detect_seat_budget(
 /// The unboxed spawn's environment, its tree made only once its row is
 /// recorded. A refused record, invalid CPU budget, or unmade tree is the
 /// spawn's refusal, so no tree is made after a refused budget or append.
-pub(super) fn unboxed_with(
+fn unboxed_with_os(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
     detect_budget: impl FnOnce(Option<usize>) -> BudgetResult,
-) -> Result<Unboxed, Unready> {
+) -> Result<(Unboxed, Option<BTreeMap<OsString, OsString>>), Unready> {
     let budget = detect_seat_budget(ids.attempt, spec, detect_budget)?;
     let anchor = recorded_anchor(engine, ids)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
@@ -343,19 +452,18 @@ pub(super) fn unboxed_with(
     let home_fd = private_with(kept, ids.attempt, &anchor, &home)?;
     let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
     let (private_home, private_tmp) = (anchor.path().join(&home), anchor.path().join(&tmp));
-    let engine_env: BTreeMap<String, String> = std::env::vars().collect();
+    let raw_vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let identity = brokkr_hands::hands::git_facts(&engine.workdir()).identity;
-    let mut env = brokkr_hands::hands::unboxed_environment(
-        &engine_env,
-        &brokkr_hands::hands::home_dir(&engine_env),
+    let (env, env_os) = build_unboxed_env(
+        &raw_vars,
         spec,
         &identity,
         &private_home,
         &private_tmp,
+        &budget,
     );
-    budget.apply_to_env_map(&mut env);
     let (uid, gid) = brokkr_hands::hands::ids();
-    let passes = engine.network_narrowing(&env, uid, gid);
+    let passes = engine.network_narrowing(&env, env_os.as_ref(), uid, gid);
     #[cfg(test)]
     if let Some(step) = CHECKED.with_borrow_mut(Option::take) {
         step();
@@ -364,10 +472,29 @@ pub(super) fn unboxed_with(
     // `compose_at` (engine.rs) composing the site's spawn and the dispatch
     // (engine/dispatch.rs) starting the seat with this environment.
     unchanged(ids.attempt, &anchor, [(&home, home_fd), (&tmp, tmp_fd)])?;
-    Ok(Unboxed {
-        env,
-        prefix: network_prefix_if(passes, uid, gid),
-    })
+    Ok((
+        Unboxed {
+            env,
+            prefix: network_prefix_if(passes, uid, gid),
+        },
+        env_os,
+    ))
+}
+
+/// Test wrapper calling [`unboxed_with_os`] with the host CPU budget detector.
+#[cfg(test)]
+pub(super) fn unboxed(
+    engine: &mut Engine,
+    ids: AttemptIds<'_>,
+    spec: &HandsSpec,
+) -> Result<Unboxed, Unready> {
+    unboxed_with_os(
+        engine,
+        ids,
+        spec,
+        brokkr_hands::hands::cpu::CpuBudget::detect,
+    )
+    .map(|(unboxed, _)| unboxed)
 }
 
 /// An unboxed seat's preparation facts: an exact environment and seat tree for
@@ -403,8 +530,8 @@ pub(super) fn made_with(
 ) -> Made {
     match hands {
         Some(spec) if !engine.boundary.is_boxed() && is_exec_dispatch(command) => {
-            match unboxed_with(engine, ids, spec, detect_budget) {
-                Ok(unboxed) => Made::Ready(unboxed),
+            match unboxed_with_os(engine, ids, spec, detect_budget) {
+                Ok((unboxed, env_os)) => Made::Ready(unboxed, env_os),
                 Err(refusal) => Made::Refused(refusal),
             }
         }

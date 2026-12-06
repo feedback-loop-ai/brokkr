@@ -145,11 +145,7 @@ impl Engine {
         // request: equivalent --db spellings on resume must rebuild the same
         // input digest. Only the deterministic ship script receives it.
         let mut input = input;
-        if phase == "ship" {
-            let journal =
-                std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
-            input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
-        }
+        self.attach_ship_journal(&phase, &mut input);
 
         let carry = match self.carry_selection(events, state, effect_id) {
             Ok(plan) => plan,
@@ -180,10 +176,12 @@ impl Engine {
         };
         let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
         let protected = phase == self.bundle.protected_phase;
+        let snapshot_cfg = self.verify_snapshot_for(&phase);
         if !self.start_dispatch(
             &at,
             &seat,
             (state.strategy.as_deref(), protected),
+            snapshot_cfg.is_some(),
             &selection,
             started,
         )? {
@@ -208,18 +206,76 @@ impl Engine {
             return Ok(());
         }
         let timed = (began, deadline);
-        let ran = self.provisioned_body(&at, input, timed, observed, selection, provision);
+        let ran = self.run_with_snapshot(
+            (snapshot_cfg.as_ref(), &at),
+            (&seat, state.strategy.as_deref(), protected),
+            input,
+            timed,
+            (observed, selection),
+            provision,
+        );
         self.settle(&attempt_id, ran)
+    }
+
+    fn attach_ship_journal(&self, phase: &str, input: &mut Value) {
+        if phase == "ship" {
+            let journal =
+                std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
+            input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
+        }
+    }
+
+    fn verify_snapshot_for(&self, phase: &str) -> Option<crate::snapshot::SnapshotConfig> {
+        if phase != crate::phase_name::VERIFY {
+            return None;
+        }
+        crate::snapshot::verify_snapshot(&self.bundle).cloned()
+    }
+
+    fn run_with_snapshot(
+        &mut self,
+        (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'_>),
+        (seat, strategy, protected): (&Seat, Option<&str>, bool),
+        input: Value,
+        timed: (Instant, deadline::Deadline),
+        (observed, selection): (Observed, Selection),
+        provision: Box<Provision<'_>>,
+    ) -> Result<(), EngineError> {
+        if let Some(cfg) = snapshot_cfg {
+            match crate::snapshot::run(&self.repo, cfg) {
+                Ok(_) => self.arm_observation(&at.body, seat, strategy, protected),
+                Err(err) => return self.record_snapshot_failure(at, &err),
+            }
+        }
+        self.provisioned_body(at, input, timed, observed, selection, provision)
+    }
+
+    fn record_snapshot_failure(
+        &mut self,
+        at: &Dispatch<'_>,
+        err: &crate::snapshot::SnapshotError,
+    ) -> Result<(), EngineError> {
+        self.spans.abandon();
+        let error = err.to_string();
+        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, &error);
+        let attempt = Some(at.attempt_id.to_string());
+        self.append(EventType::EffectFailed, payload, attempt)
+            .map(drop)
     }
 
     /// A retry is admitted over every route it launches, from the
     /// selection its launch runs (fix round 0106b1r15, R1). If a route
     /// cannot be established, park before arming or journaling the start.
+    /// When the `verify` seat opts into deterministic snapshotting (#1571),
+    /// preflight the repository root, active content filters, and in-progress
+    /// Git state *before* arming the pre-attempt observation span so `git diff`
+    /// never invokes an untrusted `clean` filter on a same-size edited file.
     fn start_dispatch(
         &mut self,
         at: &Dispatch<'_>,
         seat: &Seat,
         (strategy, protected): (Option<&str>, bool),
+        snapshot_opted_in: bool,
         selection: &Selection,
         started: Value,
     ) -> Result<bool, EngineError> {
@@ -230,10 +286,24 @@ impl Engine {
                 return Ok(false);
             }
         };
-        // A crash between the durable start and spawn recovers the
-        // attempt as indeterminate.
-        self.arm_observation(&at.body, seat, strategy, protected);
-        self.start_admitted(started, at.attempt_id, &launched)
+        let preflight_err = if snapshot_opted_in {
+            crate::snapshot::preflight(&self.repo).err()
+        } else {
+            None
+        };
+        if preflight_err.is_none() {
+            // A crash between the durable start and spawn recovers the
+            // attempt as indeterminate.
+            self.arm_observation(&at.body, seat, strategy, protected);
+        }
+        if !self.start_admitted(started, at.attempt_id, &launched)? {
+            return Ok(false);
+        }
+        if let Some(err) = preflight_err {
+            self.record_snapshot_failure(at, &err)?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Arm the effect's one observation source, and its covering when it
@@ -539,7 +609,7 @@ impl Engine {
 /// site was sealed no broker: what the door rechecks the lease by and
 /// writes the driver's own settlement record with (U8e2).
 #[derive(Clone, Copy)]
-pub(super) struct Door<'a> {
+pub(crate) struct Door<'a> {
     pub(super) held: &'a Held,
     pub(super) site: &'a str,
     pub(super) begun: Option<&'a Begun>,
@@ -563,7 +633,7 @@ impl<'a> Door<'a> {
 /// driver spawns, its own settlement record is written Settling under the
 /// lease ([`settlement::spawning`]; U8e2); a record that cannot be written
 /// refuses the driver.
-pub(super) fn spawn_site(
+pub(crate) fn spawn_site(
     bundle: &Bundle,
     spawn: &SiteSpawn,
     input: &Value,

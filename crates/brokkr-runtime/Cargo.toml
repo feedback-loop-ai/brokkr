@@ -35,6 +35,12 @@ name = "operated_repo"
 [[test]]
 name = "queued_launch"
 
+# Mutates process-wide Git and temporary-directory environment variables
+# (`GIT_TEST_ASSUME_DIFFERENT_OWNER`, `GIT_INDEX_FILE`, non-UTF-8/relative
+# `TMPDIR`) under `EnvGuard::lock`, which parallel tests in `it` would observe.
+[[test]]
+name = "snapshot_env"
+
 [dependencies]
 brokkr-core = { workspace = true }
 brokkr-store = { workspace = true }

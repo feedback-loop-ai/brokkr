@@ -836,7 +836,9 @@ pub brokkr_protocol::process::usage::TreeNow::memory_bytes: u64
 pub fn brokkr_protocol::process::usage::trees_now(&[u32]) -> core::option::Option<alloc::vec::Vec<core::option::Option<brokkr_protocol::process::usage::TreeNow>>>
 pub enum brokkr_protocol::process::SpawnEnv
 pub brokkr_protocol::process::SpawnEnv::Exactly(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
+pub brokkr_protocol::process::SpawnEnv::ExactlyOs(alloc::collections::btree::map::BTreeMap<std::ffi::os_str::OsString, std::ffi::os_str::OsString>)
 pub brokkr_protocol::process::SpawnEnv::Inherit
+pub brokkr_protocol::process::SpawnEnv::InheritOverlay(alloc::collections::btree::map::BTreeMap<std::ffi::os_str::OsString, std::ffi::os_str::OsString>)
 pub brokkr_protocol::process::SpawnEnv::InheritWith(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
 pub enum brokkr_protocol::process::SpawnError
 pub brokkr_protocol::process::SpawnError::EmptyCommand

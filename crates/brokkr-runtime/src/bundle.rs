@@ -432,6 +432,7 @@ pub struct SiteFacts {
     /// #430: the model ids each of those candidates is served on, as the
     /// compile read them, in candidate order; sealed beside them.
     pub(crate) pins: Vec<crate::capabilities::manifest::ModelPins>,
+    pub(crate) snapshot: Option<crate::snapshot::SnapshotConfig>,
     /// Second council H6: the charter this site's AGENT was resolved with,
     /// bound to the pin its library record carries. An agent's charter
     /// stands outside every layer's file map, so nothing at the dispatch

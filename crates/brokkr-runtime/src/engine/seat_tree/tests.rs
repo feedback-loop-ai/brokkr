@@ -754,7 +754,7 @@ fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
 
     // Invalid CPU budget refuses before recording any seat tree row.
     let (_dir2, mut engine2) = engine(single_body(vec!["driver".into()]));
-    let refused = unboxed_with(&mut engine2, ids(), &HandsSpec::default(), |_| {
+    let refused = unboxed_with_os(&mut engine2, ids(), &HandsSpec::default(), |_| {
         Err(
             brokkr_hands::hands::cpu::CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),
@@ -926,4 +926,208 @@ fn made_with_fails_closed_for_capped_model_seat_without_falling_back_to_inherit(
         assert_eq!(refused_spawn.env, SpawnEnv::Inherit);
         assert_eq!(eng.store.seat_trees(&eng.run_id).unwrap(), vec![]);
     }
+}
+
+#[test]
+fn home_and_engine_env_handle_non_utf8_without_panicking() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let utf8_home = dir.path().join("home-utf8");
+    let raw_home = dir.path().join(OsStr::from_bytes(b"home-\xff-raw"));
+    std::fs::create_dir_all(&utf8_home).unwrap();
+    std::fs::create_dir_all(&raw_home).unwrap();
+
+    assert_eq!(home_from_os(None), None);
+    assert_eq!(home_from_os(Some(OsString::from("relative/home"))), None);
+    assert_eq!(
+        home_from_os(Some(dir.path().join("missing-home").into_os_string())),
+        None
+    );
+    assert_eq!(
+        home_from_os(Some(utf8_home.clone().into_os_string())),
+        Some(std::fs::canonicalize(&utf8_home).unwrap())
+    );
+    // Existing absolute non-UTF-8 HOME is preserved losslessly (not dropped as Homeless).
+    let canonical_raw_home = std::fs::canonicalize(&raw_home).unwrap();
+    assert_eq!(
+        home_from_os(Some(raw_home.clone().into_os_string())),
+        Some(canonical_raw_home.clone())
+    );
+    assert!(canonical_raw_home
+        .as_os_str()
+        .as_bytes()
+        .windows(4)
+        .any(|w| w == b"\xff-ra"));
+
+    let vars = vec![
+        (OsString::from("HOME"), utf8_home.clone().into_os_string()),
+        (OsString::from("PATH"), OsString::from("/usr/bin")),
+        (
+            OsString::from("NON_UTF8_VAL"),
+            OsStr::from_bytes(b"bad-\xff").to_os_string(),
+        ),
+        (
+            OsStr::from_bytes(b"\x80BAD_KEY").to_os_string(),
+            OsString::from("ignored"),
+        ),
+    ];
+    let env = utf8_env_from(vars);
+    assert_eq!(brokkr_hands::hands::home_dir(&env), utf8_home);
+    assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    assert!(!env.contains_key("NON_UTF8_VAL"));
+}
+
+#[test]
+fn build_unboxed_env_preserves_non_utf8_home_and_paths_verbatim() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    use brokkr_hands::hands::{Bind, BindMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let utf8_home = dir.path().join("home-utf8");
+    let raw_home = dir.path().join(OsStr::from_bytes(b"home-\xff-raw"));
+
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.remove("BROKKR_MAX_CPUS");
+    let budget = brokkr_hands::hands::cpu::CpuBudget::detect(Some(1)).unwrap();
+
+    // Pure UTF-8 paths keep `env_os` as None (no needless ExactlyOs upgrade).
+    let (_, utf8_os) = build_unboxed_env(
+        &[],
+        &HandsSpec::default(),
+        &[],
+        &utf8_home.join("priv-home"),
+        &utf8_home.join("priv-tmp"),
+        &budget,
+    );
+    assert_eq!(utf8_os, None);
+
+    // Non-UTF-8 HOME, private scratch paths, PATH, VOLTA_HOME, declared
+    // toolchain homes, and CPU quota env vars are preserved verbatim in
+    // `SpawnEnv::ExactlyOs` without UTF-8 replacement characters (`U+FFFD`).
+    let raw_private_home = raw_home.join("scratch/home");
+    let raw_private_tmp = raw_home.join("scratch/tmp");
+    let raw_volta_bin = raw_home.join(".volta/bin");
+    let raw_path = std::env::join_paths([raw_volta_bin.as_path(), Path::new("/usr/bin")]).unwrap();
+    let raw_vars = vec![
+        (OsString::from("HOME"), raw_home.clone().into_os_string()),
+        (OsString::from("PATH"), raw_path.clone()),
+    ];
+    let spec = HandsSpec {
+        max_cpus: Some(1),
+        binds: vec![Bind {
+            path: "~/.cargo".to_string(),
+            mode: BindMode::Ro,
+            mask: vec![],
+        }],
+        ..HandsSpec::default()
+    };
+    let (_, os_table) = build_unboxed_env(
+        &raw_vars,
+        &spec,
+        &[],
+        &raw_private_home,
+        &raw_private_tmp,
+        &budget,
+    );
+    let os_table = os_table.expect("non-UTF-8 paths must produce lossless OsString table");
+    assert_eq!(
+        os_table.get(OsStr::new("BROKKR_MAX_CPUS")),
+        Some(&OsString::from("1"))
+    );
+    assert_eq!(
+        os_table.get(OsStr::new("BROKKR_EFFECTIVE_CPUS")),
+        Some(&OsString::from("1"))
+    );
+    assert_eq!(
+        os_table.get(OsStr::new("HOME")),
+        Some(&raw_private_home.into_os_string())
+    );
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(
+            os_table.get(OsStr::new(key)),
+            Some(&raw_private_tmp.as_os_str().to_os_string())
+        );
+    }
+    assert_eq!(os_table.get(OsStr::new("PATH")), Some(&raw_path));
+    assert_eq!(
+        os_table.get(OsStr::new("VOLTA_HOME")),
+        Some(&raw_home.join(".volta").into_os_string())
+    );
+    assert_eq!(
+        os_table.get(OsStr::new("CARGO_HOME")),
+        Some(&raw_home.join(".cargo").into_os_string())
+    );
+    for val in os_table.values() {
+        assert!(
+            !val.as_bytes()
+                .windows(3)
+                .any(|w| w == "\u{FFFD}".as_bytes()),
+            "lossless OsString env must never contain UTF-8 replacement bytes: {val:?}"
+        );
+    }
+
+    let mut spawn = SiteSpawn::inherit(vec!["true".to_string()]);
+    Made::Ready(Unboxed::default(), None).apply(None, &mut spawn);
+    assert_eq!(spawn.refusal, None);
+    assert_eq!(spawn.env, SpawnEnv::Inherit);
+    Made::Ready(Unboxed::default(), Some(os_table.clone())).apply(None, &mut spawn);
+    assert_eq!(spawn.refusal, None);
+    assert_eq!(spawn.env, SpawnEnv::ExactlyOs(os_table));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
+    use std::collections::BTreeMap;
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw_empty = dir.path().join(OsStr::from_bytes(b"bad-\xff-empty"));
+    let raw_bin = dir.path().join(OsStr::from_bytes(b"bad-\xfe-bin"));
+    let good_bin = dir.path().join("good-bin");
+    let fail_bin = dir.path().join("fail-bin");
+    for d in [&raw_empty, &raw_bin, &good_bin, &fail_bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let install = |bin: &std::path::Path, code: u8| {
+        let path = bin.join("unshare");
+        std::fs::write(&path, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    install(&good_bin, 0);
+    install(&fail_bin, 1);
+    install(&raw_bin, 0);
+
+    // Missing PATH and PATH without `unshare` return false without spawning.
+    assert!(!probe_network_prefix_os(&BTreeMap::new(), 1000, 1000));
+    let only_empty = BTreeMap::from([(OsString::from("PATH"), raw_empty.clone().into_os_string())]);
+    assert!(!probe_network_prefix_os(&only_empty, 1000, 1000));
+
+    // A non-UTF-8 PATH entry beside a valid UTF-8 directory still finds `unshare`.
+    let mixed_ok = std::env::join_paths([raw_empty.as_path(), good_bin.as_path()]).unwrap();
+    let ok_env = BTreeMap::from([(OsString::from("PATH"), mixed_ok)]);
+    assert!(probe_network_prefix_os(&ok_env, 1000, 1000));
+
+    let mixed_fail = std::env::join_paths([raw_empty.as_path(), fail_bin.as_path()]).unwrap();
+    let fail_env = BTreeMap::from([(OsString::from("PATH"), mixed_fail)]);
+    assert!(!probe_network_prefix_os(&fail_env, 1000, 1000));
+
+    // `unshare` inside a non-UTF-8 directory itself is also discovered and invoked.
+    let in_raw = BTreeMap::from([(OsString::from("PATH"), raw_bin.into_os_string())]);
+    assert!(probe_network_prefix_os(&in_raw, 1000, 1000));
+
+    // Exercise Engine::network_narrowing dispatch for both `Some(env_os)` and `None`.
+    let (_ed1, mut eng_os) = engine(single_body(vec!["driver".into()]));
+    eng_os.network_prefix = None;
+    assert!(eng_os.network_narrowing(&BTreeMap::new(), Some(&ok_env), 1000, 1000));
+
+    let (_ed2, mut eng_utf8) = engine(single_body(vec!["driver".into()]));
+    eng_utf8.network_prefix = None;
+    assert!(!eng_utf8.network_narrowing(&BTreeMap::new(), None, 1000, 1000));
 }

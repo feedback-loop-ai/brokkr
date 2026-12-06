@@ -22,6 +22,7 @@ mod phase_name;
 pub mod places;
 pub mod realms;
 mod run_lock;
+pub(crate) mod snapshot;
 pub mod sweep;
 
 pub use agents::{

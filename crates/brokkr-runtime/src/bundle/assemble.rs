@@ -179,6 +179,7 @@ fn compile_seat(
     let shape = classify(phase, raw, &SEAT)?;
     let results = seat_results(machine, phase, raw)?;
     let secrets = parse_secrets(phase, raw)?;
+    let snapshot = crate::snapshot::parse_seat_snapshot(phase, raw)?;
     // A seat that holds panel members hires no agent of its own, so its
     // input set is read before its body is: every review-panel member is
     // bound to that set's residual pair (decision 0109 ruling 2). Its
@@ -193,6 +194,7 @@ fn compile_seat(
         declares_change: declares_change(declared),
     };
     let (agent_seat, body, sequence_gate) = compiler.parse_seat_body(at, phase, raw, shape)?;
+    apply_verify_snapshot(compiler, snapshot);
     let unhired = unhired?;
     // The dialect wrapper is applied after this loop, once every
     // authoring owner is registered (design D10 F2). Record the
@@ -216,6 +218,19 @@ fn compile_seat(
         secrets,
         body,
     })
+}
+
+/// Attach an opted-in verify snapshot config to every verify seat site.
+fn apply_verify_snapshot(
+    compiler: &mut SiteCompiler<'_>,
+    snapshot: Option<crate::snapshot::SnapshotConfig>,
+) {
+    let Some(cfg) = snapshot else { return };
+    for (key, facts) in &mut compiler.sites {
+        if crate::snapshot::is_verify_seat(key) {
+            facts.snapshot = Some(cfg.clone());
+        }
+    }
 }
 
 /// A seat's non-empty `results`, each covered by a rule from its phase.

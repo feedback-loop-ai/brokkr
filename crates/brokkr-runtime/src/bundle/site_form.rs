@@ -477,6 +477,7 @@ const SEAT_KEYS: &[&str] = &[
     "sequence",
     "select",
     "from",
+    "snapshot",
 ];
 
 const BODY_KEYS: &[&str] = &[

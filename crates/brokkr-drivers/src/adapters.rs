@@ -38,6 +38,10 @@ mod final_check;
 pub(crate) mod lost;
 pub(crate) mod mcp;
 pub(crate) mod probe;
+mod prompt_stage;
+use prompt_stage::stage_prompt_outside;
+#[cfg(test)]
+pub(crate) use prompt_stage::{stage_prompt_outside_in, stage_prompt_outside_with};
 pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
@@ -2052,17 +2056,9 @@ where
     Ok(file)
 }
 
-fn stage_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, PromptStageError> {
-    stage_prompt_with(
-        prompt,
-        || {
-            tempfile::Builder::new()
-                .prefix("forge-prompt-")
-                .suffix(".md")
-                .tempfile()
-        },
-        |file, bytes| file.write_all(bytes),
-    )
+#[cfg(test)]
+pub(crate) fn stage_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, PromptStageError> {
+    stage_prompt_outside(prompt, "")
 }
 
 /// `codex exec` takes no effort FLAG: the level is a configuration key
@@ -4169,6 +4165,7 @@ fn run_seat(
                     binary: &binary,
                     extra,
                 };
+                let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
                 invoke_with_stager(
                     kind,
                     pinned,
@@ -4178,7 +4175,7 @@ fn run_seat(
                     bound,
                     probe,
                     &mut emit,
-                    stage_prompt,
+                    |prompt| stage_prompt_outside(prompt, workdir),
                 )
             },
         );
