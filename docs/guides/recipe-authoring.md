@@ -19,6 +19,7 @@ front of you, in your repository's `.brokkr/` folder.
 - [The policy table](#the-policy-table)
 - [The condition vocabulary](#the-condition-vocabulary)
 - [The reforging ladder](#the-reforging-ladder)
+- [Delivery-topology economics](#delivery-topology-economics)
 - [Compile it](#compile-it)
 
 ## Recipes and composition
@@ -1071,6 +1072,195 @@ runs again. `blocked` is not a failure word, so the park spends none of
 the seat's attempts and does not count toward `consecutive_failures`.
 The policy sweep (decision 0050) rules both values of `blocked_by` in
 every table that reads it.
+
+## Delivery-topology economics
+
+How a recipe splits work across Visit 1, review, and returned visits
+shapes both cost and defect escape. The measurements in this section
+come from the controlled A/B cleanroom evaluations (`Dev Rev 2–4`)
+recorded on `#1569`, paired with an audit of all shipped recipes under
+`recipes/`.
+
+### Lean Visit-1 implement charters
+
+Avoid front-loading exhaustive authoring checklists into Visit-1
+implement prompts. In the Dev Rev 3 evaluation (`#1569`), padding the
+Visit-1 charter with a long checklist raised Visit-1 Opus spend by
+`+57%` (`$3.52` → `$5.52+`) with `+0` quality lift.
+
+Keep an implement seat's charter concise and task-scoped: state the
+seat's scope, evidence rule, and result vocabulary once, delegate
+repository-specific rules and configuration to the realm's `house` file
+(which Brokkr inserts once under `## House rules`), and let
+deterministic `verify` and adversarial `review` gates catch concrete
+defects on returned visits. The shipped library charters seated at
+`implement` (`agents/charters/implementer.md`,
+`agents/charters/implementer-intakeless.md`,
+`agents/charters/node-implementer.md`,
+`agents/charters/implementer-sdd.md`,
+`agents/charters/implementer-unattended.md`, and
+`agents/charters/release-manager.md`) and recipe-local copies
+(`recipes/standby/roles/implementer.md` and
+`recipes/wager-harness/roles/implementer.md`) stay concise (e.g.
+`implementer.md` is ~51 lines), deferring most repository-specific rules
+and release configuration to the realm's House rules while keeping brief
+reinforcements of high-value invariants (such as verifying that new tests
+fail when their behaviour is removed and splitting overgrown files along
+cohesive boundaries without trimming doc comments).
+
+### Cross-vendor adversarial review over same-vendor review
+
+Pairing independent model and provider families across `implement` and
+`review` beats same-vendor review on both cost and quality. In the Dev
+Rev 2 evaluation (`#1569`), same-vendor review (`Opus + Opus`, `T1`)
+spent `$7.67` (`2.18×` single Opus) for `+0.6 pts` M (`60.0%` →
+`60.6%`, `0/2` GT pass), whereas cross-vendor review (`Opus + Sol`,
+`T2`) spent `$5.81` for `+2.5 pts` M (`62.5%`, `1/2` exact `100%` GT
+pass).
+
+In Brokkr's shipped composition model (decision 0017 and decision 0071
+ruling 5), pair vendors through agent model chains and recipe overlays
+rather than copying base recipes or agent definitions:
+
+- **Single reviewer:** pair an implement office leading on one vendor
+  (for example `brokkr-implementer`, leading on `opus` in
+  `adapters/claude.json`) with a review office leading on another (for
+  example `brokkr-reviewer`, leading on `sol` in `adapters/codex.json`),
+  or extend a base recipe with `extends`, declaring
+  `"override": {"seats": ["review"]}` beside a replacement
+  `seats.review` body.
+- **Review panels and `dsh` work lanes:** mix independent providers
+  across panel members (as `panel-review` and `triage` pair
+  `review-correctness` leading on `sol` beside `review-security` leading
+  on `fable`), or seat a `dsh` implementer (such as
+  `night-shift-implementer` or `gpt-flash-implementer`) behind trusted
+  review gates.
+
+Respect Brokkr's compile-time model-policy and adapter rules (decision
+0021):
+
+- **Trust tier and judges:** only an adapter declaring
+  `"trust_tier": "trusted"` whose `"judges"` array lists the model may
+  hold a gate-class review seat. In the shipped adapters, `claude` lists
+  `fable` and `opus`, `codex` lists `sol` and `astra`, and `dsh`
+  declares `"trust_tier": "untrusted"` with `"judges": []` — so `dsh`
+  models may sit in `implement` or work-class panel positions behind a
+  trusted gate chief, never as the protected gate.
+- **Adapter permissions and starter portability:** `adapters/codex.json`
+  declares `tool_permissions` unsupported, so cross-vendor reviewers
+  leading on `sol` cannot use an unboxed `tools.allow` list — they use
+  either boxed `hands` (`workspace`) (as `brokkr-reviewer` and
+  `review-correctness` do) or inline `tools.sandbox` (`"read-only"`)
+  (as `recipes/review-first/bundle.json` does). `adapters/claude.json`
+  declares `hands.workspace` (no `hands.harness`), so boxed reviewers
+  with a `claude` fallback compile on `namespace` realms rather than
+  `harness` realms. Meanwhile, portable starter recipes (`fast` and
+  `node`) inherit the library's portable base offices (decision 0087
+  rulings 1–3), resolving single-provider (`claude`) in Brokkr's own
+  library and adapting to the host's `brokkr init` scaffold: single-CLI
+  `claude` or `codex` scaffolds run every model seat on that one CLI with no
+  unmapped models, whereas a `dsh` scaffold hires `intake` and
+  `implement` from `dsh` and keeps `reviewer` on `claude` (making it
+  cross-vendor and requiring `claude` on `PATH` before a run reaches
+  `review`).
+
+### Anti-cold-handoff and same-author warm reforge economics
+
+Mechanical multi-model union fails on code generation, and bolting a
+separate cold "patcher" seat onto a review loop loses quality. In the
+Dev Rev 4 evaluation (`#1569`), cold handoff patching (`SolMerge`
+bolting defensive tests onto a side file) produced `+0.0 pts` M while
+Validity Rate dropped `98.5%` → `97.9%`. Returning findings to the
+original author via warm `--resume` delivered `−50.7%` turns (`33.5` →
+`16.5`), `−21.7%` wall clock (`6.3m` → `5.0m`), `−33.6%` incremental
+reforge cost (`$2.21` → `$1.47`), `+4.1 pts` paired lift over Visit 1,
+`+0.9 pts` over cold reforge, and `99.5%` V.
+
+Author recipes so code-level `verify` failures and actionable `review`
+residuals return to the authoring `implement` seat via
+`context.returned_from` — never to a separate third cold patcher phase —
+while policy rules handle non-rework outcomes and upstream defects
+explicitly (for example, `recipes/fast/policy.json` returns
+`VERIFY-FAIL` and above-low `REVIEW-REFORGE` residuals to `implement`
+while shipping low/info residuals via `REVIEW-RESIDUAL-OK`, and
+`recipes/triage/policy.json` routes `spec_defect` findings on
+`design`/`engine` runs back to `specify`).
+
+**Shipped vs. pending resume capabilities (no recipe keys):** the engine
+already offers automatic warm session resume on re-entered work seats
+(decision 0030, with no recipe or policy keys) whenever the seat's
+adapter declares a matching `"status": "supported"` `resume` shape and
+the installed CLI matches the shape's `identity.applies_to` version pin
+— today `adapters/codex.json`'s `work-site` shape (`classes: ["work"]`,
+`boundaries: ["harness", "not applicable"]`, `hands: "none"`,
+`identity.applies_to: "0.154.0"`, covering inline `codex` work seats
+such as `standby` and `wager-harness` as well as unboxed
+`harness`-boundary `codex` work seats; if the installed `codex` CLI
+reports a different version or cannot be probed, the driver declines the
+offer and launches cold with `resume_refusal: "unverified-harness"`).
+The remaining warm-reforge shapes — `adapters/claude.json` (`boxed-workspace`,
+`"status": "unmeasured"`), `adapters/dsh.json` (`headless-work`,
+`"status": "unmeasured"`), and boxed `codex` `hands.workspace` seats —
+still launch returned `implement` visits cold with
+`context.returned_from` and are tracked under `#226` and `#1557`.
+Diff-only re-review (`#1088` — measured `$0.022–$0.027` in `9–13s` in
+Dev Rev 4) and automated before/after reforge benchmarking (`#1386`) are
+likewise pending follow-ups and introduce no recipe or policy keys
+today.
+
+### Shipped recipe topology audit
+
+Every recipe under `recipes/` was audited against these three principles
+(Visit-1 charter bloat, cross-vendor `implement` → `review` pairing, and
+rework routing). A live `doc_truth` test compiles every recipe under
+`recipes/` and holds this table's recipe roster, `Class` column, ordered
+authoring → review primary providers and models (per strategy where
+strategies switch authors), `Topology` column, summary counts,
+`adapters/codex.json`'s `work-site` `identity.applies_to` pin above, and
+absence of cold-handoff patcher returns across `verify:fail` and
+non-terminal `review` rules to the live workspace.
+
+<!-- shipped-recipe-audit:start -->
+
+| Recipe | Class | Implement → Review primary | Topology | Rework and audit verdict |
+|---|---|---|---|---|
+| `brokkr-fast` | Brokkr-only | `claude` (`fable`) → `claude` (`fable`) | `single-vendor` | Returns to `implement`; preserves Brokkr's historical `fast` picks (decision 0087 ruling 4: unboxed `claude` `tools.allow` offices inherited by `landing` and the three `wager-harness*` recipes, where `brokkr-fast-reviewer` serves as the shared `claude` judge). Because `adapters/codex.json` declares `tool_permissions` unsupported, switching its unboxed review seat to `codex` would require replacing `tools.allow` with boxed `hands` or `tools.sandbox`; prefer `self`, `panel-review`, or `triage` for cross-vendor review on `namespace` realms (`dsh` work lanes sit in `night-shift` and `gpt-flash`). |
+| `fast` | portable | `claude` (`opus`) → `claude` (`fable`) | `single-vendor` | Returns to `implement`; portable base whose overlays omit `models` and inherit the host's base offices (decision 0087 rulings 1–3) — single-provider (`claude`) in Brokkr's library and on `claude`-only `brokkr init` scaffolds, single-provider (`codex`) on `codex`-only scaffolds, and cross-vendor on `dsh` scaffolds (which hire `implement` from `dsh` and keep `reviewer` on `claude`). |
+| `gpt-flash` | Brokkr-only | `dsh` (`flash`) → `codex` (`sol`) + `dsh` (`flash`) panel, `codex` (`sol`) chief | `cross-vendor` | Returns to `implement`; pinned multi-vendor crew (decision 0058). |
+| `landing` | Brokkr-only | `claude` (`fable`) → `claude` (`fable`) | `single-vendor` | Inherits `brokkr-fast` (decision 0087 ruling 4); found-branch delivery (decision 0051) entering at `classify` → `verify`/`review` on an existing branch, with remediation returning to `implement`. |
+| `night-shift` | Brokkr-only | `dsh` (`glm-flash`) → `codex` (`sol`) + `claude` (`fable`, `opus`) (inherited `triage` review) | `cross-vendor` | Returns to `implement`; unattended `dsh` smith reviewed by trusted `codex`/`claude` gates. |
+| `node` | portable | `claude` (`opus`) → `claude` (`fable`) | `single-vendor` | Inherits `fast` rework; portable Node overlay omitting `models` (decision 0087 rulings 2 and 5). |
+| `panel-review` | Brokkr-only | `claude` (`opus`) → `codex` (`sol`) correctness + `claude` (`fable`) security | `cross-vendor` | Returns to `implement`; cross-vendor two-judge panel (with `dsh` left to `night-shift`/`gpt-flash`). |
+| `preflight` | Brokkr-only | none → `claude` (`fable`) | `no-pair` | Gate-only branch check (`verify` → `review`); no `implement` seat or rework loop. |
+| `release` | Brokkr-only | `claude` (`opus`) → `codex` (`sol`) | `cross-vendor` | Returns to `implement`; cross-vendor release candidate review (no `dsh` lane on release gates). |
+| `research` | Brokkr-only | `claude` (`fable`) research → exec `verify` | `no-pair` | Deterministic exec verifier only; no model review seat. |
+| `research-dsh` | Brokkr-only | `dsh` (`qwen-max`) researcher → exec `verify` | `no-pair` | Deterministic exec verifier only; no model review seat (pins `dashscope/qwen3.8-max` inline). |
+| `review-first` | Brokkr-only | `dsh` (`muse-contributor`) ← `codex` (`sol`) | `cross-vendor` | Found-branch delivery (decision 0060): enters at `verify` → `review` with inline `codex` `tools.sandbox` (`read-only`), and findings return to `dsh` `implement`. |
+| `self` | Brokkr-only | `claude` (`opus`) → `codex` (`sol`) | `cross-vendor` | Returns to `implement`; Brokkr's default single-reviewer cross-vendor delivery recipe (with `dsh` left to `night-shift`/`gpt-flash`). |
+| `standby` | Brokkr-only | `codex` (`sol`) → `codex` (`sol`) | `single-vendor` | Returns to `implement`; intentionally single-vendor outage hedge (`forced_crew`, decision 0041 addendum). |
+| `triage` | Brokkr-only | `chore`: `claude` (`opus`) → `codex` (`sol`); `feature`: `claude` (`opus`) → `codex` (`sol`) + `claude` (`fable`); `design`: `claude` (`opus`) → `codex` (`sol`) + `claude` (`fable`, `opus`); `engine`: `codex` (`sol`) → `codex` (`sol`) + `claude` (`fable`, `opus`) | `cross-vendor` | Returns to `implement` (plus `specify`/`triage`); cross-vendor coverage on every strategy, with `review-chief` leading on `codex` (`sol`) on `design` and `engine` (on `engine`, two of the four panel positions lead on `claude` while two positions and the ruling `review-chief` share `implementer-engine`'s `codex` vendor; `dsh` work seats extend `triage` in `night-shift` and `gpt-flash`). |
+| `verify` | Brokkr-only | none → `claude` (`fable`) | `no-pair` | Gate-only verification (`verify` → `review`); no `implement` seat. |
+| `wager-harness` | Brokkr-only | `codex` (`sol`) → `claude` (`fable`) | `cross-vendor` | Returns to `implement`; forced challenger arm (decision 0041 ruling 7) judged by `brokkr-fast-reviewer` (`dsh` arms live in the sibling wager recipes). |
+| `wager-harness-dsh` | Brokkr-only | `dsh` (`glm-flash`) → `claude` (`fable`) | `cross-vendor` | Returns to `implement`; forced `dsh` challenger arm judged by `brokkr-fast-reviewer`. |
+| `wager-harness-muse` | Brokkr-only | `dsh` (`muse-contributor`) → `claude` (`fable`) | `cross-vendor` | Returns to `implement`; forced `dsh` challenger arm judged by `brokkr-fast-reviewer`. |
+
+Audit summary (19 recipes: 10 cross-vendor, 5 single-vendor, 4 no-pair):
+no shipped recipe carried an exhaustive Visit-1 authoring checklist (the
+shipped `implement` charters above stay short, keeping only minor
+intentional reinforcement of house rules left untouched to preserve
+shipped witness digests), zero bolted a separate
+cold-handoff patcher phase onto a review loop (`landing` per decision
+0051 and `review-first` per decision 0060 intentionally remediate an
+existing found branch written outside the run, so their `implement` seat
+enters cold on first remediation by construction and then owns
+subsequent rework), the cross-vendor recipes already pair independent
+`implement` and `review` vendors, the single-vendor recipes remain so
+for portability (`fast`, `node`), outage-hedge (`standby`), or preserved
+unboxed `fast`-base inheritance (`brokkr-fast`, `landing`) reasons
+(leaving all recipe bundles and witness digests unchanged), and the
+no-pair recipes have no `implement` + model-`review` pair.
+
+<!-- shipped-recipe-audit:end -->
 
 ## Compile it
 

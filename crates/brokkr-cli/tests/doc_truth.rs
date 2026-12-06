@@ -38,6 +38,7 @@ use crate::workspace_root::{read, workspace};
 mod citations;
 mod paths;
 mod retired;
+mod topology_audit;
 mod versions;
 pub(crate) mod workspace_truth;
 
