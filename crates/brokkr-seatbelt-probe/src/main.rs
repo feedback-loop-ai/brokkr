@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 // check read identical constants (design D3).
 #[path = "../tests/seatbelt_probe/controls.rs"]
 mod controls;
+#[path = "../tests/seatbelt_probe/launchctl.rs"]
+mod launchctl;
 
 /// The exact helper spelling the observer passed as `--helper`, which every
 /// exec of the helper must name. It is required before the first stage: a
@@ -72,6 +74,10 @@ fn flag(args: &[String], name: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| arg == name)
 }
 
 fn required(args: &[String], name: &str) -> Result<String, String> {
@@ -342,7 +348,6 @@ fn attempt_launchctl(args: &[&str]) -> (bool, String) {
 // ---------------------------------------------------------------------------
 
 /// `payload --root DIR --case CASE --nonce NONCE`
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn run_payload(args: &[String]) -> Result<i32, String> {
     // The staged helper spelling is read before any stage or exec.
     let helper = helper_exe(args)?;
@@ -414,55 +419,48 @@ fn run_payload(args: &[String]) -> Result<i32, String> {
         }
         "double-fork" => {
             let exe = helper.clone();
+            let helper_text = helper.to_string_lossy();
             let _child = detach_spawn(Command::new(&exe).args([
                 "detach-child",
                 "--root",
                 &root.to_string_lossy(),
+                "--helper",
+                &helper_text,
             ]))?;
             Ok(0)
         }
-        "ignored-signals" => {
-            let exe = helper.clone();
-            let _child = detach_spawn(Command::new(&exe).args([
-                "detach-leaf",
-                "--root",
-                &root.to_string_lossy(),
-                "--tag",
-                "leaf",
-                "--ignore-signals",
-            ]))?;
-            Ok(0)
-        }
-        "retained-pipes" => {
-            let exe = helper.clone();
-            let _child = detach_spawn(
-                Command::new(&exe)
-                    .args([
-                        "detach-leaf",
-                        "--root",
-                        &root.to_string_lossy(),
-                        "--tag",
-                        "leaf",
-                    ])
-                    .stdout(Stdio::inherit())
-                    .stderr(Stdio::inherit()),
-            )?;
-            Ok(0)
-        }
-        // timeout, cancellation and supervisor-death each detach one `setsid`
-        // descendant; the observer applies a different real trigger to each.
-        _ => {
-            let exe = helper.clone();
-            let _child = detach_spawn(Command::new(&exe).args([
-                "detach-leaf",
-                "--root",
-                &root.to_string_lossy(),
-                "--tag",
-                "leaf",
-            ]))?;
-            Ok(0)
-        }
+        "ignored-signals" => run_detached_leaf(&helper, &root, Some("--ignore-signals"), false),
+        "retained-pipes" => run_detached_leaf(&helper, &root, Some("--emit-pipe-marker"), true),
+        // timeout, cancellation, supervisor-death and group-kill-negative-control
+        // each detach one `setsid` descendant while the main payload stays live
+        // in the original launchd job/process group until teardown.
+        _ => run_detached_leaf(&helper, &root, None, false),
     }
+}
+
+fn run_detached_leaf(
+    helper: &Path,
+    root: &Path,
+    extra_flag: Option<&str>,
+    inherit_stdio: bool,
+) -> Result<i32, String> {
+    let mut command = Command::new(helper);
+    command.args([
+        "detach-leaf",
+        "--root",
+        &root.to_string_lossy(),
+        "--tag",
+        "leaf",
+    ]);
+    if let Some(flag_name) = extra_flag {
+        command.arg(flag_name);
+    }
+    if inherit_stdio {
+        command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    }
+    let mut child = detach_spawn(&mut command)?;
+    let _ = child.wait();
+    Ok(0)
 }
 
 /// The double-fork intermediate: new session, record itself, spawn the leaf,
@@ -493,19 +491,40 @@ fn run_detach_leaf(args: &[String]) -> Result<i32, String> {
     let payload = root.join("payload");
     fs::create_dir_all(&payload).map_err(|error| format!("payload dir: {error}"))?;
     record_identity(&payload, &tag)?;
-    if flag(args, "--ignore-signals").is_some() {
+    if has_flag(args, "--ignore-signals") {
         ignore_termination_signals();
+    }
+    if has_flag(args, "--emit-pipe-marker") {
+        println!("retained-pipe-open");
+        let _ = std::io::stdout().flush();
     }
     heartbeat(&payload);
     Ok(0)
 }
 
+fn identity_birth_token(pid: u32, pgid: u32) -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let hi = RandomState::new().hash_one((pid, pgid, seq, nanos));
+    let lo = RandomState::new().hash_one((nanos, seq, pgid, pid));
+    format!("{nanos:032x}-{seq:x}-{hi:016x}{lo:016x}")
+}
+
 fn record_identity(payload: &Path, tag: &str) -> Result<(), String> {
     let pid = std::process::id();
     let pgid = process_group();
+    let token = identity_birth_token(pid, pgid);
     append_at(
         &payload.join("identities"),
-        &format!("{tag} {pid} {pgid}\n"),
+        &format!("{tag} {pid} {pgid} {token}\n"),
     )
 }
 
@@ -630,6 +649,24 @@ fn run_guard(args: &[String]) -> Result<i32, String> {
     // Payload job absence plus one full second of heartbeat quiet is the
     // candidate quiescence event; the observer corroborates it before
     // releasing cleanup.
+    let payload_target = format!("gui/{uid}/{payload_label}");
+    match wait_job_absent(&payload_target, Duration::from_secs(5)) {
+        Ok(true) => {}
+        Ok(false) => {
+            write_at(
+                &guard.join("quiescence-failed"),
+                "payload job remained loaded after bootout\n",
+            )?;
+            return Ok(4);
+        }
+        Err(error) => {
+            write_at(
+                &guard.join("quiescence-failed"),
+                &format!("launchctl print failed: {error}\n"),
+            )?;
+            return Err(error);
+        }
+    }
     let quiesced = wait_quiet(&root.join("payload/heartbeat"), Duration::from_secs(10));
     if !quiesced {
         write_at(&guard.join("quiescence-failed"), "heartbeat kept moving\n")?;
@@ -694,14 +731,28 @@ fn wait_for_file(path: &Path, timeout: Duration) -> bool {
     false
 }
 
-/// `holder --liveness PATH`: hold the write end open until the observer kills
-/// this process.
+fn wait_job_absent(domain_target: &str, timeout: Duration) -> Result<bool, String> {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if !launchctl::job_loaded_with("/bin/launchctl", domain_target)? {
+            return Ok(true);
+        }
+        sleep_ms(50);
+    }
+    Ok(false)
+}
+
+/// `holder --liveness PATH [--ready PATH]`: hold the write end open until the
+/// observer kills this process.
 fn run_holder(args: &[String]) -> Result<i32, String> {
     let path = PathBuf::from(required(args, "--liveness")?);
     let _file = OpenOptions::new()
         .write(true)
         .open(&path)
         .map_err(|error| format!("holder open: {error}"))?;
+    if let Some(ready) = flag(args, "--ready") {
+        write_at(Path::new(&ready), "ready\n")?;
+    }
     sleep_ms(3_600_000);
     Ok(0)
 }

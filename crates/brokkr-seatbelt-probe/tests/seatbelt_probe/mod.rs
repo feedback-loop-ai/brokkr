@@ -35,7 +35,10 @@ pub(crate) mod native;
 // host-independent half; the native observer runs the same check.
 pub(crate) mod controls;
 pub(crate) mod fa7_launchd_samples;
+pub(crate) mod gate_b;
+pub(crate) mod launchctl;
 pub(crate) mod ledger;
+pub(crate) mod system_library;
 
 pub(crate) use ledger::*;
 
@@ -1904,5 +1907,9 @@ pub(crate) fn passing_startup(cell: StartupCell) -> StartupObservation {
     }
 }
 
+#[cfg(test)]
+mod gate_b_tests;
+#[cfg(test)]
+mod system_library_tests;
 #[cfg(test)]
 mod tests;

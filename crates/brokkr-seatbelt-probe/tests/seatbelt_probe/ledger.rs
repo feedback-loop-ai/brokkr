@@ -50,11 +50,11 @@ impl RuleFilter {
         self.name == "target" && self.target == "self"
     }
 
-    fn is_literal(&self) -> bool {
+    pub(crate) fn is_literal(&self) -> bool {
         self.name == "literal"
     }
 
-    fn is_subpath(&self) -> bool {
+    pub(crate) fn is_subpath(&self) -> bool {
         self.name == "subpath"
     }
 
@@ -344,7 +344,7 @@ impl std::fmt::Display for CheckRefusal {
 /// it is constructed only by [`validate_inputs`], so the normalizer cannot run
 /// over unvalidated values.
 #[derive(Debug, Clone)]
-struct ValidatedInputs {
+pub(crate) struct ValidatedInputs {
     cell_root: String,
     payload_root: String,
     helper: String,
@@ -356,7 +356,7 @@ fn refusal(reason: impl Into<String>) -> CheckRefusal {
     }
 }
 
-fn input_refusal(
+pub(crate) fn input_refusal(
     rule: &'static str,
     input: impl Into<String>,
     value: &str,
@@ -1216,7 +1216,10 @@ pub(crate) fn parse_template(text: &str) -> Result<ParsedTemplate, CheckRefusal>
 /// Validate every concrete input in the specification's rule order, collecting
 /// all refusals before any rewrite. The caller stops stage 1 on a non-empty
 /// list, so no unit is ever normalized from an invalid value.
-fn validate_inputs(inputs: &CheckInputs) -> Result<ValidatedInputs, Vec<CheckRefusal>> {
+pub(crate) fn validate_inputs(
+    inputs: &CheckInputs,
+    ledger: &[LedgerEntry],
+) -> Result<ValidatedInputs, Vec<CheckRefusal>> {
     let cell_root = &inputs.cell_root;
     let payload_root = &inputs.payload_root;
     let inputs_dir = &inputs.inputs_dir;
@@ -1258,10 +1261,35 @@ fn validate_inputs(inputs: &CheckInputs) -> Result<ValidatedInputs, Vec<CheckRef
         ));
     }
 
+    check_cell_root_overlaps(cell_root, ledger, &mut refusals);
+
+    if helper == "/" || overlaps(helper, cell_root) {
+        refusals.push(input_refusal(
+            "helper-disjoint",
+            "helper path",
+            helper,
+            format!("is `/` or overlaps the cell root {cell_root:?}"),
+        ));
+    }
+
+    if !refusals.is_empty() {
+        return Err(refusals);
+    }
+    Ok(ValidatedInputs {
+        cell_root: cell_root.clone(),
+        payload_root: payload_root.clone(),
+        helper: helper.clone(),
+    })
+}
+
+fn check_cell_root_overlaps(
+    cell_root: &str,
+    ledger: &[LedgerEntry],
+    refusals: &mut Vec<CheckRefusal>,
+) {
     // The cell root may not overlap any spelling of a host-toolchain source, a
-    // committed system-library target, a device-set literal or a path-valued
-    // denial-control target. The refusal names the source as well as the
-    // spelling it matched.
+    // committed system-library target or recorded correction, a device-set
+    // literal or a path-valued denial-control target.
     for source in HOST_TOOLCHAIN_BINDS {
         for spelling in spelling_set(source) {
             if overlaps(cell_root, &spelling) {
@@ -1287,6 +1315,7 @@ fn validate_inputs(inputs: &CheckInputs) -> Result<ValidatedInputs, Vec<CheckRef
             ));
         }
     }
+    super::system_library::validate_recorded_corrections_in_inputs(cell_root, ledger, refusals);
     for target in device_set_literals() {
         if overlaps(cell_root, &target) {
             refusals.push(input_refusal(
@@ -1307,27 +1336,9 @@ fn validate_inputs(inputs: &CheckInputs) -> Result<ValidatedInputs, Vec<CheckRef
             ));
         }
     }
-
-    if helper == "/" || overlaps(helper, cell_root) {
-        refusals.push(input_refusal(
-            "helper-disjoint",
-            "helper path",
-            helper,
-            format!("is `/` or overlaps the cell root {cell_root:?}"),
-        ));
-    }
-
-    if !refusals.is_empty() {
-        return Err(refusals);
-    }
-    Ok(ValidatedInputs {
-        cell_root: cell_root.clone(),
-        payload_root: payload_root.clone(),
-        helper: helper.clone(),
-    })
 }
 
-fn validate_canonical(name: &str, value: &str) -> Result<(), CheckRefusal> {
+pub(crate) fn validate_canonical(name: &str, value: &str) -> Result<(), CheckRefusal> {
     if !value.starts_with('/') {
         return Err(input_refusal(
             "canonical",
@@ -1369,11 +1380,11 @@ fn validate_canonical(name: &str, value: &str) -> Result<(), CheckRefusal> {
     Ok(())
 }
 
-fn overlaps(left: &str, right: &str) -> bool {
+pub(crate) fn overlaps(left: &str, right: &str) -> bool {
     left == right || is_under(left, right) || is_under(right, left)
 }
 
-fn is_under(path: &str, ancestor: &str) -> bool {
+pub(crate) fn is_under(path: &str, ancestor: &str) -> bool {
     path.len() > ancestor.len()
         && path.starts_with(ancestor)
         && (ancestor.ends_with('/') || path.as_bytes()[ancestor.len()] == b'/')
@@ -1387,7 +1398,7 @@ fn private_spelling(path: &str) -> Option<String> {
     matches!(first, "etc" | "var" | "tmp").then(|| format!("/private{path}"))
 }
 
-fn spelling_set(source: &str) -> Vec<String> {
+pub(crate) fn spelling_set(source: &str) -> Vec<String> {
     let mut set = vec![source.to_string()];
     if let Some(private) = private_spelling(source) {
         set.push(private);
@@ -1411,10 +1422,10 @@ pub(crate) fn toolchain_respelled_spellings(source: &str) -> Vec<String> {
 }
 
 fn system_library_targets() -> Vec<String> {
-    vec![
-        "/System/Library".to_string(),
-        "/System/Volumes/Preboot/Cryptexes/OS".to_string(),
-    ]
+    super::system_library::COMMITTED_SYSTEM_LIBRARY_TARGETS
+        .iter()
+        .map(|target| (*target).to_string())
+        .collect()
 }
 
 fn device_set_literals() -> Vec<String> {
@@ -1524,7 +1535,7 @@ pub(crate) fn check_startup_candidate(
     inputs: &CheckInputs,
 ) -> Result<(), Vec<CheckRefusal>> {
     // Stage 1: validate the concrete inputs before any string is normalized.
-    let validated = validate_inputs(inputs)?;
+    let validated = validate_inputs(inputs, ledger)?;
 
     // Stage 2: parse the closed grammar and normalize longest-validated-path
     // first.
@@ -1847,7 +1858,7 @@ fn covers(unit: &RuleUnit, path: &str) -> bool {
     }
 }
 
-fn anchor_operation(
+pub(crate) fn anchor_operation(
     kind: &'static str,
     unit: &RuleUnit,
     operation: &str,
@@ -1861,7 +1872,12 @@ fn anchor_operation(
     }
 }
 
-fn anchor_target(kind: &'static str, unit: &RuleUnit, target: &str, detail: &str) -> CheckRefusal {
+pub(crate) fn anchor_target(
+    kind: &'static str,
+    unit: &RuleUnit,
+    target: &str,
+    detail: &str,
+) -> CheckRefusal {
     CheckRefusal::AnchorTarget {
         kind,
         unit: unit.render(),
@@ -1874,11 +1890,12 @@ fn anchor_target(kind: &'static str, unit: &RuleUnit, target: &str, detail: &str
 /// admits, matched by exact name, and its target passes that element's or
 /// kind's target test.
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
-fn check_baseline_anchor(entry: &LedgerEntry, refusals: &mut Vec<CheckRefusal>) {
+pub(crate) fn check_baseline_anchor(entry: &LedgerEntry, refusals: &mut Vec<CheckRefusal>) {
     let baseline = match &entry.class {
         LedgerClass::Baseline(baseline) => baseline,
         LedgerClass::DiagnosisAdmitted(_) => return,
     };
+    super::system_library::reject_non_system_library_correction(entry, baseline, refusals);
     let unit = &entry.unit;
     let target = unit.filter.as_ref().map(|filter| filter.target.as_str());
 
@@ -1949,73 +1966,7 @@ fn check_baseline_anchor(entry: &LedgerEntry, refusals: &mut Vec<CheckRefusal>) 
             }
         }
         BaselineKind::HandsElement(HandsElement::SystemLibrary) => {
-            if unit.operation != "file-read*" {
-                refusals.push(anchor_operation(
-                    "system library",
-                    unit,
-                    &unit.operation,
-                    "the operation is not file-read*",
-                ));
-                return;
-            }
-            let Some(target) = target else {
-                refusals.push(anchor_target("system library", unit, "", "no target"));
-                return;
-            };
-            if system_library_targets()
-                .iter()
-                .any(|committed| committed == target)
-            {
-                return;
-            }
-            match &baseline.correction {
-                Some(correction) if correction.resolved == target => {
-                    if !system_library_targets()
-                        .iter()
-                        .any(|committed| committed == &correction.replaces)
-                    {
-                        refusals.push(CheckRefusal::SystemLibrary {
-                            unit: unit.render(),
-                            detail: format!(
-                                "records a correction that replaces {:?}, which is not a \
-                                 committed system-library target",
-                                correction.replaces
-                            ),
-                        });
-                        return;
-                    }
-                    if correction.replaces.trim().is_empty()
-                        || correction.evidence.trim().is_empty()
-                    {
-                        refusals.push(CheckRefusal::SystemLibrary {
-                            unit: unit.render(),
-                            detail: "has a correction that lacks the unit it replaces or its \
-                                     evidence"
-                                .to_string(),
-                        });
-                        return;
-                    }
-                    for historical in FA7_HISTORICAL_TARGETS {
-                        if overlaps(target, historical) {
-                            refusals.push(CheckRefusal::SystemLibrary {
-                                unit: unit.render(),
-                                detail: format!(
-                                    "has a correction that equals or contains a withdrawn or \
-                                     narrowed fa7 target {historical:?}"
-                                ),
-                            });
-                            return;
-                        }
-                    }
-                }
-                _ => refusals.push(CheckRefusal::SystemLibrary {
-                    unit: unit.render(),
-                    detail: format!(
-                        "targets {target}, which is neither a committed target nor a recorded \
-                         correction"
-                    ),
-                }),
-            }
+            super::system_library::check_system_library_anchor(entry, baseline, refusals);
         }
         BaselineKind::HandsElement(HandsElement::WritableWorktree) => {
             let exact = unit.operation == "file-write*"
