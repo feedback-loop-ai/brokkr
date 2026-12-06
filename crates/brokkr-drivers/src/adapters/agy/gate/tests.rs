@@ -144,7 +144,7 @@ fn the_hook_runs_the_gate_on_every_tool_with_the_level_one_list_or_the_mcp_tool_
         ),
     ];
     for (hands, list) in lists {
-        let written = hooks(Path::new(BROKKR), hands).unwrap();
+        let written = hooks(Path::new(BROKKR), hands, WebSearch::Off).unwrap();
         let mut document: Value = serde_json::from_str(&written).unwrap();
         let keys: Vec<&String> = document.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["brokkr-gate"]);
@@ -165,7 +165,7 @@ fn the_hook_runs_the_gate_on_every_tool_with_the_level_one_list_or_the_mcp_tool_
     use std::os::unix::ffi::OsStrExt;
     let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xfdbrokkr"));
     assert!(matches!(
-        hooks(lossy, Hands::Native),
+        hooks(lossy, Hands::Native, WebSearch::Off),
         Err(LaunchError::Unnamed)
     ));
 }
@@ -200,7 +200,10 @@ fn recorded_box_names() -> std::collections::BTreeSet<String> {
 #[test]
 fn the_boxed_gate_leaves_the_mcp_tool_and_denies_every_native_the_record_saw() {
     let rules = ["mcp(brokkr/workspace)".to_string()];
-    let boxed = names(listed(Hands::Boxed(SealedBoundary::Namespace, &rules)));
+    let boxed = names(&listed(
+        Hands::Boxed(SealedBoundary::Namespace, &rules),
+        WebSearch::Off,
+    ));
     let call = |name: &str| json!({"toolCall": {"name": name}}).to_string();
     let answer = |name: &str| {
         let mut printed = Vec::new();
@@ -221,5 +224,200 @@ fn the_boxed_gate_leaves_the_mcp_tool_and_denies_every_native_the_record_saw() {
             json!({"decision": "deny", "reason": reason}),
             "{native}"
         );
+    }
+}
+
+/// With `WebSearch::On`, the gate command appends `search_web` to today's
+/// native or boxed list; with `WebSearch::Off`, both commands stay byte for
+/// byte identical to the baseline (#1269, S1).
+#[test]
+fn hooks_command_adds_search_web_only_when_web_search_is_on_for_both_hands() {
+    let rules = ["mcp(brokkr/workspace)".to_string()];
+    let boxed = Hands::Boxed(SealedBoundary::Namespace, &rules);
+    let command = |hands: Hands<'_>, grant: WebSearch| -> String {
+        let written = hooks(Path::new(BROKKR), hands, grant).unwrap();
+        let mut doc: Value = serde_json::from_str(&written).unwrap();
+        command_of(&mut doc["brokkr-gate"])
+    };
+    let head = r"'/opt/it'\''s my/brokkr' 'driver' 'agy' '--' '--gate'";
+    assert_eq!(
+        command(Hands::Native, WebSearch::Off),
+        format!("{head} 'read_file' 'write_file' 'edit_file' 'run_command' 'manage_task'")
+    );
+    assert_eq!(
+        command(Hands::Native, WebSearch::On),
+        format!(
+            "{head} 'read_file' 'write_file' 'edit_file' 'run_command' 'manage_task' 'search_web'"
+        )
+    );
+    assert_eq!(
+        command(boxed, WebSearch::Off),
+        format!("{head} 'call_mcp_tool'")
+    );
+    assert_eq!(
+        command(boxed, WebSearch::On),
+        format!("{head} 'call_mcp_tool' 'search_web'")
+    );
+}
+
+/// `web_search` reads admission strictly from the decoded plan: `Off` when
+/// absent or denied, `On` only when `web-search` is held and admits
+/// `search_web`, and a typed refusal naming the tool for any other admission
+/// or missing admission (#1269, S1/S2).
+#[test]
+fn gate_web_search_reads_only_search_web_and_refuses_any_other_admission() {
+    use std::collections::BTreeMap;
+
+    assert_eq!(web_search(None).unwrap(), WebSearch::Off);
+
+    let denied = Controls {
+        provider: "agy".to_string(),
+        harness: "agy".to_string(),
+        denied: names(&["web-fetch", "web-search"]),
+        ..Controls::default()
+    };
+    assert_eq!(web_search(Some(&denied)).unwrap(), WebSearch::Off);
+
+    let held = Controls {
+        provider: "agy".to_string(),
+        harness: "agy".to_string(),
+        held: names(&["web-search"]),
+        denied: names(&["web-fetch"]),
+        admits: BTreeMap::from([("web-search".to_string(), names(&["search_web"]))]),
+        ..Controls::default()
+    };
+    assert_eq!(web_search(Some(&held)).unwrap(), WebSearch::On);
+
+    // Admitting any other tool refuses with UnadmittedTool naming the tool.
+    let other_tool = Controls {
+        admits: BTreeMap::from([(
+            "web-search".to_string(),
+            names(&["search_web", "run_command"]),
+        )]),
+        ..held.clone()
+    };
+    assert!(matches!(
+        web_search(Some(&other_tool)),
+        Err(LaunchError::UnadmittedTool(ref tool)) if tool == "run_command"
+    ));
+
+    // Admitting search_web under another capability refuses with UnheldWebSearchAdmission.
+    let other_cap = Controls {
+        admits: BTreeMap::from([("web-fetch".to_string(), names(&["search_web"]))]),
+        ..held.clone()
+    };
+    let other_cap_err = web_search(Some(&other_cap)).unwrap_err();
+    assert!(
+        matches!(
+            other_cap_err,
+            LaunchError::UnheldWebSearchAdmission { ref capability } if capability == "web-fetch"
+        ),
+        "{other_cap_err:?}"
+    );
+    assert_eq!(
+        other_cap_err.to_string(),
+        "refusing to invoke the agent CLI: the capability plan admits 'search_web' under \
+         capability 'web-fetch' for an agy seat, which brokkr driver agy places on its gate only \
+         when 'web-search' is held and admits it (#1269)"
+    );
+
+    // Admitting search_web while web-search is not held refuses with UnheldWebSearchAdmission.
+    let unheld_admit = Controls {
+        held: names(&["web-fetch"]),
+        ..held.clone()
+    };
+    let unheld_err = web_search(Some(&unheld_admit)).unwrap_err();
+    assert!(
+        matches!(
+            unheld_err,
+            LaunchError::UnheldWebSearchAdmission { ref capability } if capability == "web-search"
+        ),
+        "{unheld_err:?}"
+    );
+    assert_eq!(
+        unheld_err.to_string(),
+        "refusing to invoke the agent CLI: the capability plan admits 'search_web' under \
+         capability 'web-search' for an agy seat, which brokkr driver agy places on its gate only \
+         when 'web-search' is held and admits it (#1269)"
+    );
+
+    // Holding web-search without admitting search_web refuses.
+    let empty_admit = Controls {
+        admits: BTreeMap::new(),
+        ..held
+    };
+    assert!(matches!(
+        web_search(Some(&empty_admit)),
+        Err(LaunchError::UnadmittedWebSearch)
+    ));
+
+    // Pin exact Display wording of both LaunchError variants (decision 0071 ruling 8).
+    assert_eq!(
+        LaunchError::UnadmittedTool("run_command".to_string()).to_string(),
+        "refusing to invoke the agent CLI: the capability plan admits tool 'run_command' for an \
+         agy seat, which brokkr driver agy does not place on its gate; only 'search_web' is \
+         admitted through the gate (#1269)"
+    );
+    assert_eq!(
+        LaunchError::UnadmittedWebSearch.to_string(),
+        "refusing to invoke the agent CLI: the capability plan holds 'web-search' for an agy \
+         seat without admitting 'search_web', which brokkr driver agy refuses rather than \
+         dropping (#1269)"
+    );
+}
+
+/// Against the committed pass-two boxed recordings (`web25-10` and `web25-11`),
+/// the boxed gate with `WebSearch::On` leaves `call_mcp_tool` and `search_web`
+/// to `deny_unless_prior_grant` while denying `read_file` and `run_command` by
+/// name (#1269, S1).
+#[test]
+fn boxed_gate_with_web_search_matches_recorded_hooklog_decisions() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/evidence/adapters/agy-cli-1-5"
+    );
+    let rules = ["mcp(brokkr/workspace)".to_string()];
+    let boxed_on = names(&listed(
+        Hands::Boxed(SealedBoundary::Namespace, &rules),
+        WebSearch::On,
+    ));
+    let mut seen = Vec::new();
+    for file in [
+        "web25-10-box-search-and-hands.hooklog",
+        "web25-11-box-native-still-off.hooklog",
+    ] {
+        let text = std::fs::read_to_string(format!("{dir}/{file}")).unwrap();
+        for line in text.lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            let name = entry["toolCall"]["name"].as_str().unwrap().to_string();
+            seen.push((name, line.to_string()));
+        }
+    }
+    assert_eq!(
+        seen.iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["read_file", "search_web", "call_mcp_tool", "run_command"]
+    );
+    for (name, raw) in seen {
+        let mut printed = Vec::new();
+        gate(&boxed_on, raw.as_bytes(), &mut printed).unwrap();
+        let decision: Value = serde_json::from_slice(&printed).unwrap();
+        if matches!(name.as_str(), "call_mcp_tool" | "search_web") {
+            assert_eq!(
+                decision,
+                json!({"decision": "deny_unless_prior_grant"}),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                decision,
+                json!({
+                    "decision": "deny",
+                    "reason": format!("the engine's gate does not offer the tool {name}")
+                }),
+                "{name}"
+            );
+        }
     }
 }

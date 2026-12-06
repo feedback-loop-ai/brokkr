@@ -342,7 +342,7 @@ fn plan_turn_in(
     if let Some(name) = OWNED.into_iter().find(bound) {
         return Err(LaunchError::Owned(name).into());
     }
-    let composed = super::composed_launch("agy", extra, input)?;
+    let (composed, controls) = super::composed_launch_with_controls("agy", extra, input)?;
     let settled = roots::SettledRoots::settle(temp, operator)?;
     let brokkr = mcp::engine_executable();
     Ok(prepared(
@@ -350,6 +350,7 @@ fn plan_turn_in(
         &composed.extra,
         input,
         offered,
+        controls.as_ref(),
         settled.homes(),
         &brokkr,
     )?)
@@ -373,10 +374,19 @@ fn prepared(
     extra: &[String],
     input: &Value,
     offered: bool,
+    controls: Option<&crate::native_controls::Controls>,
     homes: Homes<'_>,
     brokkr: &Path,
 ) -> Result<Prepared, LaunchError> {
-    prepared_with(bin, extra, input, offered, (homes, brokkr), home::made)
+    prepared_with(
+        bin,
+        extra,
+        input,
+        offered,
+        controls,
+        (homes, brokkr),
+        home::made,
+    )
 }
 
 /// [`prepared`], the engine's HOME made by `made`.
@@ -385,6 +395,7 @@ fn prepared_with(
     extra: &[String],
     input: &Value,
     offered: bool,
+    controls: Option<&crate::native_controls::Controls>,
     (homes, brokkr): (Homes<'_>, &Path),
     made: impl FnOnce(Homes<'_>, Written<'_>) -> Result<Home, LaunchError>,
 ) -> Result<Prepared, LaunchError> {
@@ -403,7 +414,8 @@ fn prepared_with(
     });
     let launch = launch(bin, &isolated.argv, hands)?;
     let workdir = home::resolved(workdir)?;
-    let hooks = gate::hooks(brokkr, hands)?;
+    let web_search = gate::web_search(controls)?;
+    let hooks = gate::hooks(brokkr, hands, web_search)?;
     let written = Written {
         mcp: &served.document,
         hooks: &hooks,

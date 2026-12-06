@@ -143,6 +143,24 @@ fn single_visit_assessment(fixture: SeatFixture<'_>, model: &str) -> Value {
     messages.into_iter().find(|m| m["type"] == "start").unwrap()["input"].clone()
 }
 
+/// Load the shipped `agy` example adapted for an opaque wrapper driver
+/// (`sh -c ...`): `mcp.shapes` rows target `<custom>` on this host (with
+/// `adjust_shape` applied to each row), and `web-search` ON is declared
+/// `unsupported` because a wrapper command does not run `brokkr driver agy`'s
+/// gate and declares no `selection` list flags.
+fn wrapped_agy_example(mut adjust_shape: impl FnMut(&mut Value)) -> Value {
+    let mut adapter = shipped_agy_example();
+    for row in adapter["mcp"]["shapes"].as_array_mut().unwrap() {
+        row["measured_on"]["harness"] = json!("<custom>");
+        row["measured_on"]["host"] = json!(test_host());
+        adjust_shape(row);
+    }
+    adapter["native_capabilities"]["known"]["web-search"]["on"] = json!({
+        "unsupported": "opaque wrapper command does not run brokkr driver agy's gate and declares no selection list flags"
+    });
+    adapter
+}
+
 /// H2 (#1492): reviewer's construction at the engine boundary — an opaque
 /// adapter command (`["sh", "-c", ...]`) on a boxed work seat (`namespace`,
 /// `boxed`) whose `record_kinds.resume_shape` names only `stream-work-site`
@@ -153,17 +171,14 @@ fn single_visit_assessment(fixture: SeatFixture<'_>, model: &str) -> Value {
 #[test]
 fn h2_opaque_wrapper_offers_named_shape_and_drops_unnamed_shape_from_assessment() {
     own_engine!();
-    let mut adapter = shipped_agy_example();
-    adapter["record_kinds"]["resume_shape"] = json!("stream-work-site");
-    adapter["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
-    adapter["resume"]["stream-work-site"]["hands"] = json!("boxed");
-    for row in adapter["mcp"]["shapes"].as_array_mut().unwrap() {
-        row["measured_on"]["harness"] = json!("<custom>");
-        row["measured_on"]["host"] = json!(test_host());
+    let mut adapter = wrapped_agy_example(|row| {
         if row["invocation"].get("resume").and_then(Value::as_str) == Some("stream-work-site") {
             row["hands"] = json!("boxed");
         }
-    }
+    });
+    adapter["record_kinds"]["resume_shape"] = json!("stream-work-site");
+    adapter["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
+    adapter["resume"]["stream-work-site"]["hands"] = json!("boxed");
 
     let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
     let home = "/h/.local/state/brokkr/agy-conversations";
@@ -236,11 +251,7 @@ fn h2_opaque_wrapper_offers_named_shape_and_drops_unnamed_shape_from_assessment(
 #[test]
 fn shipped_agy_example_assessment_holds_exactly_its_two_named_shapes() {
     own_engine!();
-    let mut adapter = shipped_agy_example();
-    for row in adapter["mcp"]["shapes"].as_array_mut().unwrap() {
-        row["measured_on"]["harness"] = json!("<custom>");
-        row["measured_on"]["host"] = json!(test_host());
-    }
+    let adapter = wrapped_agy_example(|_| {});
     let input = single_visit_assessment(
         SeatFixture {
             adapter_name: "agy",

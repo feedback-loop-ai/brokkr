@@ -45,6 +45,7 @@ mod dialect;
 mod gates;
 mod grants;
 pub(crate) mod manifest;
+mod selection;
 use crate::bundle::SeatClass;
 use binding::Unserved;
 pub(crate) use binding::ABSENT_EGRESS_MINIMUM;
@@ -657,15 +658,6 @@ impl NativeInventory {
             .get("selection")
             .map(|flags| serde_json::from_value(flags.clone()).expect("validated above"));
         for (key, native) in &known {
-            let selects = [&native.on, &native.off]
-                .iter()
-                .any(|disposition| matches!(disposition, Disposition::Selection(_)));
-            if selects && selection.is_none() {
-                return Err(format!(
-                    "{what} 'native_capabilities' key '{key}' uses a selection control, but the \
-                     adapter declares no 'selection' list flags to express it with"
-                ));
-            }
             if let Transport::Argv(template) = &native.restrictions {
                 let slots = template
                     .iter()
@@ -687,36 +679,24 @@ impl NativeInventory {
     /// whichever half a realm will use (rebuild unit 11; operator ruling 2;
     /// design D6 and D11): each ON and OFF argv, the selection lists'
     /// flags, separators and entries, and a restriction transport with the
-    /// empty restriction, the only one slice one carries, in its slot. A
-    /// harness brokkr models no grammar for (`exec`, an opaque custom
-    /// driver) has no final command the engine reads, so nothing is asked
-    /// of it here. No refusal echoes a declared token.
+    /// empty restriction, the only one slice one carries, in its slot.
+    /// Selection-flag requirements run for every harness (modelled or not):
+    /// only a harness whose descriptor delivers selections out-of-band may
+    /// omit top-level `selection` list flags, and then only for the exact ON
+    /// form its gate delivers. Grammar checks on argv, patterns and overlays
+    /// run for harnesses brokkr models a CLI grammar for. No refusal echoes a
+    /// declared token.
     pub fn check_declared(&self, what: &str, harness: &str) -> Result<(), String> {
-        use launch::grammar::{self, ListKind};
+        use launch::grammar;
         let NativeInventory::Known { known, selection } = self else {
             return Ok(());
         };
-        let Some(table) = grammar::grammar(harness) else {
+        let table = grammar::grammar(harness);
+        selection::check_selection(what, harness, table, known, selection.as_ref())?;
+        if table.is_none() {
             return Ok(());
-        };
-        let what = format!("{what} 'native_capabilities'");
-        if let Some(flags) = selection {
-            for (slot, kind, list) in [
-                ("include", ListKind::Include, &flags.include),
-                ("allow", ListKind::Allow, &flags.allow),
-                ("deny", ListKind::Deny, &flags.deny),
-            ] {
-                if grammar::list_of(harness, &list.flag) != Some(kind) {
-                    return Err(format!(
-                        "{what} selection '{slot}' flag {} is not what the '{harness}' grammar \
-                         reads as the '{slot}' tool list",
-                        table.label(&list.flag)
-                    ));
-                }
-                grammar::managed_separator(&list.separator)
-                    .map_err(|cause| format!("{what} selection '{slot}' separator {cause}"))?;
-            }
         }
+        let what = format!("{what} 'native_capabilities'");
         let empty = String::from_utf8_lossy(&to_bytes(&json!({}))).into_owned();
         for (key, native) in known {
             for (half, disposition) in [("ON", &native.on), ("OFF", &native.off)] {
@@ -1565,7 +1545,9 @@ impl Authority {
         }
         // What the plan answers for, sealed BEFORE any control is rendered.
         let expected = attribution::expected(known, keys, held);
-        let (mut argv, mut lists) = (Vec::new(), ToolLists::default());
+        let mut argv = Vec::new();
+        let mut planned_selection =
+            selection::PlannedSelection::new(selection.as_ref(), serving.harness);
         let mut overlay = Vec::new();
         let (mut on, mut off) = (Vec::new(), Vec::new());
         for (key, native) in known {
@@ -1611,7 +1593,13 @@ impl Authority {
                 (Disposition::Argv(switch), _) => argv.extend(switch.iter().cloned()),
                 (Disposition::Overlay(control), _) => overlay.push(*control),
                 (Disposition::Selection(selected), holding) => {
-                    compose_native_lists(&mut lists, selected, native, holding);
+                    planned_selection.apply(
+                        &format!("{who}: adapter '{provider}'"),
+                        key,
+                        selected,
+                        native,
+                        holding,
+                    )?;
                 }
                 // A measured default needs nothing written. The other two
                 // never reach this match: an ON that cannot be switched lost
@@ -1681,39 +1669,13 @@ impl Authority {
         if !overlay.is_empty() {
             controls["overlay"] = json!(overlay);
         }
-        if let Some(flags) = selection {
-            let list = |list: &ListFlag| json!({"flag": list.flag, "separator": list.separator});
-            controls["selection"] = json!({
-                "include": lists.include,
-                "allow": lists.allow,
-                "deny": lists.deny,
-                "flags": {"include": list(&flags.include), "allow": list(&flags.allow),
-                          "deny": list(&flags.deny)},
-            });
-        }
-        // The same selection as typed data, its list flags and separators
-        // taken from the adapter's mapping as declared, not from `controls`.
-        let typed = |list: &ListFlag| launch::ListFlag {
-            flag: list.flag.clone(),
-            separator: list.separator.clone(),
-        };
+        let selection = planned_selection.finish(&mut controls);
         let contribution = NativeContribution {
             held: capabilities(&on).into_iter().map(str::to_string).collect(),
             denied: capabilities(&off).into_iter().map(str::to_string).collect(),
             argv,
             overlay,
-            selection: launch::Selection {
-                include: lists.include,
-                allow: lists.allow,
-                deny: lists.deny,
-                flags: selection.as_ref().map(|flags| {
-                    [
-                        typed(&flags.include),
-                        typed(&flags.allow),
-                        typed(&flags.deny),
-                    ]
-                }),
-            },
+            selection,
         };
         Ok(NativePlan::Known {
             declaration: declaration.to_string(),
@@ -1724,37 +1686,6 @@ impl Authority {
             expected,
         })
     }
-}
-
-fn compose_native_lists(
-    lists: &mut ToolLists,
-    selected: &ToolLists,
-    native: &NativeCapability,
-    holding: Option<&Holding>,
-) {
-    let Some(holding) = holding else {
-        lists.include.extend(selected.include.iter().cloned());
-        lists.allow.extend(selected.allow.iter().cloned());
-        lists.deny.extend(selected.deny.iter().cloned());
-        return;
-    };
-    let admitted = |names: &[String]| {
-        names
-            .iter()
-            .filter(|tool| holding.tools.contains(tool))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    lists.include.extend(admitted(&selected.include));
-    lists.allow.extend(admitted(&selected.allow));
-    lists.deny.extend(selected.deny.iter().cloned());
-    lists.deny.extend(
-        native
-            .tools
-            .iter()
-            .filter(|tool| !holding.tools.contains(tool))
-            .cloned(),
-    );
 }
 
 fn note_native_off(
