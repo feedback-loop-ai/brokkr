@@ -5,6 +5,7 @@
 //! `sequence.rs` mechanically so that file stays within ruling 4's 800-line
 //! ceiling (decision 0103 slice 4c2b); no behaviour changed.
 
+use brokkr_core::chain::StageIndex;
 use brokkr_core::findings::bind_journaled;
 use brokkr_protocol::AttemptOutcome;
 use serde_json::Value;
@@ -54,16 +55,22 @@ pub(super) fn declares_change(steps: &[SequenceStep]) -> bool {
     steps.iter().any(|step| step.declares_change)
 }
 
-pub(crate) fn nearest_change(context: &Value) -> Option<String> {
-    crate::phase_name::CHANGE_SOURCES.iter().find_map(|phase| {
-        context
-            .pointer(&format!(
-                "/results/{phase}/inputs/{}",
-                brokkr_core::policy::CHANGE
-            ))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })
+pub(crate) fn nearest_change(
+    context: &Value,
+    stage_index: &StageIndex,
+    phase: &str,
+) -> Option<String> {
+    crate::phase_name::change_source_phases(stage_index, phase)
+        .into_iter()
+        .find_map(|key| {
+            context
+                .pointer(&format!(
+                    "/results/{key}/inputs/{}",
+                    brokkr_core::policy::CHANGE
+                ))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
 }
 
 pub(crate) fn expand_dialect_argv(argv: &[String], change: &str) -> Vec<String> {

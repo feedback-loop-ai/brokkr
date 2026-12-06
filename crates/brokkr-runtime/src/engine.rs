@@ -665,7 +665,7 @@ impl Engine {
     fn enter_phase(&mut self, phase: &str, state: &RunState) -> Result<(), EngineError> {
         let seat = self.bundle.seats.get(phase);
         if let Some(seat) = seat {
-            if seat.body.selected(state.strategy.as_deref()).is_none() {
+            if seat.body.selected(state.strategy_for(phase)).is_none() {
                 let reason = format!(
                     "SELECT-NO-DEFAULT: seat '{phase}' selects on strategy, but the journal carries no matching triage result and the seat has no default"
                 );
@@ -3010,16 +3010,12 @@ impl Engine {
             .bundle
             .seats
             .get(phase)
-            .and_then(|seat| seat.body.selected(state.strategy.as_deref()))
+            .and_then(|seat| seat.body.selected(state.strategy_for(phase)))
             .and_then(|(_, case)| case);
-        let returning_implement = phase == phase_name::IMPLEMENT
-            && state
-                .visits
-                .get(phase_name::IMPLEMENT)
-                .copied()
-                .unwrap_or(0)
-                > 0;
-        let head = (phase == self.bundle.protected_phase || returning_implement)
+        let local = self.bundle.chain_state.index.local_phase(phase);
+        let returning_implement =
+            local == phase_name::IMPLEMENT && state.visits.get(phase).copied().unwrap_or(0) > 0;
+        let head = (self.bundle.is_protected_phase(phase) || returning_implement)
             .then(|| self.heads.read(&self.repo))
             .flatten();
         payloads::into_value(&payloads::PhaseEnteredPayload { phase, case, head })

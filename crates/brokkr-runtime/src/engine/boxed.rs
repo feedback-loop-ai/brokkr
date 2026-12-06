@@ -36,7 +36,12 @@ impl super::Engine {
         let phase = seat_name
             .split_once(':')
             .map_or(seat_name, |(phase, _)| phase);
-        if phase == "ship" {
+        if self
+            .bundle
+            .chain_state
+            .index
+            .is_office(phase, crate::phase_name::SHIP)
+        {
             let workdir = std::fs::canonicalize(self.workdir()).unwrap_or_else(|_| self.workdir());
             let journal =
                 std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());

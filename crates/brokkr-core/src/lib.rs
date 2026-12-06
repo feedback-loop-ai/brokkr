@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod canonical;
+pub mod chain;
 pub mod crew;
 pub mod decision;
 pub mod dispatch;

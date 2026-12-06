@@ -274,6 +274,7 @@ impl Unavailable {
                     && state
                         .phase
                         .as_deref()
+                        .map(|phase| state.stage_index.local_phase(phase))
                         .and_then(ResidualPhase::named)
                         .is_some()
             }

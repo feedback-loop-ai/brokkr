@@ -20,6 +20,7 @@ pub(crate) fn run_state(run_id: &str, seq: u64, run: Run) -> RunState {
         consecutive_failures: BTreeMap::new(),
         visits: BTreeMap::new(),
         strategy: None,
+        phase_strategies: BTreeMap::new(),
         last_result: None,
         phase_results: BTreeMap::new(),
         reviewed_heads: None,
@@ -33,6 +34,7 @@ pub(crate) fn run_state(run_id: &str, seq: u64, run: Run) -> RunState {
         step_records: Default::default(),
         ending_step: None,
         waiting: None,
+        stage_index: brokkr_core::chain::StageIndex::default(),
     }
 }
 

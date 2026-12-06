@@ -2,6 +2,8 @@ mod attempt_correlation;
 pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
+mod fixture;
+pub(super) use fixture::{bundle, set_site_hands};
 mod park_cause;
 mod supersede;
 use super::boundary_tests::sealed_tests::{boxed, boxed_a, REACH_ARG};
@@ -164,78 +166,6 @@ pub(super) fn draft_then_finish(
             }),
         },
     ]
-}
-
-pub(super) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
-    let mut seats = BTreeMap::new();
-    seats.insert(
-        "work".into(),
-        Seat {
-            gate: crate::bundle::GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
-            results: vec!["complete".into()],
-            limits: Limits {
-                max_attempts: 2,
-                timeout_seconds: 2,
-            },
-            inputs: vec!["fixes_applied".into()],
-            secrets: Vec::new(),
-            body,
-        },
-    );
-    for (phase, result) in [("review", "clean"), ("ship", "shipped")] {
-        seats.insert(
-            phase.into(),
-            Seat {
-                gate: crate::bundle::GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
-                results: vec![result.into()],
-                limits: Limits::default(),
-                inputs: Vec::new(),
-                secrets: Vec::new(),
-                body: single_body(vec!["missing-driver".into()]),
-            },
-        );
-    }
-    Bundle {
-        dialect_prompts: Default::default(),
-        declared_kinds: Default::default(),
-        name: "test".into(),
-        description: String::new(),
-        cost: String::new(),
-        dir: dir.to_path_buf(),
-        roots: vec![dir.to_path_buf()],
-        origins: Vec::new(),
-        boundary: Boundary::Namespace,
-        executable: crate::argv::tests::ENGINE.clone(),
-        chain: Vec::new(),
-        folder: None,
-        machine: machine(),
-        seats,
-        manifest: json!({"engine":ENGINE_VERSION, "event_schema":1, "database_schema":1,
-            "driver_protocol":1, "bundle_name":"test", "files":{"bundle.json":"a".repeat(64)}}),
-        protected_phase: "review".into(),
-        hands: BTreeMap::new(),
-        inline_resume: BTreeMap::new(),
-        sites: Default::default(),
-        charters: Default::default(),
-    }
-}
-
-/// Test-only: register a site's hands in both the canonical family table
-/// and its `hands` projection, as the compiler does. The engine's marker
-/// composition reads the table, its boundary readers the projection.
-pub(super) fn set_site_hands(
-    bundle: &mut Bundle,
-    label: &str,
-    spec: brokkr_hands::hands::HandsSpec,
-) {
-    bundle.hands.insert(label.into(), spec.clone());
-    bundle.sites.insert(
-        label.into(),
-        crate::bundle::SiteFacts {
-            hands: crate::bundle::HandsState::Hands(spec),
-            ..Default::default()
-        },
-    );
 }
 
 /// Test-only: mirror a compiled `inline_resume` projection into the
@@ -3375,6 +3305,44 @@ fn ship_journal_is_a_runtime_read_only_bind_not_a_digested_input() {
     engine.repo = dir.path().join("not-created");
     assert_eq!(engine.runtime_hands("ship").unwrap().binds.len(), 1);
     assert!(engine.runtime_hands("missing").is_none());
+}
+
+#[test]
+fn chained_ship_receives_journal_bind_while_standalone_custom_ship_does_not() {
+    use brokkr_core::chain::{ChainManifestRecord, ChainStageRecord, RecipeOutline};
+    use brokkr_hands::hands::{BindMode, HandsSpec};
+
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    set_site_hands(&mut engine.bundle, "custom__ship", HandsSpec::default());
+    assert!(
+        engine
+            .runtime_hands("custom__ship")
+            .unwrap()
+            .binds
+            .is_empty(),
+        "standalone custom__ship must not receive ship journal bind"
+    );
+
+    let chain_record = ChainManifestRecord {
+        stages: vec![ChainStageRecord {
+            id: "deliver".into(),
+            recipe: "r".into(),
+            base_recipe_digest: "a".repeat(64),
+            stage_digest: "b".repeat(64),
+            continue_on: None,
+            crew_name: None,
+            crew_digest: None,
+            phases: vec!["deliver__ship".into()],
+            protected_phases: vec!["deliver__ship".into()],
+            stages: Vec::new(),
+        }],
+        outline: RecipeOutline::default(),
+    };
+    engine.bundle.chain_state.index = chain_record.stage_index();
+    set_site_hands(&mut engine.bundle, "deliver__ship", HandsSpec::default());
+    let hands = engine.runtime_hands("deliver__ship").unwrap();
+    assert_eq!(hands.binds.len(), 1);
+    assert_eq!(hands.binds[0].mode, BindMode::Ro);
 }
 
 #[test]

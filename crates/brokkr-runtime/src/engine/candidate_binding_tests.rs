@@ -240,6 +240,7 @@ fn verify_as_the_protected_phase_binds_when_the_run_goes_on_and_not_when_it_ends
         ]
     }));
     engine.bundle.protected_phase = "verify".into();
+    engine.bundle.protected_phases = vec!["verify".into()];
     let head = git_commit(&engine.repo, "researched");
     let verify = |engine: &mut Engine, word: &str| {
         let (mut deciding, raw) = reviewing_on(&head, json!({"result": word}));

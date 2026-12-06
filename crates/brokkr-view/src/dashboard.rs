@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brokkr_core::chain::StageIndex;
 use brokkr_core::policy::{RuleSeverity, Severity};
 use brokkr_core::seat::row::{models, SeatRow};
 use brokkr_core::{EventEnvelope, EventType};
@@ -160,6 +161,7 @@ struct Reading<'a> {
     /// Effect id -> its open attempt.
     open: BTreeMap<&'a str, &'a str>,
     dashboard: Dashboard,
+    stages: StageIndex,
 }
 
 /// The dashboard of the run `events` journal: [`RunView`]'s, built with it.
@@ -187,7 +189,11 @@ pub(crate) fn kept(trail: &[EventEnvelope], rows: &[SeatRow], last_at: &str) -> 
 impl<'a> Reading<'a> {
     /// The one walk over `events`.
     fn of(events: &'a [EventEnvelope]) -> Reading<'a> {
-        let mut reading = Reading::default();
+        let stages = StageIndex::of_events(events);
+        let mut reading = Reading {
+            stages,
+            ..Reading::default()
+        };
         for event in events {
             reading.read(event);
         }
@@ -308,7 +314,7 @@ impl<'a> Reading<'a> {
             result: result_token(payload).map(str::to_string),
             notes: notes_of(payload),
         };
-        if phase == Some(REVIEW) {
+        if phase.is_some_and(|p| self.stages.is_office(p, REVIEW)) {
             self.dashboard.last_review = Some(concluded.clone());
         }
         self.dashboard.last_seat = Some(concluded);

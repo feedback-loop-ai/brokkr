@@ -7,6 +7,50 @@ pub fn brokkr_core::canonical::parse_strict(&str) -> core::result::Result<serde_
 pub fn brokkr_core::canonical::sha256_bytes(&[u8]) -> alloc::string::String
 pub fn brokkr_core::canonical::sha256_hex(&serde_json::value::Value) -> alloc::string::String
 pub fn brokkr_core::canonical::to_bytes(&serde_json::value::Value) -> alloc::vec::Vec<u8>
+pub mod brokkr_core::chain
+pub struct brokkr_core::chain::ChainManifestRecord
+pub brokkr_core::chain::ChainManifestRecord::outline: brokkr_core::chain::RecipeOutline
+pub brokkr_core::chain::ChainManifestRecord::stages: alloc::vec::Vec<brokkr_core::chain::ChainStageRecord>
+impl brokkr_core::chain::ChainManifestRecord
+pub fn brokkr_core::chain::ChainManifestRecord::label(&self) -> alloc::string::String
+pub fn brokkr_core::chain::ChainManifestRecord::of_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<Self>
+pub fn brokkr_core::chain::ChainManifestRecord::stage_index(&self) -> brokkr_core::chain::StageIndex
+pub struct brokkr_core::chain::ChainStageRecord
+pub brokkr_core::chain::ChainStageRecord::base_recipe_digest: alloc::string::String
+pub brokkr_core::chain::ChainStageRecord::continue_on: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::ChainStageRecord::crew_digest: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::ChainStageRecord::crew_name: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::ChainStageRecord::id: alloc::string::String
+pub brokkr_core::chain::ChainStageRecord::phases: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::chain::ChainStageRecord::protected_phases: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::chain::ChainStageRecord::recipe: alloc::string::String
+pub brokkr_core::chain::ChainStageRecord::stage_digest: alloc::string::String
+pub brokkr_core::chain::ChainStageRecord::stages: alloc::vec::Vec<brokkr_core::chain::ChainStageRecord>
+pub struct brokkr_core::chain::EndingSpec
+pub brokkr_core::chain::EndingSpec::outputs: alloc::vec::Vec<alloc::string::String>
+pub struct brokkr_core::chain::RecipeOutline
+pub brokkr_core::chain::RecipeOutline::endings: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::chain::EndingSpec>
+pub brokkr_core::chain::RecipeOutline::needs: alloc::vec::Vec<alloc::string::String>
+impl brokkr_core::chain::RecipeOutline
+pub fn brokkr_core::chain::RecipeOutline::implicit_for(&[alloc::string::String]) -> Self
+pub fn brokkr_core::chain::RecipeOutline::is_empty(&self) -> bool
+pub struct brokkr_core::chain::StageIndex
+impl brokkr_core::chain::StageIndex
+pub fn brokkr_core::chain::StageIndex::from_chain(&brokkr_core::chain::ChainManifestRecord) -> Self
+pub fn brokkr_core::chain::StageIndex::get(&self, &str) -> core::option::Option<&brokkr_core::chain::StagePhase>
+pub fn brokkr_core::chain::StageIndex::is_empty(&self) -> bool
+pub fn brokkr_core::chain::StageIndex::is_office(&self, &str, &str) -> bool
+pub fn brokkr_core::chain::StageIndex::local_phase<'a>(&'a self, &'a str) -> &'a str
+pub fn brokkr_core::chain::StageIndex::of_events(&[brokkr_core::envelope::EventEnvelope]) -> Self
+pub fn brokkr_core::chain::StageIndex::phases_for_office(&self, &str) -> alloc::vec::Vec<&str>
+pub fn brokkr_core::chain::StageIndex::sibling_phase(&self, &str, &str) -> alloc::string::String
+pub struct brokkr_core::chain::StagePhase
+pub brokkr_core::chain::StagePhase::local_phase: alloc::string::String
+pub brokkr_core::chain::StagePhase::protected_phases: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::chain::StagePhase::stage_id: alloc::string::String
+pub const brokkr_core::chain::OUTLINE_ITEM_GRAMMAR: &str
+pub const brokkr_core::chain::OUTLINE_ITEM_MAX_BYTES: usize
+pub fn brokkr_core::chain::valid_outline_item(&str) -> bool
 pub mod brokkr_core::crew
 pub enum brokkr_core::crew::CrewBindingOrigin
 pub brokkr_core::crew::CrewBindingOrigin::CliFlag
@@ -592,10 +636,12 @@ pub brokkr_core::fold::RunState::late_tail: core::option::Option<brokkr_core::fo
 pub brokkr_core::fold::RunState::pending_command: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub brokkr_core::fold::RunState::phase: core::option::Option<alloc::string::String>
 pub brokkr_core::fold::RunState::phase_results: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::decision::PhaseResult>
+pub brokkr_core::fold::RunState::phase_strategies: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_core::fold::RunState::reviewed_heads: core::option::Option<brokkr_core::decision::ReviewedHeads>
 pub brokkr_core::fold::RunState::run: brokkr_core::fold::Run
 pub brokkr_core::fold::RunState::run_id: alloc::string::String
 pub brokkr_core::fold::RunState::seq: u64
+pub brokkr_core::fold::RunState::stage_index: brokkr_core::chain::StageIndex
 pub brokkr_core::fold::RunState::step_records: brokkr_core::fold::StepRecords
 pub brokkr_core::fold::RunState::stop_accepted_seq: core::option::Option<u64>
 pub brokkr_core::fold::RunState::strategy: core::option::Option<alloc::string::String>
@@ -607,6 +653,7 @@ impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::applies(&self, u64) -> bool
 impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::stopping_seq(&self) -> core::option::Option<u64>
+pub fn brokkr_core::fold::RunState::strategy_for(&self, &str) -> core::option::Option<&str>
 pub struct brokkr_core::fold::SkippedAnnotation
 pub brokkr_core::fold::SkippedAnnotation::event_type: brokkr_core::envelope::EventType
 pub brokkr_core::fold::SkippedAnnotation::seq: u64
@@ -867,6 +914,10 @@ pub brokkr_core::policy::Direction::Return
 impl brokkr_core::policy::Direction
 pub fn brokkr_core::policy::Direction::of(&[alloc::string::String], &str, &str) -> core::option::Option<Self>
 pub enum brokkr_core::policy::Malformed
+pub brokkr_core::policy::Malformed::ChainTerminalCollision
+pub brokkr_core::policy::Malformed::ChainTerminalCollision::terminal: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainTooFewStages
+pub brokkr_core::policy::Malformed::ChainTooFewStages::count: usize
 pub brokkr_core::policy::Malformed::DuplicateId(alloc::string::String)
 pub brokkr_core::policy::Malformed::IdentifierCondition
 pub brokkr_core::policy::Malformed::IdentifierCondition::key: alloc::string::String
@@ -1029,6 +1080,10 @@ pub brokkr_core::policy::Unreadable::UnknownPhase(alloc::string::String)
 pub brokkr_core::policy::Unreadable::UnrankedSeverity
 pub brokkr_core::policy::Unreadable::UnrankedSeverity::name: alloc::string::String
 pub brokkr_core::policy::Unreadable::UnrankedSeverity::word: alloc::string::String
+pub struct brokkr_core::policy::ChainStageMachine<'a>
+pub brokkr_core::policy::ChainStageMachine::continue_on: core::option::Option<&'a str>
+pub brokkr_core::policy::ChainStageMachine::machine: &'a brokkr_core::policy::Machine
+pub brokkr_core::policy::ChainStageMachine::stage_id: &'a str
 pub struct brokkr_core::policy::Machine
 pub brokkr_core::policy::Machine::initial: alloc::string::String
 pub brokkr_core::policy::Machine::phases: alloc::vec::Vec<alloc::string::String>
@@ -1041,6 +1096,8 @@ pub fn brokkr_core::policy::Machine::groups_reading_strategy(&self) -> alloc::ve
 pub fn brokkr_core::policy::Machine::groups_reading_visits(&self) -> alloc::vec::Vec<((&str, &str), alloc::vec::Vec<&str>)>
 pub fn brokkr_core::policy::Machine::reach_avoiding<'a>(&'a self, &'a str, &[&str]) -> alloc::collections::btree::set::BTreeSet<&'a str>
 pub fn brokkr_core::policy::Machine::refuse_unruled(&self) -> core::result::Result<(), brokkr_core::policy::PolicyError>
+impl brokkr_core::policy::Machine
+pub fn brokkr_core::policy::Machine::compose_chain(&[brokkr_core::policy::ChainStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
@@ -1070,6 +1127,7 @@ pub const brokkr_core::policy::REALM_FACTS: &str
 pub const brokkr_core::policy::RULING_SEVERITIES: [&str; 3]
 pub const brokkr_core::policy::SEVERITY_INPUTS: [&str; 1]
 pub const brokkr_core::policy::SEVERITY_ORDER: [&str; 6]
+pub const brokkr_core::policy::STAGE_SEPARATOR: &str
 pub const brokkr_core::policy::STRATEGIES: [&str; 5]
 pub const brokkr_core::policy::TABLE_SCHEMA_V1: &str
 pub const brokkr_core::policy::TABLE_SCHEMA_V2: &str
@@ -1077,6 +1135,7 @@ pub const brokkr_core::policy::VISIT_PREFIX: &str
 pub fn brokkr_core::policy::is_declarable(&str) -> bool
 pub fn brokkr_core::policy::is_engine_owned(&str) -> bool
 pub fn brokkr_core::policy::is_identifier(&str) -> bool
+pub fn brokkr_core::policy::stage_prefixed(&str, &str) -> alloc::string::String
 pub mod brokkr_core::realms
 pub mod brokkr_core::realms::recorded_boundary
 pub fn brokkr_core::realms::recorded_boundary::deserialize<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<core::option::Option<brokkr_core::realms::Boundary>, <D as serde_core::de::Deserializer>::Error>
@@ -1853,6 +1912,8 @@ pub fn brokkr_core::policy::Machine::groups_reading_visits(&self) -> alloc::vec:
 pub fn brokkr_core::policy::Machine::reach_avoiding<'a>(&'a self, &'a str, &[&str]) -> alloc::collections::btree::set::BTreeSet<&'a str>
 pub fn brokkr_core::policy::Machine::refuse_unruled(&self) -> core::result::Result<(), brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
+pub fn brokkr_core::policy::Machine::compose_chain(&[brokkr_core::policy::ChainStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
+impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
 pub fn brokkr_core::policy::Machine::reads_counter(&self, &str, &str) -> bool
@@ -1897,10 +1958,12 @@ pub brokkr_core::RunState::late_tail: core::option::Option<brokkr_core::fold::La
 pub brokkr_core::RunState::pending_command: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub brokkr_core::RunState::phase: core::option::Option<alloc::string::String>
 pub brokkr_core::RunState::phase_results: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::decision::PhaseResult>
+pub brokkr_core::RunState::phase_strategies: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_core::RunState::reviewed_heads: core::option::Option<brokkr_core::decision::ReviewedHeads>
 pub brokkr_core::RunState::run: brokkr_core::fold::Run
 pub brokkr_core::RunState::run_id: alloc::string::String
 pub brokkr_core::RunState::seq: u64
+pub brokkr_core::RunState::stage_index: brokkr_core::chain::StageIndex
 pub brokkr_core::RunState::step_records: brokkr_core::fold::StepRecords
 pub brokkr_core::RunState::stop_accepted_seq: core::option::Option<u64>
 pub brokkr_core::RunState::strategy: core::option::Option<alloc::string::String>
@@ -1912,6 +1975,7 @@ impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::applies(&self, u64) -> bool
 impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::stopping_seq(&self) -> core::option::Option<u64>
+pub fn brokkr_core::fold::RunState::strategy_for(&self, &str) -> core::option::Option<&str>
 pub fn brokkr_core::accepted_command(&brokkr_core::envelope::EventEnvelope) -> core::result::Result<&str, brokkr_core::fold::FoldError>
 pub fn brokkr_core::cited_shas(&[brokkr_core::envelope::EventEnvelope]) -> alloc::collections::btree::set::BTreeSet<alloc::string::String>
 pub fn brokkr_core::fold(&[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_core::fold::RunState, brokkr_core::fold::FoldError>

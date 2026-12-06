@@ -632,3 +632,30 @@ fn the_wire_spells_an_ending_its_citation_and_its_want() {
     let wants = [Wants::Ruling, Wants::Action].map(|wants| serde_json::to_value(wants).unwrap());
     assert_eq!(wants, [json!("ruling"), json!("action")]);
 }
+
+#[test]
+fn closing_uses_folded_stage_index_when_events_omit_run_started() {
+    let chain = json!({
+        "manifest": {
+            "chain": {
+                "stages": [{
+                    "id": "a",
+                    "recipe": "r",
+                    "base_recipe_digest": "b",
+                    "stage_digest": "s",
+                    "phases": ["a__review"],
+                    "protected_phases": ["a__review"]
+                }],
+                "outline": {}
+            }
+        }
+    });
+    let mut state = folded(Run::Completed, "done", None);
+    state.stage_index = StageIndex::of_started(&chain);
+    let events = decided(&[ruling(
+        "a__review",
+        "approved-with-findings",
+        Some("flagged"),
+    )]);
+    assert_eq!(ending(&events, &state), Ending::ShippedFlagged);
+}

@@ -629,6 +629,12 @@ pub(crate) fn inspect(
             &format!("     crew  {}", Safe::new(&crew.label).as_str()),
         );
     }
+    if let Some(chain) = &view.chain {
+        push_line(
+            &mut out,
+            &format!("     chain  {}", Safe::new(&chain.label).as_str()),
+        );
+    }
     if let Some(ruling) = &view.ruling {
         inspect::ruling_lines(&mut out, ruling);
     }

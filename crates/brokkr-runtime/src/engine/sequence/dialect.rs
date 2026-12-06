@@ -40,9 +40,11 @@ impl Engine {
             .collect::<Vec<_>>();
         let site = Some(at.step.name.clone());
         let mut input = run.driver_input(at, &json!(""), StepInputKind::Dialect);
+        let local_phase = self.bundle.chain_state.index.local_phase(run.phase());
+        let results = dialect_results(local_phase);
         input["dialect_exec"] = json!({
-            "success_result": dialect_results(run.phase())[0],
-            "failure_result": dialect_results(run.phase())[1],
+            "success_result": results[0],
+            "failure_result": results[1],
             "state": execution.state.as_ref().map(|state| expand_dialect_argv(state, change)),
             "change": if change.is_empty() { Value::Null } else { Value::String(change.to_string()) },
         });

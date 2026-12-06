@@ -61,7 +61,7 @@ impl Engine {
         })?;
         let (body, _) = seat
             .body
-            .selected(state.strategy.as_deref())
+            .selected(state.strategy_for(phase))
             .ok_or_else(|| {
                 let detail = format!("seat '{phase}' selector has no resolved body");
                 EngineError::Invariant("selector has body", detail)
@@ -78,7 +78,7 @@ impl Engine {
             effect_id,
         };
         let context = self.seat_context(state, phase);
-        let has_change = nearest_change(&context).is_some();
+        let has_change = nearest_change(&context, &self.bundle.chain_state.index, phase).is_some();
         let mut input = self.body_input(phase, seat, body, &workdir, context, &files);
         // The mark is part of the requested input, so the digest covers it;
         // a panel or sequence seat has no hands of its own at this label.
@@ -114,9 +114,13 @@ impl Engine {
         let mut context = Map::new();
         context.insert("run_id".into(), json!(self.run_id));
         // Triage is the fresh-and-blind chief's office (decision 0041
-        // ruling 6). Even on the bounded oversized return it receives
-        // the commission and current tree, not journal history.
-        if phase != phase_name::TRIAGE {
+        // ruling 6). Even on the bounded oversized return or in a later
+        // chain stage it receives the commission, current tree, and any
+        // same-stage predecessor (such as `intake -> triage`), never
+        // `last_decision`, `entry`, `returned_from`, or prior stages' results.
+        let index = &self.bundle.chain_state.index;
+        let is_triage = index.is_office(phase, phase_name::TRIAGE);
+        if !is_triage {
             context.insert("last_decision".into(), json!(state.last_decision));
             if let Some(entry) = &self.entry {
                 context.insert("entry".into(), json!(entry));
@@ -129,8 +133,13 @@ impl Engine {
             .iter()
             .position(|known| known == phase)
             .unwrap_or_default();
+        let current_stage = index.get(phase).map(|entry| entry.stage_id.as_str());
         let results: Map<String, Value> = self.bundle.machine.phases[..current]
             .iter()
+            .filter(|earlier| {
+                !is_triage
+                    || index.get(earlier).map(|entry| entry.stage_id.as_str()) == current_stage
+            })
             .filter_map(|earlier| {
                 state
                     .phase_results
@@ -156,9 +165,7 @@ impl Engine {
                     phase,
                 ) == Some(brokkr_core::policy::Direction::Return)
             });
-        if phase != phase_name::TRIAGE
-            && (state.visits.get(phase).copied().unwrap_or(0) > 1 || returned)
-        {
+        if !is_triage && (state.visits.get(phase).copied().unwrap_or(0) > 1 || returned) {
             context.insert(
                 "returned_from".into(),
                 json!({

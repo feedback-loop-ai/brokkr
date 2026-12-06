@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::{EventEnvelope, EventType};
+use crate::envelope::EventEnvelope;
 use crate::summary::cut;
 
 /// The byte bound for a run summary row's cut crew label.
@@ -158,10 +158,7 @@ impl CrewManifestRecord {
     /// Reads `manifest.crew` from a run's journal events; `None` for unbound
     /// runs or journals that do not start with `run/started`.
     pub fn of_events(events: &[EventEnvelope]) -> Option<Self> {
-        let started = events
-            .first()
-            .filter(|event| event.event_type == EventType::RunStarted)?;
-        Self::of_started(&started.payload)
+        crate::chain::started_payload(events).and_then(Self::of_started)
     }
 
     /// The one derivation of a run's human-readable crew summary label

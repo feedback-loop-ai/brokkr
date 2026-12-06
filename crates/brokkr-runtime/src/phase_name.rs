@@ -14,4 +14,14 @@ pub(crate) const VERIFY: &str = "verify";
 pub(crate) const SHIP: &str = "ship";
 
 /// Sources read by nearest_change and entry admission (decision 0094).
-pub(crate) const CHANGE_SOURCES: [&str; 5] = ["tasks", "design", "specify", TRIAGE, INTAKE];
+const CHANGE_SOURCES: [&str; 5] = ["tasks", "design", "specify", TRIAGE, INTAKE];
+
+/// Candidate change-source phase names in `phase`'s own stage, in lookup
+/// order (decision 0094). Both entry admission and runtime `{change}`
+/// expansion derive their source phases from this single home.
+pub(crate) fn change_source_phases(
+    stage_index: &brokkr_core::chain::StageIndex,
+    phase: &str,
+) -> [String; 5] {
+    CHANGE_SOURCES.map(|source| stage_index.sibling_phase(phase, source))
+}

@@ -196,6 +196,8 @@ Two worked shapes are in the tree:
 | `seats` | in the layer that supplies them | Phase name → seat definition. Every working phase needs one by the time composition has resolved. |
 | `extends` | no | The name of a recipe in the library this one builds on. See [composition](#composition-extends-and-override). |
 | `override`, `remove` | no | Resolver markers, only meaningful with `extends`; `override.cases` replaces selected cases and `override.limits` replaces only named seats' limits. |
+| `outline` | no | Typed input/output contract (`needs` and `endings` with produced `outputs`) verified against the recipe's terminal phases and across chain stage joints (proposed decision [0136](../decisions/0136-composable-recipes-and-crews.md) ruling 8). |
+| `stages` | chain recipes only | Ordered list of 2+ stage objects (`{ id, recipe, crew?, continue_on? }`) compiled and flattened eagerly into one pinned bundle instead of declaring `policy`/`seats`/`extends` (proposed decision [0136](../decisions/0136-composable-recipes-and-crews.md) ruling 9). |
 
 `protected_phase` is enforced structurally at compile time, not by
 convention. The compiler walks the rule graph from `initial`, refusing

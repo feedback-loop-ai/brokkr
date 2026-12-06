@@ -76,9 +76,10 @@ pub(super) fn phase_rail(
                 // A ruling that parks carries no `next` at all, and a
                 // ruling this crate cannot read is never repaired into
                 // one (README law 2).
-                let (Some(from), Some(next)) =
-                    (field(&event.payload, "from"), field(&event.payload, "next"))
-                else {
+                let Some(from) = field(&event.payload, "from") else {
+                    continue;
+                };
+                let Some(next) = field(&event.payload, "next") else {
                     continue;
                 };
                 let backward = is_return(order.as_deref(), &visits, from, next);
@@ -124,11 +125,7 @@ pub(super) fn phase_rail(
             };
             Phase {
                 name: name.clone(),
-                strategy: if name == "triage" {
-                    state.and_then(|state| state.strategy.clone())
-                } else {
-                    None
-                },
+                strategy: state.and_then(|state| state.phase_strategies.get(name).cloned()),
                 visits: *count,
                 current: current.as_deref() == Some(name.as_str()),
                 plain,

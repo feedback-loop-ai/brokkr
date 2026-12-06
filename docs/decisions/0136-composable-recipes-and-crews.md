@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-03
 
-Built: partial (#1336) — Slice 1 (crews bound at launch: typed crew schema and library loader, `--crew` and `--seat` flags, typed-tree resolution over agent/seat structures, manifest digest pinning, `resume` pin verification and drift refusal, queue support, and run listing / run view crew visibility) is built; Slices 2 (recipe outlines and chains), 3 (junctions), and 4 (deploy targets and vested authority) remain unbuilt
+Built: partial (#1336) — Slice 1 (crews bound at launch: typed crew schema and library loader, `--crew` and `--seat` flags, typed-tree resolution over agent/seat structures, manifest digest pinning, `resume` pin verification and drift refusal, queue support, and run listing / run view crew visibility) and Slice 2 (recipe outlines with typed `needs`/`endings`, ordered multi-stage `stages` chains, compile-time inter-stage outline verification, hierarchical chain-in-chain flattening, per-stage crew bindings and namespaced top-level `--crew`/`--seat` overrides, protected-phase enforcement on every stage, `manifest["chain"]` pinning and `resume` drift refusal, and `RunView` / `brokkr runs inspect` chain metadata) are built; Slices 3 (junctions) and 4 (deploy targets and vested authority) remain unbuilt
 
 ## Context
 
@@ -42,9 +42,9 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
      per-seat CLI overrides bound onto a recipe at compile/launch time,
      pinned in the manifest, enforced on `resume`, carried through the queue,
      and surfaced in run listings and run views.
-   - **Slice 2 — Recipe outlines and chains** (unbuilt): composing ordered
-     multi-stage recipes into one pinned delivery outline with verified
-     inter-stage contracts.
+   - **Slice 2 — Recipe outlines and chains** (built here): typed recipe
+     outlines (`needs` and `endings`) and ordered multi-stage chains
+     (`stages`) verified and flattened into one pinned bundle before launch.
    - **Slice 3 — Junctions** (unbuilt): closed-table routing between stages
      where a junction arm may bind a crew and a deploy target as well as the
      next recipe, with every reachable arm validated and pinned before launch.
@@ -162,6 +162,111 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
      is dropped, remade, and refolded at the first writable open;
      `DATABASE_SCHEMA` does not move.
 
+8. **Recipe outlines (`outline`, Slice 2).**
+   - Any recipe — standalone or composed chain — may declare a top-level
+     `outline` object (`deny_unknown_fields`, non-empty when present):
+     - `needs`: ordered, deduplicated list of typed requirement/artifact
+       identifiers (`^[a-z][a-z0-9._-]*$`) required before the recipe starts.
+     - `endings`: map from terminal phase name to `{ "outputs": [...] }`
+       (deduplicated typed output/artifact identifiers produced on that
+       ending).
+   - Every ending declared in `outline.endings` must be a terminal phase of
+     the recipe's compiled phase machine; when `outline.endings` is non-empty,
+     every non-`stop` terminal phase must be accounted for in `outline.endings`.
+   - A standalone recipe that omits `outline` keeps its manifest and digest
+     byte-identical and presents an implicit outline with empty `needs` and
+     empty `outputs` on each of its machine's terminals.
+   - A composed chain exposes the exact same `RecipeOutline` interface as a
+     standalone recipe, enabling hierarchical (chain-in-chain) composition.
+     When a chain declares an explicit `outline`, its `needs` must cover its
+     first stage's `needs`, its `endings` must match its flattened machine's
+     terminals, and every declared ending output must actually be produced
+     along the stage path reaching that ending. When a chain omits `outline`,
+     its effective outline is derived from its first stage's `needs` and the
+     outputs accumulated along the stage path to each terminal ending (the union
+     of every predecessor stage's `continue_on` ending outputs plus the
+     terminating stage's own ending outputs, so an outer chain or caller sees
+     every artifact produced along the path).
+
+9. **Ordered chains (`stages`) and eager flattening (Slice 2).**
+   - An ordered chain recipe declares `name`, optional `description`, `cost`,
+     and `outline`, and `stages` (at least two stages) in `bundle.json`,
+     parsed strictly (`parse_strict`, `deny_unknown_fields`); mixing `stages`
+     with `policy`, `seats`, or `extends` is refused fail-closed.
+   - Each stage entry is `{ "id", "recipe", "crew"?, "continue_on"? }`:
+     - `id` matches `NAME_GRAMMAR` (`^[a-z][a-z0-9-]*$`) and is unique within
+       the chain;
+     - `recipe` resolves from the recipe library under the same shelf and
+       containment rules as `extends`, refusing missing recipes, escapes
+       outside the library, cycles, and nesting deeper than 8;
+     - `continue_on` names the predecessor's non-`stop` ending that transitions
+       into the successor's initial phase (default `"done"`; forbidden on the
+       final stage; `"stop"` is always forbidden as `continue_on` so hard stops
+       halt the entire chain and never bypass a protected phase);
+     - optional `crew` binds a named crew or explicit crew path onto that
+       stage's local seat addresses.
+   - At every adjacent joint `stage[i-1] -> stage[i]`, compile-time verification
+     checks that `continue_on` names a declared ending of `stage[i-1]` and that
+     every item in `stage[i].outline.needs` is produced by the immediate
+     predecessor's `stage[i-1].outline.endings[continue_on].outputs` (not by
+     transitively borrowing outputs from earlier stages). Keeping joints
+     immediate-predecessor local ensures every stage's `outline` stays
+     self-contained — a stage that carries an earlier artifact onward declares
+     it in its own `continue_on` ending's `outputs` — whereas the chain's own
+     resolved `outline` (ruling 8) accumulates outputs along each path to its
+     terminals for outer callers. Any missing ending or unsatisfied need refuses
+     fail-closed before any journal row is written or any seat spawns.
+   - All stages flatten eagerly into one deterministic `Bundle`: stage phases,
+     rule IDs, `visits_<phase>` predicates, seats, sites, hands, drivers,
+     agents, dialect prompts, and protected phases are namespaced by
+     `<stage_id>__<name>`, non-final `continue_on` transitions are rewired to
+     the successor's namespaced initial phase, `"stop"` from any stage routes
+     to the chain's `"stop"` terminal, and non-`stop` uncontinued terminals of
+     earlier stages remain `<stage_id>__<terminal>`.
+   - Every recipe invariant runs on every resolved stage AND on the flattened
+     machine: protected review phases (decision 0005) are enforced on every
+     stage (both structurally at compile time and at run time via per-stage
+     protected-phase tracking), along with model-pinning (decision 0031),
+     trust tiers (decision 0021), secret bindings (decisions 0012 and 0036),
+     boundaries (decisions 0043 and 0046), capability authority (decision
+     0065), and Decision 0050 table completeness.
+   - **Per-stage strategy isolation.** In an ordered chain, each stage's
+     `triage` ruling (recorded per flattened triage phase in
+     `RunState::phase_strategies`, while `RunState::strategy` keeps the latest
+     ruling run-wide for summary display) scopes strictly to phases within that
+     same stage — queried via `RunState::strategy_for(phase)` for both policy
+     `computed_inputs` and every runtime seat `select` body/gate selection
+     (phase entry, `phase/entered` case reporting, seat input, dispatch,
+     carry, cool-down probes and cap refusals, word binding, and protected
+     verdict observation). A stage that has not yet passed its own `triage`
+     ruling — or has no `triage` office at all — evaluates with
+     `strategy = None` (dispatching `default` when declared, or parking with
+     `SELECT-NO-DEFAULT` when none is declared), never inheriting an earlier
+     stage's strategy. Standalone recipes (`stage_index.is_empty()`) keep the
+     run-wide `RunState::strategy` lookup unchanged.
+   - Top-level `--crew` and `--seat` overrides passed to a chain target the
+     flattened namespaced seat addresses (`<stage_id>__<seat>`) with strictly
+     linear precedence (`stage recipe < stage extends < stage.crew < top-level
+     --crew < top-level --seat`), refusing unknown or unprefixed targets
+     fail-closed.
+
+10. **Chain manifest pinning, `resume` drift refusal, and visibility (Slice 2).**
+    - A compiled chain bundle pins `manifest["chain"]` recording its resolved
+      `outline` and ordered `stages` list — each stage's `id`, `recipe`,
+      `base_recipe_digest`, `stage_digest`, optional `continue_on`, optional
+      `crew_name` and `crew_digest`, namespaced `phases`, and namespaced
+      `protected_phases`.
+    - Non-chain bundles omit `manifest["chain"]` completely, preserving 100%
+      byte-identical manifests, digests, and `run-manifest/v14` compatibility.
+    - `brokkr resume` verifies the compiled chain manifest against the pinned
+      manifest and refuses any stage recipe, stage crew, stage order, outline,
+      or top-level crew drift via `EngineError::ManifestMismatch` naming the
+      chain difference.
+    - One pure derivation in `brokkr-core::chain` reads `manifest["chain"]`
+      from `run/started` into `brokkr-view::ChainView` on `RunView` and renders
+      the chain line in `brokkr runs inspect`, leaving standalone runs
+      unchanged.
+
 ## Consequences
 
 - Operators can run any existing recipe under named crews or ad-hoc per-seat
@@ -171,5 +276,8 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
   compiles, manifests, digests, and run readouts remain byte-identical.
 - Every gate, model-pin, trust-tier, boundary, and capability refusal
   enforces its invariants on the crew-resolved seats before launch.
-- Slices 2, 3, and 4 build on the same "lazy until launch, eager from launch
-  on" foundation and typed compilation seam established here.
+- Operators can compose multi-stage delivery pipelines (including nested
+  chains) with compile-time outline verification, per-stage crews, and
+  one pinned flat manifest.
+- Slices 3 and 4 build on the same "lazy until launch, eager from launch
+  on" foundation and typed outline/compilation seam established here.

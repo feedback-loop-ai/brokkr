@@ -539,6 +539,8 @@ fn severity_of(name: &str, value: Option<&Value>) -> Result<Option<usize>, Unrea
     }
 }
 pub mod audit;
+mod chain;
+pub use chain::{stage_prefixed, ChainStageMachine, STAGE_SEPARATOR};
 mod conditions;
 mod direction;
 pub use direction::Direction;

@@ -38,6 +38,8 @@ macro_rules! uncompiled_sequence_step {
 mod aggregate;
 mod assemble;
 mod capability_record;
+pub mod chain;
+pub use chain::ChainError;
 mod charters;
 pub mod compose;
 pub mod crew;
@@ -159,7 +161,16 @@ pub enum CompileError {
     /// A crew binding refusal (decision 0136, Slice 1).
     #[error("bundle: {0}")]
     Crew(#[from] crew::CrewError),
+    /// A recipe outline or ordered chain refusal (decision 0136, Slice 2).
+    #[error("bundle: {0}")]
+    Chain(Box<chain::ChainError>),
 }
+impl From<chain::ChainError> for CompileError {
+    fn from(error: chain::ChainError) -> Self {
+        CompileError::Chain(Box::new(error))
+    }
+}
+
 /// How [`CompileError::Capability`] renders.
 fn capability_line(reason: &str) -> String {
     brokkr_protocol::native_controls::bounded_line(&format!("bundle: {reason}"))
@@ -594,16 +605,7 @@ impl CharterPin {
     fn named(&self, bundle: &Bundle) -> Option<(String, String)> {
         match &self.owner {
             CharterOwner::Layer { dir, key } => {
-                let name = match dir == &bundle.dir {
-                    true => &bundle.name,
-                    false => {
-                        &bundle
-                            .chain
-                            .iter()
-                            .find(|ancestor| &ancestor.dir == dir)?
-                            .name
-                    }
-                };
+                let name = compose::layer_name(bundle, dir)?;
                 Some((format!("layer '{name}'"), key.clone()))
             }
             CharterOwner::Library { agent, .. } => Some((
@@ -702,6 +704,14 @@ pub struct Bundle {
     pub charters: CharterPins,
     /// The phase every path to a non-stop terminal must traverse.
     pub protected_phase: String,
+    /// Every protected phase enforced across standalone or chain stages.
+    pub protected_phases: Vec<String>,
+    /// Resolved typed recipe outline (decision 0136, Slice 2).
+    pub outline: brokkr_core::chain::RecipeOutline,
+    /// Flattened chain runtime state (default/empty for standalone recipes).
+    pub chain_state: chain::ChainState,
+    /// Typed crew manifest record when a crew was bound to this bundle.
+    pub crew_record: Option<brokkr_core::crew::CrewManifestRecord>,
     /// Dialect-owned prose, resolved once at compile time and keyed by the
     /// phase whose office receives it. Review is supplied only to the
     /// spec-compliance member by the engine.
@@ -811,7 +821,7 @@ pub(in crate::bundle) struct CompileRealm<'a> {
     pub(in crate::bundle) name: Option<&'a str>,
     pub(in crate::bundle) dialect: Option<&'a Dialect>,
     pub(in crate::bundle) law: RealmLaw,
-    pub(in crate::bundle) crew: Option<&'a crew::CrewRequest>,
+    pub(in crate::bundle) crew: Option<crew::CrewInput<'a>>,
 }
 
 impl Bundle {
@@ -1015,14 +1025,15 @@ impl Bundle {
         let description = assemble::config_text(config, "description");
         let cost = assemble::config_text(config, "cost");
         let table = phases::table(&resolved, realm_name, dialect)?;
+        let outline = chain::outline::resolve_standalone_outline(&name, config, &table.machine)?;
         let authority = authority.with_minimum(table.declared_minimum);
         let wrapped_verify = assemble::wrapped_verify(table.uses_dialect, dialect);
         let charters = Charters::default();
         let roots = (library_root, adapters_root);
         let crew = crew
-            .filter(|req| !req.is_empty())
-            .map(|req| crew::ResolvedCrew::load(req, &crew::crews_dir_for(library_root), workdir))
-            .transpose()?;
+            .map(|input| input.into_resolved(&crew::crews_dir_for(library_root), workdir))
+            .transpose()?
+            .flatten();
         let at = (&authority, &resolved, engine, &charters);
         let mut seated = survey::seat(at, roots, (dialect, law), &table, workdir, crew)?;
         let compile = &mut survey::Refusals::Compile;
@@ -1075,9 +1086,7 @@ impl Bundle {
         )?;
         let folder = resolved.pin_folder(&mut manifest);
         resolved.check_leaf(manifest["files"].as_object().expect("manifest files"))?;
-        if let Some(crew) = &crew {
-            crew::bind::pin_crew_manifest(crew, &mut manifest);
-        }
+        let crew_record = crew::bind::pin_crew_manifest(crew.as_ref(), &mut manifest);
         let charters = assemble::charter_pins(&sites);
         Ok(Bundle {
             declared_kinds,
@@ -1098,9 +1107,19 @@ impl Bundle {
             machine,
             seats,
             manifest,
+            protected_phases: vec![protected_phase.clone()],
             protected_phase,
+            outline,
+            chain_state: chain::ChainState::default(),
+            crew_record,
             dialect_prompts,
         })
+    }
+
+    /// Returns `true` when `phase` is a protected review phase of this bundle
+    /// or of any stage in a flattened chain (decision 0005; decision 0136).
+    pub(crate) fn is_protected_phase(&self, phase: &str) -> bool {
+        self.protected_phases.iter().any(|p| p == phase)
     }
 
     pub fn manifest_digest(&self) -> String {
@@ -3905,10 +3924,13 @@ fn fault_kind(fault: &InputFault) -> &'static str {
 /// Paths come from compile's canonical roots and expanded script token;
 /// component comparisons never reinterpret a literal filename byte.
 pub(crate) fn layer_drift(bundle: &Bundle, directory: &Path) -> Option<(String, String)> {
-    let (layer, name, pinned) = compose::pinned_layer(bundle, directory)?;
+    let (layer, name, pinned) = match compose::pinned_layer(bundle, directory) {
+        Ok(pinned) => pinned,
+        Err(unpinned) => return Some(unpinned),
+    };
     let current = match walk_files(layer, directory, &BTreeMap::new()) {
         Ok(files) => files,
-        Err(error) => return Some((name.clone(), error.to_string())),
+        Err(error) => return Some((name.to_string(), error.to_string())),
     };
     let relative = directory
         .strip_prefix(layer)
@@ -3919,14 +3941,14 @@ pub(crate) fn layer_drift(bundle: &Bundle, directory: &Path) -> Option<(String, 
     for (key, digest) in pinned_files {
         match current.get(key) {
             Some(now) if now == digest => {}
-            Some(_) => return Some((name.clone(), format!("changed: {key}"))),
-            None => return Some((name.clone(), format!("missing: {key}"))),
+            Some(_) => return Some((name.to_string(), format!("changed: {key}"))),
+            None => return Some((name.to_string(), format!("missing: {key}"))),
         }
     }
     current
         .keys()
         .find(|key| !pinned.contains_key(*key))
-        .map(|key| (name.clone(), format!("added: {key}")))
+        .map(|key| (name.to_string(), format!("added: {key}")))
 }
 
 /// Decision 0043: record one site's hands — the agent's when the site

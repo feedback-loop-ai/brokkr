@@ -156,6 +156,56 @@ impl ResolvedCrew {
             bindings: self.resolved_records.clone(),
         }
     }
+
+    /// Construct a [`ResolvedCrew`] from already-loaded parts (used when
+    /// merging a chain stage's declared crew with top-level overrides).
+    pub(in crate::bundle) fn from_parts(
+        name: Option<String>,
+        source: Option<CrewFileOrigin>,
+        bindings: BTreeMap<String, ResolvedSeatBinding>,
+    ) -> Self {
+        Self {
+            name,
+            source,
+            bindings,
+            resolved_records: BTreeMap::new(),
+            known_sites: Vec::new(),
+        }
+    }
+
+    pub(in crate::bundle) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(in crate::bundle) fn source(&self) -> Option<&CrewFileOrigin> {
+        self.source.as_ref()
+    }
+
+    pub(in crate::bundle) fn bindings(&self) -> &BTreeMap<String, ResolvedSeatBinding> {
+        &self.bindings
+    }
+}
+
+/// Either a raw CLI/launch [`CrewRequest`] or an already-loaded [`ResolvedCrew`]
+/// (e.g., a chain stage's merged crew, decision 0136 Slice 2).
+pub(in crate::bundle) enum CrewInput<'a> {
+    Request(&'a CrewRequest),
+    Resolved(ResolvedCrew),
+}
+
+impl CrewInput<'_> {
+    pub(in crate::bundle) fn into_resolved(
+        self,
+        crews_dir: &Path,
+        workdir: &Path,
+    ) -> Result<Option<ResolvedCrew>, CrewError> {
+        match self {
+            CrewInput::Request(req) if req.is_empty() => Ok(None),
+            CrewInput::Request(req) => ResolvedCrew::load(req, crews_dir, workdir).map(Some),
+            CrewInput::Resolved(resolved) if resolved.bindings.is_empty() => Ok(None),
+            CrewInput::Resolved(resolved) => Ok(Some(resolved)),
+        }
+    }
 }
 
 struct LoadedCrewFile {

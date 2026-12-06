@@ -569,7 +569,7 @@ fn the_terminals_producer_is_read_from_the_compiled_body() {
         (&unselected, None, "clean", Err(Unselected)),
     ];
     for (seat, step, word, want) in cases {
-        let producer = Producer::of(seat, &ended(step), Some(word));
+        let producer = Producer::of("review", seat, &ended(step), Some(word));
         assert_eq!(producer, want, "{step:?} {word}");
     }
 }
@@ -953,7 +953,7 @@ fn only_a_compiled_hard_ending_before_every_gate_is_a_stop() {
     for (seat, step, word, want) in cases {
         let mut state = crate::engine::tests::state(Some("review"), Cursor::RequestEffect);
         state.ending_step = Some(step.into());
-        let producer = Producer::of(seat, &state, Some(word));
+        let producer = Producer::of("review", seat, &state, Some(word));
         assert_eq!(producer, want, "{step} {word}");
     }
 }

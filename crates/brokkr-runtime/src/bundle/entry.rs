@@ -7,7 +7,7 @@ use brokkr_core::policy::{Direction, Machine, Rule};
 use thiserror::Error;
 
 use super::{bounded_site, Bundle, GateAssessment, SeatBody, StepBody, WorkSite};
-use crate::phase_name::{CHANGE_SOURCES, TRIAGE};
+use crate::phase_name::{change_source_phases, TRIAGE};
 use brokkr_core::policy::CHANGE;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -172,16 +172,23 @@ fn refusal(bundle: &Bundle, phase: &str) -> Option<EntryRefusal> {
 }
 
 fn protected(bundle: &Bundle, phase: &str) -> Option<EntryRefusal> {
-    let protected = &bundle.protected_phase;
-    if phase == protected {
-        return None;
-    }
-    super::phases::bypassing_terminal(&bundle.machine, phase, protected).map(|terminal| {
-        EntryRefusal::AvoidsProtected {
-            protected: protected.clone(),
-            terminal: terminal.into(),
+    let protected_phases: &[String] = match bundle.chain_state.index.get(phase) {
+        Some(stage) => &stage.protected_phases,
+        None => &bundle.protected_phases,
+    };
+    for protected in protected_phases {
+        if phase == protected {
+            continue;
         }
-    })
+        if let Some(terminal) = super::phases::bypassing_terminal(&bundle.machine, phase, protected)
+        {
+            return Some(EntryRefusal::AvoidsProtected {
+                protected: protected.clone(),
+                terminal: terminal.into(),
+            });
+        }
+    }
+    None
 }
 
 fn forward_work(bundle: &Bundle, phase: &str) -> Option<EntryRefusal> {
@@ -210,10 +217,15 @@ fn forward_work(bundle: &Bundle, phase: &str) -> Option<EntryRefusal> {
 }
 
 fn strategy(bundle: &Bundle, phase: &str) -> Option<EntryRefusal> {
-    if phase == TRIAGE {
+    if bundle.chain_state.index.is_office(phase, TRIAGE) {
         return None;
     }
-    let reached = walk(&bundle.machine, phase, |_| true, &[TRIAGE]);
+    let avoid: Vec<&str> = if bundle.chain_state.index.is_empty() {
+        vec![TRIAGE]
+    } else {
+        bundle.chain_state.index.phases_for_office(TRIAGE)
+    };
+    let reached = walk(&bundle.machine, phase, |_| true, &avoid);
     for (seat, rule) in &reached {
         if matches!(
             bundle.seats.get(*seat).map(|seat| &seat.body),
@@ -282,9 +294,14 @@ fn change(bundle: &Bundle, entry: &str) -> Option<EntryRefusal> {
             if !crate::engine::sequence::needs_change(execution) || (declares && step_index > 0) {
                 continue;
             }
+            let candidates = change_source_phases(&bundle.chain_state.index, phase);
             let sources: Vec<&str> = bundle.machine.phases[..index]
                 .iter()
-                .filter(|name| CHANGE_SOURCES.contains(&name.as_str()))
+                .filter(|name| {
+                    candidates
+                        .iter()
+                        .any(|candidate| candidate == name.as_str())
+                })
                 .filter(|name| {
                     bundle
                         .seats

@@ -5,6 +5,8 @@
 use std::path::Path;
 
 use brokkr_core::canonical::sha256_hex;
+use brokkr_core::chain::ChainManifestRecord;
+use brokkr_core::crew::CrewManifestRecord;
 use brokkr_core::realms::Boundary;
 use serde_json::Value;
 
@@ -233,8 +235,14 @@ pub(in crate::bundle) fn apply_seat_limits(
 /// from the already-walked `manifest` fields (whose `files` map already
 /// carries any pinned `@folder/<name>` digest) and attach `manifest["crew"]`
 /// when a crew is active (decision 0136 ruling 7).
-pub(in crate::bundle) fn pin_crew_manifest(crew: &ResolvedCrew, manifest: &mut Value) {
-    let base = serde_json::json!({
+/// Compute the structural base recipe digest from an assembled manifest
+/// (independent of bound launch crews). For chain manifests, includes each
+/// stage's base identity so nested base edits move the digest.
+pub(in crate::bundle) fn base_recipe_digest_of(
+    manifest: &Value,
+    chain: Option<&ChainManifestRecord>,
+) -> String {
+    let mut base = serde_json::json!({
         "engine": manifest["engine"],
         "event_schema": manifest["event_schema"],
         "database_schema": manifest["database_schema"],
@@ -242,10 +250,43 @@ pub(in crate::bundle) fn pin_crew_manifest(crew: &ResolvedCrew, manifest: &mut V
         "bundle_name": manifest["bundle_name"],
         "files": manifest["files"],
     });
-    let base_recipe_digest = sha256_hex(&base);
-    let pin = crew.pin(base_recipe_digest);
-    manifest["crew"] = serde_json::to_value(pin).expect("crew manifest record serializes");
+    if let Some(chain) = chain {
+        let stages: Vec<Value> = chain
+            .stages
+            .iter()
+            .map(|stage| {
+                serde_json::json!({
+                    "id": stage.id,
+                    "recipe": stage.recipe,
+                    "base_recipe_digest": stage.base_recipe_digest,
+                    "continue_on": stage.continue_on,
+                })
+            })
+            .collect();
+        base["chain_base"] = serde_json::json!({
+            "stages": stages,
+            "outline": chain.outline,
+        });
+    }
+    sha256_hex(&base)
 }
+
+pub(in crate::bundle) fn pin_crew_manifest(
+    crew: Option<&ResolvedCrew>,
+    manifest: &mut Value,
+) -> Option<CrewManifestRecord> {
+    let crew = crew?;
+    let base_recipe_digest = base_recipe_digest_of(manifest, None);
+    let pin = crew.pin(base_recipe_digest);
+    manifest["crew"] = serde_json::to_value(&pin).expect("crew manifest record serializes");
+    Some(pin)
+}
+
+type RealmArgs<'a> = (
+    Option<&'a str>,
+    Option<&'a crate::dialect::Dialect>,
+    crate::bundle::RealmLaw,
+);
 
 impl crate::bundle::Bundle {
     /// Compile a bundle with an optional launch crew request (decision 0136).
@@ -278,15 +319,10 @@ impl crate::bundle::Bundle {
         engine: &crate::argv::Executable,
         (dir, shelves): (&Path, &crate::places::Shelves),
         roots: (&Path, &Path),
-        (realm_name, dialect, law): (
-            Option<&str>,
-            Option<&crate::dialect::Dialect>,
-            crate::bundle::RealmLaw,
-        ),
+        realm: RealmArgs<'_>,
         capabilities: &crate::capabilities::CapabilityContext,
         (workdir, crew): (&Path, Option<&super::CrewRequest>),
     ) -> Result<Self, CompileError> {
-        let (dir, resolved) = crate::bundle::survey::composed(dir, shelves)?;
         // The run's working directory, canonical once here so a declared
         // route overlay's `--patch` value is spelled relative to the same
         // tree the driver resolves it in. An uncanonicalizable directory
@@ -295,6 +331,32 @@ impl crate::bundle::Bundle {
         let workdir = workdir
             .canonicalize()
             .unwrap_or_else(|_| workdir.to_path_buf());
+        let crew_input = crew.map(super::CrewInput::Request);
+        crate::bundle::chain::compile_entry(
+            engine,
+            (dir, shelves),
+            roots,
+            realm,
+            capabilities,
+            (&workdir, crew_input),
+            &[],
+        )
+    }
+
+    pub(in crate::bundle) fn compile_standalone(
+        engine: &crate::argv::Executable,
+        (dir, shelves, leaf_read): (
+            &Path,
+            &crate::places::Shelves,
+            Result<crate::bundle::BoundInput, crate::bundle::InputFault>,
+        ),
+        roots: (&Path, &Path),
+        (realm_name, dialect, law): RealmArgs<'_>,
+        capabilities: &crate::capabilities::CapabilityContext,
+        (workdir, crew): (&Path, Option<super::CrewInput<'_>>),
+    ) -> Result<Self, CompileError> {
+        let resolved =
+            crate::bundle::compose::resolve_unsealed_with_leaf(dir, shelves, Some(leaf_read))?;
         let note = resolved.chain_note();
         let realm = crate::bundle::CompileRealm {
             name: realm_name,
@@ -304,8 +366,8 @@ impl crate::bundle::Bundle {
         };
         // A composed bundle's failure is wrapped ONCE with the chain: a
         // capability keeps its raw words, a policy refusal its type. A
-        // folder or crew refusal rises as the resolver's do, unwrapped.
-        Self::assemble(&dir, resolved, roots, engine, realm, capabilities, &workdir).map_err(
+        // folder, crew, or chain refusal rises unwrapped.
+        Self::assemble(dir, resolved, roots, engine, realm, capabilities, workdir).map_err(
             |error| match (note, error) {
                 (Some(note), CompileError::Capability(reason)) => {
                     CompileError::Capability(format!("bundle: {reason} ({note})"))
@@ -315,6 +377,7 @@ impl crate::bundle::Bundle {
                 }
                 (_, error @ CompileError::Folder(_))
                 | (_, error @ CompileError::Crew(_))
+                | (_, error @ CompileError::Chain(_))
                 | (None, error) => error,
                 (Some(note), error) => CompileError::Invalid(format!("{error} ({note})")),
             },

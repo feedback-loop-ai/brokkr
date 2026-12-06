@@ -257,6 +257,10 @@ pub enum Malformed {
         choices = super::inputs::choice_conditions()
     )]
     UnknownCondition { rule: String, key: String },
+    #[error("ordered chain requires at least 2 stages, got {count}")]
+    ChainTooFewStages { count: usize },
+    #[error("chain terminal '{terminal}' collides across stages")]
+    ChainTerminalCollision { terminal: String },
 }
 
 /// Why the machine refuses to rule (law 0001): the phase is not the

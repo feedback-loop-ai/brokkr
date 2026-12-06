@@ -12,6 +12,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::chain::StageIndex;
 use crate::ending::{closing, Closing, Ending};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::fold::{RunState, Status};
@@ -124,6 +125,7 @@ pub(crate) struct Reading {
     terminal: Option<Option<i64>>,
     entered: Vec<String>,
     routes: Vec<Route>,
+    stages: StageIndex,
 }
 
 impl Reading {
@@ -138,6 +140,7 @@ impl Reading {
                     self.realm = started.manifest.realms.and_then(|pin| pin.realm);
                     self.recipe = started.manifest.bundle_name;
                 }
+                self.stages = StageIndex::of_started(payload);
             }
         }
         match event.event_type {
@@ -152,7 +155,9 @@ impl Reading {
 
     /// A ruling from review: where it sent the run.
     fn ruled(&mut self, payload: &Value) {
-        if field(payload, "from") != Some(ResidualPhase::Review.as_str()) {
+        if field(payload, "from").map(|from| self.stages.local_phase(from))
+            != Some(ResidualPhase::Review.as_str())
+        {
             return;
         }
         self.routes.push(match field(payload, "next") {
@@ -177,7 +182,14 @@ impl Reading {
                 hard_stop: hard_stop(state),
             }),
             implement_visits: state
-                .and_then(|state| state.visits.get(IMPLEMENT_PHASE).copied())
+                .map(|state| {
+                    state
+                        .visits
+                        .iter()
+                        .filter(|(phase, _)| state.stage_index.is_office(phase, IMPLEMENT_PHASE))
+                        .map(|(_, count)| *count)
+                        .sum()
+                })
                 .unwrap_or(0),
             review_first: self.routes.first() == Some(&Route::Back),
             review_second: self.routes.get(1) == Some(&Route::On),

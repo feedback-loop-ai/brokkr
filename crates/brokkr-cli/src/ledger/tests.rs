@@ -431,3 +431,123 @@ fn a_repaired_ledgers_late_evidence_is_never_delivered() {
     assert_eq!(repaired, terminal, "the ledger is the terminal cut's");
     assert!(!repaired.contains("late notes"), "{repaired}");
 }
+
+fn ledger_events_with_stages(
+    chain_record: Option<&brokkr_core::chain::ChainManifestRecord>,
+    phases: (&str, &str, &str, &str),
+) -> Vec<EventEnvelope> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    store
+        .create_run("run-1", "chained delivery", "bundle", &json!({}))
+        .unwrap();
+    let mut manifest = json!({"bundle_name": "demo"});
+    if let Some(chain) = chain_record {
+        manifest["chain"] = json!(chain);
+    }
+    let rows = [
+        (
+            EventType::RunStarted,
+            json!({"feature": "chained delivery", "manifest": manifest}),
+        ),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e1", "phase": phases.0, "seat": phases.0}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e1", "attempt_id": "a1"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id": "e1", "result": {"result": "pass", "notes": "stage a green"}}),
+        ),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e2", "phase": phases.1, "seat": phases.1}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e2", "attempt_id": "a2"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id": "e2", "result": {"result": "clean", "notes": "stage a ok"}}),
+        ),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e3", "phase": phases.2, "seat": phases.2}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e3", "attempt_id": "a3"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id": "e3", "result": {"result": "fail", "notes": "stage b red"}}),
+        ),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e4", "phase": phases.3, "seat": phases.3}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e4", "attempt_id": "a4"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id": "e4", "result": {"result": "residual", "notes": "stage b finding"}}),
+        ),
+        (EventType::RunCompleted, json!({"terminal_phase": "done"})),
+    ];
+    for (kind, payload) in rows {
+        store
+            .append_next("run-1", kind, payload, None, None)
+            .unwrap();
+    }
+    store.load("run-1").unwrap()
+}
+
+#[test]
+fn ledger_collects_stage_local_verify_and_review_results_for_chains_only() {
+    let chain_record: brokkr_core::chain::ChainManifestRecord = serde_json::from_value(json!({
+        "stages": [
+            {"id": "a", "recipe": "r1", "base_recipe_digest": "a".repeat(64), "stage_digest": "b".repeat(64),
+             "continue_on": "done", "phases": ["a__verify", "a__review"], "protected_phases": ["a__review"]},
+            {"id": "b", "recipe": "r2", "base_recipe_digest": "c".repeat(64), "stage_digest": "d".repeat(64),
+             "phases": ["b__verify", "b__review"], "protected_phases": ["b__review"]}
+        ],
+        "outline": {}
+    }))
+    .unwrap();
+    let phases = ("a__verify", "a__review", "b__verify", "b__review");
+
+    let chained = render(
+        "run-1",
+        ledger_events_with_stages(Some(&chain_record), phases),
+        Path::new("/not/a/repository"),
+    )
+    .unwrap();
+    assert!(chained.contains("- **pass** — stage a green"), "{chained}");
+    assert!(chained.contains("- **fail** — stage b red"), "{chained}");
+    assert!(chained.contains("- **clean** — stage a ok"), "{chained}");
+    assert!(
+        chained.contains("- **residual** — stage b finding"),
+        "{chained}"
+    );
+
+    let standalone = render(
+        "run-1",
+        ledger_events_with_stages(None, phases),
+        Path::new("/not/a/repository"),
+    )
+    .unwrap();
+    assert!(
+        standalone.contains("No verify result is recorded."),
+        "{standalone}"
+    );
+    assert!(
+        standalone.contains("No review result is recorded."),
+        "{standalone}"
+    );
+}

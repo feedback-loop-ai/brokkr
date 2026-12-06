@@ -18,6 +18,7 @@ mod load;
 mod parse;
 
 pub(crate) use load::{crews_dir_for, manifest_diff, ResolvedCrew};
+pub(in crate::bundle) use load::{CrewInput, ResolvedSeatBinding};
 
 /// Default crews library directory name, sibling to `agents/` and `adapters/`.
 pub const DEFAULT_CREWS_DIR: &str = "crews";

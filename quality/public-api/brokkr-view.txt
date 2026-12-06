@@ -390,6 +390,9 @@ pub struct brokkr_view::Cell
 pub brokkr_view::Cell::absent: bool
 pub brokkr_view::Cell::note: core::option::Option<alloc::string::String>
 pub brokkr_view::Cell::text: alloc::string::String
+pub struct brokkr_view::ChainView
+pub brokkr_view::ChainView::label: alloc::string::String
+pub brokkr_view::ChainView::record: brokkr_core::chain::ChainManifestRecord
 pub struct brokkr_view::CheckpointRow
 pub brokkr_view::CheckpointRow::capability_call: brokkr_view::capability_calls::CallEvidence
 pub brokkr_view::CheckpointRow::effort: brokkr_view::Cell
@@ -767,6 +770,7 @@ impl brokkr_view::RunRow
 pub fn brokkr_view::RunRow::with_waits(self, brokkr_view::Waits) -> Self
 pub struct brokkr_view::RunView
 pub brokkr_view::RunView::boundary: brokkr_view::RunBoundary
+pub brokkr_view::RunView::chain: core::option::Option<brokkr_view::ChainView>
 pub brokkr_view::RunView::clarify: core::option::Option<brokkr_view::Clarify>
 pub brokkr_view::RunView::commands: alloc::vec::Vec<brokkr_view::Offered>
 pub brokkr_view::RunView::crew: core::option::Option<brokkr_view::CrewView>

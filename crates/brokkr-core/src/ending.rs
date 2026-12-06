@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::chain::StageIndex;
 use crate::decision::Decision;
 use crate::envelope::{EventEnvelope, EventType};
 use crate::fold::{OperatorCommand, RunState, Status};
@@ -474,12 +475,17 @@ pub(crate) struct Reading {
     classified: Option<Ended>,
     /// Whether a readable `classify` came before the latest one.
     reclassified: bool,
+    stages: StageIndex,
 }
 
 impl Reading {
     /// The reading carried over `event`, the run's next.
     pub(crate) fn note(&mut self, event: &EventEnvelope) {
         let payload = &event.payload;
+        if event.event_type == EventType::RunStarted {
+            self.stages = StageIndex::of_started(payload);
+            return;
+        }
         let command_id = payload.get("command_id").and_then(Value::as_str);
         if event.event_type == EventType::OperatorCommanded {
             let command = payload.get("command").and_then(Value::as_str);
@@ -506,7 +512,9 @@ impl Reading {
         let Ok(decision) = Decision::deserialize(&event.payload) else {
             return;
         };
-        if ResidualPhase::named(&decision.from) == Some(ResidualPhase::Review) {
+        if ResidualPhase::named(self.stages.local_phase(&decision.from))
+            == Some(ResidualPhase::Review)
+        {
             self.last_review = decision.severity.present().copied();
         }
     }
@@ -557,7 +565,7 @@ impl Reading {
         let ruling = state.last_decision.as_ref();
         let ending = match state.phase.as_deref() == Some(STOP) {
             true => ruling.map_or(Ending::Unclassified, |it| {
-                Ending::ruled(&it.from, &it.result)
+                Ending::ruled(state.stage_index.local_phase(&it.from), &it.result)
             }),
             false => Ending::Unclassified,
         };
@@ -589,7 +597,10 @@ pub fn ended(events: &[EventEnvelope], state: &RunState) -> Option<Ended> {
 /// rulings and operator commands and acceptances, which are all the
 /// reading reads.
 pub fn closing(events: &[EventEnvelope], state: &RunState) -> Option<Closing> {
-    let mut reading = Reading::default();
+    let mut reading = Reading {
+        stages: state.stage_index.clone(),
+        ..Reading::default()
+    };
     for event in crate::summary::live(events, Some(state)) {
         reading.note(event);
     }
