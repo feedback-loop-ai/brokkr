@@ -14,7 +14,8 @@ use serde_json::Value;
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
 use crate::seat::meter::{
-    has_cache_write_tiers, is_finishing_step, is_session_started, is_turn_step, settles_cache_tiers,
+    has_cache_write_tiers, is_finishing_step, is_session_started, is_settling_finishing_step,
+    is_turn_step, settles_cache_tiers,
 };
 use crate::seat::{enforce_cache_write_tiers, reported_cost, TokenUsage};
 
@@ -450,8 +451,7 @@ impl EffectAccounting {
             if USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some()) {
                 let mut usage = Usage::default();
                 usage.add_record(checkpoint);
-                let settles =
-                    step.is_some_and(|step| step.starts_with("claude-")) && usage.output.is_some();
+                let settles = is_settling_finishing_step(step) && usage.output.is_some();
                 let member = attempt.members.entry(member_key.clone()).or_default();
                 member.finishing_usage = usage;
                 member.finishing_settles = settles;

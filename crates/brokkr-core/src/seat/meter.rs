@@ -21,6 +21,14 @@ pub(crate) fn is_finishing_step(step: Option<&str>) -> bool {
     step.is_some_and(|step| step.ends_with("-session-finished"))
 }
 
+/// Whether `step` is a settling Claude finishing session checkpoint
+/// (`claude-code-` or `claude-lanetally-session-finished`): the driver's own
+/// step, the one mark a journal already written bears, shared by [`Meter::of`]
+/// and `seat_costs` (decision 0071 ruling 5; decision 0075 ruling 1).
+pub(crate) fn is_settling_finishing_step(step: Option<&str>) -> bool {
+    is_finishing_step(step) && step.is_some_and(|step| step.starts_with("claude-"))
+}
+
 /// Whether `step` is a session-opening checkpoint (`session-started`): the one
 /// home shared by [`Meter::of`], seat rows, and `seat_costs` (decision 0071
 /// ruling 5).
@@ -201,19 +209,15 @@ impl Meter {
     pub fn of(checkpoint: &Value) -> Meter {
         let step = checkpoint.get("step").and_then(Value::as_str);
         let turn = is_turn_step(step);
-        let finishing = is_finishing_step(step);
         // `session-started` never meters tokens, while turn, finishing, and
         // legacy custom checkpoints (e.g. `usage-reported`) preserve their
         // recorded token usage (decision 0071 rulings 5 and 7).
         let usage = (!is_session_started(step))
             .then(|| token_usage(std::iter::once(checkpoint)))
             .flatten();
-        // `claude-code-` and `claude-lanetally-session-finished`: the
-        // driver's own step, the one mark a journal already written bears.
-        let claude = step.is_some_and(|step| step.starts_with("claude-")) && finishing;
         Meter {
             turn,
-            settles: claude
+            settles: is_settling_finishing_step(step)
                 && usage
                     .as_ref()
                     .is_some_and(|usage| usage.output_tokens.is_some()),

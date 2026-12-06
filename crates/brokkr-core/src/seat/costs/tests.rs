@@ -864,6 +864,51 @@ fn non_finishing_transcript_checkpoint_does_not_suppress_result_model_usage_fall
     );
 }
 
+#[test]
+fn non_claude_finishing_step_does_not_settle_cache_write_tiers() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-codex", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-codex", "attempt_id": "att-1"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-codex",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "turn-completed",
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "cache_write_tokens": 40
+                }
+            }),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-codex",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "codex-session-finished",
+                    "output_tokens": 20,
+                    "cache_write_tokens": 40,
+                    "cache_write_5m_tokens": 40
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let seat = &costs["implement"];
+    assert_eq!(seat["cache_write_tokens"], 40);
+    assert!(seat.get("cache_write_5m_tokens").is_none());
+    assert!(seat.get("cache_write_1h_tokens").is_none());
+}
+
 fn assert_usage_totals(seat: &Value, expected: (u64, u64, u64, u64, u64)) {
     let (input, output, write, write_5m, write_1h) = expected;
     assert_eq!(seat["input_tokens"], input);
