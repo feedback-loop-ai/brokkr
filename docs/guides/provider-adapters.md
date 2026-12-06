@@ -679,7 +679,13 @@ server; and the gate as `<HOME>/.gemini/config/hooks.json`. Every other
 top-level entry
 of the operator's HOME is linked in by name, except `.gemini` and
 `.agents`, so a command the seat runs still finds `~/.cargo`, `~/.rustup`
-and its git identity. An entry whose name is not UTF-8 is skipped.
+and its git identity. An entry whose name is not UTF-8 is skipped. Both
+the temporary root and a non-empty `HOME` must be absolute paths: a
+relative temporary directory or relative `HOME` refuses the launch before
+any link is written or kept conversation is touched, naming which root is
+relative without printing its path (an unset or empty `HOME` still refuses
+as signed out, and an absolute root is used as given without resolving
+symbolic links).
 
 **A workspace that carries agy's configuration is refused.** Agy starts
 the servers and plugins of a workspace's `.agents/` and runs its hooks in
@@ -720,7 +726,9 @@ decision [0124](../decisions/0124-an-agy-seat-never-starts-agy-s-self-updater.md
 
 A path the check cannot read refuses, naming it. A working directory that
 cannot be resolved refuses, named as the seat gave it, and one that
-resolves to a path that is not UTF-8 refuses, naming it escaped.
+resolves to a path that is not UTF-8 refuses without naming the path,
+because an escaped path would no longer match a bound value standing in
+it.
 
 **The gate.** Agy's native web search runs with no rule, and no rule
 stops it. One `PreToolUse` hook in the engine's HOME does, on every tool,

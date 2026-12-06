@@ -55,6 +55,19 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Fixed
 
+- Antigravity CLI (`brokkr driver agy`) now settles its temporary directory and
+  `HOME` once at the driver's edge and masks its signed-out stderr notice
+  ([#1325](https://github.com/feedback-loop-ai/brokkr/issues/1325)): an
+  operator whose environment supplies a relative `HOME` or a relative temporary
+  directory now sees the launch refused before any symbolic link is written,
+  any kept conversation is touched, or the CLI is started, with a typed refusal
+  naming which root is relative and withholding the path value; unset or empty
+  `HOME` still refuses as signed out, and absolute roots (including those
+  containing symbolic links) are passed down unchanged. On a signed-out turn,
+  the withheld sign-in notice now passes through the seat's secret mask (alone
+  or beside a keep notice), so a bound value matching a word of the notice is
+  never printed in clear while the signed-out verdict still reads the unmasked
+  output.
 - Antigravity CLI (`brokkr driver agy`) keeper and restorer cleanup on two
   failure paths now reports errors and leaves no empty staging file
   ([#1432](https://github.com/feedback-loop-ai/brokkr/issues/1432)): when

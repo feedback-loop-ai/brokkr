@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use super::fold::Failed;
+use super::roots::DriverRoot;
 use crate::adapters::mcp::McpRefusal;
 use crate::adapters::spawn::{ConcludeError, Unstarted};
 use crate::adapters::stream_turn::PLAIN_ID_LIMIT;
@@ -103,6 +104,15 @@ pub(crate) enum LaunchError {
         .1
     )]
     Unread(PathBuf, #[source] std::io::Error),
+    /// A root read from the driver's environment (`HOME` or the temporary
+    /// directory) is relative. Nothing of the path is named: an environment
+    /// value may not be UTF-8, and lossy rendering would carry a bound value
+    /// standing in it past the mask (#1325, #1200 V1).
+    #[error(
+        "refusing to invoke the agent CLI: the driver's {0} is a relative path; set an absolute \
+         path (#1325)"
+    )]
+    RelativeRoot(DriverRoot),
     #[error(
         "refusing to invoke the agent CLI: Antigravity CLI is signed out: run `agy` once and \
          sign in; the login is ~/.gemini/antigravity-cli/antigravity-oauth-token (#1200)"
