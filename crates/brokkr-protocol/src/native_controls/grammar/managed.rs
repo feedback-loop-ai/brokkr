@@ -4,15 +4,47 @@
 //! `mcp__cap-<capability>` (decision 0065 slice two, U9b1d; controller
 //! ruling R4 of 2026-11-01).
 
+/// Why a managed tool-list separator was refused (#353): only `','` is
+/// admitted, because Claude's own splitter also splits at a space outside
+/// parentheses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("is not the one separator a managed tool list is joined with, ','")]
+pub struct ManagedSeparatorRefusal;
+
 /// The separators a managed tool list may be joined with. A comma is what
 /// the shipped mappings declare; Claude's own splitter also splits at a
 /// space outside parentheses, so a space is not a separator the engine
 /// may join with.
-pub fn managed_separator(separator: &str) -> Result<char, &'static str> {
+pub fn managed_separator(separator: &str) -> Result<char, ManagedSeparatorRefusal> {
     match separator {
         "," => Ok(','),
-        _ => Err("is not the one separator a managed tool list is joined with, ','"),
+        _ => Err(ManagedSeparatorRefusal),
     }
+}
+
+/// Why a managed tool-list value was refused (#353): one variant per check,
+/// whose `Display` reproduces today's text byte for byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ManagedPatternRefusal {
+    /// A doubled, leading, or trailing separator produced an empty pattern.
+    #[error("joins an empty pattern: a doubled, leading or trailing separator")]
+    EmptyPattern,
+    /// A tool name is not a plain bounded identifier.
+    #[error(
+        "names a tool that is not a plain name of ASCII letters, digits and '_' \
+         leading with a letter, within 128 bytes"
+    )]
+    InvalidName,
+    /// A parenthesized specifier is malformed or over bounds.
+    #[error(
+        "carries a specifier that is not one parenthesized, nonempty run \
+         within 256 bytes without a parenthesis, comma, quote, backslash or \
+         control character"
+    )]
+    InvalidSpecifier,
+    /// More than 64 patterns were joined in one value.
+    #[error("joins more than 64 patterns")]
+    TooManyPatterns,
 }
 
 /// The bounds of a managed tool list.
@@ -21,8 +53,8 @@ const TOOL_NAME_MAX: usize = 128;
 const SPECIFIER_MAX: usize = 256;
 
 /// The patterns of one MANAGED tool-list value — a list the engine
-/// composes — or the fixed cause it is refused for (rebuild unit 10;
-/// design D6). The empty value is an explicit empty list, distinct from
+/// composes — or the typed refusal it is refused with (rebuild unit 10;
+/// design D6; #353). The empty value is an explicit empty list, distinct from
 /// no list. Otherwise the value is patterns joined by single commas, each
 /// a plain tool name ([`plain`]) optionally followed by one parenthesized
 /// specifier. The specifier may hold spaces, `:`, `*`, `/` and `.`, but no
@@ -31,41 +63,36 @@ const SPECIFIER_MAX: usize = 256;
 /// disagree. A wildcard never stands in a tool name, an empty pattern (a
 /// doubled, leading or trailing comma) refuses, and so does a space outside
 /// the parentheses. The cause never echoes the value.
-pub fn managed_patterns(value: &str) -> Result<Vec<&str>, &'static str> {
-    const EMPTY: &str = "joins an empty pattern: a doubled, leading or trailing separator";
-    const NAME: &str = "names a tool that is not a plain name of ASCII letters, digits and '_' \
-                        leading with a letter, within 128 bytes";
-    const SPECIFIER: &str = "carries a specifier that is not one parenthesized, nonempty run \
-                             within 256 bytes without a parenthesis, comma, quote, backslash or \
-                             control character";
-    const COUNT: &str = "joins more than 64 patterns";
+pub fn managed_patterns(value: &str) -> Result<Vec<&str>, ManagedPatternRefusal> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
     let patterns: Vec<&str> = value.split(',').collect();
     if patterns.len() > PATTERNS_MAX {
-        return Err(COUNT);
+        return Err(ManagedPatternRefusal::TooManyPatterns);
     }
     for pattern in &patterns {
         if pattern.is_empty() {
-            return Err(EMPTY);
+            return Err(ManagedPatternRefusal::EmptyPattern);
         }
         let (name, specifier) = match pattern.split_once('(') {
             Some((name, rest)) => (name, Some(rest)),
             None => (*pattern, None),
         };
         if !plain(name) {
-            return Err(NAME);
+            return Err(ManagedPatternRefusal::InvalidName);
         }
         if let Some(rest) = specifier {
-            let inner = rest.strip_suffix(')').ok_or(SPECIFIER)?;
+            let inner = rest
+                .strip_suffix(')')
+                .ok_or(ManagedPatternRefusal::InvalidSpecifier)?;
             if inner.is_empty()
                 || inner.len() > SPECIFIER_MAX
                 || inner
                     .chars()
                     .any(|c| matches!(c, '(' | ')' | ',' | '"' | '\'' | '\\') || c.is_control())
             {
-                return Err(SPECIFIER);
+                return Err(ManagedPatternRefusal::InvalidSpecifier);
             }
         }
     }

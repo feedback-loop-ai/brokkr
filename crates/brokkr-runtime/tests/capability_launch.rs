@@ -23,6 +23,8 @@ mod charters;
 mod codex_store;
 #[path = "capability_launch/dsh_tests.rs"]
 mod dsh_tests;
+#[path = "capability_launch/sealing.rs"]
+mod sealing;
 use codex_store::{
     codex_served, cold_served, harnessed_rejoin, owned, profile, profiled_cold, profiled_rejoin,
     ASTRA, ISOLATING, STORE,
@@ -305,9 +307,9 @@ fn seal_as_dispatch(
     let facts = &bundle.sites[label];
     let outcome = &facts.capabilities.as_ref().unwrap().outcomes[candidate];
     let link = facts.chain.get(candidate);
-    let expected = expected_state(outcome, link, Some(facts))?;
+    let expected = expected_state(outcome, link, Some(facts)).map_err(|e| e.to_string())?;
     let serving = serving_inputs(link, Some(facts), spawn.class, bundle.boundary)?;
-    spawn.seal(expected)?;
+    spawn.seal(expected).map_err(|e| e.to_string())?;
     input[LAUNCH_RECORD] = spawn.launch_record();
     input[SERVING_INPUTS] = serving.value();
     spawn.serving = Some(serving);
@@ -414,7 +416,10 @@ fn sealing(
     label: &str,
     candidate: usize,
     facts: &brokkr_runtime::bundle::SiteFacts,
-) -> (brokkr_runtime::engine::SiteSpawn, Result<(), String>) {
+) -> (
+    brokkr_runtime::engine::SiteSpawn,
+    Result<(), sealing::SealStepError>,
+) {
     sealing_moved(bundle, label, candidate, facts, |_| {})
 }
 
@@ -426,9 +431,115 @@ fn sealing_moved(
     candidate: usize,
     facts: &brokkr_runtime::bundle::SiteFacts,
     moved: impl FnOnce(&mut brokkr_runtime::engine::SiteSpawn),
-) -> (brokkr_runtime::engine::SiteSpawn, Result<(), String>) {
+) -> (
+    brokkr_runtime::engine::SiteSpawn,
+    Result<(), sealing::SealStepError>,
+) {
     let work = brokkr_runtime::SeatClass::Work;
     sealing_at(bundle, label, candidate, facts, work, "/w", moved)
+}
+
+type SealRow = (
+    &'static str,
+    brokkr_runtime::bundle::SiteFacts,
+    Box<dyn FnOnce(&mut brokkr_runtime::engine::SiteSpawn)>,
+    Result<(), sealing::SealStepError>,
+);
+
+fn owned_strings(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| part.to_string()).collect()
+}
+
+fn seal_template_mismatch() -> Result<(), sealing::SealStepError> {
+    Err(sealing::SealStepError::Seal(
+        brokkr_runtime::engine::SealRefusal::TemplateMismatch,
+    ))
+}
+
+fn append_template_segment(
+    argv: Vec<String>,
+) -> Box<dyn FnOnce(&mut brokkr_runtime::engine::SiteSpawn)> {
+    Box::new(move |spawn: &mut brokkr_runtime::engine::SiteSpawn| {
+        spawn.argv.extend(argv.iter().cloned());
+        spawn
+            .segments
+            .push(brokkr_protocol::native_controls::Segment::new(
+                brokkr_protocol::native_controls::Origin::Template,
+                &argv,
+            ));
+    })
+}
+
+fn declaring_template(
+    site: &brokkr_runtime::bundle::SiteFacts,
+    template: brokkr_protocol::native_controls::TemplateExpectation,
+) -> brokkr_runtime::bundle::SiteFacts {
+    let mut facts = site.clone();
+    let brokkr_runtime::agents::Lowering::Composed(composition) = &mut facts.chain[0].lowering
+    else {
+        panic!("the plain office composes");
+    };
+    composition.template = template;
+    facts
+}
+
+fn assert_seal_row_outcomes(
+    rows: Vec<SealRow>,
+    ok_value: Value,
+    run: impl Fn(
+        &brokkr_runtime::bundle::SiteFacts,
+        Box<dyn FnOnce(&mut brokkr_runtime::engine::SiteSpawn)>,
+    ) -> (Result<(), sealing::SealStepError>, Value),
+) {
+    let failures: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(label, facts, moved, expected)| {
+            let (observed, observed_record) = run(&facts, moved);
+            let recorded = if expected.is_ok() {
+                ok_value.clone()
+            } else {
+                Value::Null
+            };
+            (observed != expected || observed_record != recorded).then(|| {
+                format!(
+                    "row {label}:\n  left:  {observed:?} {observed_record}\n  right: \
+                     {expected:?} {recorded}"
+                )
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn assert_template_seal_rows(bundle: &Bundle, rows: Vec<SealRow>, expected_ok_template: Value) {
+    assert_seal_row_outcomes(rows, expected_ok_template, |facts, moved| {
+        let (spawn, observed) = sealing_moved(bundle, "work", 0, facts, moved);
+        let record = spawn.launch_record();
+        let observed_record = if record.is_null() {
+            Value::Null
+        } else {
+            record["expected"]["template"].clone()
+        };
+        (observed, observed_record)
+    });
+}
+
+fn assert_reseal_mismatch_clears_record(
+    bundle: &Bundle,
+    site: &brokkr_runtime::bundle::SiteFacts,
+    template: brokkr_protocol::native_controls::TemplateExpectation,
+) {
+    let (mut spawn, sealed) = sealing(bundle, "work", 0, site);
+    let mut expected = spawn.record.clone().map(|record| record.expected).unwrap();
+    expected.template = template;
+    assert_eq!(
+        (sealed, spawn.seal(expected), spawn.launch_record()),
+        (
+            Ok(()),
+            Err(brokkr_runtime::engine::SealRefusal::TemplateMismatch),
+            Value::Null
+        )
+    );
 }
 
 /// [`sealing_moved`] at `class` in `workdir`, with the result file inside
@@ -442,8 +553,11 @@ fn sealing_at(
     class: brokkr_runtime::SeatClass,
     workdir: &str,
     moved: impl FnOnce(&mut brokkr_runtime::engine::SiteSpawn),
-) -> (brokkr_runtime::engine::SiteSpawn, Result<(), String>) {
-    use brokkr_runtime::engine::{expected_state, BuiltBoundary};
+) -> (
+    brokkr_runtime::engine::SiteSpawn,
+    Result<(), sealing::SealStepError>,
+) {
+    use brokkr_runtime::engine::BuiltBoundary;
     let outcome = &facts.capabilities.as_ref().unwrap().outcomes[candidate];
     let link = facts.chain.get(candidate);
     let argv: Vec<String> = match link {
@@ -470,18 +584,9 @@ fn sealing_at(
     );
     assert_eq!(spawn.refusal, None, "{label}[{candidate}]");
     moved(&mut spawn);
-    let sealing =
-        expected_state(outcome, link, Some(facts)).and_then(|expected| spawn.seal(expected));
+    let sealing = sealing::seal_expected(&mut spawn, outcome, link, Some(facts));
     (spawn, sealing)
 }
-
-/// Rebuild unit 5c-fix: the whole refusal of a seal whose emitted template
-/// contradicts the expected state's.
-const TEMPLATE_CONTRADICTED: &str =
-    "dispatch refused: the permission template this spawn emits is not the one its expected \
-     state records from the adapter's declaration; a template omitted, altered or added on its \
-     way into the command is never sealed as the engine's (operator ruling of 2026-09-24, the \
-     permission template at inline sites; rebuild unit 5c-fix)";
 
 fn off_pairs(argv: &[String]) -> usize {
     argv.windows(2).filter(|pair| *pair == OFF).count()
@@ -715,12 +820,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     use brokkr_runtime::agents::Lowering;
     let operator = Operator::new();
     let context = CapabilityContext::no_grants("private", operator.root());
-    let strings = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-    };
+    let strings = owned_strings;
     let origins = |record: &Value| -> Vec<Value> {
         record["segments"]
             .as_array()
@@ -1871,12 +1971,7 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
     untemplated_claude(&root);
     let bundle = solo_bundle(&operator, &root, &context).unwrap();
     let site = &bundle.sites["work"];
-    let strings = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-    };
+    let strings = owned_strings;
     let bypass = strings(&["--permission-mode", "bypassPermissions"]);
     let acceptance = strings(&["--permission-mode", "acceptEdits"]);
     // The compiled spawn's segments, so every row is read against them.
@@ -1923,42 +2018,19 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
         argv.extend(tail.iter().cloned());
         Segment::new(Origin::Template, &argv)
     };
-    type Row = (
-        &'static str,
-        SiteFacts,
-        Box<dyn FnOnce(&mut SiteSpawn)>,
-        Result<(), String>,
-    );
-    let contradicted = || Err(TEMPLATE_CONTRADICTED.to_string());
-    // The site's facts with the first candidate's recorded declaration
-    // moved and its composed segments untouched.
-    let declaring = |template: TemplateExpectation| {
-        let mut facts: SiteFacts = site.clone();
-        let Lowering::Composed(composition) = &mut facts.chain[0].lowering else {
-            panic!("the plain office composes");
-        };
-        composition.template = template;
-        facts
-    };
-    let rows: Vec<Row> = vec![
+    let rows: Vec<SealRow> = vec![
         ("as compiled", site.clone(), Box::new(|_| {}), Ok(())),
         (
             "addition: a permission mode appended to the spawn",
             site.clone(),
-            Box::new({
-                let bypass = bypass.clone();
-                move |spawn: &mut SiteSpawn| {
-                    spawn.argv.extend(bypass.iter().cloned());
-                    spawn.segments.push(Segment::new(Origin::Template, &bypass));
-                }
-            }),
-            contradicted(),
+            append_template_segment(bypass.clone()),
+            seal_template_mismatch(),
         ),
         (
             "addition: a permission mode appended to the composition",
             composed(&|segments| segments.push(Segment::new(Origin::Template, &bypass))),
             Box::new(|_| {}),
-            contradicted(),
+            seal_template_mismatch(),
         ),
         (
             "alteration: the model pin's flag made a permission mode in the spawn",
@@ -1967,7 +2039,7 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
                 1,
                 Segment::new(Origin::Template, &strings(&["--permission-mode", "plan"])),
             )),
-            contradicted(),
+            seal_template_mismatch(),
         ),
         (
             "alteration: the effort pin's value made a permission mode in the composition",
@@ -1978,7 +2050,7 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
                 )
             }),
             Box::new(|_| {}),
-            contradicted(),
+            seal_template_mismatch(),
         ),
         (
             "alteration: a legitimate pin's model moved in the spawn is not a template",
@@ -1993,62 +2065,30 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
             "contradiction: the driver emits the shipped template in the spawn",
             site.clone(),
             Box::new(replaced(0, driver_with(&acceptance))),
-            contradicted(),
+            seal_template_mismatch(),
         ),
         (
             "contradiction: the driver emits the shipped template in the composition",
             composed(&|segments| segments[0] = driver_with(&acceptance)),
             Box::new(|_| {}),
-            contradicted(),
+            seal_template_mismatch(),
         ),
         (
             "contradiction: the composition's recorded declaration made the shipped template",
-            declaring(TemplateExpectation::Declared(acceptance.clone())),
+            declaring_template(site, TemplateExpectation::Declared(acceptance.clone())),
             Box::new(|_| {}),
-            contradicted(),
+            seal_template_mismatch(),
         ),
     ];
     assert_eq!(rows.len(), 9);
-    let failures: Vec<String> = rows
-        .into_iter()
-        .filter_map(|(label, facts, moved, expected)| {
-            let (spawn, observed) = sealing_moved(&bundle, "work", 0, &facts, moved);
-            let recorded = match &expected {
-                Ok(()) => json!({"kind": "none"}),
-                Err(_) => Value::Null,
-            };
-            let record = spawn.launch_record();
-            let observed_record = match record.is_null() {
-                true => Value::Null,
-                false => record["expected"]["template"].clone(),
-            };
-            (observed != expected || observed_record != recorded).then(|| {
-                format!(
-                    "row {label}:\n  left:  {observed:?} {observed_record}\n  right: \
-                     {expected:?} {recorded}"
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_template_seal_rows(&bundle, rows, json!({"kind": "none"}));
 
     // Omission: an expectation recording a template this spawn does not
     // emit refuses, and the refusal clears the record sealed before it.
-    let (mut spawn, sealed) = sealing(&bundle, "work", 0, site);
-    let mut expected = spawn.record.clone().map(|record| record.expected).unwrap();
-    expected.template = TemplateExpectation::Declared(acceptance.clone());
-    let resealed = spawn.seal(expected);
-    assert_eq!(
-        json!([
-            format!("{sealed:?}"),
-            format!("{resealed:?}"),
-            spawn.launch_record()
-        ]),
-        json!([
-            format!("{:?}", Ok::<(), String>(())),
-            format!("{:?}", contradicted()),
-            Value::Null
-        ])
+    assert_reseal_mismatch_clears_record(
+        &bundle,
+        site,
+        TemplateExpectation::Declared(acceptance.clone()),
     );
 }
 
@@ -2062,28 +2102,17 @@ fn every_template_contribution_of_an_agent_backed_seat_is_judged_before_the_seal
 /// second mode ADDED behind the pins, or the composition's recorded
 /// declaration moved to `none` or to another mode while the emission is not.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "baseline 2026-09-29, decision 0065 slice one merged with main; split after #319"
-)]
 fn an_agent_backed_claude_seat_seals_its_declared_template_and_refuses_a_contradiction() {
     use brokkr_protocol::native_controls::{Origin, Segment, TemplateExpectation};
-    use brokkr_runtime::agents::Lowering;
-    use brokkr_runtime::bundle::SiteFacts;
     use brokkr_runtime::engine::SiteSpawn;
+    let adapters = copied_adapters();
+    let root = std::fs::canonicalize(adapters.path()).unwrap();
     let operator = Operator::new();
     agent_backed_solo(&operator, "high");
     let context = CapabilityContext::no_grants("private", operator.root());
-    let adapters = copied_adapters();
-    let root = std::fs::canonicalize(adapters.path()).unwrap();
     let bundle = solo_bundle(&operator, &root, &context).unwrap();
     let site = &bundle.sites["work"];
-    let strings = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-    };
+    let strings = owned_strings;
     let acceptance = strings(&["--permission-mode", "acceptEdits"]);
     let bypass = strings(&["--permission-mode", "bypassPermissions"]);
     assert_eq!(
@@ -2124,22 +2153,9 @@ fn an_agent_backed_claude_seat_seals_its_declared_template_and_refuses_a_contrad
         }
     };
     // The site's facts with the candidate's recorded declaration moved.
-    let declaring = |template: TemplateExpectation| {
-        let mut facts: SiteFacts = site.clone();
-        let Lowering::Composed(composition) = &mut facts.chain[0].lowering else {
-            panic!("the plain office composes");
-        };
-        composition.template = template;
-        facts
-    };
-    let contradicted = || Err(TEMPLATE_CONTRADICTED.to_string());
-    type Row = (
-        &'static str,
-        SiteFacts,
-        Box<dyn FnOnce(&mut SiteSpawn)>,
-        Result<(), String>,
-    );
-    let rows: Vec<Row> = vec![
+    let declaring = |template: TemplateExpectation| declaring_template(site, template);
+    let contradicted = seal_template_mismatch;
+    let rows: Vec<SealRow> = vec![
         ("as compiled", site.clone(), Box::new(|_| {}), Ok(())),
         (
             "omission: the template dropped from the spawn's driver segment",
@@ -2165,13 +2181,7 @@ fn an_agent_backed_claude_seat_seals_its_declared_template_and_refuses_a_contrad
         (
             "addition: a second permission mode appended to the spawn",
             site.clone(),
-            Box::new({
-                let bypass = bypass.clone();
-                move |spawn: &mut SiteSpawn| {
-                    spawn.argv.extend(bypass.iter().cloned());
-                    spawn.segments.push(Segment::new(Origin::Template, &bypass));
-                }
-            }),
+            append_template_segment(bypass.clone()),
             contradicted(),
         ),
         (
@@ -2188,28 +2198,11 @@ fn an_agent_backed_claude_seat_seals_its_declared_template_and_refuses_a_contrad
         ),
     ];
     assert_eq!(rows.len(), 7);
-    let failures: Vec<String> = rows
-        .into_iter()
-        .filter_map(|(label, facts, moved, expected)| {
-            let (spawn, observed) = sealing_moved(&bundle, "work", 0, &facts, moved);
-            let recorded = match &expected {
-                Ok(()) => json!({"kind": "declared", "argv": acceptance}),
-                Err(_) => Value::Null,
-            };
-            let record = spawn.launch_record();
-            let observed_record = match record.is_null() {
-                true => Value::Null,
-                false => record["expected"]["template"].clone(),
-            };
-            (observed != expected || observed_record != recorded).then(|| {
-                format!(
-                    "row {label}:\n  left:  {observed:?} {observed_record}\n  right: \
-                     {expected:?} {recorded}"
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_template_seal_rows(
+        &bundle,
+        rows,
+        json!({"kind": "declared", "argv": acceptance}),
+    );
 }
 
 /// Rebuild unit 5b (design D5.3, D5.7): an inline Claude seat that declares
@@ -2394,12 +2387,7 @@ fn an_inline_seal_whose_emitted_template_contradicts_the_declared_one_refuses() 
     let context = CapabilityContext::no_grants("private", operator.root());
     let bundle = solo_bundle(&operator, &workspace().join("adapters"), &context).unwrap();
     let site = &bundle.sites["work"];
-    let strings = |parts: &[&str]| {
-        parts
-            .iter()
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-    };
+    let strings = owned_strings;
     let acceptance = strings(&["--permission-mode", "acceptEdits"]);
     let facts = |edit: &dyn Fn(&mut SiteFacts)| {
         let mut facts = site.clone();
@@ -2419,19 +2407,11 @@ fn an_inline_seal_whose_emitted_template_contradicts_the_declared_one_refuses() 
             spawn.segments.insert(at, segment);
         }
     };
-    let never_declared = "dispatch refused: the inline site's lowered restriction carries no \
-                          recorded declaration of its adapter's permission template, so no launch \
-                          record can be sealed for this site; a record is sealed from typed facts \
-                          and never repaired into a default one (decision 0065 slice one, design \
-                          D5.7)";
-    type Row = (
-        &'static str,
-        SiteFacts,
-        Box<dyn FnOnce(&mut SiteSpawn)>,
-        Result<(), String>,
+    let never_declared = sealing::SealStepError::Expected(
+        brokkr_runtime::engine::ExpectedStateRefusal::MissingDeclaredTemplate,
     );
-    let contradicted = || Err(TEMPLATE_CONTRADICTED.to_string());
-    let rows: Vec<Row> = vec![
+    let contradicted = seal_template_mismatch;
+    let rows: Vec<SealRow> = vec![
         ("as compiled", site.clone(), Box::new(|_| {}), Ok(())),
         (
             "the emitted template omitted",
@@ -2493,53 +2473,19 @@ fn an_inline_seal_whose_emitted_template_contradicts_the_declared_one_refuses() 
             "the declaration never recorded",
             facts(&|facts| facts.declared_template = None),
             Box::new(|_| {}),
-            Err(never_declared.to_string()),
+            Err(never_declared),
         ),
     ];
     assert_eq!(rows.len(), 9);
-    let failures: Vec<String> = rows
-        .into_iter()
-        .filter_map(|(label, facts, moved, expected)| {
-            let (spawn, observed) = sealing_moved(&bundle, "work", 0, &facts, moved);
-            // A refused seal leaves no record behind; an admitted one
-            // records the declared template.
-            let record = spawn.launch_record();
-            let recorded = match &expected {
-                Ok(()) => json!({"kind": "declared", "argv": acceptance}),
-                Err(_) => Value::Null,
-            };
-            let observed_record = match record.is_null() {
-                true => Value::Null,
-                false => record["expected"]["template"].clone(),
-            };
-            (observed != expected || observed_record != recorded).then(|| {
-                format!(
-                    "row {label}:\n  left:  {observed:?} {observed_record}\n  right: \
-                     {expected:?} {recorded}"
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_template_seal_rows(
+        &bundle,
+        rows,
+        json!({"kind": "declared", "argv": acceptance}),
+    );
 
     // A spawn sealed once and then refused keeps no record: the refusal
     // clears the earlier one rather than leaving it to be handed over.
-    let (mut spawn, sealed) = sealing(&bundle, "work", 0, site);
-    let mut expected = spawn.record.clone().map(|record| record.expected).unwrap();
-    expected.template = TemplateExpectation::None;
-    let resealed = spawn.seal(expected);
-    assert_eq!(
-        json!([
-            format!("{sealed:?}"),
-            format!("{resealed:?}"),
-            spawn.launch_record()
-        ]),
-        json!([
-            format!("{:?}", Ok::<(), String>(())),
-            format!("{:?}", contradicted()),
-            Value::Null
-        ])
-    );
+    assert_reseal_mismatch_clears_record(&bundle, site, TemplateExpectation::None);
 }
 
 /// What compiling a solo bundle whose inline `driver` seat pins the shipped
@@ -2951,7 +2897,7 @@ fn inline_codex_sealing(
     facts: &brokkr_runtime::bundle::SiteFacts,
     moved: impl FnOnce(&mut brokkr_runtime::engine::SiteSpawn),
 ) -> (
-    Result<(), String>,
+    Result<(), sealing::SealStepError>,
     Value,
     Result<Vec<String>, String>,
     String,
@@ -2971,13 +2917,13 @@ fn inline_codex_launching(
     moved: impl FnOnce(&mut brokkr_runtime::engine::SiteSpawn),
     handed_as: impl FnOnce(&mut Value),
 ) -> (
-    Result<(), String>,
+    Result<(), sealing::SealStepError>,
     Value,
     Result<Vec<String>, String>,
     String,
 ) {
     use brokkr_protocol::native_controls::SERVING_INPUTS;
-    use brokkr_runtime::engine::{expected_state, result_door, verify_record, LAUNCH_RECORD};
+    use brokkr_runtime::engine::{result_door, verify_record, LAUNCH_RECORD};
     let outcome = &facts.capabilities.as_ref().unwrap().outcomes[0];
     let SeatBody::Invocation(Single { command, .. }) = &bundle.seats[label].body else {
         panic!("{label} is a single seat");
@@ -2997,8 +2943,7 @@ fn inline_codex_launching(
     );
     assert_eq!(spawn.refusal, None, "{label}");
     moved(&mut spawn);
-    let sealing =
-        expected_state(outcome, None, Some(facts)).and_then(|expected| spawn.seal(expected));
+    let sealing = sealing::seal_expected(&mut spawn, outcome, None, Some(facts));
     let record = spawn.launch_record();
     let serving = seal_serving(bundle, &mut spawn, facts, None);
     let gate = class == brokkr_runtime::SeatClass::Gate;
@@ -3013,18 +2958,20 @@ fn inline_codex_launching(
         handed["result_delivery"] = json!(door);
     }
     handed_as(&mut handed);
-    let launched = verify_record(&spawn, &handed).and_then(|()| {
-        let argv = &spawn.argv;
-        let extra = &argv[argv.iter().position(|part| part == "--").unwrap() + 1..];
-        // The driver is handed what the door admitted — the record, the
-        // result path and door, and a plan admitted as absent stays absent
-        // (unit 5d-fix-c1) — so it judges the final command it composes
-        // (unit 5d-fix-c2).
-        let mut input = handed.clone();
-        (input["workdir"], input["artifact_root"]) = (json!("/w"), json!("/a"));
-        input["launch_arguments"] = spawn.launch_arguments();
-        codex_served("codex", extra, None, &input)
-    });
+    let launched = verify_record(&spawn, &handed)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            let argv = &spawn.argv;
+            let extra = &argv[argv.iter().position(|part| part == "--").unwrap() + 1..];
+            // The driver is handed what the door admitted — the record, the
+            // result path and door, and a plan admitted as absent stays absent
+            // (unit 5d-fix-c1) — so it judges the final command it composes
+            // (unit 5d-fix-c2).
+            let mut input = handed.clone();
+            (input["workdir"], input["artifact_root"]) = (json!("/w"), json!("/a"));
+            input["launch_arguments"] = spawn.launch_arguments();
+            codex_served("codex", extra, None, &input)
+        });
     (sealing, record, launched, door.to_string())
 }
 
@@ -3127,31 +3074,16 @@ fn an_inline_codex_seal_whose_emitted_class_contradicts_the_declared_one_refuses
             .collect::<Vec<_>>()
     };
     let contradicted = || {
-        Err(
-            "dispatch refused: the sandbox class this spawn's own `local` segments express is not \
-             the one its expected state records from the site's typed declaration; a class \
-             omitted, altered or added on its way into the command is never sealed as the \
-             engine's (operator ruling 2 of 2026-09-23; ruling of 2026-09-25, inline Codex \
-             sandbox classes; rebuild unit 5d)"
-                .to_string(),
-        )
+        Err(sealing::SealStepError::Seal(
+            brokkr_runtime::engine::SealRefusal::SandboxMismatch,
+        ))
     };
     let unlowered = || {
-        Err(
-            "dispatch refused: the inline site declares a typed local restriction no inline \
-             command lowers, so no launch record can be sealed for this site; a record is sealed \
-             from typed facts and never repaired into a default one (decision 0065 slice one, \
-             design D5.7)"
-                .to_string(),
-        )
+        Err(sealing::SealStepError::Expected(
+            brokkr_runtime::engine::ExpectedStateRefusal::InlineRestrictionNotLowered,
+        ))
     };
-    type Row = (
-        &'static str,
-        SiteFacts,
-        Box<dyn FnOnce(&mut SiteSpawn)>,
-        Result<(), String>,
-    );
-    let rows: Vec<Row> = vec![
+    let rows: Vec<SealRow> = vec![
         ("as compiled", site.clone(), Box::new(|_| {}), Ok(())),
         (
             "the emitted class altered",
@@ -3191,16 +3123,16 @@ fn an_inline_codex_seal_whose_emitted_class_contradicts_the_declared_one_refuses
                 spawn.argv.extend(added.argv.iter().cloned());
                 spawn.segments.push(added);
             }),
-            Err(
-                "dispatch refused: the engine's own `local` segments of this spawn cannot be \
-                 read under the 'codex' grammar (argument 3: it repeats option '--sandbox', \
-                 which the grammar admits once; a CLI that resolves a duplicate last-wins would \
-                 resolve it against the control the engine composed), so the sandbox class they \
-                 express cannot be checked against its expected state; an unreadable contribution \
-                 is never sealed as the engine's (operator ruling 2 of 2026-09-23; rebuild unit \
-                 5d)"
-                .to_string(),
-            ),
+            Err(sealing::SealStepError::Seal(
+                brokkr_runtime::engine::SealRefusal::UnreadableLocalSegments {
+                    harness: "codex".to_string(),
+                    at: 2,
+                    cause: "repeats option '--sandbox', which the grammar admits once; a CLI that \
+                            resolves a duplicate last-wins would resolve it against the control \
+                            the engine composed"
+                        .to_string(),
+                },
+            )),
         ),
         (
             "the lowering recording another class",
@@ -3216,35 +3148,21 @@ fn an_inline_codex_seal_whose_emitted_class_contradicts_the_declared_one_refuses
         ),
     ];
     assert_eq!(rows.len(), 9);
-    let failures: Vec<String> = rows
-        .into_iter()
-        .filter_map(|(label, facts, moved, expected)| {
-            let (observed, record, _, _) = inline_codex_sealing(
-                &bundle,
-                "work",
-                brokkr_runtime::SeatClass::Work,
-                &facts,
-                moved,
-            );
-            // A refused seal leaves no record behind; an admitted one
-            // records the declared class.
-            let recorded = match &expected {
-                Ok(()) => json!({"kind": "workspace-write"}),
-                Err(_) => Value::Null,
-            };
-            let observed_record = match record.is_null() {
-                true => Value::Null,
-                false => record["expected"]["local"]["sandbox"].clone(),
-            };
-            (observed != expected || observed_record != recorded).then(|| {
-                format!(
-                    "row {label}:\n  left:  {observed:?} {observed_record}\n  right: \
-                     {expected:?} {recorded}"
-                )
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_seal_row_outcomes(rows, json!({"kind": "workspace-write"}), |facts, moved| {
+        let (observed, record, _, _) = inline_codex_sealing(
+            &bundle,
+            "work",
+            brokkr_runtime::SeatClass::Work,
+            facts,
+            moved,
+        );
+        let observed_record = if record.is_null() {
+            Value::Null
+        } else {
+            record["expected"]["local"]["sandbox"].clone()
+        };
+        (observed, observed_record)
+    });
 }
 
 /// Rebuild unit 5d-fix (chief F1 and F2 of run 0065-rebuild-unit-5d-see-the-uni-5b7d59c1;
@@ -8365,7 +8283,7 @@ fn dispatched(
     let outcome = &facts.capabilities.as_ref().unwrap().outcomes[candidate];
     let link = facts.chain.get(candidate);
     let (mut spawn, sealing) = sealing_at(bundle, label, candidate, facts, class, workdir, |_| {});
-    sealing?;
+    sealing.map_err(|e| e.to_string())?;
     let serving = seal_serving(bundle, &mut spawn, facts, link);
     let gate = class == brokkr_runtime::SeatClass::Gate;
     let door = result_door(bundle.boundary, gate, Some(facts), link).word();
@@ -8375,7 +8293,7 @@ fn dispatched(
     if door == "last-message" {
         input["result_delivery"] = json!(door);
     }
-    verify_record(&spawn, &input)?;
+    verify_record(&spawn, &input).map_err(|e| e.to_string())?;
     let (boundary, hands) = match facts.hands {
         HandsState::Hands(_) => (
             bundle.boundary.word(),

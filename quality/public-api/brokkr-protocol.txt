@@ -40,6 +40,17 @@ pub enum brokkr_protocol::adapter_data::NotDeliveredReason
 pub brokkr_protocol::adapter_data::NotDeliveredReason::NoHands
 pub brokkr_protocol::adapter_data::NotDeliveredReason::UnboxedBoundary(brokkr_protocol::native_controls::SealedBoundary)
 pub brokkr_protocol::adapter_data::NotDeliveredReason::UnsealedLaunch
+pub enum brokkr_protocol::adapter_data::NoticeRefusal
+pub brokkr_protocol::adapter_data::NoticeRefusal::InvalidIdentifier
+pub brokkr_protocol::adapter_data::NoticeRefusal::InvalidIdentifier::name: &'static str
+pub brokkr_protocol::adapter_data::NoticeRefusal::InvalidIdentifier::refusal: brokkr_protocol::adapter_data::ToolIdentifierRefusal
+pub brokkr_protocol::adapter_data::NoticeRefusal::Missing
+pub brokkr_protocol::adapter_data::NoticeRefusal::Missing::name: &'static str
+pub brokkr_protocol::adapter_data::NoticeRefusal::NotObject
+pub brokkr_protocol::adapter_data::NoticeRefusal::NotString
+pub brokkr_protocol::adapter_data::NoticeRefusal::NotString::name: &'static str
+pub brokkr_protocol::adapter_data::NoticeRefusal::UnknownMember
+pub brokkr_protocol::adapter_data::NoticeRefusal::UnknownMember::key: alloc::string::String
 pub enum brokkr_protocol::adapter_data::RouteCredentialDelivery
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::DeclaredNotDelivered(brokkr_protocol::adapter_data::NotDeliveredReason)
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::Delivered
@@ -68,6 +79,10 @@ pub brokkr_protocol::adapter_data::Tool::McpUnidentified::reported: alloc::strin
 pub brokkr_protocol::adapter_data::Tool::Missing
 pub brokkr_protocol::adapter_data::Tool::Named
 pub brokkr_protocol::adapter_data::Tool::Named::name: alloc::string::String
+pub enum brokkr_protocol::adapter_data::ToolIdentifierRefusal
+pub brokkr_protocol::adapter_data::ToolIdentifierRefusal::Charset
+pub brokkr_protocol::adapter_data::ToolIdentifierRefusal::Length
+pub brokkr_protocol::adapter_data::ToolIdentifierRefusal::Length::len: usize
 pub enum brokkr_protocol::adapter_data::TranscriptKind
 pub brokkr_protocol::adapter_data::TranscriptKind::AgyConversation
 pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
@@ -80,7 +95,7 @@ pub struct brokkr_protocol::adapter_data::HandsNotice
 impl brokkr_protocol::adapter_data::HandsNotice
 pub const brokkr_protocol::adapter_data::HandsNotice::MEMBERS: [&'static str; 2]
 pub fn brokkr_protocol::adapter_data::HandsNotice::discovery_tool(&self) -> &str
-pub fn brokkr_protocol::adapter_data::HandsNotice::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::adapter_data::HandsNotice, alloc::string::String>
+pub fn brokkr_protocol::adapter_data::HandsNotice::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::adapter_data::HandsNotice, brokkr_protocol::adapter_data::NoticeRefusal>
 pub fn brokkr_protocol::adapter_data::HandsNotice::to_value(&self) -> serde_json::value::Value
 pub fn brokkr_protocol::adapter_data::HandsNotice::workspace_tool(&self) -> &str
 pub struct brokkr_protocol::adapter_data::Observation
@@ -104,7 +119,7 @@ pub fn brokkr_protocol::adapter_data::resume_shape_covers(&[&str], &[&str], core
 pub fn brokkr_protocol::adapter_data::route_credential_delivery(core::option::Option<brokkr_protocol::adapter_data::AdapterKind>, core::option::Option<&brokkr_protocol::native_controls::SealedServing>) -> brokkr_protocol::adapter_data::RouteCredentialDelivery
 pub fn brokkr_protocol::adapter_data::sealed_servers(&brokkr_protocol::native_controls::SealedServing) -> brokkr_protocol::native_controls::mcp::SealedServers
 pub fn brokkr_protocol::adapter_data::split_route(&str) -> (core::option::Option<&str>, &str)
-pub fn brokkr_protocol::adapter_data::tool_identifier(&str) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_protocol::adapter_data::tool_identifier(&str) -> core::result::Result<(), brokkr_protocol::adapter_data::ToolIdentifierRefusal>
 pub mod brokkr_protocol::base64
 pub enum brokkr_protocol::base64::Base64UrlError
 pub brokkr_protocol::base64::Base64UrlError::InvalidAlphabet
@@ -162,8 +177,7 @@ pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protoc
 pub brokkr_protocol::hands_data::HandsSpec::max_cpus: core::option::Option<usize>
 pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec
-pub fn brokkr_protocol::hands_data::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
-pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, alloc::string::String>
+pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
 pub fn brokkr_protocol::hands_data::HandsSpec::to_value(&self) -> serde_json::value::Value
 pub struct brokkr_protocol::hands_data::Sealed
 impl brokkr_protocol::hands_data::Sealed
@@ -237,10 +251,25 @@ pub brokkr_protocol::native_controls::grammar::Effect::Load
 pub brokkr_protocol::native_controls::grammar::Effect::Route
 pub brokkr_protocol::native_controls::grammar::Effect::Session
 pub brokkr_protocol::native_controls::grammar::Effect::Switch
+pub enum brokkr_protocol::native_controls::grammar::LaunchSettingRefusal
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::CapabilityTable
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::CapabilityTable::table: &'static str
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::MalformedKey
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::NoValue
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::NonCanonical
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::NotAssignment
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::OutOfBounds
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::OutOfBounds::key: &'static str
+pub brokkr_protocol::native_controls::grammar::LaunchSettingRefusal::UnknownKey
 pub enum brokkr_protocol::native_controls::grammar::ListKind
 pub brokkr_protocol::native_controls::grammar::ListKind::Allow
 pub brokkr_protocol::native_controls::grammar::ListKind::Deny
 pub brokkr_protocol::native_controls::grammar::ListKind::Include
+pub enum brokkr_protocol::native_controls::grammar::ManagedPatternRefusal
+pub brokkr_protocol::native_controls::grammar::ManagedPatternRefusal::EmptyPattern
+pub brokkr_protocol::native_controls::grammar::ManagedPatternRefusal::InvalidName
+pub brokkr_protocol::native_controls::grammar::ManagedPatternRefusal::InvalidSpecifier
+pub brokkr_protocol::native_controls::grammar::ManagedPatternRefusal::TooManyPatterns
 pub enum brokkr_protocol::native_controls::grammar::Pins<'a>
 pub brokkr_protocol::native_controls::grammar::Pins::Folders(alloc::vec::Vec<&'a str>)
 pub brokkr_protocol::native_controls::grammar::Pins::Unneeded
@@ -254,6 +283,12 @@ pub brokkr_protocol::native_controls::grammar::Power::Web
 pub enum brokkr_protocol::native_controls::grammar::Setting
 pub brokkr_protocol::native_controls::grammar::Setting::Capability(&'static str)
 pub brokkr_protocol::native_controls::grammar::Setting::Inert(&'static str)
+pub enum brokkr_protocol::native_controls::grammar::SettingRefusal
+pub brokkr_protocol::native_controls::grammar::SettingRefusal::EffortOutOfBounds
+pub brokkr_protocol::native_controls::grammar::SettingRefusal::MalformedKey
+pub brokkr_protocol::native_controls::grammar::SettingRefusal::NoValue
+pub brokkr_protocol::native_controls::grammar::SettingRefusal::NotAssignment
+pub brokkr_protocol::native_controls::grammar::SettingRefusal::Unclassified
 pub enum brokkr_protocol::native_controls::grammar::Unisolated
 pub brokkr_protocol::native_controls::grammar::Unisolated::Access(usize)
 pub brokkr_protocol::native_controls::grammar::Unisolated::Beside(usize)
@@ -298,6 +333,7 @@ impl brokkr_protocol::native_controls::grammar::Grammar
 pub fn brokkr_protocol::native_controls::grammar::Grammar::label(&self, &str) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::grammar::Grammar::parse(&self, &[alloc::string::String]) -> core::result::Result<brokkr_protocol::native_controls::grammar::Command, brokkr_protocol::native_controls::grammar::Problem>
 pub fn brokkr_protocol::native_controls::grammar::Grammar::parse_final(&self, &[alloc::string::String]) -> core::result::Result<brokkr_protocol::native_controls::grammar::Final, brokkr_protocol::native_controls::grammar::Problem>
+pub struct brokkr_protocol::native_controls::grammar::ManagedSeparatorRefusal
 pub struct brokkr_protocol::native_controls::grammar::Node
 pub brokkr_protocol::native_controls::grammar::Node::at: usize
 pub brokkr_protocol::native_controls::grammar::Node::joined: bool
@@ -306,7 +342,7 @@ pub brokkr_protocol::native_controls::grammar::Node::spelling: alloc::string::St
 pub brokkr_protocol::native_controls::grammar::Node::tokens: usize
 pub brokkr_protocol::native_controls::grammar::Node::values: alloc::vec::Vec<alloc::string::String>
 impl brokkr_protocol::native_controls::grammar::Node
-pub fn brokkr_protocol::native_controls::grammar::Node::bears_capability(&self) -> core::result::Result<bool, &'static str>
+pub fn brokkr_protocol::native_controls::grammar::Node::bears_capability(&self) -> core::result::Result<bool, brokkr_protocol::native_controls::grammar::SettingRefusal>
 pub fn brokkr_protocol::native_controls::grammar::Node::list(&self) -> core::option::Option<brokkr_protocol::native_controls::grammar::ListKind>
 pub fn brokkr_protocol::native_controls::grammar::Node::name(&self) -> &'static str
 pub struct brokkr_protocol::native_controls::grammar::Problem
@@ -339,17 +375,17 @@ pub fn brokkr_protocol::native_controls::grammar::isolation(&brokkr_protocol::na
 pub fn brokkr_protocol::native_controls::grammar::isolation_options() -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::native_controls::grammar::judge_inline_codex_command(brokkr_protocol::native_controls::SandboxIntent, &[alloc::string::String], &[brokkr_protocol::native_controls::Segment], core::option::Option<&str>, &str, core::option::Option<&str>) -> core::result::Result<(), brokkr_protocol::native_controls::grammar::BoundedCause>
 pub fn brokkr_protocol::native_controls::grammar::judge_inline_codex_launch(brokkr_protocol::native_controls::SandboxIntent, &[brokkr_protocol::native_controls::Segment], core::option::Option<&str>, core::option::Option<brokkr_protocol::native_controls::grammar::Bound<'_>>) -> core::result::Result<(), brokkr_protocol::native_controls::grammar::BoundedCause>
-pub fn brokkr_protocol::native_controls::grammar::launch_setting(&str) -> core::result::Result<&'static str, alloc::string::String>
+pub fn brokkr_protocol::native_controls::grammar::launch_setting(&str) -> core::result::Result<&'static str, brokkr_protocol::native_controls::grammar::LaunchSettingRefusal>
 pub fn brokkr_protocol::native_controls::grammar::list_of(&str, &str) -> core::option::Option<brokkr_protocol::native_controls::grammar::ListKind>
-pub fn brokkr_protocol::native_controls::grammar::managed_patterns(&str) -> core::result::Result<alloc::vec::Vec<&str>, &'static str>
-pub fn brokkr_protocol::native_controls::grammar::managed_separator(&str) -> core::result::Result<char, &'static str>
+pub fn brokkr_protocol::native_controls::grammar::managed_patterns(&str) -> core::result::Result<alloc::vec::Vec<&str>, brokkr_protocol::native_controls::grammar::ManagedPatternRefusal>
+pub fn brokkr_protocol::native_controls::grammar::managed_separator(&str) -> core::result::Result<char, brokkr_protocol::native_controls::grammar::ManagedSeparatorRefusal>
 pub fn brokkr_protocol::native_controls::grammar::node_patterns(&brokkr_protocol::native_controls::grammar::Node) -> alloc::vec::Vec<&str>
 pub fn brokkr_protocol::native_controls::grammar::parse(&str, &[alloc::string::String]) -> core::option::Option<core::result::Result<brokkr_protocol::native_controls::grammar::Command, brokkr_protocol::native_controls::grammar::Problem>>
 pub fn brokkr_protocol::native_controls::grammar::parse_final(&str, &[alloc::string::String]) -> core::option::Option<core::result::Result<brokkr_protocol::native_controls::grammar::Final, brokkr_protocol::native_controls::grammar::Problem>>
 pub fn brokkr_protocol::native_controls::grammar::pinned<'a>(&str, brokkr_protocol::native_controls::grammar::Bound<'a>) -> brokkr_protocol::native_controls::grammar::Pins<'a>
 pub fn brokkr_protocol::native_controls::grammar::rejoin_class(brokkr_protocol::native_controls::SandboxIntent) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::grammar::rendered(&str, brokkr_protocol::native_controls::grammar::Bound<'_>) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
-pub fn brokkr_protocol::native_controls::grammar::setting(&str) -> core::result::Result<brokkr_protocol::native_controls::grammar::Setting, &'static str>
+pub fn brokkr_protocol::native_controls::grammar::setting(&str) -> core::result::Result<brokkr_protocol::native_controls::grammar::Setting, brokkr_protocol::native_controls::grammar::SettingRefusal>
 pub fn brokkr_protocol::native_controls::grammar::tool_name(&str) -> &str
 pub fn brokkr_protocol::native_controls::grammar::tool_patterns(&str) -> alloc::vec::Vec<&str>
 pub mod brokkr_protocol::native_controls::mcp
@@ -414,6 +450,28 @@ pub brokkr_protocol::native_controls::Conflict::Outside::by: brokkr_protocol::na
 pub brokkr_protocol::native_controls::Conflict::Outside::limit: usize
 pub brokkr_protocol::native_controls::Conflict::Outside::tool: alloc::string::String
 pub brokkr_protocol::native_controls::Conflict::Unheld(alloc::string::String)
+pub enum brokkr_protocol::native_controls::DeclaredValueRefusal
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ConfigValue
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ConfigValue::position: usize
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ConfigValue::refusal: brokkr_protocol::native_controls::grammar::LaunchSettingRefusal
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ListValue
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ListValue::position: usize
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::ListValue::refusal: brokkr_protocol::native_controls::grammar::ManagedPatternRefusal
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::SandboxOutOfBounds
+pub brokkr_protocol::native_controls::DeclaredValueRefusal::UnboundedPermissionControl
+pub enum brokkr_protocol::native_controls::DecodeRefusal
+pub brokkr_protocol::native_controls::DecodeRefusal::AdmitsNotObject
+pub brokkr_protocol::native_controls::DecodeRefusal::GuardsNotArray
+pub brokkr_protocol::native_controls::DecodeRefusal::InvalidHandsCount
+pub brokkr_protocol::native_controls::DecodeRefusal::InvalidInventory
+pub brokkr_protocol::native_controls::DecodeRefusal::Missing
+pub brokkr_protocol::native_controls::DecodeRefusal::Missing::path: alloc::string::String
+pub brokkr_protocol::native_controls::DecodeRefusal::NotObject
+pub brokkr_protocol::native_controls::DecodeRefusal::NotString
+pub brokkr_protocol::native_controls::DecodeRefusal::NotString::path: alloc::string::String
+pub brokkr_protocol::native_controls::DecodeRefusal::NotStringArray
+pub brokkr_protocol::native_controls::DecodeRefusal::NotStringArray::path: alloc::string::String
+pub brokkr_protocol::native_controls::DecodeRefusal::Overlay
 pub enum brokkr_protocol::native_controls::Expressed
 pub brokkr_protocol::native_controls::Expressed::Class(&'static str)
 pub brokkr_protocol::native_controls::Expressed::Control(&'static str, alloc::vec::Vec<alloc::string::String>)
@@ -427,6 +485,19 @@ impl brokkr_protocol::native_controls::Failure
 pub fn brokkr_protocol::native_controls::Failure::refusal(self) -> brokkr_protocol::native_controls::Refusal
 impl core::convert::From<brokkr_protocol::native_controls::Refusal> for brokkr_protocol::native_controls::Failure
 pub fn brokkr_protocol::native_controls::Failure::from(brokkr_protocol::native_controls::Refusal) -> brokkr_protocol::native_controls::Failure
+pub enum brokkr_protocol::native_controls::FaultKind
+pub brokkr_protocol::native_controls::FaultKind::Empty
+pub brokkr_protocol::native_controls::FaultKind::InvalidOrigin
+pub brokkr_protocol::native_controls::FaultKind::Missing
+pub brokkr_protocol::native_controls::FaultKind::NonCanonicalHandsDeclaration
+pub brokkr_protocol::native_controls::FaultKind::NotArray
+pub brokkr_protocol::native_controls::FaultKind::NotHandsDeclaration
+pub brokkr_protocol::native_controls::FaultKind::NotIsolationIntent
+pub brokkr_protocol::native_controls::FaultKind::NotObject
+pub brokkr_protocol::native_controls::FaultKind::NotString
+pub brokkr_protocol::native_controls::FaultKind::Null
+pub brokkr_protocol::native_controls::FaultKind::UnknownKind
+pub brokkr_protocol::native_controls::FaultKind::UnknownMember
 pub enum brokkr_protocol::native_controls::HandsIntent
 pub brokkr_protocol::native_controls::HandsIntent::None
 pub brokkr_protocol::native_controls::HandsIntent::Required
@@ -437,11 +508,18 @@ pub enum brokkr_protocol::native_controls::Isolation
 pub brokkr_protocol::native_controls::Isolation::Apps
 pub brokkr_protocol::native_controls::Isolation::Plugins
 pub brokkr_protocol::native_controls::Isolation::UserConfig
+pub enum brokkr_protocol::native_controls::LaunchArgumentsRefusal
+pub brokkr_protocol::native_controls::LaunchArgumentsRefusal::Mismatch
+pub brokkr_protocol::native_controls::LaunchArgumentsRefusal::Missing
+pub brokkr_protocol::native_controls::LaunchArgumentsRefusal::Unreadable
 pub enum brokkr_protocol::native_controls::LimitOrigin
 pub brokkr_protocol::native_controls::LimitOrigin::Hands
 pub brokkr_protocol::native_controls::LimitOrigin::Managed
 pub brokkr_protocol::native_controls::LimitOrigin::Plan
 pub brokkr_protocol::native_controls::LimitOrigin::Template
+pub enum brokkr_protocol::native_controls::ManagedRefusal
+pub brokkr_protocol::native_controls::ManagedRefusal::NoAuthority
+pub brokkr_protocol::native_controls::ManagedRefusal::Unreadable(brokkr_protocol::native_controls::DecodeRefusal)
 pub enum brokkr_protocol::native_controls::NativeExpectation
 pub brokkr_protocol::native_controls::NativeExpectation::Known
 pub brokkr_protocol::native_controls::NativeExpectation::Known::denied: alloc::vec::Vec<alloc::string::String>
@@ -466,6 +544,15 @@ pub fn brokkr_protocol::native_controls::dsh::Overlay::capability(self) -> &'sta
 pub fn brokkr_protocol::native_controls::dsh::Overlay::enabled(self) -> bool
 impl core::fmt::Display for brokkr_protocol::native_controls::dsh::Overlay
 pub fn brokkr_protocol::native_controls::dsh::Overlay::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_protocol::native_controls::RebuildRefusal
+pub brokkr_protocol::native_controls::RebuildRefusal::CodexRejoinSandboxUnavailable
+pub brokkr_protocol::native_controls::RebuildRefusal::CodexRejoinUncarriableArgument
+pub brokkr_protocol::native_controls::RebuildRefusal::CodexRejoinUnsupportedSandbox
+pub brokkr_protocol::native_controls::RebuildRefusal::DshMissingOverlayOrPrompt
+pub brokkr_protocol::native_controls::RebuildRefusal::DshOnlyOnStdinHarness
+pub brokkr_protocol::native_controls::RebuildRefusal::DshRejoinWithoutStream
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledAgy
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder
 pub enum brokkr_protocol::native_controls::SandboxIntent
 pub brokkr_protocol::native_controls::SandboxIntent::DangerFullAccess
 pub brokkr_protocol::native_controls::SandboxIntent::ReadOnly
@@ -502,6 +589,16 @@ pub brokkr_protocol::native_controls::TemplateExpectation::None
 pub enum brokkr_protocol::native_controls::Typed
 pub brokkr_protocol::native_controls::Typed::Hands
 pub brokkr_protocol::native_controls::Typed::Local
+pub enum brokkr_protocol::native_controls::Unread
+pub brokkr_protocol::native_controls::Unread::Classless(&'static str, usize)
+pub brokkr_protocol::native_controls::Unread::Listed(&'static str, usize, brokkr_protocol::native_controls::grammar::ManagedPatternRefusal)
+pub brokkr_protocol::native_controls::Unread::Reclassed(usize)
+pub brokkr_protocol::native_controls::Unread::Selector(&'static str, usize)
+pub brokkr_protocol::native_controls::Unread::Unbounded(usize, brokkr_protocol::native_controls::grammar::SettingRefusal)
+pub brokkr_protocol::native_controls::Unread::Unestablished(usize, &'static str)
+pub brokkr_protocol::native_controls::Unread::Unisolated(brokkr_protocol::native_controls::grammar::Unisolated)
+pub enum brokkr_protocol::native_controls::VerifiedRoleRefusal
+pub brokkr_protocol::native_controls::VerifiedRoleRefusal::MissingRoleText
 pub struct brokkr_protocol::native_controls::Composed
 pub brokkr_protocol::native_controls::Composed::extra: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::Composed::managed: alloc::vec::Vec<alloc::string::String>
@@ -533,6 +630,9 @@ pub brokkr_protocol::native_controls::Expected::identity: brokkr_protocol::nativ
 pub brokkr_protocol::native_controls::Expected::local: brokkr_protocol::native_controls::LocalExpectation
 pub brokkr_protocol::native_controls::Expected::native: brokkr_protocol::native_controls::NativeExpectation
 pub brokkr_protocol::native_controls::Expected::template: brokkr_protocol::native_controls::TemplateExpectation
+pub struct brokkr_protocol::native_controls::FieldFault
+pub brokkr_protocol::native_controls::FieldFault::kind: brokkr_protocol::native_controls::FaultKind
+pub brokkr_protocol::native_controls::FieldFault::path: alloc::string::String
 pub struct brokkr_protocol::native_controls::Guard
 pub brokkr_protocol::native_controls::Guard::capability: alloc::string::String
 pub brokkr_protocol::native_controls::Guard::config_flags: alloc::vec::Vec<alloc::string::String>
@@ -555,7 +655,7 @@ pub struct brokkr_protocol::native_controls::LaunchRecord
 pub brokkr_protocol::native_controls::LaunchRecord::expected: brokkr_protocol::native_controls::Expected
 pub brokkr_protocol::native_controls::LaunchRecord::segments: alloc::vec::Vec<brokkr_protocol::native_controls::Segment>
 impl brokkr_protocol::native_controls::LaunchRecord
-pub fn brokkr_protocol::native_controls::LaunchRecord::decode(core::option::Option<&serde_json::value::Value>) -> core::result::Result<brokkr_protocol::native_controls::LaunchRecord, alloc::string::String>
+pub fn brokkr_protocol::native_controls::LaunchRecord::decode(core::option::Option<&serde_json::value::Value>) -> core::result::Result<brokkr_protocol::native_controls::LaunchRecord, brokkr_protocol::native_controls::RecordRefusal>
 pub fn brokkr_protocol::native_controls::LaunchRecord::value(&self) -> serde_json::value::Value
 pub struct brokkr_protocol::native_controls::Limit
 pub brokkr_protocol::native_controls::Limit::flag: alloc::string::String
@@ -573,6 +673,11 @@ pub brokkr_protocol::native_controls::Provenance::hands: usize
 pub brokkr_protocol::native_controls::Provenance::local: alloc::vec::Vec<alloc::string::String>
 impl brokkr_protocol::native_controls::Provenance
 pub const brokkr_protocol::native_controls::Provenance::NONE: &'static brokkr_protocol::native_controls::Provenance
+pub struct brokkr_protocol::native_controls::ReassembleRefusal
+pub brokkr_protocol::native_controls::ReassembleRefusal::first: usize
+pub brokkr_protocol::native_controls::ReassembleRefusal::recorded: usize
+pub brokkr_protocol::native_controls::ReassembleRefusal::supplied: usize
+pub struct brokkr_protocol::native_controls::RecordRefusal(pub brokkr_protocol::native_controls::FieldFault)
 pub struct brokkr_protocol::native_controls::Refusal
 pub brokkr_protocol::native_controls::Refusal::authored: bool
 pub brokkr_protocol::native_controls::Refusal::cause: alloc::string::String
@@ -607,7 +712,7 @@ pub brokkr_protocol::native_controls::SealedServing::isolation: brokkr_protocol:
 pub brokkr_protocol::native_controls::SealedServing::pins: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::SealedServing::spec: core::option::Option<brokkr_protocol::hands_data::HandsSpec>
 impl brokkr_protocol::native_controls::SealedServing
-pub fn brokkr_protocol::native_controls::SealedServing::decode(core::option::Option<&serde_json::value::Value>) -> core::result::Result<brokkr_protocol::native_controls::SealedServing, alloc::string::String>
+pub fn brokkr_protocol::native_controls::SealedServing::decode(core::option::Option<&serde_json::value::Value>) -> core::result::Result<brokkr_protocol::native_controls::SealedServing, brokkr_protocol::native_controls::ServingRefusal>
 pub fn brokkr_protocol::native_controls::SealedServing::value(&self) -> serde_json::value::Value
 pub struct brokkr_protocol::native_controls::Segment
 pub brokkr_protocol::native_controls::Segment::argv: alloc::vec::Vec<alloc::string::String>
@@ -634,6 +739,7 @@ pub brokkr_protocol::native_controls::Serving::session: core::option::Option<&'a
 pub brokkr_protocol::native_controls::Serving::store: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::stream: bool
 pub brokkr_protocol::native_controls::Serving::workdir: &'a str
+pub struct brokkr_protocol::native_controls::ServingRefusal(pub brokkr_protocol::native_controls::FieldFault)
 pub struct brokkr_protocol::native_controls::Site<'a>
 pub brokkr_protocol::native_controls::Site::office: &'a str
 pub brokkr_protocol::native_controls::Site::realm: &'a str
@@ -676,22 +782,22 @@ pub fn brokkr_protocol::native_controls::compose_for_provider(&str, &[alloc::str
 pub fn brokkr_protocol::native_controls::compose_launch(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<(brokkr_protocol::native_controls::Composed, core::option::Option<brokkr_protocol::native_controls::dsh::Web>), brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::compose_or_exclude(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Composed, brokkr_protocol::native_controls::Failure>
 pub fn brokkr_protocol::native_controls::conflict_refusal(&serde_json::value::Value, &(alloc::string::String, alloc::string::String)) -> alloc::string::String
-pub fn brokkr_protocol::native_controls::declared_values(&str, &brokkr_protocol::native_controls::grammar::Node) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_protocol::native_controls::declared_values(&str, &brokkr_protocol::native_controls::grammar::Node) -> core::result::Result<(), brokkr_protocol::native_controls::DeclaredValueRefusal>
 pub fn brokkr_protocol::native_controls::final_tools(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, brokkr_protocol::native_controls::Sources<'_>, &[brokkr_protocol::native_controls::Limit], bool) -> core::result::Result<brokkr_protocol::native_controls::Toolset, brokkr_protocol::native_controls::Conflict>
 pub fn brokkr_protocol::native_controls::flatten(&[brokkr_protocol::native_controls::Segment]) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::native_controls::harness_arguments(&[alloc::string::String]) -> &[alloc::string::String]
-pub fn brokkr_protocol::native_controls::judge_final_with(&str, &[alloc::string::String], &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::ServingShape, &brokkr_protocol::native_controls::Composed) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, &'static str>) -> core::result::Result<(), brokkr_protocol::native_controls::Refusal>
+pub fn brokkr_protocol::native_controls::judge_final_with(&str, &[alloc::string::String], &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::ServingShape, &brokkr_protocol::native_controls::Composed) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::native_controls::RebuildRefusal>) -> core::result::Result<(), brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::known_powers(&str) -> &'static [&'static str]
-pub fn brokkr_protocol::native_controls::launch_arguments(&serde_json::value::Value, &[alloc::string::String]) -> core::result::Result<(alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<alloc::string::String>), alloc::string::String>
-pub fn brokkr_protocol::native_controls::managed(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::Controls>, alloc::string::String>
+pub fn brokkr_protocol::native_controls::launch_arguments(&serde_json::value::Value, &[alloc::string::String]) -> core::result::Result<(alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<alloc::string::String>), brokkr_protocol::native_controls::LaunchArgumentsRefusal>
+pub fn brokkr_protocol::native_controls::managed(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::Controls>, brokkr_protocol::native_controls::ManagedRefusal>
 pub fn brokkr_protocol::native_controls::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> serde_json::value::Value
 pub fn brokkr_protocol::native_controls::native_segment(&str, &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Segment, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::opaque_conflict(&[alloc::string::String], &[brokkr_protocol::native_controls::Guard]) -> core::option::Option<(alloc::string::String, alloc::string::String)>
 pub fn brokkr_protocol::native_controls::parse_origin(&str, &[alloc::string::String], bool) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::grammar::Command>, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::permission_control(&str) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::native_controls::pin_fault(&[alloc::string::String], &[alloc::string::String]) -> core::option::Option<&'static str>
-pub fn brokkr_protocol::native_controls::reassemble(&[brokkr_protocol::native_controls::Segment], &[alloc::string::String]) -> core::result::Result<(), alloc::string::String>
-pub fn brokkr_protocol::native_controls::verified_role(&serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_protocol::native_controls::reassemble(&[brokkr_protocol::native_controls::Segment], &[alloc::string::String]) -> core::result::Result<(), brokkr_protocol::native_controls::ReassembleRefusal>
+pub fn brokkr_protocol::native_controls::verified_role(&serde_json::value::Value) -> core::result::Result<(), brokkr_protocol::native_controls::VerifiedRoleRefusal>
 pub mod brokkr_protocol::object
 pub struct brokkr_protocol::object::Member<T>(pub T)
 impl<'de, T: serde_core::de::Deserialize<'de>> serde_core::de::Deserialize<'de> for brokkr_protocol::object::Member<T>

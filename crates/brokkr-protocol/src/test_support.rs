@@ -5,11 +5,12 @@
 //! shipped build has it.
 
 use crate::native_controls::grammar::{self, Bound, Command, Unisolated};
+pub use crate::native_controls::read::Unread;
 use crate::native_controls::{mcp, read, SandboxIntent, State};
 
-/// A command's capability state as the final check reads it, or the fixed
-/// words of what cannot be read.
-pub fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, String> {
+/// A command's capability state as the final check reads it, or the typed
+/// [`Unread`] fault it cannot be read for.
+pub fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, Unread> {
     read::read_state(command, bound)
 }
 

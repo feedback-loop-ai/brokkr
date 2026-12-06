@@ -106,10 +106,8 @@ fn a_driver_input_carries_the_serving_candidates_controls_or_a_refusing_null() {
     assert_eq!(input["capabilities"], Value::Null);
     assert_eq!(input["launch_arguments"], parts);
     assert_eq!(
-        brokkr_protocol::native_controls::managed(&input).unwrap_err(),
-        "refusing to invoke the agent CLI: the engine computed no capability authority for \
-         this site, and a harness is never launched on its own defaults — everything is off \
-         until the realm lists it (decision 0065 ruling 4)"
+        brokkr_protocol::native_controls::managed(&input),
+        Err(brokkr_protocol::native_controls::ManagedRefusal::NoAuthority)
     );
 
     engine
@@ -542,32 +540,28 @@ fn a_spawn_is_sealed_with_the_selected_links_own_segments_and_expected_state() {
 fn the_dispatch_door_admits_only_the_record_sealed_for_its_spawn() {
     let (_dir, mut engine) = two_candidate_engine();
     let (spawn, sealed) = marked(&engine, &codex_primary(), json!({}));
-    let not_sealed = "dispatch refused: the private launch record handed over is not the one the \
-                      engine sealed for this spawn; a record whose segments, origins or expected \
-                      state differ is never trusted by its shape (decision 0065 slice one, design \
-                      D5.7)";
+    use brokkr_protocol::native_controls::{
+        FaultKind, FieldFault, ReassembleRefusal, RecordRefusal,
+    };
 
-    // Missing, then malformed: the strict reader's own whole causes.
+    // Missing, then malformed: the strict reader's own typed faults.
     let mut missing = sealed.clone();
     missing.as_object_mut().unwrap().remove(LAUNCH_RECORD);
     assert_eq!(
         verify_record(&spawn, &missing),
-        Err(
-            "refusing the private launch record: 'record' is missing; a record is never \
-             repaired into an empty or default one (decision 0065 slice one, design D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::Decode(RecordRefusal(FieldFault {
+            path: "record".to_string(),
+            kind: FaultKind::Missing,
+        })))
     );
     let mut malformed = sealed.clone();
     malformed[LAUNCH_RECORD]["segments"] = json!("--model gpt-6-astra");
     assert_eq!(
         verify_record(&spawn, &malformed),
-        Err(
-            "refusing the private launch record: 'record.segments' is not an array; a record \
-             is never repaired into an empty or default one (decision 0065 slice one, design \
-             D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::Decode(RecordRefusal(FieldFault {
+            path: "record.segments".to_string(),
+            kind: FaultKind::NotArray,
+        })))
     );
 
     // Reordered: the same segments, the same bytes in another order.
@@ -578,14 +572,14 @@ fn the_dispatch_door_admits_only_the_record_sealed_for_its_spawn() {
         .swap(0, 1);
     assert_eq!(
         verify_record(&spawn, &reordered),
-        Err(not_sealed.to_string())
+        Err(VerifyRecordRefusal::RecordMismatch)
     );
     // Relabelled: equal bytes, the engine's hands claimed as the author's.
     let mut relabelled = sealed.clone();
     relabelled[LAUNCH_RECORD]["segments"][1]["origin"] = json!("authored");
     assert_eq!(
         verify_record(&spawn, &relabelled),
-        Err(not_sealed.to_string())
+        Err(VerifyRecordRefusal::RecordMismatch)
     );
 
     // An argv changed after sealing no longer reassembles.
@@ -593,13 +587,11 @@ fn the_dispatch_door_admits_only_the_record_sealed_for_its_spawn() {
     moved.argv[5] = "gpt-6-luna".into();
     assert_eq!(
         verify_record(&moved, &sealed),
-        Err(
-            "refusing the private launch record: its segments do not reassemble the arguments \
-             supplied; they first differ at argument 1 (4 recorded, 4 supplied), and an argument \
-             whose origin is not recorded is never trusted by its bytes (decision 0065 slice \
-             one, design D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::Reassemble(ReassembleRefusal {
+            first: 1,
+            recorded: 4,
+            supplied: 4,
+        }))
     );
 
     // Planted before sealing — even as the very record the engine seals —
@@ -622,12 +614,7 @@ fn the_dispatch_door_admits_only_the_record_sealed_for_its_spawn() {
     assert_eq!(verify_record(&unsealed, &json!({})), Ok(()));
     assert_eq!(
         verify_record(&unsealed, &json!({LAUNCH_RECORD: Value::Null})),
-        Err(
-            "dispatch refused: the input carries a private launch record ('launch_record') the \
-             engine sealed no record for, and a record is never accepted from anything but the \
-             dispatch that sealed it (decision 0065 slice one, design D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::UnexpectedRecord)
     );
 
     // No expected state, no record: a link that never composed, and an
@@ -798,13 +785,13 @@ fn a_prefixed_dispatch_is_sealed_with_the_drivers_extras_alone() {
     moved.argv[15] = "y".into();
     assert_eq!(
         verify_record(&moved, &input),
-        Err(
-            "refusing the private launch record: its segments do not reassemble the arguments \
-             supplied; they first differ at argument 3 (4 recorded, 4 supplied), and an argument \
-             whose origin is not recorded is never trusted by its bytes (decision 0065 slice \
-             one, design D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::Reassemble(
+            brokkr_protocol::native_controls::ReassembleRefusal {
+                first: 3,
+                recorded: 4,
+                supplied: 4,
+            }
+        ))
     );
 }
 

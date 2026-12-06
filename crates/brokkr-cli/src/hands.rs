@@ -593,11 +593,11 @@ enum SpecDocError {
 }
 
 /// Parse a box spec JSON document through main's `serde_json::from_str::<Value>`
-/// and [`HandsSpec::checked`] path: shared by both `--spec` and
+/// and [`HandsSpec::parse`] path: shared by both `--spec` and
 /// `--spec-base64url` (#1277 V1).
 fn parse_spec_doc(spec: &str) -> Result<HandsSpec, SpecDocError> {
     let raw: serde_json::Value = serde_json::from_str(spec).map_err(SpecDocError::Json)?;
-    HandsSpec::checked(&raw).map_err(SpecDocError::Spec)
+    HandsSpec::parse(&raw).map_err(SpecDocError::Spec)
 }
 
 /// The box spec `--spec` carries as plain JSON, keeping main's diagnostics

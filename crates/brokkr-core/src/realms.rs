@@ -505,7 +505,7 @@ impl RealmMap {
         ) {
             crate::canonical::parse_strict(text).map_err(|detail| RealmsError::Malformed {
                 path: path.to_string(),
-                detail,
+                detail: detail.to_string(),
             })?;
         }
         RealmMap::of(path, content)

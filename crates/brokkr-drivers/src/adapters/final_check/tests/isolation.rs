@@ -144,11 +144,10 @@ fn the_measured_options_and_profile_read_as_the_class_they_render() {
     );
     assert_eq!(
         read_state(&placed(&command), BOUND).map(|_| ()),
-        Err(
-            "carries '--config' (argument 14), whose value is not a KEY=VALUE configuration \
-             assignment"
-                .to_string()
-        )
+        Err(test_support::Unread::Unbounded(
+            14,
+            grammar::SettingRefusal::NotAssignment,
+        ))
     );
     for (assignment, table) in [
         (definition(READ_ONLY), "permissions"),
@@ -318,7 +317,11 @@ fn refuses_bound(bound: Bound<'_>, cases: Vec<Case>) {
             let expected = fault_at(lead + at);
             assert_eq!(fault(&command, bound), Some(expected), "{command:?}");
             let read = read_state(&placed(&command), bound).map(|_| ());
-            assert_eq!(read, Err(expected.to_string()), "{command:?}");
+            assert_eq!(
+                read,
+                Err(test_support::Unread::Unisolated(expected)),
+                "{command:?}"
+            );
         }
     }
 }

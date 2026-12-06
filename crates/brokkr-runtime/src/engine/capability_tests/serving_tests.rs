@@ -13,13 +13,6 @@ fn standing(servers: &str) -> Value {
            "resume": {}, "fence": "standing"})
 }
 
-/// The dispatch door's refusal of serving inputs that decode but differ.
-pub(super) const NOT_SEALED: &str =
-    "dispatch refused: the serving inputs handed over are not the ones the \
-                          engine sealed beside this spawn's record; a dialect, pin or hands \
-                          declaration that differs is never trusted by its shape (rebuild unit \
-                          14a2; design D5.7, D6)";
-
 /// Rebuild unit 14a2: the typed serving inputs the final check rebuilds a
 /// command from are sealed beside the record from the selected link's own
 /// composition — or the inline site's recorded dialect and hands — with the
@@ -156,10 +149,9 @@ fn the_serving_inputs_are_sealed_beside_the_record_and_admitted_only_as_sealed()
     // The other class's fragment is another input.
     let mut exchanged = input.clone();
     exchanged[SERVING_INPUTS]["dialect"]["boundary"] = json!(["--gate", "{result_path}"]);
-    let not_sealed = NOT_SEALED;
     assert_eq!(
         verify_record(&fallen, &exchanged),
-        Err(not_sealed.to_string())
+        Err(VerifyRecordRefusal::Serving(VerifyServingRefusal::Mismatch))
     );
     // A spawn no composition classed selects no fragment and seals nothing.
     let mut unclassed = SiteSpawn::inherit(fallback.argv.clone());
@@ -187,19 +179,22 @@ fn the_serving_inputs_are_sealed_beside_the_record_and_admitted_only_as_sealed()
         (&unclassed.refusal, &None, &None)
     );
 
-    // Missing, then malformed: the strict reader's own whole causes.
-    let decoded = |path: &str, problem: &str| {
-        Err(format!(
-            "refusing the sealed serving inputs: '{path}' {problem}; the inputs a final command \
-             is rebuilt from are never repaired into empty or default ones, nor recovered from \
-             its argv (rebuild unit 14a2; design D5.7, D6)"
-        ))
+    use brokkr_protocol::native_controls::{FaultKind, FieldFault, ServingRefusal};
+
+    // Missing, then malformed: the strict reader's own typed faults.
+    let decoded = |path: &str, kind: FaultKind| {
+        Err(VerifyRecordRefusal::Serving(VerifyServingRefusal::Decode(
+            ServingRefusal(FieldFault {
+                path: path.to_string(),
+                kind,
+            }),
+        )))
     };
     let mut missing = sealed.clone();
     missing.as_object_mut().unwrap().remove(SERVING_INPUTS);
     assert_eq!(
         verify_record(&spawn, &missing),
-        decoded("serving", "is missing")
+        decoded("serving", FaultKind::Missing)
     );
     let mut malformed = sealed.clone();
     malformed[SERVING_INPUTS]["spec"]["declaration"] = json!("workspace");
@@ -207,7 +202,7 @@ fn the_serving_inputs_are_sealed_beside_the_record_and_admitted_only_as_sealed()
         verify_record(&spawn, &malformed),
         decoded(
             "serving.spec.declaration",
-            "is not a hands declaration's canonical form"
+            FaultKind::NonCanonicalHandsDeclaration,
         )
     );
     // Well-formed but altered: a pin, the hands and the typed declaration.
@@ -220,7 +215,7 @@ fn the_serving_inputs_are_sealed_beside_the_record_and_admitted_only_as_sealed()
         *altered[SERVING_INPUTS].pointer_mut(pointer).unwrap() = value;
         assert_eq!(
             verify_record(&spawn, &altered),
-            Err(not_sealed.to_string()),
+            Err(VerifyRecordRefusal::Serving(VerifyServingRefusal::Mismatch)),
             "{pointer}"
         );
     }
@@ -243,12 +238,9 @@ fn the_serving_inputs_are_sealed_beside_the_record_and_admitted_only_as_sealed()
     let unsealed = SiteSpawn::inherit(strings(&["/bin/brokkr", "driver", "exec", "--"]));
     assert_eq!(
         verify_record(&unsealed, &json!({SERVING_INPUTS: Value::Null})),
-        Err(
-            "dispatch refused: the input carries sealed serving inputs ('serving_inputs') the \
-             engine sealed none for, and they are never accepted from anything but the dispatch \
-             that sealed them (rebuild unit 14a2; design D5.7)"
-                .to_string()
-        )
+        Err(VerifyRecordRefusal::Serving(
+            VerifyServingRefusal::UnexpectedInputs
+        ))
     );
 
     // An inline site: its recorded dialect, no pins, and no hands.
@@ -470,7 +462,7 @@ fn an_altered_isolation_intent_is_refused_at_the_door() {
             .unwrap() = value;
         assert_eq!(
             verify_record(&spawn, &altered),
-            Err(NOT_SEALED.to_string()),
+            Err(VerifyRecordRefusal::Serving(VerifyServingRefusal::Mismatch)),
             "{pointer}"
         );
     }
@@ -484,4 +476,27 @@ fn a_sealed_boundary_boxes_exactly_where_core_rules_it() {
         let sealed = SealedBoundary::named(boundary.word()).unwrap();
         assert_eq!(sealed.boxes(), boundary.is_boxed(), "{boundary}");
     }
+}
+
+/// A spawn whose emitted template disagrees with its expected state refuses to
+/// seal inside [`Engine::mark_serving`], leaving no record or serving inputs
+/// and recording the typed refusal text (#353).
+#[test]
+fn mark_serving_records_seal_refusal_when_template_disagrees() {
+    let (_dir, engine) = two_candidate_engine();
+    let link = codex_primary();
+    let (mut spawn, _) = marked(&engine, &link, json!({}));
+    assert_eq!(spawn.refusal, None);
+    spawn.segments.push(Segment::new(
+        Origin::Template,
+        &strings(&["--permission-mode", "plan"]),
+    ));
+    let mut input = json!({});
+    engine.mark_capabilities("work", Some(&link), Some(&mut spawn), &mut input);
+    assert_eq!(
+        spawn.refusal,
+        Some(crate::engine::SealRefusal::TemplateMismatch.to_string()),
+    );
+    assert_eq!(spawn.record, None);
+    assert_eq!(spawn.serving, None);
 }

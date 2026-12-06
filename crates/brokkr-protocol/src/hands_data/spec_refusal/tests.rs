@@ -20,7 +20,7 @@ fn spec(fields: Value) -> Value {
 #[test]
 fn each_spec_check_refuses_in_its_own_variant() {
     let refused = |raw: &Value, refusal: SpecRefusal| {
-        assert_eq!(HandsSpec::checked(raw), Err(refusal), "{raw}");
+        assert_eq!(HandsSpec::parse(raw), Err(refusal), "{raw}");
     };
     let mitts = json!("mitts");
     refused(
@@ -72,7 +72,7 @@ fn each_spec_check_refuses_in_its_own_variant() {
 #[test]
 fn the_spec_checks_fire_in_today_s_order() {
     let first = |raw: Value, refusal: SpecRefusal| {
-        assert_eq!(HandsSpec::checked(&raw), Err(refusal), "{raw}");
+        assert_eq!(HandsSpec::parse(&raw), Err(refusal), "{raw}");
     };
     first(
         spec(json!({"kind": null, "mittens": 1})),
@@ -96,7 +96,7 @@ fn the_spec_checks_fire_in_today_s_order() {
 #[test]
 fn an_admitted_spec_reads_as_its_exact_hands() {
     let admitted = |raw: Value, hands: HandsSpec| {
-        assert_eq!(HandsSpec::checked(&raw), Ok(hands), "{raw}");
+        assert_eq!(HandsSpec::parse(&raw), Ok(hands), "{raw}");
     };
     admitted(json!("workspace"), HandsSpec::default());
     admitted(spec(json!({})), HandsSpec::default());
@@ -119,7 +119,7 @@ fn an_admitted_spec_reads_as_its_exact_hands() {
         max_cpus: Some(4),
     };
     admitted(spec(json!({"max_cpus": 4})), capped.clone());
-    assert_eq!(HandsSpec::checked(&capped.to_value()), Ok(capped));
+    assert_eq!(HandsSpec::parse(&capped.to_value()), Ok(capped));
     assert!(HandsSpec::default().to_value().get("max_cpus").is_none());
 }
 

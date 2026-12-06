@@ -959,3 +959,25 @@ fn a_sealed_workspace_write_launch_with_an_inside_store_refuses_where_paths_are_
     assert_eq!(launched.err(), None);
     assert!(ran.exists(), "the admitted launch probed its version");
 }
+
+/// A managed launch without its verified role text or recorded
+/// `launch_arguments` is refused at [`composed_launch`] with the typed
+/// refusal's exact text (#353).
+#[test]
+fn composed_launch_refuses_unverified_role_and_missing_launch_arguments() {
+    use crate::native_controls::{LaunchArgumentsRefusal, VerifiedRoleRefusal};
+    let plan = claude_plan(&[], &[], &[]);
+    let unverified = json!({
+        "native_controls": plan.clone(),
+        "role_path": "roles/work.md",
+    });
+    assert_eq!(
+        composed_launch("claude", &[], &unverified).unwrap_err(),
+        VerifiedRoleRefusal::MissingRoleText.to_string(),
+    );
+    let missing_args = json!({ "native_controls": plan });
+    assert_eq!(
+        composed_launch("claude", &[], &missing_args).unwrap_err(),
+        LaunchArgumentsRefusal::Missing.to_string(),
+    );
+}

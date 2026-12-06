@@ -289,58 +289,82 @@ fn the_spec_vocabulary_is_closed_and_the_string_is_the_default() {
     assert_eq!(HandsSpec::parse(&full.to_value()).unwrap(), full);
     assert_eq!(spec_of(json!({"kind": "workspace"})), HandsSpec::default());
 
-    for (bad, names) in [
-        (json!("gloves"), "not a known kind"),
-        (json!(7), "must be \"workspace\" or an object"),
+    use super::{BindRefusal, SpecRefusal};
+    for (bad, expected) in [
+        (
+            json!("gloves"),
+            SpecRefusal::UnknownKind {
+                kind: "gloves".to_string(),
+            },
+        ),
+        (
+            json!(7),
+            SpecRefusal::NotKindOrObject {
+                got: "7".to_string(),
+            },
+        ),
         (
             json!({"kind": "workspace", "gloves": 1}),
-            "unknown key 'gloves'",
+            SpecRefusal::UnknownKey {
+                key: "gloves".to_string(),
+            },
         ),
-        (json!({"kind": "mitten"}), "kind must be"),
-        (json!({}), "kind must be"),
+        (json!({"kind": "mitten"}), SpecRefusal::Kind),
+        (json!({}), SpecRefusal::Kind),
         (
             json!({"kind": "workspace", "network": "yes"}),
-            "network must be a boolean",
+            SpecRefusal::Network {
+                got: "\"yes\"".to_string(),
+            },
         ),
         (
             json!({"kind": "workspace", "binds": {}}),
-            "binds must be an array",
+            SpecRefusal::BindsNotArray,
         ),
         (
             json!({"kind": "workspace", "binds": [7]}),
-            "entry must be an object",
+            SpecRefusal::Bind(BindRefusal::NotObject),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "/x", "mode": "ro", "extra": 1}]}),
-            "unknown key 'extra'",
+            SpecRefusal::Bind(BindRefusal::UnknownKey {
+                key: "extra".to_string(),
+            }),
         ),
         (
             json!({"kind": "workspace", "binds": [{"mode": "ro"}]}),
-            "needs a non-empty 'path'",
+            SpecRefusal::Bind(BindRefusal::NoPath),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "", "mode": "ro"}]}),
-            "needs a non-empty 'path'",
+            SpecRefusal::Bind(BindRefusal::NoPath),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "/x", "mode": "rwx"}]}),
-            "needs mode",
+            SpecRefusal::Bind(BindRefusal::Mode {
+                path: "/x".to_string(),
+            }),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "/x", "mode": "ro", "mask": "a"}]}),
-            "mask must be an array",
+            SpecRefusal::Bind(BindRefusal::MaskNotArray {
+                path: "/x".to_string(),
+            }),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "/x", "mode": "ro", "mask": ["a/b"]}]}),
-            "without a slash",
+            SpecRefusal::Bind(BindRefusal::MaskName {
+                path: "/x".to_string(),
+            }),
         ),
         (
             json!({"kind": "workspace", "binds": [{"path": "/x", "mode": "ro", "mask": [""]}]}),
-            "without a slash",
+            SpecRefusal::Bind(BindRefusal::MaskName {
+                path: "/x".to_string(),
+            }),
         ),
     ] {
-        let error = HandsSpec::parse(&bad).unwrap_err();
-        assert!(error.contains(names), "{bad}: {error}");
+        assert_eq!(HandsSpec::parse(&bad), Err(expected), "{bad}");
     }
 }
 

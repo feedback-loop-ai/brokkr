@@ -609,7 +609,7 @@ fn checked_input(
     // The input arrives here after its last merge: the launch record in it
     // must be the one sealed for this spawn, and reassemble the argv about
     // to be launched (design D5.7).
-    verify_record(spawn, input).map_err(Unspawned::Refused)?;
+    verify_record(spawn, input).map_err(|refusal| Unspawned::Refused(refusal.to_string()))?;
     // Decision 0066 ruling 5: the driver renders the prompt from the role
     // file it is handed, so the file is judged here, against the pin the
     // compile took, immediately before the driver that will read it.

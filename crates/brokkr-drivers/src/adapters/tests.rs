@@ -336,13 +336,7 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
     // refused before any provider work.
     assert_eq!(
         crate::native_controls::verified_role(&json!({"role_path": role})),
-        Err(
-            "refusing to invoke the agent CLI: the engine named a charter for this site but \
-             handed over none of its text. What a seat is told is read once, where the pin is \
-             compared; a driver that opened the path itself would read whatever it said by \
-             then (decision 0066 ruling 5)"
-                .to_string()
-        )
+        Err(crate::native_controls::VerifiedRoleRefusal::MissingRoleText)
     );
     for admitted in [
         json!({"role_path": role, "role_text": "the charter"}),
@@ -537,9 +531,16 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
         &[],
         false,
         &mut |d| steps.push(d.step),
-        |_| Err("staging refused".into()),
+        |_| {
+            Err(PromptStageError::Create(std::io::Error::other(
+                "staging refused",
+            )))
+        },
     );
-    assert_eq!(staged.err().as_deref(), Some("staging refused"));
+    assert_eq!(
+        staged.err().as_deref(),
+        Some("could not stage the prompt: staging refused")
+    );
     assert_eq!(steps, [Step::Transcript, Step::ExecStarted]);
 }
 
@@ -604,16 +605,16 @@ fn cli_and_stderr_helpers_cover_empty_stdin_and_unicode_boundaries() {
             .unwrap_err()
             .contains("context: no")
     );
-    let create_error = stage_prompt_with(
-        "prompt",
-        || Err(std::io::Error::other("create")),
-        |_, _| Ok(()),
-    );
-    assert!(matches!(create_error, Err(message) if message.contains("create")));
-    let write_error = stage_prompt_with("prompt", tempfile::NamedTempFile::new, |_, _| {
-        Err(std::io::Error::other("write"))
-    });
-    assert!(matches!(write_error, Err(message) if message.contains("write")));
+    let io_err = std::io::Error::other;
+    let err = stage_prompt_with("prompt", || Err(io_err("create")), |_, _| Ok(())).unwrap_err();
+    assert!(matches!(err, PromptStageError::Create(ref e) if e.to_string() == "create"));
+    assert_eq!(err.to_string(), "could not stage the prompt: create");
+    let err = stage_prompt_with("prompt", tempfile::NamedTempFile::new, |_, _| {
+        Err(io_err("write"))
+    })
+    .unwrap_err();
+    assert!(matches!(err, PromptStageError::Write(ref e) if e.to_string() == "write"));
+    assert_eq!(err.to_string(), "could not stage the prompt: write");
 
     assert_eq!(stderr_tail_start("short"), 0);
     let stderr = format!("{}é{}", "x".repeat(2), "y".repeat(3999));
@@ -1418,7 +1419,7 @@ fn dsh_effort_rides_the_seat_settings_document_and_needs_a_model_beside_it() {
         tempfile::NamedTempFile::new,
     )
     .unwrap_err();
-    assert!(bad.contains("not one bounded word"), "{bad}");
+    assert_eq!(bad, dsh_pin::DshPinRefusal::InvalidEffort.to_string());
     let refused = dsh_effort_settings_in("deepseek-v4-flash", "high", || {
         Err(std::io::Error::other("no tmp"))
     })
@@ -18193,20 +18194,16 @@ fn an_unmeasured_plan_is_decoded_with_the_provenance_it_carries() {
         ))
     );
     assert_eq!(plan(json!({})), Ok((unmeasured, Provenance::NONE.clone())));
-    let refused = |problem: &str| {
-        Err(format!(
-            "refusing to invoke the agent CLI: the engine's capability plan for this site cannot \
-             be read ({problem}). A plan is never repaired into an empty one: a harness launched \
-             on a guess is launched on its own defaults (decision 0066 ruling 2)"
-        ))
-    };
+    use crate::native_controls::{DecodeRefusal, ManagedRefusal};
     assert_eq!(
         plan(json!({"hands": "two"})),
-        refused("'hands' is not a count of arguments")
+        Err(ManagedRefusal::Unreadable(DecodeRefusal::InvalidHandsCount))
     );
     assert_eq!(
         plan(json!({"local": [1]})),
-        refused("'local' is not an array of strings")
+        Err(ManagedRefusal::Unreadable(DecodeRefusal::NotStringArray {
+            path: "local".into()
+        }))
     );
 }
 

@@ -1763,10 +1763,7 @@ pub const RESULT_PATH: &str = "{result_path}";
 ///
 /// [`judge_inline_codex_launch`]: brokkr_protocol::native_controls::grammar::judge_inline_codex_launch
 pub(crate) fn inline_codex_refusal(site: &str, cause: &impl std::fmt::Display) -> String {
-    format!(
-        "the inline Codex launch of seat {} {cause}",
-        bounded_site(site)
-    )
+    crate::engine::launch_refusal::inline_codex_named(&bounded_site(site), cause)
 }
 
 /// Rebuild unit 5b (design D5.3, D5.7): the one inline shape whose typed
@@ -1850,8 +1847,8 @@ fn lower_inline_allow(
                  unrestricted (decision 0065 slice one, design D5.3)"
             ))
         })?;
-    let refused = |cause: String| CompileError::Invalid(format!("seat '{what}': {cause}"));
-    let lowered = crate::agents::lower_allow(adapter, allow, "site").map_err(refused)?;
+    let lowered = crate::agents::lower_allow(adapter, allow, "site")
+        .map_err(|cause| CompileError::Invalid(format!("seat '{what}': {cause}")))?;
     let template = crate::agents::template_segment(adapter);
     Ok((
         lowered,
@@ -2261,6 +2258,16 @@ fn admit_local_sandbox(
 /// represents the class, so any native `--sandbox`, matching or not,
 /// competes. An inline Codex seat's plan is judged with its whole launch by
 /// [`admit_inline_launch`] instead.
+fn managed_outcome_controls(
+    outcome: &crate::capabilities::Outcome,
+) -> Result<brokkr_protocol::native_controls::Controls, CompileError> {
+    Ok(
+        brokkr_protocol::native_controls::managed(&json!({"native_controls": outcome.controls()}))
+            .map_err(|refusal| CompileError::Invalid(refusal.to_string()))?
+            .expect("the plan is read from under its own key"),
+    )
+}
+
 fn admit_native_sandbox(
     what: &str,
     requested: Sandbox,
@@ -2271,11 +2278,7 @@ fn admit_native_sandbox(
         let link = index + 1;
         let whom = format!("seat '{what}' link {link}");
         let provider = &outcome.provider;
-        let plan = brokkr_protocol::native_controls::managed(
-            &json!({"native_controls": outcome.controls()}),
-        )
-        .map_err(CompileError::Invalid)?
-        .expect("the plan is read from under its own key");
+        let plan = managed_outcome_controls(outcome)?;
         let part = "resolved native control argv";
         if expressed_sandbox(&whom, part, &plan.argv, Contribution::Native)?.is_some() {
             return Err(CompileError::Invalid(format!(
@@ -2309,11 +2312,7 @@ fn admit_inline_launch(
     };
     let capture = (lowered.class == Sandbox::ReadOnly).then_some(RESULT_PATH);
     for outcome in &site.outcomes {
-        let plan = brokkr_protocol::native_controls::managed(
-            &json!({"native_controls": outcome.controls()}),
-        )
-        .map_err(CompileError::Invalid)?
-        .expect("the plan is read from under its own key");
+        let plan = managed_outcome_controls(outcome)?;
         let segments: Vec<Segment> = std::iter::once(Segment::new(
             Origin::Authored,
             brokkr_protocol::native_controls::harness_arguments(parts),
