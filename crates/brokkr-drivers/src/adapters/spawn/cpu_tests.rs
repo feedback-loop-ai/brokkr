@@ -61,7 +61,7 @@ fn spawn_harness_propagates_bounded_concurrency_hints_and_respects_overrides() {
 }
 
 #[test]
-fn spawned_with_clamps_engine_populated_hints_under_stricter_driver_budget() {
+fn run_with_cpu_budget_clamps_engine_populated_hints_under_stricter_driver_budget() {
     let mut env = EnvGuard::lock();
     // Simulate engine-populated hints for a 4-CPU seat budget.
     env.set("BROKKR_MAX_CPUS", "4");
@@ -121,20 +121,48 @@ fn spawn_harness_narrows_linux_child_cpu_affinity_under_max_cpus() {
     );
 }
 
+fn assert_affinity_refusal_blocks<T: std::fmt::Debug>(
+    marker: &std::path::Path,
+    launch: impl FnMut(&mut Command) -> std::io::Result<T>,
+) {
+    let budget = CpuBudget::detect(Some(1)).unwrap();
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", r#"touch "$MARKER""#]).env("MARKER", marker);
+    let err = run_with_cpu_budget(
+        cmd,
+        |_| Ok(budget),
+        |_, _| {
+            Err(CpuBudgetError::Affinity {
+                cpus: vec![0],
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
+            })
+        },
+        launch,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        &err,
+        Unstarted::CpuBudget(CpuBudgetError::Affinity { cpus, source })
+            if cpus == &[0] && source.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(
+        err.to_string(),
+        "could not apply CPU budget: could not bind CPU affinity to CPUs 0: EPERM"
+    );
+    assert!(!marker.exists());
+}
+
 #[test]
-fn spawned_with_fails_closed_on_invalid_budget_or_affinity_error() {
+fn run_with_cpu_budget_fails_closed_on_invalid_budget_or_affinity_error() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("must_not_run");
-    let make_cmd = || {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", r#"touch "$MARKER""#])
-            .env("MARKER", &marker);
-        cmd
-    };
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", r#"touch "$MARKER""#])
+        .env("MARKER", &marker);
 
     // Invalid BROKKR_MAX_CPUS refuses spawn via Unstarted::CpuBudget.
     let invalid = run_with_cpu_budget(
-        make_cmd(),
+        cmd,
         |_| {
             Err(CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),
@@ -155,29 +183,7 @@ fn spawned_with_fails_closed_on_invalid_budget_or_affinity_error() {
     assert!(!marker.exists());
 
     // Affinity failure refuses spawn via Unstarted::CpuBudget without running child.
-    let budget = CpuBudget::detect(Some(1)).unwrap();
-    let affinity_err = run_with_cpu_budget(
-        make_cmd(),
-        |_| Ok(budget.clone()),
-        |_, _| {
-            Err(CpuBudgetError::Affinity {
-                cpus: vec![0],
-                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
-            })
-        },
-        crate::process::spawned::spawn,
-    )
-    .unwrap_err();
-    assert!(matches!(
-        &affinity_err,
-        Unstarted::CpuBudget(CpuBudgetError::Affinity { cpus, source })
-            if cpus == &[0] && source.kind() == std::io::ErrorKind::PermissionDenied
-    ));
-    assert_eq!(
-        affinity_err.to_string(),
-        "could not apply CPU budget: could not bind CPU affinity to CPUs 0: EPERM"
-    );
-    assert!(!marker.exists());
+    assert_affinity_refusal_blocks(&marker, crate::process::spawned::spawn);
 }
 
 #[test]
@@ -229,11 +235,13 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
 
     let dir = tempfile::tempdir().unwrap();
     let out_file = dir.path().join("probe.txt");
-    let out_str = out_file.to_string_lossy().into_owned();
+    // Pass paths through EnvGuard (`OsStr`) rather than `to_string_lossy()` so
+    // non-UTF-8 bytes, spaces, or quotes in TMPDIR never distort the path.
+    env.set("OUT", &out_file);
     let script = r#"printf '%s|%s|%s|%s|%s' "$BROKKR_EFFECTIVE_CPUS" "$RUST_TEST_THREADS" "$CARGO_BUILD_JOBS" "$PYTEST_XDIST_AUTO_NUM_WORKERS" "$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)" > "$OUT"; printf 'codex-cli 0.153.4\n'"#;
     let command = vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
 
-    let version = observed_version_in(&command, ".", &[("OUT", out_str.as_str())]);
+    let version = observed_version_in(&command, ".", &[]);
     assert_eq!(version.as_deref(), Some("0.153.4"));
 
     let observed = std::fs::read_to_string(&out_file).unwrap();
@@ -248,41 +256,17 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
 
     // Invalid BROKKR_MAX_CPUS fails closed in observed_version_in without running the probe.
     let marker = dir.path().join("probe_must_not_run");
-    let marker_str = marker.to_string_lossy().into_owned();
+    env.set("MARKER", &marker);
     let marker_cmd = vec![
         "/bin/sh".to_string(),
         "-c".to_string(),
         r#"touch "$MARKER"; printf 'codex-cli 0.153.4\n'"#.to_string(),
     ];
     env.set("BROKKR_MAX_CPUS", "0");
-    assert_eq!(
-        observed_version_in(&marker_cmd, ".", &[("MARKER", marker_str.as_str())]),
-        None
-    );
+    assert_eq!(observed_version_in(&marker_cmd, ".", &[]), None);
     assert!(!marker.exists());
 
     // Affinity narrowing failure on spawned::output fails closed without running child.
     env.set("BROKKR_MAX_CPUS", "1");
-    let budget = CpuBudget::detect(Some(1)).unwrap();
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", r#"touch "$MARKER""#])
-        .env("MARKER", &marker);
-    let err = run_with_cpu_budget(
-        cmd,
-        |_| Ok(budget),
-        |_, _| {
-            Err(CpuBudgetError::Affinity {
-                cpus: vec![0],
-                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EPERM"),
-            })
-        },
-        crate::process::spawned::output,
-    )
-    .unwrap_err();
-    assert!(matches!(
-        &err,
-        Unstarted::CpuBudget(CpuBudgetError::Affinity { cpus, source })
-            if cpus == &[0] && source.kind() == std::io::ErrorKind::PermissionDenied
-    ));
-    assert!(!marker.exists());
+    assert_affinity_refusal_blocks(&marker, crate::process::spawned::output);
 }

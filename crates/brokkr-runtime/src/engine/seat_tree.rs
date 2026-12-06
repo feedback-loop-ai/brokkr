@@ -104,12 +104,25 @@ pub(super) enum Unready {
     },
 }
 
+/// Result of resolving a seat's [`CpuBudget`](brokkr_hands::hands::cpu::CpuBudget).
+type BudgetResult =
+    Result<brokkr_hands::hands::cpu::CpuBudget, brokkr_hands::hands::cpu::CpuBudgetError>;
+
+#[cfg(test)]
+type BudgetDetector = Box<dyn FnOnce(Option<usize>) -> BudgetResult>;
+
 #[cfg(test)]
 thread_local! {
     /// A test's step once both private directories are made and checked
     /// and before they are observed again for the spawn: the window where
     /// an entry replaced would hand the seat another directory.
     pub(super) static CHECKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+
+    /// One-shot test override for CPU budget detection inside [`made`], so
+    /// `Engine::compose_at` can exercise the real refusal path hermetically
+    /// without mutating process-global environment variables.
+    pub(super) static DETECT_BUDGET: std::cell::RefCell<Option<BudgetDetector>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -286,9 +299,7 @@ fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, U
     anchored(ids.attempt, &keyed)
 }
 
-/// The unboxed spawn's environment, its tree made only once its row is
-/// recorded. A refused record or an unmade tree is the spawn's refusal, so
-/// no tree is made after a refused append.
+/// Test wrapper calling [`unboxed_with`] with the host CPU budget detector.
 #[cfg(test)]
 pub(super) fn unboxed(
     engine: &mut Engine,
@@ -306,12 +317,7 @@ pub(super) fn unboxed(
 fn detect_seat_budget(
     attempt: &str,
     spec: &HandsSpec,
-    detect_budget: impl FnOnce(
-        Option<usize>,
-    ) -> Result<
-        brokkr_hands::hands::cpu::CpuBudget,
-        brokkr_hands::hands::cpu::CpuBudgetError,
-    >,
+    detect_budget: impl FnOnce(Option<usize>) -> BudgetResult,
 ) -> Result<brokkr_hands::hands::cpu::CpuBudget, Unready> {
     detect_budget(spec.max_cpus).map_err(|cause| Unready::CpuBudget {
         attempt: attempt.to_string(),
@@ -319,16 +325,14 @@ fn detect_seat_budget(
     })
 }
 
+/// The unboxed spawn's environment, its tree made only once its row is
+/// recorded. A refused record, invalid CPU budget, or unmade tree is the
+/// spawn's refusal, so no tree is made after a refused budget or append.
 pub(super) fn unboxed_with(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
-    detect_budget: impl FnOnce(
-        Option<usize>,
-    ) -> Result<
-        brokkr_hands::hands::cpu::CpuBudget,
-        brokkr_hands::hands::cpu::CpuBudgetError,
-    >,
+    detect_budget: impl FnOnce(Option<usize>) -> BudgetResult,
 ) -> Result<Unboxed, Unready> {
     let budget = detect_seat_budget(ids.attempt, spec, detect_budget)?;
     let anchor = recorded_anchor(engine, ids)?;
@@ -364,24 +368,6 @@ pub(super) fn unboxed_with(
     })
 }
 
-/// Resolve the inherited environment overlay for an unboxed non-exec (model)
-/// seat with an explicit `hands.max_cpus` cap, failing closed if CPU budget
-/// detection fails.
-pub(super) fn model_cpu_overlay_with(
-    attempt: &str,
-    spec: &HandsSpec,
-    detect_budget: impl FnOnce(
-        Option<usize>,
-    ) -> Result<
-        brokkr_hands::hands::cpu::CpuBudget,
-        brokkr_hands::hands::cpu::CpuBudgetError,
-    >,
-    build_overlay: impl FnOnce(&brokkr_hands::hands::cpu::CpuBudget) -> BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, Unready> {
-    let budget = detect_seat_budget(attempt, spec, detect_budget)?;
-    Ok(build_overlay(&budget))
-}
-
 /// An unboxed seat's preparation facts: an exact environment and seat tree for
 /// an unboxed exec dispatch, an inherited CPU-cap environment overlay for a
 /// non-exec model seat with `hands.max_cpus`, or the typed refusal that stops
@@ -392,6 +378,10 @@ pub(super) fn made(
     hands: Option<&HandsSpec>,
     command: &[String],
 ) -> Made {
+    #[cfg(test)]
+    if let Some(detect) = DETECT_BUDGET.with_borrow_mut(Option::take) {
+        return made_with(engine, ids, hands, command, detect);
+    }
     made_with(
         engine,
         ids,
@@ -401,17 +391,13 @@ pub(super) fn made(
     )
 }
 
+/// Closure seam for [`made`] accepting a CPU budget detector.
 pub(super) fn made_with(
     engine: &mut Engine,
     ids: AttemptIds<'_>,
     hands: Option<&HandsSpec>,
     command: &[String],
-    detect_budget: impl FnOnce(
-        Option<usize>,
-    ) -> Result<
-        brokkr_hands::hands::cpu::CpuBudget,
-        brokkr_hands::hands::cpu::CpuBudgetError,
-    >,
+    detect_budget: impl FnOnce(Option<usize>) -> BudgetResult,
 ) -> Made {
     match hands {
         Some(spec) if !engine.boundary.is_boxed() && is_exec_dispatch(command) => {
@@ -421,13 +407,8 @@ pub(super) fn made_with(
             }
         }
         Some(spec) if !engine.boundary.is_boxed() && spec.max_cpus.is_some() => {
-            match model_cpu_overlay_with(
-                ids.attempt,
-                spec,
-                detect_budget,
-                brokkr_hands::hands::cpu::CpuBudget::inherited_env_overlay,
-            ) {
-                Ok(overlay) => Made::InheritedOverlay(overlay),
+            match detect_seat_budget(ids.attempt, spec, detect_budget) {
+                Ok(budget) => Made::InheritedOverlay(budget.inherited_env_overlay()),
                 Err(refusal) => Made::Refused(refusal),
             }
         }

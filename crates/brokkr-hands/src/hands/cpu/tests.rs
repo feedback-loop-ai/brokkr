@@ -44,26 +44,57 @@ fn parse_cpu_max_handles_exact_fractional_max_and_malformed_inputs() {
     }
 }
 
+fn escape_mountinfo_path(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in path.as_os_str().as_bytes() {
+        match b {
+            b' ' => out.extend_from_slice(b"\\040"),
+            b'\t' => out.extend_from_slice(b"\\011"),
+            b'\n' => out.extend_from_slice(b"\\012"),
+            b'\\' => out.extend_from_slice(b"\\134"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+fn mountinfo_cgroup2_line(id: u32, root: &[u8], mount_point: &Path) -> Vec<u8> {
+    let mut line = format!("{id} 22 0:26 ").into_bytes();
+    line.extend_from_slice(root);
+    line.push(b' ');
+    line.extend_from_slice(&escape_mountinfo_path(mount_point));
+    line.extend_from_slice(b" rw,nosuid - cgroup2 cgroup2 rw\n");
+    line
+}
+
 #[test]
 fn cgroup_v2_path_mountinfo_and_hierarchy_walk_preserve_spaces_and_mount_root() {
-    assert_eq!(parse_cgroup_v2_path("0::/\n"), Some("/"));
+    assert_eq!(parse_cgroup_v2_path(b"0::/\n"), Some(Path::new("/")));
     assert_eq!(
-        parse_cgroup_v2_path("12:pids:/kubepods\n0::/kubepods/pod1\n"),
-        Some("/kubepods/pod1")
+        parse_cgroup_v2_path(b"12:pids:/kubepods\n0::/kubepods/pod1\n"),
+        Some(Path::new("/kubepods/pod1"))
     );
-    assert_eq!(parse_cgroup_v2_path("12:pids:/v1-only\n"), None);
-    // Strip only \r/\n; preserve legal trailing spaces in cgroup directory names.
+    assert_eq!(parse_cgroup_v2_path(b"12:pids:/v1-only\n"), None);
+    // Strip only \r/\n; preserve legal trailing spaces and non-UTF-8 bytes.
     assert_eq!(
-        parse_cgroup_v2_path("0::/tenant/job \n"),
-        Some("/tenant/job ")
-    );
-    assert_eq!(
-        parse_cgroup_v2_path("0::/tenant/job \r\n"),
-        Some("/tenant/job ")
+        parse_cgroup_v2_path(b"0::/tenant/job \n"),
+        Some(Path::new("/tenant/job "))
     );
     assert_eq!(
-        parse_cgroup_v2_path("0::/tenant/job \r\r\n"),
-        Some("/tenant/job ")
+        parse_cgroup_v2_path(b"0::/tenant/job \r\n"),
+        Some(Path::new("/tenant/job "))
+    );
+    assert_eq!(
+        parse_cgroup_v2_path(b"0::/tenant/job \r\r\n"),
+        Some(Path::new("/tenant/job "))
+    );
+    assert_eq!(
+        parse_cgroup_v2_path(b"12:pids:/bad-\xff\n0::/tenant/job\n"),
+        Some(Path::new("/tenant/job"))
+    );
+    assert_eq!(
+        parse_cgroup_v2_path(b"0::/tenant\xff/job \r\n"),
+        Some(Path::new(OsStr::from_bytes(b"/tenant\xff/job ")))
     );
 
     // Mountinfo octal unescaping on raw bytes (including non-UTF-8 octal \377).
@@ -105,7 +136,7 @@ malformed_without_separator\n\
     let root = Path::new("/sys/fs/cgroup");
     // Without mountinfo, resolve relative to default_root.
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/a/b", None),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/a/b"), None),
         vec![
             PathBuf::from("/sys/fs/cgroup/a/b/cpu.max"),
             PathBuf::from("/sys/fs/cgroup/a/cpu.max"),
@@ -113,17 +144,17 @@ malformed_without_separator\n\
         ]
     );
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/", None),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/"), None),
         vec![PathBuf::from("/sys/fs/cgroup/cpu.max")]
     );
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/a/../escape", None),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/a/../escape"), None),
         Vec::<PathBuf>::new()
     );
 
     // Bind-mounted /tenant at /sys/fs/cgroup with membership /tenant/job -> /sys/fs/cgroup/job.
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/tenant/job", Some(&mounts)),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/tenant/job"), Some(&mounts)),
         vec![
             PathBuf::from("/sys/fs/cgroup/job/cpu.max"),
             PathBuf::from("/sys/fs/cgroup/cpu.max"),
@@ -131,12 +162,12 @@ malformed_without_separator\n\
     );
     // Component boundary check: /tenant2/job must NOT match /tenant!
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/tenant2/job", Some(&mounts)),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/tenant2/job"), Some(&mounts)),
         Vec::<PathBuf>::new()
     );
     // Secondary mount matched when preferred mount root does not cover membership.
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/my tenant/work", Some(&mounts)),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/my tenant/work"), Some(&mounts)),
         vec![
             PathBuf::from("/alt/cg/work/cpu.max"),
             PathBuf::from("/alt/cg/cpu.max"),
@@ -148,7 +179,7 @@ malformed_without_separator\n\
         mount_point: PathBuf::from("/sys/fs/cgroup"),
     }];
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/escape", Some(&bad_mount)),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/escape"), Some(&bad_mount)),
         Vec::<PathBuf>::new()
     );
 }
@@ -171,7 +202,7 @@ fn resolve_cgroup_cpu_max_paths_walks_every_matching_cgroup2_mount() {
         },
     ];
     assert_eq!(
-        resolve_cgroup_cpu_max_paths(root, "/tenant/job", Some(&multi_mounts)),
+        resolve_cgroup_cpu_max_paths(root, Path::new("/tenant/job"), Some(&multi_mounts)),
         vec![
             PathBuf::from("/sys/fs/cgroup/cpu.max"),
             PathBuf::from("/cg/tenant/job/cpu.max"),
@@ -192,14 +223,7 @@ fn cgroup_v2_filesystem_walk_resolves_bind_mount_and_trailing_spaces() {
     let proc_mi = dir.path().join("proc_mountinfo");
     let absent_mi = dir.path().join("absent_mountinfo");
     std::fs::write(&proc_cg, "0::/tenant/job \n").unwrap();
-    std::fs::write(
-        &proc_mi,
-        format!(
-            "29 22 0:26 /tenant {} rw,nosuid - cgroup2 cgroup2 rw\n",
-            cg_root.display()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&proc_mi, mountinfo_cgroup2_line(29, b"/tenant", &cg_root)).unwrap();
 
     // Missing cpu.max files -> None.
     assert_eq!(read_cgroup_cpu_max_in(&cg_root, &proc_cg, &proc_mi), None);
@@ -238,8 +262,8 @@ fn cgroup_v2_filesystem_walk_resolves_bind_mount_and_trailing_spaces() {
 
     // Multi-mount filesystem walk: leaf bind-mounted at default_root is unlimited
     // ("max 100000"), while a full hierarchy mount at full_cg has tenant/cpu.max = 2 CPUs.
-    let leaf_mount = dir.path().join("leaf_cg");
-    let full_mount = dir.path().join("full_cg");
+    let leaf_mount = dir.path().join("leaf cg");
+    let full_mount = dir.path().join("full cg");
     let full_tenant = full_mount.join("tenant");
     let full_leaf = full_tenant.join("job");
     std::fs::create_dir_all(&leaf_mount).unwrap();
@@ -250,16 +274,9 @@ fn cgroup_v2_filesystem_walk_resolves_bind_mount_and_trailing_spaces() {
     let multi_cg = dir.path().join("multi_cgroup");
     let multi_mi = dir.path().join("multi_mountinfo");
     std::fs::write(&multi_cg, "0::/tenant/job\n").unwrap();
-    std::fs::write(
-        &multi_mi,
-        format!(
-            "29 22 0:26 /tenant/job {} rw,nosuid - cgroup2 cgroup2 rw\n\
-             30 22 0:26 / {} rw,nosuid - cgroup2 cgroup2 rw\n",
-            leaf_mount.display(),
-            full_mount.display()
-        ),
-    )
-    .unwrap();
+    let mut multi_mi_bytes = mountinfo_cgroup2_line(29, b"/tenant/job", &leaf_mount);
+    multi_mi_bytes.extend_from_slice(&mountinfo_cgroup2_line(30, b"/", &full_mount));
+    std::fs::write(&multi_mi, multi_mi_bytes).unwrap();
     assert_eq!(
         read_cgroup_cpu_max_in(&leaf_mount, &multi_cg, &multi_mi),
         Some(2)
@@ -293,16 +310,27 @@ fn mountinfo_non_utf8_unrelated_mount_does_not_drop_capped_cgroup_v2_ancestor() 
     let mut raw_mountinfo = Vec::new();
     raw_mountinfo
         .extend_from_slice(b"28 22 0:25 / /mnt/unrelated-\xff-mount rw - ext4 /dev/sda1 rw\n");
-    raw_mountinfo.extend_from_slice(b"29 22 0:26 /tenant/job ");
-    raw_mountinfo.extend_from_slice(leaf_mount.as_os_str().as_bytes());
-    raw_mountinfo.extend_from_slice(b" rw,nosuid - cgroup2 cgroup2 rw\n");
-    raw_mountinfo.extend_from_slice(b"30 22 0:26 / ");
-    raw_mountinfo.extend_from_slice(cg_mount.as_os_str().as_bytes());
-    raw_mountinfo.extend_from_slice(b" rw,nosuid - cgroup2 cgroup2 rw\n");
+    raw_mountinfo.extend_from_slice(&mountinfo_cgroup2_line(29, b"/tenant/job", &leaf_mount));
+    raw_mountinfo.extend_from_slice(&mountinfo_cgroup2_line(30, b"/", &cg_mount));
     std::fs::write(&proc_mi, &raw_mountinfo).unwrap();
 
     assert_eq!(
         read_cgroup_cpu_max_in(&leaf_mount, &proc_cg, &proc_mi),
+        Some(2)
+    );
+
+    // Non-UTF-8 bytes in an unrelated cgroup v1 line OR in the cgroup v2 leaf
+    // directory name itself must not discard the capped ancestor quota.
+    let proc_cg_nonutf8_v1 = dir.path().join("proc_cgroup_nonutf8_v1");
+    std::fs::write(&proc_cg_nonutf8_v1, b"12:pids:/bad-\xff\n0::/tenant/job\n").unwrap();
+    assert_eq!(
+        read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_nonutf8_v1, &proc_mi),
+        Some(2)
+    );
+    let proc_cg_nonutf8_v2 = dir.path().join("proc_cgroup_nonutf8_v2");
+    std::fs::write(&proc_cg_nonutf8_v2, b"0::/tenant/job-\xff\n").unwrap();
+    assert_eq!(
+        read_cgroup_cpu_max_in(&leaf_mount, &proc_cg_nonutf8_v2, &proc_mi),
         Some(2)
     );
 
@@ -598,6 +626,31 @@ fn concurrency_env_hints_clamps_overflowing_numeric_values_and_preserves_zero_an
         vec![
             (EFFECTIVE_CPUS_ENV, "2".to_string()),
             (RUST_TEST_THREADS_ENV, "2".to_string()),
+        ]
+    );
+    // Malformed non-numeric tokens that overflow during prefix parsing (e.g.
+    // "999...9auto") or lone "+" are NOT numeric overrides and stay untouched.
+    assert_eq!(
+        budget.concurrency_env_hints(|k| match k {
+            RUST_TEST_THREADS_ENV => Some(OsString::from("999999999999999999999999999999auto")),
+            CARGO_BUILD_JOBS_ENV => Some(OsString::from("+999999999999999999999999999999auto")),
+            PYTEST_XDIST_AUTO_NUM_WORKERS_ENV => Some(OsString::from("+")),
+            _ => None,
+        }),
+        vec![(EFFECTIVE_CPUS_ENV, "2".to_string())]
+    );
+    // Optional leading '+' unsigned integers follow the same budget comparison.
+    assert_eq!(
+        budget.concurrency_env_hints(|k| match k {
+            RUST_TEST_THREADS_ENV => Some(OsString::from("+1")),
+            CARGO_BUILD_JOBS_ENV => Some(OsString::from("+16")),
+            PYTEST_XDIST_AUTO_NUM_WORKERS_ENV => Some(OsString::from("+18446744073709551616")),
+            _ => None,
+        }),
+        vec![
+            (EFFECTIVE_CPUS_ENV, "2".to_string()),
+            (CARGO_BUILD_JOBS_ENV, "2".to_string()),
+            (PYTEST_XDIST_AUTO_NUM_WORKERS_ENV, "2".to_string()),
         ]
     );
 }
@@ -1036,11 +1089,7 @@ fn boxed_execute_in_exports_all_concurrency_hints_and_binds_affinity() {
     let fake_bwrap = executable::install(
         fx.dir.path(),
         "bwrap",
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nawk '/^Cpus_allowed_list:/ {{ print $2 }}' /proc/self/status > '{}'\n",
-            record.display(),
-            cpus_file.display()
-        ),
+        "#!/bin/sh\ndir=${0%/*}\nprintf '%s\n' \"$@\" > \"$dir/argv.txt\"\nawk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status > \"$dir/cpus.txt\"\n",
     );
 
     crate::hands::tests::allow_boxed_without_sysfs();

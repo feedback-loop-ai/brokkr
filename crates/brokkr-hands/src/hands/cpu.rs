@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(any(target_os = "linux", test))]
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(any(target_os = "linux", test))]
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -292,20 +292,27 @@ impl CpuBudget {
 }
 
 /// Whether an optional concurrency hint value must be replaced by `effective`:
-/// `true` when unset, empty/whitespace, or a positive integer (including values
-/// that overflow `usize`) above `effective`; `false` for integers `<= effective`
-/// and non-numeric symbolic tokens such as `"auto"`.
+/// `true` when unset, empty/whitespace, or a positive unsigned integer (all
+/// ASCII digits with optional leading `+`, including values that overflow
+/// `usize`) above `effective`; `false` for integers `<= effective` and
+/// non-numeric tokens such as `"auto"` or malformed digit-prefixed tokens like
+/// `"999999999999999999999999999999auto"`.
 fn hint_exceeds_budget(raw: Option<&OsStr>, effective: usize) -> bool {
     let Some(raw) = raw else {
         return true;
     };
     let text = raw.to_string_lossy();
-    match text.trim().parse::<usize>() {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match digits.parse::<usize>() {
         Ok(value) => value > effective,
-        Err(err) => matches!(
-            err.kind(),
-            std::num::IntErrorKind::Empty | std::num::IntErrorKind::PosOverflow
-        ),
+        Err(_) => true,
     }
 }
 
@@ -354,15 +361,21 @@ pub(crate) fn parse_cpu_max(content: &str) -> Option<usize> {
     Some(usize::try_from(cpus).unwrap_or(usize::MAX).max(1))
 }
 
-/// Extract the unified cgroup v2 relative path from `/proc/self/cgroup`
-/// content (the line prefixed by `"0::"`), stripping only `\r`/`\n` so legal
-/// trailing spaces in cgroup directory names are preserved.
+/// Extract the unified cgroup v2 relative path from Linux `/proc/self/cgroup`
+/// raw bytes (the line prefixed by `b"0::"`), stripping only `\r`/`\n` so legal
+/// trailing spaces and non-UTF-8 bytes in cgroup directory names are preserved
+/// and an unrelated non-UTF-8 line never discards the cgroup v2 quota.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn parse_cgroup_v2_path(proc_cgroup: &str) -> Option<&str> {
+pub(crate) fn parse_cgroup_v2_path(proc_cgroup: &[u8]) -> Option<&Path> {
     proc_cgroup
-        .lines()
-        .find_map(|line| line.strip_prefix("0::"))
-        .map(|path| path.trim_end_matches(['\r', '\n']))
+        .split(|&b| b == b'\n')
+        .find_map(|line| line.strip_prefix(b"0::"))
+        .map(|mut path| {
+            while let Some(stripped) = path.strip_suffix(b"\r") {
+                path = stripped;
+            }
+            Path::new(OsStr::from_bytes(path))
+        })
 }
 
 /// One `cgroup2` mount parsed from Linux `/proc/self/mountinfo`.
@@ -480,10 +493,10 @@ fn mount_relative_paths(mount: &CgroupV2Mount, cgroup_segments: &[&OsStr]) -> Op
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn resolve_cgroup_cpu_max_paths(
     default_root: &Path,
-    cgroup_rel: &str,
+    cgroup_rel: &Path,
     mounts: Option<&[CgroupV2Mount]>,
 ) -> Vec<PathBuf> {
-    let Some(cgroup_segments) = normal_segments(Path::new(cgroup_rel)) else {
+    let Some(cgroup_segments) = normal_segments(cgroup_rel) else {
         return Vec::new();
     };
     let Some(mounts) = mounts else {
@@ -524,7 +537,7 @@ pub(crate) fn read_cgroup_cpu_max_in(
     proc_cgroup: &Path,
     proc_mountinfo: &Path,
 ) -> Option<usize> {
-    let raw = std::fs::read_to_string(proc_cgroup).ok()?;
+    let raw = std::fs::read(proc_cgroup).ok()?;
     let rel = parse_cgroup_v2_path(&raw)?;
     let mounts = std::fs::read(proc_mountinfo)
         .ok()
