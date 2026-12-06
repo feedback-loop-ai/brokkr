@@ -1432,11 +1432,7 @@ impl Engine {
                 made.unboxed(),
             )
         };
-        spawn.refusal = made
-            .refusal()
-            .map(|refusal| refusal.to_string())
-            .or(unrooted.map(|unrooted| unrooted.to_string()))
-            .or(spawn.refusal);
+        made.apply(unrooted, &mut spawn);
         spawn
     }
 

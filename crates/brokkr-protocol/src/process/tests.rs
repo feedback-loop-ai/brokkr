@@ -693,6 +693,15 @@ fn a_driver_inherits_or_receives_exactly_the_selected_environment() {
     )
     .unwrap();
     assert_eq!(stdout_text(&exact), "cleared\ndeclared\n");
+    let overlay = [("BROKKR_ENV_PROBE".to_string(), "overlaid".to_string())].into();
+    let overlaid = DriverProcess::spawn(
+        &command("printf '%s\\n%s\\n' \"${CARGO_MANIFEST_DIR:+inherited}\" \"$BROKKR_ENV_PROBE\""),
+        dir.path(),
+        None,
+        &SpawnEnv::InheritWith(overlay),
+    )
+    .unwrap();
+    assert_eq!(stdout_text(&overlaid), "inherited\noverlaid\n");
 }
 
 /// Everything the driver printed, up to EOF.

@@ -8,6 +8,7 @@ use super::Transport;
 pub(super) static SPEC: crate::hands::HandsSpec = crate::hands::HandsSpec {
     network: false,
     binds: Vec::new(),
+    max_cpus: None,
 };
 
 /// The reach the fixtures' boxes are sealed: one that seals nothing, as

@@ -52,7 +52,8 @@ fn tables(dir: &Path) -> [BTreeMap<String, String>; 2] {
         "PATH".to_string(),
         std::env::var("PATH").unwrap_or_default(),
     )]);
-    let boxed = box_environment(&spec, &home)
+    let uncapped = super::super::cpu::CpuBudget::new(vec![0, 1], 2, None, None);
+    let boxed = box_environment(&spec, &home, &uncapped)
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .chain(identity.clone())

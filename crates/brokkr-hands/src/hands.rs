@@ -49,6 +49,7 @@ pub use crate::hands_data::{
 pub mod bwrap;
 mod call;
 mod call_refusal;
+pub mod cpu;
 mod deprecated;
 pub mod environment;
 mod evidence;

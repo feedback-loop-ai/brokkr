@@ -9,6 +9,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use thiserror::Error;
 
+mod cpu;
+#[cfg(test)]
+mod cpu_tests;
+
+use cpu::{budget_with_affinity, budgeted_output_with, run_with_cpu_budget};
+pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
+
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
 #[cfg(test)]
@@ -22,6 +29,7 @@ use super::stderr::{
 };
 use super::stream_turn::Unconcluded;
 use super::{harness_command, lost, HarnessCommandRefusal};
+use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 pub(crate) use crate::process::spawned::Spawned;
 use crate::secret;
 
@@ -76,6 +84,8 @@ pub(super) fn spawn_draining(
 pub(crate) enum Unstarted {
     #[error(transparent)]
     Command(#[from] HarnessCommandRefusal),
+    #[error("could not apply CPU budget: {0}")]
+    CpuBudget(#[from] CpuBudgetError),
     #[error("could not invoke the agent CLI: {0}")]
     Spawn(std::io::Error),
     #[error("could not capture agent CLI stderr: {0}")]
@@ -148,7 +158,12 @@ impl FoldDisposition {
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
 fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
-    let child = crate::process::spawned::spawn(&mut builder).map_err(Unstarted::Spawn)?;
+    let child = run_with_cpu_budget(
+        builder,
+        CpuBudget::detect,
+        budget_with_affinity,
+        crate::process::spawned::spawn,
+    )?;
     lost::spawned();
     Ok(child)
 }
@@ -203,17 +218,40 @@ pub(super) fn harness_command_in(
 
 /// Ask a harness binary for its version through the same command builder
 /// ([`harness_command_in`], applying [`super::mcp::unbind`] and `env` with no
-/// bound secrets) and the same registered child handling
-/// (`process::spawned::output`) as every other driver spawn, wrapped in
-/// [`lost::observing`] (proposed decision 0056 ruling 5, #1227).
+/// bound secrets) and the same CPU-budgeted, affinity-narrowed registered child
+/// handling (`process::spawned::output` through [`budgeted_output_with`]) as
+/// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
+/// 0056 ruling 5, #1227, #1572).
 pub(super) fn observed_version_in(
     command: &[String],
     workdir: &str,
     env: &[(&str, &str)],
 ) -> Option<String> {
+    observed_version_with(
+        command,
+        workdir,
+        env,
+        CpuBudget::detect,
+        budget_with_affinity,
+    )
+}
+
+/// Closure seam for [`observed_version_in`] accepting CPU-budget detection and
+/// affinity hooks so fail-closed refusal tests need not mutate process-global
+/// `BROKKR_MAX_CPUS` to an invalid value.
+pub(super) fn observed_version_with(
+    command: &[String],
+    workdir: &str,
+    env: &[(&str, &str)],
+    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
+    with_affinity: impl FnOnce(
+        &CpuBudget,
+        &mut dyn FnMut() -> std::io::Result<std::process::Output>,
+    ) -> Result<std::io::Result<std::process::Output>, CpuBudgetError>,
+) -> Option<String> {
     let output = lost::observing(|| {
         let mut builder = harness_command_in(command, workdir, env, &[]).ok()?;
-        crate::process::spawned::output(&mut builder).ok()
+        budgeted_output_with(&mut builder, detect, with_affinity).ok()
     })?;
     if !output.status.success() {
         return None;

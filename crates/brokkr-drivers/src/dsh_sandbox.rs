@@ -1353,14 +1353,13 @@ struct GitRun {
 
 /// Run one git command outside every box.
 fn run_git(program: &str, args: &[&str]) -> Result<GitRun, StoreError> {
-    let out =
-        crate::process::spawned::output(Command::new(program).args(args)).map_err(|error| {
-            StoreError::CouldNotRun {
-                program: program.to_string(),
-                args: owned(args),
-                cause: error.to_string(),
-            }
-        })?;
+    let out = crate::adapters::spawn::budgeted_output(Command::new(program).args(args)).map_err(
+        |error| StoreError::CouldNotRun {
+            program: program.to_string(),
+            args: owned(args),
+            cause: error.to_string(),
+        },
+    )?;
     Ok(GitRun {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -1387,7 +1386,7 @@ fn owned(args: &[&str]) -> Vec<String> {
 /// probe is the provider's own: a read-only root around `true`.
 pub fn bwrap_usable(bwrap: &Path) -> bool {
     let mut command = Command::new(bwrap);
-    crate::process::spawned::succeeds(command.args(["--ro-bind", "/", "/", "--", "true"]))
+    crate::adapters::spawn::budgeted_succeeds(command.args(["--ro-bind", "/", "/", "--", "true"]))
 }
 
 /// Refuse a bubblewrap that is present but cannot build the namespace.

@@ -647,6 +647,13 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
         }
         let (w, c) = (work.display(), common.display());
         let (k, h) = (cargo.display(), home.display());
+        let cpu_hints = cpu::CpuBudget::detect(spec.max_cpus)
+            .unwrap()
+            .concurrency_env_hints(|_| None)
+            .into_iter()
+            .map(|(name, value)| format!("--setenv {name} {value}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         // The identity is mounted from the handles it was written
         // through, in the call's held scratch (#1091 ar7).
         argv.extend(
@@ -666,7 +673,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --setenv LANG C.UTF-8 --setenv LC_ALL C.UTF-8 --setenv CI true \
                  --setenv DISABLE_AUTOUPDATER 1 --setenv DISABLE_TELEMETRY 1 \
                  --setenv GIT_CONFIG_PARAMETERS 'commit.gpgsign'='false' \
-                 --setenv CARGO_HOME {k} \
+                 --setenv CARGO_HOME {k} {cpu_hints} \
                  --setenv GIT_AUTHOR_NAME Seat --chdir {w} -- {run}"
             )
             .split_whitespace()

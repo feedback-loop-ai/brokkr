@@ -45,7 +45,7 @@ tempfile = { workspace = true }
 # between fork and exec. Direct edges to versions already in Cargo.lock; no
 # registry version moves.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "1.1.4", default-features = false, features = ["fs", "process", "std", "thread"] }
 signal-hook = "0.3.18"
 libc = "0.2.189"
 

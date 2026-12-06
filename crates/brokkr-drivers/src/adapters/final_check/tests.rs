@@ -434,6 +434,7 @@ fn the_engines_hands_transport_is_expanded_from_its_typed_inputs() {
     let networked = crate::hands::HandsSpec {
         network: true,
         binds: Vec::new(),
+        max_cpus: None,
     };
     for other in [
         Transport {

@@ -1121,6 +1121,7 @@ fn the_door_refuses_a_lease_whose_reach_was_redirected() {
     let spec = HandsSpec {
         network: false,
         binds: vec![bind],
+        max_cpus: None,
     };
     let store = host.home.join("secrets.env");
     let reach = boxed_reach(
@@ -1229,6 +1230,7 @@ fn a_box_held_with_no_sealed_reach_is_redirected_by_its_worktree() {
     let spec = HandsSpec {
         network: false,
         binds: Vec::new(),
+        max_cpus: None,
     };
     held.authored = Authored {
         boxes: vec![(spec, Reach::Unbounded)],
@@ -1479,6 +1481,7 @@ pub(in crate::engine) fn hands(binds: &[&Path]) -> HandsSpec {
     HandsSpec {
         network: false,
         binds: binds.iter().map(bind).collect(),
+        max_cpus: None,
     }
 }
 

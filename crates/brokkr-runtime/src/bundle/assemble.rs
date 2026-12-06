@@ -675,3 +675,12 @@ pub(super) fn charter_pins(sites: &BTreeMap<String, SiteFacts>) -> CharterPins {
     }
     charters
 }
+
+/// Serialize a site's [`HandsSpec`] for frozen `run-manifest.v14`: keeps
+/// `kind`, `network`, and `binds` while omitting runtime `max_cpus`
+/// (`additionalProperties: false`).
+pub(super) fn manifest_hands_spec(spec: &brokkr_hands::hands::HandsSpec) -> Value {
+    let mut manifest = spec.clone();
+    manifest.max_cpus = None;
+    manifest.to_value()
+}
