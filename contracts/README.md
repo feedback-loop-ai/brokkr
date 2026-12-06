@@ -1340,9 +1340,8 @@ string selects v7; it stays published, pinned and nameable.
 |---|---|---|
 | Seat record with cache-write tier breakdown and bounded per-model `model_usage` | `seat-record.v9.schema.json` | brokkr-store append/export/verify (an embedded symlink held byte-equal by test), every seat readout |
 
-`seat-record.v9` is strictly additive on `v8` and leaves `v1` through `v8`
-untouched. It adds three optional accounting members to checkpoints and
-results:
+`seat-record.v9` leaves `v1` through `v8` untouched and adds only optional
+accounting members to checkpoints and results in the draft-07 JSON Schema:
 
 - `cache_write_5m_tokens` and `cache_write_1h_tokens`: positive integers
   (absent when zero) naming the 5-minute and 1-hour ephemeral cache-write
@@ -1357,9 +1356,14 @@ results:
   `cache_read_tokens <= input_tokens` and
   `reasoning_output_tokens <= output_tokens`.
 
-Every valid `v1` through `v8` record remains valid under `v9` without
-back-filling. The store dispatches the `0.17` engine line and later to
-`v9`, and `0.14` through `0.16` to `v8`.
+Integer-encoded `v8` records written by built-in `v0.17.0` drivers validate
+under `v9` without back-filling, while the Rust `v9` validation fence enforces
+strict `u64` integer decoding on all count fields for `0.17`+ records —
+deliberately refusing JSON float-encoded integers such as `5.0` (including
+hypothetical tagged `v0.17.0` custom `exec`-script float counts), per Decision
+0035's `2026-12-05` addendum (accepted `2026-12-06`). The store dispatches the
+`0.17` engine line and later to `v9`, and pre-`0.17` lines (`0.14` through
+`0.16` to `v8`, earlier lines to `v1`..`v6`) remain on non-strict `v1`..`v8`.
 
 ## Work order (decision 0116)
 

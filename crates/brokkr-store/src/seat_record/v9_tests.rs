@@ -286,7 +286,7 @@ fn v9_refuses_invalid_model_usage_shapes_bounds_and_subsets() {
 }
 
 #[test]
-fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
+fn v9_admits_integer_v8_records_and_dispatches_at_0_17() {
     for (engine, want) in [
         ("0.13.9", SeatRecordVersion::V6),
         ("0.14.0", SeatRecordVersion::V8),
@@ -299,7 +299,7 @@ fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
         assert_eq!(SeatRecordVersion::of_engine(engine), want, "{engine}");
     }
 
-    // Legacy v1..v8 records without any v9 fields remain valid under v9.
+    // Integer-encoded v1..v8 records without any v9 fields remain valid under v9.
     for legacy in [
         json!({"step": "seat-turn", "turn": 1, "inner_checkpoints": 1, "model": "claude-opus-5-5", "input_tokens": 100, "cache_read_tokens": 80, "cache_write_tokens": 20}),
         json!({"step": "transcript", "model": "not reported", "transcript": {"kind": "fixture-trail", "locator": "t-1", "home": "/h"}}),
@@ -311,7 +311,7 @@ fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
 }
 
 #[test]
-fn v9_refuses_float_encoded_integers_on_v9_records_while_staying_additive_on_v8() {
+fn v9_refuses_float_encoded_integers_on_v9_fields() {
     let cases = [
         (
             r#"{"step": "seat-turn", "turn": 1, "cache_write_5m_tokens": 1.0}"#,
@@ -423,6 +423,36 @@ fn v9_refuses_float_encoded_v8_shared_and_inner_checkpoint_counts_while_v8_stays
             "v9 must refuse float-encoded v8-shared count in {raw}"
         );
     }
+}
+
+#[test]
+fn v9_engine_0_17_0_refuses_script_float_count_while_0_16_admits_it() {
+    // Models a tagged 0.17.0 custom `exec`-script result carrying a JSON
+    // float-encoded count (`output_tokens: 5.0`) with no v9-only fields.
+    // Per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
+    // addendum, pre-0.17 stays on non-strict v8 while 0.17.0 dispatches to v9
+    // and refuses the float-encoded count; integer `output_tokens: 5` passes.
+    let script_float: Value =
+        serde_json::from_str(r#"{"result": "complete", "output_tokens": 5.0}"#).unwrap();
+    let script_int: Value =
+        serde_json::from_str(r#"{"result": "complete", "output_tokens": 5}"#).unwrap();
+
+    let v8 = SeatRecordVersion::of_engine("0.16.1");
+    let v9 = SeatRecordVersion::of_engine("0.17.0");
+    assert_eq!(v8, SeatRecordVersion::V8);
+    assert_eq!(v9, SeatRecordVersion::V9);
+
+    assert_eq!(judged(&script_float, v8), Ok(()));
+    assert_eq!(
+        judged(&script_float, v9),
+        Err(SeatRecordError {
+            seq: 7,
+            path: "/output_tokens".into(),
+            contract: CONTRACT_V9,
+            settled_member: None,
+        })
+    );
+    assert_eq!(judged(&script_int, v9), Ok(()));
 }
 
 #[test]

@@ -576,9 +576,9 @@ two disagree. The `recipes/research-dsh` row of
 2026-09-05 addendum's text above is left as written, since it was true
 when written. On dsh 0.2 this addendum is what a dsh row means.
 
-## Addendum — 2026-12-05, proposed: seat-record v9 cache-write tiers and per-model accounting
+## Addendum — 2026-12-05, operator ruled: seat-record v9 cache-write tiers and per-model accounting
 
-Addendum status: proposed (the operator accepts at PR time).
+Addendum status: accepted (operator, 2026-12-06)
 
 ### Context
 
@@ -591,11 +591,18 @@ baseline in transcript `cost-state` records.
 
 ### Rulings
 
-1. **`seat-record/v9` (`contracts/seat-record.v9.schema.json`).** Additive on
-   `seat-record/v8` (whose bytes remain frozen), dispatched for the `0.17`
-   engine line and later (`V9_ENGINE = (0, 17, 0)`). Tagged `0.17.0` wrote
-   `seat-record/v8` records; every real `v8` record serializes Rust `u64`
-   integers and validates under `v9`.
+1. **`seat-record/v9` (`contracts/seat-record.v9.schema.json`).** Adds optional
+   accounting properties beside `seat-record/v8` (whose bytes remain frozen),
+   dispatched for the `0.17` engine line and later (`V9_ENGINE = (0, 17, 0)`,
+   keeping workspace `Cargo.toml` on `0.17.0` per operator ruling `2026-12-06`).
+   Built-in `v0.17.0` drivers emit Rust `u64` integers and validate under `v9`.
+   Under `V9_ENGINE = (0, 17, 0)`, `v9` deliberately refuses JSON float-encoded
+   integer counts (such as `output_tokens: 5.0`) on every `0.17`+ record —
+   including hypothetical tagged `v0.17.0` custom `exec`-script records carrying
+   float-encoded counts that the non-strict `v8` fence previously admitted (and
+   `brokkr-core`'s `as_u64()` reader already ignored). Pre-`0.17` engine lines
+   (`< 0.17.0`) remain dispatched to `v1..v8` with legacy non-strict validation
+   unchanged.
 2. **Cache-write tier subsets.** Optional `cache_write_5m_tokens` and
    `cache_write_1h_tokens` (`positive_count`, absent when zero) never appear
    without `cache_write_tokens` and satisfy
@@ -613,13 +620,16 @@ baseline in transcript `cost-state` records.
    while `total_cost_usd` stays independently reconciled against `totalCostUSD`),
    `model_usage` is omitted fail-closed while the independently verified
    `total_cost_usd` delta is retained.
-4. **Strict `u64` count decoding on `v9`.** Every integer count field of a `v9`
-   seat record (`input_tokens`, `output_tokens`, `cache_read_tokens`,
-   `cache_write_tokens`, `cache_write_5m_tokens`, `cache_write_1h_tokens`,
-   `reasoning_output_tokens`, `turn`, `num_turns`, `inner_checkpoints`, and
-   every `model_usage.*` count) must decode as `u64`; JSON float-encoded
-   integers (`1.0`, `10.0`) are refused under `v9` while `v1..v8` legacy
-   validation stays unchanged.
+4. **Strict `u64` count decoding on `v9` (operator ruling `2026-12-06`).**
+   Every integer count field of a `v9` seat record (`input_tokens`,
+   `output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
+   `cache_write_5m_tokens`, `cache_write_1h_tokens`, `reasoning_output_tokens`,
+   `turn`, `num_turns`, `inner_checkpoints`, and every `model_usage.*` count)
+   must decode as `u64`; JSON float-encoded integers (`1.0`, `5.0`, `10.0`) are
+   deliberately refused on every `0.17`+ record — including hypothetical tagged
+   `v0.17.0` custom `exec`-script records carrying float-encoded counts — while
+   pre-`0.17` engine lines remain on `v1..v8` with legacy non-strict validation
+   unchanged.
 
 ### Enforcement binding
 

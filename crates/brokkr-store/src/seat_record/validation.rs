@@ -90,10 +90,13 @@ fn validated_by(
         return Err(refuse("/"));
     }
     for (at, result) in results_of(record, version) {
-        // Under v9, enforce strict `u64` integer decoding on every integer
-        // count field (real v8 engine records serialize Rust `u64` integers,
-        // never floats), along with tier subset and `model_usage` invariants;
-        // v1..v8 remain non-strict so legacy pre-0.17 journals stay readable.
+        // Under v9 (`0.17`+), enforce strict `u64` integer decoding on every
+        // integer count field (admitting built-in 0.17.0 `u64` records while
+        // deliberately refusing JSON float-encoded counts such as `5.0`,
+        // including hypothetical tagged 0.17.0 custom `exec`-script floats,
+        // per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
+        // addendum), along with tier subset and `model_usage` invariants;
+        // pre-0.17 lines stay on non-strict v1..v8.
         let strict = version.carries_v9_accounting();
         check_subsets(result, at, strict, &refuse)?;
         if strict {

@@ -146,12 +146,13 @@ const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 /// breakdown (`cache_write_5m_tokens`, `cache_write_1h_tokens`) and bounded
 /// per-model `model_usage`. Drawn at the 0.17 line on the same argument as
 /// `V5_ENGINE` and `V7_ENGINE`: `engine` carries no position within a line,
-/// and the tagged 0.17.0 engine wrote v8 records. v9 adds only optional
-/// properties and enforces strict `u64` integer decoding on every v9 count
-/// field (real 0.17.0 engine records serialize Rust `u64` integers, never
-/// JSON floats), so every valid record the tagged 0.17.0 engine wrote
-/// validates under v9 while engines before 0.17 dispatch to v8 (or their
-/// earlier line) and refuse v9-only fields.
+/// and the tagged 0.17.0 engine wrote v8 records. Built-in 0.17.0 drivers
+/// serialize Rust `u64` integers and validate under v9, while strict `u64`
+/// count decoding on 0.17+ deliberately refuses hypothetical tagged 0.17.0
+/// custom `exec`-script float-encoded counts such as `output_tokens: 5.0`
+/// (per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
+/// addendum); engines before 0.17 dispatch to non-strict v1..v8 and refuse
+/// v9-only fields.
 const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
 
 /// Which seat-record contract a record is judged against.
