@@ -13,10 +13,10 @@
 //! visible (the signing service stays deferred, decision 0008).
 
 use std::path::Path;
-use std::process::Command;
 
 use brokkr_core::decision::ReviewedHeads;
 use brokkr_core::envelope::{EventEnvelope, EventType};
+use brokkr_hands::hands::{git_command_for, HandsBoundary};
 use brokkr_store::Store;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -53,24 +53,42 @@ fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, Anchor
 }
 
 /// Run git and return its stdout trimmed: a sha, a ref name, a message.
-fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, AnchorError> {
-    git_raw(repo, args, stdin).map(|out| out.trim().to_string())
+fn git_under(
+    repo: &Path,
+    boundary: HandsBoundary,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<String, AnchorError> {
+    git_raw(repo, boundary, args, stdin).map(|out| out.trim().to_string())
 }
 
 /// Run git and return its stdout byte for byte. A diff fed to `patch-id
 /// --verbatim` must keep its final newline and any trailing space, or the
 /// id here and the id the gate computes from a pipe disagree.
-fn git_raw(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, AnchorError> {
+/// Spawn `git` in `repo` under `boundary` with piped stdin, stdout, and stderr
+/// for plumbing helpers shared across `anchor` and `keep_refs`.
+pub(crate) fn spawn_piped_git(
+    repo: &Path,
+    boundary: HandsBoundary,
+    args: &[&str],
+) -> std::io::Result<std::process::Child> {
+    git_command_for(repo, boundary)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+}
+
+fn git_raw(
+    repo: &Path,
+    boundary: HandsBoundary,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<String, AnchorError> {
     use std::io::Write;
-    let mut command = Command::new("git");
-    command.args(args).current_dir(repo);
     let out = if let Some(input) = stdin {
-        let child = command
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-        let mut child = git_io(child, "spawn")?;
+        let mut child = git_io(spawn_piped_git(repo, boundary, args), "spawn")?;
         let write = child
             .stdin
             .take()
@@ -79,7 +97,7 @@ fn git_raw(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, An
         git_io(write, "write")?;
         git_io(child.wait_with_output(), "wait")?
     } else {
-        git_io(command.output(), "run")?
+        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
     };
     if !out.status.success() {
         return Err(AnchorError::Git {
@@ -113,9 +131,10 @@ fn vouched_head(events: &[EventEnvelope]) -> Option<String> {
 /// remote's HEAD when the repository names one, else a local `main`,
 /// else a local `master`. A repository with none of them has no branch
 /// to measure against, and says so with `None`.
-fn default_branch(repo: &Path) -> Option<String> {
-    git(
+fn default_branch_under(repo: &Path, boundary: HandsBoundary) -> Option<String> {
+    git_under(
         repo,
+        boundary,
         &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
         None,
     )
@@ -124,8 +143,9 @@ fn default_branch(repo: &Path) -> Option<String> {
         ["main", "master"]
             .into_iter()
             .find(|name| {
-                git(
+                git_under(
                     repo,
+                    boundary,
                     &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
                     None,
                 )
@@ -169,22 +189,31 @@ const PATCH_DIFF: [&str; 6] = [
 /// the run (decision 0039) — a second diff, taken through porcelain,
 /// would quote a non-ASCII name into one no class pattern matches.
 /// `None` when git cannot take the diff (a commit it does not have).
-pub(crate) fn changed_paths(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
+pub(crate) fn changed_paths_under(
+    repo: &Path,
+    from: &str,
+    to: &str,
+    boundary: HandsBoundary,
+) -> Option<Vec<String>> {
     let mut list = PATCH_DIFF.to_vec();
     list.extend(["--name-only", from, to]);
-    let listed = git(repo, &list, None).ok()?;
+    let listed = git_under(repo, boundary, &list, None).ok()?;
     Some(listed.lines().map(str::to_string).collect())
 }
 
-fn patch_identity(repo: &Path, head: &str) -> Option<(String, Map<String, Value>)> {
-    let branch = default_branch(repo)?;
-    let base = git(repo, &["merge-base", &branch, head], None).ok()?;
+fn patch_identity(
+    repo: &Path,
+    boundary: HandsBoundary,
+    head: &str,
+) -> Option<(String, Map<String, Value>)> {
+    let branch = default_branch_under(repo, boundary)?;
+    let base = git_under(repo, boundary, &["merge-base", &branch, head], None).ok()?;
     let mut patch = Map::new();
-    for path in changed_paths(repo, &base, head)? {
+    for path in changed_paths_under(repo, &base, head, boundary)? {
         let mut one = PATCH_DIFF.to_vec();
         one.extend(["-p", &base, head, "--", &path]);
-        let diff = git_raw(repo, &one, None).ok()?;
-        let id = git(repo, &["patch-id", "--verbatim"], Some(&diff)).ok()?;
+        let diff = git_raw(repo, boundary, &one, None).ok()?;
+        let id = git_under(repo, boundary, &["patch-id", "--verbatim"], Some(&diff)).ok()?;
         let id = id.split_whitespace().next()?.to_string();
         patch.insert(path, Value::String(id));
     }
@@ -194,22 +223,50 @@ fn patch_identity(repo: &Path, head: &str) -> Option<(String, Map<String, Value>
 /// Append an anchor commit for the run's current journal head. Chains to
 /// the previous anchor when one exists. Returns the commit sha.
 pub fn anchor(store: &Store, repo: &Path, run_id: &str) -> Result<String, AnchorError> {
+    let events = store.load(run_id)?;
+    let boundary = crate::container::manifest_boundary(&events);
+    anchor_with_events(store, repo, run_id, &events, boundary)
+}
+
+pub(crate) fn anchor_under(
+    store: &Store,
+    repo: &Path,
+    run_id: &str,
+    boundary: HandsBoundary,
+) -> Result<String, AnchorError> {
+    let events = store.load(run_id)?;
+    anchor_with_events(store, repo, run_id, &events, boundary)
+}
+
+fn anchor_with_events(
+    store: &Store,
+    repo: &Path,
+    run_id: &str,
+    events: &[EventEnvelope],
+    boundary: HandsBoundary,
+) -> Result<String, AnchorError> {
     let (seq, head_hash) = store.head_hash(run_id)?;
     let journal = store.export_ndjson(run_id)?;
-    let repo_head = vouched_head(&store.load(run_id)?);
+    let repo_head = vouched_head(events);
     let reference = ref_name(run_id);
-    let parent = git(
+    let parent = git_under(
         repo,
+        boundary,
         &["rev-parse", "--verify", "--quiet", &reference],
         None,
     )
     .ok();
-    let blob = git(repo, &["hash-object", "-w", "--stdin"], Some(&journal))?;
+    let blob = git_under(
+        repo,
+        boundary,
+        &["hash-object", "-w", "--stdin"],
+        Some(&journal),
+    )?;
     let tree_entry = format!("100644 blob {blob}\t{run_id}.ndjson\n");
-    let tree = git(repo, &["mktree"], Some(&tree_entry))?;
+    let tree = git_under(repo, boundary, &["mktree"], Some(&tree_entry))?;
     let (base, patch) = match repo_head
         .as_deref()
-        .and_then(|head| patch_identity(repo, head))
+        .and_then(|head| patch_identity(repo, boundary, head))
     {
         Some((base, patch)) => (Value::String(base), Value::Object(patch)),
         None => (Value::Null, Value::Null),
@@ -228,8 +285,8 @@ pub fn anchor(store: &Store, repo: &Path, run_id: &str) -> Result<String, Anchor
     if let Some(parent_sha) = parent.as_deref() {
         args.extend(["-p", parent_sha]);
     }
-    let sha = git(repo, &args, Some(&message))?;
-    git(repo, &["update-ref", &reference, &sha], None)?;
+    let sha = git_under(repo, boundary, &args, Some(&message))?;
+    git_under(repo, boundary, &["update-ref", &reference, &sha], None)?;
     Ok(sha)
 }
 
@@ -292,14 +349,19 @@ pub fn parse_message(body: &str) -> Result<AnchorMessage, AnchorError> {
 /// same head hash. A mismatch distinguishes a moved journal (stale
 /// anchor) from agreement; either way the caller gets the facts.
 pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorError> {
+    let boundary = store.load(run_id).as_deref().map_or(
+        HandsBoundary::Namespace,
+        crate::container::manifest_boundary,
+    );
     let reference = ref_name(run_id);
-    let tip = git(
+    let tip = git_under(
         repo,
+        boundary,
         &["rev-parse", "--verify", "--quiet", &reference],
         None,
     )
     .map_err(|_| AnchorError::NoAnchor(run_id.to_string()))?;
-    let message = git(repo, &["log", "-1", "--format=%B", &tip], None)?;
+    let message = git_under(repo, boundary, &["log", "-1", "--format=%B", &tip], None)?;
     let recorded = parse_raw_message(&message)?;
     let (seq, head_hash) = store.head_hash(run_id)?;
     if recorded.run_id != run_id || recorded.seq != seq || recorded.journal_head_hash != head_hash {
@@ -310,7 +372,7 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
             recorded.run_id, recorded.seq, recorded.journal_head_hash, run_id
         )));
     }
-    let chain_length = git(repo, &["rev-list", "--count", &tip], None)?;
+    let chain_length = git_under(repo, boundary, &["rev-list", "--count", &tip], None)?;
     Ok(json!({
         "ref": reference,
         "tip": tip,
@@ -323,6 +385,16 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
         "chain_length": chain_length.parse::<u64>().unwrap_or(0),
         "verdict": "anchored",
     }))
+}
+
+#[cfg(test)]
+fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, AnchorError> {
+    git_under(repo, HandsBoundary::Namespace, args, stdin)
+}
+
+#[cfg(test)]
+fn default_branch(repo: &Path) -> Option<String> {
+    default_branch_under(repo, HandsBoundary::Namespace)
 }
 
 #[cfg(test)]

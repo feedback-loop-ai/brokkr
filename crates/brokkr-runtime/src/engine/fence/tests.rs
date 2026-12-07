@@ -412,7 +412,7 @@ fn a_refused_start_discards_its_gate_observation() {
     };
     engine.store.hold_probe(&hold, now).unwrap();
     engine.heads = heads::HeadReads::scripted(&["gate-head"]);
-    engine.begin_effect_span(true, false);
+    engine.begin_effect_span(true, false, false);
     engine.covering = Some(verdict::Covering::of(false));
 
     let effect_id = "effect-1";

@@ -6,6 +6,7 @@ use super::*;
 use crate::engine::git_head;
 use crate::engine::tests::{engine, git_commit, single_body, state, CLASSES, DOCS_CLASS};
 use crate::engine::verdict::covered_tests::reviewing_on;
+use crate::engine::worktree::{git_candidate, git_dirty, GitCandidate};
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::fold::Cursor;
 use brokkr_core::policy::Machine;
@@ -78,9 +79,12 @@ fn fixture() -> (tempfile::TempDir, Engine, RunState) {
     let spoofed = json!({"result":"checks-good", "inputs":{"verified_candidate":{"head":"spoof"}}});
     let decision = decided(&mut engine, &verify_state(), spoofed);
     assert_eq!(decision["next"], "review");
+    let GitCandidate::Present { tree, .. } = git_candidate(&engine.repo) else {
+        panic!("expected GitCandidate::Present");
+    };
     assert_eq!(
         decision["inputs"]["verified_candidate"],
-        json!({"head": head, "tree": git_candidate(&engine.repo).unwrap().1})
+        json!({"head": head, "tree": tree})
     );
     (dir, engine, after_verify(&decision))
 }
@@ -398,4 +402,66 @@ fn the_witness_survives_an_engine_restart_and_an_untracked_source_parks() {
         "hidden from the repository's own status"
     );
     assert!(judge(&mut resumed, &replayed)["next"].is_null());
+}
+
+#[test]
+fn missing_root_tree_object_fails_closed_instead_of_collapsing_into_no_commit() {
+    let (_dir, mut engine, verified_state) = fixture();
+    let GitCandidate::Present { tree, .. } = git_candidate(&engine.repo) else {
+        panic!("expected present candidate before corruption");
+    };
+    let (prefix, suffix) = tree.split_at(2);
+    let tree_object = engine.repo.join(".git/objects").join(prefix).join(suffix);
+    std::fs::remove_file(&tree_object).expect("remove loose root tree object");
+
+    assert_unreadable_candidate_parks_all_duties(&mut engine, &verified_state, judge);
+}
+
+#[test]
+fn malformed_corrupt_head_bytes_fail_closed_and_never_bypass_candidate_witness() {
+    let (_dir, mut engine, verified_state) = fixture();
+    std::fs::write(engine.repo.join(".git/HEAD"), "garbage\n").unwrap();
+    assert_unreadable_candidate_parks_all_duties(&mut engine, &verified_state, shipped);
+}
+
+fn assert_unreadable_candidate_parks_all_duties(
+    engine: &mut Engine,
+    verified_state: &RunState,
+    hold_with_witness_fn: fn(&mut Engine, &RunState) -> Value,
+) {
+    assert_eq!(git_candidate(&engine.repo), GitCandidate::UnreadableTree);
+
+    // 1. Bind (verify): MUST park instead of silently admitting NoCommit with no witness.
+    let bind = decided(engine, &verify_state(), json!({"result":"checks-good"}));
+    assert_eq!(
+        (&bind["next"], &bind["problem"]),
+        (
+            &Value::Null,
+            &json!("verification candidate HEAD tree is unreadable")
+        )
+    );
+
+    // 2. Hold (ship) with NO prior witness: MUST park instead of matching `(None, NoCommit)`.
+    let no_witness = after_verify(&json!({"inputs": {}}));
+    let held_without_witness = shipped(engine, &no_witness);
+    assert_eq!(
+        (
+            &held_without_witness["next"],
+            &held_without_witness["problem"]
+        ),
+        (
+            &Value::Null,
+            &json!("verification candidate HEAD tree is unreadable")
+        )
+    );
+
+    // 3. Hold with a prior witness: MUST also park fail-closed.
+    let held_with_witness = hold_with_witness_fn(engine, verified_state);
+    assert_eq!(
+        (&held_with_witness["next"], &held_with_witness["problem"]),
+        (
+            &Value::Null,
+            &json!("candidate differs from the journaled verified HEAD/tree or is dirty")
+        )
+    );
 }

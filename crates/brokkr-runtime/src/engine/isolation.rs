@@ -71,9 +71,10 @@ pub(super) fn served(
     boundary: Boundary,
     worktree: (&Executable, &Path, &Path, Option<&Sealed>),
     provisioned: &[SealedBroker],
+    container: &crate::container::ContainerState,
 ) -> Result<SealedServing, Unsealed> {
     let serving = serving_with(link, facts, spawn.class, boundary, provisioned)?;
-    beside(spawn, &serving, worktree, provisioned)?;
+    beside(spawn, &serving, worktree, provisioned, container)?;
     Ok(serving)
 }
 
@@ -153,6 +154,7 @@ pub(super) fn beside(
     serving: &SealedServing,
     (engine, workdir, artifacts, sealed): (&Executable, &Path, &Path, Option<&Sealed>),
     brokers: &[SealedBroker],
+    container: &crate::container::ContainerState,
 ) -> Result<(), Unsealed> {
     if brokers.is_empty() {
         return Ok(());
@@ -166,9 +168,15 @@ pub(super) fn beside(
         spec,
     };
     let fragment = &serving.dialect.hands;
+    let boundary = match serving.dialect.stands {
+        Some(SealedBoundary::Container) => Boundary::Container,
+        _ => Boundary::Namespace,
+    };
+    let sealed_ct = container.sealed_container(boundary, workdir);
+    let options = crate::container::ContainerState::serve_options(boundary, sealed_ct.as_ref());
     let (Some(alone), Some(whole)) = (
-        hands.expand(fragment),
-        hands.expand_beside(fragment, brokers),
+        hands.expand_beside_with(fragment, &[], options),
+        hands.expand_beside_with(fragment, brokers, options),
     ) else {
         return Err(Unsealed::Unexpanded);
     };
@@ -305,3 +313,6 @@ fn servers(
         McpIntent::NoModelSurface => SealedServers::NoModelSurface,
     })
 }
+
+#[cfg(test)]
+mod tests;

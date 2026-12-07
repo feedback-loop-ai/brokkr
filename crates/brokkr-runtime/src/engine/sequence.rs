@@ -19,7 +19,6 @@ use super::carry::{
 };
 use super::cooldown::{refused_members, RefusedMember};
 use super::dispatch::deadline::AttemptBound;
-use super::heads::Span;
 use super::{
     copy_secret_binding_facts, failed_to_start, stamp_boundary, start_failure_fields,
     start_failure_sites, DriverRun, Engine, EngineError, Indeterminate, Selection, Site, Unproven,
@@ -46,7 +45,7 @@ pub(super) use step_facts::{
 };
 
 /// Where a step leaves its attempt, at each stage of settling it.
-enum StepVerdict<T> {
+pub(super) enum StepVerdict<T> {
     /// The attempt goes on, carrying `T` to the next stage or step.
     Goes(T),
     /// The attempt is over: its terminal event is journaled, so no later
@@ -78,7 +77,7 @@ impl<'a> SequenceAt<'a> {
 }
 
 /// One sequence attempt's facts, the same for every step.
-struct SequenceRun<'a> {
+pub(super) struct SequenceRun<'a> {
     events: &'a [brokkr_core::envelope::EventEnvelope],
     effect_id: &'a str,
     attempt_id: &'a str,
@@ -96,7 +95,7 @@ struct SequenceRun<'a> {
 }
 
 /// What one step carries to the steps after it.
-struct Carried {
+pub(super) struct Carried {
     /// Earlier steps' result objects, by step name: `context.prior_results`.
     prior_results: Map<String, Value>,
     /// The change a dialect step's `{change}` expands to.
@@ -111,7 +110,7 @@ struct Carried {
 }
 
 /// One step, placed in its sequence.
-struct StepAt<'a> {
+pub(super) struct StepAt<'a> {
     index: usize,
     step: &'a SequenceStep,
     /// `<seat>:<step>`: the driver seat, and the label every site table
@@ -126,7 +125,7 @@ struct StepAt<'a> {
 /// A step form's outcome, the sites that failed to start should the step
 /// be the one that fails the attempt, and the sites whose reports carried
 /// a typed rate-limit refusal.
-struct StepRun {
+pub(super) struct StepRun {
     record: Option<PanelRecord>,
     outcome: AttemptOutcome,
     /// The chain-advance fact, unchanged from today: a site failed to
@@ -214,6 +213,9 @@ pub(super) fn step_driver_input(
         input["spec_dialect"] = seat_input["spec_dialect"].clone();
     }
     copy_secret_binding_facts(&mut input, seat_input);
+    if !seat_input["scratch_dir"].is_null() {
+        input["scratch_dir"] = seat_input["scratch_dir"].clone();
+    }
     input
 }
 
@@ -359,7 +361,9 @@ impl Engine {
         // The class is the compiled step's: a dialect check is a gate
         // (bundle::sequence::step_class) whether or not its recipe wrote
         // one, and its span's observation stamps what it produced.
-        self.begin_step_span(at.step.class == SeatClass::Gate);
+        let is_gate = at.step.class == SeatClass::Gate;
+        let step_ro = self.container_step_is_read_only(is_gate, &at.label, &at.step.body);
+        self.begin_step_span(is_gate, step_ro);
         let mut ran = match &at.step.body {
             StepBody::Invocation(Invocation::Single { command, .. }) => {
                 self.single_step(run, at, command)?
@@ -370,7 +374,10 @@ impl Engine {
             StepBody::Dialect { execution } => {
                 match self.dialect_step(run, at, execution, carried.nearest_change.as_deref())? {
                     StepVerdict::Goes(ran) => ran,
-                    StepVerdict::Ended => return Ok(StepVerdict::Ended),
+                    StepVerdict::Ended => {
+                        self.spans.abandon_step();
+                        return Ok(StepVerdict::Ended);
+                    }
                 }
             }
         };
@@ -378,23 +385,6 @@ impl Engine {
         let settled = self.settle_step_with_head(run, at, ran, carried);
         self.stderr.active = None;
         settled
-    }
-
-    fn settle_step_with_head(
-        &mut self,
-        run: &SequenceRun,
-        at: &StepAt,
-        ran: StepRun,
-        carried: &mut Carried,
-    ) -> Result<StepVerdict<()>, EngineError> {
-        let (span, attempt_id) = (Span::Step, Some(run.attempt_id.to_string()));
-        if self
-            .finish_gate_head_check(span, run.effect_id, attempt_id)?
-            .is_some()
-        {
-            return Ok(StepVerdict::Ended);
-        }
-        self.settle_step(run, at, ran, carried)
     }
 
     /// A single-driver step: the step's own driver, under its own site.
@@ -487,7 +477,7 @@ impl Engine {
         members: &[PanelMember],
         aggregate: Aggregate,
     ) -> Result<StepRun, EngineError> {
-        let mut span = PanelSpan::open(&self.repo);
+        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary());
         let tag_prefix = format!("{}:", at.step.name);
         let mut step_input = run.input.clone();
         step_input["allowed_results"] = step_allowed_results(run.input, at.index, run.is_last(at));
@@ -510,7 +500,7 @@ impl Engine {
             self.run_panel(effect_id, attempt_id, &runs, remaining, &tag_prefix)?;
         self.usage.panel_step(attempt_id, &tag_prefix, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, &tag_prefix)?;
-        span.close(&self.repo);
+        span.close_under(&self.repo, self.hands_boundary());
         let record = PanelRecord {
             span,
             settled_members: settled_members((&reports, &stamped), Some(&at.step.name)),
@@ -542,7 +532,7 @@ impl Engine {
     /// Settle a step that ran: its outcome, the checks a step before the
     /// last answers, the change it names, and then the attempt's success
     /// (the last step) or the step's checkpoint (any other).
-    fn settle_step(
+    pub(super) fn settle_step(
         &mut self,
         run: &SequenceRun,
         at: &StepAt,

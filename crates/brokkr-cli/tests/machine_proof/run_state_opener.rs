@@ -190,6 +190,36 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/hands/session/walk.rs", "made_set", "mkdirat(", HELD),
     ("brokkr-hands/src/hands/session/walk.rs", "opened", "openat(", HELD),
     ("brokkr-hands/src/hands/session/walk.rs", "unchanged", "openat(", HELD),
+    (
+        "brokkr-hands/src/hands/container.rs",
+        "prepare_call",
+        "create_dir_all(",
+        "container-mode call session root outside bwrap run-state folders (#1570)",
+    ),
+    (
+        "brokkr-hands/src/hands/container.rs",
+        "prepare_call",
+        "create_dir_all(",
+        "container-mode per-call private HOME directory (#1570)",
+    ),
+    (
+        "brokkr-hands/src/hands/container.rs",
+        "prepare_call",
+        "create_dir_all(",
+        "container-mode per-call private TMP directory (#1570)",
+    ),
+    (
+        "brokkr-hands/src/hands/snapshot.rs",
+        "open_no_follow",
+        "OpenOptions",
+        "workspace tree SHA-256 read-only snapshot opens workspace and .git integrity files with O_NONBLOCK | O_NOFOLLOW, never run-state folders (#1570)",
+    ),
+    (
+        "brokkr-hands/src/hands/snapshot.rs",
+        "sorted_dir_names",
+        "read_dir(",
+        "workspace tree SHA-256 read-only snapshot walks workspace and .git integrity directories, skipping caller-configured scratch exclusions, never run-state folders (#1570)",
+    ),
     ("brokkr-hands/src/hands/evidence.rs", "published", "read_dir(", "the artifact root's `sha256` digests, listed: no hands or scratch"),
     ("brokkr-hands/src/hands/evidence/observed.rs", "btrfs_members", "read_dir(", "/sys/fs/btrfs listed to find a mount's btrfs member block devices: no run state's folder"),
     ("brokkr-hands/src/hands/evidence/observed.rs", "loop_backings_in", "read_dir(", "/sys/block listed to scan bound loop devices' backing files: no run state's folder"),
@@ -400,12 +430,6 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "File::open(",
         "/proc/self/mountinfo: no run state's folder",
     ),
-    (
-        "brokkr-runtime/src/engine/dispatch.rs",
-        "execute_with",
-        "create_dir_all(",
-        ANCHOR,
-    ),
     ("brokkr-runtime/src/engine/broker/admission.rs", "evidence", "read_dir(", "the artifact root `<state>/artifacts`, listed for whether it holds evidence: no hands or scratch"),
     ("brokkr-runtime/src/engine/broker/evidence.rs", "digests", "read_dir(", "an attempt's evidence below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/evidence.rs", "removed_tree", "read_dir(", "an archived evidence tree below the coordination root, listed: no run state's folder"),
@@ -414,13 +438,21 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ("brokkr-runtime/src/engine/broker/fold.rs", "expected", "Dir::read_from(", "an attempt's directory below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/historical.rs", "verified_with", "read_dir(", "a historical attempt's digests below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/inventory.rs", "listed", "Dir::read_from(", "the protected inventory below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/worktree.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
     ("brokkr-runtime/src/places.rs", "library", "read_dir(", "a library's `recipes`, listed to choose its layout: no run state's folder"),
     ("brokkr-runtime/src/sweep.rs", "dispatched_keyed_roots_in", "read_dir(", "a dispatched-runs container (`<journal>/runs` or `<state>/brokkr/runs`), listed to derive keyed session roots: no run state's folder"),
 ];
 
 /// The CLI's hands, sweep and doctor sources.
-const CLI: &[(&str, &str, &str, &str)] = &[(
-    "brokkr-cli/src/hands.rs",
+const CLI: &[(&str, &str, &str, &str)] = &[
+    (
+        "brokkr-cli/src/hands/container.rs",
+        "session_dir",
+        "create_dir_all(",
+        "container-mode explicit scratch root (e.g. .brokkr/work/sessions), never a run-state folder (#1570)",
+    ),
+    (
+        "brokkr-cli/src/hands.rs",
     "placed",
     "create_dir_all(",
     ANCHOR,

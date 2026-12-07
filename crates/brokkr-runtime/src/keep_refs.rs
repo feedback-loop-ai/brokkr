@@ -25,9 +25,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 use brokkr_core::keep_refs::cited_shas;
+use brokkr_hands::hands::{git_command_for, HandsBoundary};
 use brokkr_store::Store;
 use thiserror::Error;
 
@@ -71,17 +71,18 @@ fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, KeepRe
 /// failure names its own boundary instead of borrowing the anchor's.
 /// Plumbing on dedicated refs only: the index, the working tree and the
 /// checked-out branch are never touched.
-fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, KeepRefsError> {
+fn git_under(
+    repo: &Path,
+    boundary: HandsBoundary,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<String, KeepRefsError> {
     use std::io::Write;
-    let mut command = Command::new("git");
-    command.args(args).current_dir(repo);
     let out = if let Some(input) = stdin {
-        let child = command
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-        let mut child = git_io(child, "spawn")?;
+        let mut child = git_io(
+            crate::anchor::spawn_piped_git(repo, boundary, args),
+            "spawn",
+        )?;
         let mut sink = child.stdin.take().expect("piped");
         // The batch is written BESIDE the reply, not before it. git
         // reports on a batch while it is still reading one, so a caller
@@ -107,7 +108,7 @@ fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, KeepRe
         }
         finished
     } else {
-        git_io(command.output(), "run")?
+        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
     };
     if !out.status.success() {
         return Err(KeepRefsError::Git {
@@ -142,12 +143,16 @@ fn ref_name(run_id: &str, sha: &str) -> String {
 /// Which of these objects does this repository actually hold? One
 /// `cat-file --batch-check` for the whole set — the same "ask git once"
 /// discipline [`list`] keeps.
-fn present(repo: &Path, shas: &BTreeSet<String>) -> Result<BTreeSet<String>, KeepRefsError> {
+fn present_under(
+    repo: &Path,
+    boundary: HandsBoundary,
+    shas: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, KeepRefsError> {
     if shas.is_empty() {
         return Ok(BTreeSet::new());
     }
     let query: String = shas.iter().map(|sha| format!("{sha}\n")).collect();
-    let report = git(repo, &["cat-file", "--batch-check"], Some(&query))?;
+    let report = git_under(repo, boundary, &["cat-file", "--batch-check"], Some(&query))?;
     // Each queried name is echoed back with its type and size, or with
     // `missing`. The names are the full lowercase ones just sent, so the
     // reply needs reading, not re-resolving.
@@ -166,14 +171,36 @@ fn present(repo: &Path, shas: &BTreeSet<String>) -> Result<BTreeSet<String>, Kee
 /// batched `update-ref --stdin` writes the whole plan.
 pub fn plant(store: &Store, repo: &Path, run_id: &str) -> Result<Planted, KeepRefsError> {
     usable(run_id)?;
-    let cited = cited_shas(&store.load(run_id)?);
-    let held = present(repo, &cited)?;
+    let events = store.load(run_id)?;
+    let boundary = crate::container::manifest_boundary(&events);
+    plant_with_events(repo, run_id, &events, boundary)
+}
+
+pub(crate) fn plant_under(
+    store: &Store,
+    repo: &Path,
+    run_id: &str,
+    boundary: HandsBoundary,
+) -> Result<Planted, KeepRefsError> {
+    usable(run_id)?;
+    let events = store.load(run_id)?;
+    plant_with_events(repo, run_id, &events, boundary)
+}
+
+fn plant_with_events(
+    repo: &Path,
+    run_id: &str,
+    events: &[brokkr_core::EventEnvelope],
+    boundary: HandsBoundary,
+) -> Result<Planted, KeepRefsError> {
+    let cited = cited_shas(events);
+    let held = present_under(repo, boundary, &cited)?;
     let batch: String = held
         .iter()
         .map(|sha| format!("update {} {sha}\n", ref_name(run_id, sha)))
         .collect();
     if !batch.is_empty() {
-        git(repo, &["update-ref", "--stdin"], Some(&batch))?;
+        git_under(repo, boundary, &["update-ref", "--stdin"], Some(&batch))?;
     }
     Ok(Planted {
         run_id: run_id.to_string(),
@@ -191,7 +218,20 @@ pub fn plant(store: &Store, repo: &Path, run_id: &str) -> Result<Planted, KeepRe
 /// (decision 0028): a gap in the exhibits is reported, like an anchor
 /// gap, and never fails a run that has already ended.
 pub fn plant_or_report(store: &Store, repo: &Path, run_id: &str) -> Option<String> {
-    match plant(store, repo, run_id) {
+    report_planted(run_id, plant(store, repo, run_id))
+}
+
+pub(crate) fn plant_or_report_under(
+    store: &Store,
+    repo: &Path,
+    run_id: &str,
+    boundary: HandsBoundary,
+) -> Option<String> {
+    report_planted(run_id, plant_under(store, repo, run_id, boundary))
+}
+
+fn report_planted(run_id: &str, result: Result<Planted, KeepRefsError>) -> Option<String> {
+    match result {
         Ok(planted) if planted.absent.is_empty() => None,
         Ok(planted) => Some(format!(
             "keep-ref gap for {run_id}: {} cited object(s) are not in this repository: {}",
@@ -227,8 +267,9 @@ fn holder(line: &str) -> Option<(&str, &str)> {
 /// the name is a claim, the target is the fact, and a listing that
 /// prints the claim could not show them disagreeing.
 pub fn list(repo: &Path) -> Result<BTreeMap<String, Vec<String>>, KeepRefsError> {
-    let listing = git(
+    let listing = git_under(
         repo,
+        HandsBoundary::Namespace,
         &[
             "for-each-ref",
             "--format=%(refname) %(objectname)",
@@ -253,8 +294,9 @@ pub fn list(repo: &Path) -> Result<BTreeMap<String, Vec<String>>, KeepRefsError>
 /// error, because "already gone" is the state the caller asked for.
 pub fn delete(repo: &Path, run_id: &str) -> Result<u64, KeepRefsError> {
     usable(run_id)?;
-    let listing = git(
+    let listing = git_under(
         repo,
+        HandsBoundary::Namespace,
         &[
             "for-each-ref",
             "--format=%(refname)",
@@ -270,8 +312,23 @@ pub fn delete(repo: &Path, run_id: &str) -> Result<u64, KeepRefsError> {
         .iter()
         .map(|name| format!("delete {name}\n"))
         .collect();
-    git(repo, &["update-ref", "--stdin"], Some(&batch))?;
+    git_under(
+        repo,
+        HandsBoundary::Namespace,
+        &["update-ref", "--stdin"],
+        Some(&batch),
+    )?;
     Ok(names.len() as u64)
+}
+
+#[cfg(test)]
+fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, KeepRefsError> {
+    git_under(repo, HandsBoundary::Namespace, args, stdin)
+}
+
+#[cfg(test)]
+fn present(repo: &Path, shas: &BTreeSet<String>) -> Result<BTreeSet<String>, KeepRefsError> {
+    present_under(repo, HandsBoundary::Namespace, shas)
 }
 
 #[cfg(test)]

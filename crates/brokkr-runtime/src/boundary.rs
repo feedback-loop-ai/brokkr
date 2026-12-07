@@ -69,6 +69,46 @@ pub enum Unboxable {
     /// A seat's overlay bind asks more of bubblewrap than the one found.
     #[error("seat '{site}': {reason}")]
     Overlay { site: String, reason: String },
+    /// `boundary: container` refused on an unverified non-container host
+    /// (proposed decision 0142 ruling 2).
+    #[error(
+        "the `container` boundary requires running inside a detected outer container \
+         (or explicit \"attest_outer_container\": true in container.json); the seats {seats:?} \
+         declare hands and cannot run on an unverified host — the boundary is never simulated \
+         (proposed decision 0142 ruling 2)"
+    )]
+    UnverifiedContainerHost { seats: Vec<String> },
+    /// `boundary: container` refused seats requesting `hands.network: false`
+    /// without explicit outer-container network-isolation attestation
+    /// (proposed decision 0142 ruling 3).
+    #[error(
+        "the `container` boundary builds no network namespace and cannot enforce \
+         `hands.network: false` for seats {seats:?} from container presence alone; \
+         declare \"network_isolated\": true in container.json only when the outer \
+         container isolates outbound network egress (proposed decision 0142 ruling 3)"
+    )]
+    ContainerNetwork { seats: Vec<String> },
+    /// `boundary: container` refused seats declaring extra `hands.binds`
+    /// mounts/masks without explicit operator attestation (proposed decision
+    /// 0142 ruling 3).
+    #[error(
+        "the `container` boundary builds no mount namespace and cannot enforce extra \
+         `hands.binds` mounts or masks for seats {seats:?}; declare \
+         \"allow_unisolated_binds\": true in container.json only when the outer container \
+         isolates and masks those paths (proposed decision 0142 ruling 3)"
+    )]
+    ContainerBinds { seats: Vec<String> },
+    /// `boundary: container` refused a concurrent panel mixing read-only and
+    /// writable members in one shared checkout (proposed decision 0142 ruling 4).
+    #[error(
+        "{}",
+        crate::container::format_mixed_container_panel(site, read_only, writable)
+    )]
+    ContainerMixedPanel {
+        site: String,
+        read_only: Vec<String>,
+        writable: Vec<String>,
+    },
 }
 
 /// The boundary the engine runs `operated` under (decision 0046 ruling 1):
@@ -112,13 +152,9 @@ pub fn offered(look: &dyn Fn(&str) -> Option<String>) -> BTreeMap<Boundary, Offe
                     needs: "sandbox-exec",
                     found: look("sandbox-exec").map(|detail| format!("sandbox-exec {detail}")),
                 },
-                Boundary::Container => Offer::Unbuilt {
-                    slice: "iii",
-                    needs: "docker or podman",
-                    found: look("docker")
-                        .map(|detail| format!("docker {detail}"))
-                        .or_else(|| look("podman").map(|detail| format!("podman {detail}"))),
-                },
+                Boundary::Container => {
+                    Offer::Offered("outer container boundary (no nested bwrap)".to_string())
+                }
                 Boundary::Harness | Boundary::Open => {
                     Offer::Offered("nothing of Brokkr's stands".to_string())
                 }
@@ -145,6 +181,30 @@ pub fn on_path(path: &OsStr) -> impl Fn(&str) -> Option<String> + '_ {
 /// any journal row is written or a seat spawned. A bundle that boxes
 /// nothing asks nothing of the machine.
 pub fn refuse_unboxable(bundle: &Bundle, path: &OsStr) -> Result<(), Unboxable> {
+    refuse_unboxable_with(
+        bundle,
+        path,
+        brokkr_hands::hands::detect_outer_container().is_some(),
+    )
+}
+
+/// [`refuse_unboxable`] with an explicit `outer_container_detected` seam so
+/// tests can verify bare-metal refusal and outer-container admission without
+/// mutating host files or environment (proposed decision 0142 ruling 2).
+pub fn refuse_unboxable_with(
+    bundle: &Bundle,
+    path: &OsStr,
+    outer_container_detected: bool,
+) -> Result<(), Unboxable> {
+    if bundle.boundary == Boundary::Container {
+        if let Some(mixed) = crate::container::find_mixed_container_panel(bundle) {
+            return Err(Unboxable::ContainerMixedPanel {
+                site: mixed.site,
+                read_only: mixed.read_only,
+                writable: mixed.writable,
+            });
+        }
+    }
     if bundle.hands.is_empty() {
         return Ok(());
     }
@@ -157,6 +217,37 @@ pub fn refuse_unboxable(bundle: &Bundle, path: &OsStr) -> Result<(), Unboxable> 
             overlays_buildable(&bundle.hands, |spec| {
                 brokkr_hands::hands::overlay_supported(spec, &bwrap)
             })
+        }
+        Offer::Offered(_) if boundary == Boundary::Container => {
+            let profile = bundle.container_profile.as_ref();
+            let attested =
+                profile.is_some_and(brokkr_hands::hands::ContainerProfile::attest_outer_container);
+            if !outer_container_detected && !attested {
+                return Err(Unboxable::UnverifiedContainerHost { seats });
+            }
+            let network_isolated =
+                profile.is_some_and(brokkr_hands::hands::ContainerProfile::network_isolated);
+            let net_seats: Vec<String> = bundle
+                .hands
+                .iter()
+                .filter(|(_, spec)| !spec.network)
+                .map(|(site, _)| site.clone())
+                .collect();
+            if !net_seats.is_empty() && !network_isolated {
+                return Err(Unboxable::ContainerNetwork { seats: net_seats });
+            }
+            let allow_binds =
+                profile.is_some_and(brokkr_hands::hands::ContainerProfile::allow_unisolated_binds);
+            let bound_seats: Vec<String> = bundle
+                .hands
+                .iter()
+                .filter(|(_, spec)| !spec.binds.is_empty())
+                .map(|(site, _)| site.clone())
+                .collect();
+            if !bound_seats.is_empty() && !allow_binds {
+                return Err(Unboxable::ContainerBinds { seats: bound_seats });
+            }
+            Ok(())
         }
         Offer::Offered(_) => Ok(()),
         Offer::MissingTool(tool) => Err(Unboxable::MissingTool {

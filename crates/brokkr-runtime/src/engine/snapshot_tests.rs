@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::bundle::{Bundle, GateAssessment};
 use crate::engine::tests::git_commit;
-use crate::engine::worktree::git_candidate;
+use crate::engine::worktree::{git_candidate, GitCandidate};
 use crate::engine::{git_head, Engine};
 use crate::snapshot::tests::git_ok;
 use crate::snapshot::{DEFAULT_AUTHOR_EMAIL, DEFAULT_AUTHOR_NAME};
@@ -214,7 +214,13 @@ printf '%s\n' "$TMPDIR" > '{log}'
         Some(json!({"ignore": ["custom-scratch/"]})),
     );
     assert_eq!(folded_state(&engine).run.status(), Status::Completed);
-    let (new_head, new_tree) = git_candidate(&repo).unwrap();
+    let GitCandidate::Present {
+        head: new_head,
+        tree: new_tree,
+    } = git_candidate(&repo)
+    else {
+        panic!("expected snapshot candidate commit");
+    };
     assert_ne!(new_head, base_head);
 
     let verify_decision = decision_for(&engine, "verify");
@@ -255,7 +261,12 @@ printf '%s\n' "$TMPDIR" > '{log}'
 #[test]
 fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
-    let (_, base_tree) = git_candidate(&repo).unwrap();
+    let GitCandidate::Present {
+        tree: base_tree, ..
+    } = git_candidate(&repo)
+    else {
+        panic!("expected clean base candidate commit");
+    };
 
     let engine = drive_bundle(dir.path(), &bundle_dir, &repo, "", Some(json!(true)));
     assert_eq!(folded_state(&engine).run.status(), Status::Completed);

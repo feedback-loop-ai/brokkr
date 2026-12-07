@@ -807,7 +807,7 @@ fn doctor_reads_the_realms_boundary_from_the_workspace_map() {
     let stdout = doctor();
     assert!(
         stdout.contains(
-            "boundaries: harness · open offered; namespace needs bwrap on PATH (not found)"
+            "boundaries: container · harness · open offered; namespace needs bwrap on PATH (not found)"
         ),
         "{stdout}"
     );
@@ -821,8 +821,8 @@ fn doctor_reads_the_realms_boundary_from_the_workspace_map() {
     let stdout = doctor();
     assert!(
         stdout.contains(
-            "warn     hands: seats [\"review\", \"verify\"] declare hands and will refuse to \
-             spawn: `container` is built by slice (iii)"
+            "ok       hands: seats [\"review\", \"verify\"] declare hands and can run under \
+             `container` — outer container boundary (no nested bwrap)"
         ),
         "{stdout}"
     );

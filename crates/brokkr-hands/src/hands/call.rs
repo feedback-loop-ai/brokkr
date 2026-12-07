@@ -63,35 +63,121 @@ impl Bounded<'_> {
             let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
             crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
         });
-        let mut child = io_context(spawned, "could not spawn bwrap")?;
-        let stdout_pipe = child.stdout.take().expect("piped");
-        let stderr_pipe = child.stderr.take().expect("piped");
-        let stdout_thread = std::thread::spawn(move || drain_bounded(stdout_pipe));
-        let stderr_thread = std::thread::spawn(move || drain_bounded(stderr_pipe));
-        let started = Instant::now();
-        let mut timed_out = false;
-        let status = loop {
-            let waited = io_context(child.try_wait(), "wait")?;
-            if let Some(status) = waited {
-                break status;
-            }
-            if started.elapsed() >= timeout {
-                timed_out = true;
-                let _ = child.kill();
-                let reaped = io_context(child.wait(), "wait after kill");
-                break reaped?;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let (stdout, stdout_cut) = stdout_thread.join().unwrap_or_default();
-        let (stderr, stderr_cut) = stderr_thread.join().unwrap_or_default();
-        Ok(Executed {
-            stdout: rendered(&stdout, stdout_cut),
-            stderr: rendered(&stderr, stderr_cut),
-            exit_code: status.code().unwrap_or(if timed_out { 124 } else { -1 }),
-            timed_out,
-        })
+        let child = io_context(spawned, "could not spawn bwrap")?;
+        wait_bounded(child, timeout)
     }
+}
+
+/// Drain stdout/stderr up to `OUTPUT_BYTES` and wait on `child`, killing and
+/// reaping it if `timeout` elapses. Shared by bubblewrap and container-mode
+/// bounded calls (decision 0071 ruling 5).
+pub(super) fn wait_bounded(
+    child: crate::process::spawned::Spawned,
+    timeout: Duration,
+) -> Result<Executed, String> {
+    wait_bounded_with(child, timeout, false)
+}
+
+/// [`wait_bounded`] killing `child`'s entire process group on timeout so
+/// grandchildren spawned under `boundary: container` cannot hold stdout/stderr
+/// pipes open and hang pipe draining (#1570).
+pub(super) fn wait_bounded_group(
+    child: crate::process::spawned::Spawned,
+    timeout: Duration,
+) -> Result<Executed, String> {
+    wait_bounded_with(child, timeout, true)
+}
+
+fn kill_process_group_if(pgid: Option<rustix::process::Pid>) {
+    if let Some(pgid) = pgid {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
+}
+
+/// Bounded grace after killing and reaping a timed-out child so already-buffered
+/// stdout/stderr bytes finish flushing on loaded hosts without adding a grace
+/// floor past `deadline` when the child exited before `deadline` (#1570).
+const TIMEOUT_KILL_FLUSH_GRACE: Duration = Duration::from_millis(100);
+
+pub(super) fn drain_deadline_for(timed_out: bool, deadline: Instant, now: Instant) -> Instant {
+    if timed_out {
+        now + TIMEOUT_KILL_FLUSH_GRACE
+    } else {
+        deadline
+    }
+}
+
+/// Wait for a pipe reader thread strictly up to `deadline` with no extra grace
+/// floor past the caller's timeout (#1570).
+pub(super) fn recv_before(
+    rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>,
+    deadline: Instant,
+) -> ((Vec<u8>, bool), bool) {
+    let wait = deadline.saturating_duration_since(Instant::now());
+    match rx.recv_timeout(wait) {
+        Ok(output) => (output, false),
+        Err(_) => (Default::default(), true),
+    }
+}
+
+fn wait_bounded_with(
+    mut child: crate::process::spawned::Spawned,
+    timeout: Duration,
+    kill_group: bool,
+) -> Result<Executed, String> {
+    let pgid = if kill_group {
+        rustix::process::Pid::from_raw(child.id() as i32)
+    } else {
+        None
+    };
+    let stdout_pipe = child.stdout.take().expect("piped");
+    let stderr_pipe = child.stderr.take().expect("piped");
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = stdout_tx.send(drain_bounded(stdout_pipe));
+    });
+    std::thread::spawn(move || {
+        let _ = stderr_tx.send(drain_bounded(stderr_pipe));
+    });
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        let waited = io_context(child.try_wait(), "wait")?;
+        if let Some(status) = waited {
+            // Kill any backgrounded grandchildren still in the child's process
+            // group so inherited stdout/stderr pipes close immediately (#1570).
+            kill_process_group_if(pgid);
+            break status;
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            kill_process_group_if(pgid);
+            let _ = child.kill();
+            let reaped = io_context(child.wait(), "wait after kill");
+            break reaped?;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // When the child exited before `deadline`, clamp pipe draining strictly to
+    // `deadline` so an escaped process holding a pipe open cannot extend past
+    // the caller's timeout. On the timeout-kill path, grant a short bounded
+    // flush grace after killing and reaping the child group so buffered partial
+    // stdout/stderr bytes are still collected reliably on loaded hosts (#1570).
+    let drain_deadline = drain_deadline_for(timed_out, deadline, Instant::now());
+    let ((stdout, stdout_cut), stdout_timed_out) = recv_before(stdout_rx, drain_deadline);
+    let ((stderr, stderr_cut), stderr_timed_out) = recv_before(stderr_rx, drain_deadline);
+    timed_out |= stdout_timed_out | stderr_timed_out;
+    Ok(Executed {
+        stdout: rendered(&stdout, stdout_cut),
+        stderr: rendered(&stderr, stderr_cut),
+        exit_code: if timed_out {
+            124
+        } else {
+            status.code().unwrap_or(-1)
+        },
+        timed_out,
+    })
 }
 
 /// One whole command run in a box over `workdir` with its stdio passed

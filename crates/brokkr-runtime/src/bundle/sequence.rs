@@ -9,7 +9,7 @@ use brokkr_core::policy::{Machine, Rule};
 use brokkr_hands::hands::HandsSpec;
 use serde_json::Value;
 
-use super::charters::parse_role;
+use super::charters::parse_role_under;
 use super::gate::{self, GateAssessment, WorkSite};
 use super::parse::{SeatScope, SiteCompiler};
 use super::site_form::{classify, StepShape, STEP};
@@ -248,9 +248,10 @@ pub(super) fn step_body(
         }
         StepShape::Inline => {
             let written = compiler.inline_written(at, what, step_raw, false)?;
+            let hb = crate::container::hands_boundary(compiler.boundary);
             let sites = &mut compiler.sites;
             StepBody::Invocation(Invocation::Single {
-                role_path: parse_role(at.dir, what, step_raw, compiler.charters, sites)?,
+                role_path: parse_role_under(at.dir, what, step_raw, compiler.charters, sites, hb)?,
                 command: parse_command((compiler.engine, at.dir), what, step_raw, at.secrets)?,
                 candidates: Vec::new(),
                 written,

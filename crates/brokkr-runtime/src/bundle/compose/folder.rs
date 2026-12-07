@@ -15,12 +15,18 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use brokkr_hands::hands::HandsBoundary;
+
 use super::{layers, Ancestor, Consumed, Layer, Merged, COMPOSE_PREFIX};
 use crate::bundle::{Bundle, CompileError};
 use crate::places::{Origin, Shelves};
 
 /// The reserved manifest namespace a folder layer's digest rides in.
 pub(crate) const FOLDER_PREFIX: &str = "@folder/";
+/// The reserved manifest namespace a pinned container profile digest rides in (#1570).
+pub(crate) const CONTAINER_PREFIX: &str = "@container/";
+/// The manifest `files` key pinning the resolved container profile digest (#1570).
+pub(crate) const CONTAINER_PROFILE_KEY: &str = "@container/profile";
 
 /// The seat key this module reads, and the one word it takes.
 const FROM: &str = "from";
@@ -192,9 +198,9 @@ impl Folder {
     }
 
     /// Seal the folder's own walk as an ancestor's is, composing nothing.
-    pub(super) fn seal(&mut self) -> Result<(), CompileError> {
+    pub(super) fn seal(&mut self, boundary: HandsBoundary) -> Result<(), CompileError> {
         let layer = (self.name.as_str(), None);
-        self.sealed = Some(layers::sealed(&self.dir, layer, &[], &self.read)?);
+        self.sealed = Some(layers::sealed(&self.dir, layer, &[], &self.read, boundary)?);
         Ok(())
     }
 
@@ -215,7 +221,7 @@ impl Folder {
 /// composition chain's or a folder layer's. A walk refuses a real file
 /// there, and a spawn's walk skips it.
 pub(crate) fn reserved_prefix(key: &str) -> Option<&'static str> {
-    [COMPOSE_PREFIX, FOLDER_PREFIX]
+    [COMPOSE_PREFIX, FOLDER_PREFIX, CONTAINER_PREFIX]
         .into_iter()
         .find(|prefix| key.starts_with(prefix))
 }
@@ -290,6 +296,7 @@ pub(super) fn take(
     merged: &mut Merged,
     layers: &[Layer],
     shelves: &Shelves,
+    boundary: HandsBoundary,
 ) -> Result<Option<Layer>, CompileError> {
     let chained = layers
         .iter()
@@ -309,7 +316,7 @@ pub(super) fn take(
     }
     let read = match chained {
         Some(_) => None,
-        None => shelved(shelves)?,
+        None => shelved(shelves, boundary)?,
     };
     let (folder, index) = match (chained, &read) {
         (Some(at), _) => (&layers[at], at),
@@ -317,19 +324,19 @@ pub(super) fn take(
         (None, None) => return Ok(None),
     };
     for seat in &taken {
-        supply(merged, folder, index, seat)?;
+        supply(merged, folder, index, seat, boundary)?;
     }
     Ok(read)
 }
 
 /// The folder `shelves` hold, read as a layer, canonical as every layer's
 /// directory is; none where the compile stands in no folder.
-fn shelved(shelves: &Shelves) -> Result<Option<Layer>, CompileError> {
+fn shelved(shelves: &Shelves, boundary: HandsBoundary) -> Result<Option<Layer>, CompileError> {
     let Some(dir) = shelves.standing_folder() else {
         return Ok(None);
     };
     let (dir, mut read) = (dir.canonicalize()?, Vec::new());
-    layers::read_layer(&mut read, (&dir, Origin::Folder), &None, None)?;
+    layers::read_layer(&mut read, (&dir, Origin::Folder), &None, None, boundary)?;
     Ok(read.pop())
 }
 
@@ -418,6 +425,7 @@ fn supply(
     folder: &Layer,
     index: usize,
     seat: &str,
+    boundary: HandsBoundary,
 ) -> Result<(), CompileError> {
     let declared = folder
         .document
@@ -434,7 +442,7 @@ fn supply(
     admit(seat, Side::Folder, declared)?;
     let parts = crate::bundle::command_parts(declared);
     let exec = crate::bundle::dispatch_driver(&parts).as_deref() == Some("exec");
-    if !exec || crate::bundle::pinned_script(&folder.dir, &parts).is_err() {
+    if !exec || crate::bundle::pinned_script_under(&folder.dir, &parts, boundary).is_err() {
         let seat = seat.to_string();
         return Err(refused(FolderSeatRefusal::NotItsOwnScript { seat }));
     }

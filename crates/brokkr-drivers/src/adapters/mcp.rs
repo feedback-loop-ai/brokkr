@@ -37,7 +37,10 @@ use serde_json::Value;
 use super::{last_message_door, placed, ResumeGate, ServingShape};
 use crate::adapter_data::StrictCause;
 use crate::drivers::claude::claude_restriction_control;
-use crate::hands::{serve_args_encoded, Sealed, SEALED_REACH};
+use crate::hands::{
+    serve_args_encoded_with, HandsBoundary, Sealed, SealedContainer, ServeOptions, CONTAINER_SERVE,
+    SEALED_REACH,
+};
 use crate::native_controls::{
     SealedAssessment, SealedBroker, SealedFence, SealedIsolation, SealedServers, SealedServing,
     Transport, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -208,6 +211,22 @@ fn sealed_reach(input: &Value) -> Sealed {
     carried.and_then(Result::ok).unwrap_or_default()
 }
 
+/// The container serving options sealed beside `artifact_root` and
+/// `sealed_reach` under `boundary: container` (decision 0071 ruling 5; #1570).
+fn sealed_container(input: &Value) -> Option<SealedContainer> {
+    let raw = input.get(CONTAINER_SERVE)?;
+    let parsed: SealedContainer = serde_json::from_value(raw.clone()).ok()?;
+    parsed.validate().ok()?;
+    Some(parsed)
+}
+
+fn hands_boundary_of(stands: Option<crate::native_controls::SealedBoundary>) -> HandsBoundary {
+    match stands {
+        Some(crate::native_controls::SealedBoundary::Container) => HandsBoundary::Container,
+        _ => HandsBoundary::Namespace,
+    }
+}
+
 /// The box's hands a dsh seat is served through its one overlay (#896):
 /// the engine's executable and the `hands serve` arguments the final check
 /// binds the box's hands to, where the sealed inputs declare hands a
@@ -243,7 +262,16 @@ fn dsh_hands_at(
     let hands = hands_transport(sealed, (brokkr, workdir), input, &reach)
         .filter(|hands| hands.expand(&[]).is_some())
         .ok_or(McpRefusal::Unbindable)?;
-    let args = serve_args_encoded(hands.workdir, hands.artifacts, hands.sealed, hands.spec);
+    let container = sealed_container(input);
+    let options =
+        ServeOptions::for_container(hands_boundary_of(sealed.dialect.stands), container.as_ref());
+    let args = serve_args_encoded_with(
+        hands.workdir,
+        hands.artifacts,
+        hands.sealed,
+        hands.spec,
+        options,
+    );
     Ok(Some((brokkr.to_string_lossy().into_owned(), args)))
 }
 
@@ -314,8 +342,18 @@ pub(crate) fn served(
     let server = hands.filter(|_| sealed_servers(sealed) == SealedServers::Hands);
     let servers = &sealed.isolation.servers;
     let (brokers, removed) = (servers.brokers(), servers.removals());
-    final_set(harness, &command, built, server.as_ref(), brokers)
-        .map_err(|refusal| refusal.at_launch())?;
+    let container = sealed_container(input);
+    let serve_options =
+        ServeOptions::for_container(hands_boundary_of(sealed.dialect.stands), container.as_ref());
+    final_set(
+        harness,
+        &command,
+        built,
+        server.as_ref(),
+        brokers,
+        serve_options,
+    )
+    .map_err(|refusal| refusal.at_launch())?;
     let dialect = &sealed.dialect;
     super::check_final(
         harness,
@@ -338,6 +376,7 @@ pub(crate) fn served(
             hands,
             brokers,
             removed: &removed,
+            serve_options,
             ..chosen
         },
     )
@@ -565,6 +604,7 @@ fn final_set(
     built: &[String],
     server: Option<&Transport<'_>>,
     brokers: &[SealedBroker],
+    serve_options: ServeOptions<'_>,
 ) -> Result<(), McpRefusal> {
     use crate::native_controls::grammar::{parse_final, Command};
     if ServingShape::of(provider) != Some(ServingShape::Claude) {
@@ -587,7 +627,9 @@ fn final_set(
     let not_sealed = McpRefusal::NotSealed { provider };
     let mut owed = placed(provider, built).map_or_else(Vec::new, |built| options(&built));
     if let Some(server) = server {
-        let document = server.beside(brokers).ok_or(not_sealed.clone())?;
+        let document = server
+            .beside_with(brokers, serve_options)
+            .ok_or(not_sealed.clone())?;
         owed.push(("--strict-mcp-config".into(), Vec::new()));
         owed.push(("--mcp-config".into(), vec![document.to_string()]));
         owed.sort();

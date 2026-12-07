@@ -260,31 +260,28 @@ fn a_boundary_this_engine_does_not_build_refuses_at_every_entry_before_any_row()
     let command = vec!["driver".to_string()];
     let unbuilt = |boundary: Boundary| boxed_bundle(dir.path(), boundary, command.clone());
 
-    for (boundary, slice) in [(Boundary::Seatbelt, "ii"), (Boundary::Container, "iii")] {
-        let refused = Engine::start(
-            store_at(dir.path()),
-            unbuilt(boundary),
-            "f",
-            Some(work.clone()),
-        );
-        let error = refused
-            .err()
-            .expect("unbuilt boundaries refuse")
-            .to_string();
-        assert!(
-            error.contains(&format!(
-                "`{boundary}` boundary is built by slice ({slice})"
-            )),
-            "{error}"
-        );
-        assert!(error.contains("[\"work\"]"), "{error}");
-        assert!(
-            error.contains("a realm may declare `harness` today"),
-            "{error}"
-        );
-        assert_eq!(unbuilt_slice(boundary), Some(slice));
-    }
-    for boundary in [Boundary::Namespace, Boundary::Harness, Boundary::Open] {
+    let (boundary, slice) = (Boundary::Seatbelt, "ii");
+    let refused = Engine::start(
+        store_at(dir.path()),
+        unbuilt(boundary),
+        "f",
+        Some(work.clone()),
+    );
+    let error = refused.err().expect("unbuilt boundary").to_string();
+    assert!(
+        error.contains(&format!(
+            "`{boundary}` boundary is built by slice ({slice})"
+        )),
+        "{error}"
+    );
+    assert!(error.contains("[\"work\"]"), "{error}");
+    assert!(
+        error.contains("a realm may declare `harness` today"),
+        "{error}"
+    );
+    assert_eq!(unbuilt_slice(boundary), Some(slice));
+    use Boundary::{Container, Harness, Namespace, Open};
+    for boundary in [Namespace, Container, Harness, Open] {
         assert_eq!(unbuilt_slice(boundary), None);
     }
     assert!(store_at(dir.path()).list_runs().unwrap().is_empty());
@@ -314,7 +311,7 @@ fn a_boundary_this_engine_does_not_build_refuses_at_every_entry_before_any_row()
             ..
         })
     ));
-    let bound = unbuilt(Boundary::Container);
+    let bound = unbuilt(Boundary::Seatbelt);
     let envelope = super::tests::dispatch(&bound);
     let refused = Engine::start_dispatched(
         store_at(dir.path()),
@@ -326,7 +323,7 @@ fn a_boundary_this_engine_does_not_build_refuses_at_every_entry_before_any_row()
     assert!(matches!(
         refused.err(),
         Some(EngineError::UnbuiltBoundary {
-            boundary: Boundary::Container,
+            boundary: Boundary::Seatbelt,
             ..
         })
     ));

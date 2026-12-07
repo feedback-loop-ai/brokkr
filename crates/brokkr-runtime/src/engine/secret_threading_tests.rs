@@ -319,3 +319,38 @@ fn brokkr_runtime_production_code_never_touches_the_secret_store() {
         }
     }
 }
+
+#[test]
+fn step_driver_input_forwards_workspace_scratch_dir_when_present() {
+    let make_seat = |scratch: Value| {
+        json!({
+            "feature": "f",
+            "phase": "review",
+            "workdir": "/ws",
+            "house_rules": null,
+            "allowed_results": ["clean"],
+            "scratch_dir": scratch,
+            "steps": [{"result_path": "/ws/.brokkr/work/results/s0.json", "allowed_results": ["clean"]}],
+        })
+    };
+    let with_scratch = sequence::step_driver_input(
+        &make_seat(json!("/ws/.brokkr/work/scratch")),
+        0,
+        "review:s0",
+        true,
+        &json!("/roles/r.md"),
+        &json!({}),
+        sequence::StepInputKind::Model,
+    );
+    assert_eq!(with_scratch["scratch_dir"], "/ws/.brokkr/work/scratch");
+    let without_scratch = sequence::step_driver_input(
+        &make_seat(Value::Null),
+        0,
+        "review:s0",
+        true,
+        &json!("/roles/r.md"),
+        &json!({}),
+        sequence::StepInputKind::Model,
+    );
+    assert!(without_scratch.get("scratch_dir").is_none());
+}

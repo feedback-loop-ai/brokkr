@@ -1782,14 +1782,14 @@ fn doctor_judges_each_boundary_and_compiles_the_discovered_dialect() {
         ("harness", "ok       hands:"),
         ("open", "ok       hands:"),
         ("seatbelt", "slice (ii)"),
-        ("container", "slice (iii)"),
+        ("container", "ok       hands:"),
     ] {
         map["realms"][0]["boundary"] = json!(word);
         std::fs::write(&map_path, map.to_string()).unwrap();
         let output = doctor();
         assert!(output.contains(expected), "{word}: {output}");
         assert!(
-            output.contains("boundaries: harness · open offered"),
+            output.contains("boundaries: container · harness · open offered"),
             "{output}"
         );
         assert!(output.contains("ok       bundle:"), "{output}");

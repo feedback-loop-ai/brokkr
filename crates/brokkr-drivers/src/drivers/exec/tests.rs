@@ -597,3 +597,23 @@ fn stage_prompt_outside_with_guards_enclosing_git_root_and_allows_non_git_root()
     .unwrap();
     assert!(staged_at_root.path().starts_with("/tmp"));
 }
+
+#[test]
+fn stage_prompt_in_uses_workspace_scratch_dir_when_provided() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join(".brokkr/work/scratch");
+    let staged = crate::adapters::stage_prompt_in("hello container", Some(&scratch)).unwrap();
+    assert!(
+        staged.path().starts_with(&scratch),
+        "expected prompt inside {}, got {}",
+        scratch.display(),
+        staged.path().display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(staged.path()).unwrap(),
+        "hello container"
+    );
+
+    let fallback = crate::adapters::stage_prompt_in("hello tmp", None).unwrap();
+    assert!(!fallback.path().starts_with(&scratch));
+}

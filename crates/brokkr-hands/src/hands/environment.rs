@@ -27,6 +27,21 @@ pub fn seat_git_environment() -> (&'static str, &'static str) {
     ("GIT_CONFIG_PARAMETERS", "'commit.gpgsign'='false'")
 }
 
+/// [`seat_git_environment`] extended with a strictly scoped
+/// `'safe.directory'='<exact_worktree_path>'` for container-mode execution
+/// under an isolated `HOME` (#1570). Never emits a wildcard `*`.
+pub fn seat_git_environment_for(worktree: &Path) -> (&'static str, String) {
+    let mut params = "'commit.gpgsign'='false'".to_string();
+    if let Some(text) = super::git::safe_directory_value(worktree)
+        .as_deref()
+        .and_then(Path::to_str)
+    {
+        let escaped = text.replace('\'', "'\\''");
+        params.push_str(&format!(" 'safe.directory'='{escaped}'"));
+    }
+    ("GIT_CONFIG_PARAMETERS", params)
+}
+
 /// The numbered git config group a seat would inherit, closed: with
 /// `GIT_CONFIG_COUNT` at `0` git reads no `GIT_CONFIG_KEY_n` or
 /// `GIT_CONFIG_VALUE_n` at all. A child that inherits the engine's

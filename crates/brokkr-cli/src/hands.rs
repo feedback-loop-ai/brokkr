@@ -9,8 +9,9 @@ use std::process::ExitCode;
 
 use brokkr_hands::broker::Refusal;
 use brokkr_hands::hands::{
-    self, Base64UrlError, BindRefusal, HandsSpec, Keyed, Placement, Sealed, Session, SessionError,
-    SpecRefusal, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
+    self, Base64UrlError, BindRefusal, HandsBoundary, HandsSpec, Keyed, Placement, Sealed, Session,
+    SessionError, SpecRefusal, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION,
+    SPEC_OPTION,
 };
 use brokkr_runtime::places::SkipError;
 use clap::builder::ArgPredicate;
@@ -80,6 +81,8 @@ pub enum HandsCommand {
             help = spec_base64url_help()
         )]
         spec_base64url: Option<String>,
+        #[command(flatten)]
+        container: container::ContainerArgs,
     },
     /// Run one command whole inside the box with stdio passed through —
     /// how a deterministic `exec` seat holds a gate. Exits with the
@@ -100,6 +103,8 @@ pub enum HandsCommand {
         /// The box spec as JSON, as `serve` takes it.
         #[arg(long = SPEC_OPTION, default_value = DEFAULT_SPEC)]
         spec: String,
+        #[command(flatten)]
+        container: container::ContainerArgs,
         /// The command and its arguments, run inside the box.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
@@ -690,67 +695,124 @@ fn run_with(
             reach_base64url,
             spec,
             spec_base64url,
-        } => {
-            // `DocumentError::Display` already carries the plain cause to keep
-            // main's stderr text byte for byte while `Error::source` exposes
-            // it to typed callers; `Error::msg` stops `lib.rs`'s `{error:#}`
-            // from printing the cause a second time.
-            let (spec, sealed) =
-                resolve_serve_documents(reach, reach_base64url, spec, spec_base64url)
-                    .map_err(anyhow::Error::msg)?;
-            // The session outlives every call: overlay upper layers live
-            // here until the harness closes the server's stdin, or a
-            // termination signal ends the server (#415). Its place is
-            // proved first, so a refused one leaves nothing (#1091 ar3).
-            let session = session("serve", &anchored(&workdir, &sealed)?)?;
-            session.remove_on_termination(Exit::of_signal)?;
-            let stdin = std::io::stdin();
-            let (input, output) = (stdin.lock(), std::io::stdout());
-            let path = session.path().to_path_buf();
-            let (work, root) = (&workdir, &artifacts);
-            // Every call's box is built from the one reach it was served, in
-            // the one session placed for its workdir, which it holds until
-            // the server ends (#1091 ar4).
-            let run: &hands::Executor = &move |spec, work, root, _, command, timeout| {
-                hands::execute(spec, work, root, &sealed, &session, command, timeout)
-            };
-            hands::serve(input, output, work, root, &path, &spec, run)?;
-            Ok(Exit::Completed.into())
-        }
+            container,
+        } => run_serve(
+            (workdir, artifacts),
+            (reach, reach_base64url, spec, spec_base64url),
+            container,
+            session,
+        ),
         HandsCommand::Exec {
             workdir,
             artifacts,
             reach,
             bundle_root,
             spec,
+            container,
             command,
-        } => {
-            let (spec, sealed) = (
-                parse_spec_plain(&spec).map_err(anyhow::Error::msg)?,
-                parse_reach_plain(&reach).map_err(anyhow::Error::msg)?,
-            );
-            // Only the leading separator is ours; a command may carry
-            // its own `--`.
-            let command: Vec<String> = match command.first().map(String::as_str) {
-                Some("--") => command[1..].to_vec(),
-                _ => command,
-            };
-            let placed = anchored(&workdir, &sealed)?;
-            let bundle_root = bundle_root.as_deref();
-            let ran = hands::run_boxed(
-                &spec,
-                &workdir,
-                &placed,
-                &artifacts,
-                &sealed,
-                bundle_root,
-                &command,
-            );
-            let code = ran.map_err(anyhow::Error::msg)?;
-            Ok(Exit::of_box(code).into())
-        }
+        } => run_exec(
+            (workdir, artifacts, bundle_root),
+            (reach, spec),
+            container,
+            command,
+        ),
     }
 }
+
+fn run_serve(
+    (workdir, artifacts): (PathBuf, PathBuf),
+    (reach, reach_base64url, spec, spec_base64url): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    container: ContainerArgs,
+    session: impl FnOnce(&str, &Placement) -> Result<Session, SessionError>,
+) -> anyhow::Result<ExitCode> {
+    // `DocumentError::Display` already carries the plain cause to keep
+    // main's stderr text byte for byte while `Error::source` exposes
+    // it to typed callers; `Error::msg` stops `lib.rs`'s `{error:#}`
+    // from printing the cause a second time.
+    let (spec, sealed) = resolve_serve_documents(reach, reach_base64url, spec, spec_base64url)
+        .map_err(anyhow::Error::msg)?;
+    let allowlist = container.validate_for_boundary()?;
+    if container.boundary == HandsBoundary::Container {
+        return container::serve_container(
+            &workdir,
+            &artifacts,
+            &spec,
+            &sealed,
+            allowlist,
+            container.policy(),
+            container.scratch_root.as_deref(),
+        );
+    }
+    // The session outlives every call: overlay upper layers live
+    // here until the harness closes the server's stdin, or a
+    // termination signal ends the server (#415). Its place is
+    // proved first, so a refused one leaves nothing (#1091 ar3).
+    let session = session("serve", &anchored(&workdir, &sealed)?)?;
+    session.remove_on_termination(Exit::of_signal)?;
+    let stdin = std::io::stdin();
+    let (input, output) = (stdin.lock(), std::io::stdout());
+    let path = session.path().to_path_buf();
+    let (work, root) = (&workdir, &artifacts);
+    // Every call's box is built from the one reach it was served, in
+    // the one session placed for its workdir, which it holds until
+    // the server ends (#1091 ar4).
+    let run: &hands::Executor = &move |spec, work, root, _, command, timeout| {
+        hands::execute(spec, work, root, &sealed, &session, command, timeout)
+    };
+    hands::serve(input, output, work, root, &path, &spec, run)?;
+    Ok(Exit::Completed.into())
+}
+
+fn run_exec(
+    (workdir, artifacts, bundle_root): (PathBuf, PathBuf, Option<PathBuf>),
+    (reach, spec): (String, String),
+    container: ContainerArgs,
+    command: Vec<String>,
+) -> anyhow::Result<ExitCode> {
+    let (spec, sealed) = (
+        parse_spec_plain(&spec).map_err(anyhow::Error::msg)?,
+        parse_reach_plain(&reach).map_err(anyhow::Error::msg)?,
+    );
+    let allowlist = container.validate_for_boundary()?;
+    // Only the leading separator is ours; a command may carry
+    // its own `--`.
+    let command: Vec<String> = match command.first().map(String::as_str) {
+        Some("--") => command[1..].to_vec(),
+        _ => command,
+    };
+    if container.boundary == HandsBoundary::Container {
+        return container::exec_container(
+            &workdir,
+            &spec,
+            &sealed,
+            &allowlist,
+            container.policy(),
+            container.scratch_root.as_deref(),
+            &command,
+        );
+    }
+    let placed = anchored(&workdir, &sealed)?;
+    let bundle_root = bundle_root.as_deref();
+    let ran = hands::run_boxed(
+        &spec,
+        &workdir,
+        &placed,
+        &artifacts,
+        &sealed,
+        bundle_root,
+        &command,
+    );
+    let code = ran.map_err(anyhow::Error::msg)?;
+    Ok(Exit::of_box(code).into())
+}
+
+mod container;
+pub use container::ContainerArgs;
 
 #[cfg(test)]
 pub(crate) mod tests;

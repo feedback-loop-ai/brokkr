@@ -1149,3 +1149,82 @@ fn served_refuses_unreadable_controls_and_launch_record() {
         Err(expected),
     );
 }
+
+#[test]
+fn dsh_hands_and_claude_final_set_propagate_container_serve_options_with_brokers() {
+    let container = crate::hands::SealedContainer {
+        allow_env: crate::hands::EnvAllowlist::parse_csv("HTTPS_PROXY,DSH_HOME").unwrap(),
+        scratch_root: Some(PathBuf::from("/w/.brokkr/work/sessions")),
+        attest_host: true,
+        allow_unisolated_binds: false,
+        network: crate::hands::NetworkIsolation::Unattested,
+        allow_shared_store_reach: false,
+    };
+    let mut input = json!({
+        "workdir": "/w",
+        ARTIFACT_ROOT: "/a",
+        SERVING_INPUTS: hands_under(SealedBoundary::Container),
+        crate::hands::CONTAINER_SERVE: serde_json::to_value(&container).unwrap(),
+    });
+    let sealed = reach();
+    input[crate::hands::SEALED_REACH] = serde_json::to_value(&sealed).unwrap();
+
+    // dsh_hands_at derives the exact shared ServeOptions (boundary + allow-env + scratch-root + attest-host).
+    let (exe, args) = dsh_hands_at(&input, "/w", Path::new("/bin/brokkr"))
+        .unwrap()
+        .expect("dsh hands under container");
+    assert_eq!(exe, "/bin/brokkr");
+    assert!(args.windows(2).any(|w| w == ["--boundary", "container"]));
+    assert!(args
+        .windows(2)
+        .any(|w| w == ["--allow-env", "DSH_HOME,HTTPS_PROXY"]));
+    assert!(args
+        .windows(2)
+        .any(|w| w == ["--scratch-root", "/w/.brokkr/work/sessions"]));
+    assert!(args.iter().any(|a| a == "--attest-host"));
+
+    // Claude final_set with a broker beside container hands passes with matching ServeOptions
+    // and refuses when container options are dropped.
+    let spec = crate::hands::HandsSpec::default();
+    let transport = Transport {
+        brokkr: Path::new("/bin/brokkr"),
+        workdir: Path::new("/w"),
+        artifacts: Path::new("/a"),
+        sealed: &sealed,
+        spec: &spec,
+    };
+    let brokers = vec![SealedBroker {
+        capability: "gh-pr-view".into(),
+        plan: "/plan.json".into(),
+        plan_digest: "a".repeat(64),
+        removals: Vec::new(),
+    }];
+    let options = ServeOptions::for_container(HandsBoundary::Container, Some(&container));
+    let doc = transport.beside_with(&brokers, options).unwrap();
+    let command = vec![
+        "claude".into(),
+        "--strict-mcp-config".into(),
+        "--mcp-config".into(),
+        doc.to_string(),
+        "--allowedTools".into(),
+        "mcp__brokkr__workspace,mcp__cap-gh-pr-view".into(),
+    ];
+    assert_eq!(
+        final_set("claude", &command, &[], Some(&transport), &brokers, options),
+        Ok(())
+    );
+    assert_eq!(
+        final_set(
+            "claude",
+            &command,
+            &[],
+            Some(&transport),
+            &brokers,
+            ServeOptions {
+                boundary: HandsBoundary::Container,
+                ..ServeOptions::default()
+            },
+        ),
+        Err(McpRefusal::NotSealed { provider: "claude" })
+    );
+}

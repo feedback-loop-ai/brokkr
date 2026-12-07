@@ -11,7 +11,7 @@ use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
 use serde::Serialize;
 
-const PATH_LIMIT: usize = 50;
+pub(crate) const PATH_LIMIT: usize = 50;
 
 type Diff = BTreeMap<Vec<u8>, String>;
 type Flagged = BTreeMap<Vec<u8>, (IndexFlags, FileReading)>;
@@ -283,7 +283,7 @@ fn changed(start: &Snapshot, end: &Snapshot) -> Option<String> {
     })
 }
 
-enum Unreadable {
+pub(crate) enum Unreadable {
     Start,
     End,
     Both,
@@ -291,7 +291,7 @@ enum Unreadable {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum TreeEvidence<'a> {
+pub(crate) enum TreeEvidence<'a> {
     Changed {
         omitted: usize,
         paths: &'a [String],
@@ -302,14 +302,14 @@ enum TreeEvidence<'a> {
     },
 }
 
-fn encode_tree_unreadable(unreadable: Unreadable) -> String {
+pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
     encode(&TreeEvidence::Unreadable {
         end_unreadable: matches!(unreadable, Unreadable::End | Unreadable::Both),
         start_unreadable: matches!(unreadable, Unreadable::Start | Unreadable::Both),
     })
 }
 
-fn encode(evidence: &TreeEvidence<'_>) -> String {
+pub(crate) fn encode(evidence: &TreeEvidence<'_>) -> String {
     gate_moved_head::encode_tree(evidence)
 }
 

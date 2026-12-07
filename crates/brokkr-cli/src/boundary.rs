@@ -71,6 +71,10 @@ pub(crate) fn hands_line(
                 ),
             }
         }
+        Offer::Offered(detail) if boundary == Boundary::Container => (
+            true,
+            format!("{seats} can run under `container` — {detail}"),
+        ),
         Offer::Offered(_) => (
             true,
             format!("{seats} can run under `{boundary}` — no box of Brokkr's is built there"),

@@ -132,3 +132,28 @@ fn driver_manifest(candidates: &[Candidate]) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn body_manifest(body: &super::SeatBody) -> Value {
+    match body {
+        super::SeatBody::Invocation(invocation) => invocation.manifest(),
+        super::SeatBody::Sequence { steps } => json!({"sequence": steps.iter().map(|step| {
+            let body = match &step.body {
+                super::StepBody::Invocation(invocation) => invocation.manifest(),
+                super::StepBody::Dialect { execution } => json!({
+                    "dialect": {"argv": execution.argv, "state": execution.state},
+                }),
+            };
+            json!({"name": step.name, "results": step.results, "body": body})
+        }).collect::<Vec<_>>() }),
+        super::SeatBody::Select { cases, default, .. } => {
+            let mut resolved: serde_json::Map<String, Value> = cases
+                .iter()
+                .map(|(case, body)| (case.clone(), body_manifest(body)))
+                .collect();
+            if let Some(body) = default {
+                resolved.insert("default".into(), body_manifest(body));
+            }
+            Value::Object(resolved)
+        }
+    }
+}

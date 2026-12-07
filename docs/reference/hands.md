@@ -25,6 +25,13 @@ Usage: brokkr hands serve [OPTIONS] --workdir <WORKDIR> --artifacts <ARTIFACTS>
 | `--reach-base64url <REACH_BASE64URL>` |  | The reach sealed at admission as unpadded base64url of its JSON bytes. Pass either `--reach` or `--reach-base64url` |
 | `--spec <SPEC>` | `"workspace"` | The box spec as JSON: {"kind":"workspace","network":…,"binds":[…]}. Pass either `--spec` or `--spec-base64url`; omitting both uses `"workspace"` |
 | `--spec-base64url <SPEC_BASE64URL>` |  | The box spec as unpadded base64url of its JSON bytes. Pass either `--spec` or `--spec-base64url` |
+| `--boundary <BOUNDARY>` | `namespace` | Hands execution boundary: `namespace` (default, bwrap) or `container` |
+| `--allow-env <ALLOW_ENV>` |  | Comma-separated bounded proxy/harness-home env allowlist (container mode only) |
+| `--scratch-root <SCRATCH_ROOT>` |  | Explicit scratch root for container session homes/tmps (e.g. `.brokkr/work/sessions`) |
+| `--attest-host` |  | Explicit attestation that this host runs inside an isolated outer container (container mode only) |
+| `--allow-unisolated-binds` |  | Explicit attestation that the outer container isolates declared extra `hands.binds` (container mode only) |
+| `--network-isolated` |  | Explicit attestation that the outer container isolates outbound network egress (container mode only) |
+| `--allow-shared-store` |  | Explicit opt-in allowing shared secrets-store reach under container mode |
 
 ### Spelling, mutual exclusion, and defaults
 
@@ -94,6 +101,13 @@ Usage: brokkr hands exec [OPTIONS] --workdir <WORKDIR> --artifacts <ARTIFACTS> -
 | `--reach <REACH>` |  | The reach sealed at admission, as `serve` takes it |
 | `--bundle-root <BUNDLE_ROOT>` |  | Strategy root, bound read-only at /runtime/bundle |
 | `--spec <SPEC>` | `"workspace"` | The box spec as JSON, as `serve` takes it |
+| `--boundary <BOUNDARY>` | `namespace` | Hands execution boundary: `namespace` (default, bwrap) or `container` |
+| `--allow-env <ALLOW_ENV>` |  | Comma-separated bounded proxy/harness-home env allowlist (container mode only) |
+| `--scratch-root <SCRATCH_ROOT>` |  | Explicit scratch root for container session homes/tmps (e.g. `.brokkr/work/sessions`) |
+| `--attest-host` |  | Explicit attestation that this host runs inside an isolated outer container (container mode only) |
+| `--allow-unisolated-binds` |  | Explicit attestation that the outer container isolates declared extra `hands.binds` (container mode only) |
+| `--network-isolated` |  | Explicit attestation that the outer container isolates outbound network egress (container mode only) |
+| `--allow-shared-store` |  | Explicit opt-in allowing shared secrets-store reach under container mode |
 | `<COMMAND>...` |  | The command and its arguments, run inside the box |
 
 `brokkr hands exec` takes plain `--reach` and `--spec` only; its plain-document

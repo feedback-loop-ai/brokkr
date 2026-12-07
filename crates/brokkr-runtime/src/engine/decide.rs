@@ -16,12 +16,11 @@ use brokkr_core::realms::LEGACY_REALM_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-#[cfg(test)]
-use super::git_dirty;
-#[cfg(test)]
-use super::worktree::git_candidate;
+use brokkr_hands::hands::HandsBoundary;
+
 use super::worktree::{
-    git_candidate_scoped, git_dirty_with_excludes, read_tree_with_excludes, TreeReading, Untracked,
+    git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under,
+    GitCandidate, TreeReading, Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
@@ -31,6 +30,10 @@ use crate::phase_name;
 /// decision's inputs, which the protected phase and ship are held to
 /// (decision 0122 ruling 1): the name core's input table owns.
 const VERIFIED_CANDIDATE: &str = "verified_candidate";
+
+/// The refusal wording when an existing repository's `HEAD` or root tree
+/// cannot be read while binding or holding a verified candidate (#1570).
+const CANDIDATE_TREE_UNREADABLE: &str = "verification candidate HEAD tree is unreadable";
 
 /// The immutable Git candidate a verification passed: HEAD and the tree
 /// it identifies, read from a worktree with nothing uncommitted.
@@ -51,15 +54,18 @@ enum CandidateDuty {
     None,
 }
 
-/// What the worktree answers for a candidate: one a verification can
-/// bind, a tree with something uncommitted, or no commit to name at all
-/// (no repository, an empty one, or no git), which binds nothing and is
-/// held to nothing, as `reviewed_heads` is recorded only where a
-/// repository answers.
+/// What the worktree answers for a candidate: [`CandidateReading::Verified`]
+/// (a clean commit and tree a verification can bind), [`CandidateReading::Unclean`]
+/// (a tree with something uncommitted), [`CandidateReading::Unreadable`] (an
+/// existing repository whose `HEAD` or root tree cannot be read, which fails
+/// closed), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
+/// one, or no git), which binds nothing and is held to nothing, as
+/// `reviewed_heads` is recorded only where a repository answers.
 #[derive(Debug)]
 enum CandidateReading {
     Verified(VerifiedCandidate),
     Unclean,
+    Unreadable,
     NoCommit,
 }
 
@@ -125,13 +131,16 @@ impl Engine {
     fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
-            CandidateDuty::Bind => match candidate_reading(&self.repo, excludes) {
-                CandidateReading::Verified(candidate) => {
-                    payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
+            CandidateDuty::Bind => {
+                match candidate_reading(&self.repo, excludes, self.hands_boundary()) {
+                    CandidateReading::Verified(candidate) => {
+                        payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
+                    }
+                    CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
+                    CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+                    CandidateReading::NoCommit => {}
                 }
-                CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
-                CandidateReading::NoCommit => {}
-            },
+            }
             CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
             CandidateDuty::None => {}
         }
@@ -192,16 +201,18 @@ impl Engine {
             .and_then(|inputs| inputs.get(VERIFIED_CANDIDATE))
             .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
         let excludes = self.verified_scratch_excludes();
-        match (expected, candidate_reading(&self.repo, excludes)) {
+        let boundary = self.hands_boundary();
+        match (expected, candidate_reading(&self.repo, excludes, boundary)) {
             (None, CandidateReading::NoCommit) => {}
+            (None, CandidateReading::Unreadable) => park(payload, CANDIDATE_TREE_UNREADABLE),
             (None, _) => park(
                 payload,
                 "verified candidate witness is missing or unreadable",
             ),
             (Some(expected), CandidateReading::Verified(found))
                 if found == expected
-                    || docs_only_between(&self.repo, &expected.head, &found.head) == Some(true) => {
-            }
+                    || docs_only_between(&self.repo, &expected.head, &found.head, boundary)
+                        == Some(true) => {}
             (Some(_), _) => park(
                 payload,
                 "candidate differs from the journaled verified HEAD/tree or is dirty",
@@ -307,7 +318,14 @@ impl Engine {
         if local_phase == phase_name::SHIP {
             let head = self.heads.read(repo);
             let excludes = self.verified_scratch_excludes();
-            ship_inputs(state, (repo, head), realm.as_deref(), excludes, inputs);
+            ship_inputs(
+                state,
+                (repo, head),
+                realm.as_deref(),
+                excludes,
+                self.hands_boundary(),
+                inputs,
+            );
         }
         Ok(())
     }
@@ -466,9 +484,10 @@ fn ship_inputs(
     (repo, head): (&Path, Option<String>),
     realm: Option<&str>,
     excludes: &[String],
+    boundary: HandsBoundary,
     inputs: &mut Map<String, Value>,
 ) {
-    let dirty = git_dirty_with_excludes(repo, excludes);
+    let dirty = git_dirty_with_excludes_under(repo, excludes, boundary);
     inputs.insert("dirty_worktrees".into(), Value::Bool(dirty));
     // Fail-closed: when the protected phase RECORDED heads,
     // ship always answers the drift question. A repo that
@@ -509,9 +528,14 @@ fn ship_inputs(
 /// verified candidate's hold (decision 0122 ruling 1) both read. `None`
 /// when the question has no honest answer: no class at `from`, a diff git
 /// cannot take, or an empty one.
-pub(super) fn docs_only_between(repo: &Path, from: &str, to: &str) -> Option<bool> {
-    let class = super::docs_class(repo, from)?;
-    let paths = crate::anchor::changed_paths(repo, from, to)?;
+pub(super) fn docs_only_between(
+    repo: &Path,
+    from: &str,
+    to: &str,
+    boundary: HandsBoundary,
+) -> Option<bool> {
+    let class = super::docs_class(repo, from, boundary)?;
+    let paths = crate::anchor::changed_paths_under(repo, from, to, boundary)?;
     if paths.is_empty() {
         return None;
     }
@@ -528,11 +552,19 @@ pub(super) fn docs_only_between(repo: &Path, from: &str, to: &str) -> Option<boo
 /// status git refuses or cannot run is unclean. The two reads are one
 /// pass; a writer racing them produces a pair no later clean pass
 /// reproduces, which parks, never admits.
-fn candidate_reading(repo: &Path, excludes: &[String]) -> CandidateReading {
-    let Some((head, tree)) = git_candidate_scoped(repo, !excludes.is_empty()) else {
-        return CandidateReading::NoCommit;
+fn candidate_reading(
+    repo: &Path,
+    excludes: &[String],
+    boundary: HandsBoundary,
+) -> CandidateReading {
+    let safe_directory = !excludes.is_empty() || boundary == HandsBoundary::Container;
+    let (head, tree) = match git_candidate_scoped(repo, safe_directory) {
+        GitCandidate::Present { head, tree } => (head, tree),
+        GitCandidate::NoCommit => return CandidateReading::NoCommit,
+        GitCandidate::UnreadableTree => return CandidateReading::Unreadable,
     };
-    if read_tree_with_excludes(repo, Untracked::All, excludes) == TreeReading::Clean {
+    if read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary) == TreeReading::Clean
+    {
         CandidateReading::Verified(VerifiedCandidate { head, tree })
     } else {
         CandidateReading::Unclean

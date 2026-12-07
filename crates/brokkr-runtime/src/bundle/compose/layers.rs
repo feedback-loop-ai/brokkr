@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{invalid, Ancestor, Consumed, Layer, Pinned};
+use brokkr_hands::hands::HandsBoundary;
+
+use super::{invalid, Ancestor, Consumed, Layer, Pinned, MAX_LAYERS};
 use crate::bundle::CompileError;
 use crate::places::{Origin, Shelves, FOLDER};
 
@@ -21,6 +23,7 @@ pub(super) fn read_layer(
     (dir, origin): (&Path, Origin),
     reached_as: &Option<String>,
     prebound: Option<Result<crate::bundle::BoundInput, crate::bundle::InputFault>>,
+    boundary: HandsBoundary,
 ) -> Result<Option<Value>, CompileError> {
     let file = dir.join("bundle.json");
     // Read STRICTLY from the layer's own bytes (decision 0065, design
@@ -34,7 +37,7 @@ pub(super) fn read_layer(
     // bound read, whose buffer is parsed here and whose digest the
     // layer's walk must pin before its identity is sealed.
     let bound = prebound
-        .unwrap_or_else(|| crate::bundle::bound_input(dir, "bundle.json"))
+        .unwrap_or_else(|| crate::bundle::bound_input_under(dir, "bundle.json", boundary))
         .map_err(|fault| match fault {
             crate::bundle::InputFault::Missing(error) => CompileError::Io(error),
             crate::bundle::InputFault::Place(place) => refused(LayerRefusal::Place {
@@ -163,6 +166,7 @@ pub(super) fn sealed(
     (name, reached_as): (&str, Option<String>),
     chain: &[Ancestor],
     read: &Consumed,
+    boundary: HandsBoundary,
 ) -> Result<Ancestor, CompileError> {
     // An ancestor's digest covers its own files and its own
     // ancestors — never the leaf's agent resolution or the adapter
@@ -179,7 +183,7 @@ pub(super) fn sealed(
         None,
         &BTreeMap::new(),
         &Map::new(),
-        brokkr_core::realms::Boundary::Namespace,
+        (brokkr_core::realms::Boundary::Namespace, boundary),
         // Nor does an ancestor hold or grant a capability (decision
         // 0065): authority belongs to the composed bundle compiled in
         // a realm, so a layer's digest carries none and does not move.
@@ -293,6 +297,61 @@ enum LayerRefusal<'a> {
 /// A layer's refusal as the compile refusal it has always been.
 fn refused(refusal: LayerRefusal<'_>) -> CompileError {
     invalid(refusal.to_string())
+}
+
+/// Walk the chain leaf-first, each layer's own `extends` read from its
+/// own `bundle.json` and its base from the shelf its origin reads
+/// (`shelves`). A repeated directory is a cycle and names the whole loop
+/// in order; a chain longer than [`MAX_LAYERS`] names the chain so far.
+/// Its steps, reading one layer and reaching its base, are in
+/// `bundle/compose/layers.rs`.
+pub(super) fn read_layers(
+    leaf: &Path,
+    shelves: &Shelves,
+    mut leaf_read: Option<Result<crate::bundle::BoundInput, crate::bundle::InputFault>>,
+    boundary: HandsBoundary,
+) -> Result<Vec<Layer>, CompileError> {
+    let mut layers: Vec<Layer> = Vec::new();
+    // Canonical from the leaf down, so every recorded dir is comparable
+    // on every platform: macOS resolves /var to /private/var, and a
+    // chain that mixed the two would record two names for one place.
+    let mut dir = leaf.canonicalize()?;
+    // The name this layer was extended BY, for the layer after the leaf.
+    let mut reached_as: Option<String> = None;
+    loop {
+        if let Some(at) = layers.iter().position(|layer| layer.dir == dir) {
+            let mut loop_names: Vec<&str> = layers[at..].iter().map(|l| l.name.as_str()).collect();
+            loop_names.push(&layers[at].name);
+            return Err(invalid(format!(
+                "composition cycle: {}; a recipe may not extend itself, \
+                 directly or around its chain",
+                loop_names.join(" -> ")
+            )));
+        }
+        let extends = read_layer(
+            &mut layers,
+            (&dir, shelves.origin(&dir)?),
+            &reached_as,
+            leaf_read.take(),
+            boundary,
+        )?;
+        if layers.len() > MAX_LAYERS {
+            return Err(invalid(format!(
+                "composition chain is deeper than {MAX_LAYERS} layers: {}",
+                layers
+                    .iter()
+                    .map(|l| l.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
+            )));
+        }
+        let Some(extends) = extends else {
+            return Ok(layers);
+        };
+        let (base, resolved) = reach_base(&layers, &extends, shelves)?;
+        reached_as = Some(base.to_string());
+        dir = resolved;
+    }
 }
 
 #[cfg(test)]

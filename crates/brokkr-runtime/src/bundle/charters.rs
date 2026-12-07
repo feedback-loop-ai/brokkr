@@ -14,17 +14,31 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use brokkr_hands::hands::HandsBoundary;
+
 use super::{
-    bounded_reference, bounded_site, compose, dispatch_driver, missing_clause, owned_input,
+    bounded_reference, bounded_site, compose, dispatch_driver, missing_clause, owned_input_under,
     site_facts, CharterOwner, CharterPin, Charters, CompileError, InputFault, SiteFacts,
 };
 
+#[cfg(test)]
 pub(super) fn parse_role(
     dir: &Path,
     what: &str,
     raw: &Value,
     charters: &Charters,
     sites: &mut BTreeMap<String, SiteFacts>,
+) -> Result<PathBuf, CompileError> {
+    parse_role_under(dir, what, raw, charters, sites, HandsBoundary::Namespace)
+}
+
+pub(super) fn parse_role_under(
+    dir: &Path,
+    what: &str,
+    raw: &Value,
+    charters: &Charters,
+    sites: &mut BTreeMap<String, SiteFacts>,
+    boundary: HandsBoundary,
 ) -> Result<PathBuf, CompileError> {
     let source = dir.join("bundle.json");
     let site = bounded_site(what);
@@ -61,7 +75,7 @@ pub(super) fn parse_role(
     // as its owner, so the pin carries that read's binding and who the owner
     // was when it was read, and the seal compares both.
     let reference = bounded_reference(role_rel);
-    match owned_input(dir, role_rel) {
+    match owned_input_under(dir, role_rel, boundary) {
         Ok(bound) => {
             check_asks(what, raw, &bound.bytes, office, &reference)?;
             let role = dir.join(role_rel);

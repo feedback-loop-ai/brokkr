@@ -33,7 +33,13 @@ impl Shelf {
 
 /// Read the layer at `dir` onto `layers` as a library recipe.
 fn read(layers: &mut Vec<Layer>, dir: &Path) -> Result<Option<Value>, CompileError> {
-    read_layer(layers, (dir, Origin::Library), &None, None)
+    read_layer(
+        layers,
+        (dir, Origin::Library),
+        &None,
+        None,
+        HandsBoundary::Namespace,
+    )
 }
 
 /// The text of a compile refusal that must be `Invalid`.

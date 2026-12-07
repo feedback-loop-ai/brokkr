@@ -41,14 +41,20 @@ pub use deprecated::mcp_config;
 // The pure data the capability grammar reads is `brokkr-protocol`'s
 // (decision 0132 ruling 9); each name keeps its path here.
 pub use crate::hands_data::{
-    serve_args, serve_args_encoded, Bind, BindMode, BindRefusal, HandsSpec, Sealed, SpecRefusal,
-    StateKey, Unkeyed, BOUNDARY_IS_THE_REALMS, REACH_BASE64URL_OPTION, REACH_OPTION,
-    RUN_STATE_ANCHORS, SERVER_NAME, SPEC_BASE64URL_OPTION, SPEC_OPTION, TOOL_NAME,
+    serve_args, serve_args_encoded, serve_args_encoded_with, serve_args_with, Bind, BindMode,
+    BindRefusal, ContainerProfile, ContainerProfileError, EnvAllowlist, HandsBoundary,
+    HandsBoundaryError, HandsSpec, NetworkIsolation, Sealed, SealedContainer, ServeOptions,
+    SpecRefusal, StateKey, Unkeyed, ALLOW_ENV_OPTION, ALLOW_SHARED_STORE_OPTION,
+    ALLOW_UNISOLATED_BINDS_OPTION, ATTEST_HOST_OPTION, BOUNDARY_IS_THE_REALMS, BOUNDARY_OPTION,
+    CONTAINER_PROFILE_FILE, CONTAINER_SERVE, HARNESS_HOME_ENV_NAMES, NETWORK_ISOLATED_OPTION,
+    PROXY_ENV_NAMES, REACH_BASE64URL_OPTION, REACH_OPTION, RUN_STATE_ANCHORS, SCRATCH_ROOT_OPTION,
+    SERVER_NAME, SPEC_BASE64URL_OPTION, SPEC_OPTION, TOOL_NAME,
 };
 
 pub mod bwrap;
 mod call;
 mod call_refusal;
+mod container;
 pub mod cpu;
 mod deprecated;
 pub mod environment;
@@ -58,11 +64,20 @@ mod namespace;
 mod overlay;
 mod sealed;
 mod session;
+mod snapshot;
+pub use container::{
+    container_environment, detect_outer_container, execute_container, run_container,
+    validate_container_hands, ContainerEnvInput, ContainerHandsError, ContainerHandsPolicy,
+};
 pub use evidence::UNPROTECTED_EVIDENCE;
 #[cfg(test)]
 use git::parse_git_dirs;
+pub use git::{git_command_for, git_facts, GitFacts};
 use git::{git_dirs, git_identity};
-pub use git::{git_facts, GitFacts};
+pub use snapshot::{
+    snapshot_workspace, snapshot_workspace_excluding, SnapshotError, TreeMutation,
+    WorkspaceSnapshot,
+};
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};
 use namespace::namespace_path;

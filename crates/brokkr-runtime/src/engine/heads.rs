@@ -18,12 +18,14 @@ use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
+use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
+use brokkr_hands::hands::{SnapshotError, WorkspaceSnapshot};
 
 use super::worktree::git_head_scoped;
 use super::{Engine, EngineError};
 
-mod tree;
+pub(crate) mod tree;
 
 /// One read of the HEAD of a repository.
 #[cfg(test)]
@@ -50,12 +52,14 @@ impl Default for HeadReads {
 }
 
 impl HeadReads {
-    /// Choose scoped `safe.directory` for opted-in snapshot runs so gate spans
-    /// and `ship` drift checks read the same commit, keeping non-opted runs
-    /// strictly unscoped (#1571).
+    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
+    /// opted-in verify snapshot runs (#1571) so gate spans and `ship` drift
+    /// checks read the same commit, keeping non-opted namespace runs strictly
+    /// unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
         HeadReads::Git {
-            safe_directory: crate::snapshot::verify_snapshot(bundle).is_some(),
+            safe_directory: bundle.boundary == Boundary::Container
+                || crate::snapshot::verify_snapshot(bundle).is_some(),
         }
     }
 
@@ -86,14 +90,14 @@ type ReadTree = dyn Fn(&Path) -> Option<tree::Snapshot> + Send + Sync;
 pub(super) struct TreeReads(Box<ReadTree>);
 
 impl TreeReads {
-    /// Choose scoped `safe.directory` for opted-in snapshot runs so gate-span
-    /// tree reads agree with `HeadReads`, keeping non-opted runs strictly
-    /// unscoped (#1571).
+    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
+    /// opted-in verify snapshot runs (#1571) so gate-span tree reads agree
+    /// with `HeadReads`, keeping non-opted namespace runs strictly unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
-        let safe_directory = crate::snapshot::verify_snapshot(bundle).is_some();
+        let safe_directory = bundle.boundary == Boundary::Container
+            || crate::snapshot::verify_snapshot(bundle).is_some();
         Self(Box::new(move |repo| tree::read(repo, safe_directory)))
     }
-
     fn read(&self, repo: &Path) -> Option<tree::Snapshot> {
         (self.0)(repo)
     }
@@ -164,23 +168,34 @@ pub(super) enum Span {
     Step,
 }
 
-/// An armed span retains both start readings, including unreadable ones.
+#[derive(Debug)]
+struct GateStart {
+    head: Option<String>,
+    tree: Option<tree::Snapshot>,
+}
+
+/// An armed span retains gate head/tracked-tree readings and (under
+/// `boundary: container`) the full-tree read-only workspace snapshot
+/// independently, so a read-only `class: work` seat is guarded against tree
+/// mutations without recording a gate `checked_head` observation.
 #[derive(Debug, Default)]
-enum SpanStart {
-    #[default]
-    Unarmed,
-    Armed {
-        head: Option<String>,
-        tree: Option<tree::Snapshot>,
-    },
+struct SpanStart {
+    gate: Option<GateStart>,
+    container_ro: Option<Result<WorkspaceSnapshot, SnapshotError>>,
 }
 
 impl Spans {
     /// Abandon every armed span: an attempt that left through an `Err`
     /// appends no terminal event, so no start outlives it.
     pub(super) fn abandon(&mut self) {
-        self.effect = SpanStart::Unarmed;
-        self.step = SpanStart::Unarmed;
+        self.effect = SpanStart::default();
+        self.step = SpanStart::default();
+    }
+
+    /// Abandon only the current sequence step span (e.g., when a dialect step
+    /// ends before running its body).
+    pub(super) fn abandon_step(&mut self) {
+        self.step = SpanStart::default();
     }
 }
 
@@ -192,20 +207,27 @@ fn head_of<'a>(observed: Option<&'a Observed>, effect_id: &str) -> Option<&'a st
 }
 
 impl Engine {
-    fn read_gate_start(&self) -> SpanStart {
+    fn read_gate_start(&self) -> GateStart {
         let head = self.heads.read(&self.repo);
         let tree = head.as_ref().and_then(|_| self.trees.read(&self.repo));
-        SpanStart::Armed { head, tree }
+        GateStart { head, tree }
+    }
+
+    fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
+        let workdir = self.workdir();
+        let excludes = self.container_ro_excludes(&workdir);
+        crate::container::snapshot_for_ro_guard(&workdir, &excludes)
     }
 
     /// Begin an effect: every earlier observation is spent, the effect's
-    /// span reads its start head and tree when `armed`, and `protected` says
-    /// whether its results journal the effect's observation.
-    pub(super) fn begin_effect_span(&mut self, armed: bool, protected: bool) {
+    /// span reads its start head and tree when `armed`, arms full-tree
+    /// read-only hashing when `container_ro`, and `protected` says whether
+    /// its results journal the effect's observation.
+    pub(super) fn begin_effect_span(&mut self, armed: bool, protected: bool, container_ro: bool) {
         self.spans = Spans {
-            effect: match armed {
-                true => self.read_gate_start(),
-                false => SpanStart::Unarmed,
+            effect: SpanStart {
+                gate: armed.then(|| self.read_gate_start()),
+                container_ro: container_ro.then(|| self.read_container_ro_start()),
             },
             protected,
             ..Spans::default()
@@ -213,12 +235,15 @@ impl Engine {
     }
 
     /// Begin a sequence step: the previous span's own observation is
-    /// spent, the effect's is not, and a `gate` step reads its start head and tree.
-    pub(super) fn begin_step_span(&mut self, gate: bool) {
+    /// spent, the effect's is not, and a `gate` step reads its start head and
+    /// tree while any read-only step under `boundary: container` arms full-tree
+    /// read-only hashing.
+    pub(super) fn begin_step_span(&mut self, gate: bool, container_ro: bool) {
         self.spans.observed = None;
-        if gate {
-            self.spans.step = self.read_gate_start();
-        }
+        self.spans.step = SpanStart {
+            gate: gate.then(|| self.read_gate_start()),
+            container_ro: container_ro.then(|| self.read_container_ro_start()),
+        };
     }
 
     /// The accepted head of `effect_id`'s latest span, if that span was
@@ -248,28 +273,41 @@ impl Engine {
             Span::Effect => std::mem::take(&mut self.spans.effect),
             Span::Step => std::mem::take(&mut self.spans.step),
         };
-        let (start, tree) = match armed {
-            SpanStart::Unarmed => return Ok(None),
-            SpanStart::Armed { head, tree } => (head, tree),
-        };
-        let end = self.heads.read(&self.repo);
-        let reason = if start != end {
-            Some(gate_moved_head::encode(&MovedHead {
-                head_at_start: start,
-                head_at_end: end.clone(),
-            }))
-        } else if end.is_some() {
-            tree::defect(tree, self.trees.read(&self.repo))
+        if armed.gate.is_none() && armed.container_ro.is_none() {
+            return Ok(None);
+        }
+        let mut gate_end: Option<Option<String>> = None;
+        let mut reason = if let Some(GateStart { head: start, tree }) = armed.gate {
+            let end = self.heads.read(&self.repo);
+            gate_end = Some(end.clone());
+            if start != end {
+                Some(gate_moved_head::encode(&MovedHead {
+                    head_at_start: start,
+                    head_at_end: end,
+                }))
+            } else if end.is_some() {
+                tree::defect(tree, self.trees.read(&self.repo))
+            } else {
+                None
+            }
         } else {
             None
         };
+        if reason.is_none() {
+            if let Some(before) = armed.container_ro {
+                let after = self.read_container_ro_start();
+                reason = crate::container::encode_ro_tree_defect(before, after);
+            }
+        }
         let Some(reason) = reason else {
-            let observed = Observed {
-                effect_id: effect_id.to_string(),
-                head: end,
-            };
-            self.spans.checked = Some(observed.clone());
-            self.spans.observed = Some(observed);
+            if let Some(end) = gate_end {
+                let observed = Observed {
+                    effect_id: effect_id.to_string(),
+                    head: end,
+                };
+                self.spans.checked = Some(observed.clone());
+                self.spans.observed = Some(observed);
+            }
             return Ok(None);
         };
         // EffectIndeterminate has only a reason string in the frozen event

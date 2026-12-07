@@ -1,8 +1,11 @@
 //! Repository observations shared by the carry, verify and ship decisions
 //! (0093 ruling 6).
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
+use brokkr_hands::hands::HandsBoundary;
 use serde::{Deserialize, Serialize};
 
 use crate::snapshot::{git_in_worktree, is_excluded_path};
@@ -26,15 +29,18 @@ pub(super) enum Untracked {
     All,
 }
 
+#[cfg(test)]
 pub(super) fn read_tree(repo: &Path) -> TreeReading {
-    read_tree_with_excludes(repo, Untracked::AsConfigured, &[])
+    read_tree_under(repo, HandsBoundary::Namespace)
 }
 
-/// Read the worktree's porcelain status, ignoring ONLY untracked (`??`) paths
-/// that match `excludes` (used when a verify seat explicitly opts into
-/// deterministic snapshotting with configured scratch exclusions; proposed
-/// decision 0139, #1571). Any tracked modification, staged change, or
-/// non-excluded untracked file still reports [`TreeReading::Dirty`].
+pub(super) fn read_tree_under(repo: &Path, boundary: HandsBoundary) -> TreeReading {
+    read_tree_with_excludes_under(repo, Untracked::AsConfigured, &[], boundary)
+}
+
+/// Build a `git` command in `repo`, scoping `-c safe.directory=<repo>` only
+/// when `safe_directory` is opted into (`boundary: container`, #1570, or a
+/// snapshot-enabled `verify` seat, #1571).
 fn git_command(repo: &Path, safe_directory: bool) -> Command {
     if safe_directory {
         git_in_worktree(repo)
@@ -45,8 +51,18 @@ fn git_command(repo: &Path, safe_directory: bool) -> Command {
     }
 }
 
+#[cfg(test)]
 fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
-    let mut status = git_command(repo, !excludes.is_empty());
+    status_command_scoped(repo, untracked, excludes, false)
+}
+
+fn status_command_scoped(
+    repo: &Path,
+    untracked: Untracked,
+    excludes: &[String],
+    safe_directory: bool,
+) -> Command {
+    let mut status = git_command(repo, safe_directory || !excludes.is_empty());
     status.args(["status", "--porcelain"]);
     if !excludes.is_empty() {
         status.arg("-z");
@@ -57,12 +73,34 @@ fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Com
     status
 }
 
+#[cfg(test)]
 pub(super) fn read_tree_with_excludes(
     repo: &Path,
     untracked: Untracked,
     excludes: &[String],
 ) -> TreeReading {
-    let mut status = status_command(repo, untracked, excludes);
+    read_tree_with_excludes_under(repo, untracked, excludes, HandsBoundary::Namespace)
+}
+
+/// Read the worktree's porcelain status, ignoring ONLY untracked (`??`) paths
+/// that match `excludes` (used when a verify seat explicitly opts into
+/// deterministic snapshotting with configured scratch exclusions; proposed
+/// decision 0139, #1571), and scoping `safe.directory` under
+/// [`HandsBoundary::Container`] (#1570) or non-empty snapshot `excludes`. Any
+/// tracked modification, staged change, or non-excluded untracked file still
+/// reports [`TreeReading::Dirty`].
+pub(super) fn read_tree_with_excludes_under(
+    repo: &Path,
+    untracked: Untracked,
+    excludes: &[String],
+    boundary: HandsBoundary,
+) -> TreeReading {
+    let mut status = status_command_scoped(
+        repo,
+        untracked,
+        excludes,
+        boundary == HandsBoundary::Container,
+    );
     match status.output() {
         Ok(out) if excludes.is_empty() => {
             if !out.stdout.is_empty() {
@@ -108,14 +146,23 @@ fn classify_porcelain_z(stdout: &[u8], excludes: &[String]) -> TreeReading {
 /// The repository's observed HEAD, or nothing when there is no readable
 /// git tree there. Public because `brokkr system realms` reads out the same
 /// fact the ship gate compares against — one reader, not two.
-pub fn git_head(repo: &std::path::Path) -> Option<String> {
+pub fn git_head(repo: &Path) -> Option<String> {
     git_head_scoped(repo, false)
 }
 
+/// Read `HEAD` under `boundary`, blocking upward discovery past a local
+/// `<repo>/.git` without relying on colon-splittable `GIT_CEILING_DIRECTORIES`
+/// (#1570).
+pub(super) fn git_head_under(repo: &Path, boundary: HandsBoundary) -> Option<String> {
+    git_head_scoped(repo, boundary == HandsBoundary::Container)
+}
+
 /// Read `HEAD`, scoping `-c safe.directory=<repo>` strictly when
-/// `safe_directory` is opted into by a snapshot-enabled verify seat (#1571).
+/// `safe_directory` is opted into (`boundary: container`, #1570, or a
+/// snapshot-enabled verify seat, #1571), and never climbing above a local
+/// `<repo>/.git` entry (even when a parent directory contains `:`).
 pub(crate) fn git_head_scoped(repo: &Path, safe_directory: bool) -> Option<String> {
-    rev_parse_scoped(repo, &["HEAD"], safe_directory)
+    rev_parse_bounded(repo, &["HEAD"], safe_directory)
 }
 
 /// Read `HEAD` inside an opted-in deterministic snapshot operation, where
@@ -124,20 +171,113 @@ pub(crate) fn git_head_in_snapshot(repo: &Path) -> Option<String> {
     git_head_scoped(repo, true)
 }
 
-/// HEAD and the tree it identifies, read in one answer: the commit that
-/// names a verified candidate and the immutable content it binds. Nothing
-/// where no commit answers: no repository, an empty one, or no git.
-#[cfg(test)]
-pub(crate) fn git_candidate(repo: &Path) -> Option<(String, String)> {
-    git_candidate_scoped(repo, false)
+/// What Git answers when asked for the repository's candidate commit and its
+/// root tree object (#1570): distinguishes an absent/unborn repository
+/// (`NoCommit`) from an existing repository whose `HEAD` or `HEAD^{tree}` is
+/// malformed, corrupt, or unreadable (`UnreadableTree`), so callers fail closed
+/// instead of collapsing corruption into `NoCommit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GitCandidate {
+    Present { head: String, tree: String },
+    NoCommit,
+    UnreadableTree,
 }
 
-/// [`git_candidate`], scoping `-c safe.directory=<repo>` strictly when
-/// `safe_directory` is opted into by a snapshot-enabled verify seat.
-pub(crate) fn git_candidate_scoped(repo: &Path, safe_directory: bool) -> Option<(String, String)> {
-    let both = rev_parse_scoped(repo, &["HEAD", "HEAD^{tree}"], safe_directory)?;
-    let (head, tree) = both.split_once('\n')?;
-    Some((head.to_string(), tree.to_string()))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingCandidateProbe {
+    NotAGitRepo,
+    UnbornHead,
+    Unreadable,
+}
+
+fn parse_candidate(
+    both: Option<&str>,
+    probe: impl FnOnce() -> MissingCandidateProbe,
+) -> GitCandidate {
+    if let Some((head, tree)) = both.and_then(|out| out.split_once('\n')) {
+        return GitCandidate::Present {
+            head: head.to_string(),
+            tree: tree.to_string(),
+        };
+    }
+    match probe() {
+        MissingCandidateProbe::NotAGitRepo | MissingCandidateProbe::UnbornHead => {
+            GitCandidate::NoCommit
+        }
+        MissingCandidateProbe::Unreadable => GitCandidate::UnreadableTree,
+    }
+}
+
+fn is_unborn_symref(refname: Option<&str>) -> bool {
+    refname.is_some_and(|name| name.starts_with("refs/"))
+}
+
+/// Whether `repo/.git` marks a local repository boundary that upward Git
+/// discovery must not cross (#1570). Gitfiles, symlinks (including dangling
+/// ones), unreadable directories, and non-empty directories (including a
+/// repository whose `HEAD` is corrupt) all bound discovery. A completely empty
+/// `.git/` directory does not, matching Git so a planted empty `sub/.git/`
+/// inside a subdirectory of a repository cannot blind the gate tree check.
+fn has_local_git(repo: &Path) -> bool {
+    let dot_git = repo.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    !meta.is_dir() || is_non_empty_or_unreadable_dir(std::fs::read_dir(&dot_git))
+}
+
+fn is_non_empty_or_unreadable_dir(read: std::io::Result<std::fs::ReadDir>) -> bool {
+    match read {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(_) => true,
+    }
+}
+
+/// Verify Git's reported `--show-toplevel` resolves to the exact same canonical
+/// directory as `repo`. Unlike `GIT_CEILING_DIRECTORIES` (which splits on `:`)
+/// this handles colons in parent paths losslessly, and unlike passing
+/// `--git-dir` directly it preserves Git's `safe.directory` ownership check
+/// when `safe_directory` is `false` (#1570, #1571).
+fn same_canonical_dir(repo: &Path, discovered: &[u8]) -> bool {
+    let top = Path::new(OsStr::from_bytes(discovered));
+    matches!(
+        (std::fs::canonicalize(repo), std::fs::canonicalize(top)),
+        (Ok(expected), Ok(actual)) if expected == actual
+    )
+}
+
+fn same_canonical_toplevel(repo: &Path, stdout: Option<&[u8]>) -> bool {
+    stdout
+        .and_then(|bytes| bytes.strip_suffix(b"\n"))
+        .is_some_and(|raw| same_canonical_dir(repo, raw))
+}
+
+fn split_toplevel_and_tail(stdout: &[u8], tail_lines: usize) -> Option<(&[u8], String)> {
+    let trimmed = stdout.strip_suffix(b"\n")?;
+    let mut split_at = trimmed.len();
+    for _ in 0..tail_lines {
+        split_at = trimmed[..split_at].iter().rposition(|&b| b == b'\n')?;
+    }
+    let top = &trimmed[..split_at];
+    let tail = String::from_utf8_lossy(&trimmed[split_at + 1..]).into_owned();
+    Some((top, tail))
+}
+
+fn bounded_tail(repo: &Path, stdout: Option<&[u8]>, tail_lines: usize) -> Option<String> {
+    let (top, tail) = split_toplevel_and_tail(stdout?, tail_lines)?;
+    same_canonical_dir(repo, top).then_some(tail)
+}
+
+fn command_stdout_bytes(mut cmd: Command) -> Option<Vec<u8>> {
+    let out = cmd.output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn git_stdout(repo: &Path, args: &[&str], safe_directory: bool) -> Option<String> {
+    let mut cmd = git_command(repo, safe_directory);
+    cmd.args(args);
+    let out = command_stdout_bytes(cmd)?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 fn rev_parse_command(repo: &Path, specs: &[&str], safe_directory: bool) -> Command {
@@ -147,13 +287,68 @@ fn rev_parse_command(repo: &Path, specs: &[&str], safe_directory: bool) -> Comma
 }
 
 fn rev_parse_scoped(repo: &Path, specs: &[&str], safe_directory: bool) -> Option<String> {
-    let out = rev_parse_command(repo, specs, safe_directory)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    let out = command_stdout_bytes(rev_parse_command(repo, specs, safe_directory))?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Run `git rev-parse` for `specs`. Whenever `repo` carries its own `.git`
+/// entry (primary directory, linked-worktree gitfile, or symlink), prepend
+/// `--show-toplevel` in the same invocation and verify Git did not walk upward
+/// into an enclosing repository past a corrupt or unreadable `repo/.git`
+/// (#1570).
+fn rev_parse_bounded(repo: &Path, specs: &[&str], safe_directory: bool) -> Option<String> {
+    if !has_local_git(repo) {
+        return rev_parse_scoped(repo, specs, safe_directory);
     }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let mut full = Vec::with_capacity(specs.len() + 1);
+    full.push("--show-toplevel");
+    full.extend_from_slice(specs);
+    let stdout = command_stdout_bytes(rev_parse_command(repo, &full, safe_directory));
+    bounded_tail(repo, stdout.as_deref(), specs.len())
+}
+
+fn probe_missing_candidate(repo: &Path, safe_directory: bool) -> MissingCandidateProbe {
+    if has_local_git(repo) {
+        let top = command_stdout_bytes(rev_parse_command(
+            repo,
+            &["--show-toplevel"],
+            safe_directory,
+        ));
+        if !same_canonical_toplevel(repo, top.as_deref()) {
+            return MissingCandidateProbe::Unreadable;
+        }
+    } else if rev_parse_scoped(repo, &["--git-dir"], safe_directory).is_none() {
+        return MissingCandidateProbe::NotAGitRepo;
+    }
+    let head_missing = rev_parse_scoped(repo, &["--verify", "HEAD"], safe_directory).is_none();
+    let symref = git_stdout(repo, &["symbolic-ref", "-q", "HEAD"], safe_directory);
+    if head_missing && is_unborn_symref(symref.as_deref()) {
+        MissingCandidateProbe::UnbornHead
+    } else {
+        MissingCandidateProbe::Unreadable
+    }
+}
+
+/// HEAD and the tree it identifies, read in one answer: the commit that
+/// names a verified candidate and the immutable content it binds.
+#[cfg(test)]
+pub(super) fn git_candidate(repo: &Path) -> GitCandidate {
+    git_candidate_under(repo, HandsBoundary::Namespace)
+}
+
+#[cfg(test)]
+pub(super) fn git_candidate_under(repo: &Path, boundary: HandsBoundary) -> GitCandidate {
+    git_candidate_scoped(repo, boundary == HandsBoundary::Container)
+}
+
+/// [`git_candidate`], scoping `-c safe.directory=<repo>` strictly when
+/// `safe_directory` is opted into (`boundary: container` or a snapshot-enabled
+/// verify seat), and never climbing above a local `<repo>/.git` entry.
+pub(super) fn git_candidate_scoped(repo: &Path, safe_directory: bool) -> GitCandidate {
+    let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], safe_directory);
+    parse_candidate(both.as_deref(), || {
+        probe_missing_candidate(repo, safe_directory)
+    })
 }
 
 #[cfg(test)]
@@ -161,14 +356,23 @@ pub(super) fn git_dirty(repo: &Path) -> bool {
     git_dirty_with_excludes(repo, &[])
 }
 
+#[cfg(test)]
 pub(super) fn git_dirty_with_excludes(repo: &Path, excludes: &[String]) -> bool {
+    git_dirty_with_excludes_under(repo, excludes, HandsBoundary::Namespace)
+}
+
+pub(super) fn git_dirty_with_excludes_under(
+    repo: &Path,
+    excludes: &[String],
+    boundary: HandsBoundary,
+) -> bool {
     let untracked = if excludes.is_empty() {
         Untracked::AsConfigured
     } else {
         Untracked::All
     };
     matches!(
-        read_tree_with_excludes(repo, untracked, excludes),
+        read_tree_with_excludes_under(repo, untracked, excludes, boundary),
         TreeReading::Dirty | TreeReading::Unrun
     )
 }

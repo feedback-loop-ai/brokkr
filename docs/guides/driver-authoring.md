@@ -897,13 +897,15 @@ expansion is machine-local.
 
 There is no per-driver confinement key. `driver.confine` (decision 0008's
 `image`, `network`, `mounts`) is refused by the compiler naming the
-`container` boundary, slice (iii) and decision 0046 ruling 5: what
-stands around a seat's hands is the realm's `boundary`, declared in
-`realms.json` and never in a bundle (a seat without hands has none), and a pinned image is that
-boundary's `container` form once the slice measures it. A driver that
-wants walls declares `hands` on its site and lets the realm name the
-boundary; only `namespace` builds walls today, `harness` and `open`
-build none, and `seatbelt` and `container` refuse at start.
+`container` boundary and decision 0046 ruling 5: what stands around a
+seat's hands is the realm's `boundary`, declared in `realms.json` (and
+configured via `.brokkr/container.json` under `boundary: container`, proposed
+decision 0142) and never in a bundle (a seat without hands has none). A
+driver that wants walls declares `hands` on its site and lets the realm
+name the boundary; `namespace` builds a bubblewrap box, `container`
+relies on the outer container with explicit attestation, scrubbed
+environments, and full-tree read-only hashing (proposed decision 0142),
+`harness` and `open` build none, and `seatbelt` refuses at start.
 
 Then check it before you run it:
 

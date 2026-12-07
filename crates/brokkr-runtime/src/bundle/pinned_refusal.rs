@@ -70,5 +70,138 @@ pub(super) enum PinnedScriptRefusal<'a> {
     NotAFile { token: &'a str, dir: &'a Path },
 }
 
+/// The bundle's own pinned script, read off a RAW exec dispatch before
+/// `expand_command` erases the `./` spelling (decision 0046 ruling 4;
+/// design DD9): after the `--` that ends `{brokkr} driver exec`, zero or
+/// more bare interpreter names, then exactly one `./`-relative script
+/// token, then arguments nobody judges. The token's components are plain
+/// names — no `..`, no `.`, no empty component, no `\`, no drive or UNC
+/// prefix, and none of the measured startup metacharacters (0048) — and, joined
+/// to the declaring layer's directory, a regular
+/// file by `metadata` (following a symlink, as the manifest walk does)
+/// that the walk pins. Nothing is canonicalised and no two spellings are
+/// compared: a token spelled any other way is refused as not `./`-relative.
+/// This checks bundle bytes: under `harness` and `open` the interpreter
+/// is unpinned and resolved through inherited PATH, so admission defends
+/// a careless bundle, not a hostile seat (decision 0049 ruling 3).
+///
+/// Returns the manifest key the script is pinned under.
+#[cfg(test)]
+pub(super) fn pinned_script<'a>(
+    dir: &'a Path,
+    parts: &'a [String],
+) -> Result<String, PinnedScriptRefusal<'a>> {
+    pinned_script_under(dir, parts, brokkr_hands::hands::HandsBoundary::Namespace)
+}
+pub(super) fn pinned_script_under<'a>(
+    dir: &'a Path,
+    parts: &'a [String],
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<String, PinnedScriptRefusal<'a>> {
+    let after = parts
+        .iter()
+        .position(|part| part == "--")
+        .map(|i| &parts[i + 1..])
+        .ok_or(PinnedScriptRefusal::NoSeparator)?;
+    for token in after {
+        if let Some(relative) = token.strip_prefix("./") {
+            return pinned_key_under(dir, token, relative, boundary);
+        }
+        if token.starts_with('-') {
+            return Err(PinnedScriptRefusal::OptionToken { token });
+        }
+        if token.contains(['/', '\\']) {
+            return Err(PinnedScriptRefusal::Spelled { token });
+        }
+        // A bare interpreter name (`bash`, `python3`, `true`): walked
+        // past, until a script token or the end of the argv.
+    }
+    Err(PinnedScriptRefusal::NoScript { after })
+}
+
+/// The lookup half of [`pinned_script`]: the components of one `./`
+/// token, and the file they name under the declaring layer.
+#[cfg(test)]
+pub(super) fn pinned_key<'a>(
+    dir: &'a Path,
+    token: &'a str,
+    relative: &'a str,
+) -> Result<String, PinnedScriptRefusal<'a>> {
+    pinned_key_under(
+        dir,
+        token,
+        relative,
+        brokkr_hands::hands::HandsBoundary::Namespace,
+    )
+}
+fn pinned_key_under<'a>(
+    dir: &'a Path,
+    token: &'a str,
+    relative: &'a str,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<String, PinnedScriptRefusal<'a>> {
+    let components: Vec<&str> = relative.split('/').collect();
+    // Closed against the interpreters measured in decision 0048 only:
+    // * ? [ ] select glob matches; { } expand brace alternatives; ( )
+    // trigger MSYS globify too; ' " delimit quotes and \ escapes them;
+    // ~ introduces tilde expansion; ` is removed by powershell.exe;
+    // CR/LF split MSYS arguments but Rust does not autoquote them.
+    // A different interpreter may reinterpret other bytes. The execution
+    // guarantee rests on a boundary supplying the filesystem and PATH,
+    // never on this set (0049 ruling 3; 0046 ruling 4). The backtick is
+    // a small engineering refusal of the reviewed route, with no guarantee.
+    // Refuse each even unmatched or in a
+    // later component: admission reads bundle bytes, never the host OS,
+    // interpreter, environment, or which matching siblings exist today.
+    // This changes admission only; walk_files and the canonical pin keep
+    // the exact filename bytes. See 0048 for evidence and scope.
+    const STARTUP_METACHARACTERS: &str = "*?[]{}()'\"\\~`\r\n";
+    for &component in &components {
+        if let Some(character) = component
+            .chars()
+            .find(|c| STARTUP_METACHARACTERS.contains(*c))
+        {
+            return Err(PinnedScriptRefusal::Startup {
+                token,
+                component,
+                character,
+            });
+        }
+    }
+    let plain = |component: &&str| {
+        !component.is_empty() && *component != "." && *component != ".." && !component.contains(':')
+    };
+    if !components.iter().all(plain) {
+        return Err(PinnedScriptRefusal::NotPlain { token });
+    }
+    if let Some(skip) = crate::places::unpinned_reason_under(dir, Path::new(relative), boundary)
+        .map_err(PinnedScriptRefusal::Git)?
+    {
+        let holds = match skip {
+            crate::places::Skip::Workspace
+            | crate::places::Skip::State
+            | crate::places::Skip::Shelf => "workspace data, never bundle bytes",
+            crate::places::Skip::GitMetadata => "git's own metadata, which no bundle pins",
+            crate::places::Skip::GitIgnored => {
+                "in a tree git ignores in the bundle's repository, whose bytes are not part of \
+                 the bundle's identity"
+            }
+        };
+        return Err(PinnedScriptRefusal::Unpinned {
+            token,
+            relative,
+            holds,
+        });
+    }
+    let mut path = dir.to_path_buf();
+    for component in &components {
+        path.push(component);
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(components.join("/")),
+        _ => Err(PinnedScriptRefusal::NotAFile { token, dir }),
+    }
+}
+
 #[cfg(test)]
 mod tests;

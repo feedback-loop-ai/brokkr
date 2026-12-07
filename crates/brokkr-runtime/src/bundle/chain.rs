@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::crew::{
     CrewError, CrewInput, CrewRequest, CrewSource, ResolvedCrew, ResolvedSeatBinding,
 };
-use super::{bound_input, BoundInput, Bundle, CompileError, Held, RealmLaw};
+use super::{bound_input_under, BoundInput, Bundle, CompileError, Held, RealmLaw};
 use crate::agents::valid_name;
 use crate::argv::Executable;
 use crate::capabilities::CapabilityContext;
@@ -131,7 +131,8 @@ pub(in crate::bundle) fn compile_entry(
     let canonical = dir
         .canonicalize()
         .map_err(|e| CompileError::Invalid(format!("bundle dir {}: {e}", dir.display())))?;
-    let leaf_read = match bound_input(&canonical, "bundle.json") {
+    let boundary = crate::container::hands_boundary(realm.2.boundary);
+    let leaf_read = match bound_input_under(&canonical, "bundle.json", boundary) {
         Ok(bound) => {
             if let Some(parsed) = take_chain_doc(&bound) {
                 let ctx = ChainCompileCtx {

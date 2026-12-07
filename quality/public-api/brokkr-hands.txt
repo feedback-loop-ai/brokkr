@@ -203,19 +203,38 @@ pub brokkr_hands::broker::Writers::uids: alloc::vec::Vec<u32>
 impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Writers
 pub fn brokkr_hands::broker::Writers::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub mod brokkr_hands::hands
+pub use brokkr_hands::hands::ALLOW_ENV_OPTION
+pub use brokkr_hands::hands::ALLOW_SHARED_STORE_OPTION
+pub use brokkr_hands::hands::ALLOW_UNISOLATED_BINDS_OPTION
+pub use brokkr_hands::hands::ATTEST_HOST_OPTION
 pub use brokkr_hands::hands::BOUNDARY_IS_THE_REALMS
+pub use brokkr_hands::hands::BOUNDARY_OPTION
 pub use brokkr_hands::hands::Base64UrlError
 pub use brokkr_hands::hands::Bind
 pub use brokkr_hands::hands::BindMode
 pub use brokkr_hands::hands::BindRefusal
+pub use brokkr_hands::hands::CONTAINER_PROFILE_FILE
+pub use brokkr_hands::hands::CONTAINER_SERVE
+pub use brokkr_hands::hands::ContainerProfile
+pub use brokkr_hands::hands::ContainerProfileError
+pub use brokkr_hands::hands::EnvAllowlist
+pub use brokkr_hands::hands::HARNESS_HOME_ENV_NAMES
+pub use brokkr_hands::hands::HandsBoundary
+pub use brokkr_hands::hands::HandsBoundaryError
 pub use brokkr_hands::hands::HandsSpec
+pub use brokkr_hands::hands::NETWORK_ISOLATED_OPTION
+pub use brokkr_hands::hands::NetworkIsolation
+pub use brokkr_hands::hands::PROXY_ENV_NAMES
 pub use brokkr_hands::hands::REACH_BASE64URL_OPTION
 pub use brokkr_hands::hands::REACH_OPTION
 pub use brokkr_hands::hands::RUN_STATE_ANCHORS
+pub use brokkr_hands::hands::SCRATCH_ROOT_OPTION
 pub use brokkr_hands::hands::SERVER_NAME
 pub use brokkr_hands::hands::SPEC_BASE64URL_OPTION
 pub use brokkr_hands::hands::SPEC_OPTION
 pub use brokkr_hands::hands::Sealed
+pub use brokkr_hands::hands::SealedContainer
+pub use brokkr_hands::hands::ServeOptions
 pub use brokkr_hands::hands::SpecRefusal
 pub use brokkr_hands::hands::StateKey
 pub use brokkr_hands::hands::TOOL_NAME
@@ -224,6 +243,8 @@ pub use brokkr_hands::hands::decode_base64url
 pub use brokkr_hands::hands::encode_base64url
 pub use brokkr_hands::hands::serve_args
 pub use brokkr_hands::hands::serve_args_encoded
+pub use brokkr_hands::hands::serve_args_encoded_with
+pub use brokkr_hands::hands::serve_args_with
 pub mod brokkr_hands::hands::bwrap
 pub enum brokkr_hands::hands::bwrap::Mount
 pub brokkr_hands::hands::bwrap::Mount::Bind
@@ -260,7 +281,15 @@ pub fn brokkr_hands::hands::cpu::CpuBudget::with_affinity<R>(&self, impl core::o
 pub mod brokkr_hands::hands::environment
 pub fn brokkr_hands::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)
 pub fn brokkr_hands::hands::environment::seat_git_environment() -> (&'static str, &'static str)
+pub fn brokkr_hands::hands::environment::seat_git_environment_for(&std::path::Path) -> (&'static str, alloc::string::String)
 pub fn brokkr_hands::hands::environment::volta_home(core::option::Option<&std::ffi::os_str::OsStr>, core::option::Option<&std::ffi::os_str::OsStr>, &std::path::Path) -> core::option::Option<(&'static str, std::path::PathBuf)>
+pub enum brokkr_hands::hands::ContainerHandsError
+pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore
+pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore::path: std::path::PathBuf
+pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds
+pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds::count: usize
+pub brokkr_hands::hands::ContainerHandsError::UnisolatedNetwork
+pub brokkr_hands::hands::ContainerHandsError::UnverifiedHost
 pub enum brokkr_hands::hands::Existing
 pub brokkr_hands::hands::Existing::Keep
 pub brokkr_hands::hands::Existing::Narrow
@@ -312,6 +341,14 @@ pub brokkr_hands::hands::SessionError::Lock::cause: core::io::error::Error
 pub brokkr_hands::hands::SessionError::Lock::path: std::path::PathBuf
 impl core::convert::From<brokkr_hands::hands::SessionError> for alloc::string::String
 pub fn alloc::string::String::from(brokkr_hands::hands::SessionError) -> alloc::string::String
+pub enum brokkr_hands::hands::SnapshotError
+pub brokkr_hands::hands::SnapshotError::Io
+pub brokkr_hands::hands::SnapshotError::Io::path: std::path::PathBuf
+pub brokkr_hands::hands::SnapshotError::Io::source: core::io::error::Error
+pub brokkr_hands::hands::SnapshotError::NotADirectory
+pub brokkr_hands::hands::SnapshotError::NotADirectory::path: std::path::PathBuf
+pub brokkr_hands::hands::SnapshotError::NotRegularFile
+pub brokkr_hands::hands::SnapshotError::NotRegularFile::path: std::path::PathBuf
 pub struct brokkr_hands::hands::Anchor
 impl brokkr_hands::hands::Anchor
 pub fn brokkr_hands::hands::Anchor::narrowed(&self) -> core::option::Option<&brokkr_hands::hands::Narrowed>
@@ -319,6 +356,21 @@ pub fn brokkr_hands::hands::Anchor::open(&std::path::Path) -> core::io::error::R
 pub fn brokkr_hands::hands::Anchor::path(&self) -> &std::path::Path
 impl std::os::fd::owned::AsFd for brokkr_hands::hands::Anchor
 pub fn brokkr_hands::hands::Anchor::as_fd(&self) -> std::os::fd::owned::BorrowedFd<'_>
+pub struct brokkr_hands::hands::ContainerEnvInput<'a>
+pub brokkr_hands::hands::ContainerEnvInput::allowlist: &'a brokkr_protocol::hands_data::container::EnvAllowlist
+pub brokkr_hands::hands::ContainerEnvInput::bound_secret_names: &'a [alloc::string::String]
+pub brokkr_hands::hands::ContainerEnvInput::engine_env: &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub brokkr_hands::hands::ContainerEnvInput::home: &'a std::path::Path
+pub brokkr_hands::hands::ContainerEnvInput::identity: &'a [(alloc::string::String, alloc::string::String)]
+pub brokkr_hands::hands::ContainerEnvInput::private_home: &'a std::path::Path
+pub brokkr_hands::hands::ContainerEnvInput::private_tmp: &'a std::path::Path
+pub brokkr_hands::hands::ContainerEnvInput::spec: &'a brokkr_protocol::hands_data::spec::HandsSpec
+pub brokkr_hands::hands::ContainerEnvInput::workdir: &'a std::path::Path
+pub struct brokkr_hands::hands::ContainerHandsPolicy
+pub brokkr_hands::hands::ContainerHandsPolicy::allow_shared_store_reach: bool
+pub brokkr_hands::hands::ContainerHandsPolicy::allow_unisolated_binds: bool
+pub brokkr_hands::hands::ContainerHandsPolicy::attest_outer_container: bool
+pub brokkr_hands::hands::ContainerHandsPolicy::network: brokkr_protocol::hands_data::container::NetworkIsolation
 pub struct brokkr_hands::hands::Executed
 pub brokkr_hands::hands::Executed::exit_code: i32
 pub brokkr_hands::hands::Executed::stderr: alloc::string::String
@@ -416,6 +468,20 @@ pub fn brokkr_hands::hands::Session::placed_for(&self, &std::path::Path) -> core
 pub fn brokkr_hands::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_hands::hands::SessionError>
 impl core::ops::drop::Drop for brokkr_hands::hands::Session
 pub fn brokkr_hands::hands::Session::drop(&mut self)
+pub struct brokkr_hands::hands::TreeMutation
+pub brokkr_hands::hands::TreeMutation::added: alloc::vec::Vec<std::path::PathBuf>
+pub brokkr_hands::hands::TreeMutation::after_sha256: alloc::string::String
+pub brokkr_hands::hands::TreeMutation::before_sha256: alloc::string::String
+pub brokkr_hands::hands::TreeMutation::modified: alloc::vec::Vec<std::path::PathBuf>
+pub brokkr_hands::hands::TreeMutation::removed: alloc::vec::Vec<std::path::PathBuf>
+impl brokkr_hands::hands::TreeMutation
+pub fn brokkr_hands::hands::TreeMutation::all_paths(&self) -> alloc::vec::Vec<&std::path::Path>
+impl core::fmt::Display for brokkr_hands::hands::TreeMutation
+pub fn brokkr_hands::hands::TreeMutation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_hands::hands::WorkspaceSnapshot
+pub brokkr_hands::hands::WorkspaceSnapshot::root_sha256: alloc::string::String
+impl brokkr_hands::hands::WorkspaceSnapshot
+pub fn brokkr_hands::hands::WorkspaceSnapshot::diff(&self, &brokkr_hands::hands::WorkspaceSnapshot) -> core::option::Option<brokkr_hands::hands::TreeMutation>
 pub const brokkr_hands::hands::BOUNDARY_EVIDENCE_ENV: &str
 pub const brokkr_hands::hands::HANDS_BOX_ENV: &str
 pub const brokkr_hands::hands::HOST_TOOLCHAIN_BINDS: &[&str]
@@ -427,12 +493,16 @@ pub const brokkr_hands::hands::UNHIDDEN_STORE: &str
 pub const brokkr_hands::hands::UNPROTECTED_EVIDENCE: &str
 pub fn brokkr_hands::hands::boundary_evidence_required() -> bool
 pub fn brokkr_hands::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_hands::hands::container_environment(&brokkr_hands::hands::ContainerEnvInput<'_>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::count_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::hands::detect_outer_container() -> core::option::Option<&'static str>
 pub fn brokkr_hands::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
 pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::engine_home(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::execute(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_hands::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub fn brokkr_hands::hands::execute_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub fn brokkr_hands::hands::git_command_for(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> std::process::Command
 pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> brokkr_hands::hands::GitFacts
 pub fn brokkr_hands::hands::handle(&str, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::option::Option<serde_json::value::Value>
 pub fn brokkr_hands::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
@@ -460,16 +530,20 @@ pub fn brokkr_hands::hands::require_bwrap() -> core::result::Result<std::path::P
 pub fn brokkr_hands::hands::require_bwrap_for(&brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_hands::hands::run_boxed(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &brokkr_hands::hands::Placement, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_hands::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
+pub fn brokkr_hands::hands::run_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_hands::hands::run_state(&std::path::Path) -> core::result::Result<&std::path::Path, brokkr_hands::hands::Misplaced>
 pub fn brokkr_hands::hands::seal(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_hands::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands_data::sealed::Sealed
 pub fn brokkr_hands::hands::sealed_store(&brokkr_protocol::hands_data::sealed::Sealed) -> core::option::Option<&std::path::Path>
 pub fn brokkr_hands::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::io::error::Result<()>
 pub fn brokkr_hands::hands::server_environment() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
 pub fn brokkr_hands::hands::skip_boundary_proof(bool, &str)
+pub fn brokkr_hands::hands::snapshot_workspace(&std::path::Path) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
+pub fn brokkr_hands::hands::snapshot_workspace_excluding(&std::path::Path, &[&std::path::Path]) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
 pub fn brokkr_hands::hands::tool_definition() -> serde_json::value::Value
 pub fn brokkr_hands::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::unchanged(&brokkr_hands::hands::Anchor, &std::path::Path, std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<()>
+pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_protocol::hands_data::sealed::Sealed, brokkr_hands::hands::ContainerHandsPolicy) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected

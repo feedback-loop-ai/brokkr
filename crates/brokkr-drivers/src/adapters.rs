@@ -39,9 +39,13 @@ pub(crate) mod lost;
 pub(crate) mod mcp;
 pub(crate) mod probe;
 mod prompt_stage;
+use prompt_stage::stage_prompt_for;
+#[cfg(test)]
 use prompt_stage::stage_prompt_outside;
 #[cfg(test)]
-pub(crate) use prompt_stage::{stage_prompt_outside_in, stage_prompt_outside_with};
+pub(crate) use prompt_stage::{
+    stage_prompt_in, stage_prompt_outside_in, stage_prompt_outside_with,
+};
 pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
@@ -4206,6 +4210,10 @@ fn run_seat(
                     idempotency_key,
                 };
                 let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
+                let scratch = input
+                    .get("scratch_dir")
+                    .and_then(Value::as_str)
+                    .map(Path::new);
                 invoke_with_stager(
                     kind,
                     pinned,
@@ -4215,7 +4223,7 @@ fn run_seat(
                     bound,
                     probe,
                     &mut emit,
-                    |prompt| stage_prompt_outside(prompt, workdir),
+                    |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
             },
         );

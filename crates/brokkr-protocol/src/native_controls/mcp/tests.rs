@@ -209,13 +209,16 @@ fn the_hands_entry_is_read_with_its_artifact_root() {
     let (brokkr, workdir, artifacts) = (path("/bin/brokkr"), path("/w"), path("/a"));
     let spec = &crate::hands_data::HandsSpec::default();
     let sealed = &reach_under("/h", workdir);
-    let owed = Owed::Hands(Transport {
-        brokkr,
-        workdir,
-        artifacts,
-        sealed,
-        spec,
-    });
+    let owed = Owed::Hands(
+        Transport {
+            brokkr,
+            workdir,
+            artifacts,
+            sealed,
+            spec,
+        },
+        crate::hands_data::ServeOptions::default(),
+    );
     let entry = |args: Vec<String>| Entry {
         command: "/bin/brokkr".into(),
         args,
@@ -277,10 +280,12 @@ fn dsh_carries_the_hands_alone_in_its_overlay() {
     let alone = Servers {
         hands: Some(hands),
         brokers: &[],
+        ..Servers::default()
     };
     let brokered = Servers {
         hands: Some(hands),
         brokers: &broker,
+        ..Servers::default()
     };
     assert!(alone.carried("dsh", &[]));
     assert!(!brokered.carried("dsh", &[]));
@@ -376,4 +381,48 @@ fn only_a_documents_own_cap_servers_are_brokered() {
     ] {
         assert_eq!(brokered(&unread), Vec::<String>::new(), "{unread}");
     }
+}
+
+/// Lowering `Servers` under `SealedBoundary::Container` sets
+/// `HandsBoundary::Container`, and `Owed::is` rejects a hands entry whose
+/// `--spec` payload diverges even when workdir, artifacts, and reach match.
+#[test]
+fn servers_under_container_sets_boundary_and_owed_rejects_mismatched_spec() {
+    let spec = crate::hands_data::HandsSpec::default();
+    let reach = Default::default();
+    let transport = Transport {
+        brokkr: std::path::Path::new("/usr/bin/brokkr"),
+        workdir: std::path::Path::new("/repo"),
+        artifacts: std::path::Path::new("/art"),
+        sealed: &reach,
+        spec: &spec,
+    };
+    let lowered = Servers {
+        hands: Some(transport),
+        brokers: &[],
+        options: crate::hands_data::ServeOptions::default(),
+    }
+    .under(Some(crate::native_controls::SealedBoundary::Container));
+    assert_eq!(
+        lowered.options.boundary,
+        crate::hands_data::HandsBoundary::Container
+    );
+    let owed = Owed::Hands(transport, lowered.options);
+    let mut args = owed.args();
+    assert!(owed.is(
+        "/usr/bin/brokkr",
+        &Entry {
+            command: "/usr/bin/brokkr".into(),
+            args: args.clone(),
+        }
+    ));
+    let spec_pos = args.iter().position(|flag| flag == "--spec").unwrap() + 1;
+    args[spec_pos] = json!({"kind": "workspace", "network": true, "binds": []}).to_string();
+    assert!(!owed.is(
+        "/usr/bin/brokkr",
+        &Entry {
+            command: "/usr/bin/brokkr".into(),
+            args,
+        }
+    ));
 }

@@ -57,6 +57,7 @@ pub(in crate::engine) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
             "driver_protocol":1, "bundle_name":"test", "files":{"bundle.json":"a".repeat(64)}}),
         protected_phase: "review".into(),
         protected_phases: vec!["review".into()],
+        container_profile: None,
         outline: brokkr_core::chain::RecipeOutline::default(),
         chain_state: crate::bundle::chain::ChainState::default(),
         crew_record: None,

@@ -60,6 +60,7 @@ mod chains;
 mod choke_point;
 mod cli_aliases;
 mod composed_view;
+mod container_boundary;
 mod contract_lifecycle;
 mod contributing;
 mod costs_read;

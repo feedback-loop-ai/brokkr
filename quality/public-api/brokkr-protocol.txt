@@ -148,6 +148,34 @@ pub brokkr_protocol::hands_data::BindRefusal::NoPath
 pub brokkr_protocol::hands_data::BindRefusal::NotObject
 pub brokkr_protocol::hands_data::BindRefusal::UnknownKey
 pub brokkr_protocol::hands_data::BindRefusal::UnknownKey::key: alloc::string::String
+pub enum brokkr_protocol::hands_data::ContainerProfileError
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedEnvName
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedEnvName::name: alloc::string::String
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedHarnessHomeVar
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedHarnessHomeVar::name: alloc::string::String
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedProxyVar
+pub brokkr_protocol::hands_data::ContainerProfileError::DisallowedProxyVar::name: alloc::string::String
+pub brokkr_protocol::hands_data::ContainerProfileError::DuplicateVar
+pub brokkr_protocol::hands_data::ContainerProfileError::DuplicateVar::name: alloc::string::String
+pub brokkr_protocol::hands_data::ContainerProfileError::Malformed
+pub brokkr_protocol::hands_data::ContainerProfileError::Malformed::detail: alloc::string::String
+pub brokkr_protocol::hands_data::ContainerProfileError::Malformed::path: alloc::string::String
+pub enum brokkr_protocol::hands_data::HandsBoundary
+pub brokkr_protocol::hands_data::HandsBoundary::Container
+pub brokkr_protocol::hands_data::HandsBoundary::Namespace
+impl brokkr_protocol::hands_data::HandsBoundary
+pub const fn brokkr_protocol::hands_data::HandsBoundary::word(self) -> &'static str
+impl core::fmt::Display for brokkr_protocol::hands_data::HandsBoundary
+pub fn brokkr_protocol::hands_data::HandsBoundary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for brokkr_protocol::hands_data::HandsBoundary
+pub type brokkr_protocol::hands_data::HandsBoundary::Err = brokkr_protocol::hands_data::HandsBoundaryError
+pub fn brokkr_protocol::hands_data::HandsBoundary::from_str(&str) -> core::result::Result<Self, Self::Err>
+pub enum brokkr_protocol::hands_data::NetworkIsolation
+pub brokkr_protocol::hands_data::NetworkIsolation::Isolated
+pub brokkr_protocol::hands_data::NetworkIsolation::Unattested
+impl brokkr_protocol::hands_data::NetworkIsolation
+pub fn brokkr_protocol::hands_data::NetworkIsolation::from_attested(bool) -> Self
+pub fn brokkr_protocol::hands_data::NetworkIsolation::is_isolated(self) -> bool
 pub enum brokkr_protocol::hands_data::SpecRefusal
 pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::BindRefusal)
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
@@ -167,11 +195,38 @@ pub struct brokkr_protocol::hands_data::Bind
 pub brokkr_protocol::hands_data::Bind::mask: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::hands_data::Bind::mode: brokkr_protocol::hands_data::BindMode
 pub brokkr_protocol::hands_data::Bind::path: alloc::string::String
+pub struct brokkr_protocol::hands_data::ContainerProfile
+pub brokkr_protocol::hands_data::ContainerProfile::allow_shared_store_reach: core::option::Option<bool>
+pub brokkr_protocol::hands_data::ContainerProfile::allow_unisolated_binds: core::option::Option<bool>
+pub brokkr_protocol::hands_data::ContainerProfile::attest_outer_container: core::option::Option<bool>
+pub brokkr_protocol::hands_data::ContainerProfile::env_allowlist: brokkr_protocol::hands_data::EnvAllowlist
+pub brokkr_protocol::hands_data::ContainerProfile::network_isolated: core::option::Option<bool>
+pub brokkr_protocol::hands_data::ContainerProfile::workspace_scratch: core::option::Option<bool>
+impl brokkr_protocol::hands_data::ContainerProfile
+pub fn brokkr_protocol::hands_data::ContainerProfile::allow_shared_store_reach(&self) -> bool
+pub fn brokkr_protocol::hands_data::ContainerProfile::allow_unisolated_binds(&self) -> bool
+pub fn brokkr_protocol::hands_data::ContainerProfile::attest_outer_container(&self) -> bool
+pub fn brokkr_protocol::hands_data::ContainerProfile::merge(&self, &Self) -> Self
+pub fn brokkr_protocol::hands_data::ContainerProfile::network_isolated(&self) -> bool
+pub fn brokkr_protocol::hands_data::ContainerProfile::parse(&str, &str) -> core::result::Result<Self, brokkr_protocol::hands_data::ContainerProfileError>
+pub fn brokkr_protocol::hands_data::ContainerProfile::sealed_serve(&self, core::option::Option<std::path::PathBuf>) -> brokkr_protocol::hands_data::SealedContainer
+pub fn brokkr_protocol::hands_data::ContainerProfile::workspace_scratch(&self) -> bool
+pub struct brokkr_protocol::hands_data::EnvAllowlist
+pub brokkr_protocol::hands_data::EnvAllowlist::harness_homes: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::hands_data::EnvAllowlist::proxy: alloc::vec::Vec<alloc::string::String>
+impl brokkr_protocol::hands_data::EnvAllowlist
+pub fn brokkr_protocol::hands_data::EnvAllowlist::all_names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::EnvAllowlist::is_empty(&self) -> bool
+pub fn brokkr_protocol::hands_data::EnvAllowlist::merge(&self, &Self) -> Self
+pub fn brokkr_protocol::hands_data::EnvAllowlist::parse_csv(&str) -> core::result::Result<Self, brokkr_protocol::hands_data::ContainerProfileError>
+pub fn brokkr_protocol::hands_data::EnvAllowlist::to_csv(&self) -> alloc::string::String
+pub fn brokkr_protocol::hands_data::EnvAllowlist::validate(&self) -> core::result::Result<(), brokkr_protocol::hands_data::ContainerProfileError>
 pub struct brokkr_protocol::hands_data::Git
 impl brokkr_protocol::hands_data::Git
 pub fn brokkr_protocol::hands_data::Git::common(&self) -> &brokkr_protocol::hands_data::Source
 pub fn brokkr_protocol::hands_data::Git::dir(&self) -> &brokkr_protocol::hands_data::Source
 pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Git
+pub struct brokkr_protocol::hands_data::HandsBoundaryError(pub alloc::string::String)
 pub struct brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands_data::Bind>
 pub brokkr_protocol::hands_data::HandsSpec::max_cpus: core::option::Option<usize>
@@ -191,6 +246,26 @@ pub fn brokkr_protocol::hands_data::Sealed::run_state(&self) -> core::option::Op
 pub fn brokkr_protocol::hands_data::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
 pub fn brokkr_protocol::hands_data::Sealed::with_extra_bind(&self, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
+pub struct brokkr_protocol::hands_data::SealedContainer
+pub brokkr_protocol::hands_data::SealedContainer::allow_env: brokkr_protocol::hands_data::EnvAllowlist
+pub brokkr_protocol::hands_data::SealedContainer::allow_shared_store_reach: bool
+pub brokkr_protocol::hands_data::SealedContainer::allow_unisolated_binds: bool
+pub brokkr_protocol::hands_data::SealedContainer::attest_host: bool
+pub brokkr_protocol::hands_data::SealedContainer::network: brokkr_protocol::hands_data::NetworkIsolation
+pub brokkr_protocol::hands_data::SealedContainer::scratch_root: core::option::Option<std::path::PathBuf>
+impl brokkr_protocol::hands_data::SealedContainer
+pub fn brokkr_protocol::hands_data::SealedContainer::validate(&self) -> core::result::Result<(), brokkr_protocol::hands_data::ContainerProfileError>
+pub struct brokkr_protocol::hands_data::ServeOptions<'a>
+pub brokkr_protocol::hands_data::ServeOptions::allow_env: core::option::Option<&'a brokkr_protocol::hands_data::EnvAllowlist>
+pub brokkr_protocol::hands_data::ServeOptions::allow_shared_store_reach: bool
+pub brokkr_protocol::hands_data::ServeOptions::allow_unisolated_binds: bool
+pub brokkr_protocol::hands_data::ServeOptions::attest_host: bool
+pub brokkr_protocol::hands_data::ServeOptions::boundary: brokkr_protocol::hands_data::HandsBoundary
+pub brokkr_protocol::hands_data::ServeOptions::network: brokkr_protocol::hands_data::NetworkIsolation
+pub brokkr_protocol::hands_data::ServeOptions::scratch_root: core::option::Option<&'a std::path::Path>
+impl<'a> brokkr_protocol::hands_data::ServeOptions<'a>
+pub fn brokkr_protocol::hands_data::ServeOptions<'a>::cli_args(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::ServeOptions<'a>::for_container(brokkr_protocol::hands_data::HandsBoundary, core::option::Option<&'a brokkr_protocol::hands_data::SealedContainer>) -> brokkr_protocol::hands_data::ServeOptions<'a>
 pub struct brokkr_protocol::hands_data::Source
 impl brokkr_protocol::hands_data::Source
 pub fn brokkr_protocol::hands_data::Source::identity(&self) -> core::option::Option<(u64, u64)>
@@ -211,17 +286,34 @@ pub fn brokkr_protocol::hands_data::Store::new(std::path::PathBuf, std::path::Pa
 pub fn brokkr_protocol::hands_data::Store::place(&self) -> &std::path::Path
 pub fn brokkr_protocol::hands_data::Store::spelling(&self) -> &std::path::Path
 pub struct brokkr_protocol::hands_data::Unkeyed(_)
+pub const brokkr_protocol::hands_data::ALLOW_ENV_OPTION: &str
+pub const brokkr_protocol::hands_data::ALLOW_SHARED_STORE_OPTION: &str
+pub const brokkr_protocol::hands_data::ALLOW_UNISOLATED_BINDS_OPTION: &str
+pub const brokkr_protocol::hands_data::ATTEST_HOST_OPTION: &str
 pub const brokkr_protocol::hands_data::BOUNDARY_IS_THE_REALMS: &str
+pub const brokkr_protocol::hands_data::BOUNDARY_OPTION: &str
+pub const brokkr_protocol::hands_data::CONTAINER_PROFILE_FILE: &str
+pub const brokkr_protocol::hands_data::CONTAINER_SERVE: &str
+pub const brokkr_protocol::hands_data::HARNESS_HOME_ENV_NAMES: [&str; 5]
+pub const brokkr_protocol::hands_data::NETWORK_ISOLATED_OPTION: &str
+pub const brokkr_protocol::hands_data::PROXY_ENV_NAMES: [&str; 6]
 pub const brokkr_protocol::hands_data::REACH_BASE64URL_OPTION: &str
 pub const brokkr_protocol::hands_data::REACH_OPTION: &str
 pub const brokkr_protocol::hands_data::RUN_STATE_ANCHORS: [&[&str]; 2]
+pub const brokkr_protocol::hands_data::SCRATCH_ROOT_OPTION: &str
 pub const brokkr_protocol::hands_data::SERVER_NAME: &str
 pub const brokkr_protocol::hands_data::SPEC_BASE64URL_OPTION: &str
 pub const brokkr_protocol::hands_data::SPEC_OPTION: &str
 pub const brokkr_protocol::hands_data::TOOL_NAME: &str
+pub fn brokkr_protocol::hands_data::is_harness_home_env(&str) -> bool
+pub fn brokkr_protocol::hands_data::is_proxy_env(&str) -> bool
+pub fn brokkr_protocol::hands_data::is_valid_harness_home_value(&str) -> bool
+pub fn brokkr_protocol::hands_data::is_valid_proxy_value(&str) -> bool
 pub fn brokkr_protocol::hands_data::layout_of(&std::path::Path) -> core::option::Option<(&std::path::Path, &'static [&'static str])>
 pub fn brokkr_protocol::hands_data::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands_data::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::serve_args_encoded_with(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::ServeOptions<'_>) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::serve_args_with(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::ServeOptions<'_>) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands_data::valid_name(&str) -> bool
 pub mod brokkr_protocol::native_controls
 pub mod brokkr_protocol::native_controls::dsh
@@ -423,9 +515,10 @@ pub brokkr_protocol::native_controls::mcp::Transport::sealed: &'a brokkr_protoco
 pub brokkr_protocol::native_controls::mcp::Transport::spec: &'a brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::native_controls::mcp::Transport::workdir: &'a std::path::Path
 impl brokkr_protocol::native_controls::mcp::Transport<'_>
-pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside_with(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker], brokkr_protocol::hands_data::ServeOptions<'_>) -> core::option::Option<serde_json::value::Value>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand(&self, &[alloc::string::String]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside_with(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker], brokkr_protocol::hands_data::ServeOptions<'_>) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub const brokkr_protocol::native_controls::mcp::ARTIFACT_ROOT: &str
 pub fn brokkr_protocol::native_controls::mcp::authored_server_conflict(&brokkr_protocol::native_controls::grammar::Command) -> core::option::Option<alloc::string::String>
 pub fn brokkr_protocol::native_controls::mcp::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> serde_json::value::Value
@@ -735,6 +828,7 @@ pub brokkr_protocol::native_controls::Serving::pins: &'a [alloc::string::String]
 pub brokkr_protocol::native_controls::Serving::program: &'a str
 pub brokkr_protocol::native_controls::Serving::prompt: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::removed: &'a [alloc::string::String]
+pub brokkr_protocol::native_controls::Serving::serve_options: brokkr_protocol::hands_data::ServeOptions<'a>
 pub brokkr_protocol::native_controls::Serving::session: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::store: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::stream: bool
@@ -766,9 +860,10 @@ pub brokkr_protocol::native_controls::Transport::sealed: &'a brokkr_protocol::ha
 pub brokkr_protocol::native_controls::Transport::spec: &'a brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::native_controls::Transport::workdir: &'a std::path::Path
 impl brokkr_protocol::native_controls::mcp::Transport<'_>
-pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside_with(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker], brokkr_protocol::hands_data::ServeOptions<'_>) -> core::option::Option<serde_json::value::Value>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand(&self, &[alloc::string::String]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside_with(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker], brokkr_protocol::hands_data::ServeOptions<'_>) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub const brokkr_protocol::native_controls::ARTIFACT_ROOT: &str
 pub const brokkr_protocol::native_controls::LINE: usize
 pub const brokkr_protocol::native_controls::ROLE_TEXT: &str

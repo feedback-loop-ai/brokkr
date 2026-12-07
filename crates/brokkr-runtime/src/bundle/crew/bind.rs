@@ -355,8 +355,12 @@ impl crate::bundle::Bundle {
         capabilities: &crate::capabilities::CapabilityContext,
         (workdir, crew): (&Path, Option<super::CrewInput<'_>>),
     ) -> Result<Self, CompileError> {
-        let resolved =
-            crate::bundle::compose::resolve_unsealed_with_leaf(dir, shelves, Some(leaf_read))?;
+        let resolved = crate::bundle::compose::resolve_unsealed_with_leaf_under(
+            dir,
+            shelves,
+            Some(leaf_read),
+            crate::container::hands_boundary(law.boundary),
+        )?;
         let note = resolved.chain_note();
         let realm = crate::bundle::CompileRealm {
             name: realm_name,

@@ -29,7 +29,7 @@ ok       claude: 2.1.251 (Claude Code) · serves fable (claude-fable-5-2), haiku
 ok       codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)
 ok       dsh: 0.1.5-rc.2 · serves flash (deepseek-flash), glm (dashscope/glm-5.2), … · composite a64fcd6d048603ecb1767b229fa0fb6a30d9ae7cda92a47cdc82360d9ee3ddd1 plugin 074d1b111148cd3f1770a5afc23e1589fbef61cc940c49385e97da8117e2eda5 (no declared wrapper_digest)
 warn     lanetally: binary 'claude-lanetally' not found — seats resolving to this provider will fail to spawn …
-ok       boundaries: namespace (bubblewrap 0.11.0) · harness · open offered; seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH); container built by slice (iii) (docker found)
+ok       boundaries: namespace (bubblewrap 0.11.0) · container · harness · open offered; seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)
 ```
 
 A binary that is there but refuses its version probe is not reported as
@@ -138,13 +138,15 @@ The `boundaries` line (decision
 this machine can put between a boxed seat's hands and itself. A boundary
 is **offered** when `run`, `resume` and `runs rerun` would start a bundle under
 it here: `namespace` needs bubblewrap on `PATH` (0.11 or newer for an
-overlay bind), and `harness` and `open` are offered everywhere because
-they need nothing of Brokkr's. A boundary is **ready** only once the tree
-has built it, and the line says which slice does: `seatbelt` (slice ii)
-and `container` (slice iii) are named by the decision and refuse at
-start today whether or not `sandbox-exec`, `docker` or `podman` is
-found — the tool's presence is reported so the operator knows what the
-slice will find, not as an offer. The realm's word is judged against
+overlay bind), `container` runs inside an outer container without nested
+`bwrap`, `docker`, or `podman` (refusing on unverified non-container hosts
+unless explicitly attested, proposed decision 0142), and `harness` and
+`open` are offered everywhere because they need nothing of Brokkr's. A
+boundary is **ready** only once the tree has built it, and the line says
+which slice does: `seatbelt` (slice ii) is named by the decision and
+refuses at start today whether or not `sandbox-exec` is found — the
+tool's presence is reported so the operator knows what the slice will
+find, not as an offer. The realm's word is judged against
 this line before any journal row is written, naming the seats that
 declare hands and the tool or slice they wait on. `brokkr doctor
 --bundle <dir>` compiles in the discovered realm, so its `hands` line

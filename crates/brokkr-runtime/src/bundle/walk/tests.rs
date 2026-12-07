@@ -183,7 +183,12 @@ fn a_secrets_store_in_a_real_layer_is_refused_by_the_walk() {
     std::fs::create_dir(dir.join("conf")).unwrap();
     std::fs::write(dir.join("conf/secrets.env"), "TOKEN=x\n").unwrap();
     std::fs::write(dir.join("conf/plain.md"), "plain\n").unwrap();
-    let refusal = match Walk::list(&dir, &dir, &BTreeMap::new()) {
+    let refusal = match Walk::list(
+        &dir,
+        &dir,
+        &BTreeMap::new(),
+        brokkr_hands::hands::HandsBoundary::Namespace,
+    ) {
         Err(CompileError::Invalid(text)) => text,
         other => panic!("not refused as invalid: {other:?}"),
     };

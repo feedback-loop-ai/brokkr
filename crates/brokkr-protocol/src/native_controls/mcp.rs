@@ -79,7 +79,10 @@ impl Transport<'_> {
     /// The MCP document a harness is handed to reach the box's hands alone,
     /// as the set's one builder writes it ([`Servers::expand`]).
     pub(crate) fn document(&self) -> Value {
-        let hands = BTreeMap::from([(SERVER_NAME.to_string(), Owed::Hands(*self))]);
+        let hands = BTreeMap::from([(
+            SERVER_NAME.to_string(),
+            Owed::Hands(*self, crate::hands_data::ServeOptions::default()),
+        )]);
         document(self.brokkr, &hands)
     }
 
@@ -98,21 +101,42 @@ impl Transport<'_> {
         fragment: &[String],
         brokers: &[SealedBroker],
     ) -> Option<Vec<String>> {
+        self.expand_beside_with(
+            fragment,
+            brokers,
+            crate::hands_data::ServeOptions::default(),
+        )
+    }
+
+    /// [`Transport::expand_beside`] with explicit [`crate::hands_data::ServeOptions`]
+    /// (selecting `container` boundary options when the realm declares `container`, #1570).
+    pub fn expand_beside_with(
+        &self,
+        fragment: &[String],
+        brokers: &[SealedBroker],
+        options: crate::hands_data::ServeOptions<'_>,
+    ) -> Option<Vec<String>> {
         let servers = Servers {
             hands: Some(*self),
             brokers,
+            options,
         };
         servers.expand(fragment)
     }
 
     /// The MCP document a Claude-grammar harness is handed to reach the
-    /// box's hands and, beside them, `brokers` (U7d; MB1), as the set's one
-    /// builder writes it; `None` where the set cannot be served as sealed
-    /// ([`Servers::named`]).
-    pub fn beside(&self, brokers: &[SealedBroker]) -> Option<Value> {
+    /// box's hands and, beside them, `brokers` (U7d; MB1), with explicit
+    /// [`crate::hands_data::ServeOptions`] (decision 0071 ruling 5; #1570);
+    /// `None` where the set cannot be served as sealed ([`Servers::named`]).
+    pub fn beside_with(
+        &self,
+        brokers: &[SealedBroker],
+        options: crate::hands_data::ServeOptions<'_>,
+    ) -> Option<Value> {
         let servers = Servers {
             hands: Some(*self),
             brokers,
+            options,
         };
         Some(document(self.brokkr, &servers.named()?))
     }
@@ -192,7 +216,7 @@ impl SealedBroker {
 /// One server of the engine's set, by what it serves.
 #[derive(Debug, Clone, Copy)]
 enum Owed<'a> {
-    Hands(Transport<'a>),
+    Hands(Transport<'a>, crate::hands_data::ServeOptions<'a>),
     Broker(&'a SealedBroker),
 }
 
@@ -203,11 +227,12 @@ impl Owed<'_> {
     /// executable or the bootstrap.
     fn args(&self) -> Vec<String> {
         match self {
-            Owed::Hands(hands) => crate::hands_data::serve_args(
+            Owed::Hands(hands, options) => crate::hands_data::serve_args_with(
                 hands.workdir,
                 hands.artifacts,
                 hands.sealed,
                 hands.spec,
+                *options,
             ),
             Owed::Broker(broker) => [
                 "broker",
@@ -230,8 +255,8 @@ impl Owed<'_> {
         let args: Vec<&str> = entry.args.iter().map(String::as_str).collect();
         let bound = match (self, &args[..]) {
             (
-                Owed::Hands(hands),
-                ["hands", "serve", "--workdir", workdir, "--artifacts", artifacts, "--reach", reach, "--spec", spec],
+                Owed::Hands(hands, options),
+                ["hands", "serve", "--workdir", workdir, "--artifacts", artifacts, "--reach", reach, "--spec", spec, tail @ ..],
             ) => {
                 Some(*workdir) == hands.workdir.to_str()
                     && Some(*artifacts) == hands.artifacts.to_str()
@@ -241,6 +266,7 @@ impl Owed<'_> {
                     .is_ok_and(|reach| reach == *hands.sealed)
                     && serde_json::from_str(spec)
                         .is_ok_and(|spec: Value| spec == hands.spec.to_value())
+                    && options.matches_tail(tail)
             }
             (
                 Owed::Broker(broker),
@@ -285,6 +311,7 @@ fn bare(name: &str) -> bool {
 pub(super) struct Servers<'a> {
     pub(super) hands: Option<Transport<'a>>,
     pub(super) brokers: &'a [SealedBroker],
+    pub(super) options: crate::hands_data::ServeOptions<'a>,
 }
 
 impl<'a> super::Serving<'a> {
@@ -295,6 +322,7 @@ impl<'a> super::Serving<'a> {
         let servers = Servers {
             hands: self.hands,
             brokers: self.brokers,
+            options: self.serve_options,
         };
         servers
             .named()
@@ -332,8 +360,16 @@ impl<'a> Servers<'a> {
     /// server.
     pub(super) fn under(self, stands: Option<super::SealedBoundary>) -> Self {
         let boxed = stands != Some(super::SealedBoundary::Harness);
+        let boundary = match stands {
+            Some(super::SealedBoundary::Container) => crate::hands_data::HandsBoundary::Container,
+            _ => crate::hands_data::HandsBoundary::Namespace,
+        };
         Servers {
             hands: self.hands.filter(|_| boxed),
+            options: crate::hands_data::ServeOptions {
+                boundary,
+                ..self.options
+            },
             ..self
         }
     }
@@ -348,7 +384,7 @@ impl<'a> Servers<'a> {
         let Some(hands) = self.hands else {
             return self.brokers.is_empty().then_some(named);
         };
-        named.insert(SERVER_NAME.to_string(), Owed::Hands(hands));
+        named.insert(SERVER_NAME.to_string(), Owed::Hands(hands, self.options));
         for broker in self.brokers {
             let name = SealedBroker::server(&broker.capability)?;
             if named.insert(name, Owed::Broker(broker)).is_some() {
@@ -383,7 +419,7 @@ impl<'a> Servers<'a> {
         serde_json::to_string(hands.sealed).ok()?;
         let document = document(hands.brokkr, &self.named()?).to_string();
         let allowance = SealedBroker::allowance(self.brokers)?;
-        let quoted: Vec<String> = (Owed::Hands(hands).args().iter())
+        let quoted: Vec<String> = (Owed::Hands(hands, self.options).args().iter())
             .map(|arg| format!("\"{}\"", toml_basic(arg)))
             .collect();
         let (arguments, command) = (format!("[{}]", quoted.join(",")), toml_basic(brokkr));

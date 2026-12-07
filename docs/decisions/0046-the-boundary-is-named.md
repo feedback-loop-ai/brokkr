@@ -3,9 +3,9 @@
 Status: accepted (operator ruled in chat, 2026-09-05)
 Date: 2026-09-05
 
-Built: partial (#269) — `seatbelt` owes its lifetime gate and `container` its slice; both refuse at start
+Built: partial (#269) — `seatbelt` owes its lifetime gate and refuses at start; `container` is built as outer-container execution (proposed decision 0142)
 Supersedes in part: 0008
-Amended by: 0063, 0107
+Amended by: 0063, 0107, 0142
 
 ## Context
 

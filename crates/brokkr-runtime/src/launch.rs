@@ -276,6 +276,8 @@ pub enum LaunchError {
     #[error(transparent)]
     Places(#[from] crate::places::PlacesError),
     #[error(transparent)]
+    Container(#[from] crate::container::ContainerLoadError),
+    #[error(transparent)]
     Compile(#[from] CompileError),
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -402,7 +404,7 @@ pub fn start_with_host(
             (run.claim, Some(resolved.pin.as_str()), preassigned_run_id),
         )?,
     };
-    Ok(finish_launch(engine, state, resolved))
+    finish_launch(engine, state, resolved)
 }
 
 fn open_launch(request: &LaunchRequest) -> Result<(Option<PathBuf>, Store), LaunchError> {
@@ -415,11 +417,18 @@ fn finish_launch(
     mut engine: Engine,
     state: Option<PathBuf>,
     resolved: secrets::ResolvedLaunchStore,
-) -> Engine {
+) -> Result<Engine, LaunchError> {
+    // Only attach the manifest-pinned container profile under `boundary: container`;
+    // never read `.brokkr/container.json` from the mutable worktree or under
+    // `namespace`/`harness`/`open` (#1570).
+    if engine.boundary == Boundary::Container {
+        let profile = engine.bundle.container_profile.clone().unwrap_or_default();
+        engine.set_container_profile(profile);
+    }
     engine.state = state;
     secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    engine
+    Ok(engine)
 }
 
 /// Continue `run` under its exact pinned bundle, compiled in the world
@@ -478,7 +487,7 @@ fn resumed_with(
     let engine = resume(store, bundle, run, request.repo)?;
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
     secrets::check_started_store(&engine, run, &resolved)?;
-    Ok(finish_launch(engine, state, resolved))
+    finish_launch(engine, state, resolved)
 }
 
 /// Retry only the named panel members, admitting under the same pinned bundle as `resume`.
@@ -538,7 +547,7 @@ pub fn rerun(
         (world, None),
         (None, Some(resolved.pin.as_str()), None),
     )?;
-    Ok(finish_launch(engine, state, resolved))
+    finish_launch(engine, state, resolved)
 }
 
 /// A named map, an entry or a queue claim beside a Looper dispatch:
@@ -812,14 +821,19 @@ fn compile_in_realm(
     };
     let (places, shelves) = shelved(workspace, shelf)?;
     let anchored = crew.map(|c| c.anchor(workspace));
-    Ok(Bundle::compile_as_with_crew(
+    let mut bundle = Bundle::compile_as_with_crew(
         &crate::argv::Executable::current(),
         (dir, &shelves),
         (&places.agents, &places.adapters),
         (Some(name), dialect, RealmLaw::of(world, realm)),
         &capability_context(workspace, world, realm, repo),
         (repo, anchored.as_ref()),
-    )?)
+    )?;
+    if bundle.boundary == Boundary::Container {
+        let profile = crate::container::load_container_profile_from_env(workspace)?;
+        bundle.pin_container_profile(profile);
+    }
+    Ok(bundle)
 }
 
 /// The places of `workspace` and the shelves a compile from it composes

@@ -13,7 +13,7 @@ use brokkr_core::fold::RunState;
 use serde_json::{json, Map, Value};
 
 use super::sequence::nearest_change;
-use super::{Engine, EngineError, RESULTS};
+use super::{Engine, EngineError};
 use crate::agents::Candidate;
 use crate::argv::Dispatch;
 use crate::bundle::{ExecutableBody, Invocation, PanelMember, Seat, SequenceStep, StepBody};
@@ -74,7 +74,7 @@ impl Engine {
             spelled(&workdir, RunPath::Workdir)?;
         }
         let files = ResultFiles {
-            dir: self.run_local().join(RESULTS),
+            dir: self.results_dir(&workdir),
             effect_id,
         };
         let context = self.seat_context(state, phase);
@@ -83,6 +83,9 @@ impl Engine {
         // The mark is part of the requested input, so the digest covers it;
         // a panel or sequence seat has no hands of its own at this label.
         self.mark_hands(phase, &mut input);
+        if let Some(scratch) = self.scratch_dir(&workdir) {
+            input["scratch_dir"] = json!(spelled(&scratch, RunPath::Workdir)?);
+        }
         // Sealed secret bindings (decision 0012): the engine threads
         // exactly two facts to the driver — the declared NAMES and the
         // store PATH, both journal-safe. Values are resolved at spawn

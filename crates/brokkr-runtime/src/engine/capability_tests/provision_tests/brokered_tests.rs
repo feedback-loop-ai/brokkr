@@ -910,7 +910,13 @@ fn a_broker_set_that_is_not_the_provisioned_one_refuses_its_spawn() {
             Path::new("/a"),
             reach,
         );
-        let expanded = beside(&mut again, serving, worktree, std::slice::from_ref(broker));
+        let expanded = beside(
+            &mut again,
+            serving,
+            worktree,
+            std::slice::from_ref(broker),
+            &crate::container::ContainerState::default(),
+        );
         assert_eq!(expanded, Err(Unsealed::Unexpanded));
         assert_eq!(again.argv, spawn.argv);
     }

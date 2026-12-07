@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 use brokkr_core::dispatch::{bundle_manifest_from_run, DispatchEnvelopeV2, DispatchError};
@@ -62,7 +63,7 @@ mod dispatch;
 pub(crate) use dispatch::{spawn_site, Door};
 mod effect_replay;
 mod fence;
-mod heads;
+pub(crate) mod heads;
 mod input;
 pub(crate) mod launch_refusal;
 use launch_refusal::SuppliedRefusal;
@@ -376,6 +377,7 @@ pub(crate) fn unbuilt_slice(boundary: Boundary) -> Option<&'static str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltBoundary {
     Namespace,
+    Container,
     Harness,
     Open,
 }
@@ -383,10 +385,10 @@ pub enum BuiltBoundary {
 pub(crate) fn built_boundary(boundary: Boundary) -> Result<BuiltBoundary, &'static str> {
     match boundary {
         Boundary::Namespace => Ok(BuiltBoundary::Namespace),
+        Boundary::Container => Ok(BuiltBoundary::Container),
         Boundary::Harness => Ok(BuiltBoundary::Harness),
         Boundary::Open => Ok(BuiltBoundary::Open),
         Boundary::Seatbelt => Err("ii"),
-        Boundary::Container => Err("iii"),
     }
 }
 
@@ -531,6 +533,7 @@ pub struct Engine {
     /// never re-read from a map, so the pinned word and the world the run
     /// was started with cannot disagree (design DD3).
     pub boundary: Boundary,
+    pub(crate) container: crate::container::ContainerState,
     /// Whether the network prefix works on this machine, asked once per
     /// engine process at the first unboxed exec dispatch and remembered
     /// (decision 0046 ruling 4; design DD15). Never journaled.
@@ -615,12 +618,13 @@ pub struct DriveEnd {
 /// cause, no secrets, no state, and the real cool-down clock. A constructor
 /// sets the fields that are its own after it.
 fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: PathBuf) -> Engine {
+    let heads = heads::HeadReads::for_bundle(&bundle);
+    let trees = heads::TreeReads::for_bundle(&bundle);
     Engine {
         entry: None,
         store,
         boundary: bundle.boundary,
-        heads: heads::HeadReads::for_bundle(&bundle),
-        trees: heads::TreeReads::for_bundle(&bundle),
+        container: Default::default(),
         bundle,
         run_id,
         feature,
@@ -634,6 +638,8 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         cooldown: Default::default(),
         spans: Default::default(),
         covering: None,
+        heads,
+        trees,
         network_prefix: None,
         replay: Default::default(),
         active_idempotency_key: None,
@@ -860,7 +866,10 @@ impl Engine {
                 // in refs/forge/<run>. Gaps are reported, never fatal
                 // (the referee-era anchor-gap lore).
                 let mut gaps = Vec::new();
-                if let Err(e) = crate::anchor::anchor(&self.store, &self.repo, &self.run_id) {
+                let hb = self.hands_boundary();
+                if let Err(e) =
+                    crate::anchor::anchor_under(&self.store, &self.repo, &self.run_id, hb)
+                {
                     gaps.push(format!("anchor gap for {}: {e}", self.run_id));
                 }
                 // And the exhibits the journal cites, kept
@@ -871,10 +880,11 @@ impl Engine {
                 // branches, so it crosses into no authority the
                 // operator keeps. Best-effort in the same way —
                 // a ref-planting gap is reported, never fatal.
-                gaps.extend(crate::keep_refs::plant_or_report(
+                gaps.extend(crate::keep_refs::plant_or_report_under(
                     &self.store,
                     &self.repo,
                     &self.run_id,
+                    hb,
                 ));
                 return Ok(Some(DriveEnd { state, gaps }));
             }
@@ -1095,13 +1105,13 @@ impl Engine {
     /// with no transcript to say why. Symlinks stay as the host
     /// spells them; a path that cannot be resolved at all is threaded as
     /// written, which is what the driver would have received anyway.
-    fn workdir(&self) -> PathBuf {
+    pub(crate) fn workdir(&self) -> PathBuf {
         std::path::absolute(&self.repo).unwrap_or_else(|_| self.repo.clone())
     }
 
     /// The directory a run's results, scratch and secrets stand in
     /// (decision 0083 ruling 3): the folder's state, or `<workdir>/.forge`.
-    fn run_local(&self) -> PathBuf {
+    pub(crate) fn run_local(&self) -> PathBuf {
         crate::places::run_local(self.state.as_deref(), &self.workdir())
     }
 
@@ -1228,6 +1238,7 @@ impl Engine {
                 )
             });
         }
+        crate::container::refuse_unsealed_container_serve(input, &mut spawn.refusal);
         spawn.record = None;
         spawn.serving = None;
         let Some(outcome) = outcome else {
@@ -1240,7 +1251,8 @@ impl Engine {
             .and_then(|expected| {
                 let site = (link, facts);
                 let boxed = (&self.bundle.executable, &*workdir, &*artifacts, reach);
-                let served = isolation::served(spawn, site, self.boundary, boxed, brokers);
+                let served =
+                    isolation::served(spawn, site, self.boundary, boxed, brokers, &self.container);
                 let serving = served.map_err(|unsealed| unsealed.to_string())?;
                 spawn
                     .seal(expected)
@@ -1253,6 +1265,7 @@ impl Engine {
                 input["launch_arguments"] = spawn.launch_arguments();
                 input[ARTIFACT_ROOT] = json!(artifacts.to_string_lossy());
                 input[SEALED_REACH] = serde_json::to_value(reach).unwrap_or_default();
+                self.stamp_container_serve(&workdir, input);
                 input[LAUNCH_RECORD] = spawn.launch_record();
                 input[SERVING_INPUTS] = spawn
                     .serving
@@ -1466,7 +1479,10 @@ impl Engine {
         // U8a (CR2), U8h: a box is handed the run's artifact root and its
         // store, made here before launch; either unmade refuses the spawn.
         let artifacts = artifact_root(&self.run_local());
-        let boxed = boundary == BuiltBoundary::Namespace;
+        let boxed = matches!(
+            boundary,
+            BuiltBoundary::Namespace | BuiltBoundary::Container
+        );
         let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed));
         // U8a2c: and the reach its admission sealed for these hands.
         let sealed = hands.and_then(|spec| self.reach.sealed(spec));
@@ -1474,19 +1490,20 @@ impl Engine {
             // Rebuild unit 18: the site's own charter binding rides its
             // spawn to the dispatch door.
             charter: facts.and_then(|facts| facts.charter.clone()),
-            ..compose_site_at(
+            ..boxed::compose_site_with(boxed::ComposeSiteInput {
                 facts,
                 boundary,
                 class,
                 command,
                 hands,
-                link,
-                &workdir,
-                (&self.bundle.executable, &artifacts, sealed),
-                &self.bundle.roots,
+                candidate: link,
+                workdir: &workdir,
+                boxed: (&self.bundle.executable, &artifacts, sealed),
+                roots: &self.bundle.roots,
                 result_path,
-                made.unboxed(),
-            )
+                unboxed: made.unboxed(),
+                container: &self.container,
+            })
         };
         made.apply(unrooted, &mut spawn);
         spawn
@@ -1644,7 +1661,7 @@ pub const OPERATOR_STOP_RULE: &str = "OPERATOR-STOP";
 /// spawned. Spawn failures carry no stderr, and their terminal error
 /// names no stderr evidence — the distinction keeps event payloads exactly
 /// as they were before this enum existed.
-enum DriverRun {
+pub(crate) enum DriverRun {
     SpawnFailed(String),
     Ran(AttemptReport),
 }
@@ -2720,38 +2737,11 @@ pub fn compose_site_at(
     result_path: &str,
     unboxed: Option<&Unboxed>,
 ) -> SiteSpawn {
-    let lowered = facts.and_then(|facts| facts.inline_local.as_ref());
-    let sandboxed = facts.and_then(|facts| facts.inline_sandbox.as_ref());
-    let handed = facts.and_then(|facts| facts.inline_hands.as_ref());
-    let fill = |token: &String| token.replace("{result_path}", result_path);
-    let filled = sandboxed.map(|sandboxed| Segment {
-        origin: sandboxed.segment.origin,
-        argv: sandboxed.segment.argv.iter().map(fill).collect(),
-    });
-    // Every arm carries these segments through its own composition, so the
-    // spawn says who supplied each token it will launch (design D5.7). A
-    // command that is not the selected candidate's composition keeps its
-    // argv, all of it authored, and is refused at the door.
-    let recorded = [lowered.is_some(), filled.is_some(), handed.is_some()];
-    let (segments, refusal) = match supplied(&command, candidate) {
-        Ok(_) if candidate.is_none() && recorded.contains(&true) => (
-            std::iter::once(Segment::new(Origin::Authored, &command))
-                .chain(facts.and_then(|facts| facts.inline_template.clone()))
-                .chain(lowered.map(|lowered| lowered.segment.clone()))
-                .chain(filled)
-                .chain(handed.cloned())
-                .collect(),
-            None,
-        ),
-        Ok(segments) => (segments, None),
-        Err(reason) => (
-            vec![Segment::new(Origin::Authored, &command)],
-            Some(reason.to_string()),
-        ),
-    };
-    let site = Composing {
+    boxed::compose_site_with(boxed::ComposeSiteInput {
+        facts,
         boundary,
         class,
+        command,
         hands,
         candidate,
         workdir,
@@ -2759,29 +2749,27 @@ pub fn compose_site_at(
         roots,
         result_path,
         unboxed,
-    };
-    let mut spawn = compose_segments(&site, segments);
-    spawn.refusal = spawn.refusal.or(refusal);
-    spawn.class = Some(class);
-    spawn
+        container: &Default::default(),
+    })
 }
 
 /// What [`compose_segments`] composes a site's segments under: the inputs
 /// [`compose_site_at`] was handed beside its command, carried as one value
 /// so the private composer restates neither public signature.
-struct Composing<'a> {
-    boundary: BuiltBoundary,
-    class: SeatClass,
-    hands: Option<&'a HandsSpec>,
-    candidate: Option<&'a Candidate>,
-    workdir: &'a Path,
-    boxed: (&'a Executable, &'a Path, Option<&'a Sealed>),
-    roots: &'a [PathBuf],
-    result_path: &'a str,
-    unboxed: Option<&'a Unboxed>,
+pub(super) struct Composing<'a> {
+    pub(super) boundary: BuiltBoundary,
+    pub(super) class: SeatClass,
+    pub(super) hands: Option<&'a HandsSpec>,
+    pub(super) candidate: Option<&'a Candidate>,
+    pub(super) workdir: &'a Path,
+    pub(super) boxed: (&'a Executable, &'a Path, Option<&'a Sealed>),
+    pub(super) roots: &'a [PathBuf],
+    pub(super) result_path: &'a str,
+    pub(super) unboxed: Option<&'a Unboxed>,
+    pub(super) container: &'a crate::container::ContainerState,
 }
 
-fn compose_segments(site: &Composing<'_>, segments: Vec<Segment>) -> SiteSpawn {
+pub(super) fn compose_segments(site: &Composing<'_>, segments: Vec<Segment>) -> SiteSpawn {
     let Composing {
         boundary,
         class,
@@ -2792,12 +2780,17 @@ fn compose_segments(site: &Composing<'_>, segments: Vec<Segment>) -> SiteSpawn {
         roots,
         result_path,
         unboxed,
+        container: _,
     } = *site;
     let Some(spec) = hands else {
         return exec_segments(segments, roots);
     };
     let command = flatten(&segments);
-    if boundary != BuiltBoundary::Namespace && is_exec_dispatch(&command) {
+    let is_boxed = matches!(
+        boundary,
+        BuiltBoundary::Namespace | BuiltBoundary::Container
+    );
+    if !is_boxed && is_exec_dispatch(&command) {
         let unboxed = unboxed.cloned().unwrap_or_default();
         let mut spawn = exec_segments(segments, roots);
         // The network prefix is the engine's, composed for the boundary.
@@ -2817,7 +2810,9 @@ fn compose_segments(site: &Composing<'_>, segments: Vec<Segment>) -> SiteSpawn {
         // candidate: its argv is the author's, and a model site's hands are
         // the recorded fragment `compose_site_at` appended last (rebuild
         // unit 14a4a). An exec dispatch is re-walked as an unboxed one (#832).
-        BuiltBoundary::Namespace => boxed_spawn(site, spec, command, segments),
+        BuiltBoundary::Namespace | BuiltBoundary::Container => {
+            boxed_spawn(site, spec, command, segments)
+        }
         BuiltBoundary::Harness => {
             let brokkr = boxed.0.lossy();
             let fragment = candidate.and_then(|candidate| match class {
@@ -3011,7 +3006,7 @@ impl Engine {
         if entered == head {
             return None;
         }
-        decide::docs_only_between(repo, entered, head)
+        decide::docs_only_between(repo, entered, head, self.hands_boundary())
     }
 }
 
@@ -3033,7 +3028,7 @@ const DELIVERY_CLASSES: &str = ".github/delivery-classes.json";
 pub(crate) const SEAT_SCRATCH: &str = "scratch";
 
 /// Where, in the run-local directory, each seat's result file is written.
-const RESULTS: &str = "results";
+pub(crate) const RESULTS: &str = "results";
 
 /// The docs class the repository declared at `head`: `classes.docs.paths`
 /// of `.github/delivery-classes.json` as committed there, regular
@@ -3047,10 +3042,13 @@ const RESULTS: &str = "results";
 /// guess. The patterns are compiled here by the `regex` crate and joined
 /// by the gate into jq's; a pattern only one dialect accepts is refused
 /// here, and refusal reads as no class.
-fn docs_class(repo: &std::path::Path, head: &str) -> Option<Vec<regex::Regex>> {
-    let out = Command::new("git")
+fn docs_class(
+    repo: &std::path::Path,
+    head: &str,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Option<Vec<regex::Regex>> {
+    let out = brokkr_hands::hands::git_command_for(repo, boundary)
         .args(["cat-file", "blob", &format!("{head}:{DELIVERY_CLASSES}")])
-        .current_dir(repo)
         .output()
         .ok()?;
     if !out.status.success() {
