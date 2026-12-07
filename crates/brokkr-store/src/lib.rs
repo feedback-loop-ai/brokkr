@@ -262,22 +262,28 @@ fn create_run_once(conn: &mut Connection, row: &Row<'_>) -> Result<summary::List
 /// answers, as serde reads it at export (`events.envelope` is serialized
 /// from a Rust `EventEnvelope` with unique `BTreeMap` keys).
 const ENGINE_OF_RUN: &str = "SELECT
-         CASE WHEN json_valid(manifest) THEN
-             (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(manifest)
+         CASE WHEN json_valid(r.manifest) THEN
+             (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(r.manifest)
               WHERE key = 'engine' ORDER BY id DESC LIMIT 1)
          END,
-         (SELECT CASE WHEN json_valid(envelope) THEN
-             CASE json_type(envelope, '$.payload.manifest.engine') WHEN 'text' THEN
-                 json_extract(envelope, '$.payload.manifest.engine')
-             END
-          END
-          FROM events
-          WHERE run_id = ?1
-            AND CASE WHEN json_valid(envelope) THEN
-                CASE json_type(envelope) WHEN 'object' THEN json_extract(envelope, '$.type') END
-            END = 'run/started'
-          ORDER BY seq ASC LIMIT 1)
-     FROM runs WHERE run_id = ?1";
+         s.seq IS NOT NULL,
+         s.engine
+     FROM runs r
+     LEFT JOIN (
+         SELECT seq,
+                CASE WHEN json_valid(envelope) THEN
+                    CASE json_type(envelope, '$.payload.manifest.engine') WHEN 'text' THEN
+                        json_extract(envelope, '$.payload.manifest.engine')
+                    END
+                END AS engine
+         FROM events
+         WHERE run_id = ?1
+           AND CASE WHEN json_valid(envelope) THEN
+               CASE json_type(envelope) WHEN 'object' THEN json_extract(envelope, '$.type') END
+           END = 'run/started'
+         ORDER BY seq ASC LIMIT 1
+     ) s ON 1 = 1
+     WHERE r.run_id = ?1";
 
 /// The hash of a run's event at a seq (NULL where it has none) and its
 /// lowest seq, one primary-key seek each; no row for a run the journal lacks.

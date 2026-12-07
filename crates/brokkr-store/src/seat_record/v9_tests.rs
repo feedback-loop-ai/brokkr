@@ -679,6 +679,47 @@ fn sqlite_append_fence_enforces_dual_version_intersection() {
     );
 }
 
+/// A present `run/started` carrying an empty manifest (`V1`) intersects with
+/// `runs.manifest` (`V9`), refusing both v2+ fields under `V1` and
+/// float-encoded counts under `V9`.
+#[test]
+fn sqlite_append_fence_intersects_empty_started_manifest_with_runs_manifest() {
+    use crate::StoreError;
+    use brokkr_core::envelope::EventType;
+
+    let (_dir, mut store) = crate::tests::store();
+    let run_id = "sqlite-v9-empty-started";
+    store
+        .create_run(run_id, "feat", "self", &json!({"engine": "0.17.0"}))
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::RunStarted,
+            json!({"feature": "feat", "manifest": {}}),
+            None,
+            None,
+        )
+        .unwrap();
+    let v9_rec = v9_cp(json!({
+        "step": "seat-turn", "turn": 1,
+        "cache_write_tokens": 10, "cache_write_5m_tokens": 10
+    }));
+    let err_v9 = store
+        .append_next(run_id, EventType::EffectCheckpointed, v9_rec, None, None)
+        .unwrap_err();
+    assert!(
+        matches!(err_v9, StoreError::SeatRecord(ref e) if e.seq == 2 && e.contract == SeatRecordVersion::V1.contract())
+    );
+    let float_rec = v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0}));
+    let err_float = store
+        .append_next(run_id, EventType::EffectCheckpointed, float_rec, None, None)
+        .unwrap_err();
+    assert!(
+        matches!(err_float, StoreError::SeatRecord(ref e) if e.seq == 2 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
+    );
+}
+
 /// Late `RunStarted (0.17.0)` at `seq > 1` validates earlier sealed seat records
 /// under v9, and same-batch `RunStarted (0.17.0)` + float checkpoint via
 /// `SqlitePorts::append_envelopes` is refused atomically.

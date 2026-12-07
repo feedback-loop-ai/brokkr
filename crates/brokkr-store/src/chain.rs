@@ -44,17 +44,23 @@ pub(crate) fn fence(
         return Ok(Ok(()));
     }
     // Judge incoming seat records against the strict intersection of
-    // `runs.manifest`'s `engine` and the first `run/started` event's
-    // `/manifest/engine`, read in one SQLite statement, matching
-    // `ports::validate_seat_records` so a mismatched pair cannot admit
-    // records at append that `export_ndjson` later refuses forever (#354).
-    let (manifest_engine, started_engine): (Option<String>, Option<String>) = tx
+    // `runs.manifest`'s `engine` and (once a `run/started` event exists) the
+    // first `run/started` event's `/manifest/engine`, read in one SQLite
+    // statement, matching `ports::validate_seat_records` so a mismatched pair
+    // cannot admit records at append that `export_ndjson` later refuses
+    // forever (#354). Before any `run/started` row exists, `runs.manifest`
+    // governs, and a later `run/started` re-validates sealed rows in
+    // `fence_late_started`.
+    let (manifest_engine, has_started, started_engine): (Option<String>, bool, Option<String>) = tx
         .prepare_cached(ENGINE_OF_RUN)?
-        .query_row(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(params![run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?
-        .unwrap_or((None, None));
+        .unwrap_or((None, false, None));
     let manifest_version = SeatRecordVersion::of_manifest(manifest_engine.as_deref());
-    let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
+    let started_version = match has_started {
+        true => SeatRecordVersion::of_manifest(started_engine.as_deref()),
+        false => manifest_version,
+    };
     let marked = match settled {
         true => marked_members(tx, run_id, payload)?,
         false => BTreeSet::new(),

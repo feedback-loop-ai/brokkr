@@ -626,18 +626,14 @@ impl Journal {
     fn new() -> Journal {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        let manifest = json!({"files": {}, "engine": ENGINE_VERSION});
         store
-            .create_run(
-                "run",
-                "feature",
-                "test",
-                &json!({"files": {}, "engine": ENGINE_VERSION}),
-            )
+            .create_run("run", "feature", "test", &manifest)
             .unwrap();
         for (kind, payload) in [
             (
                 EventType::RunStarted,
-                json!({"feature": "feature", "manifest": {}}),
+                json!({"feature": "feature", "manifest": manifest}),
             ),
             (EventType::PhaseEntered, json!({"phase": "work"})),
             (
