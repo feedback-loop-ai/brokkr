@@ -18,7 +18,7 @@ const INTENT: &str = "## Intent";
 const ACCEPTANCE: &str = "## Acceptance";
 
 /// Brokkr's realm-local work-order identifier.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkOrderId(u32);
 
 impl WorkOrderId {

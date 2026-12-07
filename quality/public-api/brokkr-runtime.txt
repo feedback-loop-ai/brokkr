@@ -96,6 +96,10 @@ pub enum brokkr_runtime::admission::HostRoutes
 pub brokkr_runtime::admission::HostRoutes::Absent
 pub brokkr_runtime::admission::HostRoutes::Declared(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::admission::RouteDecl>>)
 pub brokkr_runtime::admission::HostRoutes::Unreadable(core::io::error::ErrorKind)
+pub enum brokkr_runtime::admission::HostWorktreeRoots
+pub brokkr_runtime::admission::HostWorktreeRoots::Absent
+pub brokkr_runtime::admission::HostWorktreeRoots::Declared(alloc::collections::btree::map::BTreeMap<alloc::string::String, std::path::PathBuf>)
+pub brokkr_runtime::admission::HostWorktreeRoots::Unreadable(core::io::error::ErrorKind)
 pub enum brokkr_runtime::admission::Measured
 pub brokkr_runtime::admission::Measured::Path(std::path::PathBuf)
 pub brokkr_runtime::admission::Measured::Place
@@ -234,6 +238,7 @@ impl brokkr_runtime::admission::Verdict
 pub fn brokkr_runtime::admission::Verdict::standing(&self) -> brokkr_runtime::admission::Standing
 pub const brokkr_runtime::admission::CURRENT_HOST_SCHEMA: &str
 pub fn brokkr_runtime::admission::declared_routes(&std::path::Path) -> core::result::Result<brokkr_runtime::admission::HostRoutes, brokkr_runtime::admission::HostError>
+pub fn brokkr_runtime::admission::declared_worktree_roots(&std::path::Path) -> core::result::Result<brokkr_runtime::admission::HostWorktreeRoots, brokkr_runtime::admission::HostError>
 pub fn brokkr_runtime::admission::free_bytes(&std::path::Path) -> core::io::error::Result<u64>
 pub fn brokkr_runtime::admission::host_file(core::option::Option<std::ffi::os_str::OsString>, core::option::Option<std::ffi::os_str::OsString>) -> core::result::Result<std::path::PathBuf, brokkr_runtime::admission::HostError>
 pub fn brokkr_runtime::admission::host_upgrade(&std::path::Path, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_runtime::admission::HostError>
@@ -1365,6 +1370,8 @@ pub fn brokkr_runtime::bundle::dialect_gate_hands() -> brokkr_protocol::hands_da
 pub fn brokkr_runtime::bundle::expand_command(&brokkr_runtime::argv::Executable, &std::path::Path, &[alloc::string::String]) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_runtime::bundle::site_charter_text(&brokkr_runtime::bundle::Bundle, core::option::Option<&brokkr_runtime::bundle::CharterPin>, &std::path::Path) -> core::result::Result<alloc::string::String, (alloc::string::String, alloc::string::String)>
 pub fn brokkr_runtime::bundle::survey(&std::path::Path, core::option::Option<&std::path::Path>, core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> core::result::Result<brokkr_runtime::bundle::Survey, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::bundle::survey_at(&std::path::Path, core::option::Option<&std::path::Path>, core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_runtime::bundle::Survey, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::bundle::survey_with(&std::path::Path, core::option::Option<&std::path::Path>, core::option::Option<&brokkr_runtime::realms::World>, (&std::path::Path, &str, core::option::Option<&std::path::Path>), impl core::ops::function::FnMut(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>) -> core::result::Result<brokkr_runtime::bundle::Survey, brokkr_runtime::launch::LaunchError>
 pub type brokkr_runtime::bundle::CharterPins = alloc::collections::btree::map::BTreeMap<std::path::PathBuf, alloc::collections::btree::set::BTreeSet<brokkr_runtime::bundle::CharterPin>>
 pub type brokkr_runtime::bundle::DriverDigests = serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 pub mod brokkr_runtime::capabilities
@@ -2411,6 +2418,9 @@ pub enum brokkr_runtime::launch::RunMap
 pub brokkr_runtime::launch::RunMap::Ambient(brokkr_runtime::realms::World)
 pub brokkr_runtime::launch::RunMap::Named(brokkr_runtime::realms::World)
 pub brokkr_runtime::launch::RunMap::Unmapped
+pub enum brokkr_runtime::launch::RunStateSource<'a>
+pub brokkr_runtime::launch::RunStateSource::Port(&'a [brokkr_core::envelope::EventEnvelope])
+pub brokkr_runtime::launch::RunStateSource::Sqlite(&'a brokkr_store::Store)
 pub enum brokkr_runtime::launch::SecretsPinError
 pub brokkr_runtime::launch::SecretsPinError::InvalidRecord
 pub brokkr_runtime::launch::SecretsPinError::InvalidRecord::field: &'static str
@@ -2430,6 +2440,8 @@ pub struct brokkr_runtime::launch::EntryRequest
 pub brokkr_runtime::launch::EntryRequest::continues: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::launch::EntryRequest::phase: alloc::string::String
 pub struct brokkr_runtime::launch::HeldWorld(_)
+impl brokkr_runtime::launch::HeldWorld
+pub fn brokkr_runtime::launch::HeldWorld::realm_name(&self) -> core::option::Option<&str>
 pub struct brokkr_runtime::launch::LaunchRequest
 pub brokkr_runtime::launch::LaunchRequest::bundle: brokkr_runtime::launch::BundleSource
 pub brokkr_runtime::launch::LaunchRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>
@@ -2446,6 +2458,7 @@ pub brokkr_runtime::launch::NewRun::entry: core::option::Option<brokkr_runtime::
 pub brokkr_runtime::launch::NewRun::feature: alloc::string::String
 pub brokkr_runtime::launch::NewRun::map: brokkr_runtime::launch::RunMap
 pub struct brokkr_runtime::launch::QueuedLaunch
+pub brokkr_runtime::launch::QueuedLaunch::base: core::option::Option<brokkr_core::worktree::CommitOid>
 pub brokkr_runtime::launch::QueuedLaunch::bundle: brokkr_runtime::launch::BundleSource
 pub brokkr_runtime::launch::QueuedLaunch::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>
 pub brokkr_runtime::launch::QueuedLaunch::dispatch: core::option::Option<std::path::PathBuf>
@@ -2459,11 +2472,14 @@ impl brokkr_runtime::launch::QueuedLaunch
 pub fn brokkr_runtime::launch::QueuedLaunch::decode(&str) -> core::result::Result<brokkr_runtime::launch::QueuedLaunch, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::QueuedLaunch::encode(&self) -> core::result::Result<alloc::string::String, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::QueuedLaunch::of(&brokkr_runtime::launch::LaunchRequest, &brokkr_runtime::launch::NewRun) -> core::result::Result<brokkr_runtime::launch::QueuedLaunch, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::QueuedLaunch::of_with(&brokkr_runtime::launch::LaunchRequest, &brokkr_runtime::launch::NewRun, &str, core::option::Option<&std::path::Path>, impl core::ops::function::FnMut(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>) -> core::result::Result<brokkr_runtime::launch::QueuedLaunch, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::QueuedLaunch::rebuild(self, std::path::PathBuf, std::ffi::os_str::OsString) -> core::result::Result<(brokkr_runtime::launch::LaunchRequest, brokkr_runtime::launch::NewRun), brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::QueuedLaunch::with_base(self, core::option::Option<brokkr_core::worktree::CommitOid>) -> Self
 pub fn brokkr_runtime::launch::capability_context(&std::path::Path, core::option::Option<&brokkr_runtime::realms::World>, core::option::Option<&brokkr_core::realms::Realm>, &std::path::Path) -> brokkr_runtime::capabilities::CapabilityContext
 pub fn brokkr_runtime::launch::compile_for(&std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::compile_on(&std::path::Path, (&std::path::Path, core::option::Option<&std::path::Path>), core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::compile_on_with_crew(&std::path::Path, (&std::path::Path, core::option::Option<&std::path::Path>), core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::dispatched_run_state(brokkr_runtime::launch::RunStateSource<'_>, &str, core::option::Option<&std::path::Path>, &std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::operator_retry_members(brokkr_runtime::launch::LaunchRequest, &str, &[alloc::string::String], &str, &str) -> core::result::Result<brokkr_runtime::MemberRetryOutcome, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::rerun(brokkr_runtime::launch::LaunchRequest, &str, core::option::Option<brokkr_runtime::realms::World>, core::result::Result<std::path::PathBuf, brokkr_runtime::admission::HostError>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::resume(brokkr_runtime::launch::LaunchRequest, &str) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
@@ -2493,6 +2509,9 @@ pub fn brokkr_runtime::places::Origin::fmt(&self, &mut core::fmt::Formatter<'_>)
 impl serde_core::ser::Serialize for brokkr_runtime::places::Origin
 pub fn brokkr_runtime::places::Origin::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 pub enum brokkr_runtime::places::PlacesError
+pub brokkr_runtime::places::PlacesError::DispatchedStateInsideTree
+pub brokkr_runtime::places::PlacesError::DispatchedStateInsideTree::journal: std::path::PathBuf
+pub brokkr_runtime::places::PlacesError::DispatchedStateInsideTree::tree: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::MapDangling
 pub brokkr_runtime::places::PlacesError::MapDangling::path: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::MapNotAFile
@@ -2514,9 +2533,13 @@ pub brokkr_runtime::places::PlacesError::ShelfUnread::at: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::ShelfUnread::cause: core::io::error::Error
 pub brokkr_runtime::places::PlacesError::ShelfUnread::origin: brokkr_runtime::places::Origin
 pub brokkr_runtime::places::PlacesError::ShelfUnread::shelf: std::path::PathBuf
+pub brokkr_runtime::places::PlacesError::SymlinkCycle
+pub brokkr_runtime::places::PlacesError::SymlinkCycle::path: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::Unreadable
 pub brokkr_runtime::places::PlacesError::Unreadable::path: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::Unreadable::source: core::io::error::Error
+pub brokkr_runtime::places::PlacesError::UnsafeRunId
+pub brokkr_runtime::places::PlacesError::UnsafeRunId::run_id: alloc::string::String
 pub enum brokkr_runtime::places::SecretsStoreError
 pub brokkr_runtime::places::SecretsStoreError::DanglingLink
 pub brokkr_runtime::places::SecretsStoreError::DanglingLink::link: std::path::PathBuf
@@ -2597,6 +2620,7 @@ pub const brokkr_runtime::places::LIBRARY_STATE: &str
 pub const brokkr_runtime::places::RECIPES: &str
 pub const brokkr_runtime::places::SECRETS: &str
 pub const brokkr_runtime::places::STATE: &str
+pub fn brokkr_runtime::places::dispatched_run_local(&std::path::Path, &std::path::Path, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::entry(&std::path::Path) -> core::io::error::Result<core::option::Option<std::fs::Metadata>>
 pub fn brokkr_runtime::places::folder_bundle(&std::path::Path) -> core::result::Result<core::option::Option<&std::path::Path>, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::git_ignored(&std::path::Path, &str) -> core::result::Result<bool, brokkr_runtime::places::SkipError>
@@ -2631,6 +2655,9 @@ pub brokkr_runtime::realms::WorldError::RealmText::detail: alloc::string::String
 pub brokkr_runtime::realms::WorldError::RealmText::kind: &'static str
 pub brokkr_runtime::realms::WorldError::RealmText::path: alloc::string::String
 pub brokkr_runtime::realms::WorldError::RealmText::realm: alloc::string::String
+pub brokkr_runtime::realms::WorldError::TreeLookup
+pub brokkr_runtime::realms::WorldError::TreeLookup::journal: alloc::string::String
+pub brokkr_runtime::realms::WorldError::TreeLookup::source: alloc::boxed::Box<brokkr_store::error::StoreError>
 pub brokkr_runtime::realms::WorldError::Unpinned(alloc::string::String)
 pub brokkr_runtime::realms::WorldError::Unreadable
 pub brokkr_runtime::realms::WorldError::Unreadable::path: alloc::string::String
@@ -2694,6 +2721,12 @@ pub fn brokkr_runtime::realms::World::path_of(&self, &brokkr_core::realms::Realm
 pub fn brokkr_runtime::realms::World::pin(&self, core::option::Option<&std::path::Path>) -> core::result::Result<serde_json::value::Value, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::pinned(&self, &serde_json::value::Value, core::option::Option<&std::path::Path>) -> core::result::Result<serde_json::value::Value, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::realm_for(&self, &std::path::Path) -> core::option::Option<&brokkr_core::realms::Realm>
+pub fn brokkr_runtime::realms::World::realm_for_in(&self, &std::path::Path, &brokkr_store::Store) -> core::option::Option<&brokkr_core::realms::Realm>
+pub fn brokkr_runtime::realms::World::try_boundary_for_in(&self, &std::path::Path, core::option::Option<&brokkr_store::Store>) -> core::result::Result<brokkr_core::realms::Boundary, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for(&self, &std::path::Path) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_at(&self, &std::path::Path, core::option::Option<&std::path::Path>) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_in(&self, &std::path::Path, &brokkr_store::Store) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_with(&self, &std::path::Path, &str, core::option::Option<&std::path::Path>, impl core::ops::function::FnMut(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::verify_crossings(&self, &std::path::Path) -> core::result::Result<(), brokkr_runtime::realms::WorldError>
 pub mod brokkr_runtime::sweep
 pub enum brokkr_runtime::sweep::SweepError
@@ -2716,6 +2749,68 @@ pub fn brokkr_runtime::sweep::legacy_lines_with(&std::path::Path, fn(&str) -> al
 pub fn brokkr_runtime::sweep::pass_in(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
 pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
 pub type brokkr_runtime::sweep::Workspace<'a> = (&'a std::path::Path, &'a brokkr_hands::hands::session::keyed::Keyed)
+pub mod brokkr_runtime::worktree
+pub enum brokkr_runtime::worktree::BaseCommitError
+pub brokkr_runtime::worktree::BaseCommitError::DefaultBranchMissing
+pub brokkr_runtime::worktree::BaseCommitError::DefaultBranchMissing::branch: alloc::string::String
+pub brokkr_runtime::worktree::BaseCommitError::DefaultBranchMissing::repo: std::path::PathBuf
+pub brokkr_runtime::worktree::BaseCommitError::GitIo
+pub brokkr_runtime::worktree::BaseCommitError::GitIo::repo: std::path::PathBuf
+pub brokkr_runtime::worktree::BaseCommitError::GitIo::source: core::io::error::Error
+pub brokkr_runtime::worktree::BaseCommitError::InvalidOid
+pub brokkr_runtime::worktree::BaseCommitError::InvalidOid::raw: alloc::string::String
+pub brokkr_runtime::worktree::BaseCommitError::InvalidOid::rev: alloc::string::String
+pub brokkr_runtime::worktree::BaseCommitError::InvalidRevision(alloc::string::String)
+pub brokkr_runtime::worktree::BaseCommitError::Unresolvable
+pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::detail: alloc::string::String
+pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::repo: std::path::PathBuf
+pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::rev: alloc::string::String
+pub enum brokkr_runtime::worktree::FsKind
+pub brokkr_runtime::worktree::FsKind::Other
+pub brokkr_runtime::worktree::FsKind::Tmpfs
+pub enum brokkr_runtime::worktree::WorktreeBranchError
+pub brokkr_runtime::worktree::WorktreeBranchError::ForeignBranchExists
+pub brokkr_runtime::worktree::WorktreeBranchError::ForeignBranchExists::branch: alloc::string::String
+pub brokkr_runtime::worktree::WorktreeBranchError::ForeignBranchExists::key: brokkr_core::worktree::TreeKey
+pub brokkr_runtime::worktree::WorktreeBranchError::ForeignBranchExists::repo: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeBranchError::GitCheckFailed
+pub brokkr_runtime::worktree::WorktreeBranchError::GitCheckFailed::detail: alloc::string::String
+pub brokkr_runtime::worktree::WorktreeBranchError::GitCheckFailed::repo: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeBranchError::RecordKeyMismatch
+pub brokkr_runtime::worktree::WorktreeBranchError::RecordKeyMismatch::expected: brokkr_core::worktree::TreeKey
+pub brokkr_runtime::worktree::WorktreeBranchError::RecordKeyMismatch::found: brokkr_core::worktree::TreeKey
+pub enum brokkr_runtime::worktree::WorktreeRootRefusal
+pub brokkr_runtime::worktree::WorktreeRootRefusal::ClimbsMissing
+pub brokkr_runtime::worktree::WorktreeRootRefusal::ClimbsMissing::at: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::ClimbsMissing::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::InsideWorktree
+pub brokkr_runtime::worktree::WorktreeRootRefusal::InsideWorktree::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::InsideWorktree::worktree: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::InvalidRealm(alloc::string::String)
+pub brokkr_runtime::worktree::WorktreeRootRefusal::NotADirectory
+pub brokkr_runtime::worktree::WorktreeRootRefusal::NotADirectory::at: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::NotADirectory::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::NotAbsolute(std::path::PathBuf)
+pub brokkr_runtime::worktree::WorktreeRootRefusal::OnTmpfs
+pub brokkr_runtime::worktree::WorktreeRootRefusal::OnTmpfs::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::OnTmpfs::resolved: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::UnderTmp
+pub brokkr_runtime::worktree::WorktreeRootRefusal::UnderTmp::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::UnderTmp::resolved: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::Unplaced
+pub brokkr_runtime::worktree::WorktreeRootRefusal::Unreadable
+pub brokkr_runtime::worktree::WorktreeRootRefusal::Unreadable::at: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::Unreadable::path: std::path::PathBuf
+pub brokkr_runtime::worktree::WorktreeRootRefusal::Unreadable::source: core::io::error::Error
+pub fn brokkr_runtime::worktree::check_branch_available(&std::path::Path, &str, &brokkr_core::worktree::TreeKey, core::option::Option<&brokkr_store::worktrees::TreeRecord>) -> core::result::Result<alloc::string::String, brokkr_runtime::worktree::WorktreeBranchError>
+pub fn brokkr_runtime::worktree::check_branch_available_with(&std::path::Path, &str, &brokkr_core::worktree::TreeKey, core::option::Option<&brokkr_store::worktrees::TreeRecord>, impl core::ops::function::Fn(&std::path::Path, &str) -> core::result::Result<bool, brokkr_runtime::worktree::WorktreeBranchError>) -> core::result::Result<alloc::string::String, brokkr_runtime::worktree::WorktreeBranchError>
+pub fn brokkr_runtime::worktree::default_worktree_root(core::option::Option<std::ffi::os_str::OsString>, core::option::Option<std::ffi::os_str::OsString>, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
+pub fn brokkr_runtime::worktree::probe_fs_kind(&std::path::Path) -> core::io::error::Result<brokkr_runtime::worktree::FsKind>
+pub fn brokkr_runtime::worktree::resolve_base_commit(&std::path::Path, core::option::Option<&str>, core::option::Option<&str>) -> core::result::Result<core::option::Option<brokkr_core::worktree::CommitOid>, brokkr_runtime::worktree::BaseCommitError>
+pub fn brokkr_runtime::worktree::resolve_worktree_root(&alloc::collections::btree::map::BTreeMap<alloc::string::String, std::path::PathBuf>, core::option::Option<std::ffi::os_str::OsString>, core::option::Option<std::ffi::os_str::OsString>, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
+pub fn brokkr_runtime::worktree::validate_worktree_root(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
+pub fn brokkr_runtime::worktree::validate_worktree_root_with(&std::path::Path, impl core::ops::function::Fn(&std::path::Path) -> core::io::error::Result<brokkr_runtime::worktree::FsKind>) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
+pub fn brokkr_runtime::worktree::worktree_path_for(&std::path::Path, &brokkr_core::worktree::TreeKey) -> std::path::PathBuf
 pub enum brokkr_runtime::Aggregate
 pub brokkr_runtime::Aggregate::ReviewPanel
 pub brokkr_runtime::Aggregate::UnanimousPass
@@ -3000,6 +3095,9 @@ pub brokkr_runtime::WorldError::RealmText::detail: alloc::string::String
 pub brokkr_runtime::WorldError::RealmText::kind: &'static str
 pub brokkr_runtime::WorldError::RealmText::path: alloc::string::String
 pub brokkr_runtime::WorldError::RealmText::realm: alloc::string::String
+pub brokkr_runtime::WorldError::TreeLookup
+pub brokkr_runtime::WorldError::TreeLookup::journal: alloc::string::String
+pub brokkr_runtime::WorldError::TreeLookup::source: alloc::boxed::Box<brokkr_store::error::StoreError>
 pub brokkr_runtime::WorldError::Unpinned(alloc::string::String)
 pub brokkr_runtime::WorldError::Unreadable
 pub brokkr_runtime::WorldError::Unreadable::path: alloc::string::String
@@ -3195,6 +3293,12 @@ pub fn brokkr_runtime::realms::World::path_of(&self, &brokkr_core::realms::Realm
 pub fn brokkr_runtime::realms::World::pin(&self, core::option::Option<&std::path::Path>) -> core::result::Result<serde_json::value::Value, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::pinned(&self, &serde_json::value::Value, core::option::Option<&std::path::Path>) -> core::result::Result<serde_json::value::Value, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::realm_for(&self, &std::path::Path) -> core::option::Option<&brokkr_core::realms::Realm>
+pub fn brokkr_runtime::realms::World::realm_for_in(&self, &std::path::Path, &brokkr_store::Store) -> core::option::Option<&brokkr_core::realms::Realm>
+pub fn brokkr_runtime::realms::World::try_boundary_for_in(&self, &std::path::Path, core::option::Option<&brokkr_store::Store>) -> core::result::Result<brokkr_core::realms::Boundary, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for(&self, &std::path::Path) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_at(&self, &std::path::Path, core::option::Option<&std::path::Path>) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_in(&self, &std::path::Path, &brokkr_store::Store) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
+pub fn brokkr_runtime::realms::World::try_realm_for_with(&self, &std::path::Path, &str, core::option::Option<&std::path::Path>, impl core::ops::function::FnMut(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::verify_crossings(&self, &std::path::Path) -> core::result::Result<(), brokkr_runtime::realms::WorldError>
 pub const brokkr_runtime::ENGINE_VERSION: &str
 pub fn brokkr_runtime::anchor(&brokkr_store::Store, &std::path::Path, &str) -> core::result::Result<alloc::string::String, brokkr_runtime::anchor::AnchorError>

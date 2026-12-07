@@ -3,6 +3,7 @@
 //! connection shares. Opening reads it; only a journal missing something
 //! takes the write lock.
 
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,6 +18,7 @@ use crate::seat_summary::{
     forget_summary_triggers, mark_seated, migrate_seats, migrate_stale, seats_intact, stale_intact,
 };
 use crate::summary::{mark_backfilled, migrate_summary, summary_intact};
+use crate::worktrees::{migrate_worktrees, worktrees_intact};
 use crate::{patiently, Store, StoreError, BUSY_TIMEOUT};
 
 pub const DATABASE_SCHEMA: u32 = 1;
@@ -282,7 +284,10 @@ fn repair_tables(conn: &mut Connection, path: &std::path::Path) -> Result<(), St
     repair_if(conn, missing, migrate_acknowledgements)?;
     // Fourth: the additive work-order journal (decision 0116).
     let missing = !orders_intact(conn)?;
-    repair_if(conn, missing, migrate_orders)
+    repair_if(conn, missing, migrate_orders)?;
+    // Additive worktree record storage (decision 0138 ruling 1).
+    let missing = !worktrees_intact(conn)?;
+    repair_if(conn, missing, migrate_worktrees)
 }
 
 /// The fifth to eighth of [`repair`]'s additive repairs, in its order:
@@ -356,15 +361,51 @@ fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     schema_supported(found)
 }
 
-/// [`initialize`]'s additive tables: the sidecar
-/// columns, the queue, the acknowledgements, work orders, the run summary,
-/// the event index and the seat summary with the stale-seat set beside it.
-/// A fresh journal also seeds its summary and seat marks.
+/// Read a single-table additive schema version recorded under `meta_key` and
+/// verify that `table` exists when the recorded version matches `expected`
+/// (decision 0071 ruling 5: one home for additive schema checks).
+pub(crate) fn additive_schema(
+    conn: &Connection,
+    meta_key: &str,
+    expected: u32,
+    table: &str,
+    damage: crate::Damage,
+) -> Result<Option<u32>, StoreError> {
+    let damaged = || StoreError::Damaged {
+        journal: conn.path().unwrap_or_default().into(),
+        damage: damage.clone(),
+    };
+    let recorded = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [meta_key], |row| {
+            Ok(row.get::<_, String>(0))
+        })
+        .optional()?;
+    let Some(recorded) = recorded else {
+        return Ok(None);
+    };
+    let recorded = recorded.map_err(|_| damaged())?;
+    let version = recorded.parse::<NonZeroU32>().map_err(|_| damaged())?;
+    if version.get() == expected && !all_present(conn, "table", &[table])? {
+        return Err(damaged());
+    }
+    Ok(Some(version.get()))
+}
+
+/// [`initialize`]'s additive tables: the sidecar columns, the queue, the
+/// acknowledgements, work orders, worktrees, and the projections beside them.
 fn initialize_additions(conn: &Connection) -> Result<(), StoreError> {
     migrate_sidecar_columns(conn)?;
     migrate_queue(conn)?;
     migrate_acknowledgements(conn)?;
     migrate_orders(conn)?;
+    migrate_worktrees(conn)?;
+    initialize_projections(conn)
+}
+
+/// [`initialize`]'s additive projections and indexes: run summary, selector
+/// and readiness indexes, event index, and seat summary with stale-seat set.
+/// A fresh journal also seeds its summary and seat marks.
+fn initialize_projections(conn: &Connection) -> Result<(), StoreError> {
     migrate_summary(conn)?;
     mark_backfilled(conn)?;
     // The selector's index is additive like the ones above, so a fresh

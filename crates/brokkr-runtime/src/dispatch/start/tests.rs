@@ -650,3 +650,31 @@ fn a_store_clock_refusal_ends_the_dispatcher() {
         Refused::Store(StoreError::Clock { .. })
     ));
 }
+
+#[test]
+fn world_tree_lookup_contention_is_classified_as_contended_not_compile() {
+    let busy = brokkr_store::StoreError::Contended {
+        operation: "worktree_by_path",
+        waited_ms: 1000,
+    };
+    let contended = super::world_class(crate::realms::WorldError::TreeLookup {
+        journal: "/tmp/hearth.db".into(),
+        source: Box::new(busy),
+    });
+    assert!(matches!(contended, super::Class::Contended));
+
+    let io_err = brokkr_store::StoreError::Io(std::io::Error::other("disk unreadable"));
+    let store_fail = super::world_class(crate::realms::WorldError::TreeLookup {
+        journal: "/tmp/hearth.db".into(),
+        source: Box::new(io_err),
+    });
+    assert!(
+        matches!(
+            store_fail,
+            super::Class::Start(crate::launch::LaunchError::World(
+                crate::realms::WorldError::TreeLookup { ref journal, .. }
+            )) if journal == "/tmp/hearth.db"
+        ),
+        "expected WorldError::TreeLookup preserving journal label"
+    );
+}

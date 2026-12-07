@@ -43,13 +43,14 @@ pub(super) struct Admitted {
 ///
 /// [`Engine::start_in_world`]: super::Engine::start_in_world
 pub(super) fn door(
+    store: &Store,
     bundle: &Bundle,
     feature: &str,
     repo: Option<PathBuf>,
-    world: Option<&World>,
-    entry: Option<&RunEntry>,
+    (world, entry): (Option<&World>, Option<&RunEntry>),
+    preassigned_run_id: Option<String>,
 ) -> Result<Admitted, EngineError> {
-    let run_id = run_id_for(feature);
+    let run_id = preassigned_run_id.unwrap_or_else(|| run_id_for(feature));
     // Decision 0046 ruling 1 at the door, before `create_run` and
     // before any row: the world this run is started with must resolve
     // the word the bundle was compiled under for the operated
@@ -60,8 +61,8 @@ pub(super) fn door(
     // The operated repository is what `workdir()` will answer: the
     // named one, else the directory the engine stands in.
     let operated = operated_repo(repo);
-    boundary_fence(bundle, world, &operated)?;
-    capability_fence(bundle, world, &operated)?;
+    boundary_fence(bundle, world, &operated, store)?;
+    capability_fence(bundle, world, &operated, store)?;
     // And every charter the bundle bound, where its owner stands now
     // (rebuild unit 19): no run is journaled over one that moved. The
     // bindings checked are recorded with the run, so its resume, over a
@@ -72,7 +73,7 @@ pub(super) fn door(
     // names its realm — and resumes under the word it was started
     // with, which `compile_from_manifest` reads off that pin.
     let manifest = match world {
-        Some(world) => world.pinned(&bundle.manifest, Some(&operated))?,
+        Some(world) => world.pinned_in(&bundle.manifest, Some(&operated), Some(store))?,
         None => bundle.manifest.clone(),
     };
     Ok(Admitted {
@@ -96,9 +97,20 @@ pub(super) fn journaled(
     feature: &str,
     repo: Option<PathBuf>,
     (world, entry): (Option<&World>, Option<&RunEntry>),
-    (claim, secrets_store): (Option<(Claim, Generation)>, Option<&str>),
+    (claim, secrets_store, preassigned_run_id): (
+        Option<(Claim, Generation)>,
+        Option<&str>,
+        Option<String>,
+    ),
 ) -> Result<Admitted, EngineError> {
-    let mut admitted = door(bundle, feature, repo, world, entry)?;
+    let mut admitted = door(
+        store,
+        bundle,
+        feature,
+        repo,
+        (world, entry),
+        preassigned_run_id,
+    )?;
     // The lock comes before the run's first append, so no second driver can
     // take a run this one is already journaling (decision 0108 ruling 1).
     admitted.lock = Some(run_lock::take(store, &admitted.run_id)?);
@@ -107,7 +119,14 @@ pub(super) fn journaled(
         admitted.manifest["queue_entry"] = json!({"entry": queued.0, "claim": seq});
     }
     let charters = std::mem::take(&mut admitted.charters);
-    let started = bundle.run_started(feature, &admitted.manifest, charters, entry, secrets_store);
+    let checkout = claim.as_ref().map(|_| admitted.operated.as_path());
+    let started = bundle.run_started(
+        feature,
+        &admitted.manifest,
+        charters,
+        entry,
+        (secrets_store, checkout),
+    );
     let digest = bundle.manifest_digest();
     let mut fence = claim.map(|(claim, generation)| claim_stands(claim, generation, &digest));
     let fence = fence.as_mut().map(|fence| fence as _);
@@ -132,7 +151,7 @@ pub(super) fn dispatched(
     verify_dispatch_bundle_bounds(&dispatch, bundle)?;
     let charters = refuse_moved_charter(bundle)?;
     let manifest = build_run_manifest_v2(&bundle.manifest, dispatch)?;
-    let started = bundle.run_started(feature, &manifest, charters, None, secrets_store);
+    let started = bundle.run_started(feature, &manifest, charters, None, (secrets_store, None));
     let lock = run_lock::take(store, &run_id)?;
     store.start_run(&run_id, feature, &bundle.name, &manifest, started, None)?;
     Ok((run_id, lock))
@@ -140,7 +159,7 @@ pub(super) fn dispatched(
 
 /// The feature's slug — lowercased, every run of non-alphanumerics one
 /// `-`, at most 32 characters — and 8 characters of a fresh uuid.
-fn run_id_for(feature: &str) -> String {
+pub(crate) fn run_id_for(feature: &str) -> String {
     let slug: String = feature
         .to_lowercase()
         .chars()
@@ -160,8 +179,9 @@ fn boundary_fence(
     bundle: &Bundle,
     world: Option<&World>,
     operated: &Path,
+    store: &Store,
 ) -> Result<(), EngineError> {
-    let resolved = crate::boundary::resolved(world, operated);
+    let resolved = crate::boundary::try_resolved_in(world, operated, Some(store))?;
     if resolved != bundle.boundary {
         return Err(EngineError::BoundaryMismatch {
             compiled: bundle.boundary,
@@ -178,6 +198,7 @@ fn capability_fence(
     bundle: &Bundle,
     world: Option<&World>,
     operated: &Path,
+    store: &Store,
 ) -> Result<(), EngineError> {
     // Decision 0065 ruling 3, fenced the same way and for the same
     // reason: the grants the operated realm declares TODAY are what
@@ -185,7 +206,10 @@ fn capability_fence(
     // context — a neighbouring realm's, an edited map's, none at all
     // — is refused before `create_run`, so nothing is journaled and no
     // seat spawns.
-    let operated_realm = world.and_then(|world| world.realm_for(operated));
+    let operated_realm = world
+        .map(|world| world.try_realm_for_in(operated, store))
+        .transpose()?
+        .flatten();
     let world_realm = operated_realm.map_or(crate::capabilities::UNMAPPED, |realm| &realm.name);
     let world_grants: Map<String, Value> = operated_realm
         .into_iter()

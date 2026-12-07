@@ -1,7 +1,5 @@
 //! The realm's append-only work-order journal (decision 0116 rulings 2, 5 and 10).
 
-use std::num::NonZeroU32;
-
 use brokkr_core::work_order::{
     text_digest, Trackers, WorkOrder, WorkOrderError, WorkOrderId, WorkOrderState,
 };
@@ -85,26 +83,13 @@ pub(crate) fn migrate_orders(conn: &Connection) -> Result<(), StoreError> {
 
 /// Read the recorded version and check table presence for the version this build reads.
 pub(crate) fn orders_schema(conn: &Connection) -> Result<Option<u32>, StoreError> {
-    let recorded = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [ORDERS_SCHEMA_KEY],
-            |row| Ok(row.get::<_, String>(0)),
-        )
-        .optional()?;
-    let Some(recorded) = recorded else {
-        return Ok(None);
-    };
-    let damaged = || StoreError::Damaged {
-        journal: conn.path().unwrap_or_default().into(),
-        damage: Damage::Orders,
-    };
-    let recorded = recorded.map_err(|_| damaged())?;
-    let version = recorded.parse::<NonZeroU32>().map_err(|_| damaged())?;
-    if version.get() == ORDERS_SCHEMA && !all_present(conn, "table", &["work_order_events"])? {
-        return Err(damaged());
-    }
-    Ok(Some(version.get()))
+    crate::schema::additive_schema(
+        conn,
+        ORDERS_SCHEMA_KEY,
+        ORDERS_SCHEMA,
+        "work_order_events",
+        Damage::Orders,
+    )
 }
 
 fn orders_stored(conn: &Connection) -> Result<(), StoreError> {

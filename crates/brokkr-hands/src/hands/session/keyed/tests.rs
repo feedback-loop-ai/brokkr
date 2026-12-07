@@ -40,6 +40,7 @@ fn a_key_read_from_the_wire_is_64_lowercase_hex_digits() {
 #[test]
 fn a_recorded_scratch_root_reads_back_into_its_home_and_key() {
     let keyed = Keyed::of(Path::new("/home/u"), Path::new("/w/.forge"));
+    assert_eq!(keyed.home(), Path::new("/home/u"));
     let scratch = keyed.path().join(SEAT_SCRATCH);
     assert_eq!(Keyed::of_scratch(&scratch), Some(keyed.clone()));
     let names = format!(

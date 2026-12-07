@@ -24,6 +24,7 @@ pub mod realms;
 mod run_lock;
 pub(crate) mod snapshot;
 pub mod sweep;
+pub mod worktree;
 
 pub use agents::{
     report as report_agent, resolve as resolve_agent, resolve_route, Adapters, Availability,

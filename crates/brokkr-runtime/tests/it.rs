@@ -53,3 +53,4 @@ mod triage_shape;
 mod two_engines_one_journal;
 mod wager_parity;
 mod witness_digests;
+mod worktree_slice1;

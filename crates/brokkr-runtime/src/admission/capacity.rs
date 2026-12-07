@@ -243,6 +243,7 @@ struct Measure<'h> {
     hosting: Hosting,
     /// The journal measured, read before what it holds.
     journal: Option<Journal>,
+    journal_path: PathBuf,
     /// The events high-water, read before the census.
     high_water: i64,
     cooling: cooling::Cooling,
@@ -263,6 +264,7 @@ impl<'h> Measure<'h> {
             host,
             hosting,
             journal,
+            journal_path: store.path().to_path_buf(),
             high_water,
             cooling,
             live: Arc::new(live),
@@ -280,7 +282,7 @@ impl<'h> Measure<'h> {
         measured: bool,
     ) -> Result<Room, Capacity> {
         let config = self.declared()?;
-        let entry = Entry::measure(launch).map_err(Capacity::Unmeasured)?;
+        let entry = Entry::measure(launch, &self.journal_path).map_err(Capacity::Unmeasured)?;
         let cooling = cooling::Leg::Held(&self.cooling);
         let runs = match runs::ceiling(config, self.host.file) {
             Err(Capacity::RunsUndeclared(_)) if measured => Ok(None),
@@ -668,10 +670,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn measure(launch: &QueuedLaunch) -> Result<Entry, Unmeasurable> {
+    fn measure(launch: &QueuedLaunch, journal: &Path) -> Result<Entry, Unmeasurable> {
         let unmeasured = |error| Unmeasurable::Compile(Shared(Arc::new(error)));
-        let bundle = launch.compiled().map_err(unmeasured)?;
-        let scratch = launch.scratch().map_err(unmeasured)?;
+        let bundle = launch.compiled(Some(journal)).map_err(unmeasured)?;
+        let scratch = launch.scratch_for(journal).map_err(unmeasured)?;
         let digest = bundle.manifest_digest();
         let Seats { lanes, boxed } = Seats::of(bundle.manifest)?;
         Ok(Entry {

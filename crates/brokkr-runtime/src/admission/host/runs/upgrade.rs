@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 use crate::admission::host::{config, HostError, Schema};
 
 /// The schema a fresh or upgraded host file declares.
-pub const CURRENT_HOST_SCHEMA: &str = Schema::V5.contract();
+pub const CURRENT_HOST_SCHEMA: &str = Schema::V6.contract();
 
 /// Validate with the admission loader, then upgrade only the schema
 /// token. Borrowing its span preserves the spelling of every key and
@@ -18,8 +18,10 @@ pub fn host_upgrade(path: &Path, text: &str) -> Result<Option<String>, HostError
         source,
     })?;
     match loaded.schema {
-        Schema::V5 => Ok(None),
-        Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4 => Ok(Some(replace_schema(text))),
+        Schema::V6 => Ok(None),
+        Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4 | Schema::V5 => {
+            Ok(Some(replace_schema(text)))
+        }
     }
 }
 

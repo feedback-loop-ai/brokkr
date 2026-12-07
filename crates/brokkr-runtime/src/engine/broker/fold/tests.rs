@@ -29,7 +29,7 @@ use super::*;
 use crate::engine::artifacts::tests::{sha, Provisioned};
 use crate::engine::broker::admission::tests::evidence_leased;
 use crate::engine::capability_calls::SettledEvent;
-use crate::engine::tests::{checkpointing_command, report, single_body};
+use crate::engine::tests::{checkpointing_command, engine, report, single_body};
 use crate::engine::Selection;
 
 thread_local! {
@@ -1131,3 +1131,131 @@ fn concluded(
 
 mod restart;
 mod routes;
+
+fn retaining_docs_site_facts(spec: &brokkr_hands::hands::HandsSpec) -> crate::bundle::SiteFacts {
+    use crate::capabilities::{NativePlan, Outcome as CapOutcome, SiteAsks, SiteCapabilities};
+    use crate::engine::capability_tests::provision_tests::admitted;
+    use std::collections::BTreeMap;
+
+    crate::bundle::SiteFacts {
+        inline_mcp: Some(crate::bundle::McpIntent::Brokered),
+        hands: crate::bundle::HandsState::Hands(spec.clone()),
+        capabilities: Some(SiteCapabilities {
+            asks: SiteAsks::of("work", None, None).unwrap(),
+            outcomes: vec![CapOutcome {
+                provider: "stub".into(),
+                harness: "stub".into(),
+                model: None,
+                held: BTreeMap::from([("docs".into(), admitted("docs", &["/bin/true"], true))]),
+                not_held: BTreeMap::new(),
+                notices: Vec::new(),
+                native: NativePlan::Unmeasured {
+                    declaration: None,
+                    reason: "test".into(),
+                    provenance: Default::default(),
+                },
+            }],
+            strict: vec![Vec::new()],
+        }),
+        ..Default::default()
+    }
+}
+
+/// Decision 0138 ruling 4 (Ruling 9 binding test): when a dispatched Engine has
+/// external per-run state outside its worktree, the real engine artifact
+/// retention path (`admission::claim` + `artifacts::published`) writes retained
+/// responses into `<external>/artifacts/sha256/<digest>`, never into
+/// `<workdir>/.forge/artifacts/`, and the retained bytes survive deleting the
+/// entire worktree directory on disk.
+#[test]
+fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_removal() {
+    use crate::engine::broker::admission::tests::{opened, unhurried, Host};
+    use crate::engine::capability_tests::provision_tests::selected;
+
+    let (dir, mut engine) = engine(single_body(Vec::new()));
+    engine.boundary = brokkr_core::realms::Boundary::Namespace;
+    let external_dir = tempfile::tempdir().unwrap();
+    let expected_run_local = external_dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("runs/run-ext");
+    std::fs::create_dir_all(&expected_run_local).unwrap();
+    engine.state = Some(expected_run_local.clone());
+
+    // Attach a retaining capability holding to the `work` site so the real production
+    // `Engine::admit_in` -> `Engine::claim` creates and seals `artifact_root(&self.run_local())`.
+    let spec = brokkr_hands::hands::HandsSpec::default();
+    let site_facts = retaining_docs_site_facts(&spec);
+    engine.bundle.hands.insert("work".into(), spec);
+    engine.bundle.sites.insert("work".into(), site_facts);
+
+    let host = Host::new();
+    let seat = engine.bundle.seats["work"].clone();
+    let (body, _) = seat.body.selected(None).unwrap();
+    let selection = selected();
+    let root = || Some(opened(host.home()));
+    assert!(
+        engine
+            .admit_in(
+                (host.home().to_path_buf(), &root),
+                [EFFECT, ATTEMPT, "work"],
+                body,
+                &selection,
+                unhurried(),
+            )
+            .unwrap(),
+        "real production admission must succeed and seal external artifact_root"
+    );
+
+    // Real admission created `<expected_run_local>/artifacts`, NOT `<workdir>/.forge/artifacts`.
+    let workdir = engine.workdir();
+    assert!(expected_run_local.join("artifacts").is_dir());
+    assert!(
+        !workdir.join(".forge/artifacts").exists(),
+        "real engine admission must not create workdir/.forge/artifacts"
+    );
+
+    let repo = engine.held.as_ref().unwrap().repo.clone();
+    let at = host.root().join(&repo).join(&engine.run_id);
+    let attempt = Provisioned::new(&at, [&repo, &engine.run_id, ATTEMPT]);
+    let digest = attempt.plans(&[true]).remove(0);
+    let cited = sha(ANSWER);
+    let answers = [(Some((ANSWER, cited.as_str())), Outcome::Succeeded)];
+    attempt.served((0, &digest), true, &answers);
+    let broker = SealedBroker {
+        capability: "docs".into(),
+        plan: attempt.dir().join("plan-0.json").to_str().unwrap().into(),
+        plan_digest: digest,
+        removals: Vec::new(),
+    };
+    let spawn = brokered(vec![broker], vec!["must-not-run".into()]);
+    let begun = engine.begun(&spawn).unwrap().unwrap();
+    let mut site = Site {
+        _dirs: [dir, tempfile::tempdir().unwrap()],
+        engine,
+        attempt,
+        digest: String::new(),
+        spawn,
+        begun,
+    };
+    let settled = site.fold(succeeded());
+    assert_eq!(settled.settled_outcome(), succeeded());
+    assert!(
+        !workdir.join(".forge/artifacts").exists(),
+        "real engine retention must not write under workdir/.forge/artifacts"
+    );
+    assert_eq!(
+        crate::engine::artifacts::retained(&expected_run_local, &cited).unwrap(),
+        ANSWER
+    );
+
+    // Delete the entire worktree directory on disk; retained artifact survives in external run_local.
+    std::fs::remove_dir_all(&workdir).unwrap();
+    assert!(!workdir.exists());
+    assert_eq!(
+        crate::engine::artifacts::retained(&expected_run_local, &cited).unwrap(),
+        ANSWER
+    );
+    drop(host);
+}

@@ -3,7 +3,7 @@
 Status: accepted — operator ruled in chat 2026-12-06, "approved 1446"
 Date: 2026-11-27
 
-Built: unbuilt (#1445)
+Built: partial (#1445)
 Amends: 0054, 0068, 0104, 0110, 0125
 
 ## Context

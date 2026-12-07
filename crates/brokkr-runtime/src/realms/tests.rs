@@ -1369,3 +1369,68 @@ fn an_unreadable_neighbour_house_does_not_refuse_the_selected_realm() {
         "Here.\n"
     );
 }
+
+#[test]
+fn hearth_record_for_unlisted_realm_is_ignored_and_house_for_in_handles_unmapped() {
+    let map = r#"{
+  "schema": "forge.realms/v3",
+  "realms": [
+    {"name": "alpha", "path": "alpha", "default_branch": "main",
+     "house": "HOUSE.md", "journal": "hearth-a/forge.db"},
+    {"name": "beta", "path": "beta", "default_branch": "main",
+     "journal": "hearth-b/forge.db"}
+  ],
+  "journal": "state/forge.db"
+}"#;
+    let dir = workspace(map);
+    let alpha = dir.path().join("alpha");
+    let beta = dir.path().join("beta");
+    let fake_beta = dir.path().join("managed/fake-beta");
+    let alpha_tree = dir.path().join("managed/alpha-1");
+    let unmapped = dir.path().join("elsewhere");
+    for d in [&alpha, &beta, &fake_beta, &alpha_tree, &unmapped] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(alpha.join("HOUSE.md"), "Alpha rules.\n").unwrap();
+    let base = brokkr_core::worktree::CommitOid::parse(&"a".repeat(40)).unwrap();
+
+    let mut store_a = brokkr_store::Store::open(&dir.path().join("hearth-a/forge.db")).unwrap();
+    // Record a tree claiming realm 'beta' inside alpha's hearth: alpha's hearth
+    // is not authoritative for beta, so lookup must ignore the spoofed claim.
+    let key_spoof = brokkr_core::worktree::TreeKey::entry(1).unwrap();
+    store_a
+        .record_worktree_at(
+            &brokkr_store::NewTreeRecord {
+                key: &key_spoof,
+                path: &crate::places::comparable_path(&fake_beta).unwrap(),
+                realm: "beta",
+                branch: "brokkr/entry-1",
+                base: &base,
+                state: brokkr_core::worktree::TreeState::Active,
+            },
+            "2026-12-06T00:00:00Z",
+        )
+        .unwrap();
+    let key_alpha = brokkr_core::worktree::TreeKey::entry(2).unwrap();
+    store_a
+        .record_worktree_at(
+            &brokkr_store::NewTreeRecord {
+                key: &key_alpha,
+                path: &crate::places::comparable_path(&alpha_tree).unwrap(),
+                realm: "alpha",
+                branch: "brokkr/entry-2",
+                base: &base,
+                state: brokkr_core::worktree::TreeState::Active,
+            },
+            "2026-12-06T00:00:00Z",
+        )
+        .unwrap();
+
+    let world = World::load(&dir.path().join("realms.json")).unwrap();
+    assert_eq!(world.try_realm_for(&fake_beta).unwrap(), None);
+    assert_eq!(world.house_for_in(&unmapped, &store_a).unwrap(), None);
+    assert_eq!(
+        world.house_for_in(&alpha_tree, &store_a).unwrap(),
+        Some("Alpha rules.\n")
+    );
+}

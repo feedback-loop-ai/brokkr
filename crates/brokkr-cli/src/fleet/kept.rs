@@ -462,6 +462,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
                 | Damage::NotADatabase
                 | Damage::NoSchema
                 | Damage::Orders
+                | Damage::Worktrees
                 | Damage::MissingManifest
                 | Damage::NonUtf8RunDir
                 | Damage::MalformedJson { .. },
@@ -475,6 +476,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::ProviderWait(_)
         | StoreError::CooldownFieldOutOfRange { .. }
         | StoreError::Orders(_)
+        | StoreError::Worktree(_)
         | StoreError::Contended { .. }
         | StoreError::Clock { .. }
         | StoreError::Import(_)

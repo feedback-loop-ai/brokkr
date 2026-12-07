@@ -79,8 +79,9 @@ pub(crate) use capacity::Unclaimed;
 pub use capacity::{Capacity, Host, Measured, Room, Shared, Unmeasurable};
 pub(crate) use host::config_dir;
 pub use host::{
-    declared_routes, free_bytes, host_file, host_upgrade, runs_undeclared, HostError, HostRoutes,
-    Place, RouteClass, RouteDecl, Undeclared, CURRENT_HOST_SCHEMA,
+    declared_routes, declared_worktree_roots, free_bytes, host_file, host_upgrade, runs_undeclared,
+    HostError, HostRoutes, HostWorktreeRoots, Place, RouteClass, RouteDecl, Undeclared,
+    CURRENT_HOST_SCHEMA,
 };
 // The engine's cool-down read (decision 0103 slice 4c1) and the shared
 // non-blocking regular-file reader (`read_regular_file`, also used by `bundle::crew`).
@@ -590,7 +591,7 @@ fn shown(store: &Store, entry: EntryId) -> Result<Shown, AdmissionError> {
     let latch = queued.latch.ok_or(AdmissionError::NothingLatched(entry))?;
     let finding = Finding::read(entry, &latch.finding)?;
     let (payload, digest) = QueuedLaunch::decode(&queued.payload)
-        .and_then(QueuedLaunch::repinned)
+        .and_then(|launch| launch.repinned_at(Some(store.path())))
         .and_then(|launch| {
             launch
                 .encode()
@@ -687,7 +688,7 @@ fn weigh(
         reasons.extend(awaiting(*wait, observe(store, wait.entry)?));
     }
     let worlds = launch
-        .held_and_now()
+        .held_and_now_in(store)
         .map_err(|source| AdmissionError::Entry {
             entry: entry.id,
             source,

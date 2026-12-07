@@ -94,7 +94,10 @@ impl Workspace {
     /// `brokkr doctor` as [`Workspace::run`] runs a verb, alone in a PID
     /// namespace of its own (#1137i).
     fn doctor(&self, alone: &Alone) -> (Option<i32>, String, String) {
-        self.ran(&mut alone.brokkr(["doctor"]))
+        let state = tempfile::tempdir_in("/var/tmp").unwrap();
+        let mut cmd = alone.brokkr(["doctor"]);
+        cmd.env("XDG_STATE_HOME", state.path());
+        self.ran(&mut cmd)
     }
 
     /// `command`, run as [`Workspace::run`] runs it.

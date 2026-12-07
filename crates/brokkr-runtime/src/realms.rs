@@ -11,6 +11,8 @@
 //! published and a consumed crossing may look like, and this half reads
 //! the published file and holds the consumer's pin to its bytes.
 
+mod tree_lookup;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -67,6 +69,14 @@ pub enum WorldError {
         .0.realm, .0.crossing, .0.publisher, .0.pinned, .0.path, .0.observed
     )]
     CrossingMoved(Box<MovedCrossing>),
+    /// Probing a hearth or active journal for worktree realm records failed
+    /// (decision 0138 ruling 4; fail closed instead of downgrading boundary).
+    #[error("reading worktree records from '{journal}': {source}")]
+    TreeLookup {
+        journal: String,
+        #[source]
+        source: Box<brokkr_store::StoreError>,
+    },
 }
 
 /// A consumed crossing whose publisher's bytes are no longer the bytes it
@@ -562,11 +572,83 @@ impl World {
         hearths
     }
 
-    /// The realm a repository IS, when the world knows it. Facts about a
-    /// repository the map does not name are recorded unkeyed, exactly as
-    /// they were before any map existed — the engine never invents a
-    /// realm name for a tree the operator did not map.
+    fn tree_lookup(&self) -> tree_lookup::HearthLookup<'_> {
+        tree_lookup::HearthLookup::new(self.hearths(), &self.map.realms)
+    }
+
+    /// Fallible realm resolution (decision 0138 ruling 4): checks active
+    /// worktree records across the world's hearths first, failing closed with
+    /// [`WorldError::TreeLookup`] if any existing hearth journal is unreadable,
+    /// before falling back to exact path equality against mapped realms.
+    pub fn try_realm_for(&self, repo: &Path) -> Result<Option<&Realm>, WorldError> {
+        self.tree_lookup()
+            .resolve_hearths(repo, None, self.realm_by_path(repo))
+    }
+
+    /// Resolve `repo` against an optional active SQLite journal override
+    /// (`--db`) before checking other hearths and falling back to exact path
+    /// equality (decision 0138 ruling 4).
+    pub fn try_realm_for_at(
+        &self,
+        repo: &Path,
+        journal: Option<&Path>,
+    ) -> Result<Option<&Realm>, WorldError> {
+        self.tree_lookup()
+            .resolve_at(repo, journal, self.realm_by_path(repo))
+    }
+
+    /// Resolve `repo` against an open SQLite `store` before checking other
+    /// hearths and falling back to exact path equality (decision 0138 ruling 4).
+    pub fn try_realm_for_in(
+        &self,
+        repo: &Path,
+        store: &brokkr_store::Store,
+    ) -> Result<Option<&Realm>, WorldError> {
+        self.try_realm_for_with(
+            repo,
+            &store.path().display().to_string(),
+            Some(store.path()),
+            |path| store.worktree_by_path(path),
+        )
+    }
+
+    /// Resolve `repo` against an explicit worktree-path lookup closure (such as
+    /// SQLite `Store::worktree_by_path` or PostgreSQL `PgStore::worktree_by_path`)
+    /// before checking other hearths and falling back to exact path equality
+    /// (decision 0138 ruling 4; decision 0071 ruling 2).
+    pub fn try_realm_for_with(
+        &self,
+        repo: &Path,
+        journal_label: &str,
+        skip_hearth: Option<&Path>,
+        lookup: impl FnMut(&Path) -> Result<Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>,
+    ) -> Result<Option<&Realm>, WorldError> {
+        self.tree_lookup().resolve_with(
+            repo,
+            journal_label,
+            skip_hearth,
+            self.realm_by_path(repo),
+            lookup,
+        )
+    }
+
+    /// The realm a repository IS, when the world knows it (decision 0138
+    /// ruling 4): checks active journaled worktree records across the world's
+    /// hearths first, then falls back to exact path equality against mapped
+    /// realms. Fails closed (`None`, yielding `Boundary::Namespace`) if an
+    /// existing hearth journal cannot be read.
     pub fn realm_for(&self, repo: &Path) -> Option<&Realm> {
+        self.try_realm_for(repo).ok().flatten()
+    }
+
+    /// Resolve `repo` against active worktree records in `store` first,
+    /// falling back to other hearths and exact path equality; fails closed
+    /// (`None`) if any journal lookup errors (decision 0138 ruling 4).
+    pub fn realm_for_in(&self, repo: &Path, store: &brokkr_store::Store) -> Option<&Realm> {
+        self.try_realm_for_in(repo, store).ok().flatten()
+    }
+
+    fn realm_by_path(&self, repo: &Path) -> Option<&Realm> {
         let target = absolute(repo);
         self.map
             .realms
@@ -576,17 +658,42 @@ impl World {
 
     /// The boundary the operated repository's realm runs under (decision
     /// 0046 ruling 1): the realm's declared word, else `namespace` — and
-    /// `namespace` too for a repository the map does not name, exactly as
-    /// a run with no map at all. The one resolver the compiler, the verbs
-    /// and the engine's entry fence all read, so they cannot disagree.
+    /// `namespace` too for a repository the map does not name or when a hearth
+    /// journal cannot be read (fail-closed).
     pub fn boundary_for(&self, repo: &Path) -> Boundary {
         self.realm_for(repo)
             .map_or(Boundary::Namespace, Realm::boundary)
     }
 
+    /// Fallible boundary resolution against an optional active `store`
+    /// (decision 0138 ruling 4).
+    pub fn try_boundary_for_in(
+        &self,
+        repo: &Path,
+        store: Option<&brokkr_store::Store>,
+    ) -> Result<Boundary, WorldError> {
+        let realm = match store {
+            Some(store) => self.try_realm_for_in(repo, store)?,
+            None => self.try_realm_for(repo)?,
+        };
+        Ok(realm.map_or(Boundary::Namespace, Realm::boundary))
+    }
+
     /// The immutable house text selected for this repository's realm.
     pub fn house_for(&self, repo: &Path) -> Result<Option<&str>, WorldError> {
-        let Some(realm) = self.realm_for(repo) else {
+        let Some(realm) = self.try_realm_for(repo)? else {
+            return Ok(None);
+        };
+        self.house_for_realm(realm)
+    }
+
+    /// [`house_for`] consulting the active `store` first (decision 0138 ruling 4).
+    pub(crate) fn house_for_in(
+        &self,
+        repo: &Path,
+        store: &brokkr_store::Store,
+    ) -> Result<Option<&str>, WorldError> {
+        let Some(realm) = self.try_realm_for_in(repo, store)? else {
             return Ok(None);
         };
         self.house_for_realm(realm)
@@ -606,7 +713,7 @@ impl World {
     /// The checked dialect selected for a repository, resolved either from
     /// Brokkr's library or from the realm itself.
     pub fn dialect_for(&self, repo: &Path) -> Result<Option<&Dialect>, WorldError> {
-        let Some(realm) = self.realm_for(repo) else {
+        let Some(realm) = self.try_realm_for(repo)? else {
             return Ok(None);
         };
         self.dialect_for_realm(realm)
@@ -709,7 +816,40 @@ impl World {
 
     /// The world as it goes into a run manifest: named, hashed, embedded.
     pub fn pin(&self, repo: Option<&Path>) -> Result<Value, WorldError> {
-        self.pin_of(repo.and_then(|repo| self.realm_for(repo)))
+        let realm = repo
+            .map(|repo| self.try_realm_for(repo))
+            .transpose()?
+            .flatten();
+        self.pin_of(realm)
+    }
+
+    /// [`World::pin`] consulting an optional active journal override (`--db`).
+    pub(crate) fn pin_at(
+        &self,
+        repo: Option<&Path>,
+        journal: Option<&Path>,
+    ) -> Result<Value, WorldError> {
+        let realm = repo
+            .map(|repo| self.try_realm_for_at(repo, journal))
+            .transpose()?
+            .flatten();
+        self.pin_of(realm)
+    }
+
+    /// [`World::pin`] consulting an explicit worktree-path lookup closure (such
+    /// as PostgreSQL `PgStore::worktree_by_path`; decision 0138 ruling 4).
+    pub(crate) fn pin_with(
+        &self,
+        repo: Option<&Path>,
+        journal_label: &str,
+        skip_hearth: Option<&Path>,
+        lookup: impl FnMut(&Path) -> Result<Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>,
+    ) -> Result<Value, WorldError> {
+        let realm = repo
+            .map(|repo| self.try_realm_for_with(repo, journal_label, skip_hearth, lookup))
+            .transpose()?
+            .flatten();
+        self.pin_of(realm)
     }
 
     /// [`World::pin`] with `realm` selected by name, never resolved from a
@@ -754,8 +894,25 @@ impl World {
     /// workspace data, not bundle data, so adopting either moves no
     /// bundle digest.
     pub fn pinned(&self, manifest: &Value, repo: Option<&Path>) -> Result<Value, WorldError> {
+        self.pinned_in(manifest, repo, None)
+    }
+
+    /// [`World::pinned`] consulting an optional active `store` (decision 0138 ruling 4).
+    pub(crate) fn pinned_in(
+        &self,
+        manifest: &Value,
+        repo: Option<&Path>,
+        store: Option<&brokkr_store::Store>,
+    ) -> Result<Value, WorldError> {
         let mut fields = manifest.as_object().cloned().unwrap_or_default();
-        fields.insert("realms".to_string(), self.pin(repo)?);
+        let realm = repo
+            .map(|repo| match store {
+                Some(store) => self.try_realm_for_in(repo, store),
+                None => self.try_realm_for(repo),
+            })
+            .transpose()?
+            .flatten();
+        fields.insert("realms".to_string(), self.pin_of(realm)?);
         // A SIBLING of `realms`, never nested inside it: the map is what
         // this world declared and the crossings are what it observed, and
         // the contract keeps two answers to two questions apart. Omitted

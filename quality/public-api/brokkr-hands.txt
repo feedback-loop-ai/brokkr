@@ -333,6 +333,7 @@ pub brokkr_hands::hands::GitFacts::identity: alloc::vec::Vec<(alloc::string::Str
 pub struct brokkr_hands::hands::Keyed
 impl brokkr_hands::hands::Keyed
 pub fn brokkr_hands::hands::Keyed::anchor(&self) -> core::result::Result<brokkr_hands::hands::Anchor, brokkr_hands::protected::Unprotected>
+pub fn brokkr_hands::hands::Keyed::home(&self) -> &std::path::Path
 pub fn brokkr_hands::hands::Keyed::key(&self) -> &brokkr_protocol::hands_data::state_key::StateKey
 pub fn brokkr_hands::hands::Keyed::new(&std::path::Path, brokkr_protocol::hands_data::state_key::StateKey) -> brokkr_hands::hands::Keyed
 pub fn brokkr_hands::hands::Keyed::of(&std::path::Path, &std::path::Path) -> brokkr_hands::hands::Keyed

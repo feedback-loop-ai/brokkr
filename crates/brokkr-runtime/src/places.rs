@@ -105,6 +105,28 @@ pub enum PlacesError {
         .root.display()
     )]
     NoPlace { cwd: PathBuf, root: PathBuf },
+    /// A dispatched run id that cannot safely name a single directory under
+    /// the journal's folder state (decision 0138 ruling 4).
+    #[error(
+        "run id '{run_id}' is not a safe directory name for dispatched run state (decision 0138 ruling 4)"
+    )]
+    UnsafeRunId { run_id: String },
+    /// The real journal lives inside the operated worktree and no external
+    /// state root (`XDG_STATE_HOME` or `HOME`) stands outside that tree
+    /// (decision 0138 ruling 4).
+    #[error(
+        "journal '{}' stands inside worktree '{}' and neither XDG_STATE_HOME nor HOME provides an external state directory outside the tree (decision 0138 ruling 4)",
+        journal.display(),
+        tree.display()
+    )]
+    DispatchedStateInsideTree { journal: PathBuf, tree: PathBuf },
+    /// A path exceeded maximum symlink depth (possible symlink cycle) during
+    /// canonical normalization (decision 0138 ruling 4).
+    #[error(
+        "path '{}' exceeds maximum symlink depth (possible symlink cycle)",
+        path.display()
+    )]
+    SymlinkCycle { path: PathBuf },
 }
 
 /// The refusal of the entry at `path`, which cannot be read.
@@ -691,8 +713,175 @@ fn marks(path: &Path) -> Result<bool, PlacesError> {
     }
 }
 
+/// Subdirectory under a journal's folder state holding per-run local state
+/// (`results`, `artifacts`, `secrets`) for dispatched runs (decision 0138 ruling 4).
+pub(crate) const DISPATCHED_RUNS: &str = "runs";
+
+/// Normalize `path` for canonical path comparison even when components do not
+/// exist yet: walks components left-to-right, resolving live and dangling
+/// symlinks before applying `..` (including after popped missing components),
+/// and fails closed with [`PlacesError::SymlinkCycle`] on symlink cycles.
+pub(crate) fn comparable_path(path: &Path) -> Result<PathBuf, PlacesError> {
+    brokkr_store::canonical_worktree_path(path).map_err(|_| PlacesError::SymlinkCycle {
+        path: path.to_path_buf(),
+    })
+}
+
+/// External Brokkr state directory from XDG/HOME: `$XDG_STATE_HOME/brokkr`,
+/// else `$HOME/.local/state/brokkr`. Relative env values are passed over per
+/// the XDG base directory specification.
+pub(crate) fn xdg_brokkr_state(
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    let absolute = |dir: Option<OsString>| dir.map(PathBuf::from).filter(|dir| dir.is_absolute());
+    let state_home = absolute(xdg_state)
+        .or_else(|| absolute(home).map(|home| home.join(".local").join("state")))?;
+    Some(state_home.join("brokkr"))
+}
+
+/// The journal's folder state directory: the canonical parent directory of
+/// `journal`, outside any managed worktree (decision 0138 ruling 4).
+pub(crate) fn journal_state_dir(journal: &Path) -> Result<PathBuf, PlacesError> {
+    let resolved = comparable_path(journal)?;
+    Ok(resolved.parent().unwrap_or(Path::new(".")).to_path_buf())
+}
+
+/// The `runs/` subdirectory standing beside `journal` after canonicalizing any
+/// symlinked journal path.
+pub(crate) fn journal_runs_dir(journal: &Path) -> Result<PathBuf, PlacesError> {
+    Ok(journal_state_dir(journal)?.join(DISPATCHED_RUNS))
+}
+
+/// Return `<base>/runs` (or `<base>/runs/<run_id>`) when its normalized path
+/// and parent `runs/` directory stand strictly outside `real_tree`.
+fn runs_outside_tree(
+    base: &Path,
+    run_id: Option<&str>,
+    real_tree: &Path,
+) -> Result<Option<PathBuf>, PlacesError> {
+    let real_base = comparable_path(base)?;
+    if real_base.starts_with(real_tree) {
+        return Ok(None);
+    }
+    let real_runs = comparable_path(&real_base.join(DISPATCHED_RUNS))?;
+    if real_runs.starts_with(real_tree) {
+        return Ok(None);
+    }
+    let Some(run_id) = run_id else {
+        return Ok(Some(real_runs));
+    };
+    let real_run = comparable_path(&real_runs.join(run_id))?;
+    Ok((!real_run.starts_with(real_tree)).then_some(real_run))
+}
+
+fn select_dispatched_path_in(
+    journal: &Path,
+    tree: &Path,
+    run_id: Option<&str>,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<PathBuf, PlacesError> {
+    let real_journal = comparable_path(journal)?;
+    let journal_dir = real_journal.parent().unwrap_or(Path::new("."));
+    let real_tree = comparable_path(tree)?;
+    if let Some(found) = runs_outside_tree(journal_dir, run_id, &real_tree)? {
+        return Ok(found);
+    }
+    if let Some(dir) = xdg_brokkr_state(xdg_state, home) {
+        if let Some(found) = runs_outside_tree(&dir, run_id, &real_tree)? {
+            return Ok(found);
+        }
+    }
+    Err(PlacesError::DispatchedStateInsideTree {
+        journal: real_journal,
+        tree: real_tree,
+    })
+}
+
+/// External parent directory holding dispatched per-run state directories
+/// (`<root>/runs`) strictly outside `tree`: beside `journal` after resolving
+/// symlinks when that directory stands outside `tree`, else under the external
+/// XDG/HOME state root (decision 0138 ruling 4).
+pub(crate) fn dispatched_runs_root_in(
+    journal: &Path,
+    tree: &Path,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<PathBuf, PlacesError> {
+    select_dispatched_path_in(journal, tree, None, xdg_state, home)
+}
+
+/// [`dispatched_runs_root_in`] reading `XDG_STATE_HOME` and `HOME` from the
+/// process environment.
+pub(crate) fn dispatched_runs_root(journal: &Path, tree: &Path) -> Result<PathBuf, PlacesError> {
+    dispatched_runs_root_in(
+        journal,
+        tree,
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+/// [`dispatched_run_local`] with explicit `XDG_STATE_HOME` / `HOME` values for
+/// hermetic tests.
+pub(crate) fn dispatched_run_local_in(
+    journal: &Path,
+    tree: &Path,
+    run_id: &str,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<PathBuf, PlacesError> {
+    if !crate::run_lock::safe(run_id) {
+        return Err(PlacesError::UnsafeRunId {
+            run_id: run_id.to_string(),
+        });
+    }
+    select_dispatched_path_in(journal, tree, Some(run_id), xdg_state, home)
+}
+
+/// Resolve a dispatched run's external per-run state directory strictly under
+/// the host's XDG/HOME state root (used when inspecting a backend without a
+/// local SQLite journal file).
+pub(crate) fn dispatched_run_local_xdg_in(
+    tree: &Path,
+    run_id: &str,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<Option<PathBuf>, PlacesError> {
+    if !crate::run_lock::safe(run_id) {
+        return Err(PlacesError::UnsafeRunId {
+            run_id: run_id.to_string(),
+        });
+    }
+    let real_tree = comparable_path(tree)?;
+    match xdg_brokkr_state(xdg_state, home) {
+        Some(dir) => runs_outside_tree(&dir, Some(run_id), &real_tree),
+        None => Ok(None),
+    }
+}
+
+/// A dispatched run's own local state directory (`results`, `artifacts`,
+/// `secrets`, and keyed `scratch` parent), placed outside `tree` — beside the
+/// canonical journal or under the external state root when the journal itself
+/// lives inside `tree` (decision 0138 ruling 4).
+pub fn dispatched_run_local(
+    journal: &Path,
+    tree: &Path,
+    run_id: &str,
+) -> Result<PathBuf, PlacesError> {
+    dispatched_run_local_in(
+        journal,
+        tree,
+        run_id,
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
 /// The directory a run's results, scratch and secrets stand in: the
-/// folder's `state/` when it was handed one, else `workdir/.forge`.
+/// folder's `state/` (or a dispatched run's external per-run folder state)
+/// when it was handed one, else `workdir/.forge`.
 pub fn run_local(state: Option<&Path>, workdir: &Path) -> PathBuf {
     state.map_or_else(|| workdir.join(LIBRARY_STATE), Path::to_path_buf)
 }

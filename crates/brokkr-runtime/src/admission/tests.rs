@@ -1075,7 +1075,7 @@ fn a_repository_retargeted_mid_judgement_is_judged_on_one_selection() {
     let in_b = launch.clone().repinned().unwrap().map.digest();
     let worlds = launch
         .held_and_now_with(|world, repo| {
-            let selected = world.realm_for(repo);
+            let selected = world.try_realm_for(repo);
             alias(ws.path(), "selected", "a");
             selected
         })

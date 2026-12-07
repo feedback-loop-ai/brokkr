@@ -46,11 +46,13 @@ mod floor;
 mod free;
 mod runs;
 mod shape;
+mod worktrees;
 
 pub use floor::{declared_routes, HostRoutes, RouteDecl};
 pub use free::free_bytes;
 pub use runs::{host_upgrade, runs_undeclared, Undeclared, CURRENT_HOST_SCHEMA};
 use shape::Integral;
+pub use worktrees::{declared_worktree_roots, HostWorktreeRoots};
 
 /// A host configuration, read whole: every key known, every ceiling at
 /// least one, and the cool-down bounds v2 may declare resolved through
@@ -67,6 +69,7 @@ pub(crate) struct HostConfig {
     /// `None` where the file declares no run ceiling: a v1, v2 or v3 file.
     pub(crate) runs: Option<NonZeroU32>,
     pub(crate) demand: demand::Demand,
+    pub(crate) worktrees: worktrees::Worktrees,
     /// `None` where the file declares no cool-downs (a v1 file, or a v2
     /// file without the block), so a rate-limit refusal parks.
     cooldowns: Option<Cooldowns>,
@@ -85,6 +88,8 @@ enum Schema {
     V4,
     #[serde(rename = "forge.host/v5")]
     V5,
+    #[serde(rename = "forge.host/v6")]
+    V6,
 }
 
 /// A host configuration as either version writes it, before the
@@ -103,6 +108,8 @@ struct WrittenHost {
     runs: Option<Ceiling>,
     #[serde(default, deserialize_with = "shape::present_object")]
     demand: Option<demand::WrittenDemand>,
+    #[serde(default, deserialize_with = "shape::present_object")]
+    worktrees: Option<worktrees::WrittenWorktrees>,
     #[serde(default, deserialize_with = "shape::present_object")]
     cooldowns: Option<WrittenCooldowns>,
     #[serde(default, deserialize_with = "shape::present_word")]
@@ -387,6 +394,7 @@ impl TryFrom<WrittenHost> for HostConfig {
             boxed_builds: demand::boxed(written.schema, written.boxed_builds)?,
             runs,
             demand: demand::read(written.schema, written.demand)?,
+            worktrees: worktrees::read(written.schema, written.worktrees)?,
             cooldowns,
         };
         if let Some(cooldowns) = &config.cooldowns {
@@ -418,7 +426,7 @@ fn schema_admits(written: &WrittenHost) -> Result<(), Problem> {
                 return Err(problem);
             }
         }
-        Schema::V3 | Schema::V4 | Schema::V5 => {
+        Schema::V3 | Schema::V4 | Schema::V5 | Schema::V6 => {
             if written.containment == Some(Containment::Required) {
                 return Err(Problem::ContainmentRequired);
             }
@@ -658,6 +666,9 @@ pub enum Problem {
     /// words (decision 0125 ruling 7).
     #[error(transparent)]
     Demand(#[from] demand::Problem),
+    /// A worktrees block in `forge.host/v6` (decision 0138 ruling 2).
+    #[error(transparent)]
+    Worktrees(#[from] worktrees::Problem),
     /// Decision 0080's `required`, which is not built yet (#472).
     #[error("containment required is decision 0080's, not built yet (#472)")]
     ContainmentRequired,
@@ -706,6 +717,7 @@ impl Problem {
             Problem::Floor(_) => "forge.host/v3",
             Problem::Runs(problem) => problem.contract(),
             Problem::Demand(problem) => problem.contract(),
+            Problem::Worktrees(problem) => problem.contract(),
         }
     }
 }

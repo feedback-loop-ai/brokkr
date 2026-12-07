@@ -42,7 +42,12 @@ pub fn brokkr_store_pg::PgConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 pub struct brokkr_store_pg::PgCoordinationStore
 impl brokkr_store_pg::PgCoordinationStore
 pub fn brokkr_store_pg::PgCoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::list_worktrees(&self) -> core::result::Result<alloc::vec::Vec<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::record_worktree_at(&self, &brokkr_store::worktrees::NewTreeRecord<'_>, &str) -> core::result::Result<brokkr_store::worktrees::TreeRecord, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::set_worktree_state(&self, &str, &brokkr_core::worktree::TreeKey, brokkr_core::worktree::TreeState) -> core::result::Result<brokkr_store::worktrees::TreeRecord, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::sync_cooldowns_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::worktree(&self, &str, &brokkr_core::worktree::TreeKey) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::worktree_by_path(&self, &std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
 impl brokkr_store_pg::PgCoordinationStore
 pub fn brokkr_store_pg::PgCoordinationStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store_pg::PgCoordinationStore
@@ -89,7 +94,12 @@ pub fn brokkr_store_pg::PgRow::get_str(&self, usize) -> core::result::Result<&st
 pub struct brokkr_store_pg::PgStore
 impl brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::list_worktrees(&self) -> core::result::Result<alloc::vec::Vec<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::record_worktree_at(&self, &brokkr_store::worktrees::NewTreeRecord<'_>, &str) -> core::result::Result<brokkr_store::worktrees::TreeRecord, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::set_worktree_state(&self, &str, &brokkr_core::worktree::TreeKey, brokkr_core::worktree::TreeState) -> core::result::Result<brokkr_store::worktrees::TreeRecord, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::sync_cooldowns_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::worktree(&self, &str, &brokkr_core::worktree::TreeKey) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::worktree_by_path(&self, &std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>
 impl brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 pub fn brokkr_store_pg::PgStore::connect_read_only(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>

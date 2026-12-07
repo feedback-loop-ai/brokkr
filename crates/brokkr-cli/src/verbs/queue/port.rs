@@ -141,21 +141,38 @@ impl Coordination {
         }
     }
 
-    /// Queue `entry` at `now`, creating the store's `queue.db` where an
-    /// `fs:` store has none yet.
-    pub(super) fn enqueue(
+    /// Build the queued entry payload — consulting PostgreSQL's
+    /// `worktree_by_path` when targeting a PostgreSQL coordination store
+    /// (decision 0138 ruling 4) — and enqueue it at `now`.
+    pub(super) fn enqueue_built(
         &self,
-        entry: &NewEntry<'_>,
+        priority: i64,
+        waits: &[brokkr_store::Wait],
         now: &str,
-    ) -> Result<EntryId, PortReadError> {
+        build: impl FnOnce(Option<(&PgStore, &str)>) -> Result<String>,
+    ) -> Result<EntryId> {
         match self {
             Self::Fs(paths) => {
+                let payload = build(None)?;
+                let entry = NewEntry {
+                    payload: &payload,
+                    priority,
+                    waits,
+                };
                 may_hold_a_queue(paths)?;
                 let queue = SqliteCoordinationStore::open(&paths.queue)?;
-                Ok(queue.enqueue(entry, now)?)
+                Ok(queue.enqueue(&entry, now)?)
             }
             Self::Postgres(cfg) => {
-                with_pg(cfg, PgStore::connect, |store| store.enqueue(entry, now))
+                let target = pg_label(cfg);
+                let store = connect_pg(cfg, PgStore::connect)?;
+                let payload = build(Some((&store, target.as_str())))?;
+                let entry = NewEntry {
+                    payload: &payload,
+                    priority,
+                    waits,
+                };
+                Ok(store.enqueue(&entry, now).map_err(pg_store_err(cfg))?)
             }
         }
     }
@@ -184,6 +201,13 @@ impl Coordination {
     }
 }
 
+fn pg_store_err(cfg: &PgConfig) -> impl FnOnce(StoreError) -> PortReadError + '_ {
+    move |source| PortReadError::PostgresStore {
+        target: pg_label(cfg),
+        source,
+    }
+}
+
 /// Connect to `cfg` and `act`, naming the target by its redacted URL in
 /// every refusal, never by its password.
 fn with_pg<T>(
@@ -192,8 +216,5 @@ fn with_pg<T>(
     act: impl FnOnce(&PgStore) -> Result<T, StoreError>,
 ) -> Result<T, PortReadError> {
     let store = connect_pg(cfg, connect)?;
-    act(&store).map_err(|source| PortReadError::PostgresStore {
-        target: pg_label(cfg),
-        source,
-    })
+    act(&store).map_err(pg_store_err(cfg))
 }

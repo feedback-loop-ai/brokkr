@@ -1682,9 +1682,9 @@ fn host_upgrade_changes_only_the_schema_token_and_loads_all_legacy_values() {
             .replace('\n', "\r\n");
         let path = Path::new("host.json");
         let upgrade = host_upgrade(path, &source).unwrap().unwrap();
-        assert_eq!(upgrade, source.replace(&old, r#""forge.host/v5""#));
+        assert_eq!(upgrade, source.replace(&old, r#""forge.host/v6""#));
         let mut unchanged = loaded(&source);
-        unchanged.schema = Schema::V5;
+        unchanged.schema = Schema::V6;
         assert_eq!(loaded(&upgrade), unchanged);
         assert_eq!(host_upgrade(path, &upgrade).unwrap(), None);
     }

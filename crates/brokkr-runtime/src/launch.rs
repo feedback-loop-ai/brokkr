@@ -31,10 +31,12 @@ use crate::{Bundle, Engine, EngineError};
 mod admit;
 mod queued;
 mod secrets;
+mod state;
 
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
 pub use secrets::{started_secrets_store, JsonKind, SecretsPinError, StartedSecretsStore};
+pub use state::{dispatched_run_state, RunStateSource};
 
 /// What every launch is asked with.
 #[derive(Debug, Clone)]
@@ -342,6 +344,22 @@ pub fn start(
     start_with_host(request, run, notice, crate::places::host_secrets_here())
 }
 
+/// Select the run-local state directory and optional preassigned run id for a
+/// new launch: dispatched runs get an external per-run state directory strictly
+/// outside the operated tree (decision 0138 ruling 4).
+fn start_state(
+    request: &LaunchRequest,
+    run: &NewRun,
+) -> Result<(Option<PathBuf>, Option<String>), LaunchError> {
+    if run.claim.is_some() {
+        let run_id = crate::engine::start::run_id_for(&run.feature);
+        let run_dir =
+            crate::places::dispatched_run_local(&request.journal, request.operated(), &run_id)?;
+        return Ok((Some(run_dir), Some(run_id)));
+    }
+    Ok((state_of(&request.workspace)?, None))
+}
+
 /// [`start`], with the host secrets store place passed explicitly instead of
 /// reading `XDG_CONFIG_HOME` / `HOME` from the process environment (#1461 M7).
 pub fn start_with_host(
@@ -351,9 +369,12 @@ pub fn start_with_host(
     host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
-    let state = state_of(&request.workspace)?;
+    let (state, preassigned_run_id) = start_state(&request, &run)?;
     let bundle = admit_new(&request, run.map.world())?;
     let envelope = admit::admit_entry_and_dispatch(&run, &bundle, notice)?;
+    if let Some(run_dir) = state.as_deref().filter(|_| run.claim.is_some()) {
+        drop(std::fs::create_dir_all(run_dir));
+    }
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let store = Store::open(&request.journal)?;
     let entry = run
@@ -378,7 +399,7 @@ pub fn start_with_host(
             feature,
             repo,
             begun,
-            (run.claim, Some(resolved.pin.as_str())),
+            (run.claim, Some(resolved.pin.as_str()), preassigned_run_id),
         )?,
     };
     Ok(finish_launch(engine, state, resolved))
@@ -429,6 +450,18 @@ fn resumed_with(
     resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
+    let state = match dispatched_run_state(
+        RunStateSource::Sqlite(&store),
+        run,
+        request.repo.as_deref(),
+        &request.workspace,
+    )? {
+        Some(run_dir) => {
+            drop(std::fs::create_dir_all(&run_dir));
+            Some(run_dir)
+        }
+        None => state,
+    };
     let dir = request.bundle.resolve()?;
     let repo = request.repo.as_deref().unwrap_or(&request.workspace);
     let leaf = (dir.as_path(), request.shelf.as_deref());
@@ -503,7 +536,7 @@ pub fn rerun(
         &feature,
         request.repo,
         (world, None),
-        (None, Some(resolved.pin.as_str())),
+        (None, Some(resolved.pin.as_str()), None),
     )?;
     Ok(finish_launch(engine, state, resolved))
 }
@@ -570,11 +603,11 @@ fn admit_new(request: &LaunchRequest, world: Option<&World>) -> Result<Bundle, L
     fence_crossings(world, &request.workspace)?;
     let dir = request.bundle.resolve()?;
     let leaf = (dir.as_path(), request.shelf.as_deref());
-    let bundle = compile_on_with_crew(
+    let bundle = compile_on_with_crew_at(
         &request.workspace,
         leaf,
         world,
-        request.operated(),
+        (request.operated(), Some(request.journal.as_path())),
         request.crew.as_ref(),
     )?;
     refuse_unboxable(&bundle, &request.host_path)?;
@@ -641,7 +674,22 @@ pub fn compile_on_with_crew(
     repo: &Path,
     crew: Option<&crate::bundle::CrewRequest>,
 ) -> Result<Bundle, LaunchError> {
-    let realm = world.and_then(|world| world.realm_for(repo));
+    compile_on_with_crew_at(workspace, leaf, world, (repo, None), crew)
+}
+
+/// [`compile_on_with_crew`] consulting an optional active journal override
+/// (`--db`) during realm lookup (decision 0138 ruling 4).
+pub(crate) fn compile_on_with_crew_at(
+    workspace: &Path,
+    leaf: (&Path, Option<&Path>),
+    world: Option<&World>,
+    (repo, journal): (&Path, Option<&Path>),
+    crew: Option<&crate::bundle::CrewRequest>,
+) -> Result<Bundle, LaunchError> {
+    let realm = world
+        .map(|world| world.try_realm_for_at(repo, journal))
+        .transpose()?
+        .flatten();
     let name = realm.map_or(UNMAPPED, |realm| realm.name.as_str());
     compile_in_realm(workspace, leaf, world, realm, name, (repo, crew))
 }

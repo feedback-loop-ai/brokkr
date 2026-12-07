@@ -661,7 +661,7 @@ fn a_bundle_moved_between_the_pass_and_the_start_is_reclaimed_uncounted() {
     fixture.queue_bundle("bundle");
     let before = fixture
         .launch_in("bundle")
-        .compiled()
+        .compiled(None)
         .unwrap()
         .manifest_digest();
     let dispatcher = take_dispatch(&mut fixture.store).unwrap().unwrap();
@@ -681,7 +681,7 @@ fn a_bundle_moved_between_the_pass_and_the_start_is_reclaimed_uncounted() {
     let passed = run_pass(&mut fixture.store, &dispatcher, &file, seams).unwrap();
     let after = fixture
         .launch_in("bundle")
-        .compiled()
+        .compiled(None)
         .unwrap()
         .manifest_digest();
     assert_ne!(before, after, "the edit moves the manifest digest");

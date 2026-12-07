@@ -15,8 +15,8 @@ use crate::{coordination, event_log, projection, schema};
 /// serializing concurrent empty-database migrations.
 const MIGRATE_LOCK_KEY: i64 = 0x6272_6f6b_6d69_6772;
 const ACQUIRE_MIGRATE_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
-const LOCK_ALL_TABLES_SQL: &str = "LOCK TABLE brokkr_runs, brokkr_events,     brokkr_projected_runs, brokkr_projected_events,     brokkr_queue_entries, brokkr_queue_waits, brokkr_provider_cooldowns     IN EXCLUSIVE MODE";
-const EMPTINESS_PROBES: [&str; 7] = [
+const LOCK_ALL_TABLES_SQL: &str = "LOCK TABLE brokkr_runs, brokkr_events,     brokkr_projected_runs, brokkr_projected_events,     brokkr_queue_entries, brokkr_queue_waits, brokkr_provider_cooldowns, brokkr_worktrees     IN EXCLUSIVE MODE";
+const EMPTINESS_PROBES: [&str; 8] = [
     "SELECT 1 FROM brokkr_runs LIMIT 1",
     "SELECT 1 FROM brokkr_events LIMIT 1",
     "SELECT 1 FROM brokkr_projected_runs LIMIT 1",
@@ -24,6 +24,7 @@ const EMPTINESS_PROBES: [&str; 7] = [
     "SELECT 1 FROM brokkr_queue_entries LIMIT 1",
     "SELECT 1 FROM brokkr_queue_waits LIMIT 1",
     "SELECT 1 FROM brokkr_provider_cooldowns LIMIT 1",
+    "SELECT 1 FROM brokkr_worktrees LIMIT 1",
 ];
 
 /// One validated source run to import into an empty PostgreSQL database.

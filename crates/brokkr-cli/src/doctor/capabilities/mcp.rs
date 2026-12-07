@@ -37,8 +37,12 @@ impl Minimum {
         match (given, surveyed) {
             (true, Ok(survey)) => Minimum::Bundle(survey.minimum),
             (false, Ok(survey)) => Minimum::Default(survey.minimum),
-            (_, Err(problem)) => Minimum::Unread(bounded_line(&problem.to_string())),
+            (_, Err(problem)) => Minimum::unread(&problem.to_string()),
         }
+    }
+
+    pub(super) fn unread(reason: &str) -> Minimum {
+        Minimum::Unread(bounded_line(reason))
     }
 }
 

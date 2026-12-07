@@ -90,7 +90,7 @@ pub(super) fn report(
 /// own line.
 fn named_refusal<'r>(seats: Seats<'_>, run_refused: Option<&'r str>) -> Option<&'r str> {
     match seats {
-        Seats::MapUnread(_) => None,
+        Seats::MapUnread(_) | Seats::LookupUnread(_) => None,
         Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile => run_refused,
     }
 }
@@ -199,7 +199,7 @@ fn refused_note(
     match seats {
         Seats::Declared(_) => undelivered_note(route, variable, withheld),
         Seats::NoBundleGiven | Seats::BundleDidNotCompile => unchecked_candidates(seats),
-        Seats::MapUnread(_) => None,
+        Seats::MapUnread(_) | Seats::LookupUnread(_) => None,
     }
 }
 
@@ -228,11 +228,9 @@ fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<Held> {
 /// the realms map cannot be read either, the unread map's words follow, as a
 /// placed store's lines carry them ([`report_map_unread`]).
 fn unplaced_cause(unplaced: &str, seats: Seats<'_>) -> String {
-    match seats {
-        Seats::MapUnread(unread) => format!("{unplaced}; the realms map cannot be read: {unread}"),
-        Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
-            unplaced.to_string()
-        }
+    match seats.unread() {
+        Some((label, unread)) => format!("{unplaced}; {label}: {unread}"),
+        None => unplaced.to_string(),
     }
 }
 
@@ -350,7 +348,15 @@ fn report_route(
             (route, variable),
             secrets_store,
             stored,
-            unread,
+            (seats, "the realms map cannot be read", unread),
+            ambient,
+        ),
+        Seats::LookupUnread(unread) => report_map_unread(
+            report,
+            (route, variable),
+            secrets_store,
+            stored,
+            (seats, "worktree realm lookup failed", unread),
             ambient,
         ),
     }
@@ -373,16 +379,16 @@ fn report_map_unread(
     (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
     stored: Stored<'_>,
-    unread: &str,
+    (seats, label, unread): (Seats<'_>, &str, &str),
     ambient: fn(&str) -> bool,
 ) {
     let held = holding(secrets_store, stored);
-    let because = format!("the realms map cannot be read: {unread}; {held}");
+    let because = format!("{label}: {unread}; {held}");
     let checked = ambient_checked(
         route,
         variable,
         &secrets_store.path,
-        Seats::MapUnread(unread),
+        seats,
         RouteAmbient::default(),
     );
     report_unproven(report, (route, variable), &because, &checked, ambient);

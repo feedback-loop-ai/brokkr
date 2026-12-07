@@ -28,30 +28,49 @@ use crate::{render, watch_loop, write_frame};
 /// run read whole shows; `r2`'s view whole, its checkpoints made from the
 /// events its opening kept, shows the seat's checkpoint, which the seat's
 /// pages, read through the index, miss.
-fn keyed_off_its_trail(db: &Path) {
-    running_store(db, "r1");
-    let mut store = Store::open(db).unwrap();
-    let manifest = json!({"files": {}, "engine": "0.12.0"});
+fn seed_capability_call(
+    store: &mut Store,
+    run_id: &str,
+    manifest: serde_json::Value,
+    checkpoint: serde_json::Value,
+) {
     store
-        .create_run("r2", "feature", "test", &manifest)
+        .create_run(run_id, "feature", "test", &manifest)
         .unwrap();
     let attempt = json!({"effect_id": "e", "attempt_id": "a"});
     let mut checkpointed = attempt.clone();
-    checkpointed["checkpoint"] = json!({"step": "seat-turn", "turn": 1, "tool": "WebSearch",
-        "capability": "web-search", "dialect": "claude-native-search", "call_id": "c1",
-        "call_state": "observed"});
-    let started = json!({"feature": "feature", "manifest": manifest});
-    let asked = json!({"effect_id": "e", "seat": "s", "phase": "work"});
+    checkpointed["checkpoint"] = checkpoint;
     let seat = [
-        (EventType::RunStarted, started),
+        (
+            EventType::RunStarted,
+            json!({"feature": "feature", "manifest": manifest}),
+        ),
         (EventType::PhaseEntered, json!({"phase": "work"})),
-        (EventType::EffectRequested, asked),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e", "seat": "s", "phase": "work"}),
+        ),
         (EventType::EffectStarted, attempt),
         (EventType::EffectCheckpointed, checkpointed),
     ];
     for (kind, payload) in seat {
-        store.append_next("r2", kind, payload, None, None).unwrap();
+        store
+            .append_next(run_id, kind, payload, None, None)
+            .unwrap();
     }
+}
+
+fn keyed_off_its_trail(db: &Path) {
+    running_store(db, "r1");
+    let mut store = Store::open(db).unwrap();
+    seed_capability_call(
+        &mut store,
+        "r2",
+        json!({"files": {}, "engine": "0.12.0"}),
+        json!({"step": "seat-turn", "turn": 1, "tool": "WebSearch",
+            "capability": "web-search", "dialect": "claude-native-search", "call_id": "c1",
+            "call_state": "observed"}),
+    );
     drop(store);
     drop(Store::open(db).unwrap());
     let journal = rusqlite::Connection::open(db).unwrap();
@@ -697,4 +716,239 @@ fn inspects_verdict_block_reads_no_row_past_its_frames_head() {
     assert_eq!(verdicts, judged_line("early"));
     let journaled = Store::open(&db).unwrap().load("r1").unwrap();
     assert_eq!(journaled.last().unwrap().payload, judged("late"));
+}
+
+/// Decision 0138 ruling 4: `inspect --capability-call` for a dispatched run
+/// reads retained response artifacts from the run's external per-run state
+/// directory even after the managed worktree has been removed on disk, while
+/// pre-upgrade dispatched runs without an external directory fall back to
+/// `folder::run_local(repo)`.
+fn write_retained_artifact(run_local: &Path, sha: &str, body: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let artifacts = brokkr_runtime::engine::artifacts::artifact_root(run_local);
+    let digests = artifacts.join("sha256");
+    std::fs::create_dir_all(&digests).unwrap();
+    for dir in [&artifacts, &digests] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(digests.join(sha), body).unwrap();
+}
+
+fn ok_artifact_payload() -> (&'static [u8], String) {
+    (
+        br#"{"ok":true}"#,
+        brokkr_core::canonical::sha256_hex(&json!({"ok": true})),
+    )
+}
+
+#[test]
+fn inspect_capability_call_reads_dispatched_external_state_after_tree_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let hearth = dir.path().join("hearth");
+    let tree = dir.path().join("managed/alpha/WO-9");
+    let legacy_repo = dir.path().join("legacy-repo");
+    for d in [&hearth, &tree, &legacy_repo] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let db = hearth.join("forge.db");
+    let (body, sha_real) = ok_artifact_payload();
+
+    let mut store = Store::open(&db).unwrap();
+    let seed_call = |store: &mut Store, run_id: &str, digest: &str| {
+        seed_capability_call(
+            store,
+            run_id,
+            json!({"files": {}, "engine": "0.17.0", "queue_entry": {"entry": 1, "claim": 1}}),
+            json!({
+                "step": "seat-turn",
+                "turn": 1,
+                "tool": "WebSearch",
+                "capability": "web-search",
+                "dialect": "claude-native-search",
+                "call_id": "c-ext",
+                "call_state": "succeeded",
+                "response_sha256": digest
+            }),
+        );
+    };
+
+    // 1. Dispatched run with retained artifact in external per-run state; remove tree on disk.
+    seed_call(&mut store, "disp-1", &sha_real);
+    let external = brokkr_runtime::places::dispatched_run_local(&db, &tree, "disp-1").unwrap();
+    write_retained_artifact(&external, &sha_real, body);
+    std::fs::remove_dir_all(&tree).unwrap();
+    assert!(!tree.exists());
+
+    let mut args = inspect_args(&db, "disp-1", true, Some("c-ext"));
+    args.repo = Some(tree.clone());
+    let mut out = Vec::new();
+    super::inspect_with(&hearth, args, &mut out, &viewed).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains(r#""response":{"ok":true}"#), "{rendered}");
+
+    // 2. Pre-upgrade dispatched run (no external runs/<run> dir) falls back to legacy folder::run_local(repo).
+    seed_call(&mut store, "disp-legacy", &sha_real);
+    write_retained_artifact(&legacy_repo.join(".forge"), &sha_real, body);
+    // Mark legacy_repo as a recipe library so folder::run_local resolves <repo>/.forge.
+    std::fs::create_dir_all(legacy_repo.join("recipes")).unwrap();
+    std::fs::create_dir_all(legacy_repo.join("adapters")).unwrap();
+    std::fs::create_dir_all(legacy_repo.join("agents")).unwrap();
+
+    let mut legacy_args = inspect_args(&db, "disp-legacy", true, Some("c-ext"));
+    legacy_args.repo = Some(legacy_repo.clone());
+    let mut legacy_out = Vec::new();
+    super::inspect_with(&legacy_repo, legacy_args, &mut legacy_out, &viewed).unwrap();
+    let legacy_rendered = String::from_utf8(legacy_out).unwrap();
+    assert!(
+        legacy_rendered.contains(r#""response":{"ok":true}"#),
+        "{legacy_rendered}"
+    );
+}
+
+#[test]
+fn call_run_local_falls_back_for_direct_runs_and_port_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    for d in ["recipes", "adapters", "agents", ".forge"] {
+        std::fs::create_dir_all(repo.join(d)).unwrap();
+    }
+    let db = dir.path().join("forge.db");
+    let mut store = Store::open(&db).unwrap();
+    store
+        .create_run("direct-1", "feature", "test", &json!({"files": {}}))
+        .unwrap();
+    let expected = crate::folder::run_local(&repo).unwrap();
+    let sqlite =
+        super::LoadedInspect::Sqlite(Box::new((store, crate::run_pages::Rows::Whole(Vec::new()))));
+    assert_eq!(
+        super::call_run_local(&repo, Some(&repo), "direct-1", &sqlite).unwrap(),
+        expected
+    );
+    let port = super::LoadedInspect::Port(Vec::new());
+    assert_eq!(
+        super::call_run_local(&repo, Some(&repo), "direct-1", &port).unwrap(),
+        expected
+    );
+
+    // Pinned external dir that does not exist on disk also falls back to folder::run_local.
+    let missing_pin = dir.path().join("missing-state/runs/disp-gone/secrets.env");
+    let gone_ev = brokkr_core::EventEnvelope {
+        event_schema_version: 1,
+        event_id: "ev-gone".into(),
+        run_id: "disp-gone".into(),
+        seq: 1,
+        recorded_at: "2026-12-06T00:00:00Z".into(),
+        event_type: brokkr_core::EventType::RunStarted,
+        causation_id: None,
+        correlation_id: "disp-gone".into(),
+        attempt_id: None,
+        payload: json!({
+            "feature": "f",
+            "manifest": {"queue_entry": {"entry": 1, "claim": 1}},
+            "secrets_store": missing_pin.to_str().unwrap(),
+        }),
+        previous_hash: String::new(),
+        event_hash: "h".into(),
+    };
+    let gone_port = super::LoadedInspect::Port(vec![gone_ev]);
+    assert_eq!(
+        super::call_run_local(&repo, Some(&repo), "disp-gone", &gone_port).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn inspect_capability_call_from_parent_cwd_without_repo_uses_recorded_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let tree = work.join("tree");
+    let dot_forge = work.join(".forge");
+    for d in [&tree, &dot_forge] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let db = dot_forge.join("forge.db");
+    let (body, sha_real) = ok_artifact_payload();
+
+    let mut store = Store::open(&db).unwrap();
+    // Record the queued entry whose checkout was `/work/tree` (distinct from cwd `/work`).
+    let queued = brokkr_runtime::launch::QueuedLaunch {
+        encoding: brokkr_runtime::launch::Encoding::V1,
+        workspace: work.clone(),
+        bundle: brokkr_runtime::launch::BundleSource::Dir(work.join("bundle")),
+        repo: Some(tree.clone()),
+        secrets: None,
+        feature: "parent-cwd-test".into(),
+        map: brokkr_runtime::launch::MapSource::Unmapped,
+        dispatch: None,
+        crew: None,
+        base: None,
+    };
+    let payload = queued.encode().unwrap();
+    let entry_id = store
+        .queue_add(
+            brokkr_store::NewEntry {
+                payload: &payload,
+                priority: 0,
+                waits: &[],
+            },
+            brokkr_store::Attribution {
+                operator: "tester",
+                reason: "item 6",
+            },
+        )
+        .unwrap();
+
+    seed_capability_call(
+        &mut store,
+        "disp-parent",
+        json!({"files": {}, "engine": "0.17.0", "queue_entry": {"entry": entry_id.0, "claim": 1}}),
+        json!({
+            "step": "seat-turn",
+            "turn": 1,
+            "tool": "WebSearch",
+            "capability": "web-search",
+            "dialect": "claude-native-search",
+            "call_id": "c-parent",
+            "call_state": "succeeded",
+            "response_sha256": sha_real
+        }),
+    );
+
+    // Since journal is `/work/.forge/forge.db` and checkout was `/work/tree`, external run state
+    // lives beside the journal at `/work/.forge/runs/disp-parent`!
+    let external = brokkr_runtime::places::dispatched_run_local(&db, &tree, "disp-parent").unwrap();
+    assert_eq!(
+        external,
+        dot_forge.canonicalize().unwrap().join("runs/disp-parent")
+    );
+    write_retained_artifact(&external, &sha_real, body);
+
+    // Invoke `inspect --capability-call` from cwd `/work` WITHOUT `--repo`!
+    let args = inspect_args(&db, "disp-parent", true, Some("c-parent"));
+    assert!(args.repo.is_none());
+    let mut out = Vec::new();
+    super::inspect_with(&work, args, &mut out, &viewed).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains(r#""response":{"ok":true}"#), "{rendered}");
+
+    // Also verify call_run_local resolves LoadedInspect::Port from parent `/work`
+    // WITHOUT passing `/work/tree` explicitly, reading recorded checkout metadata.
+    let events = store.load("disp-parent").unwrap();
+    let mut port_ev = events[0].clone();
+    port_ev.payload["secrets_store"] = json!(external.join("secrets.env").to_str().unwrap());
+    port_ev.payload["checkout"] = json!(tree.to_str().unwrap());
+    let port = super::LoadedInspect::Port(vec![port_ev.clone()]);
+    assert_eq!(
+        super::call_run_local(&work, None, "disp-parent", &port).unwrap(),
+        external
+    );
+
+    // Legacy pre-upgrade unmapped port run lacking `checkout` still resolves its
+    // `<journal_dir>/runs/<run>/secrets.env` pin when `--repo` was not passed.
+    port_ev.payload.as_object_mut().unwrap().remove("checkout");
+    let legacy_port = super::LoadedInspect::Port(vec![port_ev]);
+    assert_eq!(
+        super::call_run_local(&work, None, "disp-parent", &legacy_port).unwrap(),
+        external
+    );
 }

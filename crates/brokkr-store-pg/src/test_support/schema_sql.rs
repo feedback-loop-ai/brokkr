@@ -6,7 +6,7 @@ fn mock_table_spec(table: &str) -> Option<&'static crate::schema::TableSpec> {
     }
     crate::schema::SchemaKind::ALL
         .into_iter()
-        .flat_map(|kind| kind.tables().iter())
+        .flat_map(|kind| kind.tables().iter().chain(kind.additive_tables().iter()))
         .find(|spec| spec.name == table)
 }
 
@@ -126,6 +126,9 @@ pub(super) fn exec_schema(
 }
 
 fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
+    if db.omit_tables.contains(table) {
+        return Ok((Vec::new(), "SELECT".into()));
+    }
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
     let rows = cols
         .iter()

@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::{
     Damage, ImportError, ManifestRefusal, OrderRefusal, QueueRefusal, SeatRecordError,
-    SeatTreeRefusal, DATABASE_SCHEMA, RUN_ID_MAX,
+    SeatTreeRefusal, WorktreeRefusal, DATABASE_SCHEMA, RUN_ID_MAX,
 };
 
 #[derive(Debug, Error)]
@@ -82,6 +82,9 @@ pub enum StoreError {
     /// A work-order read or operator command refused (decision 0116).
     #[error(transparent)]
     Orders(#[from] OrderRefusal),
+    /// A worktree-record read or write refused (decision 0138 ruling 1).
+    #[error(transparent)]
+    Worktree(#[from] WorktreeRefusal),
     /// A seat-tree append or repair refused (decision 0104 ruling 6).
     #[error(transparent)]
     SeatTree(#[from] SeatTreeRefusal),

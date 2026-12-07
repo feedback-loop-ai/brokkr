@@ -11,7 +11,7 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 65] = [
+const FROZEN: [(&str, &str); 66] = [
     // Decision 0006's 2026-10-11 addendum (#434; proposed decision 0140) adds
     // `driver-replay.v1`, `effect-replay.v1`, and `run-manifest.v15` beside v14.
     (
@@ -236,6 +236,12 @@ const FROZEN: [(&str, &str); 65] = [
     (
         "contracts/host.v5.schema.json",
         "63a2028865e4253774fdd843c3428c1ac842b19cfc496106a6686686f19ffeec",
+    ),
+    // Decision 0138 ruling 2 mints `forge.host/v6` (optional per-realm
+    // worktree roots), beside v5 and pinned from birth.
+    (
+        "contracts/host.v6.schema.json",
+        "34690f42c633c41e6a37e5b13a37057820ca0c43736dbb1e7db0116d23b09e36",
     ),
     // Decision 0103 ruling 2(a) mints the provider-wait extension beside
     // the frozen event vocabulary; its bytes are pinned from birth. Fix

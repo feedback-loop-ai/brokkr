@@ -1781,6 +1781,57 @@ pub fn brokkr_core::work_order::WorkOrderId::from_str(&str) -> core::result::Res
 impl serde_core::ser::Serialize for brokkr_core::work_order::WorkOrderId
 pub fn brokkr_core::work_order::WorkOrderId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 pub fn brokkr_core::work_order::text_digest(&str) -> alloc::string::String
+pub mod brokkr_core::worktree
+pub enum brokkr_core::worktree::TreeKey
+pub brokkr_core::worktree::TreeKey::Entry(brokkr_core::worktree::TreeEntryId)
+pub brokkr_core::worktree::TreeKey::WorkOrder(brokkr_core::work_order::WorkOrderId)
+impl brokkr_core::worktree::TreeKey
+pub fn brokkr_core::worktree::TreeKey::branch(&self) -> alloc::string::String
+pub fn brokkr_core::worktree::TreeKey::entry(i64) -> core::result::Result<Self, brokkr_core::worktree::TreeKeyError>
+pub fn brokkr_core::worktree::TreeKey::for_entry(core::option::Option<&brokkr_core::work_order::WorkOrderId>, i64) -> core::result::Result<Self, brokkr_core::worktree::TreeKeyError>
+pub fn brokkr_core::worktree::TreeKey::work_order(brokkr_core::work_order::WorkOrderId) -> Self
+impl core::fmt::Display for brokkr_core::worktree::TreeKey
+pub fn brokkr_core::worktree::TreeKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for brokkr_core::worktree::TreeKey
+pub type brokkr_core::worktree::TreeKey::Err = brokkr_core::worktree::TreeKeyError
+pub fn brokkr_core::worktree::TreeKey::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for brokkr_core::worktree::TreeKey
+pub fn brokkr_core::worktree::TreeKey::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_core::worktree::TreeKey
+pub fn brokkr_core::worktree::TreeKey::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum brokkr_core::worktree::TreeKeyError
+pub brokkr_core::worktree::TreeKeyError::InvalidKey(alloc::string::String)
+pub brokkr_core::worktree::TreeKeyError::NonPositiveEntry(i64)
+pub enum brokkr_core::worktree::TreeState
+pub brokkr_core::worktree::TreeState::Active
+pub brokkr_core::worktree::TreeState::Removed
+impl brokkr_core::worktree::TreeState
+pub const brokkr_core::worktree::TreeState::ALL: [brokkr_core::worktree::TreeState; 2]
+pub fn brokkr_core::worktree::TreeState::from_word(&str) -> core::option::Option<Self>
+pub const fn brokkr_core::worktree::TreeState::word(self) -> &'static str
+impl core::fmt::Display for brokkr_core::worktree::TreeState
+pub fn brokkr_core::worktree::TreeState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_core::worktree::CommitOid(_)
+impl brokkr_core::worktree::CommitOid
+pub fn brokkr_core::worktree::CommitOid::as_str(&self) -> &str
+pub fn brokkr_core::worktree::CommitOid::parse(&str) -> core::result::Result<Self, brokkr_core::worktree::CommitOidError>
+impl core::fmt::Display for brokkr_core::worktree::CommitOid
+pub fn brokkr_core::worktree::CommitOid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for brokkr_core::worktree::CommitOid
+pub type brokkr_core::worktree::CommitOid::Err = brokkr_core::worktree::CommitOidError
+pub fn brokkr_core::worktree::CommitOid::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for brokkr_core::worktree::CommitOid
+pub fn brokkr_core::worktree::CommitOid::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_core::worktree::CommitOid
+pub fn brokkr_core::worktree::CommitOid::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_core::worktree::CommitOidError(pub alloc::string::String)
+pub struct brokkr_core::worktree::TreeEntryId(_)
+impl brokkr_core::worktree::TreeEntryId
+pub const fn brokkr_core::worktree::TreeEntryId::get(self) -> u64
+pub fn brokkr_core::worktree::TreeEntryId::new(i64) -> core::result::Result<Self, brokkr_core::worktree::TreeKeyError>
+impl core::fmt::Display for brokkr_core::worktree::TreeEntryId
+pub fn brokkr_core::worktree::TreeEntryId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub const brokkr_core::worktree::BRANCH_PREFIX: &str
 pub enum brokkr_core::CauseRead
 pub brokkr_core::CauseRead::Refused(alloc::string::String)
 pub brokkr_core::CauseRead::Stated(brokkr_core::park::ParkCause)

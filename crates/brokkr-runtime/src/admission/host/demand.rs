@@ -88,7 +88,7 @@ impl Problem {
 /// which must write none.
 pub(super) fn read(schema: Schema, written: Option<WrittenDemand>) -> Result<Demand, Problem> {
     let written = match (schema, written) {
-        (Schema::V5, written) => written.unwrap_or_default(),
+        (Schema::V5 | Schema::V6, written) => written.unwrap_or_default(),
         (Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4, None) => WrittenDemand::default(),
         (older @ (Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4), Some(_)) => {
             return Err(Problem::NotV5(older.contract()))
@@ -117,7 +117,7 @@ pub(super) fn read(schema: Schema, written: Option<WrittenDemand>) -> Result<Dem
 /// (ruling D), required before it.
 pub(super) fn boxed(schema: Schema, written: Option<Ceiling>) -> Result<Option<Ceiling>, Problem> {
     match (schema, written) {
-        (Schema::V5, written) => Ok(written),
+        (Schema::V5 | Schema::V6, written) => Ok(written),
         (Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4, Some(ceiling)) => Ok(Some(ceiling)),
         (older @ (Schema::V1 | Schema::V2 | Schema::V3 | Schema::V4), None) => {
             Err(Problem::Boxed(older.contract()))

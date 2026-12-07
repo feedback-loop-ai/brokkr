@@ -12,9 +12,11 @@
 //! PostgreSQL database via [`PgStore`], directly inside
 //! [`brokkr_store::ports::Journal`].
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::worktree::{TreeKey, TreeState};
 #[cfg(test)]
 use brokkr_store::ports::StoredProjectionRun;
 use brokkr_store::ports::{
@@ -22,6 +24,7 @@ use brokkr_store::ports::{
     ProjectionParity, ProjectionStore, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
+use brokkr_store::{NewTreeRecord, TreeRecord};
 use serde_json::Value;
 
 mod claim;
@@ -35,6 +38,7 @@ mod schema;
 mod scram;
 mod wire;
 mod wire_codec;
+mod worktrees;
 
 #[cfg(test)]
 mod append_hardening_tests;
@@ -51,6 +55,8 @@ mod ports_tests;
 pub mod test_support;
 #[cfg(test)]
 mod wire_tests;
+#[cfg(test)]
+mod worktree_tests;
 
 use claim::CoordinationClient;
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
@@ -192,6 +198,45 @@ macro_rules! impl_pg_coordination_inherent {
             pub fn sync_cooldowns_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
                 let verified = read_verified_log(log)?;
                 coordination::sync_verified_cooldowns(&mut *self.$field.lock()?, &verified)
+            }
+
+            /// Insert a new journaled worktree record at RFC 3339 timestamp `now`
+            /// (decision 0138 ruling 1).
+            pub fn record_worktree_at(
+                &self,
+                record: &NewTreeRecord<'_>,
+                now: &str,
+            ) -> Result<TreeRecord, StoreError> {
+                worktrees::record_worktree_at(&mut *self.$field.lock()?, record, now)
+            }
+
+            /// Look up one worktree record by its `realm` and [`TreeKey`].
+            pub fn worktree(
+                &self,
+                realm: &str,
+                key: &TreeKey,
+            ) -> Result<Option<TreeRecord>, StoreError> {
+                worktrees::worktree(&mut *self.$field.lock()?, realm, key)
+            }
+
+            /// Look up one worktree record by exact stored path.
+            pub fn worktree_by_path(&self, path: &Path) -> Result<Option<TreeRecord>, StoreError> {
+                worktrees::worktree_by_path(&mut *self.$field.lock()?, path)
+            }
+
+            /// List all journaled worktree records in creation order.
+            pub fn list_worktrees(&self) -> Result<Vec<TreeRecord>, StoreError> {
+                worktrees::list_worktrees(&mut *self.$field.lock()?)
+            }
+
+            /// Transition the [`TreeState`] of an existing worktree record scoped to `realm`.
+            pub fn set_worktree_state(
+                &self,
+                realm: &str,
+                key: &TreeKey,
+                state: TreeState,
+            ) -> Result<TreeRecord, StoreError> {
+                worktrees::set_worktree_state(&mut *self.$field.lock()?, realm, key, state)
             }
         }
     };

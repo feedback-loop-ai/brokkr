@@ -244,11 +244,11 @@ fn a_measured_machine_judges_a_host_file_without_a_run_ceiling_by_demand() {
     );
     let v4 = under_config(config.path(), "forge.host/v4", true, Ok(()));
     assert_eq!(v4.render(), floor_and_mismatch());
-    let v5 = under_config(config.path(), "forge.host/v5", false, Ok(()));
+    let v6 = under_config(config.path(), "forge.host/v6", false, Ok(()));
     assert_eq!(
-        v5.render(),
+        v6.render(),
         format!(
-            "{}\nok       host: the host file {} is forge.host/v5 and declares no run ceiling; \
+            "{}\nok       host: the host file {} is forge.host/v6 and declares no run ceiling; \
              this machine's availability is measured, so queued entries are judged by their \
              recipes' measured demand (decision 0125)",
             floor_and_mismatch(),

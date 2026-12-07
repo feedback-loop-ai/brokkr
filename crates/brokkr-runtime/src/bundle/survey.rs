@@ -78,10 +78,63 @@ pub fn survey(
     world: Option<&World>,
     repo: &Path,
 ) -> Result<Survey, LaunchError> {
+    survey_at(workspace, dir, world, repo, None)
+}
+
+fn survey_by(
+    workspace: &Path,
+    dir: Option<&Path>,
+    world: Option<&World>,
+    repo: &Path,
+    resolve: impl for<'w> FnOnce(
+        &'w World,
+    ) -> Result<
+        Option<&'w brokkr_core::realms::Realm>,
+        crate::realms::WorldError,
+    >,
+) -> Result<Survey, LaunchError> {
     let Some(dir) = dir else {
         return Ok(Survey::at(crate::capabilities::ABSENT_EGRESS_MINIMUM));
     };
-    let realm = world.and_then(|world| world.realm_for(repo));
+    let realm = world.map(resolve).transpose()?.flatten();
+    survey_in_realm(workspace, dir, world, realm, repo)
+}
+
+/// [`survey`] consulting an optional active journal override (`--db`) when
+/// resolving the operated repository's realm (decision 0138 ruling 4).
+pub fn survey_at(
+    workspace: &Path,
+    dir: Option<&Path>,
+    world: Option<&World>,
+    repo: &Path,
+    journal: Option<&Path>,
+) -> Result<Survey, LaunchError> {
+    survey_by(workspace, dir, world, repo, |world| {
+        world.try_realm_for_at(repo, journal)
+    })
+}
+
+/// [`survey`] consulting an explicit worktree-path lookup closure (such as
+/// PostgreSQL `PgStore::worktree_by_path`; decision 0138 ruling 4).
+pub fn survey_with(
+    workspace: &Path,
+    dir: Option<&Path>,
+    world: Option<&World>,
+    (repo, journal_label, skip_hearth): (&Path, &str, Option<&Path>),
+    lookup: impl FnMut(&Path) -> Result<Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>,
+) -> Result<Survey, LaunchError> {
+    survey_by(workspace, dir, world, repo, |world| {
+        world.try_realm_for_with(repo, journal_label, skip_hearth, lookup)
+    })
+}
+
+fn survey_in_realm(
+    workspace: &Path,
+    dir: &Path,
+    world: Option<&World>,
+    realm: Option<&brokkr_core::realms::Realm>,
+    repo: &Path,
+) -> Result<Survey, LaunchError> {
     let dialect = match world.zip(realm) {
         Some((world, realm)) => world.dialect_for_realm(realm)?,
         None => None,
