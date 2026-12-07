@@ -887,3 +887,50 @@ fn a_checkpoints_site_is_found_through_the_site_index() {
              (run_id=? AND attempt_id=? AND member=? AND started_seq<?)"]
     );
 }
+
+/// A providerless reopen detaches later checkpoints from an earlier sited
+/// opening in `site_of_checkpoint`, while checkpoints before the reopen still
+/// resolve to that earlier site.
+#[test]
+fn a_providerless_reopen_detaches_later_checkpoints_from_earlier_site() {
+    let (_dir, mut store) = store();
+    let run = "detach";
+    crate::test_support::opened(&mut store, run, "work", &[]);
+    for (kind, payload) in [
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "worker", "phase": "work"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a", "provenance": [{"provider": "anthropic"}]}),
+        ),
+    ] {
+        crate::test_support::append(&mut store, run, kind, payload);
+    }
+    let before = checkpointed(&mut store, run);
+    crate::test_support::failed(&mut store, run, "a");
+    crate::test_support::append(
+        &mut store,
+        run,
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "a"}),
+    );
+    let after = checkpointed(&mut store, run);
+    let earlier: u64 = store
+        .conn
+        .query_row(
+            "SELECT opened FROM seat_summary WHERE run_id = ?1 AND attempt_id = 'a' AND site IS NOT NULL",
+            [run],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        store.site_of_checkpoint(run, "a", None, before).unwrap(),
+        Some(earlier)
+    );
+    assert_eq!(
+        store.site_of_checkpoint(run, "a", None, after).unwrap(),
+        None
+    );
+}

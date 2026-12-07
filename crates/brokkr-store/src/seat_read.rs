@@ -111,10 +111,11 @@ const NEXT: &str = "SELECT member FROM event_index INDEXED BY event_index_stream
 /// checkpoint costs a query of its own.
 pub(crate) fn site_of(alias: &str, run: &str, attempt: &str, member: &str, seq: &str) -> String {
     format!(
-        "SELECT {alias}.opened FROM seat_summary AS {alias} INDEXED BY seat_summary_site
+        "SELECT CASE WHEN {alias}.site IS NOT NULL THEN {alias}.opened END
+      FROM seat_summary AS {alias} INDEXED BY seat_summary_site
      WHERE {alias}.run_id = {run} AND {alias}.attempt_id IS {attempt}
        AND {alias}.member IS {member} AND {alias}.started_seq < {seq}
-       AND {alias}.site IS NOT NULL
+       AND ({alias}.site IS NOT NULL OR {alias}.opening IS NOT NULL)
      ORDER BY {alias}.started_seq DESC LIMIT 1"
     )
 }
@@ -719,9 +720,10 @@ impl Store {
             .conn
             .prepare_cached(SITE_OF.as_str())?
             .query_row(params![run_id, attempt_id, member, seq as i64], |row| {
-                row.get(0)
+                row.get::<_, Option<u64>>(0)
             })
-            .optional()?;
+            .optional()?
+            .flatten();
         Ok(found)
     }
 }

@@ -1317,3 +1317,96 @@ fn incremental_attempt_prefix_handles_many_attempts_and_interleaved_mutations() 
     // 99 * 2 + (2 + 3 on a0 opening 0, finish cleared!) + 9 (a0 opening 1) = 212
     assert_eq!(v["output_tokens"], 212);
 }
+
+/// A second finishing checkpoint with no usage and no `model_usage` clears the
+/// earlier finishing checkpoint's `model_usage` and `MODEL_USAGE` / `FINISHING_USAGE`
+/// marks so a terminal result's newer `model_usage` and counters are not suppressed.
+#[test]
+fn empty_second_finishing_clears_stale_model_usage_and_allows_result_fallback() {
+    let finish_old = json!({
+        "step": "claude-code-session-finished",
+        "output_tokens": 50,
+        "model_usage": {"old": {"output_tokens": 10}}
+    });
+    let finish_empty = json!({"step": "claude-code-session-finished"});
+    let result_new = event(
+        EventType::EffectSucceeded,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "a1",
+            "result": {
+                "result": "complete",
+                "output_tokens": 12,
+                "model_usage": {"new": {"output_tokens": 12}}
+            }
+        }),
+    );
+
+    let cleared_only = numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        att_cp("a1", finish_old.clone()),
+        att_cp("a1", finish_empty.clone()),
+    ]);
+    let (v_cleared, _) = verify_row_parity(&cleared_only);
+    assert!(v_cleared.get("output_tokens").is_none());
+    assert!(v_cleared.get("model_usage").is_none());
+
+    let with_result = numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        att_cp("a1", finish_old),
+        att_cp("a1", finish_empty),
+        result_new,
+    ]);
+    let (v_res, _) = verify_row_parity(&with_result);
+    assert_eq!(v_res["output_tokens"], 12);
+    assert_eq!(v_res["model_usage"], json!({"new": {"output_tokens": 12}}));
+}
+
+/// 1,000 sequential attempts with distinct models fold incrementally in
+/// `AttemptState::sync` without cloning the frozen prefix map per finish, and
+/// stay exact after a late interleaved mutation and reopened finish clear.
+#[test]
+fn many_distinct_model_attempts_sync_incrementally_with_interleaved_mutation() {
+    let mut steps = vec![implement_req()];
+    for i in 0..1_000u64 {
+        let id = format!("a{i}");
+        let model = format!("m{i}");
+        steps.push(att_start(&id));
+        steps.push(att_cp(
+            &id,
+            json!({
+                "step": "claude-code-session-finished",
+                "output_tokens": 2,
+                "model_usage": {model: {"output_tokens": 2}}
+            }),
+        ));
+    }
+    // Late replacement on frozen attempt a0 + reopened finish clear on a1.
+    steps.push(att_cp(
+        "a0",
+        json!({
+            "step": "claude-code-session-finished",
+            "output_tokens": 5,
+            "model_usage": {"m0": {"output_tokens": 5}}
+        }),
+    ));
+    steps.push(att_start("a1"));
+    steps.push(att_cp(
+        "a1",
+        json!({
+            "step": "claude-code-session-finished",
+            "output_tokens": 7,
+            "model_usage": {"m1-reopen": {"output_tokens": 7}}
+        }),
+    ));
+    let (v, _) = verify_row_parity(&numbered(steps));
+    // 998 * 2 + 5 (a0) + 7 (a1 reopen, earlier finish cleared) = 2008
+    assert_eq!(v["output_tokens"], 2008);
+    let mu = v["model_usage"].as_object().unwrap();
+    assert_eq!(mu.len(), 1_001);
+    assert_eq!(mu["m0"]["output_tokens"], 5);
+    assert_eq!(mu["m1-reopen"]["output_tokens"], 7);
+    assert_eq!(mu["m999"]["output_tokens"], 2);
+}

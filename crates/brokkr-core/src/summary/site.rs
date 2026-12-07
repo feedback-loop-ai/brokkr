@@ -93,6 +93,13 @@ pub(crate) struct SiteEntry<'a> {
 }
 
 impl SiteMap {
+    /// Detach every earlier site of `attempt` when a new `EffectStarted`
+    /// opens a fresh generation, so a providerless reopen does not leak
+    /// checkpoints onto an earlier sited opening (decision 0071 rulings 5, 7).
+    pub(crate) fn detach(&mut self, attempt: &str) {
+        self.at.retain(|(a, _), _| a != attempt);
+    }
+
     /// The sites `attempt`'s provenance opens, each naming a provider, and
     /// the key it now names.
     pub(crate) fn note<'a>(&mut self, attempt: &str, payload: &'a Value) -> Vec<SiteEntry<'a>> {
@@ -210,14 +217,20 @@ impl Siting {
             self.phase = entered_phase(event).map(str::to_string);
             return;
         }
-        let (Some(at), Some(attempt)) = (
-            parse_millis(&event.recorded_at),
-            field(&event.payload, "attempt_id"),
-        ) else {
+        let Some(attempt) = field(&event.payload, "attempt_id") else {
             return;
         };
+        if event.event_type == EventType::EffectStarted {
+            self.opened.detach(attempt);
+            if let Some(at) = parse_millis(&event.recorded_at) {
+                self.started(at, event.seq, attempt, &event.payload);
+            }
+            return;
+        }
+        if parse_millis(&event.recorded_at).is_none() {
+            return;
+        }
         match event.event_type {
-            EventType::EffectStarted => self.started(at, event.seq, attempt, &event.payload),
             EventType::EffectCheckpointed => {
                 self.recorded(attempt, event.payload.get("checkpoint"), checkpoint)
             }
@@ -257,13 +270,15 @@ impl Siting {
     fn recorded(&mut self, attempt: &str, record: Option<&Value>, checkpoint: Option<&Checkpoint>) {
         let Some(record) = record else { return };
         let member = field(record, "member");
-        let Some(at) = self.opened.id(attempt, member) else {
-            return;
-        };
+        let at = self.opened.id(attempt, member);
         if checkpoint.is_some_and(|checkpoint| checkpoint.session) {
             let participant = (attempt.to_string(), member.map(str::to_string));
-            if let Some(previous) = self.sessions.insert(participant, at as usize) {
-                if previous != at as usize {
+            let previous = match at {
+                Some(id) => self.sessions.insert(participant, id as usize),
+                None => self.sessions.remove(&participant),
+            };
+            if let Some(previous) = previous {
+                if Some(previous as u64) != at {
                     let earlier = &mut self.sites[previous];
                     earlier.session = None;
                     earlier.metering = Metering::decide(earlier.turns, false, false);
@@ -271,6 +286,9 @@ impl Siting {
                 }
             }
         }
+        let Some(at) = at else {
+            return;
+        };
         let site = &mut self.sites[at as usize];
         if let Some(model) = field(record, "model") {
             site.model = Some(model.to_string());

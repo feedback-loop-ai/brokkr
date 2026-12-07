@@ -431,5 +431,18 @@ pub(crate) fn stale_intact(conn: &Connection) -> Result<bool, StoreError> {
         && bodies_intact(conn)?)
 }
 
+/// Whether `seat_summary_site` indexes both sited and reopened unsited openings
+/// (`opening IS NOT NULL`), as `seat_read::site_of` requires.
+pub(super) fn site_index_intact(conn: &Connection) -> Result<bool, StoreError> {
+    let index: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'seat_summary_site'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(index.is_some_and(|sql| sql.contains("opening IS NOT NULL")))
+}
+
 #[cfg(test)]
 mod tests;

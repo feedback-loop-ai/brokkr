@@ -133,7 +133,7 @@ fn migration() -> String {
             WHERE site IS NOT NULL;
         CREATE INDEX seat_summary_site
             ON seat_summary (run_id, attempt_id, member, started_seq)
-            WHERE site IS NOT NULL;
+            WHERE site IS NOT NULL OR opening IS NOT NULL;
         DELETE FROM meta WHERE key = '{BACKFILLED}';",
         declared()
     )
@@ -155,7 +155,8 @@ pub(crate) fn seats_intact(conn: &Connection) -> Result<bool, StoreError> {
     Ok(all_present(conn, "table", &TABLES)?
         && holds_keyed(conn, "seat_summary", kept(), &["run_id", "opened"])?
         && stale::shaped_head(conn)?
-        && all_present(conn, "index", &INDEXES)?)
+        && all_present(conn, "index", &INDEXES)?
+        && stale::site_index_intact(conn)?)
 }
 
 const SHAPED: &str = "shape";

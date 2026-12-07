@@ -453,3 +453,60 @@ fn providerless_reopen_pre_start_and_cross_attempt_opener_agree_in_views() {
         Some("s-1-late"),
     );
 }
+
+#[test]
+fn many_named_attempts_agree_in_views_without_quadratic_scan() {
+    let mut steps = Vec::with_capacity(2_010);
+    for i in 0..1_000u64 {
+        let id = format!("a{i}");
+        steps.push((
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": id,
+                   "provenance": [{"member": null, "provider": "anthropic"}]}),
+        ));
+        steps.push((
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": id,
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "input_tokens": 10,
+                    "output_tokens": 3,
+                    "cache_write_tokens": 4,
+                    "cache_write_5m_tokens": 4,
+                    "total_cost_usd": 0.01,
+                    "session_id": format!("s-{i}")
+                }
+            }),
+        ));
+    }
+    // Reopen a0 so its newer finishing checkpoint supersedes opening 0 across both views.
+    steps.push((
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "a0",
+               "provenance": [{"member": null, "provider": "anthropic"}]}),
+    ));
+    steps.push((
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "a0",
+            "checkpoint": {
+                "step": "claude-code-session-finished",
+                "input_tokens": 20,
+                "output_tokens": 7,
+                "cache_write_tokens": 4,
+                "cache_write_1h_tokens": 4,
+                "total_cost_usd": 0.25,
+                "session_id": "s-a0-reopen"
+            }
+        }),
+    ));
+    assert_run_and_composed_view_parity(
+        steps,
+        (Some(4_000), Some(3_996), Some(4)),
+        Some(0.25),
+        Some("s-a0-reopen"),
+    );
+}

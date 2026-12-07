@@ -1,6 +1,6 @@
 //! The checkpoints' dated facts (decision 0089 ruling 7): each
 //! `effect/checkpointed` row keeps its time, the run's phase, the cost the
-//! record reported or none, the five token counts, whether it is one of its
+//! record reported or none, the seven token counts, whether it is one of its
 //! seat's turns, whether it is its participant's last finishing session
 //! record, and whether its turn repeats its site's last message, with the
 //! mark that says they were written. The facts are
@@ -57,7 +57,7 @@ pub(super) const RETIRED: [&str; 2] = [
 ];
 
 /// The checkpoint facts' columns, in the order [`facts`] gives them: the
-/// time, the run's phase, the cost and whether it was reported, the five
+/// time, the run's phase, the cost and whether it was reported, the seven
 /// token counts, whether it is one of its seat's turns, whether it is its
 /// site's session record, and the mark that the row's facts were written at
 /// all. Each is NULL on a row that is not a checkpoint; `turn` is NULL on a
@@ -158,7 +158,7 @@ pub(super) fn indexes_intact(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 /// The checkpoint facts in [`COLUMNS`]' order: the phase cut where it is
-/// stored, the cost and its word, the five token counts, whether it is one
+/// stored, the cost and its word, the seven token counts, whether it is one
 /// of its seat's turns, the session flag, and the mark that says they were
 /// written. `None` is a checkpoint row core read no facts for, whose stamp
 /// did not parse or which named no attempt: it keeps no facts, but it is

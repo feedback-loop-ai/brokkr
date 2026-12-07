@@ -568,7 +568,7 @@ fn metering(row: &Row<'_>, at: usize) -> Result<Metering, StoreError> {
 }
 
 /// The tokens a checkpoint row carries, read as brokkr-core reads them: the
-/// five parts and the total it makes again, none where it states none.
+/// seven parts and the total it makes again, none where it states none.
 fn usage(row: &Row<'_>, at: usize) -> Result<Option<TokenUsage>, StoreError> {
     Ok(finish_usage(TokenUsage {
         input_tokens: row.get(at)?,

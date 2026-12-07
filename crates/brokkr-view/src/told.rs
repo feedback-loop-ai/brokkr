@@ -155,13 +155,16 @@ impl Told {
 /// `session-started` advances its opening's seq while preserving its cost.
 fn latest_session(part: &Build) -> Option<SessionState> {
     let mut by_attempt: BTreeMap<&AttemptKey, (u64, SessionState)> = BTreeMap::new();
+    let mut by_id: BTreeMap<&str, Vec<&AttemptKey>> = BTreeMap::new();
     for rec in &part.checkpoints {
         let step = rec.checkpoint.get("step").and_then(Value::as_str);
         if step.is_some_and(|step| step.ends_with("-session-finished")) {
             if let (_, Some(attempt_id), _) = &rec.attempt {
-                by_attempt.retain(|key, _| {
-                    *key == &rec.attempt || key.1.as_deref() != Some(attempt_id.as_str())
-                });
+                let keys = by_id.entry(attempt_id.as_str()).or_default();
+                for old in keys.drain(..).filter(|old| *old != &rec.attempt) {
+                    by_attempt.remove(old);
+                }
+                keys.push(&rec.attempt);
             }
             by_attempt.insert(&rec.attempt, (rec.seq, SessionState::of(&rec.checkpoint)));
         } else if step == Some("session-started") {
@@ -174,6 +177,12 @@ fn latest_session(part: &Build) -> Option<SessionState> {
                     }
                 }
                 None => {
+                    if let (_, Some(attempt_id), _) = &rec.attempt {
+                        by_id
+                            .entry(attempt_id.as_str())
+                            .or_default()
+                            .push(&rec.attempt);
+                    }
                     by_attempt.insert(
                         &rec.attempt,
                         (
@@ -206,24 +215,22 @@ fn spent(part: &Build) -> Option<f64> {
 }
 
 fn session_usage(part: &Build) -> Option<TokenUsage> {
-    struct AttemptMeters<'a> {
-        key: &'a AttemptKey,
+    struct AttemptMeters {
         meters: Vec<Meter>,
         session: Option<usize>,
     }
-    let mut attempts: Vec<AttemptMeters<'_>> = Vec::new();
+    let mut attempts: Vec<AttemptMeters> = Vec::new();
+    let mut by_key: BTreeMap<&AttemptKey, usize> = BTreeMap::new();
+    let mut last_session: BTreeMap<&str, usize> = BTreeMap::new();
     for rec in &part.checkpoints {
-        let pos = match attempts.iter().position(|group| group.key == &rec.attempt) {
-            Some(pos) => pos,
-            None => {
-                attempts.push(AttemptMeters {
-                    key: &rec.attempt,
-                    meters: Vec::new(),
-                    session: None,
-                });
-                attempts.len() - 1
-            }
-        };
+        let pos = *by_key.entry(&rec.attempt).or_insert_with(|| {
+            let pos = attempts.len();
+            attempts.push(AttemptMeters {
+                meters: Vec::new(),
+                session: None,
+            });
+            pos
+        });
         let group = &mut attempts[pos];
         let index = group.meters.len();
         group.meters.push(Meter::of(&rec.checkpoint));
@@ -233,10 +240,10 @@ fn session_usage(part: &Build) -> Option<TokenUsage> {
         }
         group.session = Some(index);
         if let (_, Some(attempt_id), _) = &rec.attempt {
-            for other in attempts.iter_mut().filter(|other| {
-                other.key != &rec.attempt && other.key.1.as_deref() == Some(attempt_id.as_str())
-            }) {
-                other.session = None;
+            if let Some(prev) = last_session.insert(attempt_id.as_str(), pos) {
+                if prev != pos {
+                    attempts[prev].session = None;
+                }
             }
         }
     }

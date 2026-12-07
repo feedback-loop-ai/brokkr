@@ -525,8 +525,9 @@ fn emit_turn(event: &Row<'_>, mut base: Map<String, Value>, emit: &mut impl FnMu
     }
 }
 
-/// Drop cache-write tier counters from `meta` if their sum exceeds
-/// `cache_write_tokens` or if `cache_write_tokens` is absent.
+/// Drop cache-write tier counters from `meta` if `cache_write_tokens` is
+/// absent or saturated (`u64::MAX`), or if `5m + 1h` overflows or exceeds
+/// `cache_write_tokens`, matching `brokkr-core`'s `enforce_cache_write_tiers`.
 fn enforce_cache_write_tiers(meta: &mut Map<String, Value>) {
     let write_5m = meta.get(CACHE_WRITE_5M).and_then(Value::as_u64);
     let write_1h = meta.get(CACHE_WRITE_1H).and_then(Value::as_u64);
@@ -535,10 +536,11 @@ fn enforce_cache_write_tiers(meta: &mut Map<String, Value>) {
     }
     let write = meta.get(CACHE_WRITE).and_then(Value::as_u64);
     let valid = write.is_some_and(|total| {
-        write_5m
-            .unwrap_or(0)
-            .checked_add(write_1h.unwrap_or(0))
-            .is_some_and(|sum| sum <= total)
+        total < u64::MAX
+            && write_5m
+                .unwrap_or(0)
+                .checked_add(write_1h.unwrap_or(0))
+                .is_some_and(|sum| sum <= total)
     });
     if !valid {
         meta.remove(CACHE_WRITE_5M);
@@ -561,6 +563,7 @@ fn claude_usage(usage: Option<Row<'_>>) -> Map<String, Value> {
     let write_5m = raw("/cache_creation/ephemeral_5m_input_tokens");
     let write_1h = raw("/cache_creation/ephemeral_1h_input_tokens");
     let tiers_valid = write > 0
+        && write < u64::MAX
         && write_5m
             .checked_add(write_1h)
             .is_some_and(|sum| sum <= write);

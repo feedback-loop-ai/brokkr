@@ -1581,3 +1581,45 @@ fn non_finite_cost_guards_fail_closed_in_diff_cost_reconciliation_and_format() {
         Err(ModelUsageFormatError::InputOverflow)
     );
 }
+
+#[test]
+fn saturated_single_tier_cache_write_drops_tiers_matching_core() {
+    let single = json!({
+        "type": "result",
+        "num_turns": 1,
+        "usage": {
+            "cache_creation_input_tokens": u64::MAX,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 1
+            }
+        }
+    });
+    let mut fold = ClaudeFold::default();
+    let meta = fold_events(&mut fold, &[single]);
+    assert_eq!(meta["cache_write_tokens"], u64::MAX);
+    assert!(meta.get("cache_write_5m_tokens").is_none());
+    assert!(meta.get("cache_write_1h_tokens").is_none());
+
+    let r1 = json!({
+        "type": "result",
+        "num_turns": 1,
+        "usage": {
+            "cache_creation_input_tokens": u64::MAX - 1
+        }
+    });
+    let r2 = json!({
+        "type": "result",
+        "num_turns": 1,
+        "usage": {
+            "cache_creation_input_tokens": 1,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 1
+            }
+        }
+    });
+    let mut fold2 = ClaudeFold::default();
+    let meta2 = fold_events(&mut fold2, &[r1, r2]);
+    assert_eq!(meta2["cache_write_tokens"], u64::MAX);
+    assert!(meta2.get("cache_write_5m_tokens").is_none());
+    assert!(meta2.get("cache_write_1h_tokens").is_none());
+}

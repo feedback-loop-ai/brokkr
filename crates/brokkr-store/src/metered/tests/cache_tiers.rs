@@ -459,23 +459,101 @@ fn legacy_float_usage_checkpoint_falls_back_to_result_through_sqlite_reload() {
 
 #[test]
 fn sited_start_then_providerless_reopen_persists_through_sqlite_reload() {
-    let mixed = assert_live_append_and_cold_reload(
-        "reopen-sited-then-providerless",
+    let start_no_prov = (
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "a1"}),
+    );
+    let fail = (
+        EventType::EffectFailed,
+        json!({"effect_id": "fx", "attempt_id": "a1"}),
+    );
+    let check_mixed = |run_id: &str,
+                       steps: Vec<(EventType, Value)>,
+                       want_seat: (Option<u64>, Option<u64>, Option<u64>),
+                       want_seat_out: Option<u64>,
+                       want_site_out: Option<u64>,
+                       want_site_5m: Option<u64>| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forge.db");
+        let verify = |store: &Store, label: &str| {
+            let facts = assert_store_parity(store, run_id, label, want_seat, false);
+            assert_eq!(
+                facts.usage.as_ref().and_then(|u| u.output_tokens),
+                want_seat_out,
+                "{run_id} ({label}) seat output"
+            );
+            let events = store.load(run_id).unwrap();
+            assert_reads_as_core(store, &[(run_id.to_string(), events)], i64::MIN, i64::MAX);
+            let all_sites = read_sites(store, i64::MIN, i64::MAX, SiteOrder::Provider);
+            let site_usage = sum_usage(all_sites.iter().filter_map(|site| site.usage.clone()));
+            assert_eq!(
+                site_usage.as_ref().and_then(|u| u.output_tokens),
+                want_site_out,
+                "{run_id} ({label}) site output"
+            );
+            assert_eq!(
+                site_usage.as_ref().and_then(|u| u.cache_write_5m_tokens),
+                want_site_5m,
+                "{run_id} ({label}) site 5m"
+            );
+        };
+        {
+            let store = append_live_run(&path, run_id, "0.17.0", steps);
+            verify(&store, "live");
+        }
+        let store = Store::open(&path).unwrap();
+        verify(&store, "reopened");
+    };
+
+    // 1. Sited turn + providerless reopen turn + settling 5m finish:
+    // seat rows sum both openings (11 out, 80 write, 40 5m); site 0 keeps opening 0's turn alone.
+    check_mixed(
+        "reopen-sited-then-providerless-finish",
         vec![
             start_with_prov("a1"),
             cp_event("a1", turn_cp(100, 40, None)),
-            (
-                EventType::EffectFailed,
-                json!({"effect_id": "fx", "attempt_id": "a1"}),
-            ),
-            (
-                EventType::EffectStarted,
-                json!({"effect_id": "fx", "attempt_id": "a1"}),
-            ),
+            fail.clone(),
+            start_no_prov.clone(),
+            cp_event("a1", turn_cp(100, 40, None)),
+            cp_event("a1", finish_5m_40()),
+        ],
+        (Some(80), Some(40), None),
+        Some(11),
+        Some(1),
+        None,
+    );
+
+    // 2. Sited turn + settling 5m finish, then providerless reopen turn:
+    // site 0 retains its own settled 5m tier (10 out, 40 5m) uncorrupted by opening 1.
+    check_mixed(
+        "reopen-sited-settled-then-providerless-turn",
+        vec![
+            start_with_prov("a1"),
+            cp_event("a1", turn_cp(100, 40, None)),
+            cp_event("a1", finish_5m_40()),
+            fail.clone(),
+            start_no_prov.clone(),
             cp_event("a1", turn_cp(100, 40, None)),
         ],
-        (Some(80), None, None),
-        true,
+        (Some(80), Some(40), None),
+        Some(11),
+        Some(10),
+        Some(40),
     );
-    assert_eq!(mixed.usage.as_ref().unwrap().output_tokens, Some(2));
+
+    // 3. Sited finish, then providerless reopen finish moves session off site 0.
+    check_mixed(
+        "reopen-sited-finish-then-providerless-finish",
+        vec![
+            start_with_prov("a1"),
+            cp_event("a1", finish_5m_40()),
+            fail,
+            start_no_prov,
+            cp_event("a1", finish_output(120, 20)),
+        ],
+        (None, None, None),
+        Some(20),
+        None,
+        None,
+    );
 }
