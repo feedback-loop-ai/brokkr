@@ -137,3 +137,13 @@ class.
 | [0030](0030-markdown-is-not-a-firewall.md) | Markdown Is Not a Firewall: four coding agents, one rules file, four boundaries | [arXiv 2611.27112](https://arxiv.org/abs/2611.27112) | 6 | ruled |
 | [0031](0031-does-the-agents-map-match-the-territory.md) | Does the Agent's Map Match the Territory? Architectural Claims in AI Agent Context Files and Their Fit with the Code | [arXiv 2611.29916](https://arxiv.org/abs/2611.29916) | 6 | ruled |
 | [0032](0032-fixed-or-deleted.md) | Fixed or Deleted? External Feedback Lets Cheaper AI Coding Agents Repair Rule Violations | [arXiv 2611.29162](https://arxiv.org/abs/2611.29162) | 6 | ruled |
+| [0033](0033-what-do-code-judges-add.md) | What Do Code Judges Add Beyond Public Tests and Generator Priors? | [arXiv 2612.05399](https://arxiv.org/abs/2612.05399) | 5 | proposed |
+| [0034](0034-reviewbench-m.md) | ReviewBench-M: Evaluating Repository-Level Maintainability Agents from Real Code Reviews | [arXiv 2612.07307](https://arxiv.org/abs/2612.07307) | 6 | proposed |
+| [0035](0035-when-agreement-hides-disagreement.md) | When Agreement Hides Disagreement: Are We Evaluating LLM Judges Fairly? | [arXiv 2611.40719](https://arxiv.org/abs/2611.40719) | 4 | proposed |
+| [0036](0036-perdura-runtime-keeps-state.md) | Perdura: The Model Decides, the Runtime Keeps State | [arXiv 2612.05288](https://arxiv.org/abs/2612.05288) | 6 | proposed |
+| [0037](0037-harness-shift.md) | HARNESS-SHIFT: Evidence-Guided Self-Modification of Agent Harnesses Under Workflow Shift | [arXiv 2612.06385](https://arxiv.org/abs/2612.06385) | 6 | proposed |
+| [0038](0038-looplab-revision-budgets.md) | How Far Is a Local Self-Adaptive Agent from Frontier Models on Scientific Code? | [arXiv 2612.06859](https://arxiv.org/abs/2612.06859) | 6 | proposed |
+| [0039](0039-prompt-injection-systemic.md) | Prompt Injection as a Systemic Vulnerability in LLM-Based Tools: Threat Models, Empirical Analysis, and Mitigation Strategies | [arXiv 2612.04847](https://arxiv.org/abs/2612.04847) | 6 | proposed |
+| [0040](0040-proceeding-after-seeing.md) | Proceeding After Seeing: When Coding Agents Act on Users' False Claims About the Code | [arXiv 2612.01056](https://arxiv.org/abs/2612.01056) | 5 | proposed |
+| [0041](0041-agent-control-as-code.md) | Agent Control as Code: A Declarative Specification for Cross-Plane Agent Governance | [arXiv 2612.03493](https://arxiv.org/abs/2612.03493) | 7 | proposed |
+| [0042](0042-profit-aware-agent-selection.md) | Profit-Aware Agent Selection and Verification for Networked Agentic AI Services | [arXiv 2612.06999](https://arxiv.org/abs/2612.06999) | 5 | proposed |
