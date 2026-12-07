@@ -83,7 +83,7 @@ impl Site {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SiteMap {
     next: u64,
-    at: BTreeMap<(String, Option<String>), u64>,
+    at: BTreeMap<String, BTreeMap<Option<String>, u64>>,
 }
 
 /// One provenance entry that opens a site: its member and provider.
@@ -97,7 +97,7 @@ impl SiteMap {
     /// opens a fresh generation, so a providerless reopen does not leak
     /// checkpoints onto an earlier sited opening (decision 0071 rulings 5, 7).
     pub(crate) fn detach(&mut self, attempt: &str) {
-        self.at.retain(|(a, _), _| a != attempt);
+        self.at.remove(attempt);
     }
 
     /// The sites `attempt`'s provenance opens, each naming a provider, and
@@ -113,7 +113,9 @@ impl SiteMap {
             let id = self.next;
             self.next += 1;
             self.at
-                .insert((attempt.to_string(), member.map(str::to_string)), id);
+                .entry(attempt.to_string())
+                .or_default()
+                .insert(member.map(str::to_string), id);
             opened.push(SiteEntry { member, provider });
         }
         opened
@@ -123,7 +125,8 @@ impl SiteMap {
     /// its start opened last, or none where no start named it a provider.
     pub(crate) fn id(&self, attempt: &str, member: Option<&str>) -> Option<u64> {
         self.at
-            .get(&(attempt.to_string(), member.map(str::to_string)))
+            .get(attempt)?
+            .get(&member.map(str::to_string))
             .copied()
     }
 }

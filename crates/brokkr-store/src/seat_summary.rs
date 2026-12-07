@@ -82,10 +82,12 @@ const BACKFILLED: &str = "seat_summary_backfill";
 
 const TABLES: [&str; 2] = ["seat_summary", "seat_head"];
 
-/// The indexes the aggregates read through (decision 0089 ruling 7): a
-/// window's seats by `(started_ms)`, and a checkpoint's site row by the
-/// site's own key.
-const INDEXES: [&str; 2] = ["seat_summary_started", "seat_summary_site"];
+/// The canonical definition of `seat_summary_site` (no trailing semicolon,
+/// matching `sqlite_master.sql`): one home for [`migration`] and
+/// [`stale::indexes_intact`].
+const SITE_INDEX_SQL: &str = "CREATE INDEX seat_summary_site \
+    ON seat_summary (run_id, attempt_id, member, started_seq) \
+    WHERE site IS NOT NULL OR opening IS NOT NULL";
 
 /// A row's columns after its key as the table declares them, each its
 /// name and its type, comma-joined.
@@ -131,9 +133,7 @@ fn migration() -> String {
         ) WITHOUT ROWID;
         CREATE INDEX seat_summary_started ON seat_summary (started_ms)
             WHERE site IS NOT NULL;
-        CREATE INDEX seat_summary_site
-            ON seat_summary (run_id, attempt_id, member, started_seq)
-            WHERE site IS NOT NULL OR opening IS NOT NULL;
+        {SITE_INDEX_SQL};
         DELETE FROM meta WHERE key = '{BACKFILLED}';",
         declared()
     )
@@ -155,8 +155,7 @@ pub(crate) fn seats_intact(conn: &Connection) -> Result<bool, StoreError> {
     Ok(all_present(conn, "table", &TABLES)?
         && holds_keyed(conn, "seat_summary", kept(), &["run_id", "opened"])?
         && stale::shaped_head(conn)?
-        && all_present(conn, "index", &INDEXES)?
-        && stale::site_index_intact(conn)?)
+        && stale::indexes_intact(conn)?)
 }
 
 const SHAPED: &str = "shape";
