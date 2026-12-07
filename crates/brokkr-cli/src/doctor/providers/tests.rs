@@ -174,7 +174,17 @@ fn only_a_binary_not_found_carries_the_hint_and_the_spawn_failure() {
 #[test]
 fn an_answered_probe_is_the_providers_version_and_available() {
     let serves = serves(&lanetally());
-    let expected = format!("ok       lanetally: lanetally 0.3 · {serves}");
+    let expected = format!(
+        "warn     lanetally: lanetally 0.3 · {serves} · observed '0.3' cannot be compared with \
+         measured 'unpublished: launcher sha256 \
+         b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb running \
+         session-wrapper.sh 4614bb7 sha256 \
+         ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7 over claude 2.1.287', \
+         'unpublished: launcher sha256 \
+         b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb running \
+         session-wrapper.sh 4614bb7 sha256 \
+         ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7 over claude 2.1.308'"
+    );
     let answered = reported(|_| Probed::Answered("lanetally 0.3".into()).into());
     assert_eq!(answered, (expected, Presence::Available));
 }

@@ -9,6 +9,9 @@ use super::version::{Ended, Probe, Probed, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
+mod version_check;
+use version_check::{check_measured_versions, VersionRow};
+
 /// Probe one provider and report its line: its version where the probe
 /// answered, why it was not probed where selection refused, what its
 /// binary did where it was found and did not answer (#515), and the
@@ -51,15 +54,7 @@ pub(super) fn probe_provider(
     match (&observed.version, found) {
         (Some(version), _) => {
             availability.record(&adapter.provider, Presence::Available);
-            let detail = match observed.suffix.is_empty() {
-                true => format!("{version} · {serves}"),
-                false => format!("{version} · {serves} · {}", observed.suffix),
-            };
-            if observed.warning {
-                report.warn(&adapter.provider, detail);
-            } else {
-                report.ok(&adapter.provider, detail);
-            }
+            emit_answered(report, adapter, version, &serves, &observed);
         }
         // Selected, and deliberately NOT probed: the refusal that
         // stopped the probe rides in the suffix. It is not a missing
@@ -91,6 +86,29 @@ pub(super) fn probe_provider(
         (None, None) => {
             availability.record(&adapter.provider, Presence::Unavailable);
             report_not_found(report, adapter, observed, &serves);
+        }
+    }
+}
+
+/// Emit one answered provider row, comparing its observed version token
+/// against any `measured_on.version` shapes the adapter declares (#1240).
+fn emit_answered(
+    report: &mut Report,
+    adapter: &Adapter,
+    version: &str,
+    serves: &str,
+    observed: &Observed,
+) {
+    let base = match observed.suffix.is_empty() {
+        true => format!("{version} · {serves}"),
+        false => format!("{version} · {serves} · {}", observed.suffix),
+    };
+    match check_measured_versions(adapter, version) {
+        VersionRow::Unchanged if observed.warning => report.warn(&adapter.provider, base),
+        VersionRow::Unchanged => report.ok(&adapter.provider, base),
+        VersionRow::Warn(clause) => report.warn(&adapter.provider, format!("{base} · {clause}")),
+        VersionRow::Missing(clause) => {
+            report.missing(&adapter.provider, format!("{base} · {clause}"))
         }
     }
 }
@@ -208,3 +226,5 @@ fn report_not_found(report: &mut Report, adapter: &Adapter, observed: Observed, 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) mod version_tests;

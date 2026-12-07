@@ -9,8 +9,8 @@ fn always_missing(_: &str) -> Probe {
     Probed::NotFound.into()
 }
 
-fn always_present(_: &str) -> Probe {
-    Probed::Answered("1.0.0".into()).into()
+fn always_present(program: &str) -> Probe {
+    providers::version_tests::measured_present(program)
 }
 
 fn openspec_present(program: &str) -> Option<String> {
@@ -1184,7 +1184,7 @@ fn doctor_reports_providers_and_models_read_from_the_adapter_files() {
 
     let rendered = shipped(dir.path(), always_present).render();
     assert!(
-        rendered.contains("ok       lanetally: 1.0.0 · serves"),
+        rendered.contains("warn     lanetally: 1.0.0 · serves"),
         "{rendered}"
     );
 }
@@ -1986,7 +1986,7 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     )
     .render();
     assert!(
-        rendered.contains("ok       dsh:")
+        rendered.contains("warn     dsh: 0.2.1-rc.2")
             && rendered.contains("composite deadbeef plugin feedface"),
         "{rendered}"
     );

@@ -3,13 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::version::{Probe, Probed};
+use super::providers::version_tests::measured_present as present;
 use super::{doctor_with_probe, Report};
 use crate::init::{init, Cli};
-
-fn present(_: &str) -> Probe {
-    Probed::Answered("1.0.0".into()).into()
-}
 
 fn no_ambient(_: &str) -> bool {
     false
@@ -99,7 +95,7 @@ fn a_folder_carrying_older_ids_names_each_and_says_which_differ() {
     );
     assert_eq!(
         line(&rendered, "ok       codex:"),
-        "ok       codex: 1.0.0 · serves astra (gpt-6-astra), luna (gpt-6-luna), \
+        "ok       codex: 0.164.0 · serves astra (gpt-6-astra), luna (gpt-6-luna), \
          sol (gpt-6.1-sol), terra (gpt-5.6-terra)"
     );
     assert!(
@@ -132,9 +128,10 @@ fn a_fresh_folder_prints_each_id_and_no_info_line() {
     let rendered = doctor_on(root.path(), &[]);
     assert_eq!(info_lines(&rendered), Vec::<&str>::new(), "{rendered}");
     assert_eq!(
-        line(&rendered, "ok       claude:"),
-        "ok       claude: 1.0.0 · serves fable (claude-fable-5-2), \
-         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)"
+        line(&rendered, "warn     claude:"),
+        "warn     claude: 2.1.316 · serves fable (claude-fable-5-2), \
+         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+         observed 2.1.316 differs from measured 2.1.287, 2.1.308 (same major, compatible)"
     );
 }
 
@@ -149,7 +146,7 @@ fn an_id_holding_a_terminal_escape_is_printed_escaped_on_every_line() {
     );
     assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
     assert!(
-        line(&rendered, "ok       claude:").contains("serves fable (claude-fable[2J-5-1), haiku"),
+        line(&rendered, "warn     claude:").contains("serves fable (claude-fable[2J-5-1), haiku"),
         "{rendered}"
     );
     assert!(

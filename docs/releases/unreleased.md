@@ -4,6 +4,24 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Added
 
+- **`brokkr doctor` flags installed harness versions not measured by their
+  adapter** ([#1240](https://github.com/feedback-loop-ai/brokkr/issues/1240),
+  slice 1): for every provider whose adapter declares MCP shapes and whose
+  binary answers `--version` with a version token (including `dsh`, on the
+  executable its own selection chose), `brokkr doctor` compares that token
+  against each distinct `measured_on.version` on the adapter's shapes using the
+  same token reader as the drivers. Equal tokens (suffix included) leave the
+  row unchanged; a differing version with the same semantic major (including
+  major `0`, such as `0.164.0` vs `0.166.0`) warns and names the observed token
+  and every differing measured version once in stable order; incomparable
+  strings (such as free-text notes, fourth components, or a leading `v`) warn
+  naming both as written; and a different major version reports a `MISSING` row
+  making `brokkr doctor` unhealthy. Rows that already warn (such as a `dsh`
+  composite mismatch) keep their existing warning and gain this one; adapters
+  with no declared shapes, missing or silent binaries, answers with no version
+  token, and non-provider rows stay byte for byte unchanged. Cold launch
+  refusal is the next slice and is not part of this change.
+
 - **Antigravity CLI (`agy`) seats can be granted native `web-search`**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 1):
   granting `web-search` to an `agy` seat in `realms.json` through the new
