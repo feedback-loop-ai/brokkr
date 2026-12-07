@@ -265,6 +265,12 @@ exit 0
     bin
 }
 
+fn path_with_bwrap(bwrap: &Path, cwd: &Path) -> std::ffi::OsString {
+    let resolved = cwd.join(bwrap);
+    let dir = resolved.parent().expect("bwrap path has parent dir");
+    std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")]).unwrap()
+}
+
 fn drive_claude_reforge(
     root: &Path,
     boxed: bool,
@@ -286,6 +292,14 @@ fn drive_claude_reforge(
     let bin = fake_versioned_claude(root);
     let db = root.join("forge.db");
     let realms = root.join("realms.json");
+    let search_path = if boxed {
+        let bwrap = brokkr_hands::hands::require_bwrap()
+            .expect("boxed namespace proof requires `bwrap` on PATH");
+        let cwd = std::env::current_dir().expect("current_dir");
+        path_with_bwrap(&bwrap, &cwd)
+    } else {
+        std::ffi::OsString::from("/usr/bin:/bin")
+    };
 
     let output = crate::engine::brokkr_in(
         root,
@@ -305,7 +319,7 @@ fn drive_claude_reforge(
         ],
     )
     .env("BROKKR_CLAUDE_BIN", &bin)
-    .env("PATH", "/usr/bin:/bin")
+    .env("PATH", &search_path)
     .output()
     .expect("brokkr run executes");
     assert!(
@@ -433,6 +447,7 @@ fn assert_reforge_cycle(boxed: bool, boundary: &str, enabled: SupportedShapes) {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn boxed_claude_reforge_rejoins_reimposes_restrictions_keeps_gate_blind_and_reconciles_cost() {
     assert_reforge_cycle(true, "namespace", SupportedShapes::BoxedWorkspace);
@@ -452,14 +467,16 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
     //    stays cold with no `--resume`, AND the unboxed `review` gate (which
     //    records a `root_session` on Visit 1 when `work-site` is supported)
     //    still receives NO resume offer on Visit 2 (Decision 0042 R2).
-    for (label, boxed, enabled) in [
+    let cases: &[(&str, bool, SupportedShapes)] = &[
+        #[cfg(target_os = "linux")]
         ("boxed-with-only-work-site", true, SupportedShapes::WorkSite),
         (
             "unboxed-with-only-boxed-workspace",
             false,
             SupportedShapes::BoxedWorkspace,
         ),
-    ] {
+    ];
+    for &(label, boxed, enabled) in cases {
         let (_home, root) = root();
         let events = drive_claude_reforge(&root, boxed, "namespace", enabled, label);
         let starts = started_rows(&events);
@@ -583,4 +600,21 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
         assert!(!quoted_root.join(name).exists(), "{name} must not exist");
     }
     assert!(!fake_home.join("relative.json").exists());
+}
+
+#[test]
+fn path_with_bwrap_prepends_resolved_dir_ahead_of_system_bins() {
+    for (bwrap, expected_dir) in [
+        ("/usr/local/bin/bwrap", "/usr/local/bin"),
+        ("rel-bin/bwrap", "/work/rel-bin"),
+        ("bwrap", "/work"),
+    ] {
+        let actual: Vec<PathBuf> =
+            std::env::split_paths(&path_with_bwrap(Path::new(bwrap), Path::new("/work"))).collect();
+        assert_eq!(
+            actual,
+            [expected_dir, "/usr/bin", "/bin"].map(PathBuf::from),
+            "bwrap={bwrap}"
+        );
+    }
 }
