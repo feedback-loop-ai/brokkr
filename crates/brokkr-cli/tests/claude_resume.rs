@@ -266,10 +266,12 @@ exit 0
     bin
 }
 
-fn path_with_bwrap(bwrap: &Path, cwd: &Path) -> std::ffi::OsString {
-    let resolved = cwd.join(bwrap);
-    let dir = resolved.parent().expect("bwrap path has parent dir");
-    std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")]).unwrap()
+fn stage_bwrap(root: &Path, bwrap: &Path, cwd: &Path) -> PathBuf {
+    let dir = root.join("bwrap-bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("bwrap");
+    std::os::unix::fs::symlink(cwd.join(bwrap), &link).unwrap();
+    link
 }
 
 fn drive_claude_reforge(
@@ -297,9 +299,10 @@ fn drive_claude_reforge(
         let bwrap = brokkr_hands::hands::require_bwrap()
             .expect("boxed namespace proof requires `bwrap` on PATH");
         let cwd = std::env::current_dir().expect("current_dir");
-        path_with_bwrap(&bwrap, &cwd)
+        stage_bwrap(root, &bwrap, &cwd);
+        "bwrap-bin:/usr/bin:/bin"
     } else {
-        std::ffi::OsString::from("/usr/bin:/bin")
+        "/usr/bin:/bin"
     };
 
     let output = crate::engine::brokkr_in(
@@ -320,7 +323,7 @@ fn drive_claude_reforge(
         ],
     )
     .env("BROKKR_CLAUDE_BIN", &bin)
-    .env("PATH", &search_path)
+    .env("PATH", search_path)
     .output()
     .expect("brokkr run executes");
     assert!(
@@ -604,18 +607,35 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
 }
 
 #[test]
-fn path_with_bwrap_prepends_resolved_dir_ahead_of_system_bins() {
-    for (bwrap, expected_dir) in [
-        ("/usr/local/bin/bwrap", "/usr/local/bin"),
-        ("rel-bin/bwrap", "/work/rel-bin"),
-        ("bwrap", "/work"),
-    ] {
-        let actual: Vec<PathBuf> =
-            std::env::split_paths(&path_with_bwrap(Path::new(bwrap), Path::new("/work"))).collect();
+fn stage_bwrap_resolves_absolute_relative_bare_and_colon_paths() {
+    let (_home, scratch) = root();
+    for (idx, (bwrap, cwd, expected)) in [
+        ("/usr/local/bin/bwrap", "/work", "/usr/local/bin/bwrap"),
+        ("rel-bin/bwrap", "/work:local", "/work:local/rel-bin/bwrap"),
+        ("bwrap", "/work:local", "/work:local/bwrap"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case_root = scratch.join(format!("case-{idx}"));
+        let link = stage_bwrap(&case_root, Path::new(bwrap), Path::new(cwd));
+        assert_eq!(link, case_root.join("bwrap-bin/bwrap"));
         assert_eq!(
-            actual,
-            [expected_dir, "/usr/bin", "/bin"].map(PathBuf::from),
-            "bwrap={bwrap}"
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from(expected),
+            "bwrap={bwrap}, cwd={cwd}"
         );
     }
+
+    let cwd_colon = scratch.join("cwd:colon");
+    let real_bwrap = cwd_colon.join("rel-bin/bwrap");
+    write_mode(&real_bwrap, b"#!/bin/sh\n", 0o755);
+    let root_colon = scratch.join("root:colon");
+    let link = stage_bwrap(&root_colon, Path::new("rel-bin/bwrap"), &cwd_colon);
+    assert_eq!(link, root_colon.join("bwrap-bin/bwrap"));
+    assert_eq!(std::fs::read_link(&link).unwrap(), real_bwrap);
+    assert!(
+        link.is_file(),
+        "staged symlink into colon-containing checkout must resolve as a file"
+    );
 }

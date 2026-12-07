@@ -430,6 +430,39 @@ fn names_map(bundle: &Path) -> Value {
 fn the_scaffolded_adapter_declares_an_honest_unmeasured_resume_assessment() {
     let (_dir, bundle) = scaffold_from("rust");
     let adapter = read_json(&bundle.join(DEFAULT_ADAPTERS_DIR).join("claude.json"));
+    let shipped =
+        read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/claude.json"));
+
+    let mut scaffold_keys: Vec<&str> = adapter["resume"]
+        .as_object()
+        .expect("scaffold resume is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    scaffold_keys.sort_unstable();
+    let mut shipped_keys: Vec<&str> = shipped["resume"]
+        .as_object()
+        .expect("shipped resume is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    shipped_keys.sort_unstable();
+    let standing_shapes: Vec<&str> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+        .into_iter()
+        .map(|standing| standing.resume_shape())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(scaffold_keys, ["boxed-workspace", "work-site"]);
+    assert_eq!(
+        scaffold_keys, shipped_keys,
+        "scaffold resume keys drifted from shipped adapters/claude.json"
+    );
+    assert_eq!(
+        scaffold_keys, standing_shapes,
+        "scaffold resume keys drifted from CLAUDE_REJOIN_STANDINGS"
+    );
+
     for name in ["boxed-workspace", "work-site"] {
         let shape = &adapter["resume"][name];
         assert_eq!(shape["status"], "unmeasured", "{name}");
@@ -445,6 +478,36 @@ fn the_scaffolded_adapter_declares_an_honest_unmeasured_resume_assessment() {
             shape["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "and it says what has not been measured ({name}): {shape}"
         );
+        for field in ["classes", "boundaries", "hands"] {
+            assert_eq!(
+                shape[field], shipped["resume"][name][field],
+                "scaffold resume.{name}.{field} drifted from shipped adapters/claude.json"
+            );
+        }
+        let standings: Vec<_> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+            .into_iter()
+            .filter(|standing| standing.resume_shape() == name)
+            .collect();
+        let expected_boundaries: Vec<&str> = standings
+            .iter()
+            .map(|standing| standing.boundary_word())
+            .collect();
+        assert_eq!(
+            shape["boundaries"],
+            serde_json::json!(expected_boundaries),
+            "scaffold resume.{name}.boundaries drifted from CLAUDE_REJOIN_STANDINGS"
+        );
+        assert!(
+            !standings.is_empty(),
+            "CLAUDE_REJOIN_STANDINGS must declare {name}"
+        );
+        for standing in standings {
+            assert_eq!(
+                shape["hands"],
+                standing.hands_word(),
+                "scaffold resume.{name}.hands drifted from CLAUDE_REJOIN_STANDINGS"
+            );
+        }
     }
     // It loads, and the seat it serves compiles and would invoke cold.
     compiles(&bundle);
