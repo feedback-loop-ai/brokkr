@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
-use super::{resume_shape_covers, CLAUDE_REJOIN_STANDINGS, REJOIN_SEAT_CLASS};
+use crate::native_controls::SealedBoundary;
+
+use super::{
+    resume_shape_covers, ClaudeRejoinStanding, CLAUDE_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+};
 
 #[test]
 fn resume_shape_covers_requires_class_boundary_and_hands() {
@@ -52,6 +56,19 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     assert_eq!(
         CLAUDE_REJOIN_STANDINGS,
         [
+            ClaudeRejoinStanding::BoxedNamespace,
+            ClaudeRejoinStanding::BoxedSeatbelt,
+            ClaudeRejoinStanding::BoxedContainer,
+            ClaudeRejoinStanding::Unboxed,
+        ]
+    );
+    let rows: Vec<((&str, &str), &str)> = CLAUDE_REJOIN_STANDINGS
+        .iter()
+        .map(|s| ((s.boundary_word(), s.hands_word()), s.resume_shape()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
             (("namespace", "boxed"), "boxed-workspace"),
             (("seatbelt", "boxed"), "boxed-workspace"),
             (("container", "boxed"), "boxed-workspace"),
@@ -60,16 +77,24 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     );
     let keys: BTreeSet<(&str, &str)> = CLAUDE_REJOIN_STANDINGS
         .iter()
-        .map(|(standing, _)| *standing)
+        .map(|s| (s.boundary_word(), s.hands_word()))
         .collect();
     assert_eq!(keys.len(), CLAUDE_REJOIN_STANDINGS.len());
     let boxed_boundaries: &[&str] = &["namespace", "seatbelt", "container"];
     let work_site_boundaries: &[&str] = &["not applicable"];
-    for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS {
-        let (own_boundaries, own_hands, other_boundaries, other_hands) = match shape {
-            "boxed-workspace" => (boxed_boundaries, "boxed", work_site_boundaries, "none"),
-            "work-site" => (work_site_boundaries, "none", boxed_boundaries, "boxed"),
-            other => panic!("unexpected Claude resume shape: {other}"),
+    for standing in CLAUDE_REJOIN_STANDINGS {
+        let boundary = standing.boundary_word();
+        let hands = standing.hands_word();
+        assert_eq!(ClaudeRejoinStanding::parse(boundary, hands), Some(standing));
+        let (own_boundaries, own_hands, other_boundaries, other_hands) = match standing {
+            ClaudeRejoinStanding::BoxedNamespace
+            | ClaudeRejoinStanding::BoxedSeatbelt
+            | ClaudeRejoinStanding::BoxedContainer => {
+                (boxed_boundaries, "boxed", work_site_boundaries, "none")
+            }
+            ClaudeRejoinStanding::Unboxed => {
+                (work_site_boundaries, "none", boxed_boundaries, "boxed")
+            }
         };
         assert!(resume_shape_covers(
             &[REJOIN_SEAT_CLASS],
@@ -88,4 +113,35 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
             hands,
         ));
     }
+    for (boundary, hands) in [
+        ("namespace", "none"),
+        ("seatbelt", "none"),
+        ("container", "none"),
+        ("not applicable", "boxed"),
+        ("harness", "none"),
+        ("harness", "boxed"),
+        ("open", "none"),
+        ("open", "boxed"),
+        ("", ""),
+    ] {
+        assert_eq!(
+            ClaudeRejoinStanding::parse(boundary, hands),
+            None,
+            "impossible or unlisted standing must not parse: ({boundary}, {hands})"
+        );
+    }
+    assert_eq!(
+        ClaudeRejoinStanding::boxed(SealedBoundary::Namespace),
+        Some(ClaudeRejoinStanding::BoxedNamespace)
+    );
+    assert_eq!(
+        ClaudeRejoinStanding::boxed(SealedBoundary::Seatbelt),
+        Some(ClaudeRejoinStanding::BoxedSeatbelt)
+    );
+    assert_eq!(
+        ClaudeRejoinStanding::boxed(SealedBoundary::Container),
+        Some(ClaudeRejoinStanding::BoxedContainer)
+    );
+    assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Harness), None);
+    assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Open), None);
 }

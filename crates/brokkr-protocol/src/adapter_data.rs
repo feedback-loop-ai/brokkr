@@ -37,6 +37,8 @@ pub use route_credential::{
 pub use serving_shape::ServingShape;
 pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
 
+use crate::native_controls::SealedBoundary;
+
 /// The site standings measured for an `agy` rejoin through the driver, each
 /// paired as `((boundary, hands), resume_shape)`: the unboxed work seat
 /// (`not applicable`, `none`) with `stream-work-site` (#1227 slice 3,
@@ -62,29 +64,90 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     ),
 ];
 
-/// The site standings recognized for a `claude` rejoin through the driver,
-/// each paired as `((boundary, hands), resume_shape)`: the three boxed work
-/// standings (`namespace`, `seatbelt`, `container` with `boxed`) paired with
-/// `boxed-workspace`, and the unboxed work standing (`not applicable` with
-/// `none`) paired with `work-site` (#226; decision 0056 addendum; decision
-/// 0075 rule R6). Owned here in pure data (decision 0132 ruling 8) as the one
-/// home of both the standings and their shape names: `brokkr-drivers` resolves
-/// a resume offer's `(boundary, hands)` standing against this table alone and
-/// binds the paired shape to the launch's actual sealed hands mode.
-pub const CLAUDE_REJOIN_STANDINGS: [((&str, &str), &str); 4] = [
-    (
-        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
-        "boxed-workspace",
-    ),
-    (
-        (brokkr_core::realms::Boundary::Seatbelt.word(), "boxed"),
-        "boxed-workspace",
-    ),
-    (
-        (brokkr_core::realms::Boundary::Container.word(), "boxed"),
-        "boxed-workspace",
-    ),
-    ((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site"),
+/// The four site standings recognized for a `claude` rejoin through the driver
+/// (#226; decision 0056 addendum; decision 0075 rule R6).
+///
+/// Modeling the closed set as an enum (decision 0071 rulings 2 and 3) makes
+/// impossible `(boundary, hands)` pairs unrepresentable: each boxing boundary
+/// pairs only with `"boxed"` and `"boxed-workspace"`, and unboxed
+/// (`"not applicable"`) pairs only with `"none"` and `"work-site"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeRejoinStanding {
+    /// Boxed work site under Brokkr's Linux user namespace
+    /// (`namespace` / `boxed` -> `boxed-workspace`).
+    BoxedNamespace,
+    /// Boxed work site under macOS Seatbelt
+    /// (`seatbelt` / `boxed` -> `boxed-workspace`).
+    BoxedSeatbelt,
+    /// Boxed work site in a pinned container
+    /// (`container` / `boxed` -> `boxed-workspace`).
+    BoxedContainer,
+    /// Unboxed work site with no Brokkr hands
+    /// (`not applicable` / `none` -> `work-site`).
+    Unboxed,
+}
+
+impl ClaudeRejoinStanding {
+    /// The wire boundary word paired with this standing.
+    pub const fn boundary_word(self) -> &'static str {
+        match self {
+            Self::BoxedNamespace => brokkr_core::realms::Boundary::Namespace.word(),
+            Self::BoxedSeatbelt => brokkr_core::realms::Boundary::Seatbelt.word(),
+            Self::BoxedContainer => brokkr_core::realms::Boundary::Container.word(),
+            Self::Unboxed => brokkr_core::realms::NOT_APPLICABLE,
+        }
+    }
+
+    /// The wire hands word paired with this standing.
+    pub const fn hands_word(self) -> &'static str {
+        match self {
+            Self::BoxedNamespace | Self::BoxedSeatbelt | Self::BoxedContainer => "boxed",
+            Self::Unboxed => "none",
+        }
+    }
+
+    /// The Claude resume shape name paired with this standing.
+    pub const fn resume_shape(self) -> &'static str {
+        match self {
+            Self::BoxedNamespace | Self::BoxedSeatbelt | Self::BoxedContainer => "boxed-workspace",
+            Self::Unboxed => "work-site",
+        }
+    }
+
+    /// The boxed Claude rejoin standing for `boundary`, or `None` when
+    /// `boundary` builds no Brokkr box (`harness`, `open`).
+    pub const fn boxed(boundary: SealedBoundary) -> Option<Self> {
+        match boundary {
+            SealedBoundary::Namespace => Some(Self::BoxedNamespace),
+            SealedBoundary::Seatbelt => Some(Self::BoxedSeatbelt),
+            SealedBoundary::Container => Some(Self::BoxedContainer),
+            SealedBoundary::Harness | SealedBoundary::Open => None,
+        }
+    }
+
+    /// Parse a driver input's `(boundary, hands)` wire markers into a
+    /// recognized Claude rejoin standing, or `None` when the pair is not listed.
+    pub fn parse(boundary: &str, hands: &str) -> Option<Self> {
+        CLAUDE_REJOIN_STANDINGS
+            .into_iter()
+            .find(|standing| standing.boundary_word() == boundary && standing.hands_word() == hands)
+    }
+}
+
+/// The site standings recognized for a `claude` rejoin through the driver: the
+/// three boxed work standings (`namespace`, `seatbelt`, `container` with
+/// `boxed`) paired with `boxed-workspace`, and the unboxed work standing
+/// (`not applicable` with `none`) paired with `work-site` (#226; decision 0056
+/// addendum; decision 0075 rule R6). Owned here in pure data (decision 0132
+/// ruling 8) as the one home of both the standings and their shape names:
+/// `brokkr-drivers` parses a resume offer's `(boundary, hands)` standing into
+/// [`ClaudeRejoinStanding`] and binds it directly to the launch's actual sealed
+/// hands mode.
+pub const CLAUDE_REJOIN_STANDINGS: [ClaudeRejoinStanding; 4] = [
+    ClaudeRejoinStanding::BoxedNamespace,
+    ClaudeRejoinStanding::BoxedSeatbelt,
+    ClaudeRejoinStanding::BoxedContainer,
+    ClaudeRejoinStanding::Unboxed,
 ];
 
 /// Claude's session selectors that stand alone, taking no value. The Claude

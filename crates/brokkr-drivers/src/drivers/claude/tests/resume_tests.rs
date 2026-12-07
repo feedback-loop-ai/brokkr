@@ -8,7 +8,7 @@ use super::super::{ClaudeDriver, CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE};
 use super::{
     fake_versioned_cli, plan_via_driver, seal_claude_boxed_launch, seal_claude_unboxed_launch,
 };
-use crate::adapter_data::{AdapterKind, CLAUDE_REJOIN_STANDINGS};
+use crate::adapter_data::{AdapterKind, ClaudeRejoinStanding, CLAUDE_REJOIN_STANDINGS};
 use crate::drivers::tests::helpers::{resume_input_standing, strings};
 use crate::drivers::DriverError;
 use crate::native_controls::{SealedAssessment, SealedBoundary};
@@ -53,6 +53,16 @@ fn with_harness_boundary(mut input: Value, with_spec: bool) -> Value {
     input
 }
 
+fn standing_input(standing: ClaudeRejoinStanding) -> Value {
+    resume_input_standing(
+        standing.resume_shape(),
+        VERSION,
+        standing.boundary_word(),
+        standing.hands_word(),
+        "/work/repo",
+    )
+}
+
 fn plan(
     bin: &str,
     extra: &[String],
@@ -82,18 +92,29 @@ fn every_listed_claude_standing_rejoins_its_paired_shape_and_probes_version_cold
     ]);
     let pins = strings(&["--model", "claude-opus-5-5"]);
 
-    for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS {
-        let raw = resume_input_standing(shape, VERSION, boundary, hands, "/work/repo");
-        let (extra, input) = match hands {
-            "boxed" => seal_claude_boxed_launch(
+    for standing in CLAUDE_REJOIN_STANDINGS {
+        let (boundary, hands, shape) = (
+            standing.boundary_word(),
+            standing.hands_word(),
+            standing.resume_shape(),
+        );
+        let raw = standing_input(standing);
+        let boxed = match standing {
+            ClaudeRejoinStanding::BoxedNamespace => Some(SealedBoundary::Namespace),
+            ClaudeRejoinStanding::BoxedSeatbelt => Some(SealedBoundary::Seatbelt),
+            ClaudeRejoinStanding::BoxedContainer => Some(SealedBoundary::Container),
+            ClaudeRejoinStanding::Unboxed => None,
+        };
+        let (extra, input) = match boxed {
+            Some(sealed_boundary) => seal_claude_boxed_launch(
                 raw,
                 "/work/repo",
-                SealedBoundary::named(boundary).expect("boxed boundary"),
+                sealed_boundary,
                 &prefix,
                 pins.clone(),
                 &[(shape, SealedAssessment::Measured)],
             ),
-            "none" => (
+            None => (
                 prefix.clone(),
                 seal_claude_unboxed_launch(
                     raw,
@@ -102,7 +123,6 @@ fn every_listed_claude_standing_rejoins_its_paired_shape_and_probes_version_cold
                     &[(shape, SealedAssessment::Measured)],
                 ),
             ),
-            other => panic!("unexpected hands mode: {other}"),
         };
 
         let cold = plan(&bin, &extra, None, &input);
@@ -203,13 +223,12 @@ fn cross_standing_and_standing_to_hands_mismatches_decline_cold() {
     // 5. Boxed `namespace` launch claiming `work-site` (`not applicable/none`)
     //    or another boxed boundary (`container/boxed`, `seatbelt/boxed`)
     //    declines `restrictions-unavailable`.
-    for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS
+    for standing in CLAUDE_REJOIN_STANDINGS
         .into_iter()
-        .filter(|&(standing, _)| standing != ("namespace", "boxed"))
+        .filter(|&standing| standing != ClaudeRejoinStanding::BoxedNamespace)
     {
-        let raw = resume_input_standing(shape, VERSION, boundary, hands, "/work/repo");
         let (extra, input) = seal_claude_boxed_launch(
-            raw,
+            standing_input(standing),
             "/work/repo",
             SealedBoundary::Namespace,
             &prefix,
@@ -221,7 +240,7 @@ fn cross_standing_and_standing_to_hands_mismatches_decline_cold() {
             &extra,
             &input,
             "restrictions-unavailable",
-            &format!("{boundary}/{hands}"),
+            &format!("{}/{}", standing.boundary_word(), standing.hands_word()),
         );
     }
 }
@@ -407,7 +426,7 @@ fn unsealed_and_unisolated_work_site_inputs_decline_cold_without_resume() {
         "/work/repo",
     );
     assert_eq!(
-        super::super::ClaudeLaunchHands::of(&crate::adapters::mcp::Edge::new(&unsealed)),
+        super::super::claude_launch_standing(&crate::adapters::mcp::Edge::new(&unsealed)),
         None
     );
     assert_declined(
@@ -450,11 +469,11 @@ fn unsealed_and_unisolated_work_site_inputs_decline_cold_without_resume() {
 /// `DriverError::ServingCheck` if tampered with an unrequired hands `spec`.
 #[test]
 fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
-    use super::super::ClaudeLaunchHands;
+    use super::super::claude_launch_standing;
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
     let prefix = strings(&["--permission-mode", "acceptEdits"]);
-    let hands_of = |v: &Value| ClaudeLaunchHands::of(&crate::adapters::mcp::Edge::new(v));
+    let standing_of = |v: &Value| claude_launch_standing(&crate::adapters::mcp::Edge::new(v));
     let work_site_raw = resume_input_standing(
         CLAUDE_WORK_SITE_SHAPE,
         VERSION,
@@ -474,8 +493,8 @@ fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
 
     let harness_work_site = seal(work_site_raw.clone(), CLAUDE_WORK_SITE_SHAPE, false);
     assert_eq!(
-        hands_of(&harness_work_site),
-        Some(ClaudeLaunchHands::Unboxed)
+        standing_of(&harness_work_site),
+        Some(ClaudeRejoinStanding::Unboxed)
     );
     let warm = plan(&bin, &prefix, Some(SESSION), &harness_work_site);
     assert_eq!(warm.rejoining.as_deref(), Some(SESSION));
@@ -495,8 +514,8 @@ fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
         resume_input_standing(CLAUDE_SHAPE, VERSION, "namespace", "boxed", "/work/repo");
     let harness_claiming_boxed = seal(boxed_raw, CLAUDE_SHAPE, false);
     assert_eq!(
-        hands_of(&harness_claiming_boxed),
-        Some(ClaudeLaunchHands::Unboxed)
+        standing_of(&harness_claiming_boxed),
+        Some(ClaudeRejoinStanding::Unboxed)
     );
     assert_declined(
         &bin,
@@ -507,7 +526,10 @@ fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
     );
 
     let tampered_spec = seal(work_site_raw, CLAUDE_WORK_SITE_SHAPE, true);
-    assert_eq!(hands_of(&tampered_spec), Some(ClaudeLaunchHands::Unboxed));
+    assert_eq!(
+        standing_of(&tampered_spec),
+        Some(ClaudeRejoinStanding::Unboxed)
+    );
     let err = plan_via_driver(
         ClaudeDriver::plain(),
         AdapterKind::Claude,

@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::{lookup_rejoin_standing, resume_gate, RejoinStanding, ResumeGate};
+use super::{resume_gate, standing_markers, ResumeGate};
 
 fn boxed_work_input() -> Value {
     json!({
@@ -79,32 +79,21 @@ fn resume_gate_refuses_each_covering_member_alone() {
 }
 
 #[test]
-fn lookup_rejoin_standing_matches_listed_and_rejects_missing_or_unlisted() {
-    const TABLE: [RejoinStanding; 2] = [
-        (("namespace", "boxed"), "boxed-workspace"),
-        (("not applicable", "none"), "work-site"),
-    ];
+fn standing_markers_extracts_string_pair_and_rejects_missing_or_non_string() {
     assert_eq!(
-        lookup_rejoin_standing(&TABLE, &json!({"boundary": "namespace", "hands": "boxed"})),
-        Some((("namespace", "boxed"), "boxed-workspace"))
+        standing_markers(&json!({"boundary": "namespace", "hands": "boxed"})),
+        Some(("namespace", "boxed"))
     );
     assert_eq!(
-        lookup_rejoin_standing(
-            &TABLE,
-            &json!({"boundary": "not applicable", "hands": "none"})
-        ),
-        Some((("not applicable", "none"), "work-site"))
+        standing_markers(&json!({"boundary": "not applicable", "hands": "none"})),
+        Some(("not applicable", "none"))
     );
-    for unlisted in [
-        json!({"boundary": "namespace", "hands": "none"}),
+    for malformed in [
         json!({"boundary": "namespace"}),
         json!({"hands": "boxed"}),
         json!({"boundary": 1, "hands": "boxed"}),
+        json!({"boundary": "namespace", "hands": false}),
     ] {
-        assert_eq!(
-            lookup_rejoin_standing(&TABLE, &unlisted),
-            None,
-            "{unlisted}"
-        );
+        assert_eq!(standing_markers(&malformed), None, "{malformed}");
     }
 }

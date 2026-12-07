@@ -1265,7 +1265,7 @@ fn every_shipped_adapter_declares_the_shape_its_gate_and_doctor_read() {
     let claude_shapes: Vec<&str> = {
         let mut names: Vec<&str> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
             .iter()
-            .map(|(_, shape)| *shape)
+            .map(|standing| standing.resume_shape())
             .collect();
         names.sort_unstable();
         names.dedup();

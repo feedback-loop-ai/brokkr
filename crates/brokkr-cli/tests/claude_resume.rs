@@ -49,13 +49,14 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
         SupportedShapes::BoxedWorkspace => "boxed-workspace",
         SupportedShapes::WorkSite => "work-site",
     };
-    let matching: Vec<(&str, &str)> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
-        .iter()
-        .filter_map(|&(standing, shape)| (shape == shape_name).then_some(standing))
-        .collect();
+    let matching: Vec<brokkr_protocol::adapter_data::ClaudeRejoinStanding> =
+        brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+            .into_iter()
+            .filter(|standing| standing.resume_shape() == shape_name)
+            .collect();
     assert!(!matching.is_empty(), "unknown Claude shape: {shape_name}");
-    let boundaries: Vec<&str> = matching.iter().map(|(boundary, _)| *boundary).collect();
-    let hands = matching[0].1;
+    let boundaries: Vec<&str> = matching.iter().map(|s| s.boundary_word()).collect();
+    let hands = matching[0].hands_word();
     claude["resume"][shape_name] = supported_shape(&boundaries, hands);
     let host = if cfg!(target_os = "macos") {
         "macos"

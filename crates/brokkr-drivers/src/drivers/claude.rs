@@ -8,12 +8,12 @@ use super::{
     LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
 };
 use crate::adapter_data::{
-    sealed_servers, AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
+    sealed_servers, AdapterKind, ClaudeRejoinStanding, TranscriptKind, CLAUDE_SELECTORS_BARE,
 };
 use crate::adapters::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use crate::adapters::mcp;
 use crate::adapters::refusal::claude_refusal;
-use crate::adapters::resume_gate::{lookup_rejoin_standing, RejoinStanding};
+use crate::adapters::resume_gate::standing_markers;
 use crate::adapters::row::Row;
 use crate::adapters::step::Emitted;
 use crate::adapters::{
@@ -21,15 +21,15 @@ use crate::adapters::{
     served, Invocation, LaunchPlan, ResumeGate,
 };
 use crate::native_controls::grammar::{Command, Effect};
-use crate::native_controls::{SealedBoundary, SealedServers};
+use crate::native_controls::SealedServers;
 use crate::overrides::Override;
 use crate::transcript::Transcript;
 use crate::PreSessionRefusal;
 
 #[cfg(test)]
-pub(crate) const CLAUDE_SHAPE: &str = CLAUDE_REJOIN_STANDINGS[0].1;
+pub(crate) const CLAUDE_SHAPE: &str = ClaudeRejoinStanding::BoxedNamespace.resume_shape();
 #[cfg(test)]
-pub(crate) const CLAUDE_WORK_SITE_SHAPE: &str = CLAUDE_REJOIN_STANDINGS[3].1;
+pub(crate) const CLAUDE_WORK_SITE_SHAPE: &str = ClaudeRejoinStanding::Unboxed.resume_shape();
 pub(crate) const LANETALLY_SHAPE: &str = "wrapper-work-site";
 
 /// Every claude flag that selects, copies or relocates a conversation.
@@ -192,9 +192,10 @@ impl ClaudeDriver {
     /// For `ClaudeFlavor::Plain` (decision 0056 addendum; decision 0075 R6):
     /// absent or empty assessment declines `unsupported-resume`; a missing or
     /// unlisted `(boundary, hands)` standing declines `restrictions-unavailable`;
-    /// a listed standing's paired shape is checked through [`resume_gate`],
-    /// bound to the launch's actual hands mode ([`ClaudeLaunchHands`]), and
-    /// checked against `isolated.resumes_sealed(provider, shape)`.
+    /// a listed [`ClaudeRejoinStanding`]'s paired shape is checked through
+    /// [`resume_gate`], bound to the launch's actual sealed standing
+    /// ([`claude_launch_standing`]), and checked against
+    /// `isolated.resumes_sealed(provider, shape)`.
     ///
     /// For `ClaudeFlavor::Lanetally`: unchanged (`LANETALLY_SHAPE`).
     fn resolve_resume(
@@ -213,14 +214,15 @@ impl ClaudeDriver {
                 if resume_assessment(input).is_none() {
                     return (ResumeGate::Disabled("unsupported-resume"), false);
                 }
-                let Some((standing, shape)) = claude_rejoin_standing(input) else {
+                let Some(standing) = claude_rejoin_standing(input) else {
                     return (ResumeGate::Disabled("restrictions-unavailable"), false);
                 };
+                let shape = standing.resume_shape();
                 let gate = resume_gate(input, shape);
                 if matches!(gate, ResumeGate::Disabled(_)) {
                     return (gate, false);
                 }
-                if !ClaudeLaunchHands::of(edge).is_some_and(|hands| hands.matches(standing)) {
+                if claude_launch_standing(edge) != Some(standing) {
                     return (ResumeGate::Disabled("restrictions-unavailable"), false);
                 }
                 (gate, isolated.resumes_sealed(provider, shape))
@@ -229,43 +231,30 @@ impl ClaudeDriver {
     }
 }
 
-/// The hands mode a `claude` launch is actually running with, derived from
-/// its sealed serving inputs: `Some(Boxed(boundary))` when the engine sealed
-/// typed hands under a boxing boundary, `Some(Unboxed)` when the engine sealed
-/// an unboxed launch, and `None` when no sealed serving inputs are present (so
-/// an unsealed hand-invoked launch never satisfies any rejoin standing).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClaudeLaunchHands {
-    Unboxed,
-    Boxed(SealedBoundary),
-}
-
-impl ClaudeLaunchHands {
-    fn of(edge: &mcp::Edge<'_>) -> Option<Self> {
-        let Some(Ok(sealed)) = edge.sealed() else {
-            return None;
-        };
-        match sealed_servers(sealed) {
-            SealedServers::Hands => sealed.dialect.stands.map(Self::Boxed),
-            SealedServers::Empty | SealedServers::Brokered(_) | SealedServers::NoModelSurface => {
-                Some(Self::Unboxed)
-            }
-        }
-    }
-
-    fn matches(self, (boundary, hands): (&str, &str)) -> bool {
-        match self {
-            Self::Boxed(actual) => hands == "boxed" && actual.word() == boundary,
-            Self::Unboxed => hands == "none",
+/// The [`ClaudeRejoinStanding`] a `claude` launch is actually running under,
+/// derived from its sealed serving inputs: `Some(Boxed*)` when the engine
+/// sealed typed hands under a boxing boundary, `Some(Unboxed)` when the engine
+/// sealed an unboxed launch, and `None` when no sealed serving inputs are
+/// present (so an unsealed hand-invoked launch never satisfies any rejoin
+/// standing).
+fn claude_launch_standing(edge: &mcp::Edge<'_>) -> Option<ClaudeRejoinStanding> {
+    let Some(Ok(sealed)) = edge.sealed() else {
+        return None;
+    };
+    match sealed_servers(sealed) {
+        SealedServers::Hands => sealed.dialect.stands.and_then(ClaudeRejoinStanding::boxed),
+        SealedServers::Empty | SealedServers::Brokered(_) | SealedServers::NoModelSurface => {
+            Some(ClaudeRejoinStanding::Unboxed)
         }
     }
 }
 
-/// The listed `((boundary, hands), resume_shape)` pair in
-/// [`CLAUDE_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing
-/// `input` states, or `None` when either marker is absent or unlisted.
-fn claude_rejoin_standing(input: &Value) -> Option<RejoinStanding> {
-    lookup_rejoin_standing(&CLAUDE_REJOIN_STANDINGS, input)
+/// Parse the `(boundary, hands)` standing stated on `input` into a recognized
+/// [`ClaudeRejoinStanding`], or `None` when either marker is absent or
+/// unlisted.
+fn claude_rejoin_standing(input: &Value) -> Option<ClaudeRejoinStanding> {
+    let (boundary, hands) = standing_markers(input)?;
+    ClaudeRejoinStanding::parse(boundary, hands)
 }
 
 struct ClaudeStream {

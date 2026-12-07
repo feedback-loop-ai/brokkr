@@ -47,16 +47,25 @@ pub(super) fn claude_rejoined_at(
     brokkr_drivers::adapters::claude_command(bin.to_str().unwrap(), &extra, Some(session), &input)
 }
 
+/// The Claude resume shape paired in `CLAUDE_REJOIN_STANDINGS` with
+/// `(boundary, hands)`. Fails loudly on an unlisted standing rather than
+/// falling back to a default shape (decision 0071 rulings 5 and 9).
+pub(super) fn claude_rejoin_shape_for(boundary: &str, hands: &str) -> &'static str {
+    brokkr_protocol::adapter_data::ClaudeRejoinStanding::parse(boundary, hands)
+        .unwrap_or_else(|| panic!("unlisted Claude rejoin standing: ({boundary:?}, {hands:?})"))
+        .resume_shape()
+}
+
 /// The Claude resume shape paired in `CLAUDE_REJOIN_STANDINGS` with `input`'s
 /// stated `(boundary, hands)` standing.
 pub(super) fn claude_rejoin_shape(input: &Value) -> &'static str {
-    let boundary = input["boundary"].as_str().unwrap_or("");
-    let hands = input["hands"].as_str().unwrap_or("");
-    brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
-        .iter()
-        .find(|((b, h), _)| *b == boundary && *h == hands)
-        .map(|(_, shape)| *shape)
-        .unwrap_or("boxed-workspace")
+    let boundary = input["boundary"]
+        .as_str()
+        .expect("Claude rejoin input carries a string boundary marker");
+    let hands = input["hands"]
+        .as_str()
+        .expect("Claude rejoin input carries a string hands marker");
+    claude_rejoin_shape_for(boundary, hands)
 }
 
 /// `input`'s sealed intent with its standing's Claude rejoin shape measured.
@@ -69,4 +78,10 @@ pub(super) fn measured_rejoin(input: &mut Value) {
 /// replacement U0b measured (U1d3): the empty set, then the selector.
 pub(super) fn rejoin_isolated(session: &str) -> Vec<&str> {
     [ISOLATED, &["--resume", session]].concat()
+}
+
+#[test]
+#[should_panic(expected = "unlisted Claude rejoin standing")]
+fn claude_rejoin_shape_panics_on_unlisted_standing() {
+    let _ = claude_rejoin_shape(&json!({"boundary": "harness", "hands": "none"}));
 }

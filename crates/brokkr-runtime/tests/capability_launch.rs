@@ -35,7 +35,9 @@ mod legacy_journal;
 mod redrive;
 #[path = "capability_launch/rejoins.rs"]
 mod rejoins;
-use rejoins::{claude_rejoined, claude_rejoined_at, measured_rejoin, rejoin_isolated};
+use rejoins::{
+    claude_rejoin_shape_for, claude_rejoined, claude_rejoined_at, measured_rejoin, rejoin_isolated,
+};
 #[path = "capability_launch/servers.rs"]
 mod servers;
 
@@ -4490,7 +4492,8 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
 
     // The Claude rejoin: the cold command, then the session it rejoins.
     let enabled = |boundary: &str, hands: &str| {
-        json!({if hands == "boxed" { "boxed-workspace" } else { "work-site" }: {
+        let shape = claude_rejoin_shape_for(boundary, hands);
+        json!({shape: {
             "status": "supported",
             "identity": {"version": "2.1.266", "applies_to": "2.1.266"},
             "classes": ["work"], "boundaries": [boundary], "hands": hands,
@@ -4688,7 +4691,7 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
             &unboxed,
             "work",
             0,
-            ["harness", "none"],
+            ["not applicable", "none"],
             Box::new(|input| input["native_controls"]["selection"]["deny"] = json!([])),
             refused(
                 "claude",
@@ -4701,7 +4704,7 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
             &unboxed,
             "work",
             0,
-            ["harness", "none"],
+            ["not applicable", "none"],
             Box::new(|input| {
                 input.as_object_mut().unwrap().remove("launch_record");
             }),
