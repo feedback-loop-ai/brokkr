@@ -94,10 +94,24 @@ fn comparison_answers_all_four_outcomes_and_edges() {
         ("1.2.3-", "1.2.3", VersionCompatibility::CannotCompare),
         ("1.2.3+", "1.2.3", VersionCompatibility::CannotCompare),
         ("1.2.3rc1", "1.2.3", VersionCompatibility::CannotCompare),
-        // CannotCompare: major overflowing u64
+        // Comparable without integer-width ceiling (leading zeros normalized)
         (
             "99999999999999999999999999999.0.0",
             "1.0.0",
+            VersionCompatibility::Incompatible,
+        ),
+        (
+            "99999999999999999999999999999.0.0",
+            "99999999999999999999999999999.1.0",
+            VersionCompatibility::Compatible,
+        ),
+        ("01.0.0", "1.2.3", VersionCompatibility::Compatible),
+        ("00.1.0", "0.2.0", VersionCompatibility::Compatible),
+        ("00.0.0", "1.0.0", VersionCompatibility::Incompatible),
+        // CannotCompare: non-version character inside suffix on measured side
+        (
+            "2.1.251",
+            "2.1.287-rc.1 (extra)",
             VersionCompatibility::CannotCompare,
         ),
     ];
@@ -139,4 +153,26 @@ fn parse_observed_version_strips_banners_and_rejects_unreadable_or_tokenless_lin
     assert!(recordable_version(&token));
     assert!(!recordable_version(""));
     assert!(!recordable_version("codex-cli 0.164.0"));
+}
+
+#[test]
+fn measured_side_over_80_bytes_still_compares_while_observed_keeps_80_byte_bound() {
+    let long_measured_other_major = format!("2.0.0-{}", "a".repeat(90));
+    let long_measured_same_major = format!("1.0.0-{}", "a".repeat(90));
+    assert!(long_measured_other_major.len() > 80);
+
+    // Well-formed measured version over 80 bytes compares normally.
+    assert_eq!(
+        compare_harness_version("1.0.0", &long_measured_other_major),
+        VersionCompatibility::Incompatible
+    );
+    assert_eq!(
+        compare_harness_version("1.2.3", &long_measured_same_major),
+        VersionCompatibility::Compatible
+    );
+    // Observed side stays bounded by recordable_version (80 bytes).
+    assert_eq!(
+        compare_harness_version(&long_measured_other_major, "1.0.0"),
+        VersionCompatibility::CannotCompare
+    );
 }

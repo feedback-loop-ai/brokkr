@@ -1166,7 +1166,7 @@ fn a_tool_answering_is_its_version() {
     if rerun_alone(&[]) {
         return;
     }
-    let version = Probed::Answered("provider 2.0".to_string());
+    let version = Probed::Answered("provider 2.0".into());
     assert_eq!(scripted("echo 'provider 2.0'"), version);
 }
 

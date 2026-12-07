@@ -396,7 +396,7 @@ fn unix_backslash_names_follow_native_lookup_before_doctor_probe() {
     assert!(!stdout.contains(BACKSLASH_SENTINEL), "{stdout}");
     let line = dsh_line(&stdout);
     assert!(
-        line.starts_with("ok       dsh: DSH_BACKSLASH_ON_PATH_0.0.4 · serves"),
+        line.starts_with("warn     dsh: DSH_BACKSLASH_ON_PATH_0.0.4 · serves"),
         "{line}"
     );
     assert_eq!(
@@ -416,7 +416,7 @@ fn unix_backslash_names_follow_native_lookup_before_doctor_probe() {
             .env("BROKKR_DSH_BIN", &direct),
     );
     assert!(
-        dsh_line(&stdout).starts_with(&format!("ok       dsh: {BACKSLASH_SENTINEL} · serves")),
+        dsh_line(&stdout).starts_with(&format!("warn     dsh: {BACKSLASH_SENTINEL} · serves")),
         "{stdout}"
     );
 
@@ -501,7 +501,7 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
     if cfg!(target_os = "linux") {
         match &banner {
             Some(banner) => assert!(
-                line.starts_with(&format!("ok       dsh: {banner} · serves")),
+                line.starts_with(&format!("warn     dsh: {banner} · serves")),
                 "the default-search sh's own version: {line}"
             ),
             None => assert!(
@@ -589,7 +589,7 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
             .env("BROKKR_DSH_BIN", "sh"),
     );
     assert!(
-        dsh_line(&stdout).starts_with("ok       dsh: DSH_EXPLICIT_SH_0.0.5 · serves"),
+        dsh_line(&stdout).starts_with("warn     dsh: DSH_EXPLICIT_SH_0.0.5 · serves"),
         "{stdout}"
     );
 
@@ -649,11 +649,11 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
             // so doctor's version field IS the `process.execPath` of
             // the node doctor selected, probed and retained.
             assert!(
-                line.starts_with(&format!("ok       dsh: {ran} · serves")),
+                line.starts_with(&format!("warn     dsh: {ran} · serves")),
                 "doctor observed the very runtime the native child ran ({ran}): {line}"
             );
             let observed = line
-                .trim_start_matches("ok       dsh: ")
+                .trim_start_matches("warn     dsh: ")
                 .split(" · ")
                 .next()
                 .expect("a version field");
@@ -756,7 +756,7 @@ fn an_obstructed_path_search_takes_the_explicit_safe_refusal() {
             );
             let stdout = stdout_of(doctor(cwd).env("PATH", &path));
             assert!(
-                dsh_line(&stdout).starts_with(&format!("ok       dsh: {B_VERSION} · serves")),
+                dsh_line(&stdout).starts_with(&format!("warn     dsh: {B_VERSION} · serves")),
                 "doctor selects exactly what that native control ran: {stdout}"
             );
         }
@@ -774,7 +774,7 @@ fn an_obstructed_path_search_takes_the_explicit_safe_refusal() {
     let stdout = stdout_of(doctor(cwd).env("PATH", &path));
     let line = dsh_line(&stdout);
     assert!(
-        line.starts_with(&format!("ok       dsh: {B_VERSION} · serves")),
+        line.starts_with(&format!("warn     dsh: {B_VERSION} · serves")),
         "B's own version, from the file B resolves to: {line}"
     );
     assert!(!line.contains("DSH_A_NOT_EXECUTABLE"), "{line}");
@@ -1178,7 +1178,7 @@ fn an_env_argument_is_selected_as_the_kernel_hands_it_to_env() {
         );
         let line = dsh_line(&stdout);
         assert!(
-            line.starts_with("ok       dsh: DSH_B_NODE_0.0.3 · serves"),
+            line.starts_with("warn     dsh: DSH_B_NODE_0.0.3 · serves"),
             "{}: the launcher runs through B's node once the chain is whole: {line}",
             interpreter.display()
         );
@@ -1495,7 +1495,7 @@ fn terminal_path_lengths_refuse_before_doctor_probe() {
                         describe("doctor probed exactly the file native ran")
                     );
                     assert!(
-                        line.starts_with(&format!("ok       dsh: {version} · serves")),
+                        line.starts_with(&format!("warn     dsh: {version} · serves")),
                         "{}",
                         describe("doctor selects the file the native child ran")
                     );
@@ -1862,7 +1862,7 @@ fn the_composite_probes_the_node_the_selection_retained() {
         "the version probe ran A's node once, and B's never: {line}"
     );
     assert!(
-        line.starts_with("ok       dsh: v22.23.2 · serves"),
+        line.starts_with("warn     dsh: v22.23.2 · serves"),
         "the version A's node answered: {line}"
     );
     let enoent = std::fs::metadata(a.join("node")).unwrap_err();
@@ -1951,7 +1951,7 @@ fn a_native_image_on_path_is_selected_as_the_child_selects_it() {
     assert!(!banner.is_empty(), "the image answers --version");
     let line = dsh_line(&stdout_of(doctor(cwd).env("PATH", &native)));
     assert!(
-        line.starts_with(&format!("ok       dsh: {banner} · serves")),
+        line.starts_with(&format!("warn     dsh: {banner} · serves")),
         "doctor's version is the native child's own first line: {line}"
     );
 }
@@ -2083,7 +2083,7 @@ fn removing_only_the_plugin_manifest_names_the_drifted_file() {
     };
     let complete = run();
     assert!(
-        complete.starts_with("ok       dsh: v22.23.2 · serves"),
+        complete.starts_with("warn     dsh: v22.23.2 · serves"),
         "the selected executable's own version: {complete}"
     );
     assert!(
@@ -2162,7 +2162,7 @@ fn the_composite_reuses_the_launcher_head_doctor_selected() {
     let (bin, home) = install_dsh_with(&cwd.join("rewriting"), &rewriting);
     let line = run(&bin, &home);
     assert!(
-        line.starts_with("ok       dsh: v22.23.2 · serves"),
+        line.starts_with("warn     dsh: v22.23.2 · serves"),
         "the launcher answered the probe: {line}"
     );
     assert_eq!(
@@ -2190,7 +2190,7 @@ fn the_composite_reuses_the_launcher_head_doctor_selected() {
     let (bin, home) = install_dsh(&cwd.join("valid"));
     let line = run(&bin, &home);
     assert!(
-        line.starts_with("ok       dsh: v22.23.2 · serves") && line.contains("· composite "),
+        line.starts_with("warn     dsh: v22.23.2 · serves") && line.contains("· composite "),
         "a readable composite: {line}"
     );
 }
@@ -2783,7 +2783,7 @@ fn a_dsh_alias_of_env_is_refused_and_an_admitted_alias_runs_as_selected() {
     match &env_version {
         Some(env_version) => {
             assert!(
-                line.starts_with(&format!("ok       dsh: {env_version} · serves")),
+                line.starts_with(&format!("warn     dsh: {env_version} · serves")),
                 "{line}"
             );
             assert!(line.contains("· composite unreadable: "), "{line}");
@@ -2808,7 +2808,7 @@ fn a_dsh_alias_of_env_is_refused_and_an_admitted_alias_runs_as_selected() {
         doctor(cwd).env("PATH", &search).env("DSH_HOME", &home),
     ));
     assert!(
-        line.starts_with(&format!("ok       dsh: {} · serves", alias.display())),
+        line.starts_with(&format!("warn     dsh: {} · serves", alias.display())),
         "doctor runs the selected candidate, as native does, and not {}: {line}",
         launcher.display()
     );
@@ -2905,7 +2905,7 @@ fn an_env_launcher_without_a_program_is_refused_before_any_probe() {
     let line = dsh_line(&stdout);
     assert_eq!(executed(&marks), vec!["dsh".to_string()], "{line}");
     assert!(
-        line.starts_with("ok       dsh: v9.9.9-sh · serves"),
+        line.starts_with("warn     dsh: v9.9.9-sh · serves"),
         "{line}"
     );
 }

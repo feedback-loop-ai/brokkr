@@ -1316,14 +1316,19 @@ turn. Each shape names the version its recordings are from:
 | The shapes without hands, whose ambient axis also rests on where agy's walk up ends (`git-root-linked-worktree`), which was not run again; of their `iso-*` turns, `iso-01`, `iso-02`, `iso-05` and `iso-06` were run again and gave the same on 1.5.14 | 1.5.13 |
 | The login and the six names of `harness_auth`, the native tool inventory, the launch grammar and its refusals, the stream's shape and the models and efforts | 1.5.13 |
 
-`brokkr doctor` compares the installed binary's version token against each
-distinct `measured_on.version` declared by the adapter's MCP shapes: it leaves
-the row unchanged when every measured version matches, warns when a differing
-version shares the same semantic major (including major `0`) or when either
-string cannot be compared as `<major>.<minor>.<patch>`, and reports a `MISSING` row
-(making doctor unhealthy) when any measured shape has a different major
-version. On a cold launch Brokkr still checks nothing about the installed
-version today: a seat launches whatever `agy` the path names, and a version
+`brokkr doctor` compares the installed binary's version token (read from the
+probe's raw output the same way the drivers read it) against each distinct
+`measured_on.version` declared by the adapter's MCP shapes, taking the worst
+outcome across them. If that worst outcome is compatible (same semantic major,
+including major `0`) and the observed token matches at least one measured
+version, the row is unchanged; otherwise a compatible mismatch warns naming
+the differing measured versions. Doctor also warns when no version token can
+be read from a binary's answer or when either side cannot be compared as
+`<major>.<minor>.<patch>` (naming any measured version numbers and noting
+non-version measured entries without printing their text), and reports a
+`MISSING` row (making doctor unhealthy) when any measured shape has a
+different major version, whatever else matches. On a cold launch Brokkr still
+checks nothing about the installed version today: a seat launches whatever `agy` the path names, and a version
 the adapter was not measured on is neither warned about nor refused at launch
 until the next slice of #1240 builds that. A rejoin is the exception: the
 driver probes `agy --version` and declines the rejoin cold with
@@ -1842,13 +1847,18 @@ stands and nothing here is claimed. The evidence is
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 `brokkr doctor` compares each distinct `measured_on.version` on an adapter's
-declared shapes with the version token the installed binary reports. Matching
-tokens keep an `ok` row; differing tokens with the same semantic major
-(including major `0`) or strings that are not `<major>.<minor>.<patch>` versions (such as free-text
-wrapper notes) produce a `warn` row naming the observed token and the measured
-versions; a different major version produces a `MISSING` row that makes doctor
-unhealthy. A cold launch does not yet check `measured_on.version`, so a
-measurement still stays applied at launch after the binary changes. After
+declared shapes with the version token the installed binary reports (read from
+the probe's raw output the same way the drivers read it). When every measured
+version matches — or when all measured versions share the same semantic major
+(including major `0`) and the observed token matches at least one of them —
+the row is unchanged. An unmeasured token of the same semantic major produces
+a `warn` row naming the observed token and the differing measured versions; an
+answer from which no version token can be read, or a comparison involving a
+non-`<major>.<minor>.<patch>` string (such as free-text wrapper notes),
+produces a `warn` row without printing non-version measured text; and a
+different major version anywhere in the record produces a `MISSING` row that
+makes doctor unhealthy. A cold launch does not yet check `measured_on.version`,
+so a measurement still stays applied at launch after the binary changes. After
 upgrading a harness, measure it again with `brokkr system probe harness` and
 update its adapter's shapes before relying on them.
 

@@ -1,8 +1,13 @@
 //! Whole-row tests for doctor's measured-version comparison (#1240).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
+use brokkr_drivers::adapters::{DshInvocation, DshSelection, DshUnprepared};
+use brokkr_protocol::adapter_data::parse_observed_version;
 use brokkr_runtime::agents::{
     Adapter, McpAxis, McpHands, McpHost, McpInvocation, McpIsolation, McpMeasurement, McpShape,
     McpSupport,
@@ -10,14 +15,15 @@ use brokkr_runtime::agents::{
 use brokkr_runtime::{Adapters, Availability, Presence};
 
 use super::*;
-use crate::doctor::no_composite;
+use crate::doctor::version::{invocation_version, tool_probed, VersionAnswer};
+use crate::doctor::{dsh_provider_line_with, no_composite};
 
 /// Fake version probe for tests about other doctor behaviour: answers a
 /// version each shipped adapter actually measured so incompatible-major rows
 /// do not mask the subject under test (#1240).
 pub(crate) fn measured_present(program: &str) -> Probe {
     let version = match program {
-        "claude" => "2.1.316",
+        "claude" => "2.1.308",
         "codex" => "0.164.0",
         "dsh" => "0.2.1-rc.2",
         _ => "1.0.0",
@@ -94,6 +100,278 @@ fn run_provider(
     )
 }
 
+/// Stage an executable script via a child writer and atomic rename so this
+/// test process never holds a write descriptor on the inode (avoiding ETXTBSY).
+fn stage_fake_binary(dir: &Path, name: &str, script_body: &str) -> PathBuf {
+    let staged = dir.join(format!(".{name}.staging"));
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$0\"")
+        .arg(&staged)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(script_body.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success(), "staging {name}");
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let target = dir.join(name);
+    std::fs::rename(&staged, &target).unwrap();
+    target
+}
+
+/// Stage a fake binary whose `--version` writes exact `raw_stdout` bytes and
+/// exits 0, then run doctor's real `tool_probed` + `probe_provider` path.
+fn run_real_fake_binary(
+    provider: &str,
+    dir: &Path,
+    name: &str,
+    raw_stdout: &[u8],
+) -> (String, bool, Presence) {
+    let payload = dir.join(format!("{name}.bin"));
+    std::fs::write(&payload, raw_stdout).unwrap();
+    let script = format!("#!/bin/sh\ncat '{}'\n", payload.display());
+    let bin = stage_fake_binary(dir, name, &script);
+    let mut adapter = shipped_adapter(provider);
+    adapter.binary = bin.display().to_string();
+    run_provider(&adapter, tool_probed, no_composite)
+}
+
+#[test]
+fn raw_bytes_binding_matches_parse_observed_version_directly() {
+    let cases: &[&[u8]] = &[
+        b"2.1.251 (Claude Code)\n",
+        b"codex-cli 0.159.0\n",
+        b"9.0.0\t(Claude Code)\n",
+        b"codex-cli\t9.0.0\n",
+        b"\n9.0.0\n",
+        b"\r\n  9.0.0 (Claude Code)\r\n",
+        b"9.0.0\r(Claude Code)\n",
+        b"2.1.316 \xff\n",
+        b"2.1.\x07316\n",
+        b"\xef\xbb\xbf9.0.0\n",
+        b"\xef\xbb\xbf 9.0.0\n",
+        b"codex-dev-build\n",
+        b"v2.1.316\n",
+        b"",
+    ];
+    for &raw in cases {
+        let answer = VersionAnswer::from_bytes(raw);
+        assert_eq!(
+            answer.token,
+            parse_observed_version(raw),
+            "doctor token diverged from drivers' reader for raw={raw:?}"
+        );
+    }
+}
+
+#[test]
+fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
+    let codex_serves =
+        "serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
+    struct MissingCase<'a> {
+        provider: &'a str,
+        name: &'a str,
+        raw: &'a [u8],
+        shown: &'a str,
+        serves_text: &'a str,
+        measured: &'a str,
+    }
+    let cases = [
+        // F1 case 1a: tab-separated banner on Claude (`9.0.0\t(Claude Code)`)
+        MissingCase {
+            provider: "claude",
+            name: "claude-tab",
+            raw: b"9.0.0\t(Claude Code)\n",
+            shown: "9.0.0(Claude Code)",
+            serves_text: claude_serves,
+            measured: "2.1.287, 2.1.308, 2.1.316",
+        },
+        // F1 case 1b: tab-separated banner on Codex (`codex-cli\t9.0.0`)
+        MissingCase {
+            provider: "codex",
+            name: "codex-tab",
+            raw: b"codex-cli\t9.0.0\n",
+            shown: "codex-cli9.0.0",
+            serves_text: codex_serves,
+            measured: "0.164.0",
+        },
+        // F1 case 2: blank first line with another major on the second (`\n9.0.0\n`)
+        MissingCase {
+            provider: "claude",
+            name: "claude-blank",
+            raw: b"\n9.0.0\n",
+            shown: "9.0.0",
+            serves_text: claude_serves,
+            measured: "2.1.287, 2.1.308, 2.1.316",
+        },
+        // Extra edge: bare carriage return separating token and banner (`9.0.0\r(Claude Code)\n`)
+        MissingCase {
+            provider: "claude",
+            name: "claude-cr",
+            raw: b"9.0.0\r(Claude Code)\n",
+            shown: "9.0.0(Claude Code)",
+            serves_text: claude_serves,
+            measured: "2.1.287, 2.1.308, 2.1.316",
+        },
+    ];
+    for case in cases {
+        let (row, healthy, presence) =
+            run_real_fake_binary(case.provider, dir.path(), case.name, case.raw);
+        assert!(!healthy, "{}", case.name);
+        assert_eq!(presence, Presence::Available, "{}", case.name);
+        assert_eq!(
+            row,
+            format!(
+                "MISSING  {}: {} · {} · observed 9.0.0 differs from measured {} (different major version is not compatible)",
+                case.provider, case.shown, case.serves_text, case.measured
+            ),
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn real_fake_binary_non_utf8_and_control_char_in_token_emit_f2_warn_rows() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // F1 case 3: non-UTF-8 byte beside a version (`2.1.316 \xff\n`) -> F2 warn
+    let (row, healthy, presence) =
+        run_real_fake_binary("claude", dir.path(), "claude-nonutf8", b"2.1.316 \xff\n");
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        "warn     claude: 2.1.316 \u{fffd} · serves fable (claude-fable-5-2), \
+         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+         no version could be read from the binary's answer"
+    );
+
+    // F1 case 4: control character inside the token (`2.1.\x07316\n`) -> F2 warn
+    let (row, healthy, presence) =
+        run_real_fake_binary("claude", dir.path(), "claude-ctrl", b"2.1.\x07316\n");
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        "warn     claude: 2.1.316 · serves fable (claude-fable-5-2), \
+         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+         no version could be read from the binary's answer"
+    );
+
+    // Extra edge: UTF-8 BOM glued to token (`\xef\xbb\xbf9.0.0\n`) -> drivers read None -> F2 warn
+    let (row, healthy, _) =
+        run_real_fake_binary("claude", dir.path(), "claude-bom", b"\xef\xbb\xbf9.0.0\n");
+    assert!(healthy);
+    assert_eq!(
+        row,
+        "warn     claude: <U+FEFF>9.0.0 · serves fable (claude-fable-5-2), \
+         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+         no version could be read from the binary's answer"
+    );
+
+    // Extra edge: version printed to stderr only (stdout empty) -> Probed::Silent
+    let stderr_bin = stage_fake_binary(dir.path(), "claude-stderr", "#!/bin/sh\necho 9.0.0 >&2\n");
+    let mut adapter = shipped_adapter("claude");
+    adapter.binary = stderr_bin.display().to_string();
+    let (row, healthy, presence) = run_provider(&adapter, tool_probed, no_composite);
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     claude: binary '{}' found at '{}', and its version probe \
+             printed no version · serves fable (claude-fable-5-2), \
+             haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)",
+            stderr_bin.display(),
+            stderr_bin.display()
+        )
+    );
+}
+
+#[test]
+fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh = shipped_adapter("dsh");
+    let dsh_serves = serves(&dsh);
+
+    let cases: [(&str, &[u8], &str, bool); 4] = [
+        (
+            "dsh-tab",
+            b"9.0.0\t(dsh)\n",
+            "MISSING  dsh: 9.0.0(dsh) · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
+             (no declared wrapper_digest) · observed 9.0.0 differs from measured \
+             0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)",
+            false,
+        ),
+        (
+            "dsh-blank",
+            b"\n9.0.0\n",
+            "MISSING  dsh: 9.0.0 · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
+             (no declared wrapper_digest) · observed 9.0.0 differs from measured \
+             0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)",
+            false,
+        ),
+        (
+            "dsh-nonutf8",
+            b"0.2.1-rc.2 \xff\n",
+            "warn     dsh: 0.2.1-rc.2 \u{fffd} · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
+             (no declared wrapper_digest) · no version could be read from the binary's answer",
+            true,
+        ),
+        (
+            "dsh-ctrl",
+            b"0.2.\x071-rc.2\n",
+            "warn     dsh: 0.2.1-rc.2 · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
+             (no declared wrapper_digest) · no version could be read from the binary's answer",
+            true,
+        ),
+    ];
+
+    for (name, raw, expected_template, expected_healthy) in cases {
+        let payload = dir.path().join(format!("{name}.bin"));
+        std::fs::write(&payload, raw).unwrap();
+        let bin = stage_fake_binary(
+            dir.path(),
+            name,
+            &format!("#!/bin/sh\ncat '{}'\n", payload.display()),
+        );
+        let observed = dsh_provider_line_with(
+            &dsh,
+            invocation_version,
+            || {
+                Ok(DshSelection {
+                    executable: bin.display().to_string(),
+                    admission: Err(DshUnprepared::Unlocated {
+                        invocation: DshInvocation::of(&bin),
+                        cause: brokkr_drivers::adapters::CompositeError::Config(
+                            "no dsh home".into(),
+                        ),
+                    }),
+                })
+            },
+            |_| panic!("unlocated skips composite producer"),
+        );
+        let version = observed.version.as_ref().expect("dsh answered");
+        let mut report = Report::empty();
+        emit_answered(&mut report, &dsh, version, &dsh_serves, &observed);
+        assert_eq!(report.healthy, expected_healthy, "{name}");
+        assert_eq!(
+            report.render(),
+            expected_template.replace("{SERVES}", &dsh_serves),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn all_measured_versions_equal_keeps_row_unchanged_even_with_leading_banner() {
     let codex = shipped_adapter("codex");
@@ -125,14 +403,14 @@ fn compatible_against_one_measured_version_warns_and_names_both() {
         row,
         "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
-         observed 0.159.0 differs from measured 0.164.0 (same major, compatible)"
+ observed 0.159.0 differs from measured 0.164.0 (same major, compatible)"
     );
 }
 
 #[test]
-fn compatible_against_multiple_measured_versions_names_each_differing_once_in_stable_order() {
+fn multiple_measured_versions_of_one_major_accept_any_match_and_warn_on_unmeasured_patch() {
     let claude = shipped_adapter("claude");
-    // Differs from all three distinct measured versions (2.1.287, 2.1.308, 2.1.316).
+    // Unmeasured patch (2.1.251) differs from all three (2.1.287, 2.1.308, 2.1.316).
     let (row, healthy, _) = run_provider(
         &claude,
         |_| Probed::Answered("2.1.251 (Claude Code)".into()).into(),
@@ -143,10 +421,10 @@ fn compatible_against_multiple_measured_versions_names_each_differing_once_in_st
         row,
         "warn     claude: 2.1.251 (Claude Code) · serves fable (claude-fable-5-2), \
          haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
-         observed 2.1.251 differs from measured 2.1.287, 2.1.308, 2.1.316 (same major, compatible)"
+ observed 2.1.251 differs from measured 2.1.287, 2.1.308, 2.1.316 (same major, compatible)"
     );
 
-    // Equals one measured shape (2.1.287), differs from the other two (2.1.308, 2.1.316).
+    // F3: equals one of the three same-major measured versions (2.1.287) -> unchanged ok row.
     let (row, healthy, _) = run_provider(
         &claude,
         |_| Probed::Answered("2.1.287 (Claude Code)".into()).into(),
@@ -155,14 +433,59 @@ fn compatible_against_multiple_measured_versions_names_each_differing_once_in_st
     assert!(healthy);
     assert_eq!(
         row,
-        "warn     claude: 2.1.287 (Claude Code) · serves fable (claude-fable-5-2), \
-         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
-         observed 2.1.287 differs from measured 2.1.308, 2.1.316 (same major, compatible)"
+        "ok       claude: 2.1.287 (Claude Code) · serves fable (claude-fable-5-2), \
+         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)"
+    );
+}
+
+fn assert_codex_missing_row(measured: &[&str], observed: &str, expected_measured: &str) {
+    let adapter = with_measured_versions(shipped_adapter("codex"), measured);
+    let codex_serves = serves(&adapter);
+    let mut report = Report::empty();
+    let mut availability = Availability::unspecified();
+    let answer = VersionAnswer::from(observed);
+    let obs = Observed {
+        binary: adapter.binary.clone(),
+        version: Some(answer.clone()),
+        warning: false,
+        suffix: String::new(),
+        cause: None,
+    };
+    availability.record(&adapter.provider, Presence::Available);
+    emit_answered(&mut report, &adapter, &answer, &codex_serves, &obs);
+    assert!(!report.healthy);
+    assert_eq!(
+        report.render(),
+        format!(
+            "MISSING  codex: {observed} · {codex_serves} · observed {observed} differs from measured {expected_measured} (different major version is not compatible)"
+        )
     );
 }
 
 #[test]
-fn cannot_be_compared_with_shipped_lanetally_warns_and_names_both_as_written() {
+fn f3_never_lowers_incompatible_or_cannot_compare_even_when_one_measured_version_matches() {
+    // Two majors (1.0.0 and 2.0.0) with observed equal to 2.0.0 -> still MISSING.
+    assert_codex_missing_row(&["1.0.0", "2.0.0"], "2.0.0", "1.0.0");
+
+    // One matching version (2.0.0) and one incomparable entry -> still warn (CannotCompare).
+    let with_free_text =
+        with_measured_versions(shipped_adapter("codex"), &["2.0.0", "unpublished: custom"]);
+    let (row, healthy, _) = run_provider(
+        &with_free_text,
+        |_| Probed::Answered("2.0.0".into()).into(),
+        no_composite,
+    );
+    assert!(healthy);
+    assert_eq!(
+        row,
+        "warn     codex: 2.0.0 · serves astra (gpt-6.2-astra), \
+         luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
+ observed '2.0.0' cannot be compared: the record's measured version is not a version number"
+    );
+}
+
+#[test]
+fn cannot_be_compared_with_shipped_lanetally_omits_digests_and_counts_non_version_entries() {
     let lanetally = shipped_adapter("lanetally");
     let (row, healthy, presence) = run_provider(
         &lanetally,
@@ -171,38 +494,67 @@ fn cannot_be_compared_with_shipped_lanetally_warns_and_names_both_as_written() {
     );
     assert!(healthy);
     assert_eq!(presence, Presence::Available);
+    assert!(!row.contains("sha256"), "{row}");
+    assert!(!row.contains("session-wrapper.sh"), "{row}");
     assert_eq!(
         row,
         "warn     lanetally: 2.1.287 (Claude Code) · serves fable-tallied (claude-fable-5-2), \
          opus-tallied (claude-opus-5-5), sonnet-tallied (claude-sonnet-5-5) · \
-         observed '2.1.287' cannot be compared with measured \
-         'unpublished: launcher sha256 b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb \
-         running session-wrapper.sh 4614bb7 sha256 ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7 \
-         over claude 2.1.287', \
-         'unpublished: launcher sha256 b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb \
-         running session-wrapper.sh 4614bb7 sha256 ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7 \
-         over claude 2.1.308'"
+ observed '2.1.287' cannot be compared: 2 measured versions in the record are not version numbers"
     );
 }
 
 #[test]
-fn cannot_be_compared_cleans_control_and_invisible_format_chars_from_measured_text() {
-    let adapter =
-        with_measured_versions(shipped_adapter("codex"), &["custom\u{1b}[2J\u{202e}build"]);
+fn cannot_be_compared_covers_single_non_version_and_mixed_version_and_non_version_entries() {
+    let codex = shipped_adapter("codex");
+    let codex_serves = serves(&codex);
+
+    // Single non-version entry (with terminal escapes) is never printed.
+    let one_non_version = with_measured_versions(codex.clone(), &["custom\u{1b}[2J\u{202e}build"]);
     let (row, healthy, _) = run_provider(
-        &adapter,
+        &one_non_version,
         |_| Probed::Answered("0.164.0".into()).into(),
         no_composite,
     );
     assert!(healthy);
     assert!(!row.contains('\u{1b}'));
     assert!(!row.contains('\u{202e}'));
+    assert!(!row.contains("custom"));
     assert_eq!(
         row,
-        "warn     codex: 0.164.0 · serves astra (gpt-6.2-astra), \
-         luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
-         observed '0.164.0' cannot be compared with measured 'custom[2J<U+202E>build'"
+        format!(
+            "warn     codex: 0.164.0 · {codex_serves} · \
+ observed '0.164.0' cannot be compared: the record's measured version is not a version number"
+        )
     );
+
+    // Mixed: version number + 1 non-version, and version number + 2 non-versions.
+    let mixed_cases: [(&[&str], &str); 2] = [
+        (
+            &["0.164.0", "unpublished: one"],
+            "1 measured version that is not a version number",
+        ),
+        (
+            &["0.164.0", "unpublished: one", "unpublished: two"],
+            "2 measured versions that are not version numbers",
+        ),
+    ];
+    for (versions, suffix) in mixed_cases {
+        let adapter = with_measured_versions(codex.clone(), versions);
+        let (row, healthy, _) = run_provider(
+            &adapter,
+            |_| Probed::Answered("0.2.1.4".into()).into(),
+            no_composite,
+        );
+        assert!(healthy);
+        assert!(!row.contains("unpublished"));
+        assert_eq!(
+            row,
+            format!(
+                "warn     codex: 0.2.1.4 · {codex_serves} · observed '0.2.1.4' cannot be compared with measured '0.164.0' and {suffix}"
+            )
+        );
+    }
 }
 
 #[test]
@@ -219,32 +571,17 @@ fn incompatible_major_emits_missing_unhealthy_row_naming_only_different_major_ve
         row,
         "MISSING  claude: 3.0.0 (Claude Code) · serves fable (claude-fable-5-2), \
          haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
-         observed 3.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 \
-         (different major version is not compatible)"
+ observed 3.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 \
+ (different major version is not compatible)"
     );
 
     // Mixed adapter: one matching major (2.0.0), one different major (1.5.0),
     // and one incomparable string; worst is Incompatible and only 1.5.0 is named.
-    let mixed = with_measured_versions(
-        shipped_adapter("codex"),
-        &["2.0.0", "1.5.0", "unpublished: custom"],
-    );
-    let (row, healthy, _) = run_provider(
-        &mixed,
-        |_| Probed::Answered("2.0.0".into()).into(),
-        no_composite,
-    );
-    assert!(!healthy);
-    assert_eq!(
-        row,
-        "MISSING  codex: 2.0.0 · serves astra (gpt-6.2-astra), \
-         luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
-         observed 2.0.0 differs from measured 1.5.0 (different major version is not compatible)"
-    );
+    assert_codex_missing_row(&["2.0.0", "1.5.0", "unpublished: custom"], "2.0.0", "1.5.0");
 }
 
 #[test]
-fn providers_with_no_shapes_or_no_version_token_or_missing_binary_stay_unchanged() {
+fn providers_with_no_shapes_or_missing_binary_stay_unchanged_and_tokenless_answer_warns() {
     // Inapplicable (exec)
     let exec = shipped_adapter("exec");
     let (row, healthy, _) = run_provider(
@@ -264,17 +601,12 @@ fn providers_with_no_shapes_or_no_version_token_or_missing_binary_stay_unchanged
     legacy.mcp = McpSupport::Legacy { flag: None };
     let empty_shapes = with_measured_versions(codex.clone(), &[]);
     type ProbeFn = fn(&str) -> Probe;
-    let unchanged_cases: [(Adapter, ProbeFn, &str); 3] = [
+    let unchanged_cases: [(Adapter, ProbeFn, &str); 2] = [
         (legacy, |_| Probed::Answered("9.9.9".into()).into(), "9.9.9"),
         (
             empty_shapes,
             |_| Probed::Answered("9.9.9".into()).into(),
             "9.9.9",
-        ),
-        (
-            codex.clone(),
-            |_| Probed::Answered("codex-dev-build".into()).into(),
-            "codex-dev-build",
         ),
     ];
     for (adapter, probe, shown) in unchanged_cases {
@@ -282,6 +614,22 @@ fn providers_with_no_shapes_or_no_version_token_or_missing_binary_stay_unchanged
         assert!(healthy);
         assert_eq!(row, format!("ok       codex: {shown} · {codex_serves}"));
     }
+
+    // F2: declared shapes + answered binary with no readable version token -> warn
+    let (row, healthy, presence) = run_provider(
+        &codex,
+        |_| Probed::Answered("codex-dev-build".into()).into(),
+        no_composite,
+    );
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     codex: codex-dev-build · {codex_serves} · \
+             no version could be read from the binary's answer"
+        )
+    );
 
     // Missing binary
     let (row, healthy, presence) = run_provider(&codex, |_| Probed::NotFound.into(), no_composite);
@@ -313,7 +661,7 @@ fn dsh_observed(
 ) -> Observed {
     Observed {
         binary: adapter.binary.clone(),
-        version: probe(&adapter.binary).version(),
+        version: probe(&adapter.binary).probed.answer(),
         warning,
         suffix: suffix.into(),
         cause: None,
@@ -337,10 +685,9 @@ fn dsh_row_follows_all_four_version_answers() {
     let dsh = shipped_adapter("dsh");
     let dsh_serves = serves(&dsh);
 
-    // 1. Same (single measured version 0.2.1-rc.2)
-    let dsh_same = with_measured_versions(dsh.clone(), &["0.2.1-rc.2"]);
+    // 1. Same (shipped dsh.json has 0.1.5-rc.1 and 0.2.1-rc.2; F3 accepts match 0.2.1-rc.2)
     let (row, healthy, _) = run_provider(
-        &dsh_same,
+        &dsh,
         |_| Probed::Answered("0.2.1-rc.2".into()).into(),
         dsh_composite_ok,
     );
@@ -350,7 +697,7 @@ fn dsh_row_follows_all_four_version_answers() {
         format!("ok       dsh: 0.2.1-rc.2 · {dsh_serves} · {DSH_OK_SUFFIX}")
     );
 
-    // 2. Compatible (shipped dsh.json has 0.1.5-rc.1 and 0.2.1-rc.2; guide sample 0.1.5-rc.2)
+    // 2. Compatible (guide sample 0.1.5-rc.2 differs from both 0.1.5-rc.1 and 0.2.1-rc.2)
     let (row, healthy, _) = run_provider(
         &dsh,
         |_| Probed::Answered("0.1.5-rc.2".into()).into(),
@@ -361,7 +708,7 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "warn     dsh: 0.1.5-rc.2 · {dsh_serves} · {DSH_OK_SUFFIX} · \
-             observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
              (same major, compatible)"
         )
     );
@@ -377,7 +724,7 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "warn     dsh: 0.2.1.4 · {dsh_serves} · {DSH_OK_SUFFIX} · \
-             observed '0.2.1.4' cannot be compared with measured '0.1.5-rc.1', '0.2.1-rc.2'"
+ observed '0.2.1.4' cannot be compared with measured '0.1.5-rc.1', '0.2.1-rc.2'"
         )
     );
 
@@ -392,8 +739,8 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "MISSING  dsh: 1.0.0 · {dsh_serves} · {DSH_OK_SUFFIX} · \
-             observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
-             (different major version is not compatible)"
+ observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ (different major version is not compatible)"
         )
     );
 }
@@ -402,11 +749,10 @@ fn dsh_row_follows_all_four_version_answers() {
 fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
     let dsh = shipped_adapter("dsh");
     let dsh_serves = serves(&dsh);
-    let dsh_same = with_measured_versions(dsh.clone(), &["0.2.1-rc.2"]);
 
-    // Same + already warning composite keeps the warning byte for byte
+    // Same (F3 match on shipped dsh.json) + already warning composite keeps the warning byte for byte
     let (row, healthy, _) = run_provider(
-        &dsh_same,
+        &dsh,
         |_| Probed::Answered("0.2.1-rc.2".into()).into(),
         dsh_composite_warn,
     );
@@ -427,7 +773,7 @@ fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
         row,
         format!(
             "warn     dsh: 0.1.5-rc.2 · {dsh_serves} · {DSH_WARN_SUFFIX} · \
-             observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
              (same major, compatible)"
         )
     );
@@ -443,8 +789,8 @@ fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
         row,
         format!(
             "MISSING  dsh: 1.0.0 · {dsh_serves} · {DSH_WARN_SUFFIX} · \
-             observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
-             (different major version is not compatible)"
+ observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ (different major version is not compatible)"
         )
     );
 }

@@ -1966,7 +1966,7 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary).version(),
+            version: probe(&adapter.binary).probed.answer(),
             warning: false,
             suffix: "composite deadbeef plugin feedface (no declared wrapper_digest)".to_string(),
             cause: None,
@@ -1986,7 +1986,7 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     )
     .render();
     assert!(
-        rendered.contains("warn     dsh: 0.2.1-rc.2")
+        rendered.contains("ok       dsh: 0.2.1-rc.2")
             && rendered.contains("composite deadbeef plugin feedface"),
         "{rendered}"
     );
@@ -2000,7 +2000,7 @@ fn doctor_warns_when_the_dsh_composite_differs_from_a_declared_digest() {
     fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary).version(),
+            version: probe(&adapter.binary).probed.answer(),
             warning: true,
             suffix:
                 "composite deadbeef plugin feedface (differs from the declared wrapper_digest feedface)"
@@ -2162,15 +2162,18 @@ fn dsh_provider_line_reports_an_unknown_identity_and_a_readable_composite() {
 
     // An Unknown identity carries no declared digest, so the readable
     // composite is informational and reports no comparison to make.
+    let probe_dsh = |adapter: &Adapter| {
+        dsh_provider_line_with(
+            adapter,
+            |_| Some("0.1.5-rc.2".into()),
+            || seams_at("dsh", dir.path()),
+            |_| Ok((digest.clone(), "plugin".into())),
+        )
+    };
     let unknown = dsh_adapter_declaring(Some(ResumeIdentity::Unknown {
         reason: "nobody has identified this wrapper".into(),
     }));
-    let observed = dsh_provider_line_with(
-        &unknown,
-        |_| Some("0.1.5-rc.2".to_string()),
-        || seams_at("dsh", dir.path()),
-        |_| Ok((digest.clone(), "plugin".into())),
-    );
+    let observed = probe_dsh(&unknown);
     assert!(!observed.warning, "{}", observed.suffix);
     assert!(
         observed.suffix.contains("no declared wrapper_digest"),
@@ -2190,12 +2193,7 @@ fn dsh_provider_line_reports_an_unknown_identity_and_a_readable_composite() {
         applies_to: "0.1.5-rc.2".into(),
         wrapper_digest: Some(digest.clone()),
     }));
-    let observed = dsh_provider_line_with(
-        &measured,
-        |_| Some("0.1.5-rc.2".to_string()),
-        || seams_at("dsh", dir.path()),
-        |_| Ok((digest.clone(), "plugin".into())),
-    );
+    let observed = probe_dsh(&measured);
     assert!(!observed.warning, "{}", observed.suffix);
     assert!(
         observed
@@ -2208,12 +2206,7 @@ fn dsh_provider_line_reports_an_unknown_identity_and_a_readable_composite() {
     // The shipped declaration, whatever it currently says, reaches the
     // same classifier: no panic and a composite suffix either way.
     let shipped = dsh_adapter_declaring(None);
-    let observed = dsh_provider_line_with(
-        &shipped,
-        |_| Some("0.1.5-rc.2".to_string()),
-        || seams_at("dsh", dir.path()),
-        |_| Ok((digest.clone(), "plugin".into())),
-    );
+    let observed = probe_dsh(&shipped);
     assert!(observed.suffix.contains("composite"), "{}", observed.suffix);
 }
 
@@ -2240,7 +2233,7 @@ fn the_dsh_version_and_composite_come_from_one_resolved_installation() {
             probed
                 .borrow_mut()
                 .push(invocation.program.display().to_string());
-            Some("0.1.5-rc.2 (sentinel)".to_string())
+            Some("0.1.5-rc.2 (sentinel)".into())
         },
         || seams_at(&selected, dir.path()),
         |prepared| {
@@ -2259,7 +2252,7 @@ fn the_dsh_version_and_composite_come_from_one_resolved_installation() {
         "the producer receives the same resolution the probe used"
     );
     assert_eq!(observed.binary, selected);
-    assert_eq!(observed.version.as_deref(), Some("0.1.5-rc.2 (sentinel)"));
+    assert_eq!(observed.display_version(), Some("0.1.5-rc.2 (sentinel)"));
     assert!(observed.suffix.contains("canonical"), "{}", observed.suffix);
 }
 
@@ -2275,7 +2268,7 @@ fn a_failed_selected_executable_is_never_retried_against_a_path_decoy() {
         &adapter,
         |invocation| match invocation.program == Path::new(&adapter.binary) {
             // The decoy the bare declared name WOULD have found.
-            true => Some("0.0.0 (decoy on PATH)".to_string()),
+            true => Some("0.0.0 (decoy on PATH)".into()),
             false => None,
         },
         || seams_at(&selected, dir.path()),
@@ -2432,8 +2425,8 @@ fn invoked_file(invocation: &DshInvocation) -> String {
 
 /// `recorded_version`, asked as doctor's DSH probe is asked.
 #[cfg(test)]
-fn recorded_invocation_version(invocation: &DshInvocation) -> Option<String> {
-    recorded_version(&invoked_file(invocation))
+fn recorded_invocation_version(invocation: &DshInvocation) -> Option<VersionAnswer> {
+    recorded_version(&invoked_file(invocation)).map(VersionAnswer::from)
 }
 
 /// Task 8.8(c), hermetically: the adapter seam's `BROKKR_DSH_BIN`, then
@@ -2473,8 +2466,8 @@ fn the_dsh_seam_precedence_moves_the_version_and_the_composite_together() {
             let real = dsh_provider_line_probing(&adapter, recorded_invocation_version);
             assert_eq!(real.binary, chosen, "the seam's choice");
             assert_eq!(
-                real.version,
-                recorded_version(&chosen),
+                real.display_version(),
+                recorded_version(&chosen).as_deref(),
                 "the version survives an unreadable composite"
             );
             let refusal = dsh_composite(&DshSeams {
@@ -2529,8 +2522,8 @@ fn the_dsh_seam_precedence_moves_the_version_and_the_composite_together() {
             "case {case}: the version probe reads the selected executable, once"
         );
         assert_eq!(
-            observed.version,
-            recorded_version(&chosen),
+            observed.display_version(),
+            recorded_version(&chosen).as_deref(),
             "case {case}: the reported version is that executable's own"
         );
         assert_ne!(
@@ -2589,8 +2582,8 @@ fn the_dsh_seam_precedence_moves_the_version_and_the_composite_together() {
         let real = dsh_provider_line_probing(&adapter, recorded_invocation_version);
         assert_eq!(real.binary, chosen, "case {case}: the real line's binary");
         assert_eq!(
-            real.version,
-            recorded_version(&chosen),
+            real.display_version(),
+            recorded_version(&chosen).as_deref(),
             "case {case}: the real line's version"
         );
         assert_eq!(real.suffix, expected, "case {case}: the real line's suffix");
@@ -2688,7 +2681,7 @@ fn a_failed_home_seam_leaves_the_version_visible_beside_the_reason() {
     }));
     let observed = dsh_provider_line_with(
         &adapter,
-        |_| Some("0.1.5-rc.2".to_string()),
+        |_| Some("0.1.5-rc.2".into()),
         || {
             Ok(DshSelection {
                 executable: "/opt/dsh/lib/bin.js".to_string(),
@@ -2700,7 +2693,7 @@ fn a_failed_home_seam_leaves_the_version_visible_beside_the_reason() {
         },
         |_| panic!("no seams, no producer call"),
     );
-    assert_eq!(observed.version.as_deref(), Some("0.1.5-rc.2"));
+    assert_eq!(observed.display_version(), Some("0.1.5-rc.2"));
     assert_eq!(observed.cause, None, "the executable WAS selected");
     assert!(observed.warning, "a supported declaration warns");
     assert_eq!(
@@ -2897,7 +2890,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
                 &adapter,
                 |_| {
                     probes.set(probes.get() + 1);
-                    Some("0.1.5-rc.2".to_string())
+                    Some("0.1.5-rc.2".into())
                 },
                 || seams_at("/opt/dsh/lib/bin.js", dir.path()),
                 |_| {
@@ -2908,7 +2901,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
         };
         let control = line(&probes, &composes);
         assert_eq!((probes.get(), composes.get()), (1, 1), "the control runs");
-        assert_eq!(control.version.as_deref(), Some("0.1.5-rc.2"));
+        assert_eq!(control.display_version(), Some("0.1.5-rc.2"));
         assert!(control.suffix.contains(&digest), "{}", control.suffix);
 
         std::fs::write(&lock, format!("{package}{child}")).unwrap();
@@ -3046,7 +3039,7 @@ fn the_dsh_probe_runs_the_selected_invocation_and_not_its_canonical_target() {
         argv0: "dsh".into(),
     };
     assert_eq!(
-        invocation_version(&invocation),
+        invocation_version(&invocation).map(|answer| answer.display),
         Some(format!("{} --version", alias.display())),
         "the selected candidate is what runs"
     );

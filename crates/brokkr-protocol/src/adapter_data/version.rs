@@ -2,18 +2,25 @@
 //! (#1240; decision 0071 ruling 5).
 //!
 //! One token reader and one comparison rule live here in pure adapter data so
-//! `brokkr-drivers`, `brokkr-runtime` and `brokkr-cli`'s `brokkr doctor` read
-//! the same version token and reach the same verdict without a second copy.
+//! `brokkr-drivers` and `brokkr-cli`'s `brokkr doctor` read the same version
+//! token and reach the same verdict today without a second copy, and the
+//! launch path can reuse the same rule later.
+
+/// Whether `byte` is allowed in a version token: ASCII alphanumeric, `.`, `_`,
+/// `+`, or `-`.
+fn is_version_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-')
+}
 
 /// A harness version as v5 records it: 1–80 ASCII characters,
 /// alphanumeric first, then alphanumerics, dots, underscores, plus and
 /// hyphen. A version string that does not fit is not recorded, which
 /// disables resume rather than recording a version nobody can compare.
 pub fn recordable_version(version: &str) -> bool {
-    let mut characters = version.chars();
-    matches!(characters.next(), Some(first) if first.is_ascii_alphanumeric())
-        && version.len() <= 80
-        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    let bytes = version.as_bytes();
+    matches!(bytes.first(), Some(first) if first.is_ascii_alphanumeric())
+        && bytes.len() <= 80
+        && bytes.iter().copied().all(is_version_byte)
 }
 
 /// Strictly decode `stdout` from a harness's `--version` probe and pick the
@@ -73,16 +80,25 @@ pub enum VersionCompatibility {
 /// from an adapter's declared shape (#1240).
 ///
 /// A version is comparable when it is `major.minor.patch` in ASCII digits,
-/// optionally followed by a `-…` pre-release or `+…` build suffix fitting
-/// [`recordable_version`]. Major `0` follows the same rule as every other
+/// optionally followed by a non-empty `-…` pre-release or `+…` build suffix
+/// composed of ASCII alphanumerics, `.`, `_`, `+`, or `-`. The observed side
+/// is additionally gated by [`recordable_version`] (80-byte bound, matching
+/// [`parse_observed_version`]); the measured side is judged by the comparable
+/// grammar alone so well-formed measured versions longer than 80 bytes still
+/// compare. Major versions compare as normalized digit strings with no
+/// integer-width ceiling, and major `0` follows the same rule as every other
 /// major (`0.164.0` and `0.166.0` are [`VersionCompatibility::Compatible`]).
-/// Equality is of the whole non-empty token, suffix included; empty strings
-/// are never comparable and answer [`VersionCompatibility::CannotCompare`].
+/// Equality is of the whole non-empty token, suffix included. An empty side
+/// (`""`, including `compare_harness_version("", "")`) is never comparable
+/// and always answers [`VersionCompatibility::CannotCompare`].
 pub fn compare_harness_version(observed: &str, measured: &str) -> VersionCompatibility {
     if !observed.is_empty() && observed == measured {
         return VersionCompatibility::Same;
     }
-    match (comparable_major(observed), comparable_major(measured)) {
+    let observed_major = recordable_version(observed)
+        .then(|| comparable_major(observed))
+        .flatten();
+    match (observed_major, comparable_major(measured)) {
         (Some(observed_major), Some(measured_major)) if observed_major == measured_major => {
             VersionCompatibility::Compatible
         }
@@ -91,13 +107,12 @@ pub fn compare_harness_version(observed: &str, measured: &str) -> VersionCompati
     }
 }
 
-/// Major version of `version` when it is `major.minor.patch` in ASCII digits,
-/// optionally followed by a non-empty `-` or `+` suffix and fitting
-/// [`recordable_version`].
-fn comparable_major(version: &str) -> Option<u64> {
-    if !recordable_version(version) {
-        return None;
-    }
+/// Normalized major version digit string of `version` when it is
+/// `major.minor.patch` in ASCII digits, optionally followed by a non-empty `-`
+/// or `+` suffix of version characters. Leading zeros are stripped (keeping
+/// `"0"` for all-zero majors) so any two well-formed versions compare without
+/// an integer-width ceiling.
+fn comparable_major(version: &str) -> Option<&str> {
     let (major, rest) = version.split_once('.')?;
     let (minor, rest) = rest.split_once('.')?;
     let patch_end = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -105,10 +120,18 @@ fn comparable_major(version: &str) -> Option<u64> {
     if !ascii_digits(major) || !ascii_digits(minor) || !ascii_digits(patch) {
         return None;
     }
-    if !suffix.is_empty() && !(suffix.starts_with(['-', '+']) && suffix.len() > 1) {
+    if !suffix.is_empty() && !comparable_suffix(suffix) {
         return None;
     }
-    major.parse::<u64>().ok()
+    let trimmed = major.trim_start_matches('0');
+    Some(match trimmed.is_empty() {
+        true => "0",
+        false => trimmed,
+    })
+}
+
+fn comparable_suffix(suffix: &str) -> bool {
+    suffix.starts_with(['-', '+']) && suffix.len() > 1 && suffix.bytes().all(is_version_byte)
 }
 
 fn ascii_digits(part: &str) -> bool {

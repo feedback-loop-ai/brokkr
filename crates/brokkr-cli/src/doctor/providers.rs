@@ -5,7 +5,7 @@
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
-use super::version::{Ended, Probe, Probed, VERSION_BOUND};
+use super::version::{Ended, Probe, Probed, VersionAnswer, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
@@ -95,15 +95,15 @@ pub(super) fn probe_provider(
 fn emit_answered(
     report: &mut Report,
     adapter: &Adapter,
-    version: &str,
+    version: &VersionAnswer,
     serves: &str,
     observed: &Observed,
 ) {
     let base = match observed.suffix.is_empty() {
-        true => format!("{version} · {serves}"),
-        false => format!("{version} · {serves} · {}", observed.suffix),
+        true => format!("{} · {serves}", version.display),
+        false => format!("{} · {serves} · {}", version.display, observed.suffix),
     };
-    match check_measured_versions(adapter, version) {
+    match check_measured_versions(adapter, version.token.as_deref()) {
         VersionRow::Unchanged if observed.warning => report.warn(&adapter.provider, base),
         VersionRow::Unchanged => report.ok(&adapter.provider, base),
         VersionRow::Warn(clause) => report.warn(&adapter.provider, format!("{base} · {clause}")),

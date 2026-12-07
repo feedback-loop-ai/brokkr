@@ -7,20 +7,26 @@ Changes merged since v0.17.0 that the next release's notes carry.
 - **`brokkr doctor` flags installed harness versions not measured by their
   adapter** ([#1240](https://github.com/feedback-loop-ai/brokkr/issues/1240),
   slice 1): for every provider whose adapter declares MCP shapes and whose
-  binary answers `--version` with a version token (including `dsh`, on the
-  executable its own selection chose), `brokkr doctor` compares that token
-  against each distinct `measured_on.version` on the adapter's shapes using the
-  same token reader as the drivers. Equal tokens (suffix included) leave the
-  row unchanged; a differing version with the same semantic major (including
-  major `0`, such as `0.164.0` vs `0.166.0`) warns and names the observed token
-  and every differing measured version once in stable order; incomparable
-  strings (such as free-text notes, fourth components, or a leading `v`) warn
-  naming both as written; and a different major version reports a `MISSING` row
-  making `brokkr doctor` unhealthy. Rows that already warn (such as a `dsh`
-  composite mismatch) keep their existing warning and gain this one; adapters
-  with no declared shapes, missing or silent binaries, answers with no version
-  token, and non-provider rows stay byte for byte unchanged. Cold launch
-  refusal is the next slice and is not part of this change.
+  binary answers `--version` (including `dsh`, on the executable its own
+  selection chose), `brokkr doctor` reads the version token from the probe's
+  raw stdout bytes using the same reader as the drivers and compares it against
+  each distinct `measured_on.version` on the adapter's shapes, taking the worst
+  outcome across them. When every measured version matches — or when the worst
+  outcome is compatible (same semantic major, including major `0`, such as
+  `0.164.0` vs `0.166.0`) and the observed token equals at least one measured
+  version — the row is unchanged. An unmeasured token of the same semantic
+  major warns naming the observed token and every differing measured version
+  once in stable order; an answer from which no version token can be read warns
+  that no version could be read; incomparable strings (such as free-text notes,
+  fourth components, or a leading `v`) warn naming the observed token and any
+  measured version numbers while noting non-version measured entries by count
+  without printing their text; and a different major version anywhere in the
+  record reports a `MISSING` row making `brokkr doctor` unhealthy, whatever
+  else matches. Rows that already warn (such as a `dsh` composite mismatch)
+  keep their existing warning and gain this one; adapters with no declared
+  shapes, missing or unrun binaries, and non-provider rows stay byte for byte
+  unchanged. Cold launch refusal is the next slice and is not part of this
+  change.
 
 - **Antigravity CLI (`agy`) seats can be granted native `web-search`**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 1):

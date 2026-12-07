@@ -61,6 +61,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use brokkr_drivers::adapters::DshInvocation;
+use brokkr_protocol::adapter_data::parse_observed_version;
 use rustix::event::PollFlags;
 use rustix::fs::{access, Access};
 use rustix::io::Errno;
@@ -90,10 +91,49 @@ const READ_CAP: usize = 4096;
 /// How often the wait looks whether the tool has exited.
 const POLL: Duration = Duration::from_millis(10);
 
-/// What one probe saw of a tool (#515). `V` is its version: the line
-/// doctor reports, or the bytes the tool wrote where a test reads them.
+/// What a `--version` probe answered: the terminal-safe display line and the
+/// version token read once from the probe's raw stdout bytes by
+/// [`parse_observed_version`] (#1240).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Probed<V = String> {
+pub(super) struct VersionAnswer {
+    pub(super) display: String,
+    pub(super) token: Option<String>,
+}
+
+impl VersionAnswer {
+    /// Decode a probe's raw stdout bytes once: [`safe_line`] for display
+    /// (falling back to the parsed token when the first line is blank) and
+    /// [`parse_observed_version`] on the raw bytes for version comparison.
+    pub(super) fn from_bytes(stdout: &[u8]) -> Self {
+        let display = safe_line(stdout);
+        let token = parse_observed_version(stdout);
+        let display = match (display.is_empty(), &token) {
+            (true, Some(token)) => token.clone(),
+            _ => display,
+        };
+        Self { display, token }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for VersionAnswer {
+    fn from(raw: &str) -> Self {
+        Self::from_bytes(raw.as_bytes())
+    }
+}
+
+#[cfg(test)]
+impl From<String> for VersionAnswer {
+    fn from(raw: String) -> Self {
+        Self::from_bytes(raw.as_bytes())
+    }
+}
+
+/// What one probe saw of a tool (#515). `V` is its version: the answered
+/// display line and raw-byte token, or the bytes the tool wrote where a test
+/// reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Probed<V = VersionAnswer> {
     /// It exited 0 within the bound, its output closed, it was reaped and
     /// its group answered gone within the settle, and it said this.
     Answered(V),
@@ -156,7 +196,10 @@ impl Probed {
     /// tool answered with none, and `None` where it did not answer.
     pub(super) fn version(&self) -> Option<String> {
         let silent = (*self == Probed::Silent).then(String::new);
-        self.clone().answer().or(silent)
+        self.clone()
+            .answer()
+            .map(|answer| answer.display)
+            .or(silent)
     }
 }
 
@@ -203,11 +246,14 @@ pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
         true => &["-c", "printf 'POSIX shell'"],
         false => &["--version"],
     };
-    let read: fn(Vec<u8>) -> String = match sh {
-        true => |out| String::from_utf8_lossy(&out).into(),
-        false => |out| safe_line(&out),
+    let read: fn(Vec<u8>) -> VersionAnswer = match sh {
+        true => |out| VersionAnswer {
+            display: String::from_utf8_lossy(&out).into(),
+            token: None,
+        },
+        false => |out| VersionAnswer::from_bytes(&out),
     };
-    let line = |out| Some(read(out)).filter(|line: &String| !line.is_empty());
+    let line = |out| Some(read(out)).filter(|answer| !answer.display.is_empty());
     let mut at = None;
     let spawn = || spawned(program, search, args, &mut at);
     let probed = probed_by(spawn, VERSION_BOUND, &mut sent, disposed, line);
@@ -333,10 +379,10 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
 /// a `dsh` symlinked to it, where native exits 1 on the name mismatch
 /// (review of run `124cca78`, R2). Nothing is searched for again: the
 /// invocation's program is a path.
-pub(super) fn invocation_version(invocation: &DshInvocation) -> Option<String> {
+pub(super) fn invocation_version(invocation: &DshInvocation) -> Option<VersionAnswer> {
     let mut command = invocation.command();
     command.arg("--version");
-    answered(command, VERSION_BOUND).map(|out| safe_line(&out))
+    answered(command, VERSION_BOUND).map(|out| VersionAnswer::from_bytes(&out))
 }
 
 /// What `command` wrote on its standard output, when it exited 0 within
