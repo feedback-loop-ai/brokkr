@@ -1625,7 +1625,7 @@ fn per_step_result_fallback_not_suppressed_by_earlier_step_accounting() {
 }
 
 /// Many sequential reopenings of the same attempt with finishing checkpoints
-/// clear every earlier opening via `AttemptState::last_finishing` in `O(log n)`
+/// clear every earlier opening via `AttemptState::finishing_sites` in `O(log n)`
 /// per finish, leaving only the final opening's finishing usage.
 #[test]
 fn many_sequential_reopenings_clear_all_earlier_finishing_usage() {
@@ -1655,4 +1655,225 @@ fn many_sequential_reopenings_clear_all_earlier_finishing_usage() {
     let (v, _) = verify_row_parity(&numbered(steps));
     assert_eq!(v["input_tokens"], 309);
     assert_eq!(v["output_tokens"], 319);
+}
+
+/// Finishing checkpoints clear earlier `finishing_usage` written by any path:
+/// legacy `usage-reported` checkpoints, `add_result` fallbacks, and pre-start
+/// unsited legacy / result records on the same opening.
+#[test]
+fn finishing_checkpoint_clears_earlier_legacy_and_result_finishing() {
+    let sited_start = || {
+        event(
+            EventType::EffectStarted,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "provenance": [{"member": null, "provider": "anthropic"}]
+            }),
+        )
+    };
+    let legacy_cp = json!({"step": "usage-reported", "output_tokens": 100});
+    let result_ev = || {
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "result": {"result": "complete", "output_tokens": 100}
+            }),
+        )
+    };
+    let finish_cp = json!({"step": "claude-code-session-finished", "output_tokens": 40});
+
+    // 1. Earlier opening legacy `usage-reported` cleared by reopened finish.
+    let (v1, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        att_cp("a1", legacy_cp.clone()),
+        att_start("a1"),
+        att_cp("a1", finish_cp.clone()),
+    ]));
+    assert_eq!(v1["output_tokens"], 40);
+
+    // 2. Earlier opening `add_result` fallback cleared by reopened finish.
+    let (v2, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        result_ev(),
+        att_start("a1"),
+        att_cp("a1", finish_cp.clone()),
+    ]));
+    assert_eq!(v2["output_tokens"], 40);
+
+    // 3. Pre-start unsited legacy `usage-reported` cleared by same-opening sited finish.
+    let (v3, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        att_cp("a1", legacy_cp),
+        sited_start(),
+        att_cp("a1", finish_cp.clone()),
+    ]));
+    assert_eq!(v3["output_tokens"], 40);
+
+    // 4. Pre-start unsited `add_result` cleared by same-opening sited finish.
+    let (v4, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        result_ev(),
+        sited_start(),
+        att_cp("a1", finish_cp),
+    ]));
+    assert_eq!(v4["output_tokens"], 40);
+}
+
+/// Legacy `usage-reported` suppression after a finishing checkpoint is scoped
+/// per member: step-1's finishing checkpoint suppresses step-1's own later
+/// `usage-reported` checkpoint without suppressing step-2's `usage-reported`.
+#[test]
+fn legacy_usage_reported_gate_is_scoped_per_member() {
+    let start = event(
+        EventType::EffectStarted,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "a1",
+            "provenance": [
+                {"member": "step-1", "provider": "anthropic"},
+                {"member": "step-2", "provider": "anthropic"}
+            ]
+        }),
+    );
+    let step1_finish = att_cp(
+        "a1",
+        json!({"step": "claude-code-session-finished", "member": "step-1", "output_tokens": 17}),
+    );
+    let step1_legacy = att_cp(
+        "a1",
+        json!({"step": "usage-reported", "member": "step-1", "output_tokens": 99}),
+    );
+    let step2_legacy = att_cp(
+        "a1",
+        json!({"step": "usage-reported", "member": "step-2", "output_tokens": 11}),
+    );
+
+    // Both post-start sited and pre-start unsited finishing checkpoints on
+    // step-1 suppress step-1's later `usage-reported` while admitting step-2.
+    for prefix in [
+        vec![start.clone(), step1_finish.clone()],
+        vec![step1_finish, start],
+    ] {
+        let mut seq = vec![implement_req()];
+        seq.extend(prefix);
+        seq.push(step1_legacy.clone());
+        seq.push(step2_legacy.clone());
+        let (v, _) = verify_row_parity(&numbered(seq));
+        assert_eq!(v["output_tokens"], 28);
+    }
+}
+
+/// Multi-member sequential reopenings keep active clearable buckets in
+/// `held_usage` rather than resetting the frozen prefix on every reopen,
+/// avoiding `O(n^2)` prefix rebuilds while preserving exact parity.
+#[test]
+fn multi_member_sequential_reopenings_avoid_prefix_rebuilds() {
+    let reopens = 500u64;
+    let mut steps = vec![implement_req()];
+    for i in 0..reopens {
+        steps.push(event(
+            EventType::EffectStarted,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "provenance": [
+                    {"member": "alpha", "provider": "anthropic"},
+                    {"member": "beta", "provider": "anthropic"}
+                ]
+            }),
+        ));
+        steps.push(att_cp(
+            "a1",
+            json!({
+                "step": "seat-turn",
+                "member": "alpha",
+                "turn": 1,
+                "input_tokens": 10
+            }),
+        ));
+        steps.push(att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": "alpha",
+                "output_tokens": 100 + i,
+                "model_usage": {"m-a": {"output_tokens": 1, "cost_usd": 0.01}}
+            }),
+        ));
+        steps.push(att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": "beta",
+                "input_tokens": 5,
+                "output_tokens": 200 + i,
+                "model_usage": {"m-b": {"output_tokens": 2, "cost_usd": 0.02}}
+            }),
+        ));
+    }
+    let events = numbered(steps);
+
+    let mut accounting = super::EffectAccounting::default();
+    let mut attempt = super::AttemptState::default();
+    for ev in &events[1..] {
+        accounting.note(ev, &mut attempt);
+        assert!(
+            attempt.held_usage_len() <= 2,
+            "held_usage grew past member count: {}",
+            attempt.held_usage_len()
+        );
+        assert_eq!(attempt.frozen_resets(), 0, "unexpected frozen prefix reset");
+    }
+    assert_eq!(attempt.held_usage_len(), 0);
+    assert_eq!(attempt.frozen_resets(), 0);
+
+    let (v, _) = verify_row_parity(&events);
+    // 500 turns of 10 input on alpha + final beta input 5 = 5005.
+    assert_eq!(v["input_tokens"], 5005);
+    // Final opening output: alpha (100 + 499) + beta (200 + 499) = 1298.
+    assert_eq!(v["output_tokens"], 1298);
+    assert_eq!(v["model_usage"]["m-a"]["output_tokens"], 500);
+    assert_eq!(v["model_usage"]["m-b"]["output_tokens"], 1000);
+
+    // Sparse second member: beta finishes on opening 0 and opening 99 while
+    // alpha finishes on every opening 0..100 — bucket 0 stays held until 99
+    // with zero prefix resets.
+    let mut sparse = vec![implement_req()];
+    for i in 0..100u64 {
+        sparse.push(att_start("a1"));
+        sparse.push(att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": "alpha",
+                "output_tokens": 10 + i
+            }),
+        ));
+        if i == 0 || i == 99 {
+            sparse.push(att_cp(
+                "a1",
+                json!({
+                    "step": "claude-code-session-finished",
+                    "member": "beta",
+                    "output_tokens": 1000 + i
+                }),
+            ));
+        }
+    }
+    let sparse_events = numbered(sparse);
+    let mut sparse_acct = super::EffectAccounting::default();
+    let mut sparse_attempt = super::AttemptState::default();
+    for ev in &sparse_events[1..] {
+        sparse_acct.note(ev, &mut sparse_attempt);
+        assert!(sparse_attempt.held_usage_len() <= 2);
+        assert_eq!(sparse_attempt.frozen_resets(), 0);
+    }
+    assert_eq!(sparse_attempt.held_usage_len(), 0);
+    let (v_sparse, _) = verify_row_parity(&sparse_events);
+    assert_eq!(v_sparse["output_tokens"], (10 + 99) + (1000 + 99));
 }

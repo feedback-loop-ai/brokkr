@@ -15,8 +15,8 @@ use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
 mod attempts;
 
-use attempts::record_checkpoint_usage;
 pub(crate) use attempts::AttemptState;
+use attempts::FinishingOrigin;
 
 use crate::seat::meter::is_finishing_step;
 use crate::seat::{enforce_cache_write_tiers, reported_cost};
@@ -363,8 +363,7 @@ impl EffectAccounting {
         } else {
             false
         };
-        let bucket = attempt.bucket_at_mut(idx);
-        if record_checkpoint_usage(bucket, member_key, checkpoint) {
+        if attempt.record_checkpoint_usage(attempt_id, idx, member_key, checkpoint) {
             attempt.note_mutated(idx);
             changed = true;
         }
@@ -382,16 +381,19 @@ impl EffectAccounting {
     ) {
         self.add_claims(result);
         let (idx, sited) = attempt.opening_for(attempt_id, step);
+        let member_name = step.map(str::to_string);
         let bucket = attempt.bucket_at_mut(idx);
-        let member_key = (step.map(str::to_string), sited);
+        let member_key = (member_name.clone(), sited);
         let mut changed = false;
+        let mut wrote_finishing = false;
         if !bucket.has_usage_for(step) {
             let usage = Usage::from_record(result);
             if usage.has_any() {
                 let member = bucket.members.entry(member_key.clone()).or_default();
                 member.finishing_usage = usage;
-                member.finishing_settles = false;
+                member.finishing_origin = FinishingOrigin::Other;
                 changed = true;
+                wrote_finishing = true;
             }
         }
         if !bucket.has_model_usage_for(step) {
@@ -430,6 +432,9 @@ impl EffectAccounting {
                     bucket.members.entry(member_key).or_default().seen_cost = true;
                 }
             }
+        }
+        if wrote_finishing {
+            attempt.note_finishing(attempt_id, &member_name, idx, sited);
         }
         if changed {
             attempt.note_mutated(idx);

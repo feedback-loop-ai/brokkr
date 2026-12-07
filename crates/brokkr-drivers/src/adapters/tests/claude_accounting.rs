@@ -1664,3 +1664,102 @@ fn escaped_newest_cost_state_wins_over_older_literal_baseline() {
     assert_eq!(opus["cache_read_tokens"], 1_500);
     assert_close(&opus["cost_usd"], 1.50);
 }
+
+#[test]
+fn js_valid_non_cost_state_lines_rejected_by_serde_preserve_older_baseline() {
+    let id = "14141414-2525-3636-4747-585858585858";
+    let baseline = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    let deep_arrays = format!(
+        r#"{{"type":"assistant","deep":{}{}}}"#,
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let deep_objects = format!(
+        r#"{{"type":"assistant","deep":{}{{}}{}}}"#,
+        r#"{"a":"#.repeat(200),
+        "}".repeat(200)
+    );
+    let valid_js_lines = [
+        // Lone UTF-16 surrogate with all JSON value forms, escapes, nested `type: cost-state`,
+        // empty containers, and prefix key/value coverage.
+        r#" {"type":"assistant","ty":"\uD800","esc":"a\nb\"c","ok":true,"no":false,"nil":null,"z":0,"neg":-0.5e-2,"pos":12.34E+5,"arr":[1,[]],"obj":{},"inner":{"type":"cost-state","s":"\uD800"}} "#.to_string(),
+        r#"{"type":"cost","s":"\uD800"}"#.to_string(),
+        deep_arrays,
+        deep_objects,
+        r#"{"type":"assistant","n":1e9999}"#.to_string(),
+    ];
+    for line in valid_js_lines {
+        let home = home_with(id, &[baseline.clone(), line.clone()]);
+        let restored = restored_cost_state(home.path(), id)
+            .unwrap_or_else(|| panic!("expected baseline preserved past valid JS line: {line}"));
+        assert_eq!(restored.total_cost_usd, 1.00);
+        assert!(restored.model_usage.is_some());
+    }
+}
+
+#[test]
+fn serde_rejected_cost_state_and_malformed_lines_fail_closed() {
+    let id = "15151515-2626-3737-4848-595959595959";
+    let baseline = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    let deep_cost_state_first = format!(
+        r#"{{"type":"cost-state","deep":{}{}}}"#,
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let deep_cost_state_after = format!(
+        r#"{{"deep":{}{},"type":"cost-state"}}"#,
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let fail_closed_lines = [
+        // Cost-state lines rejected by serde_json must fail closed (never fall back to stale $1.00).
+        r#"{"type":"cost-state","s":"\uD800"}"#.to_string(),
+        r#"{"\u0074ype":"cost\u002dstate","s":"\uD800"}"#.to_string(),
+        r#"{"type":"\u0063ost-state","s":"\uD800"}"#.to_string(),
+        r#"{"type":"assistant","type":"cost\u002dstate","s":"\uD800"}"#.to_string(),
+        deep_cost_state_first,
+        deep_cost_state_after,
+        r#"{"type":"cost-state","n":1e9999}"#.to_string(),
+        // Non-object roots rejected by serde_json fail closed.
+        r#"["\uD800"]"#.to_string(),
+        r#""\uD800""#.to_string(),
+        "1e9999".to_string(),
+        // Malformed / truncated lines fail closed.
+        r#"{"type":"assistant","s":"unterminated"#.to_string(),
+        r#"{"type":"assistant","s":"dangling\"#.to_string(),
+        r#"{"type":"assistant","s":"\uD800"} extra"#.to_string(),
+        r#"{"type":"assistant" "s":"\uD800"}"#.to_string(),
+        r#"{"type":"assistant","s":"\uD800",}"#.to_string(),
+        r#"{"type" "assistant"}"#.to_string(),
+        r#"{"type":"#.to_string(),
+        r#"{"type": @}"#.to_string(),
+        r#"{"type": t_bad}"#.to_string(),
+        r#"{"type":"assistant","s":"\x20"}"#.to_string(),
+        r#"{"type":"assistant","s":"\u12"}"#.to_string(),
+        r#"{"type":"assistant","s":"\uZZZZ"}"#.to_string(),
+        "{\"type\":\"assistant\",\"s\":\"\x01\"}".to_string(),
+        r#"{"type":"assistant","a":[1,2}"#.to_string(),
+        r#"{1:2}"#.to_string(),
+        r#"{"n":-}"#.to_string(),
+        r#"{"n":1.}"#.to_string(),
+        r#"{"n":1e}"#.to_string(),
+        r#"{"n":1e+}"#.to_string(),
+        r#"{"n":01}"#.to_string(),
+    ];
+    for line in fail_closed_lines {
+        let home = home_with(id, &[baseline.clone(), line.clone()]);
+        assert_eq!(
+            restored_cost_state(home.path(), id),
+            None,
+            "expected fail-closed None for line: {line}"
+        );
+    }
+}

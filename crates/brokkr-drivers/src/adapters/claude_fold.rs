@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+mod cost_state_scan;
 mod model_usage;
 
 use self::model_usage::{

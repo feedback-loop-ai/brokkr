@@ -498,8 +498,13 @@ pub fn started_feature_of(events: &[EventEnvelope]) -> Option<&str> {
 }
 
 /// Validate every incoming envelope's seat record (`checkpoint` / `result`)
-/// and marked `settled_members` against the older [`SeatRecordVersion`] of
-/// the persisted `manifest` and `RunStarted`'s `/manifest/engine`.
+/// and marked `settled_members` against both the persisted `manifest` engine
+/// version and `RunStarted`'s `/manifest/engine` version. When the two
+/// versions differ, validates against the older version first and then the
+/// newer version so the append fence enforces the strict intersection of both
+/// contracts (preserving older-contract additive refusals while ensuring
+/// non-monotonic newer rules such as v9 strict-integer count decoding cannot
+/// fail open at append).
 pub(crate) fn validate_seat_records(
     manifest: &Value,
     existing: &[EventEnvelope],
@@ -508,8 +513,16 @@ pub(crate) fn validate_seat_records(
     let manifest_version =
         SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str));
     let started_version = seat_record::version_of_events(&[existing, incoming]);
-    let version = manifest_version.stricter(started_version);
-    seat_record::validate_incoming(existing, incoming, version)?;
+    let older = manifest_version.stricter(started_version);
+    seat_record::validate_incoming(existing, incoming, older)?;
+    if manifest_version != started_version {
+        let newer = if older == manifest_version {
+            started_version
+        } else {
+            manifest_version
+        };
+        seat_record::validate_incoming(existing, incoming, newer)?;
+    }
     Ok(())
 }
 

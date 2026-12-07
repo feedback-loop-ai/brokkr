@@ -391,7 +391,11 @@ fn is_complete_baseline(
 
 fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
     let Ok(record) = serde_json::from_str::<Value>(line) else {
-        return CostStateLine::Corrupt;
+        return if super::cost_state_scan::is_valid_js_non_cost_state_object(line) {
+            CostStateLine::Skip
+        } else {
+            CostStateLine::Corrupt
+        };
     };
     if record.get("type").and_then(Value::as_str) != Some("cost-state") {
         return CostStateLine::Skip;
