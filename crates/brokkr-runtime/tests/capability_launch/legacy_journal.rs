@@ -198,7 +198,7 @@ fn adapters(root: &Path) {
     let mut claude: Value = serde_json::from_slice(&std::fs::read(shipped).unwrap()).unwrap();
     claude["driver"][0] = json!(wrapper(root, "agent", false));
     claude["models"]["missing"] = json!("claude-missing");
-    claude["resume"] = json!({"boxed-workspace": {
+    claude["resume"] = json!({"work-site": {
         "status": "supported", "identity": {"version": VERSION, "applies_to": VERSION},
         "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
         "evidence": {"interface": "fixture", "restrictions": "fixture",
@@ -207,7 +207,7 @@ fn adapters(root: &Path) {
     let replacement =
         |shape: &&Value| shape["invocation"] == "replacement" && shape["hands"] == "none";
     let mut rejoin = shapes.iter().find(replacement).unwrap().clone();
-    rejoin["invocation"] = json!({"resume": "boxed-workspace"});
+    rejoin["invocation"] = json!({"resume": "work-site"});
     shapes.push(rejoin);
     write(root, "adapters/claude.json", &claude);
 }

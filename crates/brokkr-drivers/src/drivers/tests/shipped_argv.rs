@@ -11,14 +11,14 @@ use serde_json::json;
 
 use super::helpers::{
     argv_recorder, argv_recorder_with_hook, argv_recorder_with_version, invoke_kind, launch_ctx,
-    read_logged_argv, resume_input, shell_quote, stage_temp_prompt, strings,
+    read_logged_argv, resume_input, resume_input_standing, shell_quote, stage_temp_prompt, strings,
 };
 use crate::adapter_data::AdapterKind;
 use crate::adapters::agy::tests::{FLASH, TOOL_LESS as AGY_TOOL_LESS};
 use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::qoder::tests::tool_less_rows as qoder_tool_less_rows;
 use crate::adapters::step::Emitted;
-use crate::drivers::claude::CLAUDE_SHAPE;
+use crate::drivers::claude::{CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE};
 use crate::drivers::codex::CODEX_SHAPE;
 use crate::drivers::{Driver, DriverRun, LaunchContext, SeatArgv};
 
@@ -94,30 +94,71 @@ fn assert_claude_resume_argv(dir: &Path, workdir: &str) {
         "high",
     ]);
     let seat = SeatArgv::parse_for(AdapterKind::Claude, &extra);
-    let input = resume_input(CLAUDE_SHAPE, "2.1.114", workdir);
+    let expected = strings(&[
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "high",
+        "--disallowedTools",
+        "WebSearch,WebFetch",
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--resume",
+        "sess-resume-1",
+    ]);
+    let unboxed_raw = resume_input(CLAUDE_WORK_SITE_SHAPE, "2.1.114", workdir);
+    let unboxed_input = crate::drivers::claude::seal_claude_unboxed_launch(
+        unboxed_raw,
+        &extra,
+        strings(&["--model", "claude-opus-5-5", "--effort", "high"]),
+        &[(
+            CLAUDE_WORK_SITE_SHAPE,
+            crate::native_controls::SealedAssessment::Measured,
+        )],
+    );
     let ctx = LaunchContext {
         session: Some("sess-resume-1"),
-        ..launch_ctx(&rec, &seat, workdir, &input)
+        ..launch_ctx(&rec, &seat, workdir, &unboxed_input)
     };
     let (inv, _) = invoke_kind(AdapterKind::Claude, &ctx, false).unwrap();
     assert_eq!(inv.exit_code, 0);
-    assert_eq!(
-        read_logged_argv(&log),
-        strings(&[
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--permission-mode",
-            "acceptEdits",
-            "--model",
-            "claude-opus-5-5",
-            "--effort",
-            "high",
-            "--resume",
-            "sess-resume-1",
-        ])
+    assert_eq!(read_logged_argv(&log), expected);
+
+    let boxed_raw = resume_input_standing(CLAUDE_SHAPE, "2.1.114", "namespace", "boxed", workdir);
+    let (boxed_extra, boxed_input) = crate::drivers::claude::seal_claude_boxed_launch(
+        boxed_raw,
+        workdir,
+        crate::native_controls::SealedBoundary::Namespace,
+        &extra,
+        strings(&["--model", "claude-opus-5-5", "--effort", "high"]),
+        &[(
+            CLAUDE_SHAPE,
+            crate::native_controls::SealedAssessment::Measured,
+        )],
     );
+    let boxed_seat = SeatArgv::parse_for(AdapterKind::Claude, &boxed_extra);
+    let boxed_ctx = LaunchContext {
+        session: Some("sess-resume-1"),
+        ..launch_ctx(&rec, &boxed_seat, workdir, &boxed_input)
+    };
+    let (boxed_inv, _) = invoke_kind(AdapterKind::Claude, &boxed_ctx, false).unwrap();
+    assert_eq!(boxed_inv.exit_code, 0);
+    let mut expected_boxed = strings(&["-p", "--output-format", "stream-json", "--verbose"]);
+    expected_boxed.extend(boxed_extra);
+    expected_boxed.extend(strings(&[
+        "--disallowedTools",
+        "WebSearch,WebFetch",
+        "--resume",
+        "sess-resume-1",
+    ]));
+    assert_eq!(read_logged_argv(&log), expected_boxed);
 }
 
 fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {

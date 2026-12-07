@@ -106,7 +106,7 @@ impl<'a> Edge<'a> {
 
     /// The sealed serving inputs, decoded, `None` where the input carries
     /// none.
-    pub(super) fn sealed(&self) -> Option<&Result<SealedServing, String>> {
+    pub(crate) fn sealed(&self) -> Option<&Result<SealedServing, String>> {
         let inputs = self.input.get(SERVING_INPUTS)?;
         Some(
             self.sealed
@@ -435,6 +435,13 @@ impl Isolated {
         self.isolation
             .as_ref()
             .is_none_or(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
+    }
+
+    /// Fail-closed variant of [`Self::resumes`]: requires admitted sealed MCP isolation.
+    pub(crate) fn resumes_sealed(&self, provider: &'static str, shape: &str) -> bool {
+        self.isolation
+            .as_ref()
+            .is_some_and(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
     }
 }
 
