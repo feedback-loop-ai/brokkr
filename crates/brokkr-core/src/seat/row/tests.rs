@@ -1822,3 +1822,93 @@ fn retry_repeating_first_attempt_turn_agrees_across_participant_site_and_costs()
     ]);
     assert_implement_cache_tiers(&events, 80, Some(40), None);
 }
+
+fn round_trip_rows(events: &[EventEnvelope]) -> Vec<SeatRow> {
+    Account::whole("run", events)
+        .seats()
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+        .collect()
+}
+
+/// Reopening the same `attempt_id` opens a fresh generation across participant
+/// facts, sites, journal `seat_costs`, and reloaded `seat_summary` rows so
+/// identical turns across openings sum instead of deduplicating together.
+#[test]
+fn reopened_same_attempt_id_agrees_across_participant_site_and_costs() {
+    let prov = json!([{"member": null, "provider": "anthropic"}]);
+    let build = |with_prov: bool, tail: Option<serde_json::Value>| {
+        let start = if with_prov {
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": prov})
+        } else {
+            json!({"effect_id": "fx", "attempt_id": "a1"})
+        };
+        let cp = |c| {
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": c}),
+            )
+        };
+        let mut steps = vec![
+            (
+                EventType::EffectRequested,
+                json!({"effect_id": "fx", "seat": "implement"}),
+            ),
+            (EventType::EffectStarted, start.clone()),
+            cp(turn_cp(100, 40, None)),
+            (
+                EventType::EffectFailed,
+                json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ),
+            (EventType::EffectStarted, start),
+            cp(turn_cp(100, 40, None)),
+        ];
+        if let Some(finish) = tail {
+            steps.push(cp(finish));
+        }
+        journals::journal(steps)
+    };
+
+    assert_implement_cache_tiers(&build(true, Some(finish_cp(100, 10, &[]))), 80, None, None);
+    assert_implement_cache_tiers(&build(true, Some(finish_5m_40())), 80, Some(40), None);
+
+    let providerless = build(false, None);
+    let reloaded = round_trip_rows(&providerless);
+    assert_eq!(
+        facts(&reloaded)[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u.cache_write_tokens),
+        Some(80)
+    );
+    let (journal_costs, _) = crate::seat::seat_costs(&providerless);
+    let (row_costs, _) = crate::seat::row::costs(&reloaded);
+    assert_eq!(journal_costs, row_costs);
+    assert_eq!(
+        serde_json::to_value(&journal_costs["implement"]).unwrap()["cache_write_tokens"],
+        80
+    );
+}
+
+/// A late `session-started` arriving after `claude-code-session-finished` on
+/// the same opening updates `session_id` without dropping the finishing
+/// record's `SettledTiers` meter or `last_attempt_cost`.
+#[test]
+fn late_session_started_after_finish_preserves_settled_tiers_and_cost() {
+    let mut finish = finish_5m_40();
+    finish["total_cost_usd"] = json!(0.5);
+    finish["session_id"] = json!("s-1");
+    let events = implement_attempts(&[(
+        "a1",
+        vec![
+            turn_cp(100, 40, None),
+            finish,
+            json!({"step": "session-started", "session_id": "s-2"}),
+        ],
+    )]);
+    assert_implement_cache_tiers(&events, 40, Some(40), None);
+    let reloaded = round_trip_rows(&events);
+    let seat = &facts(&reloaded)[0];
+    assert_eq!(seat.last_attempt_cost, Some(0.5));
+    assert_eq!(seat.session_id.as_deref(), Some("s-2"));
+}

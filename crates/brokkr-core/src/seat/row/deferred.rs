@@ -61,7 +61,8 @@ pub(super) struct Record {
     cost: Option<f64>,
     meter: Meter,
     session_id: Option<String>,
-    session: bool,
+    finishing: bool,
+    opener: bool,
     finish_step: bool,
     finish: Option<(Pin, said::Finish)>,
     turned: Option<Turned>,
@@ -73,7 +74,8 @@ impl Record {
     pub(super) fn of(event: &EventEnvelope) -> Record {
         let checkpoint = event.payload.get("checkpoint").unwrap_or(&Value::Null);
         let step = field(checkpoint, "step").map(str::to_string);
-        let session = is_finishing_step(step.as_deref()) || is_session_started(step.as_deref());
+        let finishing = is_finishing_step(step.as_deref());
+        let opener = is_session_started(step.as_deref());
         let finish_step = step.as_deref() == Some("panel-member-finished");
         let seat_turn = step.as_deref() == Some("seat-turn");
         Record {
@@ -91,7 +93,8 @@ impl Record {
             cost: reported_cost(checkpoint),
             meter: Meter::of(checkpoint),
             session_id: field(checkpoint, "session_id").map(str::to_string),
-            session,
+            finishing,
+            opener,
             finish_step,
             finish: finish_step.then(|| said::finished(checkpoint, &event.recorded_at)),
             turned: seat_turn.then(|| Turned::of(checkpoint)),
@@ -277,7 +280,7 @@ impl SeatRow {
         if let Some(spent) = spent {
             self.spent = Some((seq, spent));
         }
-        if record.session {
+        if record.finishing {
             self.session = Some((
                 seq,
                 Box::new(Session {
@@ -286,6 +289,25 @@ impl SeatRow {
                     id: record.session_id,
                 }),
             ));
+        } else if record.opener {
+            match &mut self.session {
+                Some((existing_seq, existing)) => {
+                    *existing_seq = seq;
+                    if record.session_id.is_some() {
+                        existing.id = record.session_id;
+                    }
+                }
+                None => {
+                    self.session = Some((
+                        seq,
+                        Box::new(Session {
+                            meter: record.meter.clone(),
+                            cost: record.cost,
+                            id: record.session_id,
+                        }),
+                    ));
+                }
+            }
         } else if record.finish_step && self.member != Member::Seat {
             self.finish = record.finish.map(|finish| (seq, finish));
         } else if record.step.as_deref() == Some("seat-turn") {

@@ -76,6 +76,17 @@ impl Usage {
         ]
     }
 
+    fn from_record(record: &Value) -> Self {
+        let mut usage = Self::default();
+        usage.add_record(record);
+        enforce_cache_write_tiers(
+            usage.cache_write,
+            &mut usage.cache_write_5m,
+            &mut usage.cache_write_1h,
+        );
+        usage
+    }
+
     fn add_record(&mut self, record: &Value) {
         for (total, key) in self.counters() {
             if let Some(value) = record.get(key).and_then(Value::as_u64) {
@@ -307,7 +318,7 @@ impl MemberAttempt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AttemptKey {
-    Named(String),
+    Named(String, u64),
     Unnamed(u64),
 }
 
@@ -346,6 +357,7 @@ impl AttemptBucket {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
+    named_gen: BTreeMap<String, u64>,
     last_started: Option<AttemptKey>,
     next_unnamed: u64,
 }
@@ -361,7 +373,14 @@ impl AttemptState {
 
     fn start_attempt(&mut self, attempt_id: Option<&str>) {
         let key = match attempt_id {
-            Some(id) => AttemptKey::Named(id.to_string()),
+            Some(id) => {
+                let opening = *self
+                    .named_gen
+                    .entry(id.to_string())
+                    .and_modify(|gen| *gen += 1)
+                    .or_insert(0);
+                AttemptKey::Named(id.to_string(), opening)
+            }
             None => {
                 self.next_unnamed += 1;
                 AttemptKey::Unnamed(self.next_unnamed)
@@ -373,7 +392,10 @@ impl AttemptState {
 
     fn bucket_for(&mut self, attempt_id: Option<&str>) -> &mut AttemptBucket {
         let key = match attempt_id {
-            Some(id) => AttemptKey::Named(id.to_string()),
+            Some(id) => {
+                let opening = self.named_gen.get(id).copied().unwrap_or(0);
+                AttemptKey::Named(id.to_string(), opening)
+            }
             None => self.last_started.clone().unwrap_or(AttemptKey::Unnamed(0)),
         };
         self.bucket(key)
@@ -421,9 +443,8 @@ fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &Value) -> bo
     }
     if is_finishing_step(step) {
         let mut changed = false;
-        if USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some()) {
-            let mut usage = Usage::default();
-            usage.add_record(checkpoint);
+        let usage = Usage::from_record(checkpoint);
+        if usage.has_any() {
             let settles = is_settling_finishing_step(step) && usage.output.is_some();
             let member = bucket.members.entry(member_key.clone()).or_default();
             member.finishing_usage = usage;
@@ -439,17 +460,15 @@ fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &Value) -> bo
         }
         return changed;
     }
-    if !is_session_started(step)
-        && !bucket.has(AttemptBucket::FINISHING_USAGE)
-        && USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some())
-    {
-        let mut usage = Usage::default();
-        usage.add_record(checkpoint);
-        let member = bucket.members.entry(member_key).or_default();
-        member.finishing_usage = usage;
-        member.finishing_settles = false;
-        bucket.mark(AttemptBucket::LEGACY_USAGE);
-        return true;
+    if !is_session_started(step) && !bucket.has(AttemptBucket::FINISHING_USAGE) {
+        let usage = Usage::from_record(checkpoint);
+        if usage.has_any() {
+            let member = bucket.members.entry(member_key).or_default();
+            member.finishing_usage = usage;
+            member.finishing_settles = false;
+            bucket.mark(AttemptBucket::LEGACY_USAGE);
+            return true;
+        }
     }
     false
 }
@@ -539,14 +558,14 @@ impl EffectAccounting {
         if !bucket.has(AttemptBucket::FINISHING_USAGE)
             && !bucket.has(AttemptBucket::LEGACY_USAGE)
             && !bucket.has_any_turns()
-            && USAGE_KEYS.iter().any(|key| result.get(*key).is_some())
         {
-            let mut usage = Usage::default();
-            usage.add_record(result);
-            let member = bucket.members.entry(None).or_default();
-            member.finishing_usage = usage;
-            member.finishing_settles = false;
-            changed = true;
+            let usage = Usage::from_record(result);
+            if usage.has_any() {
+                let member = bucket.members.entry(None).or_default();
+                member.finishing_usage = usage;
+                member.finishing_settles = false;
+                changed = true;
+            }
         }
         if !bucket.has(AttemptBucket::MODEL_USAGE) {
             let models = read_model_usage(result);

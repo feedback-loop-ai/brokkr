@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::super::claude_fold::Source::Claude;
 use super::super::claude_fold::{
-    cost_deltas_exceed_own, diff_cost, format_model_usage, RawModelUsage,
+    cost_deltas_exceed_own, diff_cost, format_model_usage, restored_cost_state, RawModelUsage,
 };
 use super::super::*;
 use super::claude_usage::home_with;
@@ -1391,9 +1391,15 @@ fn alias_cost_and_token_overflow_fail_closed_across_resumed_and_cold_folds() {
     let meta = fold_events(&mut cold, &[tok_overflow_result]);
     assert_close(&meta["total_cost_usd"], 1.30);
     assert!(meta.get("model_usage").is_none());
+}
 
-    // 4. Distinct models whose baseline costs sum to `+inf` mark the baseline
-    // incomplete so an unlisted model fails closed.
+#[test]
+fn distinct_model_inf_cost_sum_and_inclusive_input_overflow_fail_closed() {
+    let id = "11111111-1111-4111-8111-111111111112";
+
+    // 1. Distinct models whose baseline costs sum to `+inf` fail closed on
+    // `model_usage` even for listed-model zero-cost token deltas, and on cold
+    // launches as well, while retaining independently verified `total_cost_usd`.
     let inf_sum_base = home_with(
         id,
         &[cost_state(
@@ -1401,24 +1407,51 @@ fn alias_cost_and_token_overflow_fail_closed_across_resumed_and_cold_folds() {
             1.00,
             json!({
                 "claude-opus-5-5": model_entry(1, 1, 0, 0, 1.0e308),
-                "claude-sonnet-4-5": model_entry(1, 1, 0, 0, 1.0e308)
+                "claude-sonnet-5-5": model_entry(1, 1, 0, 0, 1.0e308)
             }),
         )],
     );
+    let restored = restored_cost_state(inf_sum_base.path(), id)
+        .expect("valid totalCostUSD survives rejected modelUsage");
+    assert_eq!(restored.total_cost_usd, 1.00);
+    assert!(
+        restored.model_usage.is_none(),
+        "non-finite distinct-model baseline cost sum must discard baseline model_usage"
+    );
+    let listed_only_result = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(1, 2, 0, 0, 1.0e308),
+            "claude-sonnet-5-5": model_entry(1, 2, 0, 0, 1.0e308)
+        }
+    });
     let mut resumed = ClaudeFold::rejoining(inf_sum_base.path(), Some(id));
+    let meta = fold_events(&mut resumed, std::slice::from_ref(&listed_only_result));
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // Cold launch with two distinct models at `$1e308` also omits `model_usage`.
+    let mut cold = ClaudeFold::default();
+    let meta = fold_events(&mut cold, &[listed_only_result]);
+    assert_close(&meta["total_cost_usd"], 1.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // 5. Inclusive `input_tokens = inputTokens + cacheReadInputTokens` uses
+    // checked `u64` addition and omits `model_usage` fail-closed on overflow
+    // instead of clamping to `u64::MAX`, while retaining `total_cost_usd`.
+    let mut cold_input_overflow = ClaudeFold::default();
     let meta = fold_events(
-        &mut resumed,
+        &mut cold_input_overflow,
         &[json!({
             "type": "result",
-            "total_cost_usd": 1.30,
+            "total_cost_usd": 0.42,
             "modelUsage": {
-                "claude-opus-5-5": model_entry(1, 1, 0, 0, 1.0e308),
-                "claude-sonnet-4-5": model_entry(1, 1, 0, 0, 1.0e308),
-                "claude-haiku-4-5": model_entry(1, 1, 0, 0, 0.10)
+                "claude-opus-5-5": model_entry(u64::MAX, 10, 5, 0, 0.42)
             }
         })],
     );
-    assert_close(&meta["total_cost_usd"], 0.30);
+    assert_close(&meta["total_cost_usd"], 0.42);
     assert!(meta.get("model_usage").is_none());
 }
 
@@ -1454,12 +1487,24 @@ fn non_finite_cost_guards_fail_closed_in_diff_cost_reconciliation_and_format() {
     assert!(!cost_deltas_exceed_own(1.3, 1.0, &one(0.2)));
     assert!(cost_deltas_exceed_own(1.3, 1.0, &one(0.5)));
 
-    // `format_model_usage` rejects the whole map on non-finite or negative cost.
+    // `format_model_usage` rejects the whole map on non-finite, negative,
+    // overflowing multi-model cost sum, or overflowing inclusive input tokens.
     for bad in [f64::NAN, f64::INFINITY, -0.1] {
         let map = BTreeMap::from([
             ("good".to_string(), entry(0.2)),
             ("bad".to_string(), entry(bad)),
         ]);
-        assert!(format_model_usage(map).is_none());
+        assert!(format_model_usage(map).is_err());
     }
+    assert!(format_model_usage(inf_sum).is_err());
+    let input_overflow = BTreeMap::from([(
+        "m".to_string(),
+        RawModelUsage {
+            uncached_input: u64::MAX,
+            cache_read: 5,
+            cost_usd: 0.1,
+            ..RawModelUsage::default()
+        },
+    )]);
+    assert!(format_model_usage(input_overflow).is_err());
 }

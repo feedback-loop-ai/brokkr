@@ -140,6 +140,9 @@ impl Seats {
             .collect();
         for at in rows {
             let row = &mut self.rows[at];
+            if row.since.is_some() {
+                self.last_turn.remove(&at);
+            }
             row.since = Some(seq);
             if row.site.is_some() {
                 continue;

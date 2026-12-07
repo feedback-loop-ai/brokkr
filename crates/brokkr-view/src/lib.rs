@@ -973,7 +973,7 @@ struct Build {
     /// inside its one turn; `None` while none has arrived.
     items: Option<u64>,
     last_turn: Option<Value>,
-    session: Option<Value>,
+    session: Option<told::SessionState>,
     transcript: Option<Transcript>,
     member_outcome: Option<Value>,
     member_finished_at: Option<String>,
@@ -1034,6 +1034,7 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         boundaries: boundaries_of(events),
     };
     let mut by_effect_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut opening_gen: BTreeMap<(usize, String), u64> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
         let payload = &event.payload;
         if event.event_type == EventType::EffectRequested {
@@ -1060,10 +1061,17 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         };
         match event.event_type {
             EventType::EffectStarted => {
+                let attempt_id = field(payload, "attempt_id").map(str::to_string);
+                if let Some(id) = attempt_id.clone() {
+                    opening_gen
+                        .entry((slot, id))
+                        .and_modify(|gen| *gen += 1)
+                        .or_insert(0);
+                }
                 {
                     let effect = &mut scan.effects[slot];
                     effect.attempts += 1;
-                    effect.open = field(payload, "attempt_id").map(str::to_string);
+                    effect.open = attempt_id;
                     if effect.started_at.is_none() {
                         effect.started_at = Some(event.recorded_at.clone());
                     }
@@ -1112,11 +1120,17 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                     scan.parts[part].transcript = Some(transcript);
                 }
                 let boundary = row_boundary(event, &scan);
+                let attempt_id = field(payload, "attempt_id").map(str::to_string);
+                let gen = attempt_id
+                    .as_ref()
+                    .and_then(|id| opening_gen.get(&(slot, id.clone())).copied())
+                    .unwrap_or(0);
+                let attempt_key = (slot, attempt_id, gen);
                 scan.parts[part].checkpoints.push(told::Recorded::new(
                     checkpoint.clone(),
                     event,
                     boundary,
-                    slot,
+                    attempt_key.clone(),
                 ));
                 let step = checkpoint.get("step").and_then(Value::as_str);
                 // A turn is a turn whoever counts it. Claude numbers a
@@ -1138,18 +1152,14 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                 if step == Some("seat-turn") {
                     scan.parts[part].last_turn = Some(checkpoint);
                 } else if step.is_some_and(|step| step.ends_with("-session-finished")) {
-                    scan.parts[part].session = Some(checkpoint);
+                    scan.parts[part].session =
+                        Some(told::SessionState::of(attempt_key, &checkpoint));
                 } else if step == Some("session-started") {
-                    // The id arrives at init so a WORKING seat's
-                    // transcript is locatable and streamable. It
-                    // ALWAYS replaces: on a retry, attempt two's
-                    // started arrives after attempt one's finished,
-                    // and the live session is the one to stream — a
-                    // kept guard here would pin the drill to the dead
-                    // attempt's transcript. Each finished checkpoint
-                    // replaces in turn, bringing that attempt's cost;
-                    // the seat's spend sums them all (`spent`).
-                    scan.parts[part].session = Some(checkpoint);
+                    told::SessionState::note_opener(
+                        &mut scan.parts[part].session,
+                        attempt_key,
+                        &checkpoint,
+                    );
                 } else if step == Some("panel-member-finished") && member.is_some() {
                     scan.parts[part].member_outcome = checkpoint.get("outcome").cloned();
                     scan.parts[part].member_finished_at = Some(event.recorded_at.clone());

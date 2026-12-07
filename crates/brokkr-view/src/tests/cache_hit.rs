@@ -234,3 +234,119 @@ fn single_checkpoint_view(
     .collect::<Vec<_>>();
     crate::run_view(&events, None)
 }
+
+fn assert_run_and_composed_view_parity(
+    steps: Vec<(EventType, serde_json::Value)>,
+    want: (Option<u64>, Option<u64>, Option<u64>),
+    want_cost: Option<f64>,
+    want_session: Option<&str>,
+) {
+    use brokkr_core::summary::Account;
+    use std::collections::BTreeMap;
+
+    let mut all = vec![
+        (
+            EventType::RunStarted,
+            json!({"feature": "f", "manifest": {}}),
+        ),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "phase": "implement", "seat": "implement"}),
+        ),
+    ];
+    all.extend(steps);
+    let events: Vec<EventEnvelope> = all
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, payload))| ev(i as u64 + 1, kind, payload, T1))
+        .collect();
+    let scanned = crate::run_view(&events, None);
+    let account = Account::whole("r", &events);
+    let parts = crate::Parts {
+        trail: &events,
+        seats: account.seats(),
+        page: &events,
+        causes: &BTreeMap::new(),
+        head_seq: events.len() as u64,
+        last_at: T1,
+        waits: &crate::Waits::default(),
+    };
+    let composed = crate::composed_view(&parts, None).expect("run composes");
+    for view in [&scanned, &composed] {
+        let p = &view.participants[0];
+        let usage = p.usage.as_ref().expect("usage present");
+        assert_eq!(
+            (
+                usage.cache_write_tokens,
+                usage.cache_write_5m_tokens,
+                usage.cache_write_1h_tokens,
+            ),
+            want
+        );
+        assert_eq!(p.last_attempt_cost, want_cost);
+        assert_eq!(p.session_id.as_deref(), want_session);
+    }
+}
+
+#[test]
+fn reopened_attempt_and_late_opener_agree_between_run_view_and_composed_view() {
+    let prov = json!([{"member": null, "provider": "anthropic"}]);
+
+    let start_a1 = || {
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": prov}),
+        )
+    };
+    let cp_a1 = |checkpoint: serde_json::Value| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": checkpoint}),
+        )
+    };
+    let turn_40 = || {
+        cp_a1(json!({
+            "step": "seat-turn", "turn": 1, "input_tokens": 100,
+            "output_tokens": 1, "cache_write_tokens": 40
+        }))
+    };
+    let finish_5m = |cost: f64, session_id: &str| {
+        cp_a1(json!({
+            "step": "claude-code-session-finished", "input_tokens": 100,
+            "output_tokens": 10, "cache_write_tokens": 40,
+            "cache_write_5m_tokens": 40, "total_cost_usd": cost,
+            "session_id": session_id
+        }))
+    };
+
+    // 1. Reopened same attempt_id: opening 1 untiered (40), opening 2 SettledTiers (40 all-5m).
+    assert_run_and_composed_view_parity(
+        vec![
+            start_a1(),
+            turn_40(),
+            (
+                EventType::EffectFailed,
+                json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ),
+            start_a1(),
+            turn_40(),
+            finish_5m(0.4, "s-reopen"),
+        ],
+        (Some(80), Some(40), None),
+        Some(0.4),
+        Some("s-reopen"),
+    );
+
+    // 2. Late session-started after claude-code-session-finished keeps 5m split & cost.
+    assert_run_and_composed_view_parity(
+        vec![
+            start_a1(),
+            turn_40(),
+            finish_5m(0.5, "s-1"),
+            cp_a1(json!({"step": "session-started", "session_id": "s-2"})),
+        ],
+        (Some(40), Some(40), None),
+        Some(0.5),
+        Some("s-2"),
+    );
+}

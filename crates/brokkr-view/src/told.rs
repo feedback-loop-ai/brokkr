@@ -13,14 +13,55 @@ use serde_json::Value;
 
 use crate::{field, js, Build};
 
-/// One checkpoint recorded for a participant, keeping its `(request_slot, attempt_id)`
-/// key alongside its display fields so per-attempt metering matches `SeatRow`.
+/// `(request_slot, attempt_id, opening_gen)` key distinguishing retries and
+/// reopened attempts of the same `attempt_id`, matching `SeatRow` and `costs`.
+pub(crate) type AttemptKey = (usize, Option<String>, u64);
+
+/// The participant's latest session record for display (`last_cost`, `session_id`):
+/// a late `session-started` on the same opening updates `session_id` without
+/// clearing the finishing record's `cost`.
+pub(crate) struct SessionState {
+    attempt: AttemptKey,
+    cost: Option<f64>,
+    id: Option<String>,
+}
+
+impl SessionState {
+    pub(crate) fn of(attempt: AttemptKey, checkpoint: &Value) -> Self {
+        Self {
+            attempt,
+            cost: reported_cost(checkpoint),
+            id: field(checkpoint, "session_id").map(str::to_string),
+        }
+    }
+
+    pub(crate) fn note_opener(slot: &mut Option<Self>, attempt: AttemptKey, checkpoint: &Value) {
+        let id = field(checkpoint, "session_id").map(str::to_string);
+        match slot {
+            Some(existing) if existing.attempt == attempt => {
+                if id.is_some() {
+                    existing.id = id;
+                }
+            }
+            _ => {
+                *slot = Some(Self {
+                    attempt,
+                    cost: reported_cost(checkpoint),
+                    id,
+                });
+            }
+        }
+    }
+}
+
+/// One checkpoint recorded for a participant, keeping its opening key alongside
+/// its display fields so per-attempt metering matches `SeatRow`.
 pub(crate) struct Recorded {
     pub(crate) checkpoint: Value,
     pub(crate) at: String,
     pub(crate) boundary: Option<String>,
     pub(crate) seq: u64,
-    attempt: (usize, Option<String>),
+    attempt: AttemptKey,
 }
 
 impl Recorded {
@@ -28,12 +69,8 @@ impl Recorded {
         checkpoint: Value,
         event: &EventEnvelope,
         boundary: Option<String>,
-        slot: usize,
+        attempt: AttemptKey,
     ) -> Recorded {
-        let attempt = (
-            slot,
-            field(&event.payload, "attempt_id").map(str::to_string),
-        );
         Recorded {
             checkpoint,
             at: event.recorded_at.clone(),
@@ -94,11 +131,9 @@ impl Told {
         let at = |checkpoint: Option<&Recorded>| checkpoint.map(|rec| rec.at.clone());
         Told {
             spent: spent(part),
-            last_cost: session.and_then(reported_cost),
+            last_cost: session.and_then(|session| session.cost),
             usage: session_usage(part),
-            session_id: session
-                .and_then(|session| field(session, "session_id"))
-                .map(str::to_string),
+            session_id: session.and_then(|session| session.id.clone()),
             first_at: at(part.checkpoints.first()),
             last_at: at(part.checkpoints.last()),
             turn,
@@ -144,7 +179,7 @@ fn spent(part: &Build) -> Option<f64> {
 
 fn session_usage(part: &Build) -> Option<TokenUsage> {
     struct AttemptMeters<'a> {
-        key: &'a (usize, Option<String>),
+        key: &'a AttemptKey,
         meters: Vec<Meter>,
         session: Option<usize>,
     }
@@ -165,9 +200,7 @@ fn session_usage(part: &Build) -> Option<TokenUsage> {
         let index = group.meters.len();
         group.meters.push(Meter::of(&rec.checkpoint));
         let step = rec.checkpoint.get("step").and_then(Value::as_str);
-        if step.is_some_and(|step| step.ends_with("-session-finished"))
-            || step == Some("session-started")
-        {
+        if step.is_some_and(|step| step.ends_with("-session-finished")) {
             group.session = Some(index);
         }
     }

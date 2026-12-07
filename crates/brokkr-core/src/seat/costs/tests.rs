@@ -998,6 +998,21 @@ fn legacy_usage_reported_checkpoint_survives_result_usage_and_yields_to_finishin
     );
     assert!(seat.get("input_tokens").is_none());
     assert_eq!(seat["output_tokens"], 7);
+
+    // 5. Float-encoded or orphan-tier-only checkpoints that decode to empty
+    // usage do not fence off `add_result`'s integer fallback.
+    for undecodable in [
+        json!({"step": "usage-reported", "input_tokens": 100.0}),
+        json!({"step": "claude-code-session-finished", "input_tokens": 100.0}),
+        json!({"step": "usage-reported", "cache_write_5m_tokens": 10}),
+    ] {
+        let seat = run(
+            vec![undecodable],
+            json!({"result": "complete", "output_tokens": 7}),
+        );
+        assert!(seat.get("input_tokens").is_none());
+        assert_eq!(seat["output_tokens"], 7);
+    }
 }
 
 #[test]
@@ -1049,4 +1064,27 @@ fn repeated_turn_dedup_and_interleaved_late_finish_stay_attributed_per_attempt()
     assert_eq!(seat["cache_write_tokens"], 55);
     assert_eq!(seat["cache_write_5m_tokens"], 40);
     assert_eq!(seat["cache_write_1h_tokens"], 15);
+
+    // Reopening the same attempt_id starts a fresh generation so identical
+    // turns across openings are not deduplicated together.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp("a1", turn_cp(100, 40)),
+        event(
+            EventType::EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+        ),
+        att_start("a1"),
+        att_cp("a1", turn_cp(100, 40)),
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 10,
+                "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+            }),
+        ),
+    ]);
+    assert_eq!(seat["cache_write_tokens"], 80);
+    assert_eq!(seat["cache_write_5m_tokens"], 40);
+    assert!(seat.get("cache_write_1h_tokens").is_none());
 }

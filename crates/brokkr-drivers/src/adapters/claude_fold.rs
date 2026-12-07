@@ -10,13 +10,15 @@ use serde_json::{Map, Value};
 mod model_usage;
 
 use self::model_usage::{
-    diff_against_baseline, is_monotonic_from, read_stream_model_usage, restored_cost_state,
+    diff_against_baseline, is_monotonic_from, read_stream_model_usage, sum_finite_costs,
     RestoredModelBaseline,
 };
 #[cfg(test)]
-pub(super) use self::model_usage::{diff_cost, format_model_usage, RawModelUsage};
+pub(super) use self::model_usage::{
+    diff_cost, format_model_usage, restored_cost_state, RawModelUsage,
+};
 #[cfg(not(test))]
-use self::model_usage::{format_model_usage, RawModelUsage};
+use self::model_usage::{format_model_usage, restored_cost_state, RawModelUsage};
 use super::capability_calls::{onto_row, read_claude};
 #[cfg(test)]
 use super::claude_refusal;
@@ -299,12 +301,19 @@ impl ClaudeFold {
         } else {
             current.clone()
         };
+        let formatted = match format_model_usage(deltas) {
+            Ok(formatted) => formatted,
+            Err(()) => {
+                self.fail_model_usage(session_meta);
+                return;
+            }
+        };
         let nonzero: BTreeMap<String, RawModelUsage> = current
             .into_iter()
             .filter(|(_, usage)| !usage.is_zero())
             .collect();
         self.cumulative_model_usage = CumulativeModelUsage::Seen(nonzero);
-        match format_model_usage(deltas) {
+        match formatted {
             Some(usage) => {
                 session_meta.insert("model_usage".into(), usage);
             }
@@ -324,15 +333,11 @@ pub(super) fn cost_deltas_exceed_own(
 ) -> bool {
     let own_cost = total - restored_cost;
     let bound = own_cost + 1e-6 * total.max(1.0);
-    if !total.is_finite()
-        || !restored_cost.is_finite()
-        || !bound.is_finite()
-        || deltas.values().any(|u| !u.cost_usd.is_finite())
-    {
+    if !total.is_finite() || !restored_cost.is_finite() || !bound.is_finite() {
         return true;
     }
-    let delta_cost: f64 = deltas.values().map(|u| u.cost_usd).sum();
-    !(delta_cost.is_finite() && delta_cost <= bound)
+    sum_finite_costs(deltas.values().map(|u| u.cost_usd))
+        .is_none_or(|delta_cost| delta_cost > bound)
 }
 
 #[derive(Clone, Copy)]

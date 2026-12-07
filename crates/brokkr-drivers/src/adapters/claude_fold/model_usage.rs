@@ -39,6 +39,14 @@ fn checked_add_cost(a: f64, b: f64) -> Option<f64> {
     sum.is_finite().then_some(sum)
 }
 
+pub(super) fn sum_finite_costs(mut costs: impl Iterator<Item = f64>) -> Option<f64> {
+    costs.try_fold(0.0f64, |acc, cost| {
+        (cost.is_finite() && cost >= 0.0)
+            .then_some(acc + cost)
+            .filter(|sum| sum.is_finite())
+    })
+}
+
 macro_rules! counter_refs_mut {
     ($self:expr) => {
         [
@@ -118,11 +126,8 @@ impl RawModelUsage {
     }
 
     fn to_journal_entry(&self) -> Result<Option<Value>, ()> {
-        if !self.cost_usd.is_finite() || self.cost_usd < 0.0 {
-            return Err(());
-        }
         let mut entry = Map::new();
-        let inclusive_input = self.uncached_input.saturating_add(self.cache_read);
+        let inclusive_input = self.uncached_input.checked_add(self.cache_read).ok_or(())?;
         insert_positive(&mut entry, "input_tokens", inclusive_input);
         insert_positive(&mut entry, "output_tokens", self.output);
         insert_positive(&mut entry, "cache_read_tokens", self.cache_read);
@@ -136,11 +141,11 @@ impl RawModelUsage {
         Ok((!entry.is_empty()).then_some(Value::Object(entry)))
     }
 
-    fn total_activity(&self) -> u64 {
-        self.uncached_input
-            .saturating_add(self.cache_read)
-            .saturating_add(self.output)
-            .saturating_add(self.cache_write)
+    fn total_activity(&self) -> u128 {
+        u128::from(self.uncached_input)
+            + u128::from(self.cache_read)
+            + u128::from(self.output)
+            + u128::from(self.cache_write)
     }
 }
 
@@ -274,16 +279,16 @@ fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
 /// any model absent from `entries` fails closed rather than
 /// attributing prior-visit cumulative totals to this visit.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct RestoredModelBaseline {
+pub(in crate::adapters) struct RestoredModelBaseline {
     pub(super) entries: BTreeMap<String, RestoredModelUsage>,
     pub(super) complete: bool,
 }
 
 /// The newest valid `cost-state` baseline read before a resumed Claude launch.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct RestoredCostState {
-    pub(super) total_cost_usd: f64,
-    pub(super) model_usage: Option<RestoredModelBaseline>,
+pub(in crate::adapters) struct RestoredCostState {
+    pub(in crate::adapters) total_cost_usd: f64,
+    pub(in crate::adapters) model_usage: Option<RestoredModelBaseline>,
 }
 
 enum CostStateLine {
@@ -338,7 +343,10 @@ pub(super) fn normalize_model_key(raw: &str) -> Option<String> {
 /// If more than one project directory under `home` holds `<session>.jsonl`,
 /// this fails closed (`None`) rather than subtracting a stale snapshot from an
 /// earlier-sorted directory.
-pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<RestoredCostState> {
+pub(in crate::adapters) fn restored_cost_state(
+    home: &Path,
+    session: &str,
+) -> Option<RestoredCostState> {
     if !plain_claude_session(session) {
         return None;
     }
@@ -369,14 +377,14 @@ pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<Restored
 
 fn is_complete_baseline(
     entries: &BTreeMap<String, RestoredModelUsage>,
+    cost_sum: f64,
     total_cost_usd: f64,
     has_unknown_model_cost: bool,
 ) -> bool {
     if has_unknown_model_cost || !entries.values().all(RestoredModelUsage::has_core_fields) {
         return false;
     }
-    let sum: f64 = entries.values().filter_map(|u| u.cost_usd).sum();
-    sum.is_finite() && (sum - total_cost_usd).abs() <= 1e-6 * total_cost_usd.max(1.0)
+    (cost_sum - total_cost_usd).abs() <= 1e-6 * total_cost_usd.max(1.0)
 }
 
 fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
@@ -410,11 +418,12 @@ fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
     let model_usage = record
         .get("modelUsage")
         .and_then(parse_value_model_usage)
-        .filter(|usage| {
+        .filter(|(usage, _)| {
             total_cost_usd == 0.0 || usage.values().any(RestoredModelUsage::has_nonzero)
         })
-        .map(|entries| {
-            let complete = is_complete_baseline(&entries, total_cost_usd, has_unknown_model_cost);
+        .map(|(entries, cost_sum)| {
+            let complete =
+                is_complete_baseline(&entries, cost_sum, total_cost_usd, has_unknown_model_cost);
             RestoredModelBaseline { entries, complete }
         });
     CostStateLine::Valid(RestoredCostState {
@@ -438,7 +447,7 @@ fn parse_value_cost(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, 
     }
 }
 
-fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RestoredModelUsage>> {
+fn parse_value_model_usage(value: &Value) -> Option<(BTreeMap<String, RestoredModelUsage>, f64)> {
     let entries = value.as_object()?;
     let mut parsed: BTreeMap<String, RestoredModelUsage> = BTreeMap::new();
     for (raw_key, raw_entry) in entries {
@@ -470,7 +479,8 @@ fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RestoredMod
             RestoredModelUsage::checked_add_assign,
         )?;
     }
-    Some(parsed)
+    let cost_sum = sum_finite_costs(parsed.values().filter_map(|u| u.cost_usd))?;
+    Some((parsed, cost_sum))
 }
 
 fn parse_row_count(row: &Row<'_>, path: &str) -> Option<u64> {
@@ -528,6 +538,7 @@ pub(super) fn read_stream_model_usage(
             RawModelUsage::checked_add_assign,
         )?;
     }
+    sum_finite_costs(current.values().map(|u| u.cost_usd))?;
     Some(current)
 }
 
@@ -567,20 +578,22 @@ pub(super) fn diff_against_baseline(
 }
 
 /// Format per-model deltas into a bounded `seat-record.v9` `model_usage` map.
+///
+/// Returns `Err(())` fail-closed if any entry has a negative or non-finite
+/// cost, if the cross-model cost sum overflows to non-finite, or if inclusive
+/// `input_tokens = uncached_input + cache_read` overflows `u64`.
 pub(in crate::adapters) fn format_model_usage(
     deltas: BTreeMap<String, RawModelUsage>,
-) -> Option<Value> {
+) -> Result<Option<Value>, ()> {
+    sum_finite_costs(deltas.values().map(|u| u.cost_usd)).ok_or(())?;
     let mut non_empty: Vec<(String, RawModelUsage, Value)> = Vec::new();
     for (model, usage) in deltas {
-        let Ok(entry) = usage.to_journal_entry() else {
-            return None;
-        };
-        if let Some(entry) = entry {
+        if let Some(entry) = usage.to_journal_entry()? {
             non_empty.push((model, usage, entry));
         }
     }
     if non_empty.is_empty() {
-        return None;
+        return Ok(None);
     }
     if non_empty.len() > MAX_MODEL_USAGE_ENTRIES {
         non_empty.sort_by(|a, b| {
@@ -595,5 +608,5 @@ pub(in crate::adapters) fn format_model_usage(
         .into_iter()
         .map(|(model, _, entry)| (model, entry))
         .collect();
-    Some(Value::Object(out))
+    Ok(Some(Value::Object(out)))
 }
