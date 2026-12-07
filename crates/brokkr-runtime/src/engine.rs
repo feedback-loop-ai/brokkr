@@ -94,7 +94,7 @@ mod route_overlay;
 pub(crate) mod seat_tree;
 pub(crate) mod sequence;
 pub(in crate::engine) use seat_tree::AttemptIds;
-mod start;
+pub(crate) mod start;
 mod usage;
 mod verdict;
 use operator::operator_stop_reason;
@@ -708,7 +708,14 @@ impl Engine {
         world: Option<crate::realms::World>,
         entry: Option<brokkr_core::entry::RunEntry>,
     ) -> Result<Engine, EngineError> {
-        Engine::start_claimed(store, bundle, feature, repo, (world, entry), (None, None))
+        Engine::start_claimed(
+            store,
+            bundle,
+            feature,
+            repo,
+            (world, entry),
+            (None, None, None),
+        )
     }
 
     /// [`Engine::start_in_world`], a dispatcher's start under the queue
@@ -725,6 +732,7 @@ impl Engine {
         started: (
             Option<(brokkr_store::Claim, brokkr_store::Generation)>,
             Option<&str>,
+            Option<String>,
         ),
     ) -> Result<Engine, EngineError> {
         let begun = (world.as_ref(), entry.as_ref());

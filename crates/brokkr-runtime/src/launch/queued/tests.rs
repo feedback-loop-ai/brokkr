@@ -419,7 +419,7 @@ fn a_payload_this_encoding_cannot_read_is_refused() {
         (
             text.replacen('{', "{\"host_path\":\"/usr/bin\",", 1),
             "unknown field `host_path`, expected one of `encoding`, `workspace`, `bundle`, \
-             `repo`, `secrets`, `feature`, `map`, `dispatch`, `crew` at line 1 column 12",
+             `repo`, `secrets`, `feature`, `map`, `dispatch`, `crew`, `base` at line 1 column 12",
         ),
         (
             text.replace(
@@ -514,4 +514,22 @@ fn an_unplaced_shelf_refused_where_none_is_placed_says_so() {
     let placed = unplaced(Some("/p/recipes".into()));
     let none = placed.replacen("(/p/recipes)", "(it places none)", 1);
     assert_eq!(unplaced(None), none);
+}
+
+#[test]
+fn held_world_realm_name_reads_typed_selection_without_panicking() {
+    use super::HeldWorld;
+    assert_eq!(
+        HeldWorld(serde_json::json!({"realm": "alpha"})).realm_name(),
+        Some("alpha")
+    );
+    assert_eq!(
+        HeldWorld(serde_json::json!({"realm": null})).realm_name(),
+        None
+    );
+    assert_eq!(HeldWorld(serde_json::json!({})).realm_name(), None);
+    assert_eq!(
+        HeldWorld(serde_json::json!({"realm": 42})).realm_name(),
+        None
+    );
 }

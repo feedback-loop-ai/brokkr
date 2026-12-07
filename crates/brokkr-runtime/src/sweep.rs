@@ -429,10 +429,58 @@ fn pass_hands(
         }
     };
     let keyed = state.map(|(_, keyed)| hands::reap_keyed(keyed));
-    for reaped in tmp.into_iter().chain(keyed) {
+    let dispatched: Vec<_> = dispatched_keyed_roots(store, state)
+        .into_iter()
+        .map(|keyed| hands::reap_keyed(&keyed))
+        .collect();
+    for reaped in tmp.into_iter().chain(keyed).chain(dispatched) {
         record_reaped(store, held, reaped, (swept, refusal));
     }
     legacy(state, swept);
+}
+
+/// Discover keyed boxed-session roots for dispatched runs whose external
+/// per-run state directories stand beside `store`'s journal or under the
+/// external `XDG_STATE_HOME` / `HOME` state root (decision 0138 ruling 4).
+fn dispatched_keyed_roots(store: &Store, state: Option<Workspace<'_>>) -> Vec<Keyed> {
+    let home = state
+        .map(|(_, keyed)| keyed.home().to_path_buf())
+        .or_else(crate::engine::seat_tree::home);
+    let xdg_state = std::env::var_os("XDG_STATE_HOME");
+    home.map(|home| dispatched_keyed_roots_in(store.path(), &home, xdg_state))
+        .unwrap_or_default()
+}
+
+fn dispatched_keyed_roots_in(
+    journal: &Path,
+    home: &Path,
+    xdg_state: Option<std::ffi::OsString>,
+) -> Vec<Keyed> {
+    let mut runs_dirs = std::collections::BTreeSet::new();
+    if let Ok(dir) = crate::places::journal_runs_dir(journal) {
+        runs_dirs.insert(dir);
+    }
+    if let Some(state_root) =
+        crate::places::xdg_brokkr_state(xdg_state, Some(home.as_os_str().to_os_string()))
+    {
+        if let Ok(resolved) = crate::places::comparable_path(&state_root) {
+            runs_dirs.insert(resolved.join(crate::places::DISPATCHED_RUNS));
+        }
+    }
+    let mut keyed = Vec::new();
+    for dir in runs_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                keyed.push(Keyed::of(home, &path));
+            }
+        }
+    }
+    keyed.sort_by(|a, b| a.key().as_str().cmp(b.key().as_str()));
+    keyed
 }
 
 /// The trees at the old layout positions of the workspace's run state,
@@ -555,6 +603,9 @@ fn plan_with(
     // (#1091 ar15, H1).
     if let Some((_, keyed)) = state {
         plan_hands_listing(hands::list_reapable_keyed(keyed), &mut swept);
+    }
+    for keyed in dispatched_keyed_roots(store, state) {
+        plan_hands_listing(hands::list_reapable_keyed(&keyed), &mut swept);
     }
     legacy(state, &mut swept);
     Ok(swept)

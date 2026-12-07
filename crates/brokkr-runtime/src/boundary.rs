@@ -81,6 +81,20 @@ pub fn resolved(world: Option<&crate::realms::World>, operated: &std::path::Path
     }
 }
 
+/// Fallible [`resolved`] consulting an optional active `store` so an override
+/// `--db` worktree record governs boundary resolution and unreadable journals
+/// fail closed (decision 0138 ruling 4).
+pub(crate) fn try_resolved_in(
+    world: Option<&crate::realms::World>,
+    operated: &std::path::Path,
+    store: Option<&brokkr_store::Store>,
+) -> Result<Boundary, crate::realms::WorldError> {
+    match world {
+        Some(world) => world.try_boundary_for_in(operated, store),
+        None => Ok(Boundary::Namespace),
+    }
+}
+
 /// The table, from one lookup: `look(tool)` answers with a detail when
 /// the tool is available (its path on a search path, its version under
 /// `doctor`'s probe) and `None` when it is not.

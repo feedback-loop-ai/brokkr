@@ -105,6 +105,7 @@ mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod untouched;
+mod worktrees;
 pub use acknowledgement::Acknowledgement;
 pub use chain::{Chain, Landed, Rows};
 pub use damage::Damage;
@@ -136,6 +137,10 @@ pub use seat_record::{validate_seat_record, SeatRecordError, SeatRecordVersion};
 pub use seat_summary::SeatRows;
 pub use seat_tree::{SeatTree, SeatTreeRecord, SeatTreeRefusal, Swept, TreeSweep, TreeSweepRecord};
 pub use summary::Disagreement;
+pub use worktrees::{
+    canonical_worktree_path, decode_worktree_row, resolve_worktree_by_path, validate_new_worktree,
+    BranchMismatch, NewTreeRecord, TreeRecord, WorktreeRefusal,
+};
 
 use brokkr_core::summary::Account;
 pub use import::RUN_ID_MAX;

@@ -886,10 +886,9 @@ fn assert_pg_canonical_schema_ddl(srv: &MockPgServer) {
     assert!(create_events.contains("event_type TEXT NOT NULL,"));
     assert!(create_events.contains("envelope JSONB,"));
     assert!(!create_events.contains("GENERATED ALWAYS"));
-    assert!(db
-        .queries
-        .iter()
-        .all(|q| !q.contains("CREATE TRIGGER") && !q.contains("envelope_json::json")));
+    assert!(db.queries.iter().all(|q| !(q.contains("CREATE TRIGGER")
+        && !q.contains("ON brokkr_worktrees"))
+        && !q.contains("envelope_json::json")));
     let term_idx = db
         .queries
         .iter()

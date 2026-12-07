@@ -71,6 +71,11 @@ pub(crate) struct QueueAddArgs {
     /// holds this entry). Repeatable.
     #[arg(long, value_name = "ENTRY:CONDITION")]
     pub(crate) after: Vec<brokkr_store::Wait>,
+    /// Base Git revision for the entry's worktree. Resolved to a full
+    /// commit OID at `queue add` time; defaults to the head of the realm's
+    /// default branch when operating a Git repository.
+    #[arg(long, value_name = "REV")]
+    pub(crate) base: Option<String>,
     /// Why, journaled with the command.
     #[arg(long)]
     pub(crate) reason: String,

@@ -988,3 +988,180 @@ fn an_entry_whose_launch_cannot_be_read_is_refused_by_id_not_skipped() {
         "queue entry 7 holds no launch brokkr can read"
     );
 }
+
+fn run_git(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+        .output()
+        .expect("git command");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn pg_queue_add_resolves_namespace_realm_and_default_branch_from_pg_worktree() {
+    use brokkr_core::worktree::{CommitOid, TreeKey, TreeState};
+    use brokkr_store::NewTreeRecord;
+
+    let host = Host::new();
+    let ws = host.ws();
+    let open_checkout = ws.join("open-checkout");
+    std::fs::create_dir_all(&open_checkout).unwrap();
+
+    // Real Git repo with two distinct branches: `main` (open-realm) and `ns-main` (ns-realm).
+    run_git(&open_checkout, &["init", "-q", "-b", "main"]);
+    std::fs::write(open_checkout.join("a.txt"), "main\n").unwrap();
+    run_git(&open_checkout, &["add", "a.txt"]);
+    run_git(&open_checkout, &["commit", "-q", "-m", "main commit"]);
+    let main_oid = CommitOid::parse(&run_git(&open_checkout, &["rev-parse", "HEAD"])).unwrap();
+
+    run_git(&open_checkout, &["checkout", "-q", "-b", "ns-main"]);
+    std::fs::write(open_checkout.join("b.txt"), "ns\n").unwrap();
+    run_git(&open_checkout, &["add", "b.txt"]);
+    run_git(&open_checkout, &["commit", "-q", "-m", "ns commit"]);
+    let ns_oid = CommitOid::parse(&run_git(&open_checkout, &["rev-parse", "HEAD"])).unwrap();
+    assert_ne!(main_oid, ns_oid);
+    run_git(&open_checkout, &["checkout", "-q", "main"]);
+
+    let map_path = ws.join("realms.json");
+    std::fs::write(
+        &map_path,
+        json!({
+            "schema": "forge.realms/v4",
+            "journal": "hearth.db",
+            "realms": [
+                {"name": "open-realm", "path": "open-checkout", "default_branch": "main", "boundary": "open"},
+                {"name": "ns-realm", "path": "ns-checkout", "default_branch": "ns-main", "boundary": "namespace"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Record an active ns-realm worktree in PostgreSQL for open-checkout.
+    let (server, url) = mock_pg();
+    let pg = PgStore::connect(&server.config()).unwrap();
+    let key = TreeKey::entry(7).unwrap();
+    pg.record_worktree_at(
+        &NewTreeRecord {
+            key: &key,
+            path: &open_checkout,
+            realm: "ns-realm",
+            branch: "brokkr/entry-7",
+            base: &ns_oid,
+            state: TreeState::Active,
+        },
+        "2026-12-06T00:00:00Z",
+    )
+    .unwrap();
+
+    queue_of(
+        ws,
+        &[
+            "add",
+            "--bundle",
+            "b",
+            "--feature",
+            "pg-ns-worktree",
+            "--repo",
+            open_checkout.to_str().unwrap(),
+            "--realms",
+            map_path.to_str().unwrap(),
+            "--store",
+            &url,
+            "--reason",
+            "r",
+        ],
+    )
+    .unwrap();
+
+    let queued = pg.list_queue().unwrap();
+    assert_eq!(queued.len(), 1);
+    let launch = brokkr_runtime::launch::QueuedLaunch::decode(&queued[0].payload).unwrap();
+    assert_eq!(
+        launch.base,
+        Some(ns_oid),
+        "queue add over PostgreSQL must resolve ns-realm's default_branch (`ns-main`), not open-realm's `main`"
+    );
+    let payload_val: Value = serde_json::from_str(&queued[0].payload).unwrap();
+    assert_eq!(
+        payload_val["map"]["named"]["realm"],
+        json!("ns-realm"),
+        "QueuedLaunch::of_with must pin ns-realm from PostgreSQL worktree_by_path"
+    );
+    let path_lookups = server
+        .db
+        .lock()
+        .unwrap()
+        .queries
+        .iter()
+        .filter(|q| q.contains("FROM brokkr_worktrees WHERE path = $1"))
+        .count();
+    assert_eq!(
+        path_lookups, 1,
+        "queue add over PostgreSQL must query worktree_by_path once for a single consistent realm+base snapshot"
+    );
+}
+
+#[test]
+fn queue_add_on_unborn_orphan_branch_in_non_empty_repo_returns_default_branch_missing() {
+    let host = Host::new();
+    let ws = host.ws();
+    let repo = ws.join("orphan-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "topic"]);
+    std::fs::write(repo.join("t.txt"), "topic\n").unwrap();
+    run_git(&repo, &["add", "t.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "topic commit"]);
+    run_git(&repo, &["checkout", "--orphan", "empty"]);
+    run_git(&repo, &["rm", "-rf", "--quiet", "."]);
+
+    let map_path = ws.join("realms.json");
+    std::fs::write(
+        &map_path,
+        json!({
+            "schema": "forge.realms/v4",
+            "journal": "hearth.db",
+            "realms": [
+                {"name": "alpha", "path": "orphan-repo", "default_branch": "main", "boundary": "open"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let err = queue_of(
+        ws,
+        &[
+            "add",
+            "--bundle",
+            "b",
+            "--feature",
+            "orphan-check",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--realms",
+            map_path.to_str().unwrap(),
+            "--reason",
+            "r",
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<brokkr_runtime::worktree::BaseCommitError>(),
+            Some(brokkr_runtime::worktree::BaseCommitError::DefaultBranchMissing { branch, .. })
+                if branch == "main"
+        ),
+        "expected BaseCommitError::DefaultBranchMissing, got: {err:?}"
+    );
+}

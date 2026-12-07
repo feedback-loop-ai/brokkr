@@ -88,7 +88,7 @@ impl Repo {
         let aside = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q"]);
+        git(&root, &["init", "-q", "-b", "main"]);
         // Review is decided on the head its check accepted, so the
         // repository has one (fix round 0109a1r3, H1).
         git(&root, &BASE_COMMIT);

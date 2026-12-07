@@ -32,7 +32,7 @@ fn host_check_previews_then_upgrade_keeps_bytes_mode_and_the_current_inode() {
     let original = fs::metadata(&path).unwrap();
     let shown = path.display();
     let diff = format!(
-        "--- {shown}\n+++ {shown}\n@@ -2 +2 @@\n-  \"schema\" : \"forge.host/v4\",\n+  \"schema\" : \"forge.host/v5\",\n"
+        "--- {shown}\n+++ {shown}\n@@ -2 +2 @@\n-  \"schema\" : \"forge.host/v4\",\n+  \"schema\" : \"forge.host/v6\",\n"
     );
     assert_eq!(run_at(&path, true), (Exit::Failed, diff.clone()));
     assert_eq!(fs::read_to_string(&path).unwrap(), V4);
@@ -41,14 +41,14 @@ fn host_check_previews_then_upgrade_keeps_bytes_mode_and_the_current_inode() {
     let changed = fs::metadata(&path).unwrap();
     assert_eq!(changed.mode() & 0o7777, 0o640);
     assert_ne!(changed.ino(), original.ino());
-    let expected = V4.replace("forge.host/v4", "forge.host/v5");
+    let expected = V4.replace("forge.host/v4", "forge.host/v6");
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     for check in [true, false] {
         assert_eq!(
             run_at(&path, check),
             (
                 Exit::Completed,
-                format!("{shown} is current (forge.host/v5)\n")
+                format!("{shown} is current (forge.host/v6)\n")
             )
         );
         assert_eq!(fs::metadata(&path).unwrap().ino(), changed.ino());
@@ -136,7 +136,7 @@ fn host_upgrade_with_a_failed_rename_leaves_the_original_and_removes_the_temp_fi
         assert_eq!(staged.path().parent(), path.parent());
         assert_eq!(
             fs::read_to_string(staged.path()).unwrap(),
-            V4.replace("forge.host/v4", "forge.host/v5")
+            V4.replace("forge.host/v4", "forge.host/v6")
         );
         persist(staged, &dir.path().join("missing/host.json"))
     })

@@ -172,14 +172,15 @@ impl Fixture {
 
     /// A run that is running now on the bundle as it compiles here.
     pub(crate) fn started(&mut self, name: &str) {
-        let pinned = self.launch().compiled().unwrap().manifest;
+        let pinned = self.launch().compiled(None).unwrap().manifest;
         self.running(name, &pinned);
     }
 
     /// The seat scratch an entry queued here measures by default.
     fn scratch(&self) -> PathBuf {
         let home = self.home.path().canonicalize().unwrap();
-        brokkr_hands::hands::Keyed::of(&home, &self.root.join(".forge")).path()
+        let runs = crate::places::dispatched_runs_root(&self.journal, &self.root).unwrap();
+        brokkr_hands::hands::Keyed::of(&home, &runs).path()
     }
 
     /// A run that is running now and whose manifest says `manifest`.
@@ -557,7 +558,7 @@ fn an_invalid_host_configuration_refuses_the_pass_naming_the_problem() {
         with("/floors", json!([floor(1), floor(2)]))
     };
     let cases = [
-        (unknown, "unknown field `pause`, expected one of `schema`, `providers`, `floors`, `boxed_builds`, `runs`, `demand`, `cooldowns`, `containment` at line 1 column 92"),
+        (unknown, "unknown field `pause`, expected one of `schema`, `providers`, `floors`, `boxed_builds`, `runs`, `demand`, `worktrees`, `cooldowns`, `containment` at line 1 column 92"),
         (keyed, "unknown field `burst`, expected `ceiling` or `routes` at line 1 column 114"),
         (with("/providers/alpha/ceiling", json!(0)), "invalid value: integer `0`, expected a nonzero u32 at line 1 column 119"),
         (with("/providers/alpha/ceiling", json!(-1)), "invalid value: integer `-1`, expected a nonzero u32 at line 1 column 120"),
@@ -574,7 +575,7 @@ fn an_invalid_host_configuration_refuses_the_pass_naming_the_problem() {
         (with("/floors/0", json!({"floor_bytes": 1, "place": "temp", "size": 1})), "unknown field `size`, expected one of `floor_bytes`, `path`, `place` at line 1 column 78"),
         (twice(json!({"place": "temp"})), "the floor at place 'temp' is written twice at line 1 column 106"),
         (twice(json!({"path": "/var/tmp"})), "the floor at path '/var/tmp' is written twice at line 1 column 112"),
-        (with("/schema", json!("forge.host/v6")), "unknown variant `forge.host/v6`, expected one of `forge.host/v1`, `forge.host/v2`, `forge.host/v3`, `forge.host/v4`, `forge.host/v5` at line 1 column 199"),
+        (with("/schema", json!("forge.host/v7")), "unknown variant `forge.host/v7`, expected one of `forge.host/v1`, `forge.host/v2`, `forge.host/v3`, `forge.host/v4`, `forge.host/v5`, `forge.host/v6` at line 1 column 199"),
         (with("/providers/beta/routes", json!({"spark-glm": route(1, "local")})), "unknown variant `local`, expected `cloud` or `shared-local` at line 1 column 190"),
     ];
     let said: Vec<String> = cases
@@ -1541,7 +1542,7 @@ fn a_run_retried_or_started_after_the_pass_refuses_the_claim_on_capacity() {
         let rooms: Vec<bool> = judged.iter().map(|judged| judged.room.is_some()).collect();
         assert_eq!(rooms, [true, false]);
         let room = admitted(&fixture, &file);
-        let compiled = fixture.launch().compiled().unwrap();
+        let compiled = fixture.launch().compiled(None).unwrap();
         assert_eq!(room.digest, compiled.manifest_digest());
         match retried {
             true => {

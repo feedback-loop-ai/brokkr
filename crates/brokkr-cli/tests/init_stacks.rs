@@ -259,7 +259,13 @@ pub(crate) fn doctored_with(
     cwd: &Path,
     configure: impl Fn(&mut Command),
 ) -> (Option<i32>, String, String) {
-    stood(&mut alone.brokkr(args), args, cwd, configure)
+    let mut cmd = alone.brokkr(args);
+    // Decision 0138 ruling 2 refuses default worktree roots under `/tmp`; `stood`
+    // creates an isolated `HOME` inside `/tmp`, so place `XDG_STATE_HOME` under
+    // `/var/tmp` unless `configure` overrides it.
+    let state = tempfile::tempdir_in("/var/tmp").unwrap();
+    cmd.env("XDG_STATE_HOME", state.path());
+    stood(&mut cmd, args, cwd, configure)
 }
 
 /// `command`, the built brokkr given `args`, run as [`brokkr_with`] runs

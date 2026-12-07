@@ -99,7 +99,7 @@ impl Engine {
             input["secrets_file"] = json!(spelled(&store, RunPath::Store)?);
         }
         if let Some(world) = &self.world {
-            if let Some(house) = world.house_for(&self.repo)? {
+            if let Some(house) = world.house_for_in(&self.repo, &self.store)? {
                 input["house_rules"] = json!(house);
             }
         }

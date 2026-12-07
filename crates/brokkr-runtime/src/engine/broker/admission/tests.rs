@@ -294,7 +294,7 @@ impl Host {
     }
 
     /// The protected root's path.
-    fn root(&self) -> PathBuf {
+    pub(in crate::engine) fn root(&self) -> PathBuf {
         coordination(&self.home)
     }
 

@@ -776,3 +776,101 @@ fn the_console_accepts_and_paints_exactly_the_typed_standing_words() {
         .collect();
     assert_eq!(painted, standing_words());
 }
+
+/// Decision 0138 ruling 3: `brokkr queue add --base <rev>` resolves and journals
+/// the full commit OID on the queued entry, defaulting to the realm's default
+/// branch head when omitted in a Git repository and refusing unresolvable
+/// `--base` explicitly without queuing an entry.
+#[test]
+fn queue_add_resolves_base_commit_and_refuses_unresolvable_base() {
+    use std::process::Command;
+
+    let _host = own_host();
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, db) = library(&dir);
+
+    let git = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .current_dir(ws)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(ws.join("seed.txt"), "seed\n").unwrap();
+    git(&["add", "seed.txt"]);
+    git(&["commit", "-q", "-m", "main seed"]);
+    let main_oid = git(&["rev-parse", "HEAD"]);
+
+    git(&["checkout", "-q", "-b", "topic"]);
+    std::fs::write(ws.join("topic.txt"), "topic\n").unwrap();
+    git(&["add", "topic.txt"]);
+    git(&["commit", "-q", "-m", "topic work"]);
+    let topic_oid = git(&["rev-parse", "HEAD"]);
+    assert_ne!(main_oid, topic_oid);
+
+    std::fs::write(
+        ws.join("realms.json"),
+        json!({
+            "schema": "forge.realms/v1",
+            "journal": "forge.db",
+            "realms": [{"name": "here", "path": ".", "default_branch": "main"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Omitting --base resolves the realm's default_branch ('main'), not checked-out 'topic'.
+    let default_add = ["add", "--bundle", "b", "--feature", "f1", "--reason", "r"];
+    assert_eq!(queue_in(ws, &db, &default_add).unwrap(), completed());
+    let store = Store::open(&db).unwrap();
+    let first = QueuedLaunch::decode(&store.queue_entry(EntryId(1)).unwrap().payload).unwrap();
+    assert_eq!(
+        first.base.as_ref().map(|oid| oid.as_str()),
+        Some(main_oid.as_str())
+    );
+
+    // Explicit --base topic journals topic's full commit OID.
+    let explicit_add = [
+        "add",
+        "--bundle",
+        "b",
+        "--feature",
+        "f2",
+        "--base",
+        "topic",
+        "--reason",
+        "r",
+    ];
+    assert_eq!(queue_in(ws, &db, &explicit_add).unwrap(), completed());
+    let second = QueuedLaunch::decode(&store.queue_entry(EntryId(2)).unwrap().payload).unwrap();
+    assert_eq!(
+        second.base.as_ref().map(|oid| oid.as_str()),
+        Some(topic_oid.as_str())
+    );
+
+    // Unresolvable --base refuses explicitly and writes no third entry.
+    let bad_add = [
+        "add",
+        "--bundle",
+        "b",
+        "--feature",
+        "f3",
+        "--base",
+        "does-not-exist",
+        "--reason",
+        "r",
+    ];
+    let err = queue_in(ws, &db, &bad_add).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cannot resolve base revision 'does-not-exist'"),
+        "{err}"
+    );
+    assert_eq!(store.queue_list().unwrap().len(), 2);
+}

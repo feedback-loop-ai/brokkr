@@ -111,7 +111,7 @@ impl Engine {
             .to_string();
         // A protected stop decides on no head (#1221, #1212).
         let checked = checked.and_then(Result::ok).flatten();
-        let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result);
+        let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
         let mut payload = self.ruling(&phase, &result, &inputs, object);
         self.bind_verified_candidate(state, &phase, &mut payload);
         self.append(EventType::TransitionDecided, payload, None)?;
@@ -219,7 +219,7 @@ impl Engine {
         seat: &Seat,
         object: &Map<String, Value>,
         result: &str,
-    ) -> Map<String, Value> {
+    ) -> Result<Map<String, Value>, EngineError> {
         // Seat-supplied facts: everything the engine owns is dropped, and
         // only the seat's DECLARED inputs survive (decision 0007) — an
         // undeclared claim never reaches the table or the journal record.
@@ -245,8 +245,8 @@ impl Engine {
             let count = state.visits.get(&visited).copied().unwrap_or(0);
             inputs.insert(format!("{VISIT_PREFIX}{visited}"), Value::from(count));
         }
-        self.repository_inputs(state, (phase, checked), &mut inputs);
-        inputs
+        self.repository_inputs(state, (phase, checked), &mut inputs)?;
+        Ok(inputs)
     }
 
     /// The facts the repository answers at decide time: the reviewed
@@ -258,7 +258,7 @@ impl Engine {
         state: &RunState,
         (phase, checked): (&str, Option<CheckedHead>),
         inputs: &mut Map<String, Value>,
-    ) {
+    ) -> Result<(), EngineError> {
         let repo = self.repo.as_path();
         // The realm this repository IS, when a map named it
         // (decision 0023): repository facts are recorded under the
@@ -268,7 +268,9 @@ impl Engine {
         let realm = self
             .world
             .as_ref()
-            .and_then(|world| world.realm_for(repo))
+            .map(|world| world.try_realm_for_in(repo, &self.store))
+            .transpose()?
+            .flatten()
             .map(|realm| realm.name.clone());
         let key = realm
             .clone()
@@ -307,6 +309,7 @@ impl Engine {
             let excludes = self.verified_scratch_excludes();
             ship_inputs(state, (repo, head), realm.as_deref(), excludes, inputs);
         }
+        Ok(())
     }
 
     /// Configured scratch exclusions when the `verify` seat explicitly opts into

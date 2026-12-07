@@ -654,6 +654,9 @@ fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> Sql
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
+    if let Some(res) = super::worktree_sql::exec_worktrees(db, norm, params) {
+        return res;
+    }
     Err(("42601".into(), format!("unhandled mock sql: {norm}")))
 }
 

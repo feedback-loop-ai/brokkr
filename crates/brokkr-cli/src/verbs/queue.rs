@@ -74,6 +74,7 @@ fn add(
         launch,
         priority,
         after,
+        base,
         reason,
         backend,
     }: QueueAddArgs,
@@ -90,15 +91,30 @@ fn add(
         Route::Port(coordination) => (launch, Some(coordination)),
     };
     let (request, new) = new_run(&workspace, launch)?;
-    let payload = QueuedLaunch::of(&request, &new)?.encode()?;
-    let entry = NewEntry {
-        payload: &payload,
-        priority,
-        waits: &after,
+    let build_payload = |pg: Option<(&brokkr_store_pg::PgStore, &str)>| -> Result<String> {
+        // Resolve the active realm once for both payload pinning and base
+        // commit resolution so a concurrent worktree removal cannot pair one
+        // realm's default branch with another realm's pin (decision 0138).
+        let queued = match pg {
+            Some((pg_store, label)) => {
+                QueuedLaunch::of_with(&request, &new, label, None, |path| {
+                    pg_store.worktree_by_path(path)
+                })?
+            }
+            None => QueuedLaunch::of(&request, &new)?,
+        };
+        let resolved_base =
+            resolve_add_base(&workspace, &request, &new, &queued.map, base.as_deref())?;
+        Ok(queued.with_base(resolved_base).encode()?)
     };
     let id = match coordination {
         Some(coordination) => {
-            let id = coordination.enqueue(&entry, &crate::now_rfc3339())?;
+            let id = coordination.enqueue_built(
+                priority,
+                &after,
+                &crate::now_rfc3339(),
+                build_payload,
+            )?;
             eprintln!(
                 "{}: --reason is not journaled, and no dispatcher reads this queue yet: `queue \
                  dispatch` and `queue judge` read the SQLite journal only (decision 0131 R5)",
@@ -107,12 +123,53 @@ fn add(
             id
         }
         None => {
+            let payload = build_payload(None)?;
+            let entry = NewEntry {
+                payload: &payload,
+                priority,
+                waits: &after,
+            };
             let mut store = open_journal(&request.journal, Access::Append)?;
             attributed(&reason, |by| store.queue_add(entry, by))?
         }
     };
     eprintln!("queued entry {id}");
     Ok(Exit::Completed.into())
+}
+
+/// Resolve the base commit recorded on a queued entry (decision 0138 ruling 3)
+/// using the single realm snapshot already pinned into `queued_map`.
+fn resolve_add_base(
+    workspace: &Path,
+    request: &brokkr_runtime::launch::LaunchRequest,
+    new: &brokkr_runtime::launch::NewRun,
+    queued_map: &brokkr_runtime::launch::MapSource,
+    base: Option<&str>,
+) -> Result<Option<brokkr_core::worktree::CommitOid>> {
+    use brokkr_runtime::launch::{MapSource, RunMap};
+    let operated = workspace.join(request.repo.as_deref().unwrap_or(&request.workspace));
+    let world = match &new.map {
+        RunMap::Ambient(world) | RunMap::Named(world) => Some(world),
+        RunMap::Unmapped => None,
+    };
+    let held = match queued_map {
+        MapSource::Ambient(held) | MapSource::Named(held) => Some(held),
+        MapSource::Unmapped => None,
+    };
+    let default_branch = world.zip(held).and_then(|(world, held)| {
+        let name = held.realm_name()?;
+        world
+            .map
+            .realms
+            .iter()
+            .find(|r| r.name == name)
+            .map(|realm| realm.default_branch.as_str())
+    });
+    Ok(brokkr_runtime::worktree::resolve_base_commit(
+        &operated,
+        base,
+        default_branch,
+    )?)
 }
 
 /// Do `act` as the operator, for `reason`.

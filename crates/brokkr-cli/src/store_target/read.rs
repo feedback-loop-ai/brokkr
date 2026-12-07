@@ -321,6 +321,7 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::UnknownHead { .. }
         | StoreError::Queue(_)
         | StoreError::Orders(_)
+        | StoreError::Worktree(_)
         | StoreError::Clock { .. }
         | StoreError::Contended { .. }
         | StoreError::ProjectionLag { .. }

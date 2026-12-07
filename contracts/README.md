@@ -1348,7 +1348,6 @@ under `crates/brokkr-cli/trackers/`. Adopter files extend the shipped set
 in filename byte order. A duplicate tracker word, invalid definition or
 unreadable path refuses the command. Bare workspaces use the shipped set.
 
-
 ## Effect replay safety and identity delivery (decision 0006 2026-10-11 addendum, #434; proposed decision 0140)
 
 Three additive contract files land beside the frozen v1 family and `run-manifest.v14` (which is now pinned by digest beside the frozen files):
@@ -1367,3 +1366,27 @@ replay-safety park. `run-manifest.v15` is `v14` plus one optional `replay` map
 from single-body `exec` site name to `"deduplicates"`, absent when no site
 declares `deduplicates` so non-adopting bundles keep their v14 digest byte for
 byte.
+
+## The machine's host configuration with per-realm worktree roots (decision 0138 ruling 2)
+
+Decision 0138 ruling 2 mints `forge.host/v6` beside the frozen v5, whose
+bytes did not move. It is v5 with one OPTIONAL object, `worktrees`:
+
+| Contract | File | Consumers |
+|---|---|---|
+| The machine's host configuration with per-realm worktree roots | `host.v6.schema.json` | brokkr-runtime (`admission/host.rs`, `admission/host/worktrees.rs`, and `worktree.rs`; held to this file by test), `brokkr doctor` |
+
+`worktrees` is closed and holds an optional `roots` map from non-empty
+realm name to absolute directory path (`<root>/<key>`). A realm omitted
+from `worktrees.roots` defaults to `$XDG_STATE_HOME/brokkr/worktrees/<realm>`
+(else `$HOME/.local/state/brokkr/worktrees/<realm>`). A root on `tmpfs`,
+under `/tmp`, or inside any Git worktree is refused by name at `doctor`
+and when a tree is made. The loader refuses a v1 to v5 file that writes
+`worktrees`, naming its version; every v1 to v5 file reads with no
+per-realm overrides.
+
+Under the additive payload rule (decision 0016), dispatcher-claimed starts
+also record an optional `checkout` string on `run/started` naming the
+operated checkout path (absent on direct runs and never read by `fold`), so
+read-only inspection over event-only port stores resolves external per-run
+state alongside `secrets_store` and `queue_entry` (decision 0138 ruling 4).

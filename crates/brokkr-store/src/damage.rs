@@ -32,6 +32,8 @@ pub enum Damage {
     NoSchema,
     /// The work-order schema marker is invalid or its table is missing.
     Orders,
+    /// The worktrees schema marker is invalid or its table is missing.
+    Worktrees,
     /// A stored envelope that is not JSON, at the run and the row's seq,
     /// both read from the row since the envelope cannot be.
     Envelope { run_id: String, seq: i64 },
@@ -51,6 +53,7 @@ impl std::fmt::Display for Damage {
             Damage::NotADatabase => f.write_str("SQLite reads it as no database"),
             Damage::NoSchema => f.write_str("it records no database schema"),
             Damage::Orders => f.write_str("its work-order storage is damaged"),
+            Damage::Worktrees => f.write_str("its worktree storage is damaged"),
             Damage::Envelope { run_id, seq } => write!(
                 f,
                 "run '{}' holds an envelope at seq {seq} that is not JSON",
@@ -83,6 +86,10 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
             damage: Damage::Orders,
             ..
         } => Damage::Orders,
+        StoreError::Damaged {
+            damage: Damage::Worktrees,
+            ..
+        } => Damage::Worktrees,
         // Not damage: each keeps its own words (a peer's lock, tamper
         // evidence, a schema this build does not read, JSON that is no
         // envelope, and every refusal about content or a name).
@@ -106,6 +113,7 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::AlreadyAcknowledged { .. }
         | StoreError::Queue(_)
         | StoreError::Orders(_)
+        | StoreError::Worktree(_)
         | StoreError::SeatTree(_)
         | StoreError::ProjectionLag { .. }
         | StoreError::DivergentEventLog { .. }

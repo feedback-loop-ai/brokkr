@@ -1371,3 +1371,216 @@ fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
         ErrorKind::NotFound,
     );
 }
+
+#[test]
+fn dispatched_run_local_canonicalizes_symlinked_db_and_keeps_state_outside_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("managed/alpha/WO-1");
+    let dot_forge = tree.join(".forge");
+    let external = dir.path().join("external-hearth");
+    let xdg_state = dir.path().join("xdg-state");
+    for d in [&dot_forge, &external, &xdg_state] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let real_external_db = external.join("forge.db");
+    std::fs::write(&real_external_db, b"").unwrap();
+    let symlink_db = dot_forge.join("forge.db");
+    std::os::unix::fs::symlink(&real_external_db, &symlink_db).unwrap();
+
+    // Symlinked --db inside <tree>/.forge pointing to external journal resolves beside external journal.
+    let via_symlink = super::dispatched_run_local_in(
+        &symlink_db,
+        &tree,
+        "run-sym",
+        Some(xdg_state.as_os_str().to_os_string()),
+        None,
+    )
+    .unwrap();
+    let real_tree = tree.canonicalize().unwrap();
+    assert_eq!(
+        via_symlink,
+        external.canonicalize().unwrap().join("runs/run-sym")
+    );
+    assert!(!via_symlink.starts_with(&real_tree));
+
+    // Real journal file inside <tree>/.forge routes dispatched run state to external XDG state root.
+    let inside_db = dot_forge.join("local.db");
+    std::fs::write(&inside_db, b"").unwrap();
+    let routed = super::dispatched_run_local_in(
+        &inside_db,
+        &tree,
+        "run-in-tree",
+        Some(xdg_state.as_os_str().to_os_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        routed,
+        xdg_state
+            .canonicalize()
+            .unwrap()
+            .join("brokkr/runs/run-in-tree")
+    );
+    assert!(!routed.starts_with(&real_tree));
+
+    // Inside-tree journal with no external state root outside the tree refuses fail-closed.
+    let err =
+        super::dispatched_run_local_in(&inside_db, &tree, "run-refused", None, None).unwrap_err();
+    assert!(matches!(err, PlacesError::DispatchedStateInsideTree { .. }));
+    assert!(err.to_string().contains("outside the tree"), "{err}");
+
+    // Root path journal_state_dir edge case.
+    assert_eq!(
+        super::journal_state_dir(Path::new("/")).unwrap(),
+        PathBuf::from(".")
+    );
+}
+
+#[test]
+fn dispatched_run_local_canonicalizes_runs_and_run_id_children_against_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("checkout");
+    let leaked_runs = tree.join("leaked_runs");
+    let state = dir.path().join("state");
+    let xdg_state = dir.path().join("xdg");
+    for d in [&leaked_runs, &state, &xdg_state] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let real_tree = tree.canonicalize().unwrap();
+    let journal = state.join("forge.db");
+    std::fs::write(&journal, b"").unwrap();
+
+    // /state/runs -> <checkout>/leaked_runs MUST NOT resolve inside <checkout>.
+    std::os::unix::fs::symlink(&leaked_runs, state.join("runs")).unwrap();
+    let routed = super::dispatched_run_local_in(
+        &journal,
+        &tree,
+        "run-1",
+        Some(xdg_state.as_os_str().to_os_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        routed,
+        xdg_state.canonicalize().unwrap().join("brokkr/runs/run-1")
+    );
+    assert!(!routed.starts_with(&real_tree));
+
+    let routed_root = super::dispatched_runs_root_in(
+        &journal,
+        &tree,
+        Some(xdg_state.as_os_str().to_os_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        routed_root,
+        xdg_state.canonicalize().unwrap().join("brokkr/runs")
+    );
+
+    // If the XDG fallback's `runs` component ALSO resolves inside <checkout>, fail closed.
+    let xdg_brokkr = xdg_state.join("brokkr");
+    std::fs::create_dir_all(&xdg_brokkr).unwrap();
+    std::os::unix::fs::symlink(&leaked_runs, xdg_brokkr.join("runs")).unwrap();
+    let err = super::dispatched_run_local_in(
+        &journal,
+        &tree,
+        "run-1",
+        Some(xdg_state.as_os_str().to_os_string()),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, PlacesError::DispatchedStateInsideTree { .. }));
+
+    // /state/runs outside checkout, but /state/runs/<run_id> -> <checkout>/leaked_runs:
+    // fails closed when no safe external fallback exists.
+    std::fs::remove_file(state.join("runs")).unwrap();
+    std::fs::create_dir_all(state.join("runs")).unwrap();
+    std::os::unix::fs::symlink(&leaked_runs, state.join("runs/run-escaped")).unwrap();
+    let escaped_err =
+        super::dispatched_run_local_in(&journal, &tree, "run-escaped", None, None).unwrap_err();
+    assert!(matches!(
+        escaped_err,
+        PlacesError::DispatchedStateInsideTree { .. }
+    ));
+
+    // dispatched_run_local_xdg rejects unsafe run ids cleanly.
+    let bad_xdg = super::dispatched_run_local_xdg_in(&tree, "../escape", None, None).unwrap_err();
+    assert!(matches!(bad_xdg, PlacesError::UnsafeRunId { .. }));
+}
+
+fn inside_tree_journal_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().canonicalize().unwrap().join("work");
+    let tree = work.join("tree");
+    let journal = tree.join(".forge/forge.db");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(&journal, b"").unwrap();
+    (dir, work, tree, journal)
+}
+
+#[test]
+fn dispatched_state_refuses_dotdot_traversal_over_missing_parent_into_checkout() {
+    let (_dir, work, tree, journal) = inside_tree_journal_fixture();
+
+    // /work/missing does NOT exist yet; raw starts_with would miss `..` collapsing into /work/tree!
+    let sneaky_xdg = work.join("missing/../tree/state");
+    assert!(!work.join("missing").exists());
+
+    let root_err = super::dispatched_runs_root_in(
+        &journal,
+        &tree,
+        Some(sneaky_xdg.as_os_str().to_os_string()),
+        None,
+    )
+    .expect_err("unresolved .. traversing back into checkout must fail closed");
+    assert!(matches!(
+        root_err,
+        PlacesError::DispatchedStateInsideTree { .. }
+    ));
+
+    let run_err = super::dispatched_run_local_in(
+        &journal,
+        &tree,
+        "run-dotdot",
+        Some(sneaky_xdg.as_os_str().to_os_string()),
+        None,
+    )
+    .expect_err("unresolved .. traversing back into checkout must fail closed for run dir");
+    assert!(matches!(
+        run_err,
+        PlacesError::DispatchedStateInsideTree { .. }
+    ));
+}
+
+#[test]
+fn dispatched_runs_root_refuses_symlink_cycles_fail_closed() {
+    use std::os::unix::fs::symlink;
+
+    let (_dir, base, tree, journal) = inside_tree_journal_fixture();
+
+    let loop_a = base.join("loop-a");
+    let loop_b = base.join("loop-b");
+    symlink(&loop_b, &loop_a).unwrap();
+    symlink(&loop_a, &loop_b).unwrap();
+
+    // Symlink cycle in XDG_STATE_HOME fails closed with PlacesError::SymlinkCycle.
+    let xdg_err = super::dispatched_runs_root_in(
+        &journal,
+        &tree,
+        Some(loop_a.as_os_str().to_os_string()),
+        None,
+    )
+    .expect_err("cyclic XDG_STATE_HOME must fail closed");
+    assert!(
+        matches!(xdg_err, PlacesError::SymlinkCycle { .. }),
+        "expected SymlinkCycle, got {xdg_err:?}"
+    );
+
+    // Symlink cycle in journal or tree path also fails closed.
+    let journal_err =
+        super::dispatched_runs_root_in(&loop_a.join("forge.db"), &tree, None, None).unwrap_err();
+    assert!(matches!(journal_err, PlacesError::SymlinkCycle { .. }));
+    let tree_err = super::dispatched_runs_root_in(&journal, &loop_a, None, None).unwrap_err();
+    assert!(matches!(tree_err, PlacesError::SymlinkCycle { .. }));
+}

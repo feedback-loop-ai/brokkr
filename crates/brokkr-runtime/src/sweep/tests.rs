@@ -1874,3 +1874,57 @@ fn insert_unchecked_seat_tree(store: &Store, run_id: &str, attempt_id: &str, roo
     )
     .unwrap();
 }
+
+#[test]
+fn dispatched_keyed_roots_discovers_xdg_state_and_canonical_home_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let xdg_real = dir.path().join("xdg-real");
+    let xdg_link = dir.path().join("xdg-link");
+    let journal = dir.path().join("hearth/forge.db");
+    let xdg_run = xdg_real.join("brokkr/runs/run-xdg");
+    let home_run = home.join(".local/state/brokkr/runs/run-home");
+    std::fs::create_dir_all(&xdg_run).unwrap();
+    std::fs::create_dir_all(&home_run).unwrap();
+    std::os::unix::fs::symlink(&xdg_real, &xdg_link).unwrap();
+
+    // Absolute symlinked XDG_STATE_HOME resolves canonically to match dispatched_runs_root_in.
+    let from_xdg =
+        super::dispatched_keyed_roots_in(&journal, &home, Some(xdg_link.into_os_string()));
+    let expected_xdg = Keyed::of(&home, &xdg_run.canonicalize().unwrap());
+    assert_eq!(
+        from_xdg.iter().map(|k| k.key()).collect::<Vec<_>>(),
+        vec![expected_xdg.key()]
+    );
+
+    // Relative XDG_STATE_HOME falls back to $HOME/.local/state/brokkr/runs.
+    let from_rel = super::dispatched_keyed_roots_in(&journal, &home, Some("rel/state".into()));
+    let expected_home = Keyed::of(&home, &home_run.canonicalize().unwrap());
+    assert_eq!(
+        from_rel.iter().map(|k| k.key()).collect::<Vec<_>>(),
+        vec![expected_home.key()]
+    );
+
+    // Absent XDG_STATE_HOME also discovers $HOME/.local/state/brokkr/runs.
+    let from_none = super::dispatched_keyed_roots_in(&journal, &home, None);
+    assert_eq!(
+        from_none.iter().map(|k| k.key()).collect::<Vec<_>>(),
+        vec![expected_home.key()]
+    );
+
+    // Relative HOME with no XDG_STATE_HOME skips the XDG state root cleanly.
+    let from_rel_home = super::dispatched_keyed_roots_in(&journal, Path::new("rel/home"), None);
+    assert!(from_rel_home.is_empty());
+
+    // Cyclic journal or XDG_STATE_HOME symlinks are skipped cleanly without panicking.
+    let loop_a = dir.path().join("loop-a");
+    let loop_b = dir.path().join("loop-b");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+    std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+    let from_cycles = super::dispatched_keyed_roots_in(
+        &loop_a.join("forge.db"),
+        &home,
+        Some(loop_a.into_os_string()),
+    );
+    assert!(from_cycles.is_empty());
+}

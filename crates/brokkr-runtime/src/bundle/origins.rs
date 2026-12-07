@@ -35,7 +35,7 @@ impl Bundle {
         manifest: &Value,
         charters: Value,
         entry: Option<&brokkr_core::entry::RunEntry>,
-        secrets_store: Option<&str>,
+        (secrets_store, checkout): (Option<&str>, Option<&std::path::Path>),
     ) -> Value {
         #[derive(Serialize)]
         struct RunStartedPayload<'a> {
@@ -49,6 +49,8 @@ impl Bundle {
             entry: Option<&'a brokkr_core::entry::RunEntry>,
             #[serde(skip_serializing_if = "Option::is_none")]
             secrets_store: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            checkout: Option<&'a std::path::Path>,
         }
         serde_json::to_value(RunStartedPayload {
             feature,
@@ -58,6 +60,7 @@ impl Bundle {
             layers: self.layers(),
             entry,
             secrets_store,
+            checkout,
         })
         .expect("run/started payload serializes to JSON")
     }

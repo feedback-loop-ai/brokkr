@@ -38,7 +38,7 @@ const BOOTSTRAP: &str = "/opt/brokkr/bin/brokkr";
 
 /// An admitted MCP holding of `capability` launched by `argv`, its
 /// responses retained as `retained` says.
-pub(super) fn admitted(capability: &str, argv: &[&str], retained: bool) -> Holding {
+pub(in crate::engine) fn admitted(capability: &str, argv: &[&str], retained: bool) -> Holding {
     Holding {
         classes: vec!["reads".into()],
         dialect: format!("{capability}-mcp"),
@@ -283,7 +283,7 @@ impl Fixture {
 }
 
 /// The single site's selection: its plan's instance, no link.
-fn selected() -> Selection {
+pub(in crate::engine) fn selected() -> Selection {
     let mut selection = Selection::new();
     let plan = planned(&"0".repeat(64), INSTANCE);
     selection.plans.insert(None, plan);

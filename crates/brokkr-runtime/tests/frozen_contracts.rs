@@ -1661,3 +1661,37 @@ fn the_v15_manifest_schema_adds_only_an_optional_replay_map() {
         assert!(!v15.is_valid(&with_replay(refused.clone())), "{refused}");
     }
 }
+
+#[test]
+fn the_host_v6_contract_lands_beside_v5_with_worktree_roots() {
+    let v6 = contract("contracts/host.v6.schema.json");
+    let valid = serde_json::json!({
+        "schema": "forge.host/v6",
+        "providers": {},
+        "floors": [{"place": "temp", "floor_bytes": 1}],
+        "worktrees": {"roots": {"brokkr": "/var/lib/brokkr/worktrees/brokkr"}}
+    });
+    assert!(v6.is_valid(&valid), "valid v6 host file rejected");
+
+    let relative = serde_json::json!({
+        "schema": "forge.host/v6",
+        "providers": {},
+        "floors": [{"place": "temp", "floor_bytes": 1}],
+        "worktrees": {"roots": {"brokkr": "relative/path"}}
+    });
+    assert!(
+        !v6.is_valid(&relative),
+        "relative worktree root must be rejected"
+    );
+
+    let v5_label = serde_json::json!({
+        "schema": "forge.host/v5",
+        "providers": {},
+        "floors": [{"place": "temp", "floor_bytes": 1}],
+        "worktrees": {"roots": {"brokkr": "/var/lib/brokkr/worktrees/brokkr"}}
+    });
+    assert!(
+        !contract("contracts/host.v5.schema.json").is_valid(&v5_label),
+        "v5 must refuse worktrees block"
+    );
+}

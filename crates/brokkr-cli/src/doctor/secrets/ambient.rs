@@ -65,10 +65,8 @@ pub(super) fn ambient_checked(
             route_ambient,
         ),
         Seats::NoBundleGiven | Seats::BundleDidNotCompile => membership_only(seats, secrets_store),
-        Seats::MapUnread(unread) => format!(
-            "the realms map cannot be read ({unread}), so no boundary is known and no delivery \
-             was proven (decision 0040 ruling 4)"
-        ),
+        Seats::MapUnread(unread) => unread_ambient_note("the realms map cannot be read", unread),
+        Seats::LookupUnread(unread) => unread_ambient_note("worktree realm lookup failed", unread),
     }
 }
 
@@ -149,4 +147,11 @@ pub(super) fn undelivered_note(
             candidates.join(" and ")
         )
     })
+}
+
+fn unread_ambient_note(label: &str, unread: &str) -> String {
+    format!(
+        "{label} ({unread}), so no boundary is known and no delivery \
+         was proven (decision 0040 ruling 4)"
+    )
 }

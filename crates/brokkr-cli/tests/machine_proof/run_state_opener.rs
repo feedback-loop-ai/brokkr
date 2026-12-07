@@ -415,6 +415,7 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ("brokkr-runtime/src/engine/broker/historical.rs", "verified_with", "read_dir(", "a historical attempt's digests below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/inventory.rs", "listed", "Dir::read_from(", "the protected inventory below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/places.rs", "library", "read_dir(", "a library's `recipes`, listed to choose its layout: no run state's folder"),
+    ("brokkr-runtime/src/sweep.rs", "dispatched_keyed_roots_in", "read_dir(", "a dispatched-runs container (`<journal>/runs` or `<state>/brokkr/runs`), listed to derive keyed session roots: no run state's folder"),
 ];
 
 /// The CLI's hands, sweep and doctor sources.

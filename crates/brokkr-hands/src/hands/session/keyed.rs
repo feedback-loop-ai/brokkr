@@ -71,6 +71,11 @@ impl Keyed {
         Some(Keyed::new(&home, key))
     }
 
+    /// The engine HOME this keyed root stands under.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// The key.
     pub fn key(&self) -> &StateKey {
         &self.key

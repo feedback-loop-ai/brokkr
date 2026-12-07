@@ -154,13 +154,20 @@ fn doctor_reads_the_version_of_a_host_file_that_declares_no_run_ceiling() {
         upgradable: true,
     };
     let current = Undeclared {
-        version: "forge.host/v5",
+        version: "forge.host/v6",
         upgradable: false,
     };
     for (host, said) in [
         (with("forge.host/v3", None), Some(older("forge.host/v3"))),
         (with("forge.host/v1", None), Some(older("forge.host/v1"))),
-        (with("forge.host/v5", None), Some(current)),
+        (
+            with("forge.host/v5", None),
+            Some(Undeclared {
+                version: "forge.host/v5",
+                upgradable: false,
+            }),
+        ),
+        (with("forge.host/v6", None), Some(current)),
         (v4(), None),
         (with("forge.host/v4", None), None),
     ] {

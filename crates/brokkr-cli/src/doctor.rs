@@ -31,6 +31,7 @@ mod providers;
 mod provisional;
 mod secrets;
 mod version;
+mod worktrees;
 
 pub(crate) struct Report {
     pub healthy: bool,
@@ -443,6 +444,25 @@ enum Seats<'a> {
     /// The realms map cannot be read, for this reason: no boundary is known,
     /// so no route credential's delivery is answered (#1461).
     MapUnread(&'a str),
+    /// A hearth journal or PostgreSQL store worktree lookup failed, so no
+    /// boundary is known for route credential delivery (decision 0138 ruling 4).
+    LookupUnread(&'a str),
+}
+
+impl<'a> Seats<'a> {
+    pub(super) fn unread(self) -> Option<(&'static str, &'a str)> {
+        match self {
+            Self::MapUnread(detail) => Some(("the realms map cannot be read", detail)),
+            Self::LookupUnread(detail) => Some(("worktree realm lookup failed", detail)),
+            Self::Declared(_) | Self::NoBundleGiven | Self::BundleDidNotCompile => None,
+        }
+    }
+}
+
+/// Why `brokkr doctor` could not determine the workspace's realm boundary.
+pub(super) enum BoundaryUnread {
+    Map(String),
+    Lookup(String),
 }
 
 /// Per agent, which model would be chosen HERE — by calling the same
@@ -517,11 +537,22 @@ pub(crate) fn doctor(
     // replace every house, dialect and boundary line in this report with
     // a single "realms map" one (decision 0057).
     let world = brokkr_runtime::realms::World::inspect(&workspace, realms);
-    let boundary = world
-        .as_ref()
-        .map(|mapped| brokkr_runtime::boundary::resolved(mapped.as_ref(), &workspace))
-        .map_err(ToString::to_string);
     let resolved = paths::resolve_store(db, store, realms.is_some(), &world, defaults);
+    let pg_lookup = match &resolved {
+        paths::ResolvedStore::Postgres(cfg) => Some((
+            crate::store_target::pg_label(cfg),
+            crate::store_target::connect_pg(cfg, brokkr_store_pg::PgStore::connect_read_only),
+        )),
+        _ => None,
+    };
+    let resolved_journal = match &resolved {
+        paths::ResolvedStore::Sqlite(Ok(path)) | paths::ResolvedStore::SqliteReadOnly(path) => {
+            Some(path.as_path())
+        }
+        _ => db,
+    };
+    let boundary =
+        resolve_doctor_boundary(&world, &workspace, resolved_journal, pg_lookup.as_ref());
     let mapped = world.as_ref().ok().and_then(Option::as_ref);
     let inspected = folder::bundle(bundle, defaults, realms, &world);
     // The search path a launch from this shell looks for its boundary's
@@ -542,11 +573,21 @@ pub(crate) fn doctor(
         secrets::run_refusal(&world).as_deref(),
         dsh_provider_line,
     );
+    if let Err(BoundaryUnread::Lookup(err)) = &boundary {
+        report.missing("worktree lookup", err.clone());
+    }
     floors::report(&mut report, &defaults.adapters);
-    capabilities::report_capabilities(
+    worktrees::report(&mut report, mapped);
+    let survey_lookup = match &pg_lookup {
+        Some((label, Ok(pg))) => capabilities::SurveyLookup::Postgres(pg, label.as_str()),
+        Some((_, Err(err))) => capabilities::SurveyLookup::Unreadable(err.to_string()),
+        None => capabilities::SurveyLookup::Local(resolved_journal),
+    };
+    capabilities::report_capabilities_at(
         &mut report,
         &world,
         &workspace,
+        survey_lookup,
         &defaults.adapters,
         (&availability, &inspected),
     );
@@ -848,16 +889,45 @@ fn doctor_in(
     .0
 }
 
+type PgLookup = (
+    String,
+    Result<brokkr_store_pg::PgStore, crate::store_target::read::PortReadError>,
+);
+
+fn resolve_doctor_boundary(
+    world: &Result<Option<brokkr_runtime::realms::World>, brokkr_runtime::realms::WorldError>,
+    workspace: &Path,
+    journal: Option<&Path>,
+    pg: Option<&PgLookup>,
+) -> Result<Boundary, BoundaryUnread> {
+    let mapped = world
+        .as_ref()
+        .map_err(|err| BoundaryUnread::Map(err.to_string()))?;
+    let Some(world) = mapped.as_ref() else {
+        return Ok(Boundary::Namespace);
+    };
+    let lookup = match pg {
+        Some((label, Ok(store))) => {
+            world.try_realm_for_with(workspace, label, None, |path| store.worktree_by_path(path))
+        }
+        Some((_, Err(err))) => return Err(BoundaryUnread::Lookup(err.to_string())),
+        None => world.try_realm_for_at(workspace, journal),
+    };
+    let realm = lookup.map_err(|err| BoundaryUnread::Lookup(err.to_string()))?;
+    Ok(realm.map_or(Boundary::Namespace, |r| r.boundary()))
+}
+
 /// The seats the credential lines read: with the realms map unread, no
 /// boundary is known, so no launch's delivery is asked of any (#1461).
 fn credential_seats<'a>(
-    boundary: &'a Result<Boundary, String>,
+    boundary: &'a Result<Boundary, BoundaryUnread>,
     bundle: &folder::Inspected,
     creds: Option<BundleCredentials<'a>>,
 ) -> Seats<'a> {
     match boundary {
         Ok(_) => bundle.seats(creds),
-        Err(unread) => Seats::MapUnread(unread),
+        Err(BoundaryUnread::Map(unread)) => Seats::MapUnread(unread),
+        Err(BoundaryUnread::Lookup(unread)) => Seats::LookupUnread(unread),
     }
 }
 
@@ -866,7 +936,7 @@ fn doctor_observed(
     paths: Paths<'_>,
     probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
-    boundary: &Result<Boundary, String>,
+    boundary: &Result<Boundary, BoundaryUnread>,
     run_refused: Option<&str>,
     composite: CompositeProbe,
 ) -> (Report, Availability) {

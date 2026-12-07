@@ -428,6 +428,7 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::Io(_)
         | StoreError::Json(_)
         | StoreError::Orders(_)
+        | StoreError::Worktree(_)
         | StoreError::ProjectionLag { .. }
         | StoreError::ProviderWait(_)
         | StoreError::RowBeforeChain { .. }
@@ -596,6 +597,16 @@ fn world_class(error: WorldError) -> Class {
     match error {
         WorldError::Crossing { .. } | WorldError::CrossingMoved(_) => {
             counted(StartRefusal::Crossing, &error)
+        }
+        WorldError::TreeLookup { journal, source } => {
+            if matches!(*source, StoreError::Contended { .. }) {
+                Class::Contended
+            } else {
+                Class::Start(LaunchError::World(WorldError::TreeLookup {
+                    journal,
+                    source,
+                }))
+            }
         }
         WorldError::Missing(_)
         | WorldError::Unreadable { .. }

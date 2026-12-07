@@ -392,7 +392,7 @@ fn init_seeds_exactly_the_installed_providers_and_leaves_a_legacy_host_unchanged
     assert_eq!(code, Some(0), "{output}");
 
     let parsed: Value = serde_json::from_slice(&std::fs::read(&host).unwrap()).unwrap();
-    assert_eq!(parsed["schema"], "forge.host/v5");
+    assert_eq!(parsed["schema"], "forge.host/v6");
     assert_eq!(
         parsed["providers"],
         serde_json::json!({"claude":{"ceiling":1}, "dsh":{"ceiling":1}, "exec":{"ceiling":1}})
@@ -469,17 +469,17 @@ fn system_host_upgrade_checks_writes_and_then_reads_current() {
     let (code, stdout, stderr) = upgrade(&["--check"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stdout.contains("+{\"schema\":\"forge.host/v5\""),
+        stdout.contains("+{\"schema\":\"forge.host/v6\""),
         "{stdout}"
     );
     assert_eq!(std::fs::read_to_string(&host).unwrap(), old);
     let (code, _, stderr) = upgrade(&[]);
     assert_eq!(code, Some(0), "{stderr}");
-    let upgraded = old.replace("forge.host/v1", "forge.host/v5");
+    let upgraded = old.replace("forge.host/v1", "forge.host/v6");
     assert_eq!(std::fs::read_to_string(&host).unwrap(), upgraded);
     let (code, stdout, stderr) = upgrade(&[]);
     assert_eq!(code, Some(0), "{stderr}");
-    let current = format!("{} is current (forge.host/v5)\n", host.display());
+    let current = format!("{} is current (forge.host/v6)\n", host.display());
     assert_eq!(stdout, current);
 
     // With no absolute HOME or XDG_CONFIG_HOME, there is no host file to name.

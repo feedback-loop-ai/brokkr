@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 pub(crate) mod schema_sql;
 pub(crate) mod store_sql;
 pub(crate) mod wire_frame;
+pub(crate) mod worktree_sql;
 
 use crate::PgConfig;
 use schema_sql::{drop_mock_index, exec_schema};
@@ -85,6 +86,7 @@ pub type CooldownDbRow = (
     i64,
 );
 pub type EventDbRow = (String, String, String, String, String);
+pub type WorktreeDbRow = (String, String, String, String, String, String);
 pub type QueryHook = Arc<dyn Fn(&mut MockDb) + Send + Sync>;
 pub type ProjEventRow = (
     String,
@@ -131,6 +133,7 @@ pub struct MockDb {
     pub search_path: MockSearchPath,
     pub indexes: BTreeMap<(String, String), String>,
     pub index_defs: BTreeMap<(String, String), String>,
+    pub omit_tables: BTreeSet<String>,
     pub omit_columns: BTreeSet<(String, String)>,
     pub override_column_meta: BTreeMap<(String, String), (String, String)>,
     pub omit_checks: BTreeSet<(String, String)>,
@@ -141,6 +144,8 @@ pub struct MockDb {
     pub queue_waits: BTreeMap<(i64, i64), String>,
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
+    pub worktrees: BTreeMap<(String, String), WorktreeDbRow>,
+    pub error_constraint: Option<String>,
     pub locked_queue_ids: BTreeSet<i64>,
     pub queries: Vec<String>,
     pub force_next_error: Option<(String, String)>,
@@ -378,7 +383,12 @@ fn serve_conn(
                         send_frame(&mut stream, b'Z', if tx.active { b"T" } else { b"I" });
                     }
                     Err((code, msg)) => {
-                        send_frame(&mut stream, b'E', &error_payload(&code, &msg, None));
+                        let constraint = db.lock().unwrap().error_constraint.take();
+                        send_frame(
+                            &mut stream,
+                            b'E',
+                            &error_payload(&code, &msg, constraint.as_deref()),
+                        );
                         send_frame(&mut stream, b'Z', if tx.active { b"E" } else { b"I" });
                     }
                 }
@@ -575,6 +585,7 @@ fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {
         "SELECT 1 FROM brokkr_queue_entries LIMIT 1" => !db.queue_entries.is_empty(),
         "SELECT 1 FROM brokkr_queue_waits LIMIT 1" => !db.queue_waits.is_empty(),
         "SELECT 1 FROM brokkr_provider_cooldowns LIMIT 1" => !db.cooldowns.is_empty(),
+        "SELECT 1 FROM brokkr_worktrees LIMIT 1" => !db.worktrees.is_empty(),
         _ => return None,
     };
     let rows = if non_empty {
@@ -615,6 +626,15 @@ fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
     if norm.starts_with("DROP INDEX") {
         drop_mock_index(db, norm);
         return Some(Ok((vec![], "DROP INDEX".into())));
+    }
+    if norm.starts_with("CREATE OR REPLACE FUNCTION ") {
+        return Some(Ok((vec![], "CREATE FUNCTION".into())));
+    }
+    if norm.starts_with("DROP TRIGGER IF EXISTS ") {
+        return Some(Ok((vec![], "DROP TRIGGER".into())));
+    }
+    if norm.starts_with("CREATE TRIGGER ") {
+        return Some(Ok((vec![], "CREATE TRIGGER".into())));
     }
     if let Some(rest) = norm.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
         let table_name = rest

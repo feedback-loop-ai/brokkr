@@ -278,7 +278,7 @@ thread_local! {
 /// engine's environment. A unit test has none unless it hands one of its
 /// own ([`HOME`]), so no test reaches the real HOME; none refuses every
 /// unboxed seat, typed, as a HOME that names nothing does.
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     #[cfg(test)]
     return HOME.with_borrow(Clone::clone);
     #[cfg(not(test))]

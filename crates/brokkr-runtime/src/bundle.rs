@@ -101,7 +101,7 @@ use site_form::SiteRole;
 #[cfg(test)]
 use site_form::{refuse_amendments, refuse_boundary_key, refuse_confine};
 pub(crate) use site_key::SiteKey;
-pub use survey::{survey, Survey};
+pub use survey::{survey, survey_at, survey_with, Survey};
 pub use tier::{ProvisionalRefusal, RealmLaw};
 use walk::{
     refuse_oversized, refuse_unlisted_consumed, skipped_path, unpinned_active_input, walk_digests,

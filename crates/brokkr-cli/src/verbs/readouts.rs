@@ -249,8 +249,13 @@ fn inspect_with(
         read,
     )?;
     if let Some(call_id) = capability_call {
-        let repo = repo.as_deref().unwrap_or(workspace);
-        return print_call(repo, &view, &call_id, json, out);
+        return print_call(
+            (workspace, repo.as_deref(), &run, &loaded),
+            &view,
+            &call_id,
+            json,
+            out,
+        );
     }
     if json {
         return print_served(view, out);
@@ -349,6 +354,31 @@ fn shown(bytes: &[u8], terminal: bool) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
+/// Resolve the run-local directory holding retained capability-call artifacts:
+/// delegates to the runtime's unified dispatched-state resolver for both SQLite
+/// journals and port backends (`fs:`, `postgres://`), deriving the run's
+/// recorded checkout path before falling back to `folder::run_local(repo)`
+/// (decision 0138 ruling 4; decision 0071 ruling 5).
+fn call_run_local(
+    workspace: &Path,
+    repo: Option<&Path>,
+    run: &str,
+    loaded: &LoadedInspect,
+) -> Result<PathBuf> {
+    let source = match loaded {
+        LoadedInspect::Sqlite(sqlite) => brokkr_runtime::launch::RunStateSource::Sqlite(&sqlite.0),
+        LoadedInspect::Port(events) => brokkr_runtime::launch::RunStateSource::Port(events),
+    };
+    if let Some(external) =
+        brokkr_runtime::launch::dispatched_run_state(source, run, repo, workspace)?
+    {
+        if external.exists() {
+            return Ok(external);
+        }
+    }
+    Ok(crate::folder::run_local(repo.unwrap_or(workspace))?)
+}
+
 /// `inspect --capability-call`: the one call `call_id` names in the run
 /// `view` derives, with the provenance the view derived for it (decision
 /// 0071 ruling 7), and the response its digest cites, opened and verified
@@ -359,7 +389,7 @@ fn shown(bytes: &[u8], terminal: bool) -> std::borrow::Cow<'_, [u8]> {
 /// the operator, nothing is fetched, and nothing is written but to `out`
 /// (CR5).
 fn print_call(
-    repo: &Path,
+    (workspace, repo, run, loaded): (&Path, Option<&Path>, &str, &LoadedInspect),
     view: &brokkr_view::RunView,
     call_id: &str,
     json: bool,
@@ -368,7 +398,7 @@ fn print_call(
     let (call, evidence, recorded_at) = call_of(view, call_id)?;
     let sha256 = call.response_sha256.as_deref();
     let sha256 = sha256.ok_or(CallRefused::NoRetained)?;
-    let run_local = crate::folder::run_local(repo)?;
+    let run_local = call_run_local(workspace, repo, run, loaded)?;
     let root = artifact_root(&run_local);
     // A response retained before a retirement is named by the earliest
     // retirement sealed at or after it, current or superseded; one retained

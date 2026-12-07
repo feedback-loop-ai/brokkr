@@ -46,7 +46,7 @@ pub(crate) fn claimed(root: &Path, measured: Option<&str>) -> Claimed {
     let entry = store.queue_add(new, by).unwrap();
     let dispatcher = take_dispatch(&mut store).unwrap().unwrap();
     let generation = dispatcher.generation;
-    let compiled = queued.compiled().unwrap().manifest_digest();
+    let compiled = queued.compiled(None).unwrap().manifest_digest();
     let digest = measured.unwrap_or(&compiled);
     let read = store.queue_entry(entry).unwrap();
     let over = brokkr_store::Claiming {
@@ -155,7 +155,7 @@ fn a_dispatched_start_whose_claim_does_not_stand_writes_no_run() {
     let dir = tempfile::tempdir().unwrap();
     let moved = claimed(dir.path(), Some("measured"));
     let queued = crate::launch::QueuedLaunch::of(&moved.request, &moved.run).unwrap();
-    let compiled = queued.compiled().unwrap().manifest_digest();
+    let compiled = queued.compiled(None).unwrap().manifest_digest();
     let digests = Box::new(("measured".into(), compiled));
     let refusal = QueueRefusal::BundleMoved(moved.claim, digests);
     assert_eq!(refused(dir.path(), moved), refusal);

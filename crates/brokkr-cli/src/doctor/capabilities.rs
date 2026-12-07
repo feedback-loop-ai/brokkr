@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use brokkr_core::realms::{Boundary, CapabilityGrant, GrantDialect};
 use brokkr_protocol::native_controls::bounded_line;
 use brokkr_runtime::agents::Adapter;
-use brokkr_runtime::bundle::survey;
+use brokkr_runtime::bundle::{survey_at, survey_with};
 use brokkr_runtime::capabilities::{
     restriction_names, Authority, CapabilityContext, Definitions, Disposition, NativeCapability,
     NativeInventory, Outcome, Requests, Strength, ADAPTER_SEAT, UNMAPPED,
@@ -146,6 +146,13 @@ const ADAPTER_SCOPE: &str = "adapter-level scope: the adapter's own template alo
                              seat's arguments, model pins, typed tools or hands assessed; a \
                              seat's own plan is judged when its bundle compiles";
 
+/// Worktree-record lookup source used by [`report_capabilities_at`].
+pub(super) enum SurveyLookup<'a> {
+    Local(Option<&'a Path>),
+    Postgres(&'a brokkr_store_pg::PgStore, &'a str),
+    Unreadable(String),
+}
+
 /// Decision 0065 ruling 4: per realm, what it grants — by which dialect,
 /// to which offices, with which tools and restrictions — and then every
 /// native capability an INSTALLED harness declares that the realm has not
@@ -195,10 +202,29 @@ const ADAPTER_SCOPE: &str = "adapter-level scope: the adapter's own template alo
 /// U1g1's verdict included ([`report_seats`]).
 ///
 /// [`Authority::assess`]: brokkr_runtime::capabilities::Authority::assess
+#[cfg(test)]
 pub(super) fn report_capabilities(
     report: &mut Report,
     world: &Result<Option<World>, WorldError>,
     workspace: &Path,
+    adapters_root: &Path,
+    given: (&Availability, &Inspected),
+) {
+    report_capabilities_at(
+        report,
+        world,
+        workspace,
+        SurveyLookup::Local(None),
+        adapters_root,
+        given,
+    );
+}
+
+pub(super) fn report_capabilities_at(
+    report: &mut Report,
+    world: &Result<Option<World>, WorldError>,
+    workspace: &Path,
+    lookup: SurveyLookup<'_>,
     adapters_root: &Path,
     (availability, inspected): (&Availability, &Inspected),
 ) {
@@ -214,8 +240,36 @@ pub(super) fn report_capabilities(
         return report_unknown_authority(report, &installed, inspected);
     };
     // Surveyed as `folder::bundle` compiles it: for the workspace, under
-    // the map doctor inspected.
-    let surveyed = survey(workspace, inspected.dir(), mapped.as_ref(), workspace);
+    // the map doctor inspected. When the authoritative PostgreSQL store is
+    // unreachable, withhold seat verdicts rather than falling back to Open.
+    let surveyed = match lookup {
+        SurveyLookup::Postgres(pg_store, label) => Ok(survey_with(
+            workspace,
+            inspected.dir(),
+            mapped.as_ref(),
+            (workspace, label, None),
+            |path| pg_store.worktree_by_path(path),
+        )),
+        SurveyLookup::Local(journal) => Ok(survey_at(
+            workspace,
+            inspected.dir(),
+            mapped.as_ref(),
+            workspace,
+            journal,
+        )),
+        SurveyLookup::Unreadable(reason) => {
+            if inspected.dir().is_some() {
+                report.warn(
+                    "capabilities survey",
+                    format!(
+                        "no seat of the bundle is surveyed: worktree realm lookup failed \
+                         ({reason}), so the operated realm could not be verified"
+                    ),
+                );
+            }
+            Err(reason)
+        }
+    };
     let (root, realms) = mapped_realms(mapped.as_ref(), workspace);
     if let Err(problem) = Definitions::load(&root) {
         report.missing(
@@ -226,12 +280,18 @@ pub(super) fn report_capabilities(
             ),
         );
     }
-    let minimum = Minimum::of(inspected.dir().is_some(), &surveyed);
+    let (minimum, surveyed_ok) = match &surveyed {
+        Ok(res) => (
+            Minimum::of(inspected.dir().is_some(), res),
+            res.as_ref().ok(),
+        ),
+        Err(reason) => (Minimum::unread(reason), None),
+    };
     for realm in realms {
         let known = (adapters.as_ref(), installed.as_slice());
         report_realm(report, realm, &root, known, &minimum);
     }
-    report_seats(report, surveyed.as_ref().ok());
+    report_seats(report, surveyed_ok);
 }
 
 /// Doctor's historical evidence lines (decision 0105 ruling 5), on the

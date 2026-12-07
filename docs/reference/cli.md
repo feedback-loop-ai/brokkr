@@ -85,7 +85,7 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr system secrets list`](#brokkr-system-secrets-list): Print bound names, one per line — names, never values
 - [`brokkr system secrets remove`](#brokkr-system-secrets-remove): Remove NAME from the store
 - [`brokkr system host`](#brokkr-system-host): Manage the machine's host configuration
-- [`brokkr system host upgrade`](#brokkr-system-host-upgrade): Upgrade the machine's host configuration to v5
+- [`brokkr system host upgrade`](#brokkr-system-host-upgrade): Upgrade the machine's host configuration to v6
 - [`brokkr system probe`](#brokkr-system-probe): Measure an agent CLI for its adapter's facts, spending its bound credentials: host only, never CI
 - [`brokkr system probe harness`](#brokkr-system-probe-harness): Run one agent CLI headless against a scratch repository and HOME, and report each fact its adapter must declare as measured, unmeasured or unsupported, beside the adapter's own fields and the seat eligibility the facts derive
 - [`brokkr system ui`](#brokkr-system-ui): Serve the embedded read-only surface on loopback
@@ -804,6 +804,7 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 | `--dispatch <DISPATCH>` |  |  | Canonical forge-dispatch/v2 JSON. When present the run id, Looper/grant correlation, recipe, repository, budget, and producer bounds are pinned into an immutable run-manifest/v2 |
 | `--priority <PRIORITY>` | `0` |  | The entry's priority, which orders the queue first: a higher priority is judged and started first, and `move` orders an entry only among those of its own priority |
 | `--after <ENTRY:CONDITION>...` |  |  | An earlier entry this one waits for, and on what: `3:completed` (its run completed), `3:ended` (its run ended at all), or a named ending, as `3:shipped` (its run is over and ended so; one that ended otherwise holds this entry). The named endings are shipped, shipped-flagged, refused, failed, blocked, exhausted, superseded, infrastructure, delivered-elsewhere, withdrawn and operator-stopped. Or `3:merged` (the operator recorded its work merged with `brokkr queue merged`; a run over with no such record holds this entry). Repeatable |
+| `--base <REV>` |  |  | Base Git revision for the entry's worktree. Resolved to a full commit OID at `queue add` time; defaults to the head of the realm's default branch when operating a Git repository |
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
@@ -1249,7 +1250,7 @@ Usage: brokkr system host <COMMAND>
 
 ## brokkr system host upgrade
 
-Upgrade the machine's host configuration to v5
+Upgrade the machine's host configuration to v6
 
 ```text
 Usage: brokkr system host upgrade [OPTIONS]

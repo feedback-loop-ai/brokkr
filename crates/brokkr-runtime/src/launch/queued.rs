@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical;
 use brokkr_core::realms::Realm;
+use brokkr_store::{StoreError, TreeRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -52,6 +53,12 @@ pub enum Encoding {
 pub struct HeldWorld(Value);
 
 impl HeldWorld {
+    /// The realm name selected by this world's pin, read directly from the
+    /// held JSON pin (`None` when the pin selects no realm or is not a string).
+    pub fn realm_name(&self) -> Option<&str> {
+        self.0.get("realm").and_then(Value::as_str)
+    }
+
     /// The digest of the pin ([`MapSource::digest`]).
     fn digest(&self) -> String {
         canonical::sha256_hex(&self.0)
@@ -121,16 +128,16 @@ impl Held {
     /// kept by its place in the map.
     fn selecting(
         world: World,
-        select: impl for<'w> FnOnce(&'w World) -> Option<&'w Realm>,
-    ) -> Held {
-        let selected = select(&world).and_then(|chosen| {
+        select: impl for<'w> FnOnce(&'w World) -> Result<Option<&'w Realm>, WorldError>,
+    ) -> Result<Held, WorldError> {
+        let selected = select(&world)?.and_then(|chosen| {
             world
                 .map
                 .realms
                 .iter()
                 .position(|realm| std::ptr::eq(realm, chosen))
         });
-        Held { world, selected }
+        Ok(Held { world, selected })
     }
 
     /// The realm selected, `None` for none.
@@ -154,14 +161,32 @@ pub enum MapSource {
 }
 
 impl MapSource {
-    /// `map`, held with the realm `repo` operates in.
-    fn of(map: &RunMap, repo: &Path) -> Result<MapSource, WorldError> {
-        let held = |world: &World| world.pin(Some(repo)).map(HeldWorld);
+    fn pin_map(
+        map: &RunMap,
+        pin: impl FnOnce(&World) -> Result<Value, WorldError>,
+    ) -> Result<MapSource, WorldError> {
         match map {
             RunMap::Unmapped => Ok(MapSource::Unmapped),
-            RunMap::Ambient(world) => held(world).map(MapSource::Ambient),
-            RunMap::Named(world) => held(world).map(MapSource::Named),
+            RunMap::Ambient(world) => pin(world).map(HeldWorld).map(MapSource::Ambient),
+            RunMap::Named(world) => pin(world).map(HeldWorld).map(MapSource::Named),
         }
+    }
+
+    /// `map`, held with the realm `repo` operates in, consulting `journal` when given.
+    fn of(map: &RunMap, repo: &Path, journal: Option<&Path>) -> Result<MapSource, WorldError> {
+        Self::pin_map(map, |world| world.pin_at(Some(repo), journal))
+    }
+
+    /// `map`, held with the realm `repo` operates in, consulting an explicit
+    /// worktree-path lookup closure (such as PostgreSQL `PgStore::worktree_by_path`).
+    fn of_with(
+        map: &RunMap,
+        (repo, journal_label, skip_hearth): (&Path, &str, Option<&Path>),
+        lookup: impl FnMut(&Path) -> Result<Option<TreeRecord>, StoreError>,
+    ) -> Result<MapSource, WorldError> {
+        Self::pin_map(map, |world| {
+            world.pin_with(Some(repo), journal_label, skip_hearth, lookup)
+        })
     }
 
     /// The digest of the pin it holds, `None` for no map: two equal
@@ -232,7 +257,7 @@ impl Now {
     /// The map `now`, its realm resolved once by `select`.
     fn of(
         now: RunMap,
-        select: impl for<'w> FnOnce(&'w World) -> Option<&'w Realm>,
+        select: impl for<'w> FnOnce(&'w World) -> Result<Option<&'w Realm>, WorldError>,
     ) -> Result<Now, WorldError> {
         let Some(world) = now.into_world() else {
             return Ok(Now {
@@ -240,7 +265,7 @@ impl Now {
                 digest: None,
             });
         };
-        let held = Held::selecting(world, select);
+        let held = Held::selecting(world, select)?;
         let digest = HeldWorld(held.world.pin_of(held.realm())?).digest();
         Ok(Now {
             world: Some(held),
@@ -263,16 +288,17 @@ pub struct QueuedLaunch {
     pub dispatch: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<crate::bundle::CrewRequest>,
+    /// Resolved base Git commit OID fixed at `brokkr queue add` (decision 0138 ruling 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<brokkr_core::worktree::CommitOid>,
 }
 
 impl QueuedLaunch {
-    /// The launch `request` and `run` would make, as an entry holds it.
-    /// What [`super::start`] refuses before reading anything, a named map
-    /// beside a dispatch, is refused here too, and so is a world whose
-    /// operated realm's house or dialect cannot be read. So is a workspace
-    /// that is not absolute, which nothing could be anchored to, and a
-    /// project shelf the entry cannot hold ([`refuse_selected_shelf`]).
-    pub fn of(request: &LaunchRequest, run: &NewRun) -> Result<QueuedLaunch, LaunchError> {
+    fn build(
+        request: &LaunchRequest,
+        run: &NewRun,
+        pin_map: impl FnOnce(&Path) -> Result<MapSource, WorldError>,
+    ) -> Result<QueuedLaunch, LaunchError> {
         if let Some(entry) = &run.entry {
             return Err(LaunchError::QueuedEntry {
                 phase: entry.phase.clone(),
@@ -282,6 +308,7 @@ impl QueuedLaunch {
         let workspace = anchor(&request.workspace)?;
         refuse_selected_shelf(workspace, request.shelf.as_deref())?;
         let at = |path: &PathBuf| workspace.join(path);
+        let operated = workspace.join(request.operated());
         Ok(QueuedLaunch {
             encoding: Encoding::V1,
             workspace: workspace.to_path_buf(),
@@ -289,10 +316,44 @@ impl QueuedLaunch {
             repo: request.repo.as_ref().map(at),
             secrets: request.secrets.as_ref().map(at),
             feature: run.feature.clone(),
-            map: MapSource::of(&run.map, &workspace.join(request.operated()))?,
+            map: pin_map(&operated)?,
             dispatch: run.dispatch.as_ref().map(at),
             crew: request.crew.as_ref().map(|c| c.anchor(workspace)),
+            base: None,
         })
+    }
+
+    /// The launch `request` and `run` would make, as an entry holds it.
+    /// What [`super::start`] refuses before reading anything, a named map
+    /// beside a dispatch, is refused here too, and so is a world whose
+    /// operated realm's house or dialect cannot be read. So is a workspace
+    /// that is not absolute, which nothing could be anchored to, and a
+    /// project shelf the entry cannot hold ([`refuse_selected_shelf`]).
+    pub fn of(request: &LaunchRequest, run: &NewRun) -> Result<QueuedLaunch, LaunchError> {
+        Self::build(request, run, |operated| {
+            MapSource::of(&run.map, operated, Some(request.journal.as_path()))
+        })
+    }
+
+    /// [`QueuedLaunch::of`] resolving the operated repository's realm through an
+    /// explicit worktree-path lookup closure (such as PostgreSQL
+    /// `PgStore::worktree_by_path`; decision 0138 ruling 4).
+    pub fn of_with(
+        request: &LaunchRequest,
+        run: &NewRun,
+        journal_label: &str,
+        skip_hearth: Option<&Path>,
+        lookup: impl FnMut(&Path) -> Result<Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>,
+    ) -> Result<QueuedLaunch, LaunchError> {
+        Self::build(request, run, |operated| {
+            MapSource::of_with(&run.map, (operated, journal_label, skip_hearth), lookup)
+        })
+    }
+
+    /// Attach the resolved base Git commit OID fixed at `queue add` (decision 0138 ruling 3).
+    pub fn with_base(mut self, base: Option<brokkr_core::worktree::CommitOid>) -> Self {
+        self.base = base;
+        self
     }
 
     /// The request and new run this entry was queued as, written to
@@ -349,31 +410,31 @@ impl QueuedLaunch {
     /// admission measures the providers, routes and boxes it seats by
     /// (#430's third slice). The crossing fence and the boundary's tool
     /// are the start's to judge, not this measure's.
-    pub(crate) fn compiled(&self) -> Result<Bundle, LaunchError> {
+    pub(crate) fn compiled(&self, journal: Option<&Path>) -> Result<Bundle, LaunchError> {
         let (request, run) = self.clone().rebuild(PathBuf::new(), OsString::new())?;
         let dir = request.bundle.resolve()?;
-        super::compile_on_with_crew(
+        super::compile_on_with_crew_at(
             &request.workspace,
             (&dir, None),
             run.map.world(),
-            request.operated(),
+            (request.operated(), journal),
             request.crew.as_ref(),
         )
     }
 
-    /// The keyed root holding this run's seat scratch and boxed sessions.
-    /// It may not exist yet, so the free-space probe can measure its
-    /// deepest standing ancestor under the engine's HOME.
-    pub(crate) fn scratch(&self) -> Result<Option<PathBuf>, LaunchError> {
-        let state = crate::places::state_of(&self.workspace)?;
+    /// The keyed root holding a dispatched run's external per-run seat scratch
+    /// and boxed sessions (decision 0138 ruling 4). It may not exist yet, so
+    /// the free-space probe can measure its deepest standing ancestor under the
+    /// engine's HOME.
+    pub(crate) fn scratch_for(&self, journal: &Path) -> Result<Option<PathBuf>, LaunchError> {
         let operated = self.operated(&self.workspace);
-        let state = crate::places::run_local(state.as_deref(), &operated);
+        let state = crate::places::dispatched_runs_root(journal, &operated)?;
         Ok(crate::engine::seat_tree::keyed(&state).map(|keyed| keyed.path()))
     }
 
     /// The repository the entry operates, anchored to `workspace`: the
     /// one it names, else the workspace.
-    fn operated(&self, workspace: &Path) -> PathBuf {
+    pub(super) fn operated(&self, workspace: &Path) -> PathBuf {
         workspace.join(self.repo.as_deref().unwrap_or(workspace))
     }
 
@@ -384,15 +445,18 @@ impl QueuedLaunch {
     /// realm-drift ruling). The
     /// map now is the one fault an operator can mend, so it comes back as
     /// its own result, refusals and all.
-    pub(crate) fn held_and_now(&self) -> Result<HeldAndNow, LaunchError> {
-        self.held_and_now_with(World::realm_for)
+    pub(crate) fn held_and_now_in(
+        &self,
+        store: &brokkr_store::Store,
+    ) -> Result<HeldAndNow, LaunchError> {
+        self.held_and_now_with(|world, repo| world.try_realm_for_in(repo, store))
     }
 
     /// [`QueuedLaunch::held_and_now`], the realm the map now names the
     /// repository resolved by `select`, called once (#430's H6).
     pub(crate) fn held_and_now_with(
         &self,
-        select: impl for<'w> FnOnce(&'w World, &Path) -> Option<&'w Realm>,
+        select: impl for<'w> FnOnce(&'w World, &Path) -> Result<Option<&'w Realm>, WorldError>,
     ) -> Result<HeldAndNow, LaunchError> {
         let workspace = anchor(&self.workspace)?;
         let repo = self.operated(workspace);
@@ -412,10 +476,20 @@ impl QueuedLaunch {
     /// else the entry holds is kept. A map that cannot be read now is
     /// refused as `brokkr run` would refuse it. The release is
     /// [`crate::admission`]'s to write, so this stays inside the crate.
-    pub(crate) fn repinned(mut self) -> Result<QueuedLaunch, LaunchError> {
+    #[cfg(test)]
+    pub(crate) fn repinned(self) -> Result<QueuedLaunch, LaunchError> {
+        self.repinned_at(None)
+    }
+
+    /// [`QueuedLaunch::repinned`] consulting an optional active journal override
+    /// (`--db`) when resolving the operated repository's realm.
+    pub(crate) fn repinned_at(
+        mut self,
+        journal: Option<&Path>,
+    ) -> Result<QueuedLaunch, LaunchError> {
         let workspace = anchor(&self.workspace)?.to_path_buf();
         let map = self.map.now(&workspace)?;
-        self.map = MapSource::of(&map, &self.operated(&workspace))?;
+        self.map = MapSource::of(&map, &self.operated(&workspace), journal)?;
         Ok(self)
     }
 

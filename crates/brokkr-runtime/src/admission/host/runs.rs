@@ -49,6 +49,7 @@ impl Schema {
             Schema::V3 => "forge.host/v3",
             Schema::V4 => "forge.host/v4",
             Schema::V5 => "forge.host/v5",
+            Schema::V6 => "forge.host/v6",
         }
     }
 }
@@ -61,8 +62,8 @@ pub(super) fn read(
     written: Option<Ceiling>,
 ) -> Result<Option<NonZeroU32>, Problem> {
     match (schema, written) {
-        (Schema::V4 | Schema::V5, Some(runs)) => Ok(Some(runs.ceiling)),
-        (Schema::V5, None) => Ok(None),
+        (Schema::V4 | Schema::V5 | Schema::V6, Some(runs)) => Ok(Some(runs.ceiling)),
+        (Schema::V5 | Schema::V6, None) => Ok(None),
         (Schema::V4, None) => Err(Problem::Missing),
         (Schema::V1 | Schema::V2 | Schema::V3, None) => Ok(None),
         (older @ (Schema::V1 | Schema::V2 | Schema::V3), Some(_)) => {
@@ -80,7 +81,7 @@ pub fn runs_undeclared(file: &Path) -> Option<Undeclared> {
     match read_host(file) {
         Ok(Hosting::Declared(config)) if config.runs.is_none() => Some(Undeclared {
             version: config.schema.contract(),
-            upgradable: config.schema != Schema::V5,
+            upgradable: !matches!(config.schema, Schema::V5 | Schema::V6),
         }),
         Ok(Hosting::Declared(_) | Hosting::Absent | Hosting::Unreadable(_)) | Err(_) => None,
     }
