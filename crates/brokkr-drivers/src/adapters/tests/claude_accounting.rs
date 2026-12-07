@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use super::super::claude_fold::Source::Claude;
 use super::super::claude_fold::{
-    cost_deltas_exceed_own, diff_cost, format_model_usage, restored_cost_state, RawModelUsage,
+    cost_deltas_exceed_own, diff_cost, format_model_usage, restored_cost_state,
+    ModelUsageFormatError, RawModelUsage,
 };
 use super::super::*;
 use super::claude_usage::home_with;
@@ -1547,16 +1548,25 @@ fn non_finite_cost_guards_fail_closed_in_diff_cost_reconciliation_and_format() {
     assert!(!cost_deltas_exceed_own(1.3, 1.0, &one(0.2)));
     assert!(cost_deltas_exceed_own(1.3, 1.0, &one(0.5)));
 
-    // `format_model_usage` rejects the whole map on non-finite, negative,
-    // overflowing multi-model cost sum, or overflowing inclusive input tokens.
+    // `format_model_usage` accepts valid maps and rejects invalid cost/input with typed causes.
+    assert_eq!(
+        format_model_usage(one(0.2)),
+        Ok(Some(json!({"m": {"output_tokens": 10, "cost_usd": 0.2}})))
+    );
     for bad in [f64::NAN, f64::INFINITY, -0.1] {
         let map = BTreeMap::from([
             ("good".to_string(), entry(0.2)),
             ("bad".to_string(), entry(bad)),
         ]);
-        assert!(format_model_usage(map).is_err());
+        assert_eq!(
+            format_model_usage(map),
+            Err(ModelUsageFormatError::InvalidCost)
+        );
     }
-    assert!(format_model_usage(inf_sum).is_err());
+    assert_eq!(
+        format_model_usage(inf_sum),
+        Err(ModelUsageFormatError::InvalidCost)
+    );
     let input_overflow = BTreeMap::from([(
         "m".to_string(),
         RawModelUsage {
@@ -1566,5 +1576,8 @@ fn non_finite_cost_guards_fail_closed_in_diff_cost_reconciliation_and_format() {
             ..RawModelUsage::default()
         },
     )]);
-    assert!(format_model_usage(input_overflow).is_err());
+    assert_eq!(
+        format_model_usage(input_overflow),
+        Err(ModelUsageFormatError::InputOverflow)
+    );
 }

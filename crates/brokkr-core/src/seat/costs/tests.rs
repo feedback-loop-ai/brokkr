@@ -1170,3 +1170,150 @@ fn settled_tiers_output_invalid_split_and_reopen_two_finishings() {
     assert!(seat.get("cache_write_5m_tokens").is_none());
     assert_eq!(seat["cache_write_1h_tokens"], 15);
 }
+
+/// Number events sequentially from 1 so `Account::whole` and `SeatRow` round-trips work.
+fn numbered(mut events: Vec<EventEnvelope>) -> Vec<EventEnvelope> {
+    for (idx, ev) in events.iter_mut().enumerate() {
+        ev.seq = (idx + 1) as u64;
+    }
+    events
+}
+
+fn implement_req() -> EventEnvelope {
+    event(
+        EventType::EffectRequested,
+        json!({"effect_id": "fx", "seat": "implement"}),
+    )
+}
+
+/// Fold `events` through both `seat_costs` and persisted `SeatRow` round-trip,
+/// asserting exact parity and returning the JSON for `"implement"` plus rows.
+fn verify_row_parity(events: &[EventEnvelope]) -> (Value, Vec<crate::seat::row::SeatRow>) {
+    use crate::seat::row::{costs as row_costs, SeatRow};
+    use crate::summary::Account;
+
+    let acct = Account::whole("r", events);
+    let rows: Vec<SeatRow> = acct
+        .seats()
+        .iter()
+        .map(|r| SeatRow::of_data(r.data()).unwrap())
+        .collect();
+    let (jc, _) = super::seat_costs(events);
+    assert_eq!(jc, row_costs(&rows).0);
+    (serde_json::to_value(&jc["implement"]).unwrap(), rows)
+}
+
+/// A second usage-less finishing checkpoint in the same opening clears the
+/// earlier finishing checkpoint's usage and settling state so `seat_costs`
+/// matches `SeatRow` participant facts.
+#[test]
+fn usage_less_second_finishing_checkpoint_clears_stale_finishing_counters() {
+    use crate::seat::row::facts;
+
+    let finish_with_usage = json!({
+        "step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 50,
+        "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+    });
+    let finish_empty = json!({"step": "claude-code-session-finished"});
+    let turn = json!({
+        "step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+        "cache_write_tokens": 40
+    });
+
+    let no_turns = numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        att_cp("a1", finish_with_usage.clone()),
+        att_cp("a1", finish_empty.clone()),
+        att_cp("a1", finish_empty.clone()),
+    ]);
+    let (v_a, rows_a) = verify_row_parity(&no_turns);
+    assert_eq!(facts(&rows_a)[0].usage, None);
+    assert!(v_a.get("output_tokens").is_none());
+    assert!(v_a.get("cache_write_tokens").is_none());
+
+    let with_turn = numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        att_cp("a1", turn),
+        att_cp("a1", finish_with_usage),
+        att_cp("a1", finish_empty),
+    ]);
+    let (v_b, rows_b) = verify_row_parity(&with_turn);
+    let part_b = facts(&rows_b)[0].usage.clone().unwrap();
+    assert_eq!(
+        (
+            part_b.output_tokens,
+            part_b.cache_write_tokens,
+            part_b.cache_write_5m_tokens,
+        ),
+        (Some(1), Some(40), None)
+    );
+    assert_eq!(v_b["output_tokens"], 1);
+    assert_eq!(v_b["cache_write_tokens"], 40);
+    assert!(v_b.get("cache_write_5m_tokens").is_none());
+}
+
+/// Cross-attempt `model_usage` cost overflow (`1e308 + 1e308 -> +inf`) fails
+/// closed by omitting `cost_usd` (never serializing `null` or resurrecting a
+/// later finite attempt's cost) and pruning entries that carried cost alone.
+#[test]
+fn cross_attempt_model_cost_overflow_omits_cost_usd_fail_closed() {
+    let attempt = |id: &str, toks: u64, cost: f64| {
+        vec![
+            att_start(id),
+            att_cp(
+                id,
+                json!({
+                    "step": "claude-code-session-finished",
+                    "model_usage": {
+                        "tok": {"input_tokens": toks, "cost_usd": cost},
+                        "cost_only": {"cost_usd": cost}
+                    }
+                }),
+            ),
+        ]
+    };
+    let mut steps = vec![implement_req()];
+    steps.extend(attempt("a1", 10, 1.0e308));
+    steps.extend(attempt("a2", 20, 1.0e308));
+    steps.extend(attempt("a3", 5, 0.5));
+    let (v, _) = verify_row_parity(&numbered(steps));
+    assert_eq!(v["model_usage"]["tok"]["input_tokens"], 35);
+    assert!(v["model_usage"]["tok"].get("cost_usd").is_none());
+    assert!(v["model_usage"].get("cost_only").is_none());
+}
+
+/// Incremental prefix folding stays exact across many sequential attempts,
+/// interleaved late checkpoints on an earlier frozen attempt, and reopened
+/// finishing clears.
+#[test]
+fn incremental_attempt_prefix_handles_many_attempts_and_interleaved_mutations() {
+    let mut steps = vec![implement_req()];
+    for i in 0..100u64 {
+        let id = format!("a{i}");
+        steps.push(att_start(&id));
+        steps.push(att_cp(
+            &id,
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 10, "output_tokens": 2}),
+        ));
+    }
+    steps.push(att_cp(
+        "a0",
+        json!({"step": "seat-turn", "turn": 2, "input_tokens": 7, "output_tokens": 3}),
+    ));
+    steps.push(att_cp(
+        "a0",
+        json!({"step": "claude-code-session-finished", "input_tokens": 17, "output_tokens": 50}),
+    ));
+    steps.push(att_start("a0"));
+    steps.push(att_cp(
+        "a0",
+        json!({"step": "claude-code-session-finished", "input_tokens": 4, "output_tokens": 9}),
+    ));
+    let (v, _) = verify_row_parity(&numbered(steps));
+    // 100 * 10 + 7 (late turn) + 4 (reopened finish-only opening) = 1011
+    assert_eq!(v["input_tokens"], 1011);
+    // 99 * 2 + (2 + 3 on a0 opening 0, finish cleared!) + 9 (a0 opening 1) = 212
+    assert_eq!(v["output_tokens"], 212);
+}

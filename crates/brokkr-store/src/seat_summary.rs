@@ -406,13 +406,11 @@ fn part(datum: &Datum) -> Part {
 }
 
 /// What the rows read so far admit of the next, as the projection opens
-/// them: each key once, each request's own row, naming no attempt, no
-/// member and no site, before every other row of it, and the requests in
-/// the order they were asked. A row's key is its first four columns, the
-/// four [`SeatRow::COLUMNS`] opens a row under, with its request's seq and
-/// effect, its attempt and its member, and its `site` column after them:
-/// the site its start opened, which keeps a re-opened attempt's two sites
-/// two rows.
+/// them: each key once, each request's own row (no attempt, member, site or
+/// opening) before every other row of it, and the requests in the order they
+/// were asked. A row's 6-part key is its first four [`SeatRow::COLUMNS`]
+/// (request seq, effect, attempt, member) plus `site` and `opening`, which
+/// keeps a re-opened attempt's sited or unsited openings distinct rows.
 #[derive(Default)]
 struct Opened {
     keys: BTreeSet<[Part; 6]>,
@@ -759,17 +757,14 @@ pub(crate) fn rows_at(
     current(conn, run_id, head)
 }
 
-/// `run_id`'s rows of the effect `effect_id` standing at `head`, read as
-/// [`rows_at`] reads the run's and each handed to `each` as its first
-/// `held` values and its site column after them, once its digest is
-/// checked, so the reader holds one row's values it reads at a time, never
-/// a row's lists, and no other effect's row: false where the run's rows
-/// would read stale for it, a table, the backfill, the seat head, a place
-/// or a digest (the seat view's read, [`Store::seat_read`]). The site
-/// column is the last value so a reader can tell a site's row from a
-/// participant's without holding the columns between. The order
-/// [`Opened`] admits is the run's, which a reader of one effect's rows does
-/// not see; the digest holds every row it reads to its writer's.
+/// `run_id`'s rows of `effect_id` standing at `head`, read as [`rows_at`]
+/// reads the run's and each handed to `each` as its first `held` values
+/// followed by its `site` and `opening` columns (`opening` last), once its
+/// digest is checked, holding one row's values at a time and never a row's
+/// lists: false where the run's rows would read stale (the seat view's read,
+/// [`Store::seat_read`]). Keeping `site` and `opening` after `held` lets the
+/// reader distinguish sited and reopened unsited rows without holding the
+/// columns between. The digest holds every row to its writer's.
 pub(crate) fn effect_rows_at(
     conn: &Connection,
     run_id: &str,

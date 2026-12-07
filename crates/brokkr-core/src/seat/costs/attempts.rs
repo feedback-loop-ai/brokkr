@@ -1,0 +1,303 @@
+//! Per-attempt and per-opening accounting buckets for [`super::EffectAccounting`].
+//!
+//! Sequential attempts fold finalized buckets into a prefix summary in exact
+//! insertion order so each checkpoint or result updates `EffectAccounting` in
+//! amortized `O(log N)` instead of rescanning every earlier attempt; an
+//! interleaved late checkpoint or reopen-finishing clear invalidates only the
+//! cached prefix and rebuilds it in insertion order.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::{merge_model_usage, read_model_usage, EffectAccounting, ModelUsage, Usage};
+use crate::envelope::EventEnvelope;
+use crate::residual::text as field;
+use crate::seat::meter::{
+    is_finishing_step, is_session_started, is_settling_finishing_step, is_turn_step,
+    settles_cache_tiers, Meter, Opening, OpeningTracker,
+};
+use crate::seat::{enforce_cache_write_tiers, TokenUsage};
+
+fn validated_cache_tiers(usage: &Usage) -> TokenUsage {
+    let mut write_5m = usage.cache_write_5m;
+    let mut write_1h = usage.cache_write_1h;
+    enforce_cache_write_tiers(usage.cache_write, &mut write_5m, &mut write_1h);
+    TokenUsage {
+        cache_write_tokens: usage.cache_write,
+        cache_write_5m_tokens: write_5m,
+        cache_write_1h_tokens: write_1h,
+        ..TokenUsage::default()
+    }
+}
+
+/// Per-member token and model accounting within a single attempt of an effect:
+/// a panel's members each keep their own turns/finishing usage and `model_usage`
+/// so a second member's finishing checkpoint accumulates alongside the first
+/// instead of overwriting it, while a repeated finishing checkpoint for the same
+/// member replaces only that member's finishing state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct MemberAttempt {
+    pub(super) turns_usage: Usage,
+    pub(super) last_turn: Option<Meter>,
+    pub(super) finishing_usage: Usage,
+    pub(super) finishing_settles: bool,
+    pub(super) model_usage: BTreeMap<String, ModelUsage>,
+}
+
+impl MemberAttempt {
+    fn effective_usage(&self) -> Usage {
+        if !self.turns_usage.has_any() {
+            return self.finishing_usage.clone();
+        }
+        let mut out = self.turns_usage.clone();
+        let turns = validated_cache_tiers(&out);
+        out.cache_write_5m = turns.cache_write_5m_tokens;
+        out.cache_write_1h = turns.cache_write_1h_tokens;
+        if !self.finishing_settles {
+            return out;
+        }
+        out.output = self.finishing_usage.output;
+        out.reasoning = self.finishing_usage.reasoning;
+        let finish = validated_cache_tiers(&self.finishing_usage);
+        if settles_cache_tiers(
+            turns.cache_write_tokens,
+            turns.cache_write_5m_tokens,
+            turns.cache_write_1h_tokens,
+            Some(&finish),
+        ) {
+            out.cache_write = finish.cache_write_tokens;
+            out.cache_write_5m = finish.cache_write_5m_tokens;
+            out.cache_write_1h = finish.cache_write_1h_tokens;
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum AttemptKey {
+    Named(String, Opening),
+    Unnamed(u64),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct AttemptBucket {
+    pub(super) members: BTreeMap<Option<String>, MemberAttempt>,
+    seen: u8,
+}
+
+impl AttemptBucket {
+    pub(super) const FINISHING_USAGE: u8 = 1 << 0;
+    pub(super) const MODEL_USAGE: u8 = 1 << 1;
+    pub(super) const TURNS: u8 = 1 << 2;
+    pub(super) const COST: u8 = 1 << 3;
+    pub(super) const LEGACY_USAGE: u8 = 1 << 4;
+
+    pub(super) fn has_any_turns(&self) -> bool {
+        self.members
+            .values()
+            .any(|member| member.turns_usage.has_any())
+    }
+
+    pub(super) fn mark(&mut self, flag: u8) {
+        self.seen |= flag;
+    }
+
+    pub(super) fn has(&self, flag: u8) -> bool {
+        self.seen & flag != 0
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct FrozenTotals {
+    usage: Usage,
+    models: BTreeMap<String, ModelUsage>,
+    has_turns: bool,
+}
+
+impl FrozenTotals {
+    fn fold_bucket(&mut self, bucket: &AttemptBucket) {
+        for member in bucket.members.values() {
+            if member.turns_usage.has_any() {
+                self.has_turns = true;
+            }
+            self.usage.merge(&member.effective_usage());
+            merge_model_usage(&mut self.models, &member.model_usage);
+        }
+    }
+}
+
+/// Per-attempt checkpoint state for one effect, keyed by `attempt_id` so
+/// interleaved late checkpoints stay on their own attempt while per-attempt
+/// turn deduplication, turn precedence, panel-member finishing checkpoints,
+/// and result fallbacks are resolved per attempt and summed cleanly across attempts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AttemptState {
+    buckets: Vec<(AttemptKey, AttemptBucket)>,
+    index: BTreeMap<AttemptKey, usize>,
+    frozen: FrozenTotals,
+    frozen_len: usize,
+    openings: OpeningTracker,
+    last_started: Option<AttemptKey>,
+    next_unnamed: u64,
+}
+
+impl AttemptState {
+    fn bucket_index(&mut self, key: AttemptKey) -> usize {
+        if let Some(&pos) = self.index.get(&key) {
+            return pos;
+        }
+        let pos = self.buckets.len();
+        self.buckets.push((key.clone(), AttemptBucket::default()));
+        self.index.insert(key, pos);
+        pos
+    }
+
+    pub(super) fn start_attempt(&mut self, attempt_id: Option<&str>, event: &EventEnvelope) {
+        let key = match attempt_id {
+            Some(id) => {
+                self.openings.start(id, event);
+                AttemptKey::Named(id.to_string(), self.openings.generation(id, None))
+            }
+            None => {
+                self.next_unnamed += 1;
+                AttemptKey::Unnamed(self.next_unnamed)
+            }
+        };
+        self.bucket_index(key.clone());
+        self.last_started = Some(key);
+    }
+
+    /// Move the finishing session flag off earlier openings of `(attempt_id, member)`
+    /// when a reopened opening records a finishing checkpoint, matching
+    /// `summary/checkpoint.rs`, `summary/site.rs`, and `SeatRow`.
+    pub(super) fn clear_earlier_finishing(
+        &mut self,
+        attempt_id: Option<&str>,
+        member: &Option<String>,
+    ) -> bool {
+        let Some(id) = attempt_id else {
+            return false;
+        };
+        let current = self.openings.generation(id, member.as_deref());
+        let earlier: Vec<usize> = self
+            .index
+            .range(
+                AttemptKey::Named(id.to_string(), (0, false))
+                    ..AttemptKey::Named(id.to_string(), current),
+            )
+            .map(|(_, &idx)| idx)
+            .collect();
+        let mut cleared = false;
+        for idx in earlier {
+            let Some(entry) = self.buckets[idx].1.members.get_mut(member) else {
+                continue;
+            };
+            if entry.finishing_usage.has_any() {
+                entry.finishing_usage = Usage::default();
+                entry.finishing_settles = false;
+                self.note_mutated(idx);
+                cleared = true;
+            }
+        }
+        cleared
+    }
+
+    pub(super) fn index_for(&mut self, attempt_id: Option<&str>, member: Option<&str>) -> usize {
+        let key = match attempt_id {
+            Some(id) => AttemptKey::Named(id.to_string(), self.openings.generation(id, member)),
+            None => self.last_started.clone().unwrap_or(AttemptKey::Unnamed(0)),
+        };
+        self.bucket_index(key)
+    }
+
+    pub(super) fn bucket_at_mut(&mut self, idx: usize) -> &mut AttemptBucket {
+        &mut self.buckets[idx].1
+    }
+
+    pub(super) fn note_mutated(&mut self, idx: usize) {
+        if idx < self.frozen_len {
+            self.frozen = FrozenTotals::default();
+            self.frozen_len = 0;
+        }
+    }
+
+    pub(super) fn sync(&mut self, accounting: &mut EffectAccounting) {
+        let target = self.buckets.len().saturating_sub(1);
+        while self.frozen_len < target {
+            self.frozen.fold_bucket(&self.buckets[self.frozen_len].1);
+            self.frozen_len += 1;
+        }
+        let mut totals = self.frozen.clone();
+        for (_, bucket) in &self.buckets[self.frozen_len..] {
+            totals.fold_bucket(bucket);
+        }
+        enforce_cache_write_tiers(
+            totals.usage.cache_write,
+            &mut totals.usage.cache_write_5m,
+            &mut totals.usage.cache_write_1h,
+        );
+        if totals.has_turns {
+            accounting.turns_usage = totals.usage;
+            accounting.finishing_usage = Usage::default();
+        } else {
+            accounting.turns_usage = Usage::default();
+            accounting.finishing_usage = totals.usage;
+        }
+        accounting.model_usage = totals.models;
+    }
+}
+
+pub(super) fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &Value) -> bool {
+    let step = checkpoint.get("step").and_then(Value::as_str);
+    let member_key = field(checkpoint, "member").map(str::to_string);
+    if is_turn_step(step) {
+        let meter = Meter::of(checkpoint);
+        if !meter.metered() {
+            return false;
+        }
+        let member = bucket.members.entry(member_key).or_default();
+        if member.last_turn.as_ref() == Some(&meter) {
+            return false;
+        }
+        member.last_turn = Some(meter);
+        member.turns_usage.merge(&Usage::from_record(checkpoint));
+        return true;
+    }
+    if is_finishing_step(step) {
+        let mut changed = false;
+        let usage = Usage::from_record(checkpoint);
+        if usage.has_any() {
+            let settles = is_settling_finishing_step(step) && usage.output.is_some();
+            let member = bucket.members.entry(member_key.clone()).or_default();
+            member.finishing_usage = usage;
+            member.finishing_settles = settles;
+            bucket.mark(AttemptBucket::FINISHING_USAGE);
+            changed = true;
+        } else if let Some(member) = bucket.members.get_mut(&member_key) {
+            if member.finishing_usage.has_any() {
+                member.finishing_usage = Usage::default();
+                member.finishing_settles = false;
+                changed = true;
+            }
+        }
+        let models = read_model_usage(checkpoint);
+        if !models.is_empty() {
+            bucket.members.entry(member_key).or_default().model_usage = models;
+            bucket.mark(AttemptBucket::MODEL_USAGE);
+            changed = true;
+        }
+        return changed;
+    }
+    if !is_session_started(step) && !bucket.has(AttemptBucket::FINISHING_USAGE) {
+        let usage = Usage::from_record(checkpoint);
+        if usage.has_any() {
+            let member = bucket.members.entry(member_key).or_default();
+            member.finishing_usage = usage;
+            member.finishing_settles = false;
+            bucket.mark(AttemptBucket::LEGACY_USAGE);
+            return true;
+        }
+    }
+    false
+}

@@ -125,9 +125,12 @@ impl RawModelUsage {
         Some(out)
     }
 
-    fn to_journal_entry(&self) -> Result<Option<Value>, ()> {
+    fn to_journal_entry(&self) -> Result<Option<Value>, ModelUsageFormatError> {
         let mut entry = Map::new();
-        let inclusive_input = self.uncached_input.checked_add(self.cache_read).ok_or(())?;
+        let inclusive_input = self
+            .uncached_input
+            .checked_add(self.cache_read)
+            .ok_or(ModelUsageFormatError::InputOverflow)?;
         insert_positive(&mut entry, "input_tokens", inclusive_input);
         insert_positive(&mut entry, "output_tokens", self.output);
         insert_positive(&mut entry, "cache_read_tokens", self.cache_read);
@@ -577,15 +580,25 @@ pub(super) fn diff_against_baseline(
     Some(deltas)
 }
 
+/// Why [`format_model_usage`] rejected a per-model usage map fail-closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapters) enum ModelUsageFormatError {
+    /// An entry carried a negative or non-finite cost, or the cross-model cost sum overflowed.
+    InvalidCost,
+    /// Inclusive `input_tokens = uncached_input + cache_read` overflowed `u64`.
+    InputOverflow,
+}
+
 /// Format per-model deltas into a bounded `seat-record.v9` `model_usage` map.
 ///
-/// Returns `Err(())` fail-closed if any entry has a negative or non-finite
-/// cost, if the cross-model cost sum overflows to non-finite, or if inclusive
-/// `input_tokens = uncached_input + cache_read` overflows `u64`.
+/// Fails closed with [`ModelUsageFormatError`] if any entry has a negative or
+/// non-finite cost, if the cross-model cost sum overflows to non-finite, or if
+/// inclusive `input_tokens = uncached_input + cache_read` overflows `u64`.
 pub(in crate::adapters) fn format_model_usage(
     deltas: BTreeMap<String, RawModelUsage>,
-) -> Result<Option<Value>, ()> {
-    sum_finite_costs(deltas.values().map(|u| u.cost_usd)).ok_or(())?;
+) -> Result<Option<Value>, ModelUsageFormatError> {
+    sum_finite_costs(deltas.values().map(|u| u.cost_usd))
+        .ok_or(ModelUsageFormatError::InvalidCost)?;
     let mut non_empty: Vec<(String, RawModelUsage, Value)> = Vec::new();
     for (model, usage) in deltas {
         if let Some(entry) = usage.to_journal_entry()? {

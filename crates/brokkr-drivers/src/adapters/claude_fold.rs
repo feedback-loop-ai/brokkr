@@ -15,7 +15,7 @@ use self::model_usage::{
 };
 #[cfg(test)]
 pub(super) use self::model_usage::{
-    diff_cost, format_model_usage, restored_cost_state, RawModelUsage,
+    diff_cost, format_model_usage, restored_cost_state, ModelUsageFormatError, RawModelUsage,
 };
 #[cfg(not(test))]
 use self::model_usage::{format_model_usage, restored_cost_state, RawModelUsage};
@@ -303,7 +303,7 @@ impl ClaudeFold {
         };
         let formatted = match format_model_usage(deltas) {
             Ok(formatted) => formatted,
-            Err(()) => {
+            Err(_) => {
                 self.fail_model_usage(session_meta);
                 return;
             }

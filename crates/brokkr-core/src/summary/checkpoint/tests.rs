@@ -236,7 +236,7 @@ fn a_start_no_site_opens_reads_nothing() {
     for event in &events {
         checking.note(event);
     }
-    assert_eq!(checking.sites.id("a", Some("m")), None);
+    assert_eq!(checking.openings.generation("a", Some("m")), (0, false));
     assert_eq!(
         checking.checkpoint(3).unwrap().repeat,
         Some(false),
@@ -272,4 +272,89 @@ fn a_reopened_site_s_first_turn_does_not_repeat() {
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].repeat, Some(false));
     assert_eq!(read[1].repeat, Some(false));
+}
+
+/// Mixed sited/providerless reopens of one attempt keep turn deduplication
+/// identical across `checkpoints`, `sites`, `Account`/`facts`, and `seat_costs`.
+#[test]
+fn mixed_sited_and_providerless_reopen_keeps_dedup_parity() {
+    use crate::seat::meter::sum_usage;
+    use crate::seat::row::{costs as row_costs, facts};
+    use crate::seat::seat_costs;
+    use crate::summary::{sites, Account};
+
+    let start = |sited: bool, at: &'static str| {
+        let payload = if sited {
+            json!({"effect_id": "fx", "attempt_id": "a",
+                   "provenance": [{"member": null, "provider": "anthropic"}]})
+        } else {
+            json!({"effect_id": "fx", "attempt_id": "a"})
+        };
+        (EventType::EffectStarted, payload, at)
+    };
+    let turn = |at: &'static str| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a",
+                   "checkpoint": {"step": "seat-turn", "input_tokens": 100, "output_tokens": 1}}),
+            at,
+        )
+    };
+    for (first_sited, second_sited, want_site_inputs) in [
+        (true, false, Some(200)),
+        (false, false, None),
+        (false, true, Some(100)),
+    ] {
+        let events = journal(&[
+            (
+                EventType::EffectRequested,
+                json!({"effect_id": "fx", "seat": "impl"}),
+                "2026-01-01T00:00:00Z",
+            ),
+            start(first_sited, "2026-01-01T00:00:01Z"),
+            turn("2026-01-01T00:00:02Z"),
+            (
+                EventType::EffectFailed,
+                json!({"effect_id": "fx", "attempt_id": "a"}),
+                "2026-01-01T00:00:03Z",
+            ),
+            start(second_sited, "2026-01-01T00:00:04Z"),
+            turn("2026-01-01T00:00:05Z"),
+        ]);
+        let cps = checkpoints(&events);
+        assert_eq!(
+            cps.iter().map(|c| c.repeat).collect::<Vec<_>>(),
+            [Some(false), Some(false)]
+        );
+
+        let site_usage = sites(&events)
+            .into_iter()
+            .next()
+            .and_then(|s| {
+                sum_usage(
+                    s.metered
+                        .into_iter()
+                        .filter_map(|c| c.meter.counted(s.metering, c.session)),
+                )
+            })
+            .and_then(|u| u.input_tokens);
+        assert_eq!(site_usage, want_site_inputs);
+
+        let account = Account::whole("r", &events);
+        assert_eq!(
+            facts(account.seats())[0]
+                .usage
+                .as_ref()
+                .unwrap()
+                .input_tokens,
+            Some(200)
+        );
+        let (j_costs, _) = seat_costs(&events);
+        let (r_costs, _) = row_costs(account.seats());
+        assert_eq!(j_costs, r_costs);
+        assert_eq!(
+            serde_json::to_value(&j_costs["impl"]).unwrap()["input_tokens"],
+            200
+        );
+    }
 }

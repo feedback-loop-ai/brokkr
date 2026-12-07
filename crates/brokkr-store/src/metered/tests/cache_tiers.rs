@@ -456,3 +456,26 @@ fn legacy_float_usage_checkpoint_falls_back_to_result_through_sqlite_reload() {
         check(&store, run_id, "reopened");
     }
 }
+
+#[test]
+fn sited_start_then_providerless_reopen_persists_through_sqlite_reload() {
+    let mixed = assert_live_append_and_cold_reload(
+        "reopen-sited-then-providerless",
+        vec![
+            start_with_prov("a1"),
+            cp_event("a1", turn_cp(100, 40, None)),
+            (
+                EventType::EffectFailed,
+                json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ),
+            cp_event("a1", turn_cp(100, 40, None)),
+        ],
+        (Some(80), None, None),
+        true,
+    );
+    assert_eq!(mixed.usage.as_ref().unwrap().output_tokens, Some(2));
+}

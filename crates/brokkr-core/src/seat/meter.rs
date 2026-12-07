@@ -93,24 +93,37 @@ pub(crate) fn has_cache_write_tiers(usage: &TokenUsage) -> bool {
 }
 
 /// Whether a settling Claude session record should supply the seat's
-/// cache-write total and 5m/1h tier split: true only when no deduplicated
-/// metered turn carried tier counts, the session record carries at least one
-/// tier count (already validated against `cache_write_tokens < u64::MAX`), and
-/// turns either reported no `cache_write_tokens` or summed to the exact same
-/// `cache_write_tokens` total as the session record.
+/// cache-write total and 5m/1h tier split: true when the session record carries
+/// at least one validated tier count (`cache_write_tokens < u64::MAX`), and
+/// either no deduplicated metered turn reported `cache_write_tokens`, or
+/// deduplicated metered turns summed to the exact same `cache_write_tokens`
+/// total as the session record and either carried no tier counts at all or
+/// were strictly refined by the session's split without contradicting either
+/// turn-measured tier (`session_5m >= turn_5m`, `session_1h >= turn_1h`, and
+/// at least one tier strictly increases).
 pub(crate) fn settles_cache_tiers(
     turn_writes: Option<u64>,
-    turn_has_tiers: bool,
+    turn_5m: Option<u64>,
+    turn_1h: Option<u64>,
     session: Option<&TokenUsage>,
 ) -> bool {
-    if turn_has_tiers {
-        return false;
-    }
-    let Some(session) = session else {
+    let Some(session) = session.filter(|usage| has_cache_write_tiers(usage)) else {
         return false;
     };
-    has_cache_write_tiers(session)
-        && (turn_writes.is_none() || turn_writes == session.cache_write_tokens)
+    if turn_writes.is_none() {
+        return true;
+    }
+    if turn_writes != session.cache_write_tokens {
+        return false;
+    }
+    if turn_5m.is_none() && turn_1h.is_none() {
+        return true;
+    }
+    let t_5m = turn_5m.unwrap_or(0);
+    let t_1h = turn_1h.unwrap_or(0);
+    let s_5m = session.cache_write_5m_tokens.unwrap_or(0);
+    let s_1h = session.cache_write_1h_tokens.unwrap_or(0);
+    s_5m >= t_5m && s_1h >= t_1h && (s_5m > t_5m || s_1h > t_1h)
 }
 
 /// Accumulate `usage`'s seven counters into `sum` without running
@@ -176,20 +189,27 @@ impl Metering {
         session: Option<&Meter>,
     ) -> Metering {
         let mut turns = false;
-        let mut turn_has_tiers = false;
         let mut turn_writes = None;
+        let mut turn_5m = None;
+        let mut turn_1h = None;
         for usage in meters
             .into_iter()
             .filter(|meter| meter.metered())
             .filter_map(Meter::usage)
         {
             turns = true;
-            turn_has_tiers |= has_cache_write_tiers(usage);
             add_token(&mut turn_writes, usage.cache_write_tokens);
+            add_token(&mut turn_5m, usage.cache_write_5m_tokens);
+            add_token(&mut turn_1h, usage.cache_write_1h_tokens);
         }
         let settles = session.is_some_and(|session| session.settles);
         let settles_tiers = settles
-            && settles_cache_tiers(turn_writes, turn_has_tiers, session.and_then(Meter::usage));
+            && settles_cache_tiers(
+                turn_writes,
+                turn_5m,
+                turn_1h,
+                session.and_then(Meter::usage),
+            );
         Metering::decide(turns, settles, settles_tiers)
     }
 
@@ -294,6 +314,11 @@ impl Meter {
     /// [`once`] reads.
     pub(crate) fn metered(&self) -> bool {
         self.turn && self.usage.is_some()
+    }
+
+    /// Clear this checkpoint's usage when `Checking` marked it a repeated turn.
+    pub(crate) fn clear_usage(&mut self) {
+        self.usage = None;
     }
 
     /// This turn and `next` as one: their tokens summed by

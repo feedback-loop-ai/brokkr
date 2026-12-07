@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::meter::{is_finishing_step, Meter};
+use crate::seat::meter::{is_finishing_step, Meter, Opening, OpeningTracker};
 use crate::seat::reported_cost;
 use crate::stamp::parse_millis;
 
@@ -92,18 +92,14 @@ fn is_session(record: &serde_json::Value) -> bool {
     is_finishing_step(field(record, "step"))
 }
 
-/// Which site a checkpoint belongs to: the site its start opened, or, for
-/// a checkpoint no start's provenance names a provider for, its attempt and
-/// member alone, as the reading has always keyed it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum SiteKey {
-    Site(u64),
-    Loose(String, Option<String>),
-}
-
 /// How a participant is keyed: its attempt and the member it names, as
 /// main keys a session record, whatever site its start opened.
 type Participant = (String, Option<String>);
+
+/// Which opening a checkpoint's turn deduplicates inside: its attempt, its
+/// member, and the opening generation from [`OpeningTracker`], shared with
+/// `seat_costs`, `SeatRow`, and `brokkr-view` (decision 0071 rulings 5 and 7).
+type OpeningKey = (String, Option<String>, Opening);
 
 /// The checkpoints read so far, carried event by event: the run's phase and
 /// every checkpoint's facts, each keyed by its seq. A later finishing
@@ -117,17 +113,17 @@ pub(crate) struct Checking {
     /// included: its stamp not parsing reads no facts, but its row was still
     /// read and the writer records it processed.
     rows: Vec<u64>,
-    /// Each site's place, by its attempt and member, so a site opened
-    /// again is another site and a turn repeating its own key's last
-    /// message is not read as one site's (ruling 7).
-    sites: super::site::SiteMap,
+    /// Opening generations by attempt and member, so any reopened attempt
+    /// (sited or providerless) starts a fresh deduplication window matching
+    /// `SeatRow`, `seat_costs`, and `brokkr-view` (decision 0071 rulings 5, 7).
+    openings: OpeningTracker,
     /// The last finishing session record of each participant read so far,
     /// as main reads it: a re-opened attempt's later record moves the flag
     /// off the earlier.
     sessions: BTreeMap<Participant, u64>,
-    /// The usage each site's last metered turn carried: what a turn
+    /// The usage each opening's last metered turn carried: what a turn
     /// repeating it meters nothing for.
-    last: BTreeMap<SiteKey, crate::seat::TokenUsage>,
+    last: BTreeMap<OpeningKey, crate::seat::TokenUsage>,
 }
 
 impl Checking {
@@ -138,9 +134,8 @@ impl Checking {
             return;
         }
         if event.event_type == EventType::EffectStarted {
-            let at = parse_millis(&event.recorded_at);
-            if let (Some(_), Some(attempt)) = (at, field(&event.payload, "attempt_id")) {
-                self.sites.note(attempt, &event.payload);
+            if let Some(attempt) = field(&event.payload, "attempt_id") {
+                self.openings.start(attempt, event);
             }
             return;
         }
@@ -151,13 +146,14 @@ impl Checking {
         let Some(mut checkpoint) = Checkpoint::read(event, self.phase.as_deref()) else {
             return;
         };
-        let site = match self
-            .sites
-            .id(&checkpoint.attempt_id, checkpoint.member.as_deref())
-        {
-            Some(id) => SiteKey::Site(id),
-            None => SiteKey::Loose(checkpoint.attempt_id.clone(), checkpoint.member.clone()),
-        };
+        let opening = self
+            .openings
+            .generation(&checkpoint.attempt_id, checkpoint.member.as_deref());
+        let site = (
+            checkpoint.attempt_id.clone(),
+            checkpoint.member.clone(),
+            opening,
+        );
         // A metered record carries a usage, so it is read once and
         // inserted only where it meters a new message (decision 0089
         // ruling 7): no `if let` waits on a usage `metered` already

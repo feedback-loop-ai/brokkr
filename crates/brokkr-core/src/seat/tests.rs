@@ -603,3 +603,115 @@ fn pairwise_meter_and_matches_one_shot_sum_usage_on_tier_overflow() {
     assert_eq!(one_shot.cache_write_1h_tokens, None);
     assert_eq!(folded.usage(), Some(&one_shot));
 }
+
+/// Mixed-tier Claude turns (`(40, 5m=40)` + untiered `20`) recover a strict
+/// refinement from the finishing record across every surface (`Metering::of`,
+/// `Account`/`sites`, `SeatRow` round-trip, `seat_costs`, `row::costs`), while
+/// a contradicting finish stays fail-closed on `Metering::Settled`.
+#[test]
+fn mixed_tier_turns_recover_session_refinement_and_reject_contradiction() {
+    use crate::envelope::EventType;
+    use crate::seat::row::{costs as row_costs, facts, SeatRow};
+    use crate::summary::test_support::journal;
+    use crate::summary::{sites, Account};
+
+    let build = |finish: Value| {
+        let t1 = json!({
+            "step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+            "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+        });
+        let t2 = json!({
+            "step": "seat-turn", "turn": 2, "input_tokens": 200, "output_tokens": 1,
+            "cache_write_tokens": 20
+        });
+        journal(&[
+            (
+                EventType::PhaseEntered,
+                json!({"phase": "implement"}),
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                EventType::EffectRequested,
+                json!({"effect_id": "fx", "seat": "implement", "phase": "implement"}),
+                "2026-01-01T00:00:01Z",
+            ),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "fx", "attempt_id": "a1", "provenance": [{"member": null, "provider": "anthropic"}]}),
+                "2026-01-01T00:00:02Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": t1}),
+                "2026-01-01T00:00:03Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": t2}),
+                "2026-01-01T00:00:04Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": finish}),
+                "2026-01-01T00:00:05Z",
+            ),
+        ])
+    };
+    let cases = [
+        (
+            // Recovers measured 1h=20 alongside turn-measured 5m=40.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+            Metering::SettledTiers,
+            (Some(60), Some(40), Some(20)),
+        ),
+        (
+            // Recovers additional 5m=20 (60 > 40) when 1h is absent.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 60}),
+            Metering::SettledTiers,
+            (Some(60), Some(60), None),
+        ),
+        (
+            // Contradicts turn-measured 5m=40 (30 < 40) -> fail-closed Settled.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 30, "cache_write_1h_tokens": 30}),
+            Metering::Settled,
+            (Some(60), Some(40), None),
+        ),
+    ];
+    for (finish, want_rule, want_tiers) in cases {
+        let events = build(finish);
+        let account = Account::whole("r", &events);
+        assert_eq!(account.sites()[0].metering, want_rule);
+        assert_eq!(sites(&events)[0].metering, want_rule);
+        let reloaded: Vec<SeatRow> = account
+            .seats()
+            .iter()
+            .map(|r| SeatRow::of_data(r.data()).expect("round-trip"))
+            .collect();
+        let part = facts(&reloaded)[0].usage.clone().unwrap();
+        assert_eq!(
+            (
+                part.cache_write_tokens,
+                part.cache_write_5m_tokens,
+                part.cache_write_1h_tokens
+            ),
+            want_tiers
+        );
+        assert_eq!(part.output_tokens, Some(50));
+        let (j_costs, _) = seat_costs(&events);
+        let (r_costs, _) = row_costs(&reloaded);
+        assert_eq!(j_costs, r_costs);
+        let v = serde_json::to_value(&j_costs["implement"]).unwrap();
+        let u = |k: &str| v.get(k).and_then(Value::as_u64);
+        assert_eq!(
+            (
+                u("cache_write_tokens"),
+                u("cache_write_5m_tokens"),
+                u("cache_write_1h_tokens")
+            ),
+            want_tiers
+        );
+    }
+}

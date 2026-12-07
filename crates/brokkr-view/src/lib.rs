@@ -178,7 +178,9 @@ use serde_json::Value;
 /// tail an operator's repair named, kept and never applied.
 /// Bumped to 31 by 0103 slice 4f (a row and the run view carry `waits`), 32 by 0106 (park cause).
 /// Bumped to 33 by 0106b2 (a waiting standing, each wait's kind).
-pub const VIEW_VERSION: u32 = 33;
+/// Bumped to 34 by #1557 (`TokenUsage` gained optional `cache_write_5m_tokens`
+/// and `cache_write_1h_tokens`).
+pub const VIEW_VERSION: u32 = 34;
 
 /// The note every absent boundary cell carries (decision 0046 ruling 3;
 /// design DD13): a journal written before the boundary was named, a

@@ -49,10 +49,12 @@ pub struct Site {
     /// [`Metering::of`]'s inputs, carried so a later checkpoint costs
     /// the site one flag and not its history.
     turns: bool,
-    /// Whether any non-repeated metered turn carried split cache-write tiers.
-    turn_has_tiers: bool,
     /// Sum of `cache_write_tokens` across non-repeated metered turns.
     turn_cache_write: Option<u64>,
+    /// Sum of `cache_write_5m_tokens` across non-repeated metered turns.
+    turn_cache_write_5m: Option<u64>,
+    /// Sum of `cache_write_1h_tokens` across non-repeated metered turns.
+    turn_cache_write_1h: Option<u64>,
     /// The last finishing session record of the site's own checkpoints
     /// whose participant flag still stands, as main's `settle` finds it:
     /// [`Metering::of`]'s other input, carried as its meter.
@@ -65,7 +67,8 @@ impl Site {
         let settles_tiers = settles
             && meter::settles_cache_tiers(
                 self.turn_cache_write,
-                self.turn_has_tiers,
+                self.turn_cache_write_5m,
+                self.turn_cache_write_1h,
                 self.session.as_ref().and_then(Meter::usage),
             );
         Metering::decide(self.turns, settles, settles_tiers)
@@ -240,8 +243,9 @@ impl Siting {
                 metering: Metering::Session,
                 metered: Vec::new(),
                 turns: false,
-                turn_has_tiers: false,
                 turn_cache_write: None,
+                turn_cache_write_5m: None,
+                turn_cache_write_1h: None,
                 session: None,
             });
         }
@@ -281,8 +285,9 @@ impl Siting {
                 .usage()
                 .filter(|_| checkpoint.repeat != Some(true))
             {
-                site.turn_has_tiers |= meter::has_cache_write_tiers(usage);
                 crate::seat::add_token(&mut site.turn_cache_write, usage.cache_write_tokens);
+                crate::seat::add_token(&mut site.turn_cache_write_5m, usage.cache_write_5m_tokens);
+                crate::seat::add_token(&mut site.turn_cache_write_1h, usage.cache_write_1h_tokens);
             }
         }
         if checkpoint.session {
@@ -298,11 +303,11 @@ impl Siting {
     /// its metering rule decided over them: the whole-run projection.
     fn settled(mut self) -> Vec<Site> {
         for site in &mut self.sites {
-            let meters = site
-                .metered
-                .iter_mut()
-                .map(|checkpoint| &mut checkpoint.meter);
-            meter::once(meters);
+            for checkpoint in &mut site.metered {
+                if checkpoint.repeat == Some(true) {
+                    checkpoint.meter.clear_usage();
+                }
+            }
             site.metering = Metering::of(
                 site.metered.iter().map(|checkpoint| &checkpoint.meter),
                 site.session.as_ref(),
