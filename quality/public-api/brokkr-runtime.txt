@@ -259,6 +259,9 @@ pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported
 pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported::gap: core::option::Option<alloc::string::String>
 pub brokkr_runtime::agents::CapabilityGap::LowerAllow(brokkr_runtime::agents::LowerAllowRefusal)
 pub brokkr_runtime::agents::CapabilityGap::ModelFlagUnsupported
+pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing
+pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::model: alloc::string::String
+pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::route: alloc::string::String
 pub enum brokkr_runtime::agents::EgressClass
 pub brokkr_runtime::agents::EgressClass::Contracted
 pub brokkr_runtime::agents::EgressClass::Local

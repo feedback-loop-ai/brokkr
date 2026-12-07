@@ -2,15 +2,12 @@
 //! route that declares it, none on a near-named route, the working-
 //! directory-relative value, and the two-overlay refusal.
 
-use brokkr_core::canonical::sha256_bytes;
-use std::path::Path;
-
-use brokkr_core::realms::Boundary;
-use serde_json::{json, Value};
-
 use crate::agents::tests::Tree;
 use crate::agents::ResolveError;
-
+use brokkr_core::canonical::sha256_bytes;
+use brokkr_core::realms::Boundary;
+use serde_json::{json, Value};
+use std::path::Path;
 fn body(driver: Value, routes: Value) -> Value {
     crate::dsh_adapter::with_measured_web(json!({
         "provider": "dsh",
@@ -321,4 +318,189 @@ fn later_composition_segments_cannot_reach_dispatch_head() {
             "later segments spelling 'driver'/'exec' cannot change dispatch kind for {name}"
         );
     }
+}
+
+fn per_model_agent(models: &[&str]) -> Value {
+    let efforts: serde_json::Map<String, Value> = models
+        .iter()
+        .map(|m| ((*m).to_string(), json!("high")))
+        .collect();
+    json!({
+        "description": "per-model tester",
+        "charter": "charters/c.md",
+        "models": models,
+        "efforts": efforts,
+    })
+}
+
+fn per_model_tree(
+    driver: Value,
+    models: Value,
+    agents: &[(&str, &[&str])],
+) -> (Tree, String, String) {
+    let tree = Tree::new();
+    let (text_a, text_b) = (
+        "provider:\n  model: glm-5.4\n",
+        "provider:\n  model: qwen3.8-max\n",
+    );
+    std::fs::create_dir_all(tree.root.join("adapters/overlays")).unwrap();
+    tree.raw("adapters/overlays/glm54.yml", text_a);
+    tree.raw("adapters/overlays/qwen38.yml", text_b);
+    let (digest_a, digest_b) = (
+        sha256_bytes(text_a.as_bytes()),
+        sha256_bytes(text_b.as_bytes()),
+    );
+    let mut adapter = body(
+        driver,
+        json!({
+            "dashscope": {
+                "egress": "uncontracted",
+                "overlays": {
+                    "glm-5.4": {"file": "overlays/glm54.yml", "sha256": digest_a},
+                    "qwen3.8-max": {"file": "overlays/qwen38.yml", "sha256": digest_b},
+                },
+            },
+        }),
+    );
+    adapter["models"] = models;
+    tree.write("adapters/dsh.json", &adapter);
+    for (name, chain) in agents {
+        tree.write(&format!("agents/{name}.json"), &per_model_agent(chain));
+    }
+    (tree, digest_a, digest_b)
+}
+
+fn per_model_report(tree: &Tree, agent: &str) -> (crate::agents::Report, crate::agents::Adapters) {
+    let library = tree.library();
+    let adapters = tree.adapters();
+    let report = crate::agents::report_narrowed_in(
+        &library,
+        &adapters,
+        &crate::agents::Availability::unspecified(),
+        agent,
+        Boundary::Namespace,
+        &crate::agents::LocalTools::unspecified(),
+        &tree.root,
+    )
+    .expect("report walks the chain");
+    (report, adapters)
+}
+
+fn missing_overlay_error(agent: &str) -> ResolveError {
+    ResolveError::Capability {
+        agent: agent.into(),
+        provider: "dsh".into(),
+        model: "uncovered".into(),
+        capability: Box::new(crate::agents::CapabilityGap::RouteOverlayMissing {
+            route: "dashscope".into(),
+            model: "qwen3.6-flash".into(),
+        }),
+    }
+}
+
+#[test]
+fn two_models_on_one_overlays_route_compose_their_own_patch_and_digest() {
+    let (tree, digest_a, digest_b) = per_model_tree(
+        json!(["{brokkr}", "driver", "dsh", "--"]),
+        json!({"glm54": "dashscope/glm-5.4", "qwen38": "dashscope/qwen3.8-max"}),
+        &[("seat-a", &["glm54"]), ("seat-b", &["qwen38"])],
+    );
+    let (rep_a, adapters) = per_model_report(&tree, "seat-a");
+    let res_a = crate::agents::resolve_report(rep_a, &adapters).unwrap();
+    let (rep_b, adapters) = per_model_report(&tree, "seat-b");
+    let res_b = crate::agents::resolve_report(rep_b, &adapters).unwrap();
+    let (cand_a, cand_b) = (&res_a.candidates[0], &res_b.candidates[0]);
+    assert_eq!(patches(&cand_a.argv), vec!["adapters/overlays/glm54.yml"]);
+    assert_eq!(patches(&cand_b.argv), vec!["adapters/overlays/qwen38.yml"]);
+    let overlay_a = cand_a.route_overlay.as_ref().expect("model A overlay");
+    let overlay_b = cand_b.route_overlay.as_ref().expect("model B overlay");
+    assert_eq!(
+        (overlay_a.file.as_str(), overlay_a.sha256.as_str()),
+        ("overlays/glm54.yml", digest_a.as_str())
+    );
+    assert_eq!(
+        (overlay_b.file.as_str(), overlay_b.sha256.as_str()),
+        ("overlays/qwen38.yml", digest_b.as_str())
+    );
+    assert_ne!(overlay_a.sha256, overlay_b.sha256);
+}
+
+fn per_model_catalogue(agents: &[(&str, &[&str])]) -> Tree {
+    per_model_tree(
+        json!(["{brokkr}", "driver", "dsh", "--"]),
+        json!({
+            "glm54": "dashscope/glm-5.4",
+            "qwen38": "dashscope/qwen3.8-max",
+            "uncovered": "dashscope/qwen3.6-flash",
+        }),
+        agents,
+    )
+    .0
+}
+
+#[test]
+fn a_hired_model_with_no_entry_on_an_overlays_route_is_refused_at_compose() {
+    let tree = per_model_catalogue(&[("tester", &["uncovered"])]);
+    let (report, adapters) = per_model_report(&tree, "tester");
+    let entry = &report.entries[0];
+    assert!(entry.argv.is_empty(), "refused entry carries no argv");
+    assert!(
+        entry.route_overlay.is_none(),
+        "refused entry borrows no other model's overlay"
+    );
+    assert!(matches!(
+        entry.lowering,
+        crate::agents::Lowering::Refused(_)
+    ));
+    let expected = missing_overlay_error("tester");
+    assert_eq!(entry.gap.as_ref(), Some(&expected));
+    let resolved = crate::agents::resolve_report(report, &adapters).unwrap_err();
+    assert_eq!(resolved, expected);
+    assert_eq!(
+        resolved.to_string(),
+        "agent 'tester' cannot be served by provider 'dsh' on model 'uncovered': route 'dashscope' declares per-model overlays and has no entry for 'qwen3.6-flash'. A capability the provider cannot express fails compilation here rather than degrading silently at run time"
+    );
+}
+
+#[test]
+fn a_model_chain_with_a_missing_per_model_overlay_refuses_in_either_position() {
+    let tree = per_model_catalogue(&[
+        ("fallback-missing", &["glm54", "uncovered"]),
+        ("primary-missing", &["uncovered", "glm54"]),
+    ]);
+    for (agent_name, missing_idx, covered_idx) in
+        [("fallback-missing", 1, 0), ("primary-missing", 0, 1)]
+    {
+        let (report, adapters) = per_model_report(&tree, agent_name);
+        assert!(report.entries[covered_idx].gap.is_none());
+        assert_eq!(
+            patches(&report.entries[covered_idx].argv),
+            vec!["adapters/overlays/glm54.yml"]
+        );
+        assert!(report.entries[missing_idx].argv.is_empty());
+        let expected = missing_overlay_error(agent_name);
+        assert_eq!(report.entries[missing_idx].gap.as_ref(), Some(&expected));
+        assert_eq!(
+            crate::agents::resolve_report(report, &adapters).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_per_model_overlay_still_refuses_an_authored_patch() {
+    let (tree, _, _) = per_model_tree(
+        json!(["{brokkr}", "driver", "dsh", "--", "--patch", "authored.yml"]),
+        json!({"glm54": "dashscope/glm-5.4"}),
+        &[("tester", &["glm54"])],
+    );
+    let (report, adapters) = per_model_report(&tree, "tester");
+    assert_eq!(
+        crate::agents::resolve_report(report, &adapters).unwrap_err(),
+        ResolveError::RouteOverlayConflict {
+            agent: "tester".into(),
+            declared: "overlays/glm54.yml".into(),
+            authored: "--patch authored.yml".into(),
+        }
+    );
 }

@@ -83,6 +83,9 @@ pub enum CapabilityGap {
     /// Lowering the agent's direct `tools.allow` list refused.
     #[error(transparent)]
     LowerAllow(#[from] LowerAllowRefusal),
+    /// The route declares per-model `overlays` and has no entry for this model id (#1588).
+    #[error("route '{route}' declares per-model overlays and has no entry for '{model}'")]
+    RouteOverlayMissing { route: String, model: String },
 }
 
 fn unsupported_permissions<'a>(

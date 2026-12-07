@@ -1,16 +1,13 @@
 //! The routes declaration's overlay form: one valid object and every
 //! refusal, each pinned to the adapter, the route and the field.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
-use brokkr_core::canonical::sha256_bytes;
-use serde_json::{json, Value};
-
 use super::{Declared, LibraryError, OverlayFault, OverlayRefusal, RouteFault, RouteRefusal};
 use crate::agents::tests::{claude_body, Tree};
 use crate::agents::{DeclaredRouteOverlay, EgressClass};
-
+use brokkr_core::canonical::sha256_bytes;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 fn dsh_body() -> Value {
     crate::dsh_adapter::with_measured_web(json!({
         "provider": "dsh",
@@ -61,7 +58,6 @@ fn the_object_form_loads_with_a_valid_overlay_and_the_string_form_is_unchanged()
         "spark-glm": {"egress": "local", "overlay": declared("overlays/spark.yml", &digest)},
     });
     tree.write("adapters/dsh.json", &body);
-
     let adapters = tree.adapters();
     let dsh = adapters.adapter("dsh").expect("the adapter loads");
     assert_eq!(dsh.routes["spark"], EgressClass::Local);
@@ -143,7 +139,6 @@ fn an_absolute_or_traversing_overlay_path_refuses() {
     );
     let error = refusal(&tree, "routes.spark-glm.overlay.file", "/etc/passwd");
     assert!(error.contains("must be relative"), "{error}");
-
     let tree = Tree::new();
     with_route(
         &tree,
@@ -244,12 +239,10 @@ fn the_object_form_requires_its_two_fields_and_reads_the_same_egress_vocabulary(
     );
     let error = tree.adapters_error();
     assert!(error.contains("needs 'egress'"), "{error}");
-
     let tree = Tree::new();
     with_route(&tree, dsh_body(), json!({"egress": "local"}));
     let error = tree.adapters_error();
     assert!(error.contains("needs 'overlay'"), "{error}");
-
     let tree = Tree::new();
     with_route(
         &tree,
@@ -258,7 +251,6 @@ fn the_object_form_requires_its_two_fields_and_reads_the_same_egress_vocabulary(
     );
     let error = tree.adapters_error();
     assert!(error.contains("is not one of"), "{error}");
-
     let tree = Tree::new();
     with_route(&tree, dsh_body(), json!(7));
     let error = tree.adapters_error();
@@ -311,7 +303,6 @@ fn an_overlay_that_is_not_an_object_or_lacks_a_field_refuses() {
     );
     let error = tree.adapters_error();
     assert!(error.contains("overlay' must be a JSON object"), "{error}");
-
     let tree = Tree::new();
     with_route(
         &tree,
@@ -320,7 +311,6 @@ fn an_overlay_that_is_not_an_object_or_lacks_a_field_refuses() {
     );
     let error = tree.adapters_error();
     assert!(error.contains("needs a non-empty string 'file'"), "{error}");
-
     let tree = Tree::new();
     write_overlay(&tree, "a: b\n");
     with_route(
@@ -807,5 +797,412 @@ fn every_route_declaration_refusal_reads_as_it_always_has() {
     ];
     for (refusal, text) in cases {
         assert_eq!(refusal.to_string(), text);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Per-model `overlays` (#1588): R1 load checks, plain-key refusals,
+// lookup behavior and catalogue alias admission.
+// ---------------------------------------------------------------------
+
+fn write_named_overlay(tree: &Tree, name: &str, text: &str) -> String {
+    std::fs::create_dir_all(tree.root.join("adapters/overlays")).unwrap();
+    tree.raw(&format!("adapters/overlays/{name}"), text);
+    sha256_bytes(text.as_bytes())
+}
+
+#[test]
+fn the_per_model_overlays_form_loads_with_uncovered_catalogue_aliases_and_resolves_per_model() {
+    let tree = Tree::new();
+    let text_a = "provider: model: glm-5.4
+";
+    let text_b = "provider: model: GLM-5.4_rc1
+";
+    let text_max = "provider: model: max
+";
+    let digest_a = write_named_overlay(&tree, "glm54.yml", text_a);
+    let digest_b = write_named_overlay(&tree, "glm54_rc1.yml", text_b);
+    let digest_max = write_named_overlay(&tree, "max80.yml", text_max);
+    let max_key = "a".repeat(80);
+    let mut body = dsh_body();
+    body["models"] = json!({
+        "glm54": "dashscope/glm-5.4",
+        "glm54-rc1": "dashscope/GLM-5.4_rc1",
+        "max80": format!("dashscope/{max_key}"),
+        "uncovered": "dashscope/qwen3.6-flash",
+        "official": "deepseek-flash",
+    });
+    body["routes"] = json!({
+        "spark": "local",
+        "dashscope": {
+            "egress": "uncontracted",
+            "overlays": {
+                "glm-5.4": declared("overlays/glm54.yml", &digest_a),
+                "GLM-5.4_rc1": declared("overlays/glm54_rc1.yml", &digest_b),
+                &max_key: declared("overlays/max80.yml", &digest_max),
+            },
+        },
+    });
+    tree.write("adapters/dsh.json", &body);
+    let adapters = tree.adapters();
+    let dsh = adapters
+        .adapter("dsh")
+        .expect("adapter loads with uncovered alias");
+    assert_eq!(dsh.routes["spark"], EgressClass::Local);
+    assert_eq!(dsh.routes["dashscope"], EgressClass::Uncontracted);
+    let lookup_a = adapters.route_overlay_lookup("dsh", "dashscope/glm-5.4");
+    let overlay_a = lookup_a.declared().expect("glm-5.4 has an entry");
+    assert_eq!(overlay_a.file, "overlays/glm54.yml");
+    assert_eq!(overlay_a.sha256, digest_a);
+    assert_eq!(
+        overlay_a.patch_value(&tree.root),
+        "adapters/overlays/glm54.yml"
+    );
+    let lookup_b = adapters.route_overlay_lookup("dsh", "dashscope/GLM-5.4_rc1");
+    let overlay_b = lookup_b.declared().expect("GLM-5.4_rc1 has an entry");
+    assert_eq!(overlay_b.file, "overlays/glm54_rc1.yml");
+    assert_eq!(overlay_b.sha256, digest_b);
+    assert_eq!(
+        adapters
+            .route_overlay_lookup("dsh", &format!("dashscope/{max_key}"))
+            .declared()
+            .map(|o| o.file.as_str()),
+        Some("overlays/max80.yml")
+    );
+    assert_eq!(
+        adapters.route_overlay_lookup("dsh", "dashscope/qwen3.6-flash"),
+        crate::agents::RouteOverlayLookup::MissingModel {
+            route: "dashscope",
+            model: "qwen3.6-flash",
+        }
+    );
+    assert!(adapters
+        .route_overlay_lookup("dsh", "dashscope/qwen3.6-flash")
+        .declared()
+        .is_none());
+    assert_eq!(
+        adapters.route_overlay_lookup("dsh", "spark/anything"),
+        crate::agents::RouteOverlayLookup::None
+    );
+    assert_eq!(
+        adapters.route_overlay_lookup("dsh", "deepseek-flash"),
+        crate::agents::RouteOverlayLookup::None
+    );
+    assert_eq!(
+        adapters.route_overlay_lookup("unknown", "dashscope/glm-5.4"),
+        crate::agents::RouteOverlayLookup::None
+    );
+    assert_eq!(
+        crate::agents::route::lookup_in(dsh, None, "dashscope/glm-5.4"),
+        crate::agents::RouteOverlayLookup::None
+    );
+}
+
+#[test]
+fn each_per_model_route_refusal_fires_in_its_own_variant_and_reads_whole() {
+    let tree = Tree::new();
+    let digest = write_named_overlay(
+        &tree,
+        "glm54.yml",
+        "a: b
+",
+    );
+    let path = resolvable(&tree);
+    let (dsh, custom) = (dsh_driver(), custom_driver());
+    let (what, route) = (WHAT, ROUTE);
+    let entry = declared("overlays/glm54.yml", &digest);
+    refuses_first(
+        json!({ROUTE: {"egress": "local", "overlay": entry, "overlays": {"glm-5.4": entry}}}),
+        &path,
+        &dsh,
+        RouteRefusal::BothOverlayForms { what, route },
+    );
+    refuses_first(
+        json!({ROUTE: {"egress": "local", "overlays": {"glm-5.4": entry}}}),
+        &path,
+        &custom,
+        RouteRefusal::WrongDriverPerModel {
+            what,
+            route,
+            kind: "<custom>",
+        },
+    );
+    for not_object in [
+        json!("overlays/glm54.yml"),
+        json!([]),
+        json!(7),
+        json!(null),
+    ] {
+        refuses_first(
+            json!({ROUTE: {"egress": "local", "overlays": not_object}}),
+            &path,
+            &dsh,
+            RouteRefusal::OverlaysNotObject { what, route },
+        );
+    }
+    refuses_first(
+        json!({ROUTE: {"egress": "local", "overlays": {}}}),
+        &path,
+        &dsh,
+        RouteRefusal::OverlaysEmpty { what, route },
+    );
+    let over_limit = "a".repeat(81);
+    let bad_keys = [
+        "",
+        "dashscope/glm-5.4",
+        "-bad",
+        "..hidden",
+        "glm 5.4",
+        "glm:5.4",
+        over_limit.as_str(),
+    ];
+    for bad_key in bad_keys {
+        refuses_first(
+            json!({ROUTE: {"egress": "local", "overlays": {bad_key: entry}}}),
+            &path,
+            &dsh,
+            RouteRefusal::BadOverlayModelKey { what, route },
+        );
+        let text = RouteRefusal::BadOverlayModelKey { what, route }.to_string();
+        if !bad_key.is_empty() {
+            assert!(
+                !text.contains(bad_key),
+                "bad key '{bad_key}' must not be echoed: {text}"
+            );
+        }
+    }
+
+    let cases = [
+        (
+            RouteRefusal::BothOverlayForms { what, route },
+            "adapter 'dsh' 'routes.spark-glm' declares both 'overlay' and 'overlays'; declare one route-wide 'overlay' or per-model 'overlays', not both",
+        ), (
+            RouteRefusal::WrongDriverPerModel {
+                what, route, kind: "<custom>",
+            },
+            "adapter 'dsh' 'routes.spark-glm.overlays' declares per-model route overlays on an adapter that dispatches '<custom>'; only the 'dsh' driver reads a route overlay, so a driver that does not is refused at load rather than handed a flag it ignores",
+        ), (
+            RouteRefusal::OverlaysNotObject { what, route },
+            "adapter 'dsh' 'routes.spark-glm.overlays' must be a JSON object of model id → overlay declaration",
+        ), (
+            RouteRefusal::OverlaysEmpty { what, route },
+            "adapter 'dsh' 'routes.spark-glm.overlays' must declare at least one model overlay",
+        ), (
+            RouteRefusal::BadOverlayModelKey { what, route },
+            "adapter 'dsh' 'routes.spark-glm.overlays' has a key that is not a plain model id (1 to 80 characters: an ASCII letter or digit, then ASCII letters, digits, '.', '_' and '-')",
+        ),
+    ];
+    for (refusal, expected) in cases {
+        assert_eq!(refusal.to_string(), expected);
+    }
+}
+
+#[test]
+fn a_per_model_overlay_entry_checks_json_shape_and_required_fields() {
+    let tree = Tree::new();
+    let digest = write_named_overlay(&tree, "glm54.yml", "a: b\n");
+    let what = format!(
+        "adapter 'dsh' ({})",
+        tree.root.join("adapters/dsh.json").display()
+    );
+    with_route(
+        &tree,
+        dsh_body(),
+        json!({"egress": "local", "overlays": {"glm-5.4": "overlays/glm54.yml"}}),
+    );
+    assert_eq!(
+        tree.adapters_error(),
+        format!("{what} 'routes.spark-glm.overlays.glm-5.4' must be a JSON object")
+    );
+    with_route(
+        &tree,
+        dsh_body(),
+        json!({
+            "egress": "local",
+            "overlays": {"glm-5.4": {"file": "overlays/glm54.yml", "sha256": digest, "extra": 1}}
+        }),
+    );
+    let error = tree.adapters_error();
+    assert!(
+        error.contains("routes.spark-glm.overlays.glm-5.4"),
+        "{error}"
+    );
+    assert!(error.contains("unknown key 'extra'"), "{error}");
+    with_route(
+        &tree,
+        dsh_body(),
+        json!({"egress": "local", "overlays": {"glm-5.4": {"sha256": digest}}}),
+    );
+    assert_eq!(
+        tree.adapters_error(),
+        format!("{what} 'routes.spark-glm.overlays.glm-5.4' needs a non-empty string 'file'")
+    );
+    with_route(
+        &tree,
+        dsh_body(),
+        json!({"egress": "local", "overlays": {"glm-5.4": {"file": "overlays/glm54.yml"}}}),
+    );
+    assert_eq!(
+        tree.adapters_error(),
+        format!("{what} 'routes.spark-glm.overlays.glm-5.4' needs a non-empty string 'sha256'")
+    );
+}
+
+#[test]
+fn a_per_model_overlay_entry_checks_path_size_and_digest_without_echoing_values() {
+    let tree = Tree::new();
+    let secret_body = "sentinel_overlay_content: never_echoed\n";
+    let digest = write_named_overlay(&tree, "glm54.yml", secret_body);
+    let what = format!(
+        "adapter 'dsh' ({})",
+        tree.root.join("adapters/dsh.json").display()
+    );
+    let wrong_digest = "b".repeat(64);
+    std::fs::write(tree.root.join("outside.yml"), secret_body).unwrap();
+    std::os::unix::fs::symlink(
+        "../../outside.yml",
+        tree.root.join("adapters/overlays/escape.yml"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(tree.root.join("adapters/overlays/dir.yml")).unwrap();
+    let big = vec![b'x'; 64 * 1024 + 1];
+    std::fs::write(tree.root.join("adapters/overlays/big.yml"), &big).unwrap();
+    let big_digest = sha256_bytes(&big);
+    let disk_cases = [
+        (
+            declared("/etc/passwd", &digest),
+            "file",
+            "must be relative to the adapter file's own directory",
+            "/etc/passwd",
+        ),
+        (
+            declared("../outside.yml", &digest),
+            "file",
+            "must not traverse out of the adapter file's own directory",
+            "../outside.yml",
+        ),
+        (
+            declared("overlays/missing.yml", &digest),
+            "file",
+            "does not resolve to a regular file inside the adapter file's own directory",
+            "overlays/missing.yml",
+        ),
+        (
+            declared("overlays/escape.yml", &digest),
+            "file",
+            "resolves outside the adapter file's own directory",
+            "overlays/escape.yml",
+        ),
+        (
+            declared("overlays/dir.yml", &digest),
+            "file",
+            "does not resolve to a regular file inside the adapter file's own directory",
+            "overlays/dir.yml",
+        ),
+        (
+            declared("overlays/big.yml", &big_digest),
+            "file",
+            "is past the route overlay's byte bound",
+            "overlays/big.yml",
+        ),
+        (
+            declared("overlays/glm54.yml", "not-a-hex-digest"),
+            "sha256",
+            "must be a 64-character lowercase hexadecimal digest",
+            "not-a-hex-digest",
+        ),
+        (
+            declared("overlays/glm54.yml", &wrong_digest),
+            "sha256",
+            "does not equal the digest of the file this route declares",
+            wrong_digest.as_str(),
+        ),
+    ];
+    for (entry_val, field, reason, forbidden) in disk_cases {
+        with_route(
+            &tree,
+            dsh_body(),
+            json!({"egress": "local", "overlays": {"glm-5.4": entry_val}}),
+        );
+        let observed = tree.adapters_error();
+        assert_eq!(
+            observed,
+            format!("{what} 'routes.spark-glm.overlays.glm-5.4.{field}' {reason}")
+        );
+        assert!(!observed.contains(forbidden), "{observed}");
+        assert!(!observed.contains(&digest), "{observed}");
+        assert!(!observed.contains("sentinel_overlay_content"), "{observed}");
+    }
+}
+
+#[test]
+fn every_per_model_overlay_issue_refusal_reads_as_specified() {
+    for (issue, field, reason) in [
+        (
+            super::OverlayIssue::Absolute,
+            "file",
+            "must be relative to the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::Traverses,
+            "file",
+            "must not traverse out of the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::Unresolved,
+            "file",
+            "does not resolve to a regular file inside the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::Outside,
+            "file",
+            "resolves outside the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::MetadataUnreadable,
+            "file",
+            "does not resolve to a readable regular file inside the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::NotRegular,
+            "file",
+            "does not resolve to a regular file inside the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::MetadataOverBound,
+            "file",
+            "is past the route overlay's byte bound",
+        ),
+        (
+            super::OverlayIssue::Malformed,
+            "sha256",
+            "must be a 64-character lowercase hexadecimal digest",
+        ),
+        (
+            super::OverlayIssue::ReadUnreadable,
+            "file",
+            "does not resolve to a readable regular file inside the adapter file's own directory",
+        ),
+        (
+            super::OverlayIssue::ReadOverBound,
+            "file",
+            "is past the route overlay's byte bound",
+        ),
+        (
+            super::OverlayIssue::Mismatch,
+            "sha256",
+            "does not equal the digest of the file this route declares",
+        ),
+    ] {
+        let refusal = super::ModelOverlayRefusal {
+            what: WHAT,
+            route: ROUTE,
+            model: "glm-5.4",
+            issue,
+        };
+        assert_eq!(
+            refusal.to_string(),
+            format!("adapter 'dsh' 'routes.spark-glm.overlays.glm-5.4.{field}' {reason}")
+        );
     }
 }
