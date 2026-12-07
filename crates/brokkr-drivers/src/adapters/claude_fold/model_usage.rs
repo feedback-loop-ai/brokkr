@@ -10,6 +10,7 @@
 //! across multiple project directories, missing a measured counter that became
 //! positive, or regressed.
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -24,13 +25,45 @@ pub(super) const MAX_MODEL_USAGE_ENTRIES: usize = 16;
 /// Cumulative counters for one model as reported by a Claude Code stream
 /// `result.modelUsage` row.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct RawModelUsage {
-    pub(super) uncached_input: u64,
-    pub(super) output: u64,
-    pub(super) cache_read: u64,
-    pub(super) cache_write: u64,
-    pub(super) thinking: u64,
-    pub(super) cost_usd: f64,
+pub(in crate::adapters) struct RawModelUsage {
+    pub(in crate::adapters) uncached_input: u64,
+    pub(in crate::adapters) output: u64,
+    pub(in crate::adapters) cache_read: u64,
+    pub(in crate::adapters) cache_write: u64,
+    pub(in crate::adapters) thinking: u64,
+    pub(in crate::adapters) cost_usd: f64,
+}
+
+fn checked_add_cost(a: f64, b: f64) -> Option<f64> {
+    let sum = a + b;
+    sum.is_finite().then_some(sum)
+}
+
+macro_rules! counter_refs_mut {
+    ($self:expr) => {
+        [
+            &mut $self.uncached_input,
+            &mut $self.output,
+            &mut $self.cache_read,
+            &mut $self.cache_write,
+            &mut $self.thinking,
+        ]
+    };
+}
+
+fn insert_or_merge<T>(
+    map: &mut BTreeMap<String, T>,
+    model: String,
+    usage: T,
+    merge: impl FnOnce(&mut T, &T) -> Option<()>,
+) -> Option<()> {
+    match map.entry(model) {
+        Entry::Occupied(mut existing) => merge(existing.get_mut(), &usage),
+        Entry::Vacant(slot) => {
+            slot.insert(usage);
+            Some(())
+        }
+    }
 }
 
 impl RawModelUsage {
@@ -38,41 +71,56 @@ impl RawModelUsage {
         *self == Self::default()
     }
 
-    fn add_assign(&mut self, other: &Self) {
-        self.uncached_input = self.uncached_input.saturating_add(other.uncached_input);
-        self.output = self.output.saturating_add(other.output);
-        self.cache_read = self.cache_read.saturating_add(other.cache_read);
-        self.cache_write = self.cache_write.saturating_add(other.cache_write);
-        self.thinking = self.thinking.saturating_add(other.thinking);
-        self.cost_usd += other.cost_usd;
+    fn counts(&self) -> [u64; 5] {
+        [
+            self.uncached_input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.thinking,
+        ]
+    }
+
+    fn counts_mut(&mut self) -> [&mut u64; 5] {
+        counter_refs_mut!(self)
+    }
+
+    fn checked_add_assign(&mut self, other: &Self) -> Option<()> {
+        let cost_usd = checked_add_cost(self.cost_usd, other.cost_usd)?;
+        let mut out = [0u64; 5];
+        for (slot, (a, b)) in out
+            .iter_mut()
+            .zip(self.counts().into_iter().zip(other.counts()))
+        {
+            *slot = a.checked_add(b)?;
+        }
+        for (dst, val) in self.counts_mut().into_iter().zip(out) {
+            *dst = val;
+        }
+        self.cost_usd = cost_usd;
+        Some(())
     }
 
     pub(super) fn checked_sub(&self, base: &Self) -> Option<Self> {
-        if self.cost_usd < base.cost_usd {
-            return None;
+        let cost_usd = diff_cost(self.cost_usd, Some(base.cost_usd))?;
+        let mut out = Self {
+            cost_usd,
+            ..Self::default()
+        };
+        for (dst, (cur, prev)) in out
+            .counts_mut()
+            .into_iter()
+            .zip(self.counts().into_iter().zip(base.counts()))
+        {
+            *dst = cur.checked_sub(prev)?;
         }
-        let pairs = [
-            (self.uncached_input, base.uncached_input),
-            (self.output, base.output),
-            (self.cache_read, base.cache_read),
-            (self.cache_write, base.cache_write),
-            (self.thinking, base.thinking),
-        ];
-        let mut out = [0u64; 5];
-        for (slot, (cur, prev)) in out.iter_mut().zip(pairs) {
-            *slot = cur.checked_sub(prev)?;
-        }
-        Some(Self {
-            uncached_input: out[0],
-            output: out[1],
-            cache_read: out[2],
-            cache_write: out[3],
-            thinking: out[4],
-            cost_usd: self.cost_usd - base.cost_usd,
-        })
+        Some(out)
     }
 
-    fn to_journal_entry(&self) -> Option<Value> {
+    fn to_journal_entry(&self) -> Result<Option<Value>, ()> {
+        if !self.cost_usd.is_finite() || self.cost_usd < 0.0 {
+            return Err(());
+        }
         let mut entry = Map::new();
         let inclusive_input = self.uncached_input.saturating_add(self.cache_read);
         insert_positive(&mut entry, "input_tokens", inclusive_input);
@@ -82,10 +130,10 @@ impl RawModelUsage {
         if self.thinking > 0 && self.thinking <= self.output {
             entry.insert("reasoning_output_tokens".into(), Value::from(self.thinking));
         }
-        if self.cost_usd.is_finite() && self.cost_usd > 0.0 {
+        if self.cost_usd > 0.0 {
             entry.insert("cost_usd".into(), Value::from(self.cost_usd));
         }
-        (!entry.is_empty()).then_some(Value::Object(entry))
+        Ok((!entry.is_empty()).then_some(Value::Object(entry)))
     }
 
     fn total_activity(&self) -> u64 {
@@ -140,23 +188,30 @@ impl RestoredModelUsage {
             && self.cost_usd.is_some()
     }
 
-    fn merge(&mut self, other: &Self) {
-        for (target, value) in [
-            (&mut self.uncached_input, other.uncached_input),
-            (&mut self.output, other.output),
-            (&mut self.cache_read, other.cache_read),
-            (&mut self.cache_write, other.cache_write),
-            (&mut self.thinking, other.thinking),
-        ] {
-            *target = match (*target, value) {
-                (Some(a), Some(b)) => Some(a.saturating_add(b)),
+    fn counts_mut(&mut self) -> [&mut Option<u64>; 5] {
+        counter_refs_mut!(self)
+    }
+
+    fn checked_add_assign(&mut self, other: &Self) -> Option<()> {
+        let cost_usd = match (self.cost_usd, other.cost_usd) {
+            (Some(a), Some(b)) => Some(checked_add_cost(a, b)?),
+            _ => None,
+        };
+        let mut out = [None; 5];
+        for (slot, pair) in out
+            .iter_mut()
+            .zip(self.counts().into_iter().zip(other.counts()))
+        {
+            *slot = match pair {
+                (Some(a), Some(b)) => Some(a.checked_add(b)?),
                 _ => None,
             };
         }
-        self.cost_usd = match (self.cost_usd, other.cost_usd) {
-            (Some(a), Some(b)) => Some(a + b),
-            _ => None,
-        };
+        for (dst, val) in self.counts_mut().into_iter().zip(out) {
+            *dst = val;
+        }
+        self.cost_usd = cost_usd;
+        Some(())
     }
 
     fn delta_to(&self, cur: &RawModelUsage) -> Option<RawModelUsage> {
@@ -190,9 +245,15 @@ fn diff_count(cur: u64, base: Option<u64>) -> Option<u64> {
     }
 }
 
-fn diff_cost(cur: f64, base: Option<f64>) -> Option<f64> {
+pub(in crate::adapters) fn diff_cost(cur: f64, base: Option<f64>) -> Option<f64> {
+    if !cur.is_finite() || cur < 0.0 {
+        return None;
+    }
     match base {
-        Some(base) if cur >= base => Some(cur - base),
+        Some(base) if base.is_finite() && cur >= base => {
+            let delta = cur - base;
+            delta.is_finite().then_some(delta)
+        }
         None if cur == 0.0 => Some(0.0),
         _ => None,
     }
@@ -210,7 +271,7 @@ fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
 /// A model absent from `entries` is treated as genuinely new to this visit
 /// only when `complete` holds (every baseline entry measured all core fields
 /// and their costs reconcile with `totalCostUSD`). Against a partial baseline,
-/// any nonzero model absent from `entries` fails closed rather than
+/// any model absent from `entries` fails closed rather than
 /// attributing prior-visit cumulative totals to this visit.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RestoredModelBaseline {
@@ -315,7 +376,7 @@ fn is_complete_baseline(
         return false;
     }
     let sum: f64 = entries.values().filter_map(|u| u.cost_usd).sum();
-    (sum - total_cost_usd).abs() <= 1e-6 * total_cost_usd.max(1.0)
+    sum.is_finite() && (sum - total_cost_usd).abs() <= 1e-6 * total_cost_usd.max(1.0)
 }
 
 fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
@@ -379,7 +440,7 @@ fn parse_value_cost(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, 
 
 fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RestoredModelUsage>> {
     let entries = value.as_object()?;
-    let mut parsed = BTreeMap::new();
+    let mut parsed: BTreeMap<String, RestoredModelUsage> = BTreeMap::new();
     for (raw_key, raw_entry) in entries {
         let model = normalize_model_key(raw_key)?;
         let obj = raw_entry.as_object()?;
@@ -402,10 +463,12 @@ fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RestoredMod
             thinking: counts[4],
             cost_usd: parse_value_cost(obj, "costUSD").ok()?,
         };
-        parsed
-            .entry(model)
-            .and_modify(|existing: &mut RestoredModelUsage| existing.merge(&usage))
-            .or_insert(usage);
+        insert_or_merge(
+            &mut parsed,
+            model,
+            usage,
+            RestoredModelUsage::checked_add_assign,
+        )?;
     }
     Some(parsed)
 }
@@ -444,7 +507,7 @@ pub(super) fn read_stream_model_usage(
     strict: bool,
 ) -> Option<BTreeMap<String, RawModelUsage>> {
     let entries = event.entries("/modelUsage")?;
-    let mut current = BTreeMap::new();
+    let mut current: BTreeMap<String, RawModelUsage> = BTreeMap::new();
     for (raw_key, entry) in entries {
         let Some(model) = normalize_model_key(&raw_key) else {
             if strict {
@@ -458,10 +521,12 @@ pub(super) fn read_stream_model_usage(
             }
             continue;
         };
-        current
-            .entry(model)
-            .and_modify(|existing: &mut RawModelUsage| existing.add_assign(&usage))
-            .or_insert(usage);
+        insert_or_merge(
+            &mut current,
+            model,
+            usage,
+            RawModelUsage::checked_add_assign,
+        )?;
     }
     Some(current)
 }
@@ -493,7 +558,6 @@ pub(super) fn diff_against_baseline(
     for (model, cur) in current {
         let delta = match baseline.entries.get(model) {
             Some(base) => base.delta_to(cur)?,
-            None if cur.is_zero() => RawModelUsage::default(),
             None if baseline.complete => cur.clone(),
             None => return None,
         };
@@ -503,14 +567,18 @@ pub(super) fn diff_against_baseline(
 }
 
 /// Format per-model deltas into a bounded `seat-record.v9` `model_usage` map.
-pub(super) fn format_model_usage(deltas: BTreeMap<String, RawModelUsage>) -> Option<Value> {
-    let mut non_empty: Vec<(String, RawModelUsage, Value)> = deltas
-        .into_iter()
-        .filter_map(|(model, usage)| {
-            let entry = usage.to_journal_entry()?;
-            Some((model, usage, entry))
-        })
-        .collect();
+pub(in crate::adapters) fn format_model_usage(
+    deltas: BTreeMap<String, RawModelUsage>,
+) -> Option<Value> {
+    let mut non_empty: Vec<(String, RawModelUsage, Value)> = Vec::new();
+    for (model, usage) in deltas {
+        let Ok(entry) = usage.to_journal_entry() else {
+            return None;
+        };
+        if let Some(entry) = entry {
+            non_empty.push((model, usage, entry));
+        }
+    }
     if non_empty.is_empty() {
         return None;
     }

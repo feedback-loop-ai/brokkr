@@ -228,3 +228,121 @@ fn finish_only_attempt_plus_turn_retry_matches_between_run_view_and_seat_rows() 
     assert_eq!(usage.cache_write_5m_tokens, Some(40));
     assert_eq!(usage.cache_write_1h_tokens, Some(15));
 }
+
+fn assert_view_and_costs_tiers(
+    name: &str,
+    events: &[brokkr_core::EventEnvelope],
+    expected: (u64, Option<u64>, Option<u64>),
+) {
+    let (write, w5m, w1h) = expected;
+    let (differ, count) = disagreements(name, events);
+    assert_eq!(differ, Vec::<String>::new(), "{name}");
+    assert_eq!(count, 1, "{name}");
+    let view = brokkr_view::run_view(events, None);
+    let usage = view.participants[0].usage.as_ref().expect("usage present");
+    assert_eq!(
+        (
+            usage.cache_write_tokens,
+            usage.cache_write_5m_tokens,
+            usage.cache_write_1h_tokens,
+        ),
+        (Some(write), w5m, w1h),
+        "{name}"
+    );
+    let (costs, _) = brokkr_core::seat::seat_costs(events);
+    let seat = serde_json::to_value(&costs["implement"]).unwrap();
+    assert_eq!(seat["cache_write_tokens"], write, "{name}");
+    assert_eq!(
+        seat.get("cache_write_5m_tokens")
+            .and_then(serde_json::Value::as_u64),
+        w5m,
+        "{name}"
+    );
+    assert_eq!(
+        seat.get("cache_write_1h_tokens")
+            .and_then(serde_json::Value::as_u64),
+        w1h,
+        "{name}"
+    );
+}
+
+/// Interleaved late finish (`a1` finish after `a2` starts) and a retry repeating
+/// `a1`'s exact turn counts both agree across `run_view` (`told.rs`), `SeatRow`
+/// persistence (`disagreements`), `summary::sites`, and `seat_costs`.
+#[test]
+fn interleaved_late_finish_and_repeated_retry_turn_agree_across_view_sites_and_costs() {
+    use brokkr_core::EventType::{
+        EffectCheckpointed, EffectFailed, EffectRequested, EffectStarted,
+    };
+    use serde_json::json;
+
+    let prov = json!([{"member": null, "provider": "anthropic"}]);
+    let req = || {
+        (
+            EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        )
+    };
+    let start = |a: &str| {
+        (
+            EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": a, "provenance": prov}),
+        )
+    };
+    let cp = |a: &str, checkpoint| {
+        (
+            EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": a, "checkpoint": checkpoint}),
+        )
+    };
+    let turn40 = json!({
+        "step": "seat-turn", "turn": 1, "input_tokens": 100,
+        "output_tokens": 1, "cache_write_tokens": 40
+    });
+    let finish40 = json!({
+        "step": "claude-code-session-finished", "input_tokens": 100,
+        "output_tokens": 10, "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+    });
+
+    let interleaved = journals::journal(vec![
+        req(),
+        start("a1"),
+        cp("a1", turn40.clone()),
+        start("a2"),
+        cp(
+            "a2",
+            json!({
+                "step": "seat-turn", "turn": 1, "input_tokens": 120,
+                "output_tokens": 1, "cache_write_tokens": 15, "cache_write_1h_tokens": 15
+            }),
+        ),
+        cp("a1", finish40.clone()),
+        cp(
+            "a2",
+            json!({"step": "claude-code-session-finished", "input_tokens": 120, "output_tokens": 20}),
+        ),
+    ]);
+    assert_view_and_costs_tiers(
+        "interleaved-late-finish",
+        &interleaved,
+        (55, Some(40), Some(15)),
+    );
+
+    let repeated_retry = journals::journal(vec![
+        req(),
+        start("a1"),
+        cp("a1", turn40.clone()),
+        cp("a1", finish40),
+        (
+            EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "error": "retry"}),
+        ),
+        start("a2"),
+        cp("a2", turn40),
+        cp(
+            "a2",
+            json!({"step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 20}),
+        ),
+    ]);
+    assert_view_and_costs_tiers("retry-repeats-turn", &repeated_retry, (80, Some(40), None));
+}

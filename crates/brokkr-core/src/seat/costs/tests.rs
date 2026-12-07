@@ -466,9 +466,9 @@ fn seat_costs_drops_cache_write_tiers_when_saturation_breaks_subset_invariant() 
             json!({"effect_id": "fx-sat", "seat": "implement"}),
         ),
         event(EventType::EffectStarted, json!({"effect_id": "fx-sat"})),
+        turn(half - 1, "cache_write_5m_tokens", half - 1),
         turn(half, "cache_write_5m_tokens", half),
-        turn(half, "cache_write_5m_tokens", half),
-        turn(2, "cache_write_1h_tokens", 2),
+        turn(3, "cache_write_1h_tokens", 3),
         turn(5, "cache_write_1h_tokens", 5),
     ];
     // 2. Across four separate effects merged into one seat (`Usage::merge`).
@@ -852,7 +852,9 @@ fn non_finishing_transcript_checkpoint_does_not_suppress_result_model_usage_fall
     ];
     let (costs, _) = seat_costs(&events);
     let seat = &costs["implement"];
-    assert_eq!(seat["output_tokens"], 12);
+    // Legacy non-finishing checkpoint preserves its own tokens against result
+    // fallback, while non-finishing model_usage never suppresses result model_usage.
+    assert_eq!(seat["output_tokens"], 4);
     assert_eq!(seat["model_usage"]["claude-opus-5-5"]["output_tokens"], 12);
     assert!(
         (seat["model_usage"]["claude-opus-5-5"]["cost_usd"]
@@ -916,4 +918,135 @@ fn assert_usage_totals(seat: &Value, expected: (u64, u64, u64, u64, u64)) {
     assert_eq!(seat["cache_write_tokens"], write);
     assert_eq!(seat["cache_write_5m_tokens"], write_5m);
     assert_eq!(seat["cache_write_1h_tokens"], write_1h);
+}
+
+fn implement_seq(steps: Vec<EventEnvelope>) -> Value {
+    let mut events = vec![event(
+        EventType::EffectRequested,
+        json!({"effect_id": "fx", "seat": "implement"}),
+    )];
+    events.extend(steps);
+    seat_costs(&events).0.remove("implement").unwrap()
+}
+
+fn att_start(attempt_id: &str) -> EventEnvelope {
+    event(
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": attempt_id}),
+    )
+}
+
+fn att_cp(attempt_id: &str, checkpoint: Value) -> EventEnvelope {
+    event(
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "attempt_id": attempt_id, "checkpoint": checkpoint}),
+    )
+}
+
+#[test]
+fn legacy_usage_reported_checkpoint_survives_result_usage_and_yields_to_finishing_step() {
+    let run = |checkpoints: Vec<Value>, result: Value| {
+        let mut steps = vec![att_start("a1")];
+        steps.extend(checkpoints.into_iter().map(|cp| att_cp("a1", cp)));
+        steps.push(event(
+            EventType::EffectSucceeded,
+            json!({"effect_id": "fx", "attempt_id": "a1", "result": result}),
+        ));
+        implement_seq(steps)
+    };
+
+    // 1. Legacy usage-reported survives result carrying input_tokens or output_tokens.
+    for result in [
+        json!({"result": "complete", "input_tokens": 120}),
+        json!({"result": "complete", "output_tokens": 7}),
+    ] {
+        let seat = run(
+            vec![json!({"step": "usage-reported", "input_tokens": 100})],
+            result,
+        );
+        assert_eq!(seat["input_tokens"], 100);
+        assert!(seat.get("output_tokens").is_none());
+    }
+
+    // 2. Later usage-reported replaces earlier usage-reported and still resists result.
+    let seat = run(
+        vec![
+            json!({"step": "usage-reported", "input_tokens": 100}),
+            json!({"step": "usage-reported", "input_tokens": 110}),
+        ],
+        json!({"result": "complete", "input_tokens": 120}),
+    );
+    assert_eq!(seat["input_tokens"], 110);
+
+    // 3. Real finishing step supersedes legacy usage-reported, and a stray
+    // usage-reported after the finishing step does not overwrite it.
+    let seat = run(
+        vec![
+            json!({"step": "usage-reported", "input_tokens": 100}),
+            json!({"step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 10}),
+            json!({"step": "usage-reported", "input_tokens": 5}),
+        ],
+        json!({"result": "complete", "input_tokens": 999}),
+    );
+    assert_eq!(seat["input_tokens"], 100);
+    assert_eq!(seat["output_tokens"], 10);
+
+    // 4. session-started remains ignored so result fallback applies.
+    let seat = run(
+        vec![json!({"step": "session-started", "session_id": "s-1", "input_tokens": 10})],
+        json!({"result": "complete", "output_tokens": 7}),
+    );
+    assert!(seat.get("input_tokens").is_none());
+    assert_eq!(seat["output_tokens"], 7);
+}
+
+#[test]
+fn repeated_turn_dedup_and_interleaved_late_finish_stay_attributed_per_attempt() {
+    let turn_cp = |input: u64, write: u64| {
+        json!({"step": "seat-turn", "turn": 1, "input_tokens": input,
+               "output_tokens": 1, "cache_write_tokens": write})
+    };
+    let turn40 = turn_cp(100, 40);
+    let finish40 = json!({
+        "step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 10,
+        "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+    });
+
+    // Repeated Claude assistant content-block rows (plus a tokenless tool block)
+    // deduplicate before `settles_cache_tiers`.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp("a1", turn40.clone()),
+        att_cp(
+            "a1",
+            json!({"step": "seat-turn", "turn": 1, "tool": "Edit"}),
+        ),
+        att_cp("a1", turn40.clone()),
+        att_cp("a1", finish40.clone()),
+    ]);
+    assert_eq!(seat["cache_write_tokens"], 40);
+    assert_eq!(seat["cache_write_5m_tokens"], 40);
+    assert!(seat.get("cache_write_1h_tokens").is_none());
+
+    // Interleaved late finish for `a1` after `a2` starts stays on `a1`.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp("a1", turn40),
+        att_start("a2"),
+        att_cp(
+            "a2",
+            json!({
+                "step": "seat-turn", "turn": 1, "input_tokens": 120, "output_tokens": 1,
+                "cache_write_tokens": 15, "cache_write_1h_tokens": 15
+            }),
+        ),
+        att_cp("a1", finish40),
+        att_cp(
+            "a2",
+            json!({"step": "claude-code-session-finished", "input_tokens": 120, "output_tokens": 20}),
+        ),
+    ]);
+    assert_eq!(seat["cache_write_tokens"], 55);
+    assert_eq!(seat["cache_write_5m_tokens"], 40);
+    assert_eq!(seat["cache_write_1h_tokens"], 15);
 }

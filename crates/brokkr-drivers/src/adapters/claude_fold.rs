@@ -10,9 +10,13 @@ use serde_json::{Map, Value};
 mod model_usage;
 
 use self::model_usage::{
-    diff_against_baseline, format_model_usage, is_monotonic_from, read_stream_model_usage,
-    restored_cost_state, RawModelUsage, RestoredModelBaseline,
+    diff_against_baseline, is_monotonic_from, read_stream_model_usage, restored_cost_state,
+    RestoredModelBaseline,
 };
+#[cfg(test)]
+pub(super) use self::model_usage::{diff_cost, format_model_usage, RawModelUsage};
+#[cfg(not(test))]
+use self::model_usage::{format_model_usage, RawModelUsage};
 use super::capability_calls::{onto_row, read_claude};
 #[cfg(test)]
 use super::claude_refusal;
@@ -244,9 +248,7 @@ impl ClaudeFold {
         else {
             return false;
         };
-        let delta_cost: f64 = deltas.values().map(|u| u.cost_usd).sum();
-        let own_cost = total - restored_cost;
-        delta_cost > own_cost + 1e-6 * total.max(1.0)
+        cost_deltas_exceed_own(*total, restored_cost, deltas)
     }
 
     fn settle_model_usage(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
@@ -311,6 +313,26 @@ impl ClaudeFold {
             }
         }
     }
+}
+
+/// Whether per-model cost deltas exceed the visit's own total cost delta
+/// (failing closed on any non-finite operand, bound, or sum).
+pub(super) fn cost_deltas_exceed_own(
+    total: f64,
+    restored_cost: f64,
+    deltas: &BTreeMap<String, RawModelUsage>,
+) -> bool {
+    let own_cost = total - restored_cost;
+    let bound = own_cost + 1e-6 * total.max(1.0);
+    if !total.is_finite()
+        || !restored_cost.is_finite()
+        || !bound.is_finite()
+        || deltas.values().any(|u| !u.cost_usd.is_finite())
+    {
+        return true;
+    }
+    let delta_cost: f64 = deltas.values().map(|u| u.cost_usd).sum();
+    !(delta_cost.is_finite() && delta_cost <= bound)
 }
 
 #[derive(Clone, Copy)]

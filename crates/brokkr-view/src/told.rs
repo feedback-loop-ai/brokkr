@@ -143,45 +143,43 @@ fn spent(part: &Build) -> Option<f64> {
 }
 
 fn session_usage(part: &Build) -> Option<TokenUsage> {
-    let mut meters: Vec<Meter> = part
-        .checkpoints
-        .iter()
-        .map(|rec| Meter::of(&rec.checkpoint))
-        .collect();
-    meter::once(&mut meters);
     struct AttemptMeters<'a> {
         key: &'a (usize, Option<String>),
-        turns: Vec<&'a Meter>,
-        session: Option<&'a Meter>,
+        meters: Vec<Meter>,
+        session: Option<usize>,
     }
     let mut attempts: Vec<AttemptMeters<'_>> = Vec::new();
-    for (rec, meter) in part.checkpoints.iter().zip(&meters) {
+    for rec in &part.checkpoints {
         let pos = match attempts.iter().position(|group| group.key == &rec.attempt) {
             Some(pos) => pos,
             None => {
                 attempts.push(AttemptMeters {
                     key: &rec.attempt,
-                    turns: Vec::new(),
+                    meters: Vec::new(),
                     session: None,
                 });
                 attempts.len() - 1
             }
         };
         let group = &mut attempts[pos];
-        group.turns.push(meter);
+        let index = group.meters.len();
+        group.meters.push(Meter::of(&rec.checkpoint));
         let step = rec.checkpoint.get("step").and_then(Value::as_str);
         if step.is_some_and(|step| step.ends_with("-session-finished"))
             || step == Some("session-started")
         {
-            group.session = Some(meter);
+            group.session = Some(index);
         }
     }
-    sum_usage(attempts.into_iter().flat_map(|group| {
-        let by = Metering::of(group.turns.iter().copied(), group.session);
+    sum_usage(attempts.into_iter().flat_map(|mut group| {
+        meter::once(&mut group.meters);
+        let session = group.session.map(|index| &group.meters[index]);
+        let by = Metering::of(group.meters.iter(), session);
+        let session_usage = session.and_then(|session| session.counted(by, true));
         group
-            .turns
+            .meters
             .into_iter()
             .filter_map(move |meter| meter.counted(by, false))
-            .chain(group.session.and_then(|session| session.counted(by, true)))
+            .chain(session_usage)
     }))
 }

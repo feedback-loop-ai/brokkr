@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::listed::Kind;
 use super::said::{self, Turned};
 use super::sited::Start;
-use super::{state, Member, Outcome, Pin, Running, SeatRow, Seats, Session, Stamp};
+use super::{state, Member, Outcome, Pin, SeatRow, Seats, Session, Stamp};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
 use crate::seat::meter::{is_finishing_step, is_session_started, is_turn_step, Meter};
@@ -213,9 +213,17 @@ impl Seats {
         let open = self.requests[request].open.as_deref() == record.attempt.as_deref();
         let member = record.member.clone();
         let at = self.place(request, record.attempt.as_deref(), member.clone());
-        let effect_id = self.requests[request].effect_id.clone();
-        let running = self.running.entry((effect_id, member)).or_default();
-        self.rows[at].checkpointed(record, open, running);
+        let spent = record.cost.map(|cost| {
+            let effect_id = self.requests[request].effect_id.clone();
+            let total = self.spent.entry((effect_id, member)).or_insert(0.0);
+            *total += cost;
+            *total
+        });
+        let meter = self.rows[at].checkpointed(record, open, spent);
+        if meter.metered() && self.last_turn.get(&at) != Some(&meter) {
+            self.rows[at].metered(&meter);
+            self.last_turn.insert(at, meter);
+        }
     }
 
     /// A terminal of the attempt in flight, read only for that attempt: a
@@ -241,7 +249,7 @@ impl SeatRow {
     /// One checkpoint's dated facts: what it last stated stands, its first
     /// and last stamped, its turn's number, its item and cost counted, its
     /// meter kept once, and its step, member and model listed.
-    fn checkpointed(&mut self, record: Record, open: bool, running: &mut Running) {
+    fn checkpointed(&mut self, record: Record, open: bool, spent: Option<f64>) -> Meter {
         let seq = record.seq;
         self.listed.noted(
             seq,
@@ -266,9 +274,7 @@ impl SeatRow {
             }
         }
         count_item(&mut self.items, record.step.as_deref());
-        if let Some(cost) = record.cost {
-            let spent = running.spent.unwrap_or(0.0) + cost;
-            running.spent = Some(spent);
+        if let Some(spent) = spent {
             self.spent = Some((seq, spent));
         }
         if record.session {
@@ -286,20 +292,14 @@ impl SeatRow {
             self.turn = record.turned.map(|turn| (seq, turn));
         }
         self.last = Some(Stamp { seq, at: record.at });
-        self.metered(record.meter, running);
+        record.meter
     }
 
-    /// One checkpoint's meter, each message once: a turn whose tokens are
-    /// its participant's last metered turn's is that message again
-    /// (`meter::once`).
-    fn metered(&mut self, meter: Meter, running: &mut Running) {
-        if !meter.metered() || running.last_turn.as_ref() == Some(&meter) {
-            return;
-        }
+    /// Accumulate a deduplicated metered turn onto this attempt row.
+    fn metered(&mut self, meter: &Meter) {
         let metered = self.metered.take();
         self.metered = Some(Box::new(
-            metered.map_or_else(|| meter.clone(), |metered| metered.and(&meter)),
+            metered.map_or_else(|| meter.clone(), |metered| metered.and(meter)),
         ));
-        running.last_turn = Some(meter);
     }
 }

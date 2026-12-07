@@ -14,12 +14,14 @@
 //! has started is that row alone. A member its effect's last start
 //! carries (decision 0093) is concluded as carried, by the verdict an
 //! earlier attempt settled, and names that attempt as the view does. What
-//! a participant takes from its last record is taken by seq. Its cost and
-//! its turns' tokens are read in journal order across its rows, however
-//! its attempts' records interleave: the writer keeps each participant's
-//! running cost and last metered turn beside its rows, so a row holds the
-//! cost summed through its last priced record and its turns' tokens, each
-//! message once. A request's own row also keeps its effect's accounting,
+//! a participant takes from its last record is taken by seq. Its cost is
+//! summed in journal order across its rows, however its attempts' records
+//! interleave, while each attempt deduplicates its own repeated turns
+//! (`meter::once`), matching sites and `seat_costs`: the writer keeps each
+//! participant's running cost and each row's last metered turn beside its
+//! rows, so a row holds the cost summed through its last priced record and
+//! its own attempt's turns' tokens, each message once. A request's own row
+//! also keeps its effect's accounting,
 //! what `brokkr stats costs` reads ([`costs`]; decision 0089 slice 3).
 
 use std::collections::BTreeMap;
@@ -213,8 +215,7 @@ pub struct SeatRow {
     /// Its participant's reported costs, every attempt's, summed in
     /// journal order through this row's last priced record.
     spent: Last<f64>,
-    /// Its turns' tokens summed, each message once by its participant's
-    /// turns in journal order.
+    /// Its turns' tokens summed, each message once within this attempt row.
     metered: Option<Box<Meter>>,
     session: Last<Box<Session>>,
     transcript: Last<Transcript>,
@@ -232,15 +233,6 @@ pub struct SeatRow {
     /// Whether it is of the attempt the run's last start opened, while no
     /// terminal naming that start's effect and attempt has followed it.
     live: bool,
-}
-
-/// What a participant has stated so far, across its rows in journal
-/// order: its reported costs summed, and the tokens of its last metered
-/// turn, which a turn repeating its message carries again.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Running {
-    spent: Option<f64>,
-    last_turn: Option<Meter>,
 }
 
 /// A request occurrence: the effect it asked for, the seat it hired, the
@@ -278,8 +270,11 @@ pub(crate) struct Seats {
     /// Each site's row, by the start that opened it and its member: what a
     /// session record a later site moves the flag off names.
     site_starts: BTreeMap<(u64, Member), usize>,
-    /// Each participant's running state, by its effect and member.
-    running: BTreeMap<(String, Member), Running>,
+    /// Each participant's reported costs summed in journal order, by its effect and member.
+    spent: BTreeMap<(String, Member), f64>,
+    /// Each attempt row's last metered turn, by row index, so repeated turns
+    /// deduplicate per attempt (`meter::once`) rather than across attempts.
+    last_turn: BTreeMap<usize, Meter>,
     /// Every start so far, by its effect and attempt: what a source's ordinal counts.
     begun: Vec<(Option<String>, Option<String>)>,
     /// Each record of an effect not yet asked, by the effect, in journal

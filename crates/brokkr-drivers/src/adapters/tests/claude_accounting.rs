@@ -2,7 +2,12 @@
 //! bounded per-model `modelUsage` folding, `--resume` delta accounting against
 //! `cost-state`, multi-result resumed sessions, and fail-closed hardening.
 
+use std::collections::BTreeMap;
+
 use super::super::claude_fold::Source::Claude;
+use super::super::claude_fold::{
+    cost_deltas_exceed_own, diff_cost, format_model_usage, RawModelUsage,
+};
 use super::super::*;
 use super::claude_usage::home_with;
 #[cfg(unix)]
@@ -31,6 +36,22 @@ fn cost_state(session: &str, total_cost_usd: f64, model_usage: Value) -> String 
         "type": "cost-state",
         "sessionId": session,
         "totalCostUSD": total_cost_usd,
+        "modelUsage": model_usage
+    })
+    .to_string()
+}
+
+fn cost_state_with_unknown(
+    session: &str,
+    total_cost_usd: f64,
+    unknown: Value,
+    model_usage: Value,
+) -> String {
+    json!({
+        "type": "cost-state",
+        "sessionId": session,
+        "totalCostUSD": total_cost_usd,
+        "hasUnknownModelCost": unknown,
         "modelUsage": model_usage
     })
     .to_string()
@@ -448,16 +469,14 @@ fn cache_write_tiers_drop_on_multi_result_u64_overflow() {
 
 #[test]
 fn model_usage_merges_aliases_breaks_ties_and_handles_hostile_and_empty_inputs() {
-    // Alias merging (`m` + `m[1m]`), infinite-sum cost guard, omitted/negative
-    // costUSD, non-object entry skipped on cold launch, and invalid key forms.
+    // Alias merging (`m` + `m[1m]`), omitted/negative costUSD, non-object
+    // entry skipped on cold launch, and invalid key forms.
     let overlong = "a".repeat(81);
     let cold = json!({
         "type": "result",
         "modelUsage": {
             "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 5},
             "claude-opus-5-5[1m]": {"inputTokens": 20, "outputTokens": 15, "costUSD": 0.5},
-            "overflow-m": {"inputTokens": 1, "costUSD": 1.0e308},
-            "overflow-m[1m]": {"inputTokens": 1, "costUSD": 1.0e308},
             "neg-cost": {"inputTokens": 1, "costUSD": -0.1},
             "not-obj": "oops",
             "": model_entry(1, 1, 0, 0, 0.1),
@@ -471,12 +490,10 @@ fn model_usage_merges_aliases_breaks_ties_and_handles_hostile_and_empty_inputs()
     let mut fold = ClaudeFold::default();
     let meta = fold_events(&mut fold, &[cold]);
     let mu = meta["model_usage"].as_object().unwrap();
-    assert_eq!(mu.len(), 2);
+    assert_eq!(mu.len(), 1);
     assert_eq!(mu["claude-opus-5-5"]["input_tokens"], 30);
     assert_eq!(mu["claude-opus-5-5"]["output_tokens"], 20);
     assert_close(&mu["claude-opus-5-5"]["cost_usd"], 0.5);
-    assert_eq!(mu["overflow-m"]["input_tokens"], 2);
-    assert!(mu["overflow-m"].get("cost_usd").is_none());
 
     // Zero-only modelUsage yields no model_usage field.
     let mut fold = ClaudeFold::default();
@@ -980,8 +997,8 @@ fn partial_cost_state_baseline_refuses_unlisted_nonzero_model_and_excess_delta_c
     assert_close(&meta["total_cost_usd"], 2.60);
     assert!(meta.get("model_usage").is_none());
 
-    // 2. Partial cost-state with a null core field (costUSD: null) rejects any
-    // unlisted nonzero model, while ignoring an unlisted zero-only model.
+    // 2. Partial cost-state with a null core field (costUSD: null) rejects ANY
+    // unlisted model (including an all-zero model) fail-closed.
     let null_cost_base = home_with(
         id,
         &[cost_state(
@@ -1012,8 +1029,7 @@ fn partial_cost_state_baseline_refuses_unlisted_nonzero_model_and_excess_delta_c
     });
     let mut fold = ClaudeFold::rejoining(null_cost_base.path(), Some(id));
     let meta = fold_events(&mut fold, &[v2_zero_unlisted]);
-    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 10);
-    assert!(meta["model_usage"].get("claude-haiku-4-5").is_none());
+    assert!(meta.get("model_usage").is_none());
 
     // 3. Even against a complete baseline, if per-model delta cost exceeds the
     // visit's own total_cost_usd delta, fail closed on model_usage.
@@ -1271,4 +1287,179 @@ fn resumed_unnormalizable_model_key_fails_closed_on_model_usage() {
         120
     );
     assert!(cold_meta["model_usage"].get("claude haiku").is_none());
+}
+
+#[test]
+fn incomplete_baseline_fails_closed_on_unlisted_all_zero_model_while_complete_drops_it() {
+    let id = "abababab-1212-3434-5656-787878787878";
+    let result_with_zero_haiku = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(12, 120, 1_000, 0, 1.20),
+            "claude-haiku-4-5": model_entry(0, 0, 0, 0, 0.0)
+        }
+    });
+
+    let opus_base = json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)});
+
+    // Incomplete baseline (`hasUnknownModelCost: true`): even an unlisted
+    // all-zero model must fail closed on `model_usage`, retaining the verified
+    // `total_cost_usd` delta.
+    let incomplete_state = cost_state_with_unknown(id, 1.00, json!(true), opus_base.clone());
+    let home = home_with(id, &[incomplete_state]);
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result_with_zero_haiku));
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // Complete baseline (`hasUnknownModelCost: false` and reconciled cost sum):
+    // an unlisted all-zero model drops harmlessly while the listed delta stays.
+    let complete_state = cost_state_with_unknown(id, 1.00, json!(false), opus_base);
+    let home = home_with(id, &[complete_state]);
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[result_with_zero_haiku]);
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 20);
+    assert_close(&meta["model_usage"]["claude-opus-5-5"]["cost_usd"], 0.20);
+    assert!(meta["model_usage"].get("claude-haiku-4-5").is_none());
+}
+
+#[test]
+fn alias_cost_and_token_overflow_fail_closed_across_resumed_and_cold_folds() {
+    let id = "cdcdcdcd-1212-3434-5656-787878787878";
+
+    // 1. Resumed alias cost overflow (`1e308` + `1e308` = inf in baseline and
+    // result) must omit `model_usage` fail-closed while retaining `total_cost_usd`.
+    let overflow_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({
+                "claude-opus-5-5": model_entry(10, 100, 0, 0, 1.0e308),
+                "claude-opus-5-5[1m]": model_entry(10, 100, 0, 0, 1.0e308)
+            }),
+        )],
+    );
+    let overflow_result = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(10, 101, 0, 0, 1.0e308),
+            "claude-opus-5-5[1m]": model_entry(10, 101, 0, 0, 1.0e308)
+        }
+    });
+    let mut resumed = ClaudeFold::rejoining(overflow_base.path(), Some(id));
+    let meta = fold_events(&mut resumed, std::slice::from_ref(&overflow_result));
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // 2. Cold alias cost overflow must omit `model_usage` fail-closed rather
+    // than publishing partial tokens with cost silently dropped.
+    let mut cold = ClaudeFold::default();
+    let meta = fold_events(&mut cold, &[overflow_result]);
+    assert_close(&meta["total_cost_usd"], 1.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // 3. Resumed and cold alias `u64::MAX` token overflow must fail closed.
+    let tok_overflow_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({
+                "claude-opus-5-5": model_entry(u64::MAX, 10, 0, 0, 0.50),
+                "claude-opus-5-5[1m]": model_entry(1, 10, 0, 0, 0.50)
+            }),
+        )],
+    );
+    let tok_overflow_result = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(u64::MAX, 11, 0, 0, 0.65),
+            "claude-opus-5-5[1m]": model_entry(1, 11, 0, 0, 0.65)
+        }
+    });
+    let mut resumed = ClaudeFold::rejoining(tok_overflow_base.path(), Some(id));
+    let meta = fold_events(&mut resumed, std::slice::from_ref(&tok_overflow_result));
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+
+    let mut cold = ClaudeFold::default();
+    let meta = fold_events(&mut cold, &[tok_overflow_result]);
+    assert_close(&meta["total_cost_usd"], 1.30);
+    assert!(meta.get("model_usage").is_none());
+
+    // 4. Distinct models whose baseline costs sum to `+inf` mark the baseline
+    // incomplete so an unlisted model fails closed.
+    let inf_sum_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({
+                "claude-opus-5-5": model_entry(1, 1, 0, 0, 1.0e308),
+                "claude-sonnet-4-5": model_entry(1, 1, 0, 0, 1.0e308)
+            }),
+        )],
+    );
+    let mut resumed = ClaudeFold::rejoining(inf_sum_base.path(), Some(id));
+    let meta = fold_events(
+        &mut resumed,
+        &[json!({
+            "type": "result",
+            "total_cost_usd": 1.30,
+            "modelUsage": {
+                "claude-opus-5-5": model_entry(1, 1, 0, 0, 1.0e308),
+                "claude-sonnet-4-5": model_entry(1, 1, 0, 0, 1.0e308),
+                "claude-haiku-4-5": model_entry(1, 1, 0, 0, 0.10)
+            }
+        })],
+    );
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert!(meta.get("model_usage").is_none());
+}
+
+#[test]
+fn non_finite_cost_guards_fail_closed_in_diff_cost_reconciliation_and_format() {
+    assert_eq!(diff_cost(f64::INFINITY, Some(f64::INFINITY)), None);
+    assert_eq!(diff_cost(f64::NAN, Some(0.0)), None);
+    assert_eq!(diff_cost(-0.1, Some(0.0)), None);
+    assert_eq!(diff_cost(1.0, Some(f64::INFINITY)), None);
+    assert_eq!(diff_cost(1.0, Some(f64::NAN)), None);
+    assert_eq!(diff_cost(1.0e308, Some(-1.0e308)), None);
+    assert_eq!(diff_cost(0.0, None), Some(0.0));
+    assert_eq!(diff_cost(0.5, None), None);
+    assert_eq!(diff_cost(1.5, Some(1.0)), Some(0.5));
+
+    let entry = |cost_usd: f64| RawModelUsage {
+        output: 10,
+        cost_usd,
+        ..RawModelUsage::default()
+    };
+    let one = |cost_usd: f64| BTreeMap::from([("m".to_string(), entry(cost_usd))]);
+
+    assert!(cost_deltas_exceed_own(1.3, 1.0, &one(f64::NAN)));
+    assert!(cost_deltas_exceed_own(1.3, 1.0, &one(f64::INFINITY)));
+    assert!(cost_deltas_exceed_own(f64::NAN, 1.0, &one(0.1)));
+    assert!(cost_deltas_exceed_own(1.3, f64::INFINITY, &one(0.1)));
+    assert!(cost_deltas_exceed_own(f64::MAX, 0.0, &one(0.1)));
+    let inf_sum = BTreeMap::from([
+        ("a".to_string(), entry(1.0e308)),
+        ("b".to_string(), entry(1.0e308)),
+    ]);
+    assert!(cost_deltas_exceed_own(1.3, 1.0, &inf_sum));
+    assert!(!cost_deltas_exceed_own(1.3, 1.0, &one(0.2)));
+    assert!(cost_deltas_exceed_own(1.3, 1.0, &one(0.5)));
+
+    // `format_model_usage` rejects the whole map on non-finite or negative cost.
+    for bad in [f64::NAN, f64::INFINITY, -0.1] {
+        let map = BTreeMap::from([
+            ("good".to_string(), entry(0.2)),
+            ("bad".to_string(), entry(bad)),
+        ]);
+        assert!(format_model_usage(map).is_none());
+    }
 }
