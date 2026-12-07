@@ -355,3 +355,332 @@ fn a_library_outside_the_run_tree_refuses_the_start_with_patch_unbound() {
     );
     assert!(!said.contains("do not hash"), "{said}");
 }
+
+/// Second model's overlay on the same `spark-glm` route for per-model R4/R5
+/// tests (#1588): same measured route, distinct model id and byte content.
+const OVERLAY_B: &[u8] = concat!(
+    "- id: llm-pi-ai\n",
+    "  config:\n",
+    "    providers:\n",
+    "      spark-glm:\n",
+    "        displayName: DGX Spark vLLM (GLM Pro)\n",
+    "        apiKeyEnv: SPARK_API_KEY\n",
+    "        api: openai-completions\n",
+    "        baseURL: http://host:8888/v1\n",
+    "        models:\n",
+    "          - id: GLM-5.4-Pro\n",
+    "            contextWindow: 131072\n",
+    "            maxTokens: 16384\n",
+)
+.as_bytes();
+
+const MODEL_A: &str = "GLM-5.3-Flash-EXL3";
+const MODEL_B: &str = "GLM-5.4-Pro";
+
+fn per_model_adapter(overlay_a: (&str, &[u8]), overlay_b: (&str, &[u8])) -> Value {
+    let mut base = adapter();
+    base["models"] = json!({
+        "model-a": format!("spark-glm/{MODEL_A}"),
+        "model-b": format!("spark-glm/{MODEL_B}"),
+    });
+    base["routes"]["spark-glm"] = json!({
+        "egress": "local",
+        "overlays": {
+            MODEL_A: {"file": overlay_a.0, "sha256": sha256_bytes(overlay_a.1)},
+            MODEL_B: {"file": overlay_b.0, "sha256": sha256_bytes(overlay_b.1)},
+        },
+    });
+    base
+}
+
+fn seat_ref(result: &str, agent: &str) -> Value {
+    json!({
+        "results": [result],
+        "agent": agent,
+        "limits": {"max_attempts": 1, "timeout_seconds": 10},
+    })
+}
+
+fn per_model_tree(root: &Path, dsh: Value, work_agent: &str, review_agent: &str) -> PathBuf {
+    write(&root.join("adapters/overlays/model_a.yml"), OVERLAY);
+    write(&root.join("adapters/overlays/model_b.yml"), OVERLAY_B);
+    write(&root.join("agents/charters/tester.md"), b"# tester\n");
+    for (name, alias) in [("tester-a", "model-a"), ("tester-b", "model-b")] {
+        let spec = json!({
+            "description": format!("tester for {alias}"),
+            "charter": "charters/tester.md",
+            "models": [alias],
+            "efforts": {},
+            "limits": {"max_attempts": 1, "timeout_seconds": 10},
+        });
+        write(
+            &root.join(format!("agents/{name}.json")),
+            &serde_json::to_vec(&spec).unwrap(),
+        );
+    }
+    write(
+        &root.join("adapters/dsh.json"),
+        &serde_json::to_vec(&dsh).unwrap(),
+    );
+    let recipe = root.join("recipe");
+    write(
+        &recipe.join("policy.json"),
+        &serde_json::to_vec(&policy()).unwrap(),
+    );
+    let manifest = json!({
+        "name": "route",
+        "policy": "policy.json",
+        "seats": {
+            "work": seat_ref("complete", work_agent),
+            "review": seat_ref("clean", review_agent),
+        },
+    });
+    write(
+        &recipe.join("bundle.json"),
+        &serde_json::to_vec(&manifest).unwrap(),
+    );
+    recipe
+}
+
+/// Wrapper around the real `brokkr` binary pointing `BROKKR_DSH_BIN` at a
+/// fake `dsh` script, isolating `HOME` and `DSH_HOME`.
+fn wrapped_real_driver(root: &Path, dsh_script: &str) -> PathBuf {
+    let dsh = root.join("fake/dsh");
+    write(&dsh, dsh_script.as_bytes());
+    make_executable(&dsh);
+    let home = root.join("fake/home");
+    std::fs::create_dir_all(&home).unwrap();
+    let wrapper = root.join("fake/brokkr");
+    let body = format!(
+        "#!/bin/sh\n\
+         unset DSH_HOME\n\
+         export HOME={home} BROKKR_DSH_BIN={dsh}\n\
+         exec {brokkr} \"$@\"\n",
+        home = shell_quote(&home),
+        dsh = shell_quote(&dsh),
+        brokkr = shell_quote(Path::new(crate::built::bare_path())),
+    );
+    write(&wrapper, body.as_bytes());
+    make_executable(&wrapper);
+    wrapper
+}
+
+#[test]
+fn two_models_on_one_route_start_through_the_driver_with_their_own_overlay_bytes() {
+    if !own_engine("two_models_on_one_route_start_through_the_driver_with_their_own_overlay_bytes")
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    let captured_a = root.join("captured_a.yml");
+    let captured_b = root.join("captured_b.yml");
+    let fake_dsh = format!(
+        "#!/bin/sh\n\
+         case \"$1\" in --version|-V|-v) printf '0.2.1-rc.2\\n'; exit 0 ;; esac\n\
+         patch_file=\n\
+         prev=\n\
+         last=\n\
+         for a in \"$@\"; do\n\
+           if [ \"$prev\" = --patch ]; then patch_file=\"$a\"; fi\n\
+           prev=\"$a\"\n\
+           last=\"$a\"\n\
+         done\n\
+         result_file=$(printf '%s\\n' \"$last\" | grep -oE '/[^[:space:]]+/\\.forge/results/[^[:space:]]+\\.json' | head -n 1)\n\
+         if grep -q 'model: {MODEL_A}' \"$patch_file\"; then\n\
+           cp \"$patch_file\" {captured_a}\n\
+           printf '{{\"result\":\"complete\",\"notes\":\"model a\"}}' > \"$result_file\"\n\
+         elif grep -q 'model: {MODEL_B}' \"$patch_file\"; then\n\
+           cp \"$patch_file\" {captured_b}\n\
+           printf '{{\"result\":\"clean\",\"notes\":\"model b\"}}' > \"$result_file\"\n\
+         else\n\
+           exit 9\n\
+         fi\n",
+        captured_a = shell_quote(&captured_a),
+        captured_b = shell_quote(&captured_b),
+    );
+    let wrapper = wrapped_real_driver(&root, &fake_dsh);
+    let adapter = per_model_adapter(
+        ("overlays/model_a.yml", OVERLAY),
+        ("overlays/model_b.yml", OVERLAY_B),
+    );
+    let recipe = per_model_tree(&root, adapter, "tester-a", "tester-b");
+    let bundle = compile(&root, &recipe, wrapper.to_str().unwrap());
+    let events = run(&root, bundle);
+    let succeeded = events
+        .iter()
+        .filter(|e| e.event_type == brokkr_core::envelope::EventType::EffectSucceeded)
+        .count();
+    assert_eq!(
+        succeeded,
+        2,
+        "both per-model seats must start and succeed; last failure: {}",
+        failure(&events)
+    );
+
+    let bytes_a = std::fs::read_to_string(&captured_a).expect("seat A staged patch");
+    let bytes_b = std::fs::read_to_string(&captured_b).expect("seat B staged patch");
+    let overlay_a_text = std::str::from_utf8(OVERLAY).unwrap();
+    let overlay_b_text = std::str::from_utf8(OVERLAY_B).unwrap();
+    assert!(
+        bytes_a.contains(overlay_a_text),
+        "seat A's staged --patch must carry model A's overlay:\n{bytes_a}"
+    );
+    assert!(
+        !bytes_a.contains(MODEL_B) && !bytes_a.contains("131072"),
+        "seat A's staged --patch must not carry model B's overlay:\n{bytes_a}"
+    );
+    assert!(
+        bytes_b.contains(overlay_b_text),
+        "seat B's staged --patch must carry model B's overlay:\n{bytes_b}"
+    );
+    assert!(
+        !bytes_b.contains(MODEL_A) && !bytes_b.contains("200000"),
+        "seat B's staged --patch must not carry model A's overlay:\n{bytes_b}"
+    );
+}
+
+#[test]
+fn swapped_per_model_overlay_entries_refuse_both_seats_with_unpinned_model() {
+    if !own_engine("swapped_per_model_overlay_entries_refuse_both_seats_with_unpinned_model") {
+        return;
+    }
+    for (label, work_agent) in [("seat-a", "tester-a"), ("seat-b", "tester-b")] {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let started = root.join("dsh_started");
+        let fake_dsh = format!(
+            "#!/bin/sh\n\
+             touch {started}\n\
+             exit 0\n",
+            started = shell_quote(&started),
+        );
+        let wrapper = wrapped_real_driver(&root, &fake_dsh);
+        // Swapped: MODEL_A points to model_b.yml and MODEL_B points to model_a.yml.
+        let swapped = per_model_adapter(
+            ("overlays/model_b.yml", OVERLAY_B),
+            ("overlays/model_a.yml", OVERLAY),
+        );
+        let recipe = per_model_tree(&root, swapped, work_agent, work_agent);
+        let bundle = compile(&root, &recipe, wrapper.to_str().unwrap());
+        let said = failure(&run(&root, bundle));
+        assert!(
+            said.contains("the route names a model the seat did not pin"),
+            "{label}: expected driver UnpinnedModel refusal, got: {said}"
+        );
+        assert!(
+            !started.exists(),
+            "{label}: swapped overlay must refuse before launching dsh"
+        );
+    }
+}
+
+#[test]
+fn per_model_overlay_pin_behavior_and_unrelated_recipe_identity() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    let adapter = per_model_adapter(
+        ("overlays/model_a.yml", OVERLAY),
+        ("overlays/model_b.yml", OVERLAY_B),
+    );
+    let recipe_a = per_model_tree(&root, adapter, "tester-a", "tester-a");
+
+    // An unrelated recipe hiring a model on `claude` (no model on `dsh`).
+    let claude =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/claude.json"))
+            .unwrap();
+    write(&root.join("adapters/claude.json"), &claude);
+    write(
+        &root.join("agents/unrelated-agent.json"),
+        &serde_json::to_vec(&json!({
+            "description": "unrelated claude agent",
+            "charter": "charters/tester.md",
+            "models": ["sonnet"],
+            "efforts": {"sonnet": "medium"},
+            "limits": {"max_attempts": 1, "timeout_seconds": 5},
+        }))
+        .unwrap(),
+    );
+    let unrelated = root.join("unrelated");
+    write(
+        &unrelated.join("policy.json"),
+        &serde_json::to_vec(&policy()).unwrap(),
+    );
+    write(
+        &unrelated.join("bundle.json"),
+        &serde_json::to_vec(&json!({
+            "name": "unrelated",
+            "policy": "policy.json",
+            "seats": {
+                "work": seat_ref("complete", "unrelated-agent"),
+                "review": seat_ref("clean", "unrelated-agent"),
+            },
+        }))
+        .unwrap(),
+    );
+
+    let compile_digest = |recipe: &Path| {
+        Bundle::compile_with_realm(
+            recipe,
+            &root.join("agents"),
+            &root.join("adapters"),
+            None,
+            None,
+            Boundary::Namespace,
+        )
+        .map(|b| b.manifest_digest().to_string())
+    };
+
+    let base_a = compile_digest(&recipe_a).expect("initial compile of recipe hiring model A");
+    let base_unrelated = compile_digest(&unrelated).expect("initial compile of unrelated recipe");
+
+    // Changing model B's file without updating dsh.json refuses at adapter load.
+    let overlay_b_v2 = std::str::from_utf8(OVERLAY_B)
+        .unwrap()
+        .replace("16384", "8192")
+        .into_bytes();
+    write(&root.join("adapters/overlays/model_b.yml"), &overlay_b_v2);
+    assert!(
+        compile_digest(&recipe_a).is_err(),
+        "stale sha256 on sibling entry refuses adapter load"
+    );
+
+    // Updating dsh.json with model B's new sha256 moves adapter.digest -> moves
+    // recipe_a's manifest digest, while the unrelated recipe keeps its identity.
+    let updated_b = per_model_adapter(
+        ("overlays/model_a.yml", OVERLAY),
+        ("overlays/model_b.yml", overlay_b_v2.as_slice()),
+    );
+    write(
+        &root.join("adapters/dsh.json"),
+        &serde_json::to_vec(&updated_b).unwrap(),
+    );
+    let after_b = compile_digest(&recipe_a).expect("compiles after updating model B sha256");
+    assert_ne!(
+        after_b, base_a,
+        "adapter_digest hashes the consulted dsh.json file, so updating a sibling entry's sha256 moves it"
+    );
+    assert_eq!(
+        compile_digest(&unrelated).unwrap(),
+        base_unrelated,
+        "a recipe hiring no model on the route keeps its identity when dsh.json changes"
+    );
+
+    // Changing model A's own overlay + sha256 moves recipe_a's digest too.
+    let overlay_a_v2 = std::str::from_utf8(OVERLAY)
+        .unwrap()
+        .replace("32768", "16384")
+        .into_bytes();
+    write(&root.join("adapters/overlays/model_a.yml"), &overlay_a_v2);
+    let updated_a = per_model_adapter(
+        ("overlays/model_a.yml", overlay_a_v2.as_slice()),
+        ("overlays/model_b.yml", overlay_b_v2.as_slice()),
+    );
+    write(
+        &root.join("adapters/dsh.json"),
+        &serde_json::to_vec(&updated_a).unwrap(),
+    );
+    let after_a = compile_digest(&recipe_a).expect("compiles after updating model A sha256");
+    assert_ne!(after_a, after_b);
+    assert_eq!(compile_digest(&unrelated).unwrap(), base_unrelated);
+}

@@ -29,6 +29,18 @@ Changes merged since v0.17.0 that the next release's notes carry.
   top-level `selection` list flags if the wrapper accepts them). Search-query
   journaling is slice 2 and is not part of this change.
 
+- **Per-model route overlays on an adapter route** (#1588): a `dsh` adapter's
+  route object may now declare per-model `overlays` keyed by plain model id
+  (the concrete pin after the route's leading segment) beside `egress`, as an
+  alternative to the single route-wide `overlay`. Each model on the route
+  composes its own `--patch` bound to its own SHA-256 digest while keeping the
+  measured route name unchanged. Load refuses declaring both `overlay` and
+  `overlays`, non-object or empty `overlays`, non-plain model keys (in fixed
+  words without echoing the key), and any entry failing the single-overlay
+  checks. Catalogue aliases on an `overlays` route with no entry still load,
+  while hiring one anywhere in a seat's model chain refuses at composition,
+  naming the adapter, route and model.
+
 ## Changed
 
 - **Plaintext `postgres://` is restricted to local and private hosts** (#1516,

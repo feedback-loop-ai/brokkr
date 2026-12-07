@@ -474,7 +474,7 @@ pub(super) struct Settled {
     pub(super) trust_tier: TrustTier,
     pub(super) egress: EgressClass,
     pub(super) routes: BTreeMap<String, EgressClass>,
-    pub(super) route_overlays: BTreeMap<String, crate::agents::DeclaredRouteOverlay>,
+    pub(super) route_overlays: BTreeMap<String, crate::agents::RouteOverlays>,
     pub(super) harness_auth: Vec<String>,
     pub(super) effort_flag: Option<String>,
     pub(super) digest: String,

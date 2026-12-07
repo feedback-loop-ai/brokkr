@@ -152,3 +152,45 @@ fn a_declared_binding_refuses_an_absolute_or_traversing_value() {
         );
     }
 }
+
+#[test]
+fn two_per_model_overlays_bind_each_entry_to_its_own_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("adapters/overlays")).unwrap();
+    let text_a = "provider:
+  model: glm-5.4
+";
+    let text_b = "provider:
+  model: qwen3.8-max
+";
+    std::fs::write(dir.path().join("adapters/overlays/glm.yml"), text_a).unwrap();
+    std::fs::write(dir.path().join("adapters/overlays/qwen.yml"), text_b).unwrap();
+    let declared_a = declared(dir.path(), "adapters/overlays/glm.yml", text_a);
+    let declared_b = declared(dir.path(), "adapters/overlays/qwen.yml", text_b);
+    assert_ne!(declared_a.sha256, declared_b.sha256);
+
+    let bundle = bundle(dir.path(), single_body(vec!["missing-driver".into()]));
+    let cmd_a = vec![
+        "--patch".to_string(),
+        "adapters/overlays/glm.yml".to_string(),
+    ];
+    let cmd_b = vec![
+        "--patch".to_string(),
+        "adapters/overlays/qwen.yml".to_string(),
+    ];
+
+    let bound_a = super::route_overlay_binding(&bundle, &cmd_a, dir.path(), Some(&declared_a))
+        .expect("model A's overlay binds");
+    assert_eq!(bound_a.value, "adapters/overlays/glm.yml");
+    assert_eq!(bound_a.digest, declared_a.sha256);
+
+    let bound_b = super::route_overlay_binding(&bundle, &cmd_b, dir.path(), Some(&declared_b))
+        .expect("model B's overlay binds");
+    assert_eq!(bound_b.value, "adapters/overlays/qwen.yml");
+    assert_eq!(bound_b.digest, declared_b.sha256);
+
+    assert!(
+        super::route_overlay_binding(&bundle, &cmd_a, dir.path(), Some(&declared_b)).is_none(),
+        "model A's --patch never binds against model B's declaration"
+    );
+}

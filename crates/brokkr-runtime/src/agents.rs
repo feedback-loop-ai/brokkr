@@ -65,7 +65,7 @@ pub use load::{resolve_route, valid_name, Adapters, Library, LibraryError, NAME_
 pub(crate) use mcp::Uncarried;
 pub use mcp::{McpAxis, McpError, McpHands, McpHost, McpInvocation, McpIsolation, McpMeasurement};
 pub use mcp::{McpRefusal, McpShape, McpSupport, McpUnmeasured};
-pub(crate) use route::{is_patch_pair, DeclaredRouteOverlay};
+pub(crate) use route::{is_patch_pair, DeclaredRouteOverlay, RouteOverlayLookup, RouteOverlays};
 pub(crate) use route_credential::RouteCredential;
 
 /// What this machine knows about a provider. Absent entries are

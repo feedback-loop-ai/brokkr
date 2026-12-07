@@ -18,9 +18,9 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 use super::{
-    mcp::McpContext, Adapter, Agent, DeclaredRouteOverlay, EgressClass, HarnessHands, LocalTools,
-    McpRefusal, McpSupport, ResultDoor, ResumeAssessment, ResumeEvidence, ResumeIdentity,
-    ResumeShape, ResumeStatus, Sandbox, ToolPermissions, TrustTier,
+    mcp::McpContext, Adapter, Agent, EgressClass, HarnessHands, LocalTools, McpRefusal, McpSupport,
+    ResultDoor, ResumeAssessment, ResumeEvidence, ResumeIdentity, ResumeShape, ResumeStatus,
+    RouteOverlayLookup, RouteOverlays, Sandbox, ToolPermissions, TrustTier,
 };
 use crate::bundle::Limits;
 
@@ -616,7 +616,7 @@ pub struct Adapters {
     /// Decision 0056's 2026-09-14 note as amended by #1052 ask 2:
     /// provider → route name → the overlay that route declares, kept
     /// beside the adapter so its public shape and egress readers do not move.
-    route_overlays: BTreeMap<String, BTreeMap<String, DeclaredRouteOverlay>>,
+    route_overlays: BTreeMap<String, BTreeMap<String, RouteOverlays>>,
 }
 
 impl Adapters {
@@ -672,14 +672,16 @@ impl Adapters {
     /// `None` where the route declares none or no adapter serves the
     /// model. The route is decision 0036 ruling 2's split, through the
     /// same `resolve_route` every egress reader uses.
-    pub(crate) fn route_overlay(
-        &self,
+    pub(crate) fn route_overlay_lookup<'o, 'c>(
+        &'o self,
         provider: &str,
-        concrete: &str,
-    ) -> Option<&DeclaredRouteOverlay> {
-        let adapter = self.adapters.get(provider)?;
-        let (route, _) = resolve_route(adapter, concrete);
-        route.and_then(|route| self.route_overlays.get(provider)?.get(route))
+        concrete: &'c str,
+    ) -> RouteOverlayLookup<'o, 'c> {
+        self.adapters
+            .get(provider)
+            .map_or(RouteOverlayLookup::None, |adapter| {
+                super::route::lookup_in(adapter, self.route_overlays.get(provider), concrete)
+            })
     }
 
     /// One provider's adapter by name. `None` for a driver no adapter
@@ -703,7 +705,7 @@ impl Adapters {
 fn parse_adapter(
     name: &str,
     path: &Path,
-) -> Result<(Adapter, BTreeMap<String, DeclaredRouteOverlay>), LibraryError> {
+) -> Result<(Adapter, BTreeMap<String, RouteOverlays>), LibraryError> {
     let what = models::described(name, path);
     if !valid_name(name) {
         return invalid(format!("{what}: the file name must match {NAME_GRAMMAR}"));
@@ -720,7 +722,7 @@ fn adapter_from(
     path: &Path,
     what: &str,
     bytes: &[u8],
-) -> Result<(Adapter, BTreeMap<String, DeclaredRouteOverlay>), LibraryError> {
+) -> Result<(Adapter, BTreeMap<String, RouteOverlays>), LibraryError> {
     let (source, strict_problem) = json_of(bytes, path)?;
     let map = object(&source, what)?;
     only_keys(map, &adapter::ADAPTER_KEYS, what)?;
