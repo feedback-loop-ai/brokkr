@@ -45,7 +45,7 @@ mod fs_log;
 #[cfg(unix)]
 mod fs_openat;
 #[cfg(unix)]
-pub(crate) use fs_openat::O_NONBLOCK;
+pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
 mod projection_ops;
 mod sqlite;

@@ -679,29 +679,21 @@ fn a_missing_snapshot_is_refused_by_name() {
     assert_absent(&destination);
 }
 
-/// The errno a self-referential symlink answers: `ELOOP`, 40 on Linux and
-/// 62 on macOS (decision 0063's two hosts). `ErrorKind::FilesystemLoop` is
-/// unstable on this toolchain, so the number is stated and the test pins
-/// the cause by its errno rather than its libc- and locale-dependent text.
-#[cfg(unix)]
-const ELOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
-
 #[cfg(unix)]
 #[test]
-fn an_unreadable_inventory_is_refused_by_name() {
+fn a_symlinked_inventory_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let (_, backup) = completed(dir.path());
     let inventory = backup.to.join(INVENTORY_FILE);
     std::fs::remove_file(&inventory).unwrap();
-    // A link to itself: present, and never openable.
+    // A link to itself: refused before following by O_NOFOLLOW.
     std::os::unix::fs::symlink(INVENTORY_FILE, &inventory).unwrap();
     let destination = absent_destination(dir.path());
     let refused = restore(&backup.to, &destination).unwrap_err();
-    let BackupError::UnreadableInventory { path, source } = refused else {
-        panic!("an unreadable inventory is refused by name: {refused:?}");
+    let BackupError::SymlinkNotAllowed(path) = refused else {
+        panic!("a symlinked inventory is refused by name: {refused:?}");
     };
     assert_eq!(path, inventory);
-    assert_eq!(source.raw_os_error(), Some(ELOOP), "{source}");
     assert_absent(&destination);
 }
 
@@ -1302,6 +1294,15 @@ fn snapshot_refusals() -> Vec<(BackupError, String)> {
             "the backup has no journal.db at '/a/backup/journal.db': a backup without its \
              snapshot is incomplete"
                 .to_string(),
+        ),
+        (
+            BackupError::SymlinkNotAllowed(backup.join(SNAPSHOT_FILE)),
+            "refused: '/a/backup/journal.db' is a symbolic link; backups must hold regular files"
+                .to_string(),
+        ),
+        (
+            BackupError::NotRegularFile(backup.join(SNAPSHOT_FILE)),
+            "refused: '/a/backup/journal.db' is not a regular file".to_string(),
         ),
         (
             BackupError::SizeMismatch {

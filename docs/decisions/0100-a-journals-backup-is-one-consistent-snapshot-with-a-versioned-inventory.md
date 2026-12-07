@@ -3,6 +3,7 @@
 Status: accepted — operator ruled in chat 2026-11-01, "go with recommended on #943" (https://github.com/feedback-loop-ai/brokkr/issues/431#issuecomment-6556152545)
 Date: 2026-10-26
 Built: partial (#431)
+Superseded in part by: 0141
 
 ## Context
 

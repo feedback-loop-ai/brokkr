@@ -397,3 +397,75 @@ fn malformed_and_hash_only_mismatched_anchors_refuse() {
         Err(AnchorError::Mismatch(_))
     ));
 }
+
+#[test]
+fn parse_message_accepts_known_versions_and_refuses_unknown_or_incomplete() {
+    let valid = json!({
+        "anchor": "forge.journal-anchor/v3",
+        "run_id": "run-1",
+        "seq": 4,
+        "journal_head_hash": "abc",
+    })
+    .to_string();
+    let parsed = parse_message(&valid).unwrap();
+    assert_eq!(
+        parsed,
+        AnchorMessage {
+            run_id: "run-1".into(),
+            seq: 4,
+            journal_head_hash: "abc".into(),
+        }
+    );
+
+    assert!(matches!(
+        parse_message("not-json"),
+        Err(AnchorError::Mismatch(msg)) if msg.contains("unreadable anchor message")
+    ));
+    assert!(matches!(
+        parse_message(r#"{"anchor":"forge.journal-anchor/v99","run_id":"r","seq":1,"journal_head_hash":"h"}"#),
+        Err(AnchorError::Mismatch(msg)) if msg.contains("unknown anchor version")
+    ));
+    assert!(matches!(
+        parse_message(r#"{"anchor":"forge.journal-anchor/v3","run_id":"r"}"#),
+        Err(AnchorError::Mismatch(msg)) if msg.contains("unreadable anchor message")
+    ));
+
+    let dir = repo();
+    let store = empty_store(dir.path(), "run");
+    let (seq, hash) = store.head_hash("run").unwrap();
+    let wrong_run = json!({
+        "anchor": "forge.journal-anchor/v3",
+        "run_id": "other-run",
+        "seq": seq,
+        "journal_head_hash": hash,
+    })
+    .to_string();
+    let commit = git(dir.path(), &["commit-tree", EMPTY_TREE], Some(&wrong_run)).unwrap();
+    git(dir.path(), &["update-ref", &ref_name("run"), &commit], None).unwrap();
+    assert!(matches!(
+        verify(&store, dir.path(), "run"),
+        Err(AnchorError::Mismatch(_))
+    ));
+    assert!(matches!(
+        verify(&store, dir.path(), "missing-anchor"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "missing-anchor"
+    ));
+    let wrong_seq = json!({
+        "anchor": "forge.journal-anchor/v3",
+        "run_id": "run",
+        "seq": seq + 1,
+        "journal_head_hash": hash,
+    })
+    .to_string();
+    let seq_commit = git(dir.path(), &["commit-tree", EMPTY_TREE], Some(&wrong_seq)).unwrap();
+    git(
+        dir.path(),
+        &["update-ref", &ref_name("run"), &seq_commit],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        verify(&store, dir.path(), "run"),
+        Err(AnchorError::Mismatch(_))
+    ));
+}

@@ -199,6 +199,14 @@ enum JournalCmd {
     /// the snapshot's digest, SQLite's integrity, every chain and the
     /// counts all pass. It starts nothing.
     Restore(backup::RestoreArgs),
+    /// Evaluate configurable retention over a directory of Brokkr backups,
+    /// reporting a dry-run inventory with `--dry-run` or deleting eligible
+    /// backup directories otherwise.
+    Prune(backup::PruneArgs),
+    /// Run a repeatable offline restore drill into an isolated directory,
+    /// verifying runs, manifests, retained artifacts, and bundled Git
+    /// objects/anchors, and reporting duration, size, and recovery point.
+    RestoreDrill(backup::RestoreDrillArgs),
     /// Rebuild read-model projections from the event log (`index.db` from a
     /// filesystem `runs` directory, or PostgreSQL projections via `--store`).
     Reindex(split::ReindexArgs),
@@ -389,8 +397,10 @@ impl From<JournalCmd> for Cmd {
             JournalCmd::Export(args) => Cmd::Export(args),
             JournalCmd::Import(args) => Cmd::Import(args),
             JournalCmd::Verify(args) => Cmd::VerifyRun(args),
-            JournalCmd::Backup(args) => Cmd::Backup(args),
-            JournalCmd::Restore(args) => Cmd::Restore(args),
+            JournalCmd::Backup(args) => Cmd::Backup(backup::BackupCmd::Backup(args)),
+            JournalCmd::Restore(args) => Cmd::Backup(backup::BackupCmd::Restore(args)),
+            JournalCmd::Prune(args) => Cmd::Backup(backup::BackupCmd::Prune(args)),
+            JournalCmd::RestoreDrill(args) => Cmd::Backup(backup::BackupCmd::RestoreDrill(args)),
             JournalCmd::Reindex(args) => {
                 Cmd::Grouped(GroupedCmd::Split(split::SplitCmd::Reindex(args)))
             }

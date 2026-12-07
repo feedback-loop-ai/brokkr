@@ -39,7 +39,9 @@
 //! the journal copies none.
 
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
@@ -48,6 +50,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub use crate::schema::SchemaKey;
+#[doc(hidden)]
+pub use inventory::INVENTORY_MAX_BYTES;
 pub use inventory::JOURNAL_BACKUP_FORMAT;
 pub(crate) use inventory::{
     Boundary, Head, Inventory, Schemas, Snapshot, EXCLUDED, INVENTORY_FILE,
@@ -150,6 +154,10 @@ pub enum BackupError {
         "the backup has no {SNAPSHOT_FILE} at '{0}': a backup without its snapshot is incomplete"
     )]
     MissingSnapshot(PathBuf),
+    #[error("refused: '{0}' is a symbolic link; backups must hold regular files")]
+    SymlinkNotAllowed(PathBuf),
+    #[error("refused: '{0}' is not a regular file")]
+    NotRegularFile(PathBuf),
     #[error("the backup's snapshot is {found} bytes; its inventory says {inventory}")]
     SizeMismatch { found: u64, inventory: u64 },
     #[error("the backup's snapshot sha256 is {found}; its inventory says {inventory}")]
@@ -281,58 +289,145 @@ fn backup_through(
     })
 }
 
+/// Open a backup's `journal.db` read-only without following symlinks or
+/// blocking on FIFOs, verifying the opened descriptor is a regular file.
+fn open_snapshot(source: &Path) -> Result<File, BackupError> {
+    let file = match inventory::open_nonblocking(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(BackupError::MissingSnapshot(source.to_path_buf()));
+        }
+        Err(error) if inventory::is_symlink_error(&error) => {
+            return Err(BackupError::SymlinkNotAllowed(source.to_path_buf()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(BackupError::NotRegularFile(source.to_path_buf()));
+    }
+    Ok(file)
+}
+
+/// Verify a backup directory's `inventory.json` (including v1/v2
+/// `schemas.orders` rules) and full snapshot integrity (`journal.db` size,
+/// SHA-256, SQLite `PRAGMA integrity_check`, `schemas.orders`, boundary
+/// counts/chains/heads, and projections) on a private `0700` scratch copy,
+/// refusing symlinks and non-regular files on both `inventory.json` and
+/// `journal.db`.
+pub fn verify(from: &Path) -> Result<Backup, BackupError> {
+    verify_with(from, &mut |_| {})
+}
+
+/// [`verify`] with a seam inspecting the live private staging path before it is
+/// dropped so tests prove `verify` itself stages inside an owner-only `0700`
+/// directory and cleans it up on drop.
+fn verify_with(from: &Path, inspect_stage: &mut dyn FnMut(&Path)) -> Result<Backup, BackupError> {
+    let from = &crate::literal::literal(from)?;
+    let (inventory, _) = inventory::read_inventory(from)?;
+    let file = open_snapshot(&from.join(SNAPSHOT_FILE))?;
+    let private_dir = PrivateVerifyDir::create()?;
+    let copy_path = private_dir.snapshot_path();
+    let reader = file.take(inventory.snapshot.bytes.saturating_add(1));
+    let (found, sha256) = copy_and_hash(reader, &copy_path, true)?;
+    inspect_stage(&copy_path);
+    verify_copied_snapshot(&copy_path, found, sha256, &inventory)?;
+    Ok(Backup {
+        to: from.to_path_buf(),
+        bytes: inventory.snapshot.bytes,
+        sha256: inventory.snapshot.sha256,
+        runs: inventory.boundary.runs,
+        events: inventory.boundary.events,
+    })
+}
+
 /// Restore the backup at `from` into the journal path `to`, which no file
 /// or SQLite sidecar may occupy, after every check passed.
 pub fn restore(from: &Path, to: &Path) -> Result<Restored, BackupError> {
-    restore_through(from, to, &mut publish_noclobber)
+    Ok(restore_through(from, to, &mut || {}, &mut publish_noclobber)?.0)
 }
 
-/// [`restore`] with its one publish step handed in, so the test that proves
-/// a destination appearing in the race is refused by its name can make it
-/// appear (decision 0100 ruling 4). Production passes [`publish_noclobber`].
+/// Workspace-internal restore returning the exact verified `inventory.json`
+/// bytes read once during staging so callers (such as offline restore drills)
+/// never re-read `from/inventory.json` across a TOCTOU window.
+#[doc(hidden)]
+pub fn restore_returning_inventory_bytes(
+    from: &Path,
+    to: &Path,
+) -> Result<(Restored, Vec<u8>), BackupError> {
+    restore_through(from, to, &mut || {}, &mut publish_noclobber)
+}
+
+/// Workspace-internal single-copy snapshot restore against already-verified
+/// `inventory.json` bytes, avoiding copying a recovery bundle's `journal.db`
+/// twice while verifying the exact `inventory.json` pinned by `bundle.json`.
+#[doc(hidden)]
+pub fn restore_with_inventory_bytes(
+    snapshot_path: &Path,
+    inventory_bytes: &[u8],
+    to: &Path,
+) -> Result<Restored, BackupError> {
+    let (source, to) = (
+        &crate::literal::literal(snapshot_path)?,
+        &crate::literal::literal(to)?,
+    );
+    refuse_existing(to)?;
+    let inv_path = parent_of(source).join(INVENTORY_FILE);
+    let inventory = inventory::parse_inventory_bytes(&inv_path, inventory_bytes)?;
+    restore_parsed_inventory(source, &inventory, to, &mut || {}, &mut publish_noclobber)
+}
+
+/// [`restore`] with verification and publish seams handed in, so tests can
+/// prove a destination or SQLite sidecar appearing during verification or
+/// publication is refused by name without leaving `to` published (decision
+/// 0100 ruling 4). Production passes `&mut || {}` and [`publish_noclobber`].
 fn restore_through(
     from: &Path,
     to: &Path,
+    after_verify: &mut dyn FnMut(),
     publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<Restored, BackupError> {
+) -> Result<(Restored, Vec<u8>), BackupError> {
     let (from, to) = (
         &crate::literal::literal(from)?,
         &crate::literal::literal(to)?,
     );
     refuse_existing(to)?;
-    let inventory = inventory::read_inventory(from)?;
-    let source = from.join(SNAPSHOT_FILE);
-    let metadata = match std::fs::metadata(&source) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(BackupError::MissingSnapshot(source));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if metadata.len() != inventory.snapshot.bytes {
-        return Err(BackupError::SizeMismatch {
-            found: metadata.len(),
-            inventory: inventory.snapshot.bytes,
-        });
-    }
+    let (inventory, raw_inventory) = inventory::read_inventory(from)?;
+    let restored = restore_parsed_inventory(
+        &from.join(SNAPSHOT_FILE),
+        &inventory,
+        to,
+        after_verify,
+        publish,
+    )?;
+    Ok((restored, raw_inventory))
+}
+
+fn restore_parsed_inventory(
+    source: &Path,
+    inventory: &Inventory,
+    to: &Path,
+    after_verify: &mut dyn FnMut(),
+    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Restored, BackupError> {
+    let file = open_snapshot(source)?;
     let temporary = Temp::beside(to)?;
-    // The metadata is the path's; the bytes are the stream's. The copy reads
-    // one byte past the inventory, so a stream that never ends (a FIFO or a
-    // character device reports 0) is refused before the digest.
-    let copied = copy_file(&source, temporary.path(), inventory.snapshot.bytes)?;
-    if copied != inventory.snapshot.bytes {
-        return Err(BackupError::SizeMismatch {
-            found: copied,
-            inventory: inventory.snapshot.bytes,
-        });
-    }
-    verify_snapshot(temporary.path(), &inventory)?;
+    // Copy one byte past the inventory's declared size so a file that grew
+    // past the inventory is refused immediately before hashing unbounded bytes.
+    let reader = file.take(inventory.snapshot.bytes.saturating_add(1));
+    let (copied, sha256) = copy_and_hash(reader, temporary.path(), false)?;
+    verify_copied_snapshot(temporary.path(), copied, sha256, inventory)?;
+    after_verify();
+    refuse_sidecars(to)?;
+    let published_id = file_identity(temporary.path())?;
     publish(temporary.path(), to).map_err(|error| destination_error(error, to))?;
     temporary.disarm();
-    if let Err(error) = sync_dir(parent_of(to)) {
+    if let Err(error) = sync_dir(parent_of(to)).and_then(|()| refuse_sidecars(to)) {
         // A failure after the publish must not leave the destination: the
-        // restore reports a refusal, and a refusal writes nothing.
-        let _ = std::fs::remove_file(to);
+        // restore reports a refusal, and a refusal writes nothing. Only unlink
+        // if `to` still names the inode we published so a concurrent writer's
+        // atomic replacement is never removed.
+        remove_if_same_file(to, published_id);
+        let _ = sync_dir(parent_of(to));
         return Err(error);
     }
     Ok(Restored {
@@ -348,41 +443,58 @@ fn restore_through(
 /// cannot roll one into the restored bytes.
 const SQLITE_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
-/// Refuse a destination that already exists, of any kind — including a
-/// symlink, which is why this asks the link itself and not its target —
-/// or that any SQLite sidecar beside it occupies.
-fn refuse_existing(to: &Path) -> Result<(), BackupError> {
-    let sidecars = SQLITE_SIDECARS.iter().map(|suffix| {
+fn check_absent(occupied: &Path) -> Result<(), BackupError> {
+    match std::fs::symlink_metadata(occupied) {
+        Ok(_) => Err(BackupError::RestoreDestinationExists(
+            occupied.to_path_buf(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Refuse if any SQLite sidecar (`-journal`, `-wal`, `-shm`) occupies `to`.
+fn refuse_sidecars(to: &Path) -> Result<(), BackupError> {
+    for suffix in SQLITE_SIDECARS {
         let mut name = to.as_os_str().to_os_string();
         name.push(suffix);
-        PathBuf::from(name)
-    });
-    for occupied in std::iter::once(to.to_path_buf()).chain(sidecars) {
-        match std::fs::symlink_metadata(&occupied) {
-            Ok(_) => return Err(BackupError::RestoreDestinationExists(occupied)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        check_absent(&PathBuf::from(name))?;
     }
     Ok(())
 }
 
-/// The checks the copied bytes must pass before they may be published:
-/// the digest (their size was checked against the inventory twice, on the
-/// source's metadata before the copy and on the bytes the copy read; a
-/// source that changed under the copy changes the digest), SQLite's own
-/// integrity, every chain with its boundary head, and the counts.
-fn verify_snapshot(path: &Path, inventory: &Inventory) -> Result<(), BackupError> {
-    let found = sha256_file(path)?;
-    if found != inventory.snapshot.sha256 {
+/// Refuse a destination that already exists, of any kind — including a
+/// symlink, which is why this asks the link itself and not its target —
+/// or that any SQLite sidecar beside it occupies.
+fn refuse_existing(to: &Path) -> Result<(), BackupError> {
+    check_absent(to)?;
+    refuse_sidecars(to)
+}
+
+/// The checks a copied snapshot must pass before it may be accepted: exact
+/// byte length, SHA-256 digest, SQLite's own integrity, `schemas.orders`,
+/// every chain with its boundary head, whole-table counts, and projections.
+fn verify_copied_snapshot(
+    path: &Path,
+    found_bytes: u64,
+    found_sha256: String,
+    inventory: &Inventory,
+) -> Result<(), BackupError> {
+    if found_bytes != inventory.snapshot.bytes {
+        return Err(BackupError::SizeMismatch {
+            found: found_bytes,
+            inventory: inventory.snapshot.bytes,
+        });
+    }
+    if found_sha256 != inventory.snapshot.sha256 {
         return Err(BackupError::ChecksumMismatch {
-            found,
+            found: found_sha256,
             inventory: inventory.snapshot.sha256.clone(),
         });
     }
     let store = Store::open_read_only(path)?;
     integrity_of(&store)?;
-    verify_orders_schema(&store, &inventory.schemas.orders)?;
+    consistency::verify_orders_schema(&store, &inventory.schemas.orders)?;
     let boundary = boundary_of(&store, &inventory.boundary.taken_at)?;
     compared_boundary(&boundary, &inventory.boundary)?;
     match store.summary_disagreements()?.into_iter().next() {
@@ -527,38 +639,6 @@ fn schemas_of(store: &Store, journal: &Path, projection: u32) -> Result<Schemas,
     })
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "the snapshot's work-order schema is {}; schemas.orders says {}",
-    schema_label(*.found),
-    schema_label(*.declared)
-)]
-struct OrdersSchemaMismatch {
-    found: Option<u32>,
-    declared: Option<u32>,
-}
-
-fn schema_label(version: Option<u32>) -> String {
-    version.map_or_else(|| "null".into(), |version| version.to_string())
-}
-
-fn verify_orders_schema(store: &Store, declared: &OrdersSchema) -> Result<(), BackupError> {
-    let OrdersSchema::Recorded(declared) = declared else {
-        return Ok(());
-    };
-    let found = orders_schema(&store.conn)?;
-    if found == *declared {
-        return Ok(());
-    }
-    // The store API budget reserves its two new variants for work-order refusals.
-    // Carry the typed disagreement as invalid data through the existing error.
-    let mismatch = OrdersSchemaMismatch {
-        found,
-        declared: *declared,
-    };
-    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, mismatch).into())
-}
-
 /// `VACUUM INTO` one temporary file under `scratch`, retried through the
 /// store's one busy handler. A retry that meets the file its own refused
 /// attempt left behind fails as a refusal, never as a second snapshot.
@@ -577,7 +657,8 @@ fn vacuum_into(store: &Store, scratch: &Scratch) -> Result<PathBuf, BackupError>
 
 /// The directory a path lives in, with an empty parent read as the
 /// current directory (a bare file name has one).
-fn parent_of(path: &Path) -> &Path {
+#[doc(hidden)]
+pub fn parent_of(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -602,6 +683,50 @@ fn prepare_directory(to: &Path) -> Result<(), BackupError> {
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Opaque same-file identity used to guard post-publish rollback unlinks.
+#[cfg(unix)]
+#[doc(hidden)]
+pub type FileIdentity = (u64, u64);
+
+/// Opaque same-file identity placeholder on non-Unix platforms.
+#[cfg(not(unix))]
+#[doc(hidden)]
+pub type FileIdentity = ();
+
+/// Read `path`'s Unix `(dev, ino)` identity without following symlinks.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn file_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// No-op identity placeholder on non-Unix platforms.
+#[cfg(not(unix))]
+#[doc(hidden)]
+pub fn file_identity(_path: &Path) -> std::io::Result<FileIdentity> {
+    Ok(())
+}
+
+/// Unlink `path` only when it still names `expected`'s `(dev, ino)`, so a
+/// post-publish rollback never removes a concurrent writer's replacement.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn remove_if_same_file(path: &Path, expected: FileIdentity) {
+    if file_identity(path).ok() == Some(expected) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Unlink `path` unconditionally on non-Unix platforms where `(dev, ino)` is
+/// unavailable via `std::os::unix`.
+#[cfg(not(unix))]
+#[doc(hidden)]
+pub fn remove_if_same_file(path: &Path, _expected: FileIdentity) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// Publish `temporary` as `final_path` without ever writing over a file
@@ -633,15 +758,46 @@ fn destination_error(error: std::io::Error, to: &Path) -> BackupError {
     }
 }
 
-/// Copy `from` to a new file at `to`, fsync it, and answer how many bytes
-/// the copy read. The source is `take(inventory + 1)`, so a stream that
-/// outruns its inventory is refused after one byte past it.
-fn copy_file(from: &Path, to: &Path, inventory: u64) -> Result<u64, BackupError> {
-    let mut source = File::open(from)?.take(inventory.saturating_add(1));
-    let mut target = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let copied = std::io::copy(&mut source, &mut target)?;
-    target.sync_all()?;
-    Ok(copied)
+/// Stream `reader` into `writer` using a fixed 64 KiB buffer while computing
+/// its byte count and lowercase hex SHA-256 digest in one pass.
+#[doc(hidden)]
+pub fn stream_copy_and_hash(
+    mut reader: impl Read,
+    mut writer: impl Write,
+) -> std::io::Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..read])?;
+        hasher.update(&buffer[..read]);
+        total = total.saturating_add(read as u64);
+    }
+    Ok((total, hex::encode(hasher.finalize())))
+}
+
+/// Stream `reader` into a brand-new owner-only (`0o600`) file at `to` while
+/// computing its SHA-256 in one pass. `private` skips fsync for temporary
+/// verification copies; restore syncs the destination copy before publish.
+fn copy_and_hash(
+    reader: impl Read,
+    to: &Path,
+    private: bool,
+) -> Result<(u64, String), BackupError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut target = options.open(to)?;
+    let (total, sha256) = stream_copy_and_hash(reader, &mut target)?;
+    if !private {
+        target.sync_all()?;
+    }
+    Ok((total, sha256))
 }
 
 /// fsync one file already written.
@@ -658,93 +814,17 @@ fn sync_dir(dir: &Path) -> Result<(), BackupError> {
 
 /// The SHA-256 of a file's bytes, in lowercase hex.
 fn sha256_file(path: &Path) -> Result<String, BackupError> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(stream_copy_and_hash(File::open(path)?, std::io::sink())?.1)
 }
 
-/// Temporary names one backup owns, all under one random prefix, so a
-/// failed or interrupted attempt never leaves a file the next backup
-/// could mistake for its own — and never leaves one of its own behind.
-struct Scratch {
-    dir: PathBuf,
-    prefix: String,
-}
-
-impl Scratch {
-    fn in_directory(dir: &Path) -> Scratch {
-        Scratch {
-            dir: dir.to_path_buf(),
-            prefix: format!(".brokkr-backup-{}-", uuid::Uuid::new_v4()),
-        }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{}{name}", self.prefix))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // A directory that cannot be read holds nothing this can remove.
-        for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&self.prefix)
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-}
-
-/// One restore's temporary name beside its destination, removed on drop
-/// unless it was published: a refusal leaves neither the destination nor
-/// a temporary behind.
-struct Temp {
-    path: PathBuf,
-    live: bool,
-}
-
-impl Temp {
-    fn beside(to: &Path) -> Result<Temp, BackupError> {
-        let parent = parent_of(to);
-        std::fs::create_dir_all(parent)?;
-        Ok(Temp {
-            path: parent.join(format!(".brokkr-restore-{}.tmp", uuid::Uuid::new_v4())),
-            live: true,
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn disarm(mut self) {
-        self.live = false;
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        if self.live {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
+#[cfg(test)]
+use consistency::OrdersSchemaMismatch;
+use temp::{PrivateVerifyDir, Scratch, Temp};
 
 mod consistency;
 mod inventory;
 mod literal;
+mod temp;
 
 #[cfg(test)]
 mod tests;

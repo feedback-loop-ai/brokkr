@@ -106,28 +106,36 @@ fn a_fifo_at_the_inventory_is_refused_by_name_without_a_writer() {
     assert_absent(&destination);
 }
 
-/// A directory, or a device reached through a link, is not a regular file
-/// and is refused by name before it is read.
+/// A directory at the inventory is refused as not regular, and a symlink to a
+/// device is refused as a symbolic link before it is followed or read.
 #[cfg(unix)]
 #[test]
 fn a_directory_or_a_device_at_the_inventory_is_refused_by_name() {
-    for planted in ["directory", "device"] {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, taken) = completed(dir.path());
-        let inventory = taken.to.join(INVENTORY_FILE);
-        std::fs::remove_file(&inventory).unwrap();
-        match planted {
-            "directory" => std::fs::create_dir(&inventory).unwrap(),
-            _ => std::os::unix::fs::symlink("/dev/null", &inventory).unwrap(),
-        }
-        let destination = absent_destination(dir.path());
-        let refused = restore(&taken.to, &destination).unwrap_err();
-        let BackupError::InventoryNotRegular(found) = refused else {
-            panic!("a {planted} at the inventory is refused by name: {refused:?}");
-        };
-        assert_eq!(found, inventory, "{planted}");
-        assert_absent(&destination);
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let (_, taken) = completed(dir.path());
+    let inventory = taken.to.join(INVENTORY_FILE);
+    std::fs::remove_file(&inventory).unwrap();
+    std::fs::create_dir(&inventory).unwrap();
+    let destination = absent_destination(dir.path());
+    let refused = restore(&taken.to, &destination).unwrap_err();
+    let BackupError::InventoryNotRegular(found) = refused else {
+        panic!("a directory at the inventory is refused by name: {refused:?}");
+    };
+    assert_eq!(found, inventory);
+    assert_absent(&destination);
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let (_, taken2) = completed(dir2.path());
+    let inv2 = taken2.to.join(INVENTORY_FILE);
+    std::fs::remove_file(&inv2).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &inv2).unwrap();
+    let dest2 = absent_destination(dir2.path());
+    let refused2 = restore(&taken2.to, &dest2).unwrap_err();
+    let BackupError::SymlinkNotAllowed(found2) = refused2 else {
+        panic!("a symlinked device at the inventory is refused by name: {refused2:?}");
+    };
+    assert_eq!(found2, inv2);
+    assert_absent(&dest2);
 }
 
 /// A socket cannot be opened as a file at all, so it is refused as the I/O
@@ -149,33 +157,38 @@ fn a_socket_at_the_inventory_is_refused_by_name() {
     assert_absent(&destination);
 }
 
-/// A symlink to a regular file stays readable as it always was. A backup
-/// this build writes never holds one — its inventory is published by a
-/// hard link from a regular temporary — but a hand-edited directory can.
+/// A symlinked inventory — even one targeting a regular file — is refused by
+/// both `restore` and `verify` so every backup path enforces `O_NOFOLLOW`.
 #[cfg(unix)]
 #[test]
-fn a_symlinked_inventory_to_a_regular_file_is_read() {
+fn a_symlinked_inventory_to_a_regular_file_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (_, taken) = completed(dir.path());
     let inventory = taken.to.join(INVENTORY_FILE);
     std::fs::rename(&inventory, taken.to.join("real-inventory.json")).unwrap();
     std::os::unix::fs::symlink("real-inventory.json", &inventory).unwrap();
     let destination = absent_destination(dir.path());
-    let restored = restore(&taken.to, &destination).unwrap();
-    assert_eq!((restored.runs, restored.events), (3, 9));
+    assert!(matches!(
+        restore(&taken.to, &destination),
+        Err(BackupError::SymlinkNotAllowed(ref p)) if p == &inventory
+    ));
+    assert!(matches!(
+        verify(&taken.to),
+        Err(BackupError::SymlinkNotAllowed(ref p)) if p == &inventory
+    ));
+    assert_absent(&destination);
 }
 
-/// A link to `/dev/zero` is a character device, and the handle's metadata
-/// refuses it before it is read. The child runs under the memory bound so
-/// a regression that read the stream unbounded would die there, not fill
-/// the host.
+/// A link to `/dev/zero` is refused by `O_NOFOLLOW` before it is opened or
+/// read. The child runs under the memory bound so a regression that followed
+/// the link and read the stream unbounded would die there, not fill the host.
 #[cfg(unix)]
 #[test]
 fn an_inventory_that_is_a_link_to_dev_zero_is_refused_by_name() {
     if let Some((backup, destination)) = inventory_child_env() {
         let refused = restore(&backup, &destination).unwrap_err();
-        let BackupError::InventoryNotRegular(found) = refused else {
-            panic!("a /dev/zero inventory is refused as not regular: {refused:?}");
+        let BackupError::SymlinkNotAllowed(found) = refused else {
+            panic!("a /dev/zero inventory symlink is refused: {refused:?}");
         };
         assert_eq!(found, backup.join(INVENTORY_FILE));
         assert_refused_without_trace(&backup, &destination);
@@ -313,23 +326,24 @@ fn an_inventory_that_is_a_regular_file_past_the_bound_dies_small() {
     assert_child_passed(&output, "the sparse inventory");
 }
 
-/// `/proc/self/mem` is a regular file whose first read is `EIO`: it passes
-/// the regular-file check and reaches the read, which is refused as the
-/// I/O error that names the inventory.
+/// `/proc/self/mem` is a regular file whose first read is `EIO`: handing its
+/// open handle to `read_inventory_from_reader` proves a mid-read I/O failure
+/// is reported as `UnreadableInventory` naming the path.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_inventory_whose_bytes_cannot_be_read_is_refused_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let (taken, inventory) = planted_inventory(dir.path());
-    std::os::unix::fs::symlink("/proc/self/mem", &inventory).unwrap();
-    let destination = absent_destination(dir.path());
-    let refused = restore(&taken.to, &destination).unwrap_err();
-    let BackupError::UnreadableInventory { path, source } = refused else {
+    let path = PathBuf::from("/a/backup/inventory.json");
+    let handle = std::fs::File::open("/proc/self/mem").unwrap();
+    let refused = crate::backup::inventory::read_inventory_from_reader(&path, handle).unwrap_err();
+    let BackupError::UnreadableInventory {
+        path: found,
+        source,
+    } = refused
+    else {
         panic!("an inventory that cannot be read is refused by name: {refused:?}");
     };
-    assert_eq!(path, inventory);
+    assert_eq!(found, path);
     assert_eq!(source.raw_os_error(), Some(5), "{source}");
-    assert_absent(&destination);
 }
 
 #[test]

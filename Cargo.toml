@@ -84,6 +84,9 @@ unicode-width = "0.2"
 # own re-export: a second manifest line could resolve a different
 # crossterm than `ratatui-crossterm` links.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# Already in the lockfile through url -> idna; folds Unicode NFC/NFD path
+# aliases when probing normalization-insensitive restore destinations (#431).
+icu_normalizer = { version = "2.0.1", default-features = false, features = ["compiled_data"] }
 
 # Debug builds keep file-and-line tables for backtraces and nothing more:
 # full DWARF made every test binary 150-270 MB and each worktree's target

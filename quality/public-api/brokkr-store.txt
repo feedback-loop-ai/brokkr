@@ -65,6 +65,7 @@ pub brokkr_store::backup::BackupError::Io(core::io::error::Error)
 pub brokkr_store::backup::BackupError::Json(serde_json::error::Error)
 pub brokkr_store::backup::BackupError::MissingInventory(std::path::PathBuf)
 pub brokkr_store::backup::BackupError::MissingSnapshot(std::path::PathBuf)
+pub brokkr_store::backup::BackupError::NotRegularFile(std::path::PathBuf)
 pub brokkr_store::backup::BackupError::ProjectionDisagreement
 pub brokkr_store::backup::BackupError::ProjectionDisagreement::first: alloc::string::String
 pub brokkr_store::backup::BackupError::RestoreDestinationExists(std::path::PathBuf)
@@ -79,6 +80,7 @@ pub brokkr_store::backup::BackupError::SizeMismatch::found: u64
 pub brokkr_store::backup::BackupError::SizeMismatch::inventory: u64
 pub brokkr_store::backup::BackupError::Sqlite(rusqlite::error::Error)
 pub brokkr_store::backup::BackupError::Store(brokkr_store::StoreError)
+pub brokkr_store::backup::BackupError::SymlinkNotAllowed(std::path::PathBuf)
 pub brokkr_store::backup::BackupError::UnknownFormat
 pub brokkr_store::backup::BackupError::UnknownFormat::found: alloc::string::String
 pub brokkr_store::backup::BackupError::UnnameablePath(std::path::PathBuf)
@@ -119,6 +121,7 @@ pub brokkr_store::backup::Restored::to: std::path::PathBuf
 pub const brokkr_store::backup::JOURNAL_BACKUP_FORMAT: &str
 pub fn brokkr_store::backup::backup(&brokkr_store::Store, brokkr_store::backup::BackupOptions<'_>) -> core::result::Result<brokkr_store::backup::Backup, brokkr_store::backup::BackupError>
 pub fn brokkr_store::backup::restore(&std::path::Path, &std::path::Path) -> core::result::Result<brokkr_store::backup::Restored, brokkr_store::backup::BackupError>
+pub fn brokkr_store::backup::verify(&std::path::Path) -> core::result::Result<brokkr_store::backup::Backup, brokkr_store::backup::BackupError>
 pub mod brokkr_store::metered
 pub enum brokkr_store::metered::SiteOrder
 pub brokkr_store::metered::SiteOrder::Model

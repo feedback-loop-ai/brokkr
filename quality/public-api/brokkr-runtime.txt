@@ -650,7 +650,12 @@ pub brokkr_runtime::anchor::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::anchor::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::NoAnchor(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::Store(brokkr_store::error::StoreError)
+pub struct brokkr_runtime::anchor::AnchorMessage
+pub brokkr_runtime::anchor::AnchorMessage::journal_head_hash: alloc::string::String
+pub brokkr_runtime::anchor::AnchorMessage::run_id: alloc::string::String
+pub brokkr_runtime::anchor::AnchorMessage::seq: u64
 pub fn brokkr_runtime::anchor::anchor(&brokkr_store::Store, &std::path::Path, &str) -> core::result::Result<alloc::string::String, brokkr_runtime::anchor::AnchorError>
+pub fn brokkr_runtime::anchor::parse_message(&str) -> core::result::Result<brokkr_runtime::anchor::AnchorMessage, brokkr_runtime::anchor::AnchorError>
 pub fn brokkr_runtime::anchor::verify(&brokkr_store::Store, &std::path::Path, &str) -> core::result::Result<serde_json::value::Value, brokkr_runtime::anchor::AnchorError>
 pub mod brokkr_runtime::argv
 pub struct brokkr_runtime::argv::Executable(_)
