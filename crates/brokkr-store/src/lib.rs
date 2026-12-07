@@ -252,16 +252,32 @@ fn create_run_once(conn: &mut Connection, row: &Row<'_>) -> Result<summary::List
     Ok(listed)
 }
 
-/// The `engine` a run's manifest names, or NULL where it names none: a
-/// manifest that is not JSON, or whose `engine` is not a string, names
-/// none, as the whole-manifest parse this replaced read it. `CASE` runs
-/// only the branch it takes, so `json_each` never meets invalid JSON,
-/// which it would raise on. Of two `engine` keys the LAST answers, as
-/// serde reads it at export; `json_extract` would answer the first.
-const ENGINE_OF_RUN: &str = "SELECT CASE WHEN json_valid(manifest) THEN
-         (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(manifest)
-          WHERE key = 'engine' ORDER BY id DESC LIMIT 1)
-     END FROM runs WHERE run_id = ?1";
+/// The `engine` strings that govern a run's seat-record contract at the
+/// append fence: `runs.manifest`'s `engine` and the first `run/started`
+/// event's `/manifest/engine` (ordered by `seq ASC`), read in one SQLite
+/// statement. A manifest or envelope that is not JSON, or whose `engine` is
+/// not a string, answers `NULL`, as serde reads it at export. `CASE` runs
+/// only the branch it takes, so `json_each` and `json_extract` never meet
+/// invalid JSON. Of duplicate `runs.manifest` `engine` keys the LAST
+/// answers, as serde reads it at export (`events.envelope` is serialized
+/// from a Rust `EventEnvelope` with unique `BTreeMap` keys).
+const ENGINE_OF_RUN: &str = "SELECT
+         CASE WHEN json_valid(manifest) THEN
+             (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(manifest)
+              WHERE key = 'engine' ORDER BY id DESC LIMIT 1)
+         END,
+         (SELECT CASE WHEN json_valid(envelope) THEN
+             CASE json_type(envelope, '$.payload.manifest.engine') WHEN 'text' THEN
+                 json_extract(envelope, '$.payload.manifest.engine')
+             END
+          END
+          FROM events
+          WHERE run_id = ?1
+            AND CASE WHEN json_valid(envelope) THEN
+                CASE json_type(envelope) WHEN 'object' THEN json_extract(envelope, '$.type') END
+            END = 'run/started'
+          ORDER BY seq ASC LIMIT 1)
+     FROM runs WHERE run_id = ?1";
 
 /// The hash of a run's event at a seq (NULL where it has none) and its
 /// lowest seq, one primary-key seek each; no row for a run the journal lacks.

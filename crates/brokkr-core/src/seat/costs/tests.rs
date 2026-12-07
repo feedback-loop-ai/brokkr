@@ -1719,9 +1719,33 @@ fn finishing_checkpoint_clears_earlier_legacy_and_result_finishing() {
         implement_req(),
         result_ev(),
         sited_start(),
-        att_cp("a1", finish_cp),
+        att_cp("a1", finish_cp.clone()),
     ]));
     assert_eq!(v4["output_tokens"], 40);
+
+    // 5. Attempt-less `usage-reported` routed into sited `a1` is cleared by named sited finish.
+    let (v5, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        sited_start(),
+        event(
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "checkpoint": {"step": "usage-reported", "output_tokens": 100}}),
+        ),
+        att_cp("a1", finish_cp.clone()),
+    ]));
+    assert_eq!(v5["output_tokens"], 40);
+
+    // 6. Attempt-less `add_result` routed into sited `a1` is cleared by named sited finish.
+    let (v6, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        sited_start(),
+        event(
+            EventType::EffectSucceeded,
+            json!({"effect_id": "fx", "result": {"result": "complete", "output_tokens": 100}}),
+        ),
+        att_cp("a1", finish_cp),
+    ]));
+    assert_eq!(v6["output_tokens"], 40);
 }
 
 /// Legacy `usage-reported` suppression after a finishing checkpoint is scoped
@@ -1757,7 +1781,7 @@ fn legacy_usage_reported_gate_is_scoped_per_member() {
     // step-1 suppress step-1's later `usage-reported` while admitting step-2.
     for prefix in [
         vec![start.clone(), step1_finish.clone()],
-        vec![step1_finish, start],
+        vec![step1_finish.clone(), start.clone()],
     ] {
         let mut seq = vec![implement_req()];
         seq.extend(prefix);
@@ -1766,17 +1790,112 @@ fn legacy_usage_reported_gate_is_scoped_per_member() {
         let (v, _) = verify_row_parity(&numbered(seq));
         assert_eq!(v["output_tokens"], 28);
     }
+
+    // Sticky per-member gate: an empty second finish clears step-1's finishing
+    // usage without lifting step-1's suppression of later legacy `usage-reported`,
+    // while leaving step-3's legacy checkpoint and step-1's terminal fallback intact.
+    let step2_finish = att_cp(
+        "a1",
+        json!({"step": "claude-code-session-finished", "member": "step-2", "output_tokens": 11}),
+    );
+    let step1_empty_finish = att_cp(
+        "a1",
+        json!({"step": "claude-code-session-finished", "member": "step-1"}),
+    );
+    let (v_sticky, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        start.clone(),
+        step1_finish.clone(),
+        step2_finish.clone(),
+        step1_empty_finish.clone(),
+        step1_legacy.clone(),
+    ]));
+    assert_eq!(v_sticky["output_tokens"], 11);
+
+    let (v_fresh_and_result, _) = verify_row_parity(&numbered(vec![
+        implement_req(),
+        start,
+        step1_finish,
+        step2_finish,
+        step1_empty_finish,
+        step1_legacy,
+        att_cp(
+            "a1",
+            json!({"step": "usage-reported", "member": "step-3", "output_tokens": 7}),
+        ),
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "step": "step-1",
+                "result": {"result": "complete", "output_tokens": 23}
+            }),
+        ),
+    ]));
+    assert_eq!(v_fresh_and_result["output_tokens"], 41);
 }
 
-/// Multi-member sequential reopenings keep active clearable buckets in
-/// `held_usage` rather than resetting the frozen prefix on every reopen,
-/// avoiding `O(n^2)` prefix rebuilds while preserving exact parity.
+/// `UsageTree` keeps token-usage updates `O(N log N)` with zero model-prefix
+/// resets across distinct finished attempts, legacy-usage openings cleared at
+/// the end, and multi-member sequential reopenings.
 #[test]
-fn multi_member_sequential_reopenings_avoid_prefix_rebuilds() {
-    let reopens = 500u64;
-    let mut steps = vec![implement_req()];
-    for i in 0..reopens {
-        steps.push(event(
+fn usage_tree_keeps_distinct_attempts_legacy_openings_and_reopens_n_log_n() {
+    let run_fold = |events: &[EventEnvelope]| -> (super::AttemptState, Value) {
+        let mut acct = super::EffectAccounting::default();
+        let mut attempt = super::AttemptState::default();
+        for ev in &events[1..] {
+            acct.note(ev, &mut attempt);
+        }
+        let (v, _) = verify_row_parity(events);
+        (attempt, v)
+    };
+
+    // 1. 500 distinct attempt IDs each recording 1 finishing checkpoint.
+    let mut distinct = vec![implement_req()];
+    for i in 0..500u64 {
+        let id = format!("att-{i}");
+        distinct.push(att_start(&id));
+        distinct.push(att_cp(
+            &id,
+            json!({"step": "claude-code-session-finished", "output_tokens": 3}),
+        ));
+    }
+    let (att_distinct, v_distinct) = run_fold(&numbered(distinct));
+    assert_eq!(v_distinct["output_tokens"], 1500);
+    assert_eq!(att_distinct.frozen_model_resets(), 0);
+    assert!(
+        att_distinct.usage_tree_updates() < 10_000,
+        "expected O(N log N) updates for distinct attempts, got {}",
+        att_distinct.usage_tree_updates()
+    );
+
+    // 2. 500 openings of one attempt ID writing legacy `usage-reported`, cleared by 1 finish.
+    let mut legacy = vec![implement_req()];
+    for i in 0..500u64 {
+        legacy.push(att_start("a1"));
+        legacy.push(att_cp(
+            "a1",
+            json!({"step": "usage-reported", "output_tokens": 10 + i}),
+        ));
+    }
+    legacy.push(att_cp(
+        "a1",
+        json!({"step": "claude-code-session-finished", "output_tokens": 77}),
+    ));
+    let (att_legacy, v_legacy) = run_fold(&numbered(legacy));
+    assert_eq!(v_legacy["output_tokens"], 77);
+    assert_eq!(att_legacy.frozen_model_resets(), 0);
+    assert!(
+        att_legacy.usage_tree_updates() < 15_000,
+        "expected O(N log N) updates for legacy openings, got {}",
+        att_legacy.usage_tree_updates()
+    );
+
+    // 3. 500 sequential reopens with 2 finishing members + model_usage in insertion order.
+    let mut reopens = vec![implement_req()];
+    for i in 0..500u64 {
+        reopens.push(event(
             EventType::EffectStarted,
             json!({
                 "effect_id": "fx",
@@ -1787,16 +1906,11 @@ fn multi_member_sequential_reopenings_avoid_prefix_rebuilds() {
                 ]
             }),
         ));
-        steps.push(att_cp(
+        reopens.push(att_cp(
             "a1",
-            json!({
-                "step": "seat-turn",
-                "member": "alpha",
-                "turn": 1,
-                "input_tokens": 10
-            }),
+            json!({"step": "seat-turn", "member": "alpha", "turn": 1, "input_tokens": 10}),
         ));
-        steps.push(att_cp(
+        reopens.push(att_cp(
             "a1",
             json!({
                 "step": "claude-code-session-finished",
@@ -1805,7 +1919,7 @@ fn multi_member_sequential_reopenings_avoid_prefix_rebuilds() {
                 "model_usage": {"m-a": {"output_tokens": 1, "cost_usd": 0.01}}
             }),
         ));
-        steps.push(att_cp(
+        reopens.push(att_cp(
             "a1",
             json!({
                 "step": "claude-code-session-finished",
@@ -1816,64 +1930,15 @@ fn multi_member_sequential_reopenings_avoid_prefix_rebuilds() {
             }),
         ));
     }
-    let events = numbered(steps);
-
-    let mut accounting = super::EffectAccounting::default();
-    let mut attempt = super::AttemptState::default();
-    for ev in &events[1..] {
-        accounting.note(ev, &mut attempt);
-        assert!(
-            attempt.held_usage_len() <= 2,
-            "held_usage grew past member count: {}",
-            attempt.held_usage_len()
-        );
-        assert_eq!(attempt.frozen_resets(), 0, "unexpected frozen prefix reset");
-    }
-    assert_eq!(attempt.held_usage_len(), 0);
-    assert_eq!(attempt.frozen_resets(), 0);
-
-    let (v, _) = verify_row_parity(&events);
-    // 500 turns of 10 input on alpha + final beta input 5 = 5005.
-    assert_eq!(v["input_tokens"], 5005);
-    // Final opening output: alpha (100 + 499) + beta (200 + 499) = 1298.
-    assert_eq!(v["output_tokens"], 1298);
-    assert_eq!(v["model_usage"]["m-a"]["output_tokens"], 500);
-    assert_eq!(v["model_usage"]["m-b"]["output_tokens"], 1000);
-
-    // Sparse second member: beta finishes on opening 0 and opening 99 while
-    // alpha finishes on every opening 0..100 — bucket 0 stays held until 99
-    // with zero prefix resets.
-    let mut sparse = vec![implement_req()];
-    for i in 0..100u64 {
-        sparse.push(att_start("a1"));
-        sparse.push(att_cp(
-            "a1",
-            json!({
-                "step": "claude-code-session-finished",
-                "member": "alpha",
-                "output_tokens": 10 + i
-            }),
-        ));
-        if i == 0 || i == 99 {
-            sparse.push(att_cp(
-                "a1",
-                json!({
-                    "step": "claude-code-session-finished",
-                    "member": "beta",
-                    "output_tokens": 1000 + i
-                }),
-            ));
-        }
-    }
-    let sparse_events = numbered(sparse);
-    let mut sparse_acct = super::EffectAccounting::default();
-    let mut sparse_attempt = super::AttemptState::default();
-    for ev in &sparse_events[1..] {
-        sparse_acct.note(ev, &mut sparse_attempt);
-        assert!(sparse_attempt.held_usage_len() <= 2);
-        assert_eq!(sparse_attempt.frozen_resets(), 0);
-    }
-    assert_eq!(sparse_attempt.held_usage_len(), 0);
-    let (v_sparse, _) = verify_row_parity(&sparse_events);
-    assert_eq!(v_sparse["output_tokens"], (10 + 99) + (1000 + 99));
+    let (att_reopens, v_reopens) = run_fold(&numbered(reopens));
+    assert_eq!(v_reopens["input_tokens"], 5005);
+    assert_eq!(v_reopens["output_tokens"], 1298);
+    assert_eq!(v_reopens["model_usage"]["m-a"]["output_tokens"], 500);
+    assert_eq!(v_reopens["model_usage"]["m-b"]["output_tokens"], 1000);
+    assert_eq!(att_reopens.frozen_model_resets(), 0);
+    assert!(
+        att_reopens.usage_tree_updates() < 30_000,
+        "expected O(N log N) updates for multi-member reopens, got {}",
+        att_reopens.usage_tree_updates()
+    );
 }

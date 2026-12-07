@@ -526,9 +526,25 @@ fn emit_turn(event: &Row<'_>, mut base: Map<String, Value>, emit: &mut impl FnMu
     }
 }
 
-/// Drop cache-write tier counters from `meta` if `cache_write_tokens` is
-/// absent or saturated (`u64::MAX`), or if `5m + 1h` overflows or exceeds
-/// `cache_write_tokens`, matching `brokkr-core`'s `enforce_cache_write_tiers`.
+/// Delegate the cache-write tier saturation and subset invariant to its single
+/// executable home in `brokkr-core` (`finish_usage` -> `enforce_cache_write_tiers`).
+fn validated_cache_write_tiers(
+    total: Option<u64>,
+    write_5m: Option<u64>,
+    write_1h: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let Some(checked) = brokkr_core::seat::finish_usage(brokkr_core::seat::TokenUsage {
+        cache_write_tokens: total,
+        cache_write_5m_tokens: write_5m,
+        cache_write_1h_tokens: write_1h,
+        ..Default::default()
+    }) else {
+        return (None, None);
+    };
+    (checked.cache_write_5m_tokens, checked.cache_write_1h_tokens)
+}
+
+/// Drop cache-write tier counters from `meta` via [`validated_cache_write_tiers`].
 fn enforce_cache_write_tiers(meta: &mut Map<String, Value>) {
     let write_5m = meta.get(CACHE_WRITE_5M).and_then(Value::as_u64);
     let write_1h = meta.get(CACHE_WRITE_1H).and_then(Value::as_u64);
@@ -536,15 +552,11 @@ fn enforce_cache_write_tiers(meta: &mut Map<String, Value>) {
         return;
     }
     let write = meta.get(CACHE_WRITE).and_then(Value::as_u64);
-    let valid = write.is_some_and(|total| {
-        total < u64::MAX
-            && write_5m
-                .unwrap_or(0)
-                .checked_add(write_1h.unwrap_or(0))
-                .is_some_and(|sum| sum <= total)
-    });
-    if !valid {
+    let (kept_5m, kept_1h) = validated_cache_write_tiers(write, write_5m, write_1h);
+    if kept_5m.is_none() {
         meta.remove(CACHE_WRITE_5M);
+    }
+    if kept_1h.is_none() {
         meta.remove(CACHE_WRITE_1H);
     }
 }
@@ -563,11 +575,11 @@ fn claude_usage(usage: Option<Row<'_>>) -> Map<String, Value> {
     let write = raw("/cache_creation_input_tokens");
     let write_5m = raw("/cache_creation/ephemeral_5m_input_tokens");
     let write_1h = raw("/cache_creation/ephemeral_1h_input_tokens");
-    let tiers_valid = write > 0
-        && write < u64::MAX
-        && write_5m
-            .checked_add(write_1h)
-            .is_some_and(|sum| sum <= write);
+    let (kept_5m, kept_1h) = validated_cache_write_tiers(
+        (write > 0).then_some(write),
+        (write_5m > 0).then_some(write_5m),
+        (write_1h > 0).then_some(write_1h),
+    );
     let (input, cache_read) = match raw("/input_tokens").checked_add(read) {
         Some(total) => (total, read),
         None => (0, 0),
@@ -577,8 +589,8 @@ fn claude_usage(usage: Option<Row<'_>>) -> Map<String, Value> {
         ("output_tokens", raw("/output_tokens")),
         ("cache_read_tokens", cache_read),
         (CACHE_WRITE, write),
-        (CACHE_WRITE_5M, if tiers_valid { write_5m } else { 0 }),
-        (CACHE_WRITE_1H, if tiers_valid { write_1h } else { 0 }),
+        (CACHE_WRITE_5M, kept_5m.unwrap_or_default()),
+        (CACHE_WRITE_1H, kept_1h.unwrap_or_default()),
     ]
     .into_iter()
     .filter(|(_, count)| *count != 0)

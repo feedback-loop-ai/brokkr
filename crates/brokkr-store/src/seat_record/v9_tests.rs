@@ -533,3 +533,244 @@ fn v9_multi_attempt_model_usage_fallback_agrees_between_seat_summary_and_seat_co
         15
     );
 }
+
+fn v9_cp(record: Value) -> Value {
+    json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": record})
+}
+
+fn sealed_event(
+    run_id: &str,
+    seq: u64,
+    event_type: brokkr_core::envelope::EventType,
+    payload: Value,
+    previous_hash: &str,
+) -> brokkr_core::envelope::EventEnvelope {
+    use brokkr_core::envelope::{EventEnvelope, EVENT_SCHEMA_VERSION};
+    EventEnvelope {
+        run_id: run_id.into(),
+        seq,
+        event_id: format!("e{seq}"),
+        event_schema_version: EVENT_SCHEMA_VERSION,
+        event_type,
+        payload,
+        causation_id: (seq > 1).then(|| format!("e{}", seq - 1)),
+        correlation_id: run_id.into(),
+        attempt_id: (seq > 1).then(|| "a1".into()),
+        recorded_at: format!("2026-12-07T00:00:0{seq}Z"),
+        previous_hash: previous_hash.into(),
+        event_hash: String::new(),
+    }
+    .sealed()
+}
+
+/// Live SQLite `chain::fence` enforces the strict intersection of
+/// `runs.manifest` `engine` and the first `run/started` event's
+/// `/manifest/engine` across single, fenced, and chained appends so `Store`
+/// never seals a record that `export_ndjson` later refuses.
+#[test]
+fn sqlite_append_fence_enforces_dual_version_intersection() {
+    use crate::{Rows, StoreError};
+    use brokkr_core::envelope::EventType;
+
+    let float_rec = || v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0}));
+    let v9_rec = || {
+        v9_cp(json!({
+            "step": "seat-turn", "turn": 1,
+            "cache_write_tokens": 10, "cache_write_5m_tokens": 10
+        }))
+    };
+    let int_rec = || v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5}));
+
+    let (_dir, mut store) = crate::tests::store();
+    for (run_id, manifest_engine, started_engine) in [
+        ("sqlite-v8-v9", "0.16.0", "0.17.0"),
+        ("sqlite-v9-v8", "0.17.0", "0.16.0"),
+    ] {
+        store
+            .create_run(run_id, "feat", "self", &json!({"engine": manifest_engine}))
+            .unwrap();
+        let started = json!({"feature": "feat", "manifest": {"engine": started_engine}});
+        store
+            .append_next(run_id, EventType::RunStarted, started, None, None)
+            .unwrap();
+
+        let err_float = store
+            .append_next(
+                run_id,
+                EventType::EffectCheckpointed,
+                float_rec(),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err_float, StoreError::SeatRecord(ref e) if e.seq == 2 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
+        );
+
+        let err_v9 = store
+            .append_next(run_id, EventType::EffectCheckpointed, v9_rec(), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(err_v9, StoreError::SeatRecord(ref e) if e.seq == 2 && e.path == "/" && e.contract == CONTRACT_V8)
+        );
+
+        let (head_seq, head_hash) = store.head_hash(run_id).unwrap();
+        let err_fenced = store
+            .append_next_if_head(
+                run_id,
+                head_seq,
+                &head_hash,
+                EventType::EffectCheckpointed,
+                float_rec(),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err_fenced, StoreError::SeatRecord(ref e) if e.seq == 2 && e.contract == CONTRACT_V9)
+        );
+
+        let rows = [int_rec(), float_rec()];
+        let chain = store
+            .append_chain(
+                run_id,
+                EventType::EffectCheckpointed,
+                Rows {
+                    rows: &rows,
+                    payload: &Value::clone,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(chain.appended.len(), 1);
+        assert_eq!(
+            chain.refused,
+            Some(SeatRecordError {
+                seq: 3,
+                path: "/output_tokens".into(),
+                contract: CONTRACT_V9,
+                settled_member: None
+            })
+        );
+        assert_eq!(store.export_ndjson(run_id).unwrap().lines().count(), 2);
+    }
+
+    // Legacy 0.16.0 + 0.16.0 continues to admit float-encoded counts and exports cleanly.
+    store
+        .create_run("sqlite-v8-v8", "feat", "self", &json!({"engine": "0.16.0"}))
+        .unwrap();
+    let s16 = json!({"feature": "feat", "manifest": {"engine": "0.16.0"}});
+    store
+        .append_next("sqlite-v8-v8", EventType::RunStarted, s16, None, None)
+        .unwrap();
+    store
+        .append_next(
+            "sqlite-v8-v8",
+            EventType::EffectCheckpointed,
+            float_rec(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store.export_ndjson("sqlite-v8-v8").unwrap().lines().count(),
+        2
+    );
+}
+
+/// Late `RunStarted (0.17.0)` at `seq > 1` validates earlier sealed seat records
+/// under v9, and same-batch `RunStarted (0.17.0)` + float checkpoint via
+/// `SqlitePorts::append_envelopes` is refused atomically.
+#[test]
+fn sqlite_append_fence_handles_late_run_started_and_batch_appends() {
+    use crate::ports::{EventLog, SqlitePorts};
+    use crate::StoreError;
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_core::envelope::EventType;
+
+    let float_rec = || v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0}));
+    let int_rec = || v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5}));
+    let started_v9 = || json!({"feature": "feat", "manifest": {"engine": "0.17.0"}});
+    let m16 = json!({"engine": "0.16.0"});
+
+    let (_dir, mut store) = crate::tests::store();
+    store
+        .create_run("sqlite-late-bad", "feat", "self", &m16)
+        .unwrap();
+    store
+        .append_next(
+            "sqlite-late-bad",
+            EventType::EffectCheckpointed,
+            float_rec(),
+            None,
+            None,
+        )
+        .unwrap();
+    let late_refused = store
+        .append_next(
+            "sqlite-late-bad",
+            EventType::RunStarted,
+            started_v9(),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(late_refused, StoreError::SeatRecord(ref e) if e.seq == 1 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
+    );
+
+    store
+        .create_run("sqlite-late-ok", "feat", "self", &m16)
+        .unwrap();
+    store
+        .append_next(
+            "sqlite-late-ok",
+            EventType::EffectCheckpointed,
+            int_rec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            "sqlite-late-ok",
+            EventType::RunStarted,
+            started_v9(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .export_ndjson("sqlite-late-ok")
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
+    let (_pdir, ports_store) = crate::tests::store();
+    let ports = SqlitePorts::new(&ports_store);
+    ports.create_run("sqlite-batch", &m16).unwrap();
+    let started = sealed_event(
+        "sqlite-batch",
+        1,
+        EventType::RunStarted,
+        started_v9(),
+        ZERO_HASH,
+    );
+    let bad_cp = sealed_event(
+        "sqlite-batch",
+        2,
+        EventType::EffectCheckpointed,
+        float_rec(),
+        &started.event_hash,
+    );
+    let batch_err = ports
+        .append_envelopes("sqlite-batch", (0, ZERO_HASH), &[started, bad_cp])
+        .unwrap_err();
+    assert!(
+        matches!(batch_err, StoreError::SeatRecord(ref e) if e.seq == 2 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
+    );
+}

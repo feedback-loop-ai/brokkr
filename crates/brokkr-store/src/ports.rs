@@ -513,15 +513,18 @@ pub(crate) fn validate_seat_records(
     let manifest_version =
         SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str));
     let started_version = seat_record::version_of_events(&[existing, incoming]);
-    let older = manifest_version.stricter(started_version);
-    seat_record::validate_incoming(existing, incoming, older)?;
-    if manifest_version != started_version {
-        let newer = if older == manifest_version {
-            started_version
-        } else {
-            manifest_version
-        };
-        seat_record::validate_incoming(existing, incoming, newer)?;
+    if !existing.is_empty()
+        && !existing
+            .iter()
+            .any(|e| e.event_type == EventType::RunStarted)
+        && incoming
+            .iter()
+            .any(|e| e.event_type == EventType::RunStarted)
+    {
+        seat_record::validate_incoming(&[], existing, started_version)?;
+    }
+    for version in manifest_version.intersection(started_version) {
+        seat_record::validate_incoming(existing, incoming, version)?;
     }
     Ok(())
 }

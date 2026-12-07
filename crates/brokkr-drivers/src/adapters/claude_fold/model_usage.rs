@@ -365,7 +365,7 @@ pub(in crate::adapters) fn restored_cost_state(
     }
     let body = std::fs::read_to_string(path).ok()?;
     for line in body.lines().rev() {
-        if line.trim().is_empty() {
+        if line.bytes().all(super::cost_state_scan::is_json_ws) {
             continue;
         }
         match classify_cost_state_line(line, session) {

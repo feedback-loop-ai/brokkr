@@ -16,7 +16,6 @@ use crate::residual::text as field;
 mod attempts;
 
 pub(crate) use attempts::AttemptState;
-use attempts::FinishingOrigin;
 
 use crate::seat::meter::is_finishing_step;
 use crate::seat::{enforce_cache_write_tiers, reported_cost};
@@ -359,12 +358,11 @@ impl EffectAccounting {
         self.add_claims(checkpoint);
         let step = checkpoint.get("step").and_then(Value::as_str);
         let mut changed = if is_finishing_step(step) {
-            attempt.clear_earlier_finishing(attempt_id, &member, idx, sited)
+            attempt.clear_earlier_finishing(&member, idx, sited)
         } else {
             false
         };
-        if attempt.record_checkpoint_usage(attempt_id, idx, member_key, checkpoint) {
-            attempt.note_mutated(idx);
+        if attempt.record_checkpoint_usage(idx, member_key, checkpoint) {
             changed = true;
         }
         if changed {
@@ -384,15 +382,13 @@ impl EffectAccounting {
         let member_name = step.map(str::to_string);
         let bucket = attempt.bucket_at_mut(idx);
         let member_key = (member_name.clone(), sited);
-        let mut changed = false;
         let mut wrote_finishing = false;
+        let mut wrote_models = false;
         if !bucket.has_usage_for(step) {
             let usage = Usage::from_record(result);
             if usage.has_any() {
                 let member = bucket.members.entry(member_key.clone()).or_default();
                 member.finishing_usage = usage;
-                member.finishing_origin = FinishingOrigin::Other;
-                changed = true;
                 wrote_finishing = true;
             }
         }
@@ -407,7 +403,7 @@ impl EffectAccounting {
                         .model_usage,
                     &models,
                 );
-                changed = true;
+                wrote_models = true;
             }
         }
         if !bucket.has_turns_count_for(step) {
@@ -434,10 +430,13 @@ impl EffectAccounting {
             }
         }
         if wrote_finishing {
-            attempt.note_finishing(attempt_id, &member_name, idx, sited);
+            attempt.note_finishing(&member_name, idx, sited);
+            attempt.update_usage_tree(idx);
         }
-        if changed {
-            attempt.note_mutated(idx);
+        if wrote_models {
+            attempt.note_models_mutated(idx);
+        }
+        if wrote_finishing || wrote_models {
             attempt.sync(self);
         }
     }

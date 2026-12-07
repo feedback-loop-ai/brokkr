@@ -218,6 +218,17 @@ impl SeatRecordVersion {
         }
     }
 
+    /// Every distinct contract version in the intersection of `self` and
+    /// `other` (`older` first, then `newer` when they differ), so both
+    /// [`crate::chain::fence`] and [`crate::ports::validate_seat_records`]
+    /// enforce older-contract additive refusals first and then any
+    /// non-monotonic newer rules (such as v9 strict-integer count decoding).
+    pub(crate) fn intersection(self, other: Self) -> impl Iterator<Item = SeatRecordVersion> {
+        let older = self.stricter(other);
+        let newer = (self != other).then_some(if older == self { other } else { self });
+        std::iter::once(older).chain(newer)
+    }
+
     /// The published file this version validates against, named in the
     /// refusal so a reader knows which contract was applied.
     pub fn contract(self) -> &'static str {

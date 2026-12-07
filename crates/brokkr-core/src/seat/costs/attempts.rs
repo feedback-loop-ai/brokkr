@@ -1,11 +1,12 @@
 //! Per-attempt and per-opening accounting buckets for [`super::EffectAccounting`].
 //!
-//! Sequential attempts fold finalized buckets into a prefix summary in exact
-//! insertion order so each checkpoint or result updates `EffectAccounting` in
-//! amortized `O(log N)` instead of rescanning every earlier attempt; buckets
-//! that still carry clearable `finishing_usage` hold their associative token
-//! usage in `held_usage` while keeping `model_usage` folded in strict insertion
-//! order so multi-member sequential reopens never rebuild the prefix.
+//! Associative token usage across all buckets is maintained in a bottom-up
+//! binary reduction tree ([`UsageTree`]) so every point mutation updates in
+//! `O(log N)` and `sync` reads the combined usage in `O(1)` regardless of how
+//! many distinct attempts, legacy-usage openings, or finishing members exist.
+//! Per-model `model_usage` stays folded in strict insertion order over finalized
+//! buckets (`frozen_models`) so floating-point `cost_usd` summation order is
+//! preserved and `clear_member_finishing` never resets the model prefix.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,22 +37,31 @@ fn validated_cache_tiers(usage: &Usage) -> TokenUsage {
 /// so a second member's finishing checkpoint accumulates alongside the first
 /// instead of overwriting it, while a repeated finishing checkpoint for the same
 /// member replaces only that member's finishing state.
+/// Sticky finishing-checkpoint state for one member in an opening: once any
+/// finishing checkpoint arrives, `Unseen` transitions to `Seen` or `Settling`
+/// and never returns to `Unseen`, while clearing finishing usage only downgrades
+/// `Settling` to `Seen`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum FinishingOrigin {
+pub(super) enum FinishingCheckpoint {
     #[default]
-    Other,
-    Checkpoint {
-        settles: bool,
-    },
+    Unseen,
+    Seen,
+    Settling,
 }
 
-impl FinishingOrigin {
-    fn settles(self) -> bool {
-        matches!(self, Self::Checkpoint { settles: true })
+impl FinishingCheckpoint {
+    fn was_seen(self) -> bool {
+        !matches!(self, Self::Unseen)
     }
 
-    fn is_checkpoint(self) -> bool {
-        matches!(self, Self::Checkpoint { .. })
+    fn settles(self) -> bool {
+        matches!(self, Self::Settling)
+    }
+
+    fn clear_settling(&mut self) {
+        if matches!(self, Self::Settling) {
+            *self = Self::Seen;
+        }
     }
 }
 
@@ -60,7 +70,7 @@ pub(super) struct MemberAttempt {
     pub(super) turns_usage: Usage,
     pub(super) last_turn: Option<Meter>,
     pub(super) finishing_usage: Usage,
-    pub(super) finishing_origin: FinishingOrigin,
+    pub(super) finishing_checkpoint: FinishingCheckpoint,
     pub(super) model_usage: BTreeMap<String, ModelUsage>,
     pub(super) seen_turns: bool,
     pub(super) seen_cost: bool,
@@ -75,7 +85,7 @@ impl MemberAttempt {
         let turns = validated_cache_tiers(&out);
         out.cache_write_5m = turns.cache_write_5m_tokens;
         out.cache_write_1h = turns.cache_write_1h_tokens;
-        if !self.finishing_origin.settles() {
+        if !self.finishing_checkpoint.settles() {
             return out;
         }
         out.output = self.finishing_usage.output;
@@ -145,40 +155,95 @@ impl AttemptBucket {
         self.any_for_step(step, |member| member.seen_cost)
     }
 
-    pub(super) fn has_finishing_checkpoint_for(&self, member: &Option<String>) -> bool {
+    pub(super) fn member_saw_finishing_checkpoint(&self, member: &Option<String>) -> bool {
         [false, true].into_iter().any(|sited| {
             self.members
                 .get(&(member.clone(), sited))
-                .is_some_and(|entry| entry.finishing_origin.is_checkpoint())
+                .is_some_and(|entry| entry.finishing_checkpoint.was_seen())
         })
     }
 
-    fn has_any_finishing_usage(&self) -> bool {
-        self.members
-            .values()
-            .any(|member| member.finishing_usage.has_any())
-    }
-}
-
-fn fold_bucket_usage(bucket: &AttemptBucket, usage: &mut Usage, has_turns: &mut bool) {
-    for member in bucket.members.values() {
-        if member.turns_usage.has_any() {
-            *has_turns = true;
+    fn summary_usage(&self) -> BucketUsage {
+        let mut usage = Usage::default();
+        let mut has_turns = false;
+        for member in self.members.values() {
+            if member.turns_usage.has_any() {
+                has_turns = true;
+            }
+            usage.merge(&member.effective_usage());
         }
-        usage.merge(&member.effective_usage());
+        BucketUsage { usage, has_turns }
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-struct FrozenTotals {
+struct BucketUsage {
     usage: Usage,
-    models: BTreeMap<String, ModelUsage>,
     has_turns: bool,
 }
 
-impl FrozenTotals {
-    fn fold_usage(&mut self, bucket: &AttemptBucket) {
-        fold_bucket_usage(bucket, &mut self.usage, &mut self.has_turns);
+impl BucketUsage {
+    fn combine(&self, other: &Self) -> Self {
+        let mut usage = self.usage.clone();
+        usage.merge(&other.usage);
+        Self {
+            usage,
+            has_turns: self.has_turns | other.has_turns,
+        }
+    }
+}
+
+/// Bottom-up binary reduction tree over bucket indices `0..buckets.len()`,
+/// providing `O(log N)` point updates and `O(1)` total queries over the
+/// commutative monoid [`BucketUsage`].
+#[derive(Debug, Clone, Default, PartialEq)]
+struct UsageTree {
+    cap: usize,
+    nodes: Vec<BucketUsage>,
+    #[cfg(test)]
+    node_updates: usize,
+}
+
+impl UsageTree {
+    fn set(&mut self, idx: usize, value: BucketUsage) {
+        if idx >= self.cap {
+            self.grow(idx + 1);
+        }
+        let mut pos = self.cap + idx;
+        self.nodes[pos] = value;
+        #[cfg(test)]
+        {
+            self.node_updates += 1;
+        }
+        while pos > 1 {
+            pos >>= 1;
+            self.nodes[pos] = self.nodes[pos << 1].combine(&self.nodes[(pos << 1) | 1]);
+            #[cfg(test)]
+            {
+                self.node_updates += 1;
+            }
+        }
+    }
+
+    fn grow(&mut self, min_len: usize) {
+        let new_cap = min_len.next_power_of_two();
+        let mut next = vec![BucketUsage::default(); new_cap * 2];
+        if self.cap > 0 {
+            next[new_cap..new_cap + self.cap].clone_from_slice(&self.nodes[self.cap..self.cap * 2]);
+            for pos in (1..new_cap).rev() {
+                next[pos] = next[pos << 1].combine(&next[(pos << 1) | 1]);
+                #[cfg(test)]
+                {
+                    self.node_updates += 1;
+                }
+            }
+        }
+        self.cap = new_cap;
+        self.nodes = next;
+    }
+
+    fn total(&self) -> BucketUsage {
+        self.nodes.get(1).cloned().unwrap_or_default()
     }
 }
 
@@ -190,9 +255,9 @@ impl FrozenTotals {
 pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
     index: BTreeMap<AttemptKey, usize>,
-    frozen: FrozenTotals,
-    frozen_len: usize,
-    held_usage: BTreeSet<usize>,
+    usage_tree: UsageTree,
+    frozen_models: BTreeMap<String, ModelUsage>,
+    frozen_models_len: usize,
     active_model_keys: BTreeSet<String>,
     models_dirty: bool,
     openings: OpeningTracker,
@@ -200,7 +265,7 @@ pub(crate) struct AttemptState {
     last_started: Option<AttemptKey>,
     next_unnamed: u64,
     #[cfg(test)]
-    frozen_resets: usize,
+    frozen_model_resets: usize,
 }
 
 impl AttemptState {
@@ -229,41 +294,38 @@ impl AttemptState {
         self.last_started = Some(key);
     }
 
-    pub(super) fn note_finishing(
-        &mut self,
-        attempt_id: Option<&str>,
-        member: &Option<String>,
-        idx: usize,
-        sited: bool,
-    ) {
-        if let Some(id) = attempt_id {
+    fn named_attempt(&self, idx: usize) -> Option<String> {
+        match &self.buckets[idx].0 {
+            AttemptKey::Named(id, _) => Some(id.clone()),
+            AttemptKey::Unnamed(_) => None,
+        }
+    }
+
+    pub(super) fn note_finishing(&mut self, member: &Option<String>, idx: usize, sited: bool) {
+        if let Some(id) = self.named_attempt(idx) {
             self.finishing_sites
-                .entry((id.to_string(), member.clone()))
+                .entry((id, member.clone()))
                 .or_default()
                 .insert((idx, sited));
         }
     }
 
     /// Move the finishing session flag off earlier openings and pre-start
-    /// unsited entries of `(attempt_id, member)` when a finishing checkpoint
-    /// arrives, clearing every finishing writer (`record_finishing_checkpoint`,
-    /// legacy `usage-reported` checkpoints, and `add_result`) in amortized
-    /// `O(log N)` while matching `summary/checkpoint.rs`, `summary/site.rs`,
-    /// and `SeatRow`.
+    /// unsited entries of the bucket's named attempt and `member` when a
+    /// finishing checkpoint arrives, clearing every finishing writer
+    /// (`record_finishing_checkpoint`, legacy `usage-reported` checkpoints, and
+    /// `add_result`) in `O(log N)` while matching `summary/checkpoint.rs`,
+    /// `summary/site.rs`, and `SeatRow`.
     pub(super) fn clear_earlier_finishing(
         &mut self,
-        attempt_id: Option<&str>,
         member: &Option<String>,
         current_idx: usize,
         current_sited: bool,
     ) -> bool {
-        let Some(id) = attempt_id else {
+        let Some(id) = self.named_attempt(current_idx) else {
             return false;
         };
-        let Some(sites) = self
-            .finishing_sites
-            .remove(&(id.to_string(), member.clone()))
-        else {
+        let Some(sites) = self.finishing_sites.remove(&(id, member.clone())) else {
             return false;
         };
         let mut cleared = false;
@@ -286,14 +348,8 @@ impl AttemptState {
             .entry((member.clone(), sited))
             .or_default();
         entry.finishing_usage = Usage::default();
-        entry.finishing_origin = FinishingOrigin::Other;
-        if idx < self.frozen_len && !self.buckets[idx].1.has_any_finishing_usage() {
-            // Every frozen bucket with active `finishing_usage` stays in
-            // `held_usage` until its last finishing member clears (pinned by
-            // `multi_member_sequential_reopenings_avoid_prefix_rebuilds`).
-            self.held_usage.remove(&idx);
-            self.frozen.fold_usage(&self.buckets[idx].1);
-        }
+        entry.finishing_checkpoint.clear_settling();
+        self.update_usage_tree(idx);
     }
 
     pub(super) fn opening_for(
@@ -318,22 +374,25 @@ impl AttemptState {
         &mut self.buckets[idx].1
     }
 
-    pub(super) fn note_mutated(&mut self, idx: usize) {
-        if idx < self.frozen_len {
-            self.frozen = FrozenTotals::default();
-            self.frozen_len = 0;
-            self.held_usage.clear();
+    pub(super) fn update_usage_tree(&mut self, idx: usize) {
+        let summary = self.buckets[idx].1.summary_usage();
+        self.usage_tree.set(idx, summary);
+    }
+
+    pub(super) fn note_models_mutated(&mut self, idx: usize) {
+        if idx < self.frozen_models_len {
+            self.frozen_models.clear();
+            self.frozen_models_len = 0;
             self.models_dirty = true;
             #[cfg(test)]
             {
-                self.frozen_resets += 1;
+                self.frozen_model_resets += 1;
             }
         }
     }
 
     pub(super) fn record_checkpoint_usage(
         &mut self,
-        attempt_id: Option<&str>,
         idx: usize,
         member_key: MemberKey,
         checkpoint: &Value,
@@ -350,23 +409,24 @@ impl AttemptState {
             }
             member.last_turn = Some(meter);
             member.turns_usage.merge(&Usage::from_record(checkpoint));
+            self.update_usage_tree(idx);
             return true;
         }
         if is_finishing_step(step) {
-            return self.record_finishing_checkpoint(attempt_id, idx, step, member_key, checkpoint);
+            return self.record_finishing_checkpoint(idx, step, member_key, checkpoint);
         }
         if !is_session_started(step)
             && !self.buckets[idx]
                 .1
-                .has_finishing_checkpoint_for(&member_key.0)
+                .member_saw_finishing_checkpoint(&member_key.0)
         {
             let usage = Usage::from_record(checkpoint);
             if usage.has_any() {
                 let (member_name, sited) = (member_key.0.clone(), member_key.1);
                 let member = self.buckets[idx].1.members.entry(member_key).or_default();
                 member.finishing_usage = usage;
-                member.finishing_origin = FinishingOrigin::Other;
-                self.note_finishing(attempt_id, &member_name, idx, sited);
+                self.note_finishing(&member_name, idx, sited);
+                self.update_usage_tree(idx);
                 return true;
             }
         }
@@ -375,49 +435,53 @@ impl AttemptState {
 
     fn record_finishing_checkpoint(
         &mut self,
-        attempt_id: Option<&str>,
         idx: usize,
         step: Option<&str>,
         member_key: MemberKey,
         checkpoint: &Value,
     ) -> bool {
-        let mut changed = false;
+        let mut usage_changed = false;
+        let mut models_changed = false;
         let usage = Usage::from_record(checkpoint);
+        let has_usage = usage.has_any();
         let (member_name, sited) = (member_key.0.clone(), member_key.1);
-        if usage.has_any() {
-            let settles = is_settling_finishing_step(step) && usage.output.is_some();
-            let member = self.buckets[idx]
-                .1
-                .members
-                .entry(member_key.clone())
-                .or_default();
+        let member = self.buckets[idx].1.members.entry(member_key).or_default();
+        if has_usage {
+            member.finishing_checkpoint =
+                if is_settling_finishing_step(step) && usage.output.is_some() {
+                    FinishingCheckpoint::Settling
+                } else {
+                    FinishingCheckpoint::Seen
+                };
             member.finishing_usage = usage;
-            member.finishing_origin = FinishingOrigin::Checkpoint { settles };
-            self.note_finishing(attempt_id, &member_name, idx, sited);
-            changed = true;
-        } else if let Some(member) = self.buckets[idx].1.members.get_mut(&member_key) {
-            if member.finishing_usage.has_any() {
+            usage_changed = true;
+        } else {
+            let had_active =
+                member.finishing_usage.has_any() || member.finishing_checkpoint.settles();
+            member.finishing_checkpoint = FinishingCheckpoint::Seen;
+            if had_active {
                 member.finishing_usage = Usage::default();
-                member.finishing_origin = FinishingOrigin::Other;
-                changed = true;
+                usage_changed = true;
             }
         }
         let models = read_model_usage(checkpoint);
         if !models.is_empty() {
-            self.buckets[idx]
-                .1
-                .members
-                .entry(member_key)
-                .or_default()
-                .model_usage = models;
-            changed = true;
-        } else if let Some(member) = self.buckets[idx].1.members.get_mut(&member_key) {
-            if !member.model_usage.is_empty() {
-                member.model_usage.clear();
-                changed = true;
-            }
+            member.model_usage = models;
+            models_changed = true;
+        } else if !member.model_usage.is_empty() {
+            member.model_usage.clear();
+            models_changed = true;
         }
-        changed
+        if has_usage {
+            self.note_finishing(&member_name, idx, sited);
+        }
+        if usage_changed {
+            self.update_usage_tree(idx);
+        }
+        if models_changed {
+            self.note_models_mutated(idx);
+        }
+        usage_changed || models_changed
     }
 
     pub(super) fn sync(&mut self, accounting: &mut EffectAccounting) {
@@ -428,7 +492,7 @@ impl AttemptState {
             self.models_dirty = false;
         } else {
             for key in std::mem::take(&mut self.active_model_keys) {
-                match self.frozen.models.get(&key) {
+                match self.frozen_models.get(&key) {
                     Some(frozen) => {
                         accounting.model_usage.insert(key, frozen.clone());
                     }
@@ -438,27 +502,15 @@ impl AttemptState {
                 }
             }
         }
-        while self.frozen_len < target {
-            let idx = self.frozen_len;
-            let bucket = &self.buckets[idx].1;
+        while self.frozen_models_len < target {
+            let bucket = &self.buckets[self.frozen_models_len].1;
             for member in bucket.members.values() {
-                merge_model_usage(&mut self.frozen.models, &member.model_usage);
+                merge_model_usage(&mut self.frozen_models, &member.model_usage);
                 merge_model_usage(&mut accounting.model_usage, &member.model_usage);
             }
-            if bucket.has_any_finishing_usage() {
-                self.held_usage.insert(idx);
-            } else {
-                self.frozen.fold_usage(bucket);
-            }
-            self.frozen_len += 1;
+            self.frozen_models_len += 1;
         }
-        let mut usage = self.frozen.usage.clone();
-        let mut has_turns = self.frozen.has_turns;
-        for &idx in &self.held_usage {
-            fold_bucket_usage(&self.buckets[idx].1, &mut usage, &mut has_turns);
-        }
-        for (_, bucket) in &self.buckets[self.frozen_len..] {
-            fold_bucket_usage(bucket, &mut usage, &mut has_turns);
+        for (_, bucket) in &self.buckets[self.frozen_models_len..] {
             for member in bucket.members.values() {
                 for (model, mu) in &member.model_usage {
                     self.active_model_keys.insert(model.clone());
@@ -470,6 +522,10 @@ impl AttemptState {
                 }
             }
         }
+        let BucketUsage {
+            mut usage,
+            has_turns,
+        } = self.usage_tree.total();
         enforce_cache_write_tiers(
             usage.cache_write,
             &mut usage.cache_write_5m,
@@ -485,12 +541,12 @@ impl AttemptState {
     }
 
     #[cfg(test)]
-    pub(super) fn held_usage_len(&self) -> usize {
-        self.held_usage.len()
+    pub(super) fn usage_tree_updates(&self) -> usize {
+        self.usage_tree.node_updates
     }
 
     #[cfg(test)]
-    pub(super) fn frozen_resets(&self) -> usize {
-        self.frozen_resets
+    pub(super) fn frozen_model_resets(&self) -> usize {
+        self.frozen_model_resets
     }
 }

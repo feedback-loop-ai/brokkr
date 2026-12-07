@@ -1763,3 +1763,54 @@ fn serde_rejected_cost_state_and_malformed_lines_fail_closed() {
         );
     }
 }
+
+#[test]
+fn restored_cost_state_rejects_non_rfc8259_whitespace_and_skips_json_ws() {
+    let id = "26262626-3737-4848-5959-606060606060";
+    let baseline = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    // Pure RFC 8259 ASCII JSON whitespace blank lines are skipped, preserving baseline.
+    let ok_home = home_with(id, &[baseline.clone(), " \t ".to_string()]);
+    let restored = restored_cost_state(ok_home.path(), id)
+        .expect("pure ASCII JSON whitespace blank line should be skipped");
+    assert_eq!(restored.total_cost_usd, 1.00);
+    assert!(restored.model_usage.is_some());
+
+    // Non-RFC-8259 whitespace (NBSP, BOM, em space, form feed) must fail closed (`None`),
+    // omitting both `total_cost_usd` and `model_usage`.
+    for bad in ["\u{00a0}", "\u{feff}", "\u{2003}", "\x0c"] {
+        let home = home_with(id, &[baseline.clone(), bad.to_string()]);
+        assert_eq!(
+            restored_cost_state(home.path(), id),
+            None,
+            "expected fail-closed None for non-JSON whitespace line: {bad:?}"
+        );
+        let result = json!({
+            "type": "result",
+            "session_id": id,
+            "total_cost_usd": 1.25,
+            "modelUsage": {
+                "claude-opus-5-5": {
+                    "inputTokens": 12,
+                    "outputTokens": 120,
+                    "cacheReadInputTokens": 1_000,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": 1.25
+                }
+            }
+        });
+        let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+        let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+        assert!(
+            meta.get("total_cost_usd").is_none(),
+            "corrupt NBSP/BOM/ws baseline must omit total_cost_usd for {bad:?}"
+        );
+        assert!(
+            meta.get("model_usage").is_none(),
+            "corrupt NBSP/BOM/ws baseline must omit model_usage for {bad:?}"
+        );
+    }
+}

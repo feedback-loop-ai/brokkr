@@ -15,8 +15,14 @@ enum Container {
     Array,
 }
 
+/// RFC 8259 / ECMA-404 JSON whitespace (` `, `\t`, `\r`, `\n`), excluding
+/// Unicode whitespace (`U+00A0`, `U+FEFF`, `U+2003`) and form feed (`\x0c`).
+pub(super) fn is_json_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
 fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while bytes.get(i).is_some_and(|b| b" \t\r\n".contains(b)) {
+    while bytes.get(i).copied().is_some_and(is_json_ws) {
         i += 1;
     }
     i
