@@ -101,7 +101,8 @@ fn declared() -> String {
 /// changes without a column's name or type moving, so every earlier head
 /// is another build's and its run lags until this build refolds it. 1 was
 /// the columns alone; 2 is a participant record before its effect's
-/// request keeping no seat head (#753, decision 0089 ruling 8).
+/// request keeping no seat head (#753, decision 0089 ruling 8); 3 keys
+/// reopened unsited attempt openings via the `opening` column (#1557).
 const PROJECTION: u32 = 3;
 
 /// The shape of the rows this build writes, a digest of their declared
