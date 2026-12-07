@@ -9,7 +9,7 @@ use brokkr_core::seat::row::SeatRow;
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use super::{reaches, Stream, ATTEMPT, FIRST, LAST, LEAST, MEMBER, NEXT, SINCE, STREAMS};
+use super::{reaches, Stream, ATTEMPT, FIRST, LAST, LEAST, MEMBER, NEXT, REQUEST, SINCE, STREAMS};
 use crate::event_index::STREAM;
 use crate::test_support::{plan, unindex};
 use crate::tests::{plant_unfenced, store};
@@ -444,10 +444,11 @@ fn a_page_reads_its_own_effect_s_seat_rows_alone() {
 #[test]
 fn a_stream_is_its_row_s_where_it_begins_and_ends_at_the_row_s_checkpoints() {
     let stream = |last| Stream {
+        request: 3,
         attempt: "a".to_string(),
         first: 3,
         last,
-        sited: true,
+        reopened: true,
     };
     // A page and one more, cut above the row's first checkpoint.
     let cut: Vec<u64> = (10..=60).rev().collect();
@@ -473,11 +474,21 @@ fn a_stream_is_its_row_s_where_it_begins_and_ends_at_the_row_s_checkpoints() {
 /// these places.
 #[test]
 fn a_row_s_stream_is_read_by_its_effect_attempt_member_and_checkpoints() {
-    let named = [ATTEMPT, MEMBER, SINCE, FIRST, LAST].map(|at| SeatRow::COLUMNS[at].0);
+    let named = [REQUEST, ATTEMPT, MEMBER, SINCE, FIRST, LAST].map(|at| SeatRow::COLUMNS[at].0);
     assert_eq!(
         named,
-        ["attempt_id", "member", "since", "first_seq", "last_seq"]
+        [
+            "request_seq",
+            "attempt_id",
+            "member",
+            "since",
+            "first_seq",
+            "last_seq",
+        ]
     );
+    let site = SeatRow::COLUMNS.iter().position(|(n, _)| *n == "site");
+    let opening = SeatRow::COLUMNS.iter().position(|(n, _)| *n == "opening");
+    assert!(site < opening, "SITE_COL precedes OPENING_COL");
 }
 
 /// A stream, an attempt's members and a member's checkpoint within a
@@ -559,6 +570,66 @@ fn a_reopened_attempt_s_sites_are_one_stream_that_pages() {
     let pages = two_forward_pages(&store, &opened, ("fx", None));
     assert_eq!(pages[0], SeatRead::Current((5..=54).collect(), Some(54)));
     assert_eq!(pages[1], SeatRead::Current(vec![56], None));
+}
+
+/// An unsited or mixed-sited re-opened attempt under one request is still one
+/// stream that pages both forward and backward, while two distinct requests
+/// sharing an attempt id still refuse even when both are sited.
+#[test]
+fn a_reopened_unsited_attempt_is_one_stream_that_pages() {
+    let sited = |attempt: &str| {
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": attempt,
+                   "provenance": [{"member": null, "provider": "anthropic"}]}),
+        )
+    };
+    let cases = [
+        ("unsited->unsited", started("fx", "a"), started("fx", "a")),
+        ("unsited->sited", started("fx", "a"), sited("a")),
+        ("sited->unsited", sited("a"), started("fx", "a")),
+    ];
+    for (label, first_start, second_start) in cases {
+        let (_dir, mut store) = store();
+        let mut events = vec![asked("fx"), first_start];
+        events.extend((1..=50).map(|at| turn("fx", "a", None, at)));
+        events.push(second_start);
+        events.push(turn("fx", "a", None, 51));
+        let opened = opened(&mut store, events);
+        let pages = two_forward_pages(&store, &opened, ("fx", None));
+        assert_eq!(
+            pages,
+            [
+                SeatRead::Current((5..=54).collect(), Some(54)),
+                SeatRead::Current(vec![56], None),
+            ],
+            "{label} forward pages"
+        );
+        let newest = page(&store, &opened, ("fx", None), None);
+        assert_eq!(
+            newest,
+            SeatRead::Current(std::iter::once(56).chain((6..=54).rev()).collect(), Some(6),),
+            "{label} newest page"
+        );
+        assert_eq!(
+            store.seat_count("r", &opened, ("fx", None)).unwrap(),
+            Some(51),
+            "{label} ordinal count"
+        );
+    }
+    // Two distinct requests sharing an attempt id still read the kept way,
+    // even when both requests open sited rows.
+    let (_dir, mut store) = store();
+    let shared_sited = vec![
+        asked("fx"),
+        sited("a"),
+        turn("fx", "a", None, 1),
+        asked("fx"),
+        sited("a"),
+        turn("fx", "a", None, 2),
+    ];
+    let opened = opened(&mut store, shared_sited);
+    assert_eq!(page(&store, &opened, ("fx", None), None), SeatRead::Kept);
 }
 
 /// A plain forward run is still paged, not refused, at 100 checkpoints:

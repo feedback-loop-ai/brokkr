@@ -73,8 +73,9 @@ pub enum SeatRead<T> {
 }
 
 /// The places of the columns a row's stream is read by
-/// (`SeatRow::COLUMNS`): its attempt and its member, the seq of its
+/// (`SeatRow::COLUMNS`): its request, attempt and member, the seq of its
 /// attempt's last start, and of its first and last checkpoint.
+const REQUEST: usize = 0;
 const ATTEMPT: usize = 2;
 const MEMBER: usize = 3;
 const SINCE: usize = 8;
@@ -83,11 +84,13 @@ const LAST: usize = 11;
 
 /// The columns of a row the read holds, through its last checkpoint's
 /// seq: the rest, its lists among them, are checked by its digest and
-/// never held ([`effect_rows_at`]). The site column follows them, at this
-/// place in the values handed to [`Gathered::row`], so a re-opened
-/// attempt's two site rows are told from two participants' rows without
-/// holding the columns between.
+/// never held ([`effect_rows_at`]). The site and opening columns follow them,
+/// at `SITE_COL` and `OPENING_COL` in the values handed to [`Gathered::row`],
+/// so a re-opened attempt's rows (sited or unsited) are told from two
+/// requests' rows without holding the columns between.
 const HELD: usize = LAST + 1;
+const SITE_COL: usize = HELD;
+const OPENING_COL: usize = HELD + 1;
 
 /// The least member at or above `?3` an attempt's index rows name, read
 /// by the stream index's key.
@@ -137,15 +140,16 @@ pub(crate) const STREAMS: usize = 64;
 /// A participant: its effect, and its member, `None` for the seat's own.
 pub(crate) type Seat<'a> = (&'a str, Option<&'a str>);
 
-/// One stream of a participant's checkpoints: the attempt its row names,
-/// the seq of the row's first and last checkpoint, and whether a site's
-/// row named it.
+/// One stream of a participant's checkpoints: the request and attempt its row
+/// names, the seq of the row's first and last checkpoint, and whether a site
+/// or reopened opening row named it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stream {
+    request: u64,
     attempt: String,
     first: u64,
     last: u64,
-    sited: bool,
+    reopened: bool,
 }
 
 /// A checkpoint the streams found: its seq, and the place of its stream.
@@ -186,11 +190,11 @@ impl Gathered {
     }
 
     /// Keep what `data`, a row of the participant's effect, keeps of the
-    /// participant `member`'s streams that can reach the page. Two site
-    /// rows of one attempt are that attempt's one stream, so a re-opened
-    /// attempt whose sites hold the page's checkpoints is paged, not read
-    /// the kept way; two participants' rows keyed by one attempt still
-    /// refuse it.
+    /// participant `member`'s streams that can reach the page. Multiple
+    /// openings of one request's attempt (sited or reopened unsited) are that
+    /// attempt's one stream, so a re-opened attempt whose rows hold the page's
+    /// checkpoints is paged, not read the kept way; two requests' rows keyed
+    /// by one attempt still refuse it.
     fn row(&mut self, data: &[Datum], member: &Datum) {
         let (Datum::Integer(first), Datum::Integer(last)) = (&data[FIRST], &data[LAST]) else {
             return;
@@ -198,30 +202,35 @@ impl Gathered {
         if self.refused || data[MEMBER] != *member {
             return;
         }
-        let Datum::Text(attempt) = &data[ATTEMPT] else {
+        let (Datum::Integer(request), Datum::Text(attempt)) = (&data[REQUEST], &data[ATTEMPT])
+        else {
             self.refused = true;
             return;
         };
-        let sited = matches!(data[HELD], Datum::Integer(_));
+        let request = *request as u64;
+        let reopened = matches!(data[SITE_COL], Datum::Integer(_))
+            || matches!(data[OPENING_COL], Datum::Integer(_));
         if let Some(kept) = self
             .streams
             .iter_mut()
             .find(|kept| kept.attempt == *attempt)
         {
-            if !(kept.sited & sited) {
+            if kept.request != request || !(kept.reopened || reopened) {
                 self.refused = true;
                 return;
             }
             kept.first = kept.first.min(*first as u64);
             kept.last = kept.last.max(*last as u64);
+            kept.reopened |= reopened;
             self.refused |= self.streams.len() > STREAMS;
             return;
         }
         let stream = Stream {
+            request,
             attempt: attempt.clone(),
             first: *first as u64,
             last: *last as u64,
-            sited,
+            reopened,
         };
         if let Some(after) = self.after {
             if stream.last > after {

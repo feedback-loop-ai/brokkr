@@ -779,9 +779,9 @@ pub(crate) fn effect_rows_at(
     if !kept_whole(conn)? {
         return Ok(false);
     }
-    // `unsealed` counts a column from one, as SQLite does; `SITE` is its
-    // place among the values a row is read as, from zero.
-    let kept = |at: usize| at <= held || at == *SITE + 1;
+    // `unsealed` counts a column from one, as SQLite does; `SITE` and
+    // `OPENING` are their places among the values a row is read as, from zero.
+    let kept = |at: usize| at <= held || at == *SITE + 1 || at == *OPENING + 1;
     sealed_at(conn, run_id, head, Some(effect_id), &kept, |data| {
         each(&data);
         Some(())
