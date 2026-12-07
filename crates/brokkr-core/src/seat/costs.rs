@@ -15,8 +15,8 @@ use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
 mod attempts;
 
+use attempts::record_checkpoint_usage;
 pub(crate) use attempts::AttemptState;
-use attempts::{record_checkpoint_usage, AttemptBucket};
 
 use crate::seat::meter::is_finishing_step;
 use crate::seat::{enforce_cache_write_tiers, reported_cost};
@@ -334,17 +334,26 @@ impl EffectAccounting {
             .unwrap_or(0);
         let member = field(checkpoint, "member").map(str::to_string);
         let (idx, sited) = attempt.opening_for(attempt_id, member.as_deref());
+        let member_key = (member.clone(), sited);
         let bucket = attempt.bucket_at_mut(idx);
         if turns > 0 {
             self.turns = self.turns.saturating_add(turns);
-            bucket.mark(AttemptBucket::TURNS);
+            bucket
+                .members
+                .entry(member_key.clone())
+                .or_default()
+                .seen_turns = true;
         }
         // Every attempt's report is summed: the rule the
         // view states once, and reads as its `cost` (#376).
         if let Some(cost) = reported_cost(checkpoint) {
             self.cost.0 += cost;
             if cost != 0.0 {
-                bucket.mark(AttemptBucket::COST);
+                bucket
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .seen_cost = true;
             }
         }
         self.add_claims(checkpoint);
@@ -355,7 +364,7 @@ impl EffectAccounting {
             false
         };
         let bucket = attempt.bucket_at_mut(idx);
-        if record_checkpoint_usage(bucket, (member, sited), checkpoint) {
+        if record_checkpoint_usage(bucket, member_key, checkpoint) {
             attempt.note_mutated(idx);
             changed = true;
         }
@@ -376,7 +385,7 @@ impl EffectAccounting {
         let bucket = attempt.bucket_at_mut(idx);
         let member_key = (step.map(str::to_string), sited);
         let mut changed = false;
-        if !bucket.has_any_finishing_usage() && !bucket.has_any_turns() {
+        if !bucket.has_usage_for(step) {
             let usage = Usage::from_record(result);
             if usage.has_any() {
                 let member = bucket.members.entry(member_key.clone()).or_default();
@@ -385,34 +394,46 @@ impl EffectAccounting {
                 changed = true;
             }
         }
-        if !bucket.has_any_model_usage() {
+        if !bucket.has_model_usage_for(step) {
             let models = read_model_usage(result);
             if !models.is_empty() {
                 merge_model_usage(
-                    &mut bucket.members.entry(member_key).or_default().model_usage,
+                    &mut bucket
+                        .members
+                        .entry(member_key.clone())
+                        .or_default()
+                        .model_usage,
                     &models,
                 );
                 changed = true;
             }
         }
-        let need_turns = !bucket.has(AttemptBucket::TURNS);
-        let need_cost = !bucket.has(AttemptBucket::COST);
-        if changed {
-            attempt.note_mutated(idx);
-            attempt.sync(self);
-        }
-        if need_turns {
+        if !bucket.has_turns_count_for(step) {
             let turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
-            self.turns = self.turns.saturating_add(turns);
+            if turns > 0 {
+                self.turns = self.turns.saturating_add(turns);
+                bucket
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .seen_turns = true;
+            }
         }
-        if need_cost {
+        if !bucket.has_cost_for(step) {
             if let Some(cost) = reported_cost(result) {
                 if self.cost.0 == 0.0 {
                     self.cost.0 = cost;
                 } else {
                     self.cost.0 += cost;
                 }
+                if cost != 0.0 {
+                    bucket.members.entry(member_key).or_default().seen_cost = true;
+                }
             }
+        }
+        if changed {
+            attempt.note_mutated(idx);
+            attempt.sync(self);
         }
     }
 }

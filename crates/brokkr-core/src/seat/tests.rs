@@ -1,4 +1,4 @@
-use super::meter::{counted, once, sum_usage, Meter, Metering};
+use super::meter::{counted, once, sum_usage, Meter, Metering, OpeningTracker};
 use super::*;
 use serde_json::json;
 
@@ -714,4 +714,125 @@ fn mixed_tier_turns_recover_session_refinement_and_reject_contradiction() {
             want_tiers
         );
     }
+}
+
+/// `OpeningTracker::start` clears prior `sited` entries for `attempt_id` on
+/// every reopen (before timestamp validation), so providerless, unparseable,
+/// and narrowed-panel reopens report `(reopen, false)` in agreement with
+/// `SiteMap::detach` and `SeatRow`.
+#[test]
+fn opening_tracker_clears_sited_on_reopen_and_omitted_panel_member() {
+    use crate::envelope::EventType;
+    use crate::seat::row::{costs as row_costs, SeatRow};
+    use crate::summary::test_support::journal;
+    use crate::summary::Account;
+
+    let ts = "2026-12-07T00:00:00Z";
+    let started = |recorded_at: &str, provenance: Value| {
+        journal(&[(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": provenance}),
+            recorded_at,
+        )])
+        .pop()
+        .unwrap()
+    };
+
+    // Initial unsited start stays `(0, false)`.
+    let mut unsited = OpeningTracker::default();
+    assert_eq!(unsited.generation("a0", None), (0, false));
+    unsited.start("a0", &started(ts, json!([])));
+    assert_eq!(unsited.generation("a0", None), (0, false));
+
+    // Sited start -> providerless reopen -> sited reopen -> unparseable-timestamp reopen.
+    let mut tracker = OpeningTracker::default();
+    tracker.start(
+        "a1",
+        &started(ts, json!([{"member": null, "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("a1", None), (0, true));
+
+    tracker.start("a1", &started(ts, json!([])));
+    assert_eq!(tracker.generation("a1", None), (1, false));
+
+    tracker.start(
+        "a1",
+        &started(ts, json!([{"member": null, "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("a1", None), (2, true));
+
+    tracker.start(
+        "a1",
+        &started(
+            "not-a-timestamp",
+            json!([{"member": null, "provider": "anthropic"}]),
+        ),
+    );
+    assert_eq!(tracker.generation("a1", None), (3, false));
+
+    // Panel reopen omitting previously sited member `"m2"` clears `"m2"` to
+    // `(1, false)` while keeping re-sited `"m1"` at `(1, true)` and leaving
+    // unrelated attempt `"other"` untouched.
+    tracker.start(
+        "other",
+        &started(ts, json!([{"member": "m2", "provider": "anthropic"}])),
+    );
+    tracker.start(
+        "panel",
+        &started(
+            ts,
+            json!([
+                {"member": "m1", "provider": "anthropic"},
+                {"member": "m2", "provider": "anthropic"}
+            ]),
+        ),
+    );
+    assert_eq!(tracker.generation("panel", Some("m1")), (0, true));
+    assert_eq!(tracker.generation("panel", Some("m2")), (0, true));
+    tracker.start(
+        "panel",
+        &started(ts, json!([{"member": "m1", "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("panel", Some("m1")), (1, true));
+    assert_eq!(tracker.generation("panel", Some("m2")), (1, false));
+    assert_eq!(tracker.generation("other", Some("m2")), (0, true));
+
+    // End-to-end parity across Account/SeatRow/seat_costs on sited -> providerless reopen.
+    let turn = (
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": {"step": "seat-turn", "turn": 1, "input_tokens": 50, "output_tokens": 4}}),
+        ts,
+    );
+    let events = journal(&[
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+            ts,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": [{"member": null, "provider": "anthropic"}]}),
+            ts,
+        ),
+        turn.clone(),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ts,
+        ),
+        turn,
+    ]);
+    let account = Account::whole("r", &events);
+    let rows: Vec<SeatRow> = account
+        .seats()
+        .iter()
+        .map(|r| SeatRow::of_data(r.data()).expect("round-trip"))
+        .collect();
+    let (j_costs, _) = super::costs::seat_costs(&events);
+    let (r_costs, _) = row_costs(&rows);
+    assert_eq!(j_costs, r_costs);
+    assert_eq!(
+        serde_json::to_value(&j_costs["implement"]).unwrap()["input_tokens"],
+        100
+    );
 }

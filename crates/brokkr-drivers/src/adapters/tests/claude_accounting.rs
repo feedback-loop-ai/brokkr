@@ -1110,6 +1110,9 @@ fn corrupt_newest_cost_state_fails_closed_instead_of_using_stale_older_baseline(
         json!({"type": "cost-state", "sessionId": id, "totalCostUSD": "bad"}).to_string(),
         json!({"type": "cost-state", "totalCostUSD": 3.0}).to_string(),
         format!(r#"{{"type":"cost-state","sessionId":"{id}","totalCostUSD":3."#),
+        format!(r#"{{"type":"cost\u002dstate","sessionId":"{id}","totalCostUSD":-2.0}}"#),
+        format!(r#"{{"type":"\u0063ost-state","sessionId":"{id}","totalCostUSD":"bad"}}"#),
+        format!(r#"{{"type":"cost\u002dstate","sessionId":"{id}","totalCostUSD":3."#),
     ] {
         let home = home_with(id, &[older_valid.clone(), newest_corrupt]);
         let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
@@ -1622,4 +1625,42 @@ fn saturated_single_tier_cache_write_drops_tiers_matching_core() {
     assert_eq!(meta2["cache_write_tokens"], u64::MAX);
     assert!(meta2.get("cache_write_5m_tokens").is_none());
     assert!(meta2.get("cache_write_1h_tokens").is_none());
+}
+
+#[test]
+fn escaped_newest_cost_state_wins_over_older_literal_baseline() {
+    let id = "13131313-2424-3535-4646-575757575757";
+    let older_literal = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    let newest_escaped = format!(
+        r#"{{"type":"cost\u002dstate","sessionId":"{id}","totalCostUSD":2.0,"modelUsage":{{"claude-opus-5-5":{{"inputTokens":20,"outputTokens":200,"cacheReadInputTokens":2000,"cacheCreationInputTokens":0,"costUSD":2.0}}}}}}"#
+    );
+    let trailing_other = json!({"type": "assistant", "message": {"content": "done"}}).to_string();
+    let home = home_with(
+        id,
+        &[
+            older_literal,
+            newest_escaped,
+            trailing_other,
+            "   ".to_string(),
+        ],
+    );
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(
+        &mut fold,
+        &[json!({
+            "type": "result",
+            "total_cost_usd": 3.50,
+            "modelUsage": {"claude-opus-5-5": model_entry(35, 350, 3_500, 0, 3.50)}
+        })],
+    );
+    assert_close(&meta["total_cost_usd"], 1.50);
+    let opus = &meta["model_usage"]["claude-opus-5-5"];
+    assert_eq!(opus["input_tokens"], 1_515);
+    assert_eq!(opus["output_tokens"], 150);
+    assert_eq!(opus["cache_read_tokens"], 1_500);
+    assert_close(&opus["cost_usd"], 1.50);
 }

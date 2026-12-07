@@ -364,11 +364,10 @@ pub(in crate::adapters) fn restored_cost_state(
         return None;
     }
     let body = std::fs::read_to_string(path).ok()?;
-    for line in body
-        .lines()
-        .rev()
-        .filter(|line| line.contains("cost-state"))
-    {
+    for line in body.lines().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
         match classify_cost_state_line(line, session) {
             CostStateLine::Skip => continue,
             CostStateLine::Valid(state) => return Some(state),

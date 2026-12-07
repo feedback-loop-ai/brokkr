@@ -1523,3 +1523,136 @@ fn legacy_usage_cleared_by_empty_finishing_allows_result_fallback() {
         assert_eq!(v["output_tokens"], 12);
     }
 }
+
+/// Within one attempt bucket, earlier step accounting (`step-1`) never
+/// suppresses a later step's (`step-2`) terminal result fallback, while
+/// `step-1`'s own result (including pre-start unsited checkpoint -> post-start
+/// sited result), a duplicate `step-2` result, and a whole-attempt
+/// (`step: None`) result all deduplicate cleanly.
+#[test]
+fn per_step_result_fallback_not_suppressed_by_earlier_step_accounting() {
+    let sited_both = || {
+        event(
+            EventType::EffectStarted,
+            json!({
+                "effect_id": "fx", "attempt_id": "a1",
+                "provenance": [
+                    {"member": "step-1", "provider": "anthropic"},
+                    {"member": "step-2", "provider": "anthropic"}
+                ]
+            }),
+        )
+    };
+    let succeeded = |step: Option<&str>, result: &Value| {
+        let mut payload = json!({"effect_id": "fx", "attempt_id": "a1", "result": result});
+        if let Some(name) = step {
+            payload["step"] = json!(name);
+        }
+        event(EventType::EffectSucceeded, payload)
+    };
+    let step1_turn = json!({
+        "step": "seat-turn", "member": "step-1", "turn": 1,
+        "input_tokens": 100, "output_tokens": 5, "cache_write_tokens": 40
+    });
+    let step1_finish = json!({
+        "step": "claude-code-session-finished", "member": "step-1",
+        "input_tokens": 100, "output_tokens": 50,
+        "cache_write_tokens": 40, "cache_write_5m_tokens": 40,
+        "num_turns": 3, "total_cost_usd": 0.25,
+        "model_usage": {"m1": {"output_tokens": 50, "cost_usd": 0.25}}
+    });
+    let step2_result = json!({
+        "result": "complete", "input_tokens": 200, "output_tokens": 70,
+        "cache_write_tokens": 30, "cache_write_5m_tokens": 10, "cache_write_1h_tokens": 20,
+        "num_turns": 4, "total_cost_usd": 0.40,
+        "model_usage": {"m2": {"output_tokens": 70, "cost_usd": 0.40}}
+    });
+    let step1_dup = json!({
+        "result": "complete", "input_tokens": 999, "output_tokens": 999,
+        "num_turns": 99, "total_cost_usd": 99.0,
+        "model_usage": {"m1-dup": {"output_tokens": 999, "cost_usd": 99.0}}
+    });
+
+    let events = numbered(vec![
+        implement_req(),
+        sited_both(),
+        att_cp("a1", step1_turn),
+        att_cp("a1", step1_finish),
+        succeeded(Some("step-1"), &step1_dup),
+        succeeded(Some("step-2"), &step2_result),
+        succeeded(Some("step-2"), &step2_result),
+        succeeded(None, &step1_dup),
+    ]);
+    let (v, _) = verify_row_parity(&events);
+    assert_eq!(v["input_tokens"], 300);
+    assert_eq!(v["output_tokens"], 120);
+    assert_eq!(v["cache_write_tokens"], 70);
+    assert_eq!(v["cache_write_5m_tokens"], 50);
+    assert_eq!(v["cache_write_1h_tokens"], 20);
+    assert_eq!(v["turns"], 7);
+    assert_eq!(v["cost_usd"], 0.65);
+    assert_eq!(
+        v["model_usage"],
+        json!({
+            "m1": {"output_tokens": 50, "cost_usd": 0.25},
+            "m2": {"output_tokens": 70, "cost_usd": 0.40}
+        })
+    );
+
+    // Pre-start unsited checkpoint alone on step-1 still deduplicates a later
+    // post-start sited step-1 result.
+    let unsited_to_sited = numbered(vec![
+        implement_req(),
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished", "member": "step-1",
+                "output_tokens": 11, "num_turns": 2, "total_cost_usd": 0.15,
+                "model_usage": {"m1": {"output_tokens": 11, "cost_usd": 0.15}}
+            }),
+        ),
+        sited_both(),
+        succeeded(Some("step-1"), &step1_dup),
+    ]);
+    let (v_pre, _) = verify_row_parity(&unsited_to_sited);
+    assert_eq!(v_pre["output_tokens"], 11);
+    assert_eq!(v_pre["turns"], 2);
+    assert_eq!(v_pre["cost_usd"], 0.15);
+    assert_eq!(
+        v_pre["model_usage"],
+        json!({"m1": {"output_tokens": 11, "cost_usd": 0.15}})
+    );
+}
+
+/// Many sequential reopenings of the same attempt with finishing checkpoints
+/// clear every earlier opening via `AttemptState::last_finishing` in `O(log n)`
+/// per finish, leaving only the final opening's finishing usage.
+#[test]
+fn many_sequential_reopenings_clear_all_earlier_finishing_usage() {
+    let mut steps = vec![implement_req()];
+    for i in 0..300u64 {
+        steps.push(if i % 2 == 0 {
+            event(
+                EventType::EffectStarted,
+                json!({
+                    "effect_id": "fx",
+                    "attempt_id": "a1",
+                    "provenance": [{"member": null, "provider": "anthropic"}]
+                }),
+            )
+        } else {
+            att_start("a1")
+        });
+        steps.push(att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "input_tokens": 10 + i,
+                "output_tokens": 20 + i
+            }),
+        ));
+    }
+    let (v, _) = verify_row_parity(&numbered(steps));
+    assert_eq!(v["input_tokens"], 309);
+    assert_eq!(v["output_tokens"], 319);
+}

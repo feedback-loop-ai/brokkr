@@ -44,11 +44,13 @@ pub type Opening = (u64, bool);
 /// events: pre-start checkpoints sit at `(0, false)`, a first providerless
 /// start stays on `(0, false)`, a first sited start advances each
 /// provider-bearing provenance member to `(0, true)`, and every reopen
-/// increments the reopen count for every member.
+/// increments the reopen count and clears prior `sited` entries for
+/// `attempt_id` so a providerless or unparseable-timestamp reopen reports
+/// `(reopen, false)`, matching `SiteMap::detach` and `SeatRow`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpeningTracker {
     reopens: BTreeMap<String, u64>,
-    sited: BTreeSet<(String, Option<String>)>,
+    sited: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 
 impl OpeningTracker {
@@ -58,6 +60,7 @@ impl OpeningTracker {
             .entry(attempt_id.to_string())
             .and_modify(|count| *count += 1)
             .or_insert(0);
+        self.sited.remove(attempt_id);
         if parse_millis(&event.recorded_at).is_none() {
             return;
         }
@@ -65,7 +68,10 @@ impl OpeningTracker {
         for entry in entries.into_iter().flatten() {
             if field(entry, "provider").is_some() {
                 let member = field(entry, "member").map(str::to_string);
-                self.sited.insert((attempt_id.to_string(), member));
+                self.sited
+                    .entry(attempt_id.to_string())
+                    .or_default()
+                    .insert(member);
             }
         }
     }
@@ -75,7 +81,8 @@ impl OpeningTracker {
         let reopen = self.reopens.get(attempt_id).copied().unwrap_or(0);
         let sited = self
             .sited
-            .contains(&(attempt_id.to_string(), member.map(str::to_string)));
+            .get(attempt_id)
+            .is_some_and(|members| members.contains(&member.map(str::to_string)));
         (reopen, sited)
     }
 }

@@ -42,6 +42,8 @@ pub(super) struct MemberAttempt {
     pub(super) finishing_usage: Usage,
     pub(super) finishing_settles: bool,
     pub(super) model_usage: BTreeMap<String, ModelUsage>,
+    pub(super) seen_turns: bool,
+    pub(super) seen_cost: bool,
 }
 
 impl MemberAttempt {
@@ -89,42 +91,43 @@ pub(super) type MemberKey = (Option<String>, bool);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AttemptBucket {
     pub(super) members: BTreeMap<MemberKey, MemberAttempt>,
-    seen: u8,
+    has_finishing_checkpoint: bool,
 }
 
 impl AttemptBucket {
-    pub(super) const FINISHING_USAGE: u8 = 1 << 0;
-    pub(super) const TURNS: u8 = 1 << 1;
-    pub(super) const COST: u8 = 1 << 2;
-
-    pub(super) fn has_any_turns(&self) -> bool {
-        self.members
-            .values()
-            .any(|member| member.turns_usage.has_any())
+    fn any_for_step(&self, step: Option<&str>, pred: impl Fn(&MemberAttempt) -> bool) -> bool {
+        match step {
+            Some(name) => [false, true].into_iter().any(|sited| {
+                self.members
+                    .get(&(Some(name.to_string()), sited))
+                    .is_some_and(&pred)
+            }),
+            None => self.members.values().any(pred),
+        }
     }
 
-    pub(super) fn has_any_finishing_usage(&self) -> bool {
+    pub(super) fn has_usage_for(&self, step: Option<&str>) -> bool {
+        self.any_for_step(step, |member| {
+            member.finishing_usage.has_any() || member.turns_usage.has_any()
+        })
+    }
+
+    pub(super) fn has_model_usage_for(&self, step: Option<&str>) -> bool {
+        self.any_for_step(step, |member| !member.model_usage.is_empty())
+    }
+
+    pub(super) fn has_turns_count_for(&self, step: Option<&str>) -> bool {
+        self.any_for_step(step, |member| member.seen_turns)
+    }
+
+    pub(super) fn has_cost_for(&self, step: Option<&str>) -> bool {
+        self.any_for_step(step, |member| member.seen_cost)
+    }
+
+    fn has_any_finishing_usage(&self) -> bool {
         self.members
             .values()
             .any(|member| member.finishing_usage.has_any())
-    }
-
-    pub(super) fn has_any_model_usage(&self) -> bool {
-        self.members
-            .values()
-            .any(|member| !member.model_usage.is_empty())
-    }
-
-    pub(super) fn mark(&mut self, flag: u8) {
-        self.seen |= flag;
-    }
-
-    pub(super) fn unmark(&mut self, flag: u8) {
-        self.seen &= !flag;
-    }
-
-    pub(super) fn has(&self, flag: u8) -> bool {
-        self.seen & flag != 0
     }
 }
 
@@ -160,6 +163,7 @@ pub(crate) struct AttemptState {
     active_model_keys: BTreeSet<String>,
     models_dirty: bool,
     openings: OpeningTracker,
+    last_finishing: BTreeMap<(String, Option<String>), (usize, bool)>,
     last_started: Option<AttemptKey>,
     next_unnamed: u64,
 }
@@ -203,16 +207,14 @@ impl AttemptState {
         let Some(id) = attempt_id else {
             return false;
         };
-        let reopen = self.openings.generation(id, member.as_deref()).0;
-        let earlier: Vec<usize> = self
-            .index
-            .range(AttemptKey::Named(id.to_string(), 0)..AttemptKey::Named(id.to_string(), reopen))
-            .map(|(_, &idx)| idx)
-            .collect();
+        let key = (id.to_string(), member.clone());
         let mut cleared = false;
-        for idx in earlier {
-            for sited in [false, true] {
-                cleared |= self.clear_member_finishing(idx, member, sited);
+        if let Some((prev_idx, prev_sited)) = self
+            .last_finishing
+            .insert(key, (current_idx, current_sited))
+        {
+            if (prev_idx, prev_sited) != (current_idx, current_sited) {
+                cleared |= self.clear_member_finishing(prev_idx, member, prev_sited);
             }
         }
         if current_sited {
@@ -344,7 +346,7 @@ pub(super) fn record_checkpoint_usage(
     if is_finishing_step(step) {
         return record_finishing_checkpoint(bucket, step, member_key, checkpoint);
     }
-    if !is_session_started(step) && !bucket.has(AttemptBucket::FINISHING_USAGE) {
+    if !is_session_started(step) && !bucket.has_finishing_checkpoint {
         let usage = Usage::from_record(checkpoint);
         if usage.has_any() {
             let member = bucket.members.entry(member_key).or_default();
@@ -369,7 +371,7 @@ fn record_finishing_checkpoint(
         let member = bucket.members.entry(member_key.clone()).or_default();
         member.finishing_usage = usage;
         member.finishing_settles = settles;
-        bucket.mark(AttemptBucket::FINISHING_USAGE);
+        bucket.has_finishing_checkpoint = true;
         changed = true;
     } else if let Some(member) = bucket.members.get_mut(&member_key) {
         if member.finishing_usage.has_any() {
@@ -379,7 +381,7 @@ fn record_finishing_checkpoint(
         }
     }
     if !bucket.has_any_finishing_usage() {
-        bucket.unmark(AttemptBucket::FINISHING_USAGE);
+        bucket.has_finishing_checkpoint = false;
     }
     let models = read_model_usage(checkpoint);
     if !models.is_empty() {
