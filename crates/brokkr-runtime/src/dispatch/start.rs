@@ -582,7 +582,8 @@ fn class(error: LaunchError) -> Class {
         // `class` matches `LaunchError` exhaustively with no wildcard arm
         // (decision 0071 ruling 2; #1461 I2).
         | LaunchError::SecretsPin(_)
-        | LaunchError::SecretsStoreChanged { .. }) => Class::Start(error),
+        | LaunchError::SecretsStoreChanged { .. }
+        | LaunchError::Container(_)) => Class::Start(error),
     }
 }
 

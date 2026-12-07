@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use brokkr_hands::hands::{git_command_for, HandsBoundary};
+
 use super::{SkipError, GIT};
 
 /// Whether `dir` has a `.git` entry at itself or an ancestor: the one
@@ -31,6 +33,18 @@ fn stands_in_git(dir: &Path) -> bool {
 /// worktree and its temporary directory's path in it, before any session
 /// tree is made there (brokkr-cli `hands`, #1091 ar3).
 pub fn git_ignored(dir: &Path, rel: &str) -> Result<bool, SkipError> {
+    git_ignored_under(dir, rel, HandsBoundary::Namespace)
+}
+
+/// [`git_ignored`] scoped to `boundary`: adds `-c safe.directory=<exact_worktree>`
+/// ONLY under [`HandsBoundary::Container`] so differently owned container
+/// checkouts do not fail with dubious-ownership errors while `namespace` mode
+/// keeps full Git ownership verification (#1570).
+pub(crate) fn git_ignored_under(
+    dir: &Path,
+    rel: &str,
+    boundary: HandsBoundary,
+) -> Result<bool, SkipError> {
     // A directory that is no longer there has no repository to ask: the
     // read that follows names it missing, as it always did, rather than
     // asking git about a bundle that does not stand.
@@ -48,8 +62,7 @@ pub fn git_ignored(dir: &Path, rel: &str) -> Result<bool, SkipError> {
     // whose directory cannot be entered is a spawn failure, refused by
     // name rather than read as "nothing is ignored".
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
-        std::process::Command::new("git")
-            .current_dir(dir)
+        git_command_for(dir, boundary)
             .args(args)
             .output()
             .map_err(|error| SkipError::Git {

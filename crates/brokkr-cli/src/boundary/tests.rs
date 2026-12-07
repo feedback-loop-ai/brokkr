@@ -90,15 +90,7 @@ fn the_table_probes_each_boundarys_tool_and_offers_the_two_that_need_none() {
             found: None
         }
     );
-    assert_eq!(
-        none[&Boundary::Container],
-        Offer::Unbuilt {
-            slice: "iii",
-            needs: "docker or podman",
-            found: None
-        }
-    );
-    for boundary in [Boundary::Harness, Boundary::Open] {
+    for boundary in [Boundary::Container, Boundary::Harness, Boundary::Open] {
         assert!(matches!(none[&boundary], Offer::Offered(_)));
     }
 
@@ -122,26 +114,9 @@ fn the_table_probes_each_boundarys_tool_and_offers_the_two_that_need_none() {
             ))
         }
     );
-    // `docker` first, `podman` second: with only a podman planted the
-    // container arm reports the podman.
-    assert_eq!(
-        some[&Boundary::Container],
-        Offer::Unbuilt {
-            slice: "iii",
-            needs: "docker or podman",
-            found: Some(format!("podman {}", bin.join("podman").display()))
-        }
-    );
-    plant(&bin, "docker");
-    let docker = offered(&on_path(bin.as_os_str()));
-    assert_eq!(
-        docker[&Boundary::Container],
-        Offer::Unbuilt {
-            slice: "iii",
-            needs: "docker or podman",
-            found: Some(format!("docker {}", bin.join("docker").display()))
-        }
-    );
+    // `container` relies on the outer container boundary and is always offered
+    // without requiring nested `bwrap`, `docker`, or `podman` on PATH (#1570).
+    assert!(matches!(some[&Boundary::Container], Offer::Offered(_)));
     // A directory of the tool's name is not the tool.
     std::fs::create_dir_all(bin.join("bwrap.d")).unwrap();
     assert!(on_path(bin.as_os_str())("bwrap.d").is_none());
@@ -189,20 +164,6 @@ fn every_boundary_is_judged_against_the_search_path_and_the_slice_that_builds_it
         "{seatbelt}"
     );
 
-    let container = refusal(
-        &compile(dir.path(), hands.clone(), Boundary::Container),
-        &empty,
-    );
-    assert!(
-        container.contains("`container` boundary is built by slice (iii)"),
-        "{container}"
-    );
-    assert!(
-        container.contains("docker or podman not on PATH"),
-        "{container}"
-    );
-    assert!(container.contains("seats [\"work\"]"), "{container}");
-
     for boundary in [Boundary::Harness, Boundary::Open] {
         let bundle = compile(dir.path(), hands.clone(), boundary);
         refuse_unboxable(&bundle, empty.as_os_str()).unwrap();
@@ -236,19 +197,6 @@ fn every_boundary_is_judged_against_the_search_path_and_the_slice_that_builds_it
         found.contains(&format!("{} found", bin.join("sandbox-exec").display())),
         "{found}"
     );
-    for engine in ["docker", "podman"] {
-        let only = dir.path().join(format!("only-{engine}"));
-        plant(&only, engine);
-        let found = refusal(
-            &compile(dir.path(), hands.clone(), Boundary::Container),
-            &only,
-        );
-        assert!(found.contains("slice (iii)"), "{found}");
-        assert!(
-            found.contains(&format!("{engine} {} found", only.join(engine).display())),
-            "{found}"
-        );
-    }
 
     // A bundle that boxes nothing asks nothing of the machine.
     for boundary in BOUNDARIES {
@@ -269,16 +217,14 @@ fn the_doctor_line_names_what_is_offered_and_why_the_rest_is_not() {
     let line = doctor_line(&offered(&linux));
     assert_eq!(
         line,
-        "namespace (bubblewrap 0.11.0) · harness · open offered; seatbelt built by slice (ii) \
-         of decision 0046 ruling 6 (sandbox-exec not on PATH); container built by slice (iii) \
-         of decision 0046 ruling 6 (docker 27.0 found)"
+        "namespace (bubblewrap 0.11.0) · container · harness · open offered; seatbelt built by \
+         slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)"
     );
     let bare = doctor_line(&offered(&|_: &str| None));
     assert_eq!(
         bare,
-        "harness · open offered; namespace needs bwrap on PATH (not found); seatbelt built by \
-         slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH); container built by \
-         slice (iii) of decision 0046 ruling 6 (docker or podman not on PATH)"
+        "container · harness · open offered; namespace needs bwrap on PATH (not found); seatbelt \
+         built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)"
     );
 }
 
@@ -360,9 +306,75 @@ fn the_hands_line_follows_the_boundary_not_bubblewrap_alone() {
          built by slice (ii) of decision 0046 ruling 6, not by this engine"
     );
     let (ok, line) = hands_line(Boundary::Container, &without[&Boundary::Container], &none);
-    assert!(!ok);
+    assert!(ok);
     assert!(
-        line.starts_with("boxed seats will refuse to spawn: `container` is built by slice (iii)"),
+        line.starts_with("boxed seats can run under `container`"),
         "{line}"
     );
+}
+
+#[test]
+fn container_boundary_refuses_unverified_host_unisolated_network_and_binds() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let hands = Some(json!("workspace"));
+
+    let mut container_bundle = compile(dir.path(), hands, Boundary::Container);
+    let unverified = brokkr_runtime::boundary::refuse_unboxable_with(
+        &container_bundle,
+        empty.as_os_str(),
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        unverified.contains("detected outer container")
+            && unverified.contains("proposed decision 0142"),
+        "{unverified}"
+    );
+    let net_err =
+        brokkr_runtime::boundary::refuse_unboxable_with(&container_bundle, empty.as_os_str(), true)
+            .unwrap_err()
+            .to_string();
+    assert!(net_err.contains("network_isolated"), "{net_err}");
+    container_bundle.pin_container_profile(brokkr_hands::hands::ContainerProfile {
+        network_isolated: Some(true),
+        ..Default::default()
+    });
+    brokkr_runtime::boundary::refuse_unboxable_with(&container_bundle, empty.as_os_str(), true)
+        .unwrap();
+
+    let mut bound_container = compile(
+        dir.path(),
+        Some(json!({"kind": "workspace", "binds": [{"path": "/opt/x", "mode": "ro"}]})),
+        Boundary::Container,
+    );
+    bound_container.pin_container_profile(brokkr_hands::hands::ContainerProfile {
+        network_isolated: Some(true),
+        ..Default::default()
+    });
+    let binds_err =
+        brokkr_runtime::boundary::refuse_unboxable_with(&bound_container, empty.as_os_str(), true)
+            .unwrap_err()
+            .to_string();
+    assert!(binds_err.contains("allow_unisolated_binds"), "{binds_err}");
+    bound_container.pin_container_profile(brokkr_hands::hands::ContainerProfile {
+        attest_outer_container: Some(true),
+        allow_unisolated_binds: Some(true),
+        network_isolated: Some(true),
+        ..Default::default()
+    });
+    brokkr_runtime::boundary::refuse_unboxable_with(&bound_container, empty.as_os_str(), false)
+        .unwrap();
+
+    // A container bundle whose boxed seat opts into network access (`network: true`)
+    // has no network-restricted seats and does not require `network_isolated: true`.
+    let networked_container = compile(
+        dir.path(),
+        Some(json!({"kind": "workspace", "network": true})),
+        Boundary::Container,
+    );
+    brokkr_runtime::boundary::refuse_unboxable_with(&networked_container, empty.as_os_str(), true)
+        .unwrap();
 }

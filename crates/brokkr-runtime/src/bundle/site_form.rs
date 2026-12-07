@@ -229,10 +229,10 @@ pub(super) enum SiteRefusal<'a> {
         known: &'a [&'a str],
     },
     #[error(
-        "seat '{what}' declares driver.confine; decision 0008's container confinement retired \
-         into the `container` boundary a realm declares (realms.json, forge.realms/v4), and the \
-         field is refused until that boundary is measured in decision 0046's slice (iii) \
-         (decision 0046 ruling 5)"
+        "seat '{what}' declares driver.confine; decision 0008's per-seat container confinement \
+         retired into the `container` boundary a realm declares (realms.json, forge.realms/v4) \
+         and container.json, and driver.confine remains refused (decision 0046 ruling 5; \
+         proposed decision 0142)"
     )]
     ConfineRetired { what: &'a str },
     #[error(

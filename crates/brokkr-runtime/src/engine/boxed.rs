@@ -21,7 +21,7 @@ const ARTIFACTS: &str = "artifacts";
 
 /// The artifact root of the run-local directory `run_local`, absolute so
 /// the box and the final check read the path the engine made.
-pub(super) fn artifact_root(run_local: &Path) -> PathBuf {
+pub(crate) fn artifact_root(run_local: &Path) -> PathBuf {
     let root = run_local.join(ARTIFACTS);
     std::path::absolute(&root).unwrap_or(root)
 }
@@ -158,8 +158,11 @@ impl super::Engine {
                     .get()
                     .map_or(Ok(()), |kept| self.led(kept).map(drop));
             };
-            let sealed = self.reach.sealed(spec).and_then(sealed_store);
-            let place = sealed.ok_or(Unprepared::Storeless)?;
+            let (reach, place) = self
+                .reach
+                .sealed(spec)
+                .and_then(|reach| sealed_store(reach).map(|place| (reach, place)))
+                .ok_or(Unprepared::Storeless)?;
             make_root(artifacts)?;
             let kept = self.kept_store();
             let store = self.led(kept)?;
@@ -169,7 +172,15 @@ impl super::Engine {
                     place.to_path_buf(),
                 ));
             }
-            Ok(make_store(store)?)
+            make_store(store)?;
+            if self.boundary == brokkr_core::realms::Boundary::Container {
+                brokkr_hands::hands::validate_container_hands(
+                    spec,
+                    reach,
+                    self.container.hands_policy(),
+                )?;
+            }
+            Ok(())
         };
         made().err()
     }
@@ -321,6 +332,10 @@ pub(super) enum Unprepared {
          admission, so no box of them is built (U8m)"
     )]
     Storeless,
+    /// `boundary: container` refused the seat's hands spec or exposed secrets
+    /// store reach (proposed decision 0142 rulings 2 and 3).
+    #[error("dispatch refused: {0}")]
+    Container(#[from] brokkr_hands::hands::ContainerHandsError),
 }
 
 /// Why the engine cannot hand a box its artifact root, in the operator's
@@ -479,26 +494,13 @@ pub(crate) fn hands_command(
             })
             .collect::<Vec<_>>();
         let spec = spec.to_value().to_string();
-        let verb = [
-            "hands",
-            "exec",
-            "--workdir",
-            work,
-            "--artifacts",
-            evidence,
-            "--reach",
-            &reach,
-        ];
-        let mut boxed: Vec<String> = std::iter::once(exe)
-            .chain(verb)
-            .chain(["--spec", &spec])
-            .chain(
-                bundle
-                    .into_iter()
-                    .flat_map(|bundle| ["--bundle-root", bundle]),
-            )
-            .map(String::from)
-            .collect();
+        let mut boxed = hands_exec_prefix(exe, work, evidence, &reach, &spec);
+        boxed.extend(
+            bundle
+                .into_iter()
+                .flat_map(|bundle| ["--bundle-root", bundle])
+                .map(String::from),
+        );
         boxed.push("--".to_string());
         boxed.extend(command);
         return Ok(boxed);
@@ -514,11 +516,168 @@ pub(crate) fn hands_command(
     .ok_or(Unnamed::Unexpanded)
 }
 
-/// A site's spawn under `namespace`, moved here from `compose_segments`,
-/// at its line baseline, by #832: `command` put in the box by
-/// [`hands_command`], each of `segments` mapped onto its own tokens, or
-/// left unmapped and refused by the path that is not named. An exec
-/// dispatch is re-walked at spawn as an unboxed one is (decision 0048;
+/// Parameter object for [`compose_site_with`] (decision 0071 ruling 10).
+pub(super) struct ComposeSiteInput<'a> {
+    pub(super) facts: Option<&'a crate::bundle::SiteFacts>,
+    pub(super) boundary: super::BuiltBoundary,
+    pub(super) class: crate::bundle::SeatClass,
+    pub(super) command: Vec<String>,
+    pub(super) hands: Option<&'a HandsSpec>,
+    pub(super) candidate: Option<&'a crate::agents::Candidate>,
+    pub(super) workdir: &'a Path,
+    pub(super) boxed: (&'a Executable, &'a Path, Option<&'a Sealed>),
+    pub(super) roots: &'a [PathBuf],
+    pub(super) result_path: &'a str,
+    pub(super) unboxed: Option<&'a super::Unboxed>,
+    pub(super) container: &'a crate::container::ContainerState,
+}
+
+/// [`super::compose_site_at`] carrying the engine's container state (#1570).
+pub(super) fn compose_site_with(input: ComposeSiteInput<'_>) -> super::SiteSpawn {
+    let ComposeSiteInput {
+        facts,
+        boundary,
+        class,
+        command,
+        hands,
+        candidate,
+        workdir,
+        boxed: (engine, artifacts, sealed),
+        roots,
+        result_path,
+        unboxed,
+        container,
+    } = input;
+    let lowered = facts.and_then(|facts| facts.inline_local.as_ref());
+    let sandboxed = facts.and_then(|facts| facts.inline_sandbox.as_ref());
+    let handed = facts.and_then(|facts| facts.inline_hands.as_ref());
+    let fill = |token: &String| token.replace("{result_path}", result_path);
+    let filled = sandboxed.map(|sandboxed| Segment {
+        origin: sandboxed.segment.origin,
+        argv: sandboxed.segment.argv.iter().map(fill).collect(),
+    });
+    // Every arm carries these segments through its own composition, so the
+    // spawn says who supplied each token it will launch (design D5.7). A
+    // command that is not the selected candidate's composition keeps its
+    // argv, all of it authored, and is refused at the door.
+    let recorded = [lowered.is_some(), filled.is_some(), handed.is_some()];
+    let (segments, refusal) = match super::supplied(&command, candidate) {
+        Ok(_) if candidate.is_none() && recorded.contains(&true) => (
+            std::iter::once(Segment::new(
+                brokkr_protocol::native_controls::Origin::Authored,
+                &command,
+            ))
+            .chain(facts.and_then(|facts| facts.inline_template.clone()))
+            .chain(lowered.map(|lowered| lowered.segment.clone()))
+            .chain(filled)
+            .chain(handed.cloned())
+            .collect(),
+            None,
+        ),
+        Ok(segments) => (segments, None),
+        Err(reason) => (
+            vec![Segment::new(
+                brokkr_protocol::native_controls::Origin::Authored,
+                &command,
+            )],
+            Some(reason.to_string()),
+        ),
+    };
+    let site = super::Composing {
+        boundary,
+        class,
+        hands,
+        candidate,
+        workdir,
+        boxed: (engine, artifacts, sealed),
+        roots,
+        result_path,
+        unboxed,
+        container,
+    };
+    let mut spawn = super::compose_segments(&site, segments);
+    spawn.refusal = spawn.refusal.or(refusal);
+    spawn.class = Some(class);
+    spawn
+}
+
+/// Build the shared `brokkr hands exec` argument prefix for both `namespace`
+/// and `container` boundaries (decision 0071 ruling 5).
+fn hands_exec_prefix(
+    exe: &str,
+    work: &str,
+    evidence: &str,
+    reach: &str,
+    spec: &str,
+) -> Vec<String> {
+    [
+        exe,
+        "hands",
+        "exec",
+        "--workdir",
+        work,
+        "--artifacts",
+        evidence,
+        "--reach",
+        reach,
+        "--spec",
+        spec,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+/// [`hands_command`] under a specific built boundary and container profile
+/// (#1570): `Container` derives its [`ServeOptions`] through the one shared
+/// helper (decision 0071 ruling 5) and leaves `bundle_root` paths as host
+/// container paths instead of rewriting them to `/runtime/bundle`.
+fn hands_command_under(
+    command: Vec<String>,
+    spec: &HandsSpec,
+    site: &super::Composing<'_>,
+) -> Result<Vec<String>, Unnamed> {
+    if site.boundary == super::BuiltBoundary::Namespace {
+        return hands_command(command, Some(spec), site.workdir, site.boxed, site.roots);
+    }
+    let (engine, artifacts, sealed) = site.boxed;
+    let brokkr = engine.or_empty();
+    let exe = named(brokkr, Unnamed::Executable)?;
+    let work = named(site.workdir, Unnamed::Workdir)?;
+    let evidence = named(artifacts, Unnamed::Artifacts)?;
+    let sealed = sealed.ok_or(Unnamed::Unsealed)?;
+    let reach = serde_json::to_string(sealed).or(Err(Unnamed::Unsealed))?;
+    let sealed_ct = site
+        .container
+        .sealed_container(brokkr_core::realms::Boundary::Container, site.workdir);
+    let options = crate::container::ContainerState::serve_options(
+        brokkr_core::realms::Boundary::Container,
+        sealed_ct.as_ref(),
+    );
+    if super::is_exec_dispatch(&command) {
+        let spec_json = spec.to_value().to_string();
+        let mut boxed = hands_exec_prefix(exe, work, evidence, &reach, &spec_json);
+        boxed.extend(options.cli_args());
+        boxed.push("--".to_string());
+        boxed.extend(command);
+        return Ok(boxed);
+    }
+    Transport {
+        brokkr,
+        workdir: site.workdir,
+        artifacts,
+        sealed,
+        spec,
+    }
+    .expand_beside_with(&command, &[], options)
+    .ok_or(Unnamed::Unexpanded)
+}
+
+/// A site's spawn under `namespace` or `container`, moved here from
+/// `compose_segments`, at its line baseline, by #832: `command` put in the
+/// box by [`hands_command_under`], each of `segments` mapped onto its own
+/// tokens, or left unmapped and refused by the path that is not named. An
+/// exec dispatch is re-walked at spawn as an unboxed one is (decision 0048;
 /// operator ruling "accept all", 2026-10-22): the walk compares the host's
 /// files with the compiled map, so the directory is read from the host
 /// argv, before the box maps it.
@@ -528,11 +687,11 @@ pub(super) fn boxed_spawn(
     command: Vec<String>,
     segments: Vec<Segment>,
 ) -> super::SiteSpawn {
-    let (workdir, boxed, roots) = (site.workdir, site.boxed, site.roots);
+    let roots = site.roots;
     let before = crate::argv::DispatchKind::of(&command);
     let exec = super::is_exec_dispatch(&command);
     let rewalk = super::script_directory(&command, roots);
-    let (parts, refusal) = match hands_command(command, Some(spec), workdir, boxed, roots) {
+    let (parts, refusal) = match hands_command_under(command, spec, site) {
         Ok(mapped) if !exec => {
             match crate::argv::check_dispatch_kind(before, crate::argv::DispatchKind::of(&mapped)) {
                 Ok(()) => (super::behind(mapped, &segments), None),

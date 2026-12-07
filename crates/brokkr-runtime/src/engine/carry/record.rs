@@ -10,8 +10,10 @@ use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_store::{SeatRecordError, StoreError};
 
 use super::super::panel::Stamped;
-use super::super::worktree::{read_tree, TreeReading};
-use super::super::{git_head, is_commit_id, Engine, EngineError};
+use brokkr_hands::hands::HandsBoundary;
+
+use super::super::worktree::{git_head_under, read_tree_under, TreeReading};
+use super::super::{is_commit_id, Engine, EngineError};
 use crate::bundle::MemberFindings;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -48,8 +50,13 @@ impl TryFrom<String> for Head {
 }
 
 impl Head {
+    #[cfg(test)]
     pub(crate) fn observe(repo: &Path) -> Option<Self> {
-        git_head(repo).and_then(|head| head.try_into().ok())
+        Self::observe_under(repo, HandsBoundary::Namespace)
+    }
+
+    pub(crate) fn observe_under(repo: &Path, boundary: HandsBoundary) -> Option<Self> {
+        git_head_under(repo, boundary).and_then(|head| head.try_into().ok())
     }
 }
 
@@ -116,9 +123,14 @@ fn heads_absent(head: &Ends<Option<Head>>) -> bool {
 }
 
 impl PanelSpan {
+    #[cfg(test)]
     pub(crate) fn open(repo: &Path) -> Self {
-        let tree = read_tree(repo);
-        let head = Head::observe(repo);
+        Self::open_under(repo, HandsBoundary::Namespace)
+    }
+
+    pub(crate) fn open_under(repo: &Path, boundary: HandsBoundary) -> Self {
+        let tree = read_tree_under(repo, boundary);
+        let head = Head::observe_under(repo, boundary);
         Self {
             tree: Ends {
                 at_start: tree,
@@ -131,9 +143,9 @@ impl PanelSpan {
         }
     }
 
-    pub(crate) fn close(&mut self, repo: &Path) {
-        self.tree.at_end = read_tree(repo);
-        self.head.at_end = Head::observe(repo);
+    pub(crate) fn close_under(&mut self, repo: &Path, boundary: HandsBoundary) {
+        self.tree.at_end = read_tree_under(repo, boundary);
+        self.head.at_end = Head::observe_under(repo, boundary);
     }
 
     pub(crate) fn holds(&self, admitted: &Head) -> bool {

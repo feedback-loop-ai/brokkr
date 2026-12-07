@@ -39,7 +39,7 @@ pub struct RouteCredentialSite {
 /// What [`route_credential_delivery`] reads of the serving inputs the engine
 /// seals a site's launch with: the site's hands and, for a site with hands,
 /// the boundary it stands under. `None` where hands stand under a boundary no
-/// engine builds (`seatbelt`/`container`), so no sealed launch is proven.
+/// engine builds (`seatbelt`), so no sealed launch is proven.
 fn site_serving(hands: &HandsState, boundary: Boundary) -> Option<SealedServing> {
     let spec = match hands {
         HandsState::Hands(spec) => {

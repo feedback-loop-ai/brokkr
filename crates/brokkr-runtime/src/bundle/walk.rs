@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::sha256_bytes;
+use brokkr_hands::hands::HandsBoundary;
 
 use super::{
     at_stage, bounded_reference, folded, listing, node, one_entry, unobservable, walk_key,
@@ -21,6 +22,7 @@ use super::{
 pub(super) struct Walk<'a> {
     dir: &'a Path,
     consumed: &'a BTreeMap<String, Supplied>,
+    boundary: HandsBoundary,
     stack: Vec<(PathBuf, Option<Found>)>,
     paths: Vec<PathBuf>,
     unpinned: Vec<PathBuf>,
@@ -33,10 +35,12 @@ impl<'a> Walk<'a> {
         dir: &'a Path,
         scope: &Path,
         consumed: &'a BTreeMap<String, Supplied>,
+        boundary: HandsBoundary,
     ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CompileError> {
         let mut walk = Walk {
             dir,
             consumed,
+            boundary,
             stack: vec![(scope.to_path_buf(), None)],
             paths: Vec::new(),
             unpinned: Vec::new(),
@@ -80,7 +84,7 @@ impl<'a> Walk<'a> {
             true
         } else {
             let rel = path.strip_prefix(dir).expect("an entry under the layer");
-            crate::places::unpinned_reason(dir, rel)
+            crate::places::unpinned_reason_under(dir, rel, self.boundary)
                 .map_err(|refused| CompileError::Invalid(refused.to_string()))?
                 .is_some()
         };
@@ -346,6 +350,7 @@ pub(super) fn refuse_read_past_bound(
 pub(super) fn unpinned_active_input(
     root: &Path,
     reference: &str,
+    boundary: HandsBoundary,
 ) -> Result<Option<String>, crate::places::SkipError> {
     let folded = folded(&root.join(reference));
     if !folded.starts_with(root) {
@@ -357,7 +362,7 @@ pub(super) fn unpinned_active_input(
     }
     // The narrower question first, so a reference spelled into operator
     // configuration keeps naming the tree it reached.
-    if let Some(place) = skipped_path(root, &folded)? {
+    if let Some(place) = skipped_path_under(root, &folded, boundary)? {
         return Ok(Some(place));
     }
     Ok(Path::new(reference)
@@ -376,14 +381,23 @@ pub(super) fn unpinned_active_input(
 /// skips it. A fixed top-level name names itself; a git-ignored path is
 /// named by its full relative path, so a file ignored under a tree at any
 /// depth reads as the place it is (#908).
+#[cfg(test)]
 pub(super) fn skipped_path(
     root: &Path,
     path: &Path,
 ) -> Result<Option<String>, crate::places::SkipError> {
+    skipped_path_under(root, path, HandsBoundary::Namespace)
+}
+
+pub(super) fn skipped_path_under(
+    root: &Path,
+    path: &Path,
+    boundary: HandsBoundary,
+) -> Result<Option<String>, crate::places::SkipError> {
     let Ok(rel) = path.strip_prefix(root) else {
         return Ok(None);
     };
-    let Some(skip) = crate::places::unpinned_reason(root, rel)? else {
+    let Some(skip) = crate::places::unpinned_reason_under(root, rel, boundary)? else {
         return Ok(None);
     };
     let holds = crate::places::unpinned_holds(skip);

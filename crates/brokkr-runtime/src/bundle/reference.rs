@@ -9,13 +9,14 @@ use std::path::Path;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::realms::Boundary;
+use brokkr_hands::hands::HandsBoundary;
 use serde_json::Value;
 
 use super::opened::Opened;
 use super::{
     enforce_model_policy, expand_command, expand_lowering, library_refusal, lint_secret_refs,
-    missing_clause, owned_input, refuse_permission_pins, CharterOwner, CharterPin, CompileError,
-    InputFault, LibraryRead, SiteFacts, SiteLaw,
+    missing_clause, owned_input_under, refuse_permission_pins, CharterOwner, CharterPin,
+    CompileError, InputFault, LibraryRead, SiteFacts, SiteLaw,
 };
 use crate::agents::{Adapter, Adapters, Candidate, Report, Resolution};
 use crate::argv::{
@@ -271,6 +272,7 @@ fn check_expanded_dispatch(
 pub(super) fn bind_charter(
     what: &str,
     resolution: &Resolution,
+    boundary: HandsBoundary,
 ) -> Result<(CharterPin, LibraryRead), CompileError> {
     // Second council H6: the charter this site will be told, bound to the
     // digest its library record pins, so the dispatch door can compare the
@@ -285,7 +287,7 @@ pub(super) fn bind_charter(
     let source = &resolution.charter_source;
     let refused =
         |clause: String| library_refusal(what, &resolution.agent, &source.reference, &clause);
-    let bound = match owned_input(&source.library, &source.reference) {
+    let bound = match owned_input_under(&source.library, &source.reference, boundary) {
         Ok(bound) if sha256_bytes(&bound.bytes) == source.digest => bound,
         Ok(_) => {
             return Err(refused(

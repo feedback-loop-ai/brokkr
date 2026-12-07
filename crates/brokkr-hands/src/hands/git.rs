@@ -4,6 +4,7 @@
 //! (decision 0065 slice two, U8a2c): Git is asked them to seal a reach and
 //! to observe it again, never for where a box mounts them.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -46,25 +47,95 @@ pub fn git_facts(workdir: &Path) -> GitFacts {
     }
 }
 
+/// Resolve the exact worktree directory for Git's `-c safe.directory=<path>`
+/// (#1570): the nearest ancestor holding `.git` (or `worktree` itself when
+/// outside a repository), resolved to a canonical absolute path. Never returns
+/// `*`, an empty path, a relative path, or a path containing a NUL byte.
+pub(crate) fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
+    let root = worktree
+        .ancestors()
+        .find(|at| at.join(".git").symlink_metadata().is_ok())
+        .unwrap_or(worktree);
+    let resolved = std::fs::canonicalize(root)
+        .or_else(|_| std::path::absolute(root))
+        .ok()?;
+    // `fs::canonicalize` and `std::path::absolute` on Unix only succeed with a
+    // non-empty `/`-rooted path (never empty, relative, or `*`); that invariant
+    // is pinned by `safe_directory_value_is_always_absolute_and_never_wildcard`
+    // (decision 0071 ruling 9).
+    if resolved.as_os_str().as_encoded_bytes().contains(&0) {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// Format `safe.directory=<exact_worktree_path>` as an `OsString` suitable for
+/// `git -c <arg>`. Never produces `safe.directory=*`.
+pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
+    let exact = safe_directory_value(worktree)?;
+    let mut arg = OsString::from("safe.directory=");
+    arg.push(exact.as_os_str());
+    Some(arg)
+}
+
+/// Build a `git` command rooted at `worktree` with a strictly scoped
+/// `-c safe.directory=<exact_worktree_path>` (never `*`) so internal git checks
+/// under `boundary: container` succeed under an isolated `HOME` or container
+/// UID mismatch (#1570). Callers outside container mode must use
+/// [`git_command_for`] so `namespace` mode never bypasses git ownership checks.
+pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    if let Some(arg) = safe_directory_arg(worktree) {
+        cmd.arg("-c").arg(arg);
+    }
+    cmd.current_dir(worktree);
+    cmd
+}
+
+/// Build a `git` command rooted at `worktree`, adding strictly scoped
+/// `-c safe.directory=<exact_worktree_path>` ONLY when `boundary` is
+/// [`crate::hands::HandsBoundary::Container`]. Under `namespace` mode, plain
+/// `git` runs with full ownership verification (#1570).
+pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Command {
+    match boundary {
+        super::HandsBoundary::Container => scoped_git_command(worktree),
+        super::HandsBoundary::Namespace => {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(worktree);
+            cmd
+        }
+    }
+}
+
 /// The two git directories Git names for `workdir`, neither where it is
 /// not a repository: what a box's sealed reach is observed again against
-/// (U8a2c).
+/// (U8a2c). Uses plain `git` without `safe.directory` bypass.
 pub(super) fn git_dirs(workdir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     match output(
         Command::new("git")
+            .current_dir(workdir)
             .args(["rev-parse", "--path-format=absolute"])
-            .args(["--git-dir", "--git-common-dir"])
-            .current_dir(workdir),
+            .args(["--git-dir", "--git-common-dir"]),
     ) {
         Ok(out) if out.status.success() => parse_git_dirs(&String::from_utf8_lossy(&out.stdout)),
         _ => (None, None),
     }
 }
 
-/// Who the seat commits as in `workdir`, as the host resolves it.
+/// Who the seat commits as in `workdir`, as the host resolves it (plain `git`
+/// without `safe.directory` bypass for `namespace` mode).
 pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
+    git_identity_for(workdir, super::HandsBoundary::Namespace)
+}
+
+/// [`git_identity`] scoped to `boundary`: adds `-c safe.directory=<exact_worktree>`
+/// only under [`super::HandsBoundary::Container`].
+pub(super) fn git_identity_for(
+    workdir: &Path,
+    boundary: super::HandsBoundary,
+) -> Vec<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
-        let out = output(Command::new("git").args(args).current_dir(workdir)).ok()?;
+        let out = output(git_command_for(workdir, boundary).args(args)).ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -108,8 +179,8 @@ pub(super) enum ToplevelError {
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
     toplevel_with(workdir, |question| {
         Command::new("git")
-            .args(["rev-parse", question])
             .current_dir(workdir)
+            .args(["rev-parse", question])
             .output()
     })
 }

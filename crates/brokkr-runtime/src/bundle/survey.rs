@@ -142,9 +142,14 @@ fn survey_in_realm(
     let layout = Layout::discover(workspace)?;
     let shelves = Shelves::of(&layout, None, personal_shelf_here().ok());
     let places = layout.places();
-    let (_, resolved) = composed(dir, &shelves)?;
+    let realm_law = RealmLaw::of(world, realm);
+    let (_, resolved) = composed_under(
+        dir,
+        &shelves,
+        crate::container::hands_boundary(realm_law.boundary),
+    )?;
     let name = realm.map_or(UNMAPPED, |realm| realm.name.as_str());
-    let law = (Some(name), dialect, RealmLaw::of(world, realm));
+    let law = (Some(name), dialect, realm_law);
     let context = capability_context(workspace, world, realm, repo);
     let roots = (places.agents.as_path(), places.adapters.as_path());
     Ok(surveyed(&resolved, roots, law, &context)?)
@@ -154,14 +159,23 @@ fn survey_in_realm(
 /// one flat bundle, as every compile and survey reads it first: everything
 /// after this compiles a single bundle and never learns that composition
 /// happened (decision 0017).
+#[cfg(test)]
 pub(super) fn composed(
     dir: &Path,
     shelves: &Shelves,
 ) -> Result<(PathBuf, compose::Resolved), CompileError> {
+    composed_under(dir, shelves, brokkr_hands::hands::HandsBoundary::Namespace)
+}
+
+pub(super) fn composed_under(
+    dir: &Path,
+    shelves: &Shelves,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<(PathBuf, compose::Resolved), CompileError> {
     let dir = dir
         .canonicalize()
         .map_err(|e| CompileError::Invalid(format!("bundle dir {}: {e}", dir.display())))?;
-    let resolved = compose::resolve_unsealed(&dir, shelves)?;
+    let resolved = compose::resolve_unsealed_under(&dir, shelves, boundary)?;
     Ok((dir, resolved))
 }
 

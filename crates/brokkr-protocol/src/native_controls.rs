@@ -1603,6 +1603,7 @@ pub struct Serving<'a> {
     pub hands: Option<Transport<'a>>,
     pub brokers: &'a [SealedBroker],
     pub removed: &'a [String],
+    pub serve_options: crate::hands_data::ServeOptions<'a>,
 }
 
 /// The adapter's concrete values a launch is composed from beside its

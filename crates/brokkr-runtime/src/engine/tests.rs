@@ -2146,7 +2146,7 @@ fn carry_definitions(operated: &Path) {
     }
 }
 
-pub(super) fn git_commit(repo: &Path, message: &str) -> String {
+pub(crate) fn git_commit(repo: &Path, message: &str) -> String {
     std::fs::create_dir_all(repo).unwrap();
     if !repo.join(".git").exists() {
         crate::realms::tests::initialised(repo);

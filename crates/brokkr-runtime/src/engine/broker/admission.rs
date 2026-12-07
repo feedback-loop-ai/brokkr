@@ -506,7 +506,10 @@ impl Engine {
         body: ExecutableBody<'_>,
     ) -> (Vec<Writer>, Vec<(HandsSpec, Reach)>) {
         let (git, store) = (hands::git_facts(workdir), || self.kept_store().sealed());
-        let boxed = built_boundary(self.boundary) == Ok(BuiltBoundary::Namespace);
+        let boxed = matches!(
+            built_boundary(self.boundary),
+            Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)
+        );
         let (mut writers, mut boxes) = (Vec::new(), Vec::new());
         // #1091 ar14, W3: every box's reach seals the run state's key.
         let key = hands::StateKey::of(&self.run_local());

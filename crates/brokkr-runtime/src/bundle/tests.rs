@@ -5,6 +5,7 @@ mod walk_908;
 use super::*;
 use crate::argv::tests::ENGINE;
 use crate::places::places_tests::clean_git_config;
+use brokkr_hands::hands::HandsBoundary;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -932,7 +933,7 @@ fn role_secret_command_and_confinement_boundaries_are_explicit() {
             "{refusal}"
         );
         assert!(refusal.contains("`container` boundary"), "{refusal}");
-        assert!(refusal.contains("slice (iii)"), "{refusal}");
+        assert!(refusal.contains("container.json"), "{refusal}");
         assert!(refusal.contains("decision 0046 ruling 5"), "{refusal}");
     }
     refuse_confine("work", &json!({"driver":{"command":["x"]}})).unwrap();
@@ -1437,7 +1438,7 @@ fn explicit_inputs_suffixes_and_manifest_nonfiles_are_deterministic() {
             None,
             &BTreeMap::new(),
             &serde_json::Map::new(),
-            Boundary::Namespace,
+            (Boundary::Namespace, HandsBoundary::Namespace),
             None,
             &BTreeMap::new(),
         )

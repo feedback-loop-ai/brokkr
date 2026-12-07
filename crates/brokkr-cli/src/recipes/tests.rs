@@ -81,6 +81,7 @@ fn bundle_with_sequence() -> Bundle {
         },
         seats,
         manifest: serde_json::json!({}),
+        container_profile: None,
         protected_phase: "review".into(),
         protected_phases: vec!["review".into()],
         outline: brokkr_core::chain::RecipeOutline::default(),

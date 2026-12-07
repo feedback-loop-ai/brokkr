@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use super::{HandsSpec, Sealed};
+use super::{HandsSpec, Sealed, ServeOptions};
 
 /// Long option name for the plain JSON sealed reach on `brokkr hands serve` and `exec`.
 pub const REACH_OPTION: &str = "reach";
@@ -39,6 +39,7 @@ impl DocumentSpelling {
         artifacts: &Path,
         sealed: &Sealed,
         spec: &HandsSpec,
+        options: ServeOptions<'_>,
     ) -> Vec<String> {
         let reach = serde_json::to_string(sealed).unwrap_or_default();
         let spec = spec.to_value().to_string();
@@ -51,7 +52,7 @@ impl DocumentSpelling {
                 crate::base64::encode_base64url(spec.as_bytes()),
             ),
         };
-        vec![
+        let args = vec![
             "hands".to_string(),
             "serve".to_string(),
             "--workdir".to_string(),
@@ -62,7 +63,10 @@ impl DocumentSpelling {
             reach_value,
             format!("--{spec_option}"),
             spec_value,
-        ]
+        ];
+        let mut args = args;
+        args.extend(options.cli_args());
+        args
     }
 }
 
@@ -75,7 +79,19 @@ pub fn serve_args(
     sealed: &Sealed,
     spec: &HandsSpec,
 ) -> Vec<String> {
-    DocumentSpelling::Plain.build(workdir, artifacts, sealed, spec)
+    serve_args_with(workdir, artifacts, sealed, spec, ServeOptions::default())
+}
+
+/// [`serve_args`] with explicit [`ServeOptions`] (selecting `container`
+/// boundary execution and optional allowlisted env / scratch root, #1570).
+pub fn serve_args_with(
+    workdir: &Path,
+    artifacts: &Path,
+    sealed: &Sealed,
+    spec: &HandsSpec,
+    options: ServeOptions<'_>,
+) -> Vec<String> {
+    DocumentSpelling::Plain.build(workdir, artifacts, sealed, spec, options)
 }
 
 /// The `brokkr hands serve …` argument vector a dsh seat's overlay writes
@@ -88,5 +104,16 @@ pub fn serve_args_encoded(
     sealed: &Sealed,
     spec: &HandsSpec,
 ) -> Vec<String> {
-    DocumentSpelling::Base64Url.build(workdir, artifacts, sealed, spec)
+    serve_args_encoded_with(workdir, artifacts, sealed, spec, ServeOptions::default())
+}
+
+/// [`serve_args_encoded`] with explicit [`ServeOptions`] (#1570).
+pub fn serve_args_encoded_with(
+    workdir: &Path,
+    artifacts: &Path,
+    sealed: &Sealed,
+    spec: &HandsSpec,
+    options: ServeOptions<'_>,
+) -> Vec<String> {
+    DocumentSpelling::Base64Url.build(workdir, artifacts, sealed, spec, options)
 }

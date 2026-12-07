@@ -309,7 +309,9 @@ fn the_driver_delivers_exactly_where_doctor_says_delivered_under_every_boundary(
     }
     // Each word's answer, and every spawn its engine reached: the model
     // session holds the credential, never on argv, exactly where doctor says
-    // "delivered", and the two boundaries no engine here builds start no run.
+    // "delivered". `seatbelt` is unbuilt here, and `container` refuses without
+    // an attested outer-container profile (and `network_isolated: true` for
+    // `network: false` hands; proposed decision 0142 ruling 2).
     let boxed = "probe env=held argv=clean\nsession env=held argv=clean\n";
     let unboxed = "session env=withheld argv=clean\n";
     let expected = [

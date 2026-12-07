@@ -42,7 +42,7 @@ use crate::bundle::ENGINE_VERSION;
 use crate::lock_file;
 
 /// The directory the run locks stand in, named after the journal.
-const DIRECTORY: &str = ".runs";
+pub(crate) const DIRECTORY: &str = ".runs";
 
 /// What a run lock is named, after the run's own id.
 const SUFFIX: &str = ".lock";

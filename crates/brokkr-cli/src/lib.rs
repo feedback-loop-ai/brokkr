@@ -475,7 +475,7 @@ fn keep_refs(workspace: &std::path::Path, command: KeepRefsCmd) -> Result<ExitCo
     Ok(Exit::Completed.into())
 }
 
-pub use hands::HandsCommand;
+pub use hands::{ContainerArgs, HandsCommand};
 
 #[cfg(test)]
 use brokkr_runtime::boundary::refuse_unboxable;

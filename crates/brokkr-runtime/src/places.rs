@@ -23,6 +23,16 @@ pub const FOLDER: &str = ".brokkr";
 /// a folder bundle's walk skips beside [`UNPINNED_TOP_LEVEL`] (ruling 1).
 pub const STATE: &str = "state";
 
+/// In-workspace scratch, prompt, work, and result directory under `.brokkr/`
+/// when container `workspace_scratch` mode is opted into (#1570): cleanly
+/// gitignored and never pinned into bundle identity or deliverables.
+pub const WORK: &str = "work";
+
+/// The in-workspace scratch/work/result root `<workdir>/.brokkr/work` (#1570).
+pub fn workspace_work_dir(workdir: &Path) -> PathBuf {
+    workdir.join(FOLDER).join(WORK)
+}
+
 /// A place a workspace's readers cannot take, refused by name with its
 /// path rather than read as the library layout or as no map (decision
 /// 0083; the operator's ruling of 2026-09-26: fail closed on what cannot
@@ -269,11 +279,20 @@ pub enum SkipError {
 /// unseen. The bundle's file walk, its consumed inputs, its pinned-script
 /// lookup and its skip reason all ask this one function, so they cannot
 /// drift.
+#[cfg(test)]
 pub(crate) fn unpinned_reason(dir: &Path, rel: &Path) -> Result<Option<Skip>, SkipError> {
+    unpinned_reason_under(dir, rel, brokkr_hands::hands::HandsBoundary::Namespace)
+}
+
+pub(crate) fn unpinned_reason_under(
+    dir: &Path,
+    rel: &Path,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<Option<Skip>, SkipError> {
     if let Some(name) = first_name(rel) {
-        if [STATE, RECIPES].contains(&name) && matches!(folder_bundle(dir), Ok(Some(_))) {
+        if [STATE, WORK, RECIPES].contains(&name) && matches!(folder_bundle(dir), Ok(Some(_))) {
             return Ok(Some(match name {
-                STATE => Skip::State,
+                STATE | WORK => Skip::State,
                 _ => Skip::Shelf,
             }));
         }
@@ -289,7 +308,7 @@ pub(crate) fn unpinned_reason(dir: &Path, rel: &Path) -> Result<Option<Skip>, Sk
         // its keys, naming it; it is never asked of git lossily.
         return Ok(None);
     };
-    Ok(git_ignored(dir, &path)?.then_some(Skip::GitIgnored))
+    Ok(ignored::git_ignored_under(dir, &path, boundary)?.then_some(Skip::GitIgnored))
 }
 
 /// The first named component of `rel`, if it has one.

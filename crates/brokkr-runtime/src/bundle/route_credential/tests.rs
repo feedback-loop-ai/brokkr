@@ -423,7 +423,10 @@ fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
     assert_eq!(check(Boundary::Harness), unboxed(SealedBoundary::Harness));
     assert_eq!(check(Boundary::Open), unboxed(SealedBoundary::Open));
     assert_eq!(check(Boundary::Seatbelt), unsealed);
-    assert_eq!(check(Boundary::Container), unsealed);
+    assert_eq!(
+        check(Boundary::Container),
+        RouteCredentialDelivery::Delivered
+    );
     assert_eq!(
         crate::boundary::resolved(None, dir.path()),
         Boundary::Namespace

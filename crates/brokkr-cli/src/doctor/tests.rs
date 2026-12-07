@@ -1725,22 +1725,17 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     let rendered = shipped(dir.path(), linux_box).render();
     assert!(
         rendered.contains(
-            "ok       boundaries: namespace (bubblewrap 0.11.0) · harness · open offered; \
-             seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on \
-             PATH); container built by slice (iii) of decision 0046 ruling 6 (docker 27.0 found)"
+            "ok       boundaries: namespace (bubblewrap 0.11.0) · container · harness · open offered; \
+             seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)"
         ),
         "{rendered}"
     );
     let rendered = shipped(dir.path(), always_missing).render();
     assert!(
         rendered.contains(
-            "ok       boundaries: harness · open offered; namespace needs bwrap on PATH \
+            "ok       boundaries: container · harness · open offered; namespace needs bwrap on PATH \
              (not found); seatbelt built by slice (ii)"
         ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("container built by slice (iii) of decision 0046 ruling 6 (docker or podman not on PATH)"),
         "{rendered}"
     );
 

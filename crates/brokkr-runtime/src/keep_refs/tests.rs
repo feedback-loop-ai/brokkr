@@ -425,3 +425,28 @@ fn a_refused_batch_reports_gits_complaint_not_the_pipe() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn delete_surfaces_update_ref_failure_when_ref_is_locked() {
+    let dir = repo();
+    let path = dir.path();
+    let head = commit(path, "lock-base");
+    let mut journal_store = store(path);
+    journal(&mut journal_store, "run-lock", &[&head], &[]);
+    let planted = plant(&journal_store, path, "run-lock").unwrap();
+    assert_eq!(planted.kept, vec![head.clone()]);
+    let lock = path.join(format!(".git/{KEEP_PREFIX}/run-lock/{head}.lock"));
+    std::fs::write(&lock, "").unwrap();
+    let outcome = delete(path, "run-lock");
+    let _ = std::fs::remove_file(&lock);
+    assert!(
+        matches!(
+            outcome,
+            Err(KeepRefsError::Git {
+                verb: "command",
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}

@@ -84,6 +84,38 @@ pub(crate) fn stage_prompt_outside_in(
     stage_prompt_with(prompt, create, |file, bytes| file.write_all(bytes))
 }
 
+/// Stage a prompt file inside `dir` when the engine supplies an in-workspace
+/// `scratch_dir` (e.g. `.brokkr/work/scratch`, #1570), falling back to
+/// [`stage_prompt_outside`] otherwise (#1571).
+#[cfg(test)]
+pub(crate) fn stage_prompt_in(
+    prompt: &str,
+    dir: Option<&Path>,
+) -> Result<tempfile::NamedTempFile, PromptStageError> {
+    stage_prompt_for(prompt, "", dir)
+}
+
+pub(super) fn stage_prompt_for(
+    prompt: &str,
+    workdir: &str,
+    dir: Option<&Path>,
+) -> Result<tempfile::NamedTempFile, PromptStageError> {
+    let Some(dir) = dir else {
+        return stage_prompt_outside(prompt, workdir);
+    };
+    std::fs::create_dir_all(dir).map_err(PromptStageError::Create)?;
+    stage_prompt_with(
+        prompt,
+        || {
+            tempfile::Builder::new()
+                .prefix("forge-prompt-")
+                .suffix(".md")
+                .tempfile_in(dir)
+        },
+        |file, bytes| file.write_all(bytes),
+    )
+}
+
 fn resolve_stage_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

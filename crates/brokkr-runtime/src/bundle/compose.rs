@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use brokkr_hands::hands::HandsBoundary;
 use serde_json::{Map, Value};
 
 use super::CompileError;
@@ -34,7 +35,7 @@ mod markers;
 #[cfg(test)]
 pub(crate) use folder::tests as folder_tests;
 pub use folder::FolderSeatRefusal;
-pub(crate) use folder::{layer_name, pinned_layer, reserved_prefix};
+pub(crate) use folder::{layer_name, pinned_layer, reserved_prefix, CONTAINER_PROFILE_KEY};
 use markers::{Markers, Overriding};
 
 /// The deepest chain the resolver walks, leaf included. A chain that
@@ -110,6 +111,8 @@ pub struct Resolved {
     /// Seat name -> the recipe's own declaration of each seat the folder
     /// supplied, which the compile holds to a compile with no folder.
     pub(crate) own_seats: BTreeMap<String, folder::OwnSeat>,
+    /// Git boundary used for `git check-ignore` during ancestor/folder sealing.
+    boundary: HandsBoundary,
 }
 
 impl Resolved {
@@ -154,12 +157,14 @@ impl Resolved {
             let (name, reached_as) = &self.layers[index];
             let layer = (name.as_str(), reached_as.clone());
             let read = &self.reads[index];
-            let ancestor = layers::sealed(&self.roots[index], layer, &chain, read)?;
+            let ancestor = layers::sealed(&self.roots[index], layer, &chain, read, self.boundary)?;
             chain.insert(0, ancestor);
         }
         self.reads.truncate(1);
         self.chain = chain;
-        self.folder.as_mut().map_or(Ok(()), folder::Folder::seal)
+        self.folder
+            .as_mut()
+            .map_or(Ok(()), |folder| folder.seal(self.boundary))
     }
 
     /// Write the folder layer's digest into the leaf's `manifest`, where a
@@ -198,59 +203,6 @@ struct Layer {
     document: Map<String, Value>,
     /// Where the layer's walk must pin the bytes `document` was parsed from.
     read: Pinned,
-}
-
-/// Walk the chain leaf-first, each layer's own `extends` read from its
-/// own `bundle.json` and its base from the shelf its origin reads
-/// (`shelves`). A repeated directory is a cycle and names the whole loop
-/// in order; a chain longer than [`MAX_LAYERS`] names the chain so far.
-/// Its steps, reading one layer and reaching its base, are in
-/// `bundle/compose/layers.rs`.
-fn read_layers(
-    leaf: &Path,
-    shelves: &Shelves,
-    mut leaf_read: Option<Result<super::BoundInput, super::InputFault>>,
-) -> Result<Vec<Layer>, CompileError> {
-    let mut layers: Vec<Layer> = Vec::new();
-    // Canonical from the leaf down, so every recorded dir is comparable
-    // on every platform: macOS resolves /var to /private/var, and a
-    // chain that mixed the two would record two names for one place.
-    let mut dir = leaf.canonicalize()?;
-    // The name this layer was extended BY, for the layer after the leaf.
-    let mut reached_as: Option<String> = None;
-    loop {
-        if let Some(at) = layers.iter().position(|layer| layer.dir == dir) {
-            let mut loop_names: Vec<&str> = layers[at..].iter().map(|l| l.name.as_str()).collect();
-            loop_names.push(&layers[at].name);
-            return Err(invalid(format!(
-                "composition cycle: {}; a recipe may not extend itself, \
-                 directly or around its chain",
-                loop_names.join(" -> ")
-            )));
-        }
-        let extends = layers::read_layer(
-            &mut layers,
-            (&dir, shelves.origin(&dir)?),
-            &reached_as,
-            leaf_read.take(),
-        )?;
-        if layers.len() > MAX_LAYERS {
-            return Err(invalid(format!(
-                "composition chain is deeper than {MAX_LAYERS} layers: {}",
-                layers
-                    .iter()
-                    .map(|l| l.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" -> ")
-            )));
-        }
-        let Some(extends) = extends else {
-            return Ok(layers);
-        };
-        let (base, resolved) = layers::reach_base(&layers, &extends, shelves)?;
-        reached_as = Some(base.to_string());
-        dir = resolved;
-    }
 }
 
 /// What the fold has resolved so far, base-first.
@@ -345,7 +297,7 @@ type LayerTable = (Map<String, Value>, PathBuf, TableRead);
 
 /// The layer's own policy table, read relative to THAT layer's
 /// directory. A layer that declares no `policy` contributes no table.
-fn own_table(layer: &Layer) -> Result<Option<LayerTable>, CompileError> {
+fn own_table(layer: &Layer, boundary: HandsBoundary) -> Result<Option<LayerTable>, CompileError> {
     let Some(raw) = layer.document.get("policy") else {
         return Ok(None);
     };
@@ -363,19 +315,20 @@ fn own_table(layer: &Layer) -> Result<Option<LayerTable>, CompileError> {
     // binds that read to the contained, regular target by handle. Every
     // refusal names the declaring layer's file and the reference, bounded.
     let reference = super::bounded_reference(relative);
-    let bound = super::bound_input(&layer.dir, relative).map_err(|fault| match fault {
-        super::InputFault::Missing(error) => invalid(format!(
-            "{}: 'policy' names {reference}, {}",
-            layer.file.display(),
-            super::missing_clause(&error)
-        )),
-        super::InputFault::Place(place) => invalid(format!(
-            "{}: 'policy' names {reference}, {place}. A table there could change how a run is \
+    let bound =
+        super::bound_input_under(&layer.dir, relative, boundary).map_err(|fault| match fault {
+            super::InputFault::Missing(error) => invalid(format!(
+                "{}: 'policy' names {reference}, {}",
+                layer.file.display(),
+                super::missing_clause(&error)
+            )),
+            super::InputFault::Place(place) => invalid(format!(
+                "{}: 'policy' names {reference}, {place}. A table there could change how a run is \
              ruled without moving the bundle's identity, so it is refused; move it to a path \
              the bundle pins, such as 'policy.json' (decision 0066 ruling 5)",
-            layer.file.display()
-        )),
-    })?;
+                layer.file.display()
+            )),
+        })?;
     // One read: the buffer this parses is the buffer that was hashed, and
     // its digest is what the layer's walk takes for the table's keys.
     let (pinned, bytes) = Pinned::of(bound);
@@ -630,11 +583,16 @@ fn admit_root(layer: &Layer) -> Result<(), CompileError> {
 }
 
 /// Merge one layer over everything resolved beneath it.
-fn merge_layer(merged: &mut Merged, layers: &[Layer], index: usize) -> Result<(), CompileError> {
+fn merge_layer(
+    merged: &mut Merged,
+    layers: &[Layer],
+    index: usize,
+    boundary: HandsBoundary,
+) -> Result<(), CompileError> {
     let layer = &layers[index];
     admit_root(layer)?;
     let markers = Markers::read(layer)?;
-    let table = own_table(layer)?;
+    let table = own_table(layer, boundary)?;
 
     // Removals are checked against the base and applied before this
     // layer's own contributions, so removing a name and then declaring
@@ -949,21 +907,30 @@ pub fn resolve(leaf: &Path) -> Result<Resolved, CompileError> {
 /// that no walk reads a consumed file the compile read (design D7), each
 /// layer's base read where its origin among `shelves` reads it (#697).
 pub(crate) fn resolve_unsealed(leaf: &Path, shelves: &Shelves) -> Result<Resolved, CompileError> {
-    resolve_unsealed_with_leaf(leaf, shelves, None)
+    resolve_unsealed_under(leaf, shelves, HandsBoundary::Namespace)
 }
 
-/// [`resolve_unsealed`] reusing a leaf `bundle.json` bound read already taken
-/// by the unified recipe/chain entry point so `bundle.json` is never read
-/// twice (design D7).
-pub(crate) fn resolve_unsealed_with_leaf(
+pub(crate) fn resolve_unsealed_under(
+    leaf: &Path,
+    shelves: &Shelves,
+    boundary: HandsBoundary,
+) -> Result<Resolved, CompileError> {
+    resolve_unsealed_with_leaf_under(leaf, shelves, None, boundary)
+}
+
+/// [`resolve_unsealed_under`] reusing a leaf `bundle.json` bound read already
+/// taken by the unified recipe/chain entry point so `bundle.json` is never
+/// read twice (design D7).
+pub(crate) fn resolve_unsealed_with_leaf_under(
     leaf: &Path,
     shelves: &Shelves,
     leaf_read: Option<Result<super::BoundInput, super::InputFault>>,
+    boundary: HandsBoundary,
 ) -> Result<Resolved, CompileError> {
-    let layers = read_layers(leaf, shelves, leaf_read)?;
+    let layers = layers::read_layers(leaf, shelves, leaf_read, boundary)?;
     let mut merged = Merged::default();
     for index in (0..layers.len()).rev() {
-        merge_layer(&mut merged, &layers, index)?;
+        merge_layer(&mut merged, &layers, index, boundary)?;
     }
     if !merged.table_declared {
         return Err(invalid("bundle.json missing 'policy'".into()));
@@ -971,7 +938,7 @@ pub(crate) fn resolve_unsealed_with_leaf(
     if !merged.seats_declared {
         return Err(invalid("bundle.json missing 'seats'".into()));
     }
-    let folder = folder::take(&mut merged, &layers, shelves)?;
+    let folder = folder::take(&mut merged, &layers, shelves, boundary)?;
 
     // Every layer's document and table are kept for its seal, an overridden
     // ancestor's too: its bytes were read and parsed whatever the leaf later
@@ -1011,5 +978,6 @@ pub(crate) fn resolve_unsealed_with_leaf(
         reads,
         folder,
         own_seats: merged.own_seats,
+        boundary,
     })
 }

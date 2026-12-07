@@ -86,7 +86,7 @@ impl Engine {
             gate,
         } = *at;
         let join = PanelJoin::of(aggregate, members);
-        let mut span = PanelSpan::open(&self.repo);
+        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary());
         let runs = self.member_runs(
             crate::engine::AttemptIds::new(effect_id, attempt_id),
             seat_name,
@@ -102,7 +102,7 @@ impl Engine {
             self.run_panel(effect_id, attempt_id, &runs, bound.remaining, "")?;
         self.usage.panel(attempt_id, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, "")?;
-        span.close(&self.repo);
+        span.close_under(&self.repo, self.hands_boundary());
         let record = PanelRecord {
             span,
             settled_members: settled_members((&reports, &stamped), None),

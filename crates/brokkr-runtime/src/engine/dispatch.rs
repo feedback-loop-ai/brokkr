@@ -26,7 +26,7 @@ use super::panel::PanelAt;
 use super::sequence::SequenceAt;
 use super::{
     argv_for, arms_effect_gate_head, invocation_sites, phase_of, select_candidates, site_label,
-    verify_record, Engine, EngineError, Selection, SiteSpawn, RESULTS,
+    verify_record, Engine, EngineError, Selection, SiteSpawn,
 };
 use crate::bundle::{
     layer_drift, site_charter_text, Bundle, ExecutableBody, Invocation, Seat, SeatClass,
@@ -178,17 +178,17 @@ impl Engine {
         let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
         let protected = self.bundle.is_protected_phase(&phase);
         let snapshot_cfg = self.verify_snapshot_for(&phase);
-        if !self.start_dispatch(
+        let Some((gate_effect, container_ro)) = self.start_dispatch(
             &at,
             &seat,
             (strategy, protected),
             snapshot_cfg.is_some(),
             &selection,
             started,
-        )? {
+        )?
+        else {
             return Ok(());
-        }
-        std::fs::create_dir_all(self.run_local().join(RESULTS)).ok();
+        };
         let deadline = deadline::Deadline::of(
             self.cooldown.host.as_deref(),
             &self.bundle.sites,
@@ -209,7 +209,7 @@ impl Engine {
         let timed = (began, deadline);
         let ran = self.run_with_snapshot(
             (snapshot_cfg.as_ref(), &at),
-            (&seat, strategy, protected),
+            (gate_effect, protected, container_ro),
             input,
             timed,
             (observed, selection),
@@ -241,7 +241,7 @@ impl Engine {
     fn run_with_snapshot(
         &mut self,
         (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'_>),
-        (seat, strategy, protected): (&Seat, Option<&str>, bool),
+        (gate_effect, protected, container_ro): (bool, bool, bool),
         input: Value,
         timed: (Instant, deadline::Deadline),
         (observed, selection): (Observed, Selection),
@@ -249,7 +249,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if let Some(cfg) = snapshot_cfg {
             match crate::snapshot::run(&self.repo, cfg) {
-                Ok(_) => self.arm_observation(&at.body, seat, strategy, protected),
+                Ok(_) => self.arm_observation(&at.body, gate_effect, protected, container_ro),
                 Err(err) => return self.record_snapshot_failure(at, &err),
             }
         }
@@ -276,6 +276,30 @@ impl Engine {
     /// preflight the repository root, active content filters, and in-progress
     /// Git state *before* arming the pre-attempt observation span so `git diff`
     /// never invokes an untrusted `clean` filter on a same-size edited file.
+    fn prepare_dispatch_guard(
+        &mut self,
+        at: &Dispatch<'_>,
+        seat: &Seat,
+        strategy: Option<&str>,
+    ) -> Result<Option<(bool, bool)>, EngineError> {
+        let gate_effect = arms_effect_gate_head(&at.body, seat, strategy);
+        let container_ro = match self.container_body_read_only(&at.body, at.site_name, gate_effect)
+        {
+            Ok(ro) => ro,
+            Err(refusal) => {
+                self.park(&Park::ruled(refusal.to_string()))?;
+                return Ok(None);
+            }
+        };
+        if let Err(err) = self.ensure_results_dir() {
+            self.park(&Park::ruled(format!(
+                "workspace scratch/results directory preparation failed: {err}"
+            )))?;
+            return Ok(None);
+        }
+        Ok(Some((gate_effect, container_ro)))
+    }
+
     fn start_dispatch(
         &mut self,
         at: &Dispatch<'_>,
@@ -284,13 +308,17 @@ impl Engine {
         snapshot_opted_in: bool,
         selection: &Selection,
         started: Value,
-    ) -> Result<bool, EngineError> {
+    ) -> Result<Option<(bool, bool)>, EngineError> {
         let launched = match self.launch_routes(at, selection) {
             Ok(launched) => launched,
             Err(refusal) => {
                 self.park(&Park::ruled(refusal.to_string()))?;
-                return Ok(false);
+                return Ok(None);
             }
+        };
+        let Some((gate_effect, container_ro)) = self.prepare_dispatch_guard(at, seat, strategy)?
+        else {
+            return Ok(None);
         };
         let preflight_err = if snapshot_opted_in {
             crate::snapshot::preflight(&self.repo).err()
@@ -300,16 +328,16 @@ impl Engine {
         if preflight_err.is_none() {
             // A crash between the durable start and spawn recovers the
             // attempt as indeterminate.
-            self.arm_observation(&at.body, seat, strategy, protected);
+            self.arm_observation(&at.body, gate_effect, protected, container_ro);
         }
         if !self.start_admitted(started, at.attempt_id, &launched)? {
-            return Ok(false);
+            return Ok(None);
         }
         if let Some(err) = preflight_err {
             self.record_snapshot_failure(at, &err)?;
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(true)
+        Ok(Some((gate_effect, container_ro)))
     }
 
     /// Arm the effect's one observation source, and its covering when it
@@ -325,14 +353,17 @@ impl Engine {
     fn arm_observation(
         &mut self,
         body: &ExecutableBody<'_>,
-        seat: &Seat,
-        strategy: Option<&str>,
+        gate_effect: bool,
         protected: bool,
+        container_ro: bool,
     ) {
-        let gate_effect = arms_effect_gate_head(body, seat, strategy);
         let gate_steps = matches!(body, ExecutableBody::Sequence { steps }
             if steps.iter().any(|step| step.class == SeatClass::Gate));
-        self.begin_effect_span(gate_effect || (protected && !gate_steps), protected);
+        self.begin_effect_span(
+            gate_effect || (protected && !gate_steps),
+            protected,
+            container_ro,
+        );
         self.covering =
             (gate_effect || gate_steps).then(|| super::verdict::Covering::of(protected));
     }

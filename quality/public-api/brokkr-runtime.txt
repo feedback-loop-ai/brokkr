@@ -671,6 +671,14 @@ pub brokkr_runtime::boundary::Offer::Unbuilt::found: core::option::Option<alloc:
 pub brokkr_runtime::boundary::Offer::Unbuilt::needs: &'static str
 pub brokkr_runtime::boundary::Offer::Unbuilt::slice: &'static str
 pub enum brokkr_runtime::boundary::Unboxable
+pub brokkr_runtime::boundary::Unboxable::ContainerBinds
+pub brokkr_runtime::boundary::Unboxable::ContainerBinds::seats: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::boundary::Unboxable::ContainerMixedPanel
+pub brokkr_runtime::boundary::Unboxable::ContainerMixedPanel::read_only: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::boundary::Unboxable::ContainerMixedPanel::site: alloc::string::String
+pub brokkr_runtime::boundary::Unboxable::ContainerMixedPanel::writable: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::boundary::Unboxable::ContainerNetwork
+pub brokkr_runtime::boundary::Unboxable::ContainerNetwork::seats: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::boundary::Unboxable::MissingTool
 pub brokkr_runtime::boundary::Unboxable::MissingTool::boundary: brokkr_core::realms::Boundary
 pub brokkr_runtime::boundary::Unboxable::MissingTool::seats: alloc::vec::Vec<alloc::string::String>
@@ -683,11 +691,14 @@ pub brokkr_runtime::boundary::Unboxable::Unbuilt::boundary: brokkr_core::realms:
 pub brokkr_runtime::boundary::Unboxable::Unbuilt::readiness: alloc::string::String
 pub brokkr_runtime::boundary::Unboxable::Unbuilt::seats: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::boundary::Unboxable::Unbuilt::slice: &'static str
+pub brokkr_runtime::boundary::Unboxable::UnverifiedContainerHost
+pub brokkr_runtime::boundary::Unboxable::UnverifiedContainerHost::seats: alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_runtime::boundary::offered(&dyn core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> alloc::collections::btree::map::BTreeMap<brokkr_core::realms::Boundary, brokkr_runtime::boundary::Offer>
 pub fn brokkr_runtime::boundary::on_path(&std::ffi::os_str::OsStr) -> impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String> + '_
 pub fn brokkr_runtime::boundary::overlays_buildable(&alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::hands_data::spec::HandsSpec>, impl core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<(), alloc::string::String>) -> core::result::Result<(), brokkr_runtime::boundary::Unboxable>
 pub fn brokkr_runtime::boundary::readiness(&str, core::option::Option<&str>) -> alloc::string::String
 pub fn brokkr_runtime::boundary::refuse_unboxable(&brokkr_runtime::bundle::Bundle, &std::ffi::os_str::OsStr) -> core::result::Result<(), brokkr_runtime::boundary::Unboxable>
+pub fn brokkr_runtime::boundary::refuse_unboxable_with(&brokkr_runtime::bundle::Bundle, &std::ffi::os_str::OsStr, bool) -> core::result::Result<(), brokkr_runtime::boundary::Unboxable>
 pub fn brokkr_runtime::boundary::resolved(core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path) -> brokkr_core::realms::Boundary
 pub mod brokkr_runtime::bundle
 pub use brokkr_runtime::bundle::ENGINE_OWNED_INPUTS
@@ -1226,6 +1237,7 @@ pub brokkr_runtime::bundle::Bundle::boundary: brokkr_core::realms::Boundary
 pub brokkr_runtime::bundle::Bundle::chain: alloc::vec::Vec<brokkr_runtime::bundle::compose::Ancestor>
 pub brokkr_runtime::bundle::Bundle::chain_state: brokkr_runtime::bundle::chain::ChainState
 pub brokkr_runtime::bundle::Bundle::charters: brokkr_runtime::bundle::CharterPins
+pub brokkr_runtime::bundle::Bundle::container_profile: core::option::Option<brokkr_protocol::hands_data::container::ContainerProfile>
 pub brokkr_runtime::bundle::Bundle::cost: alloc::string::String
 pub brokkr_runtime::bundle::Bundle::crew_record: core::option::Option<brokkr_core::crew::CrewManifestRecord>
 pub brokkr_runtime::bundle::Bundle::declared_kinds: brokkr_runtime::agents::DeclaredKinds
@@ -1258,6 +1270,8 @@ impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::compile_with_crew(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<Self, brokkr_runtime::bundle::CompileError>
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::layers(&self) -> core::option::Option<alloc::vec::Vec<brokkr_runtime::places::ComposedLayer>>
+impl brokkr_runtime::bundle::Bundle
+pub fn brokkr_runtime::bundle::Bundle::pin_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::route_credential_sites(&self) -> alloc::vec::Vec<brokkr_runtime::bundle::RouteCredentialSite>
 pub struct brokkr_runtime::bundle::CharterPin
@@ -1620,6 +1634,18 @@ pub fn brokkr_runtime::capabilities::harness_of(&[alloc::string::String]) -> &st
 pub fn brokkr_runtime::capabilities::parse_requests(&str, &serde_json::value::Value) -> core::result::Result<brokkr_runtime::capabilities::Requests, alloc::string::String>
 pub fn brokkr_runtime::capabilities::restriction_names(&str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> alloc::vec::Vec<alloc::string::String>
 pub type brokkr_runtime::capabilities::Requests = alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::capabilities::Strength>
+pub mod brokkr_runtime::container
+pub enum brokkr_runtime::container::ContainerLoadError
+pub brokkr_runtime::container::ContainerLoadError::Invalid(brokkr_protocol::hands_data::container::ContainerProfileError)
+pub brokkr_runtime::container::ContainerLoadError::Unreadable
+pub brokkr_runtime::container::ContainerLoadError::Unreadable::path: std::path::PathBuf
+pub brokkr_runtime::container::ContainerLoadError::Unreadable::source: core::io::error::Error
+pub fn brokkr_runtime::container::ensure_workspace_work_dir(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
+pub fn brokkr_runtime::container::host_container_profile_path(core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_runtime::container::load_container_profile(&std::path::Path, core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_protocol::hands_data::container::ContainerProfile, brokkr_runtime::container::ContainerLoadError>
+pub fn brokkr_runtime::container::load_container_profile_from_env(&std::path::Path) -> core::result::Result<brokkr_protocol::hands_data::container::ContainerProfile, brokkr_runtime::container::ContainerLoadError>
+pub fn brokkr_runtime::container::manifest_boundary(&[brokkr_core::envelope::EventEnvelope]) -> brokkr_protocol::hands_data::container::HandsBoundary
+pub fn brokkr_runtime::container::realm_container_profile_path(&std::path::Path) -> std::path::PathBuf
 pub mod brokkr_runtime::dialect
 pub enum brokkr_runtime::dialect::ArchiveOrUnsupported
 pub brokkr_runtime::dialect::ArchiveOrUnsupported::Command(brokkr_runtime::dialect::ArchiveCommand)
@@ -1983,6 +2009,7 @@ pub fn brokkr_runtime::engine::evidence::read_archive(&[u8]) -> core::result::Re
 pub fn brokkr_runtime::engine::evidence::retire(&std::path::Path, brokkr_runtime::engine::evidence::RetireOptions<'_>, std::time::Instant) -> core::result::Result<brokkr_runtime::engine::evidence::Retirement, brokkr_runtime::engine::evidence::EvidenceError>
 pub fn brokkr_runtime::engine::evidence::retirements(&std::path::Path, &std::path::Path, std::time::Instant) -> core::result::Result<brokkr_runtime::engine::evidence::RetirementHistory, brokkr_runtime::engine::evidence::EvidenceError>
 pub enum brokkr_runtime::engine::BuiltBoundary
+pub brokkr_runtime::engine::BuiltBoundary::Container
 pub brokkr_runtime::engine::BuiltBoundary::Harness
 pub brokkr_runtime::engine::BuiltBoundary::Namespace
 pub brokkr_runtime::engine::BuiltBoundary::Open
@@ -2262,6 +2289,8 @@ pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokk
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_hands::hands::session::keyed::Keyed>
+impl brokkr_runtime::engine::Engine
+pub fn brokkr_runtime::engine::Engine::set_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
 pub struct brokkr_runtime::engine::FencedCommand<'a>
 pub brokkr_runtime::engine::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::engine::FencedCommand::command_id: &'a str
@@ -2362,6 +2391,7 @@ pub fn brokkr_runtime::launch::JsonKind::fmt(&self, &mut core::fmt::Formatter<'_
 pub enum brokkr_runtime::launch::LaunchError
 pub brokkr_runtime::launch::LaunchError::ClaimWithDispatch
 pub brokkr_runtime::launch::LaunchError::Compile(brokkr_runtime::bundle::CompileError)
+pub brokkr_runtime::launch::LaunchError::Container(brokkr_runtime::container::ContainerLoadError)
 pub brokkr_runtime::launch::LaunchError::ContinuedLooperBound
 pub brokkr_runtime::launch::LaunchError::ContinuedLooperBound::run_id: alloc::string::String
 pub brokkr_runtime::launch::LaunchError::ContinuedMissing
@@ -2625,6 +2655,7 @@ pub const brokkr_runtime::places::LIBRARY_STATE: &str
 pub const brokkr_runtime::places::RECIPES: &str
 pub const brokkr_runtime::places::SECRETS: &str
 pub const brokkr_runtime::places::STATE: &str
+pub const brokkr_runtime::places::WORK: &str
 pub fn brokkr_runtime::places::dispatched_run_local(&std::path::Path, &std::path::Path, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::entry(&std::path::Path) -> core::io::error::Result<core::option::Option<std::fs::Metadata>>
 pub fn brokkr_runtime::places::folder_bundle(&std::path::Path) -> core::result::Result<core::option::Option<&std::path::Path>, brokkr_runtime::places::PlacesError>
@@ -2641,6 +2672,7 @@ pub fn brokkr_runtime::places::root(&std::path::Path) -> core::result::Result<st
 pub fn brokkr_runtime::places::run_local(core::option::Option<&std::path::Path>, &std::path::Path) -> std::path::PathBuf
 pub fn brokkr_runtime::places::run_state(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::state_of(&std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_runtime::places::PlacesError>
+pub fn brokkr_runtime::places::workspace_work_dir(&std::path::Path) -> std::path::PathBuf
 pub mod brokkr_runtime::realms
 pub enum brokkr_runtime::realms::WorldError
 pub brokkr_runtime::realms::WorldError::Crossing
@@ -3131,6 +3163,7 @@ pub brokkr_runtime::Bundle::boundary: brokkr_core::realms::Boundary
 pub brokkr_runtime::Bundle::chain: alloc::vec::Vec<brokkr_runtime::bundle::compose::Ancestor>
 pub brokkr_runtime::Bundle::chain_state: brokkr_runtime::bundle::chain::ChainState
 pub brokkr_runtime::Bundle::charters: brokkr_runtime::bundle::CharterPins
+pub brokkr_runtime::Bundle::container_profile: core::option::Option<brokkr_protocol::hands_data::container::ContainerProfile>
 pub brokkr_runtime::Bundle::cost: alloc::string::String
 pub brokkr_runtime::Bundle::crew_record: core::option::Option<brokkr_core::crew::CrewManifestRecord>
 pub brokkr_runtime::Bundle::declared_kinds: brokkr_runtime::agents::DeclaredKinds
@@ -3163,6 +3196,8 @@ impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::compile_with_crew(&std::path::Path, &std::path::Path, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<Self, brokkr_runtime::bundle::CompileError>
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::layers(&self) -> core::option::Option<alloc::vec::Vec<brokkr_runtime::places::ComposedLayer>>
+impl brokkr_runtime::bundle::Bundle
+pub fn brokkr_runtime::bundle::Bundle::pin_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
 impl brokkr_runtime::bundle::Bundle
 pub fn brokkr_runtime::bundle::Bundle::route_credential_sites(&self) -> alloc::vec::Vec<brokkr_runtime::bundle::RouteCredentialSite>
 pub struct brokkr_runtime::Candidate
@@ -3206,6 +3241,8 @@ pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokk
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_hands::hands::session::keyed::Keyed>
+impl brokkr_runtime::engine::Engine
+pub fn brokkr_runtime::engine::Engine::set_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
 pub struct brokkr_runtime::FencedCommand<'a>
 pub brokkr_runtime::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::FencedCommand::command_id: &'a str

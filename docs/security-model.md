@@ -29,7 +29,7 @@ and a realm that names none gets `namespace`:
 |---|---|
 | `namespace` | Brokkr's box, built by bubblewrap 0.11 or newer on Linux 5.11 or newer. Linux only, WSL2 included. |
 | `seatbelt` | **Refused.** macOS's `sandbox-exec` box is not built. |
-| `container` | **Refused.** The container box is not built. |
+| `container` | Unprivileged outer-container execution (proposed decision [0142](decisions/0142-the-container-boundary-stands-on-the-outer-container.md)): relies on the outer container for OS, mount, and network isolation without nested `bwrap`, `docker`, or `podman`; refuses on non-container hosts unless `attest_outer_container: true` is declared, refuses `hands.network: false` without explicit `network_isolated: true` attestation, refuses extra `hands.binds`, exposed non-empty secrets stores unless explicitly opted in, and mixed read-only/writable concurrent panels, scrubs per-call environments with private `HOME`/`TMPDIR` and deadline-bounded process-group/pipe timeout handling, and enforces read-only seats via full-tree SHA-256 hashing (`GATE-CHANGED-TREE`). |
 | `harness` | Nothing of Brokkr's. A model seat's harness sandbox stands only where its adapter declares a fragment for the seat's class, as that fragment addresses it (the status page's *Own sandbox for* column). An `exec` seat's script runs unboxed in a rebuilt environment. |
 | `open` | Nothing at all. A model gate whose agent declares hands is refused under `open`. |
 
@@ -47,9 +47,9 @@ whose command dispatches the codex driver and that declares a
 0065 composes into its command, the [native powers](#capabilities-are-off-until-the-realm-grants-them)
 it does not hold switched off, stands under every boundary.
 
-A realm may declare `seatbelt` or `container` and compile. A run whose
-seats declare hands under either is refused before any row is written,
-whatever tools the host has:
+A realm may declare `seatbelt` and compile. A run whose seats declare
+hands under `seatbelt` is refused before any row is written, whatever
+tools the host has:
 
 > the `seatbelt` boundary is built by slice (ii) of decision 0046 ruling
 > 6, not by this engine (sandbox-exec not on PATH); the seats […] declare

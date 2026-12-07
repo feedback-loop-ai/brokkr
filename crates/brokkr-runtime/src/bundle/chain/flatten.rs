@@ -81,7 +81,7 @@ pub(in crate::bundle) fn flatten_chain(
         drivers,
         &projections.hands,
         &select_records,
-        boundary,
+        (boundary, crate::container::hands_boundary(boundary)),
         Some(flat_capabilities),
         &consumed,
     )?;
@@ -132,6 +132,7 @@ pub(in crate::bundle) fn flatten_chain(
         manifest,
         protected_phase,
         protected_phases: merged.protected_phases,
+        container_profile: None,
         outline: chain_outline,
         chain_state: ChainState {
             record: Some(chain_record),

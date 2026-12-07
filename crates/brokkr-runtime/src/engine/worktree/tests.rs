@@ -167,3 +167,173 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     );
     assert_eq!(String::from_utf8_lossy(&scoped.stdout).trim(), head);
 }
+
+#[test]
+fn parse_candidate_distinguishes_present_unreadable_tree_and_no_commit() {
+    assert_eq!(
+        parse_candidate(Some("head-oid\ntree-oid"), || unreachable!()),
+        GitCandidate::Present {
+            head: "head-oid".to_string(),
+            tree: "tree-oid".to_string(),
+        }
+    );
+    assert_eq!(
+        parse_candidate(Some("malformed-single-line"), || {
+            MissingCandidateProbe::Unreadable
+        }),
+        GitCandidate::UnreadableTree
+    );
+    assert_eq!(
+        parse_candidate(Some("malformed-single-line"), || {
+            MissingCandidateProbe::UnbornHead
+        }),
+        GitCandidate::NoCommit
+    );
+    assert_eq!(
+        parse_candidate(None, || MissingCandidateProbe::Unreadable),
+        GitCandidate::UnreadableTree
+    );
+    assert_eq!(
+        parse_candidate(None, || MissingCandidateProbe::NotAGitRepo),
+        GitCandidate::NoCommit
+    );
+    assert!(is_unborn_symref(Some("refs/heads/main")));
+    assert!(!is_unborn_symref(Some("FETCH_HEAD")));
+    assert!(!is_unborn_symref(None));
+}
+
+#[test]
+fn git_candidate_distinguishes_unborn_head_from_corrupt_head_and_corrupt_loose_ref() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Non-Git directory -> NoCommit.
+    let non_repo = dir.path().join("non-repo");
+    std::fs::create_dir_all(&non_repo).unwrap();
+    assert_eq!(git_candidate(&non_repo), GitCandidate::NoCommit);
+
+    // Genuinely unborn repository (root and subdirectory without local `.git`) -> NoCommit.
+    let unborn = dir.path().join("unborn");
+    let unborn_sub = unborn.join("sub");
+    std::fs::create_dir_all(&unborn_sub).unwrap();
+    crate::realms::tests::initialised(&unborn);
+    assert_eq!(git_candidate(&unborn), GitCandidate::NoCommit);
+    assert_eq!(git_candidate(&unborn_sub), GitCandidate::NoCommit);
+
+    // Existing repository with malformed/corrupt HEAD (`garbage\n`) -> UnreadableTree.
+    let corrupt_head = dir.path().join("corrupt-head");
+    std::fs::create_dir_all(&corrupt_head).unwrap();
+    git_commit(&corrupt_head, "base");
+    std::fs::write(corrupt_head.join(".git/HEAD"), "garbage\n").unwrap();
+    assert_eq!(git_candidate(&corrupt_head), GitCandidate::UnreadableTree);
+    assert_eq!(git_head(&corrupt_head), None);
+
+    // Existing repository whose loose branch ref is corrupt (`not-a-sha\n`) -> UnreadableTree.
+    let corrupt_ref = dir.path().join("corrupt-ref");
+    std::fs::create_dir_all(&corrupt_ref).unwrap();
+    git_commit(&corrupt_ref, "base");
+    let symref = std::fs::read_to_string(corrupt_ref.join(".git/HEAD")).unwrap();
+    let rel = symref.trim().strip_prefix("ref: ").unwrap();
+    std::fs::write(corrupt_ref.join(".git").join(rel), "not-a-sha\n").unwrap();
+    assert_eq!(git_candidate(&corrupt_ref), GitCandidate::UnreadableTree);
+}
+
+#[test]
+fn git_candidate_and_head_never_walk_upward_past_corrupt_nested_git_even_with_colon_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("has:colon");
+    let nested = parent.join("nested");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(
+        parent.join(".gitignore"),
+        "nested/\nvalid/\nwt/\nsymdir/\nsymfile/\ndangling/\n",
+    )
+    .unwrap();
+    let parent_head = git_commit(&parent, "parent-commit");
+    assert_eq!(git_head(&parent).as_deref(), Some(parent_head.as_str()));
+
+    // Corrupt nested `.git/HEAD` under a parent path containing `:` must fail
+    // closed for BOTH `git_candidate_under` and `git_head_under`.
+    std::fs::create_dir_all(&nested).unwrap();
+    crate::realms::tests::initialised(&nested);
+    std::fs::write(nested.join(".git/HEAD"), "garbage\n").unwrap();
+    for boundary in [HandsBoundary::Namespace, HandsBoundary::Container] {
+        assert_eq!(
+            git_candidate_under(&nested, boundary),
+            GitCandidate::UnreadableTree
+        );
+        assert_eq!(git_head_under(&nested, boundary), None);
+    }
+
+    // Valid nested primary checkout, linked worktree gitfile, and symlinked
+    // `.git` dir/gitfile under `has:colon` all resolve cleanly.
+    let valid = parent.join("valid");
+    std::fs::create_dir_all(&valid).unwrap();
+    let valid_head = git_commit(&valid, "valid-commit");
+    assert_eq!(git_head(&valid).as_deref(), Some(valid_head.as_str()));
+    assert!(matches!(
+        git_candidate(&valid),
+        GitCandidate::Present { ref head, .. } if head == &valid_head
+    ));
+
+    let wt = parent.join("wt");
+    let add = Command::new("git")
+        .current_dir(&parent)
+        .args(["worktree", "add", "-q", "-b", "wt-branch"])
+        .arg(&wt)
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{:?}", add.stderr);
+    assert_eq!(git_head(&wt).as_deref(), Some(parent_head.as_str()));
+    assert!(matches!(
+        git_candidate(&wt),
+        GitCandidate::Present { ref head, .. } if head == &parent_head
+    ));
+
+    let symdir = parent.join("symdir");
+    std::fs::create_dir_all(&symdir).unwrap();
+    std::os::unix::fs::symlink(valid.join(".git"), symdir.join(".git")).unwrap();
+    assert_eq!(git_head(&symdir).as_deref(), Some(valid_head.as_str()));
+
+    let symfile = parent.join("symfile");
+    std::fs::create_dir_all(&symfile).unwrap();
+    std::os::unix::fs::symlink(wt.join(".git"), symfile.join(".git")).unwrap();
+    assert_eq!(git_head(&symfile).as_deref(), Some(parent_head.as_str()));
+
+    // Dangling `.git` symlink fails closed rather than inheriting parent HEAD.
+    let dangling = parent.join("dangling");
+    std::fs::create_dir_all(&dangling).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("no-such-git"), dangling.join(".git")).unwrap();
+    assert_eq!(git_head(&dangling), None);
+    assert_eq!(git_candidate(&dangling), GitCandidate::UnreadableTree);
+
+    // Corrupt linked worktree HEAD fails closed too.
+    let gitfile = std::fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_gitdir = gitfile.trim().strip_prefix("gitdir: ").unwrap();
+    std::fs::write(Path::new(wt_gitdir).join("HEAD"), "garbage\n").unwrap();
+    assert_eq!(git_head(&wt), None);
+    assert_eq!(git_candidate(&wt), GitCandidate::UnreadableTree);
+
+    // Subdirectory without its own `.git`, or with only a planted empty `.git/`
+    // directory, still observes the enclosing repo (matching gate tree checks).
+    let subdir = valid.join("sub");
+    std::fs::create_dir_all(&subdir).unwrap();
+    assert_eq!(git_head(&subdir).as_deref(), Some(valid_head.as_str()));
+    std::fs::create_dir_all(subdir.join(".git")).unwrap();
+    assert!(!has_local_git(&subdir));
+    assert_eq!(git_head(&subdir).as_deref(), Some(valid_head.as_str()));
+    assert!(is_non_empty_or_unreadable_dir(Err(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    ))));
+
+    // Direct helper edge-branch coverage (`same_canonical_dir`, `same_canonical_toplevel`,
+    // `split_toplevel_and_tail`, `bounded_tail`).
+    let absent = dir.path().join("absent");
+    assert!(!same_canonical_dir(&absent, valid.as_os_str().as_bytes()));
+    assert!(!same_canonical_dir(&valid, absent.as_os_str().as_bytes()));
+    assert!(!same_canonical_toplevel(&valid, None));
+    assert!(!same_canonical_toplevel(&valid, Some(b"no-newline")));
+    assert_eq!(split_toplevel_and_tail(b"no-newline", 1), None);
+    assert_eq!(split_toplevel_and_tail(b"single-line\n", 1), None);
+    assert_eq!(bounded_tail(&valid, None, 1), None);
+    assert_eq!(bounded_tail(&valid, Some(b"single-line\n"), 1), None);
+}

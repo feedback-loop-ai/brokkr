@@ -50,6 +50,7 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
         reach_base64url: None,
         spec: Some("\"workspace\"".to_string()),
         spec_base64url: None,
+        container: Default::default(),
     };
     let exec = HandsCommand::Exec {
         workdir,
@@ -57,6 +58,7 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
         reach: "{\"home\":\"/h\"}".to_string(),
         bundle_root: None,
         spec: "\"workspace\"".to_string(),
+        container: Default::default(),
         command: vec!["true".to_string()],
     };
     let cause = format!("--reach: {}", brokkr_hands::broker::Refusal::Identity);
@@ -90,6 +92,7 @@ fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
         reach_base64url: None,
         spec: Some("\"workspace\"".to_string()),
         spec_base64url: None,
+        container: Default::default(),
     };
     let exec = HandsCommand::Exec {
         workdir,
@@ -97,6 +100,7 @@ fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
         reach: legacy.clone(),
         bundle_root: None,
         spec: "\"workspace\"".to_string(),
+        container: Default::default(),
         command: vec!["true".to_string()],
     };
     let refused = format!(
@@ -129,6 +133,7 @@ fn both_hands_verbs_preserve_typed_missing_home_and_key() {
             reach_base64url: None,
             spec: Some("\"workspace\"".to_string()),
             spec_base64url: None,
+            container: Default::default(),
         };
         let exec = HandsCommand::Exec {
             workdir: workdir.clone(),
@@ -136,6 +141,7 @@ fn both_hands_verbs_preserve_typed_missing_home_and_key() {
             reach: sealed.to_string(),
             bundle_root: None,
             spec: "\"workspace\"".to_string(),
+            container: Default::default(),
             command: vec!["true".to_string()],
         };
         for command in [serve, exec] {
@@ -179,6 +185,7 @@ fn the_hands_exec_verb_boxes_a_command_and_refuses_a_bad_spec() {
         reach: reach(&work),
         bundle_root: None,
         spec: spec.to_string(),
+        container: Default::default(),
         command: command.iter().map(|part| part.to_string()).collect(),
     };
     let boxed = ["--", "bash", "-c", "echo boxed > out.txt; exit 3"];
@@ -241,6 +248,7 @@ fn a_session_that_cannot_lock_prints_the_lock_and_the_errno() {
         reach_base64url: None,
         spec: Some("\"workspace\"".to_string()),
         spec_base64url: None,
+        container: Default::default(),
     };
     let error = run_with(serve, refused).unwrap_err();
     let mut stderr = Vec::new();
@@ -985,6 +993,7 @@ fn plain_json_refusals_match_main_byte_for_byte_on_both_verbs() {
             reach_base64url: None,
             spec: Some(spec.to_string()),
             spec_base64url: None,
+            container: Default::default(),
         };
         let exec = HandsCommand::Exec {
             workdir: workdir.clone(),
@@ -992,6 +1001,7 @@ fn plain_json_refusals_match_main_byte_for_byte_on_both_verbs() {
             reach: reach_arg.to_string(),
             bundle_root: None,
             spec: spec.to_string(),
+            container: Default::default(),
             command: vec!["true".to_string()],
         };
         (
@@ -1439,6 +1449,7 @@ fn hands_serve_cli_parses_protocol_serve_args_and_exported_options() {
                 reach_base64url,
                 spec: parsed_spec,
                 spec_base64url,
+                ..
             },
     } = parsed_plain.command
     else {

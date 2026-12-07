@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use super::*;
 use crate::tests::envelope_builder::EnvelopeBuilder;
 use brokkr_store::Store;
@@ -244,9 +246,7 @@ fn library_root(dir: &std::path::Path) {
     crate::folder::folder_tests::plant_library(dir);
 }
 
-#[test]
-fn commits_absent_evidence_and_the_file_writer_are_all_literal() {
-    let dir = tempfile::tempdir().unwrap();
+fn init_committed_repo(dir: &Path) -> String {
     for args in [
         ["init", "-q"].as_slice(),
         ["config", "user.email", "test@example.invalid"].as_slice(),
@@ -254,31 +254,37 @@ fn commits_absent_evidence_and_the_file_writer_are_all_literal() {
     ] {
         assert!(Command::new("git")
             .args(args)
-            .current_dir(dir.path())
+            .current_dir(dir)
             .status()
             .unwrap()
             .success());
     }
-    std::fs::write(dir.path().join("delivered.txt"), "delivered\n").unwrap();
-    assert!(Command::new("git")
-        .args(["add", "delivered.txt"])
-        .current_dir(dir.path())
-        .status()
-        .unwrap()
-        .success());
-    assert!(Command::new("git")
-        .args([
+    std::fs::write(dir.join("delivered.txt"), "delivered\n").unwrap();
+    for args in [
+        ["add", "delivered.txt"].as_slice(),
+        [
             "-c",
             "commit.gpgsign=false",
             "commit",
             "-qm",
             "boxed delivery",
-        ])
-        .current_dir(dir.path())
-        .status()
-        .unwrap()
-        .success());
-    let head = git(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        ]
+        .as_slice(),
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+    git(dir, HandsBoundary::Namespace, &["rev-parse", "HEAD"]).unwrap()
+}
+
+#[test]
+fn commits_absent_evidence_and_the_file_writer_are_all_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let head = init_committed_repo(dir.path());
     let events = vec![
         event(1, EventType::RunStarted, json!({})),
         event(
@@ -337,7 +343,14 @@ fn commits_absent_evidence_and_the_file_writer_are_all_literal() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), rendered);
 
     let ordinary_directory = tempfile::tempdir().unwrap();
-    assert_eq!(git(ordinary_directory.path(), &["rev-parse", "HEAD"]), None);
+    assert_eq!(
+        git(
+            ordinary_directory.path(),
+            HandsBoundary::Namespace,
+            &["rev-parse", "HEAD"]
+        ),
+        None
+    );
     let empty = render("empty-run", Vec::new(), ordinary_directory.path()).unwrap();
     assert!(empty.contains("no delivery description recorded"));
 
@@ -549,5 +562,27 @@ fn ledger_collects_stage_local_verify_and_review_results_for_chains_only() {
     assert!(
         standalone.contains("No review result is recorded."),
         "{standalone}"
+    );
+}
+
+#[test]
+fn ledger_run_boundary_scopes_safe_directory_only_to_container_runs() {
+    let ns_events = vec![event(
+        1,
+        EventType::RunStarted,
+        json!({"manifest": {"boundary": {"work": "namespace"}}}),
+    )];
+    let ct_events = vec![event(
+        1,
+        EventType::RunStarted,
+        json!({"manifest": {"boundary": {"work": "container"}}}),
+    )];
+    assert_eq!(
+        brokkr_runtime::container::manifest_boundary(&ns_events),
+        HandsBoundary::Namespace
+    );
+    assert_eq!(
+        brokkr_runtime::container::manifest_boundary(&ct_events),
+        HandsBoundary::Container
     );
 }

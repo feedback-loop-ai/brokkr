@@ -474,3 +474,16 @@ fn tree_evidence_bounds_and_escapes_the_changed_paths() {
         .collect::<Vec<_>>();
     drive_tree_park(&mut engine, json!({"omitted": 2, "paths": expected}));
 }
+
+#[test]
+fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
+    let (_dir, mut engine) = engine(single_body(vec!["true".into()]));
+    engine.boundary = Boundary::Container;
+    engine.begin_effect_span(false, false, true);
+    let event = engine
+        .finish_gate_head_check(heads::Span::Effect, "eff-ro-clean", None)
+        .unwrap();
+    assert!(event.is_none());
+    assert!(engine.spans.observed.is_none());
+    assert!(engine.spans.checked.is_none());
+}

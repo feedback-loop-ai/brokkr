@@ -16,10 +16,10 @@ use super::replay::{self, ReplaySiteContext};
 use super::site_form::{classify, CaseShape, MemberShape, SeatShape, CASE, MEMBER, SEAT};
 use super::{
     built_in_model_driver, command_parts, enforce_model_policy, parse_class, parse_command,
-    parse_role, parse_sequence, record_hands, record_inline_tools, refuse_class_without_a_driver,
-    resolve_reference, Aggregate, Candidate, Charters, CompileError, Dialect, Invocation,
-    MemberLaw, Opened, PanelMember, ResolvedSeat, SeatBody, SeatClass, SiteFacts, SiteLaw,
-    SELECT_STRATEGIES,
+    parse_role_under, parse_sequence, record_hands, record_inline_tools,
+    refuse_class_without_a_driver, resolve_reference, Aggregate, Candidate, Charters, CompileError,
+    Dialect, Invocation, MemberLaw, Opened, PanelMember, ResolvedSeat, SeatBody, SeatClass,
+    SiteFacts, SiteLaw, SELECT_STRATEGIES,
 };
 use crate::argv::Executable;
 
@@ -182,7 +182,14 @@ impl<'a> SiteCompiler<'a> {
         raw: &Value,
     ) -> Result<SeatBody, CompileError> {
         let written = self.inline_written(at, phase, raw, true)?;
-        let role_path = parse_role(at.dir, phase, raw, self.charters, &mut self.sites)?;
+        let role_path = parse_role_under(
+            at.dir,
+            phase,
+            raw,
+            self.charters,
+            &mut self.sites,
+            crate::container::hands_boundary(self.boundary),
+        )?;
         let command = parse_command((self.engine, at.dir), phase, raw, at.secrets)?;
         let mode = replay::validate_inline_single(phase, raw, &command)?;
         self.sites.entry(phase.to_string()).or_default().replay = mode;
@@ -284,7 +291,14 @@ impl<'a> SiteCompiler<'a> {
     ) -> Result<SeatBody, CompileError> {
         let written = self.inline_written(at, what, raw, false)?;
         let class = self.judge(at, what, raw, &[], None)?;
-        let role_path = parse_role(at.dir, what, raw, self.charters, &mut self.sites)?;
+        let role_path = parse_role_under(
+            at.dir,
+            what,
+            raw,
+            self.charters,
+            &mut self.sites,
+            crate::container::hands_boundary(self.boundary),
+        )?;
         let command = parse_command((self.engine, at.dir), what, raw, at.secrets)?;
         let mode = replay::validate_inline_single(what, raw, &command)?;
         self.sites.entry(what.to_string()).or_default().replay = mode;
@@ -367,7 +381,14 @@ impl<'a> SiteCompiler<'a> {
             MemberShape::Inline => {
                 let written = self.inline_written(at, &site, raw, false)?;
                 (
-                    parse_role(at.dir, &site, raw, self.charters, &mut self.sites)?,
+                    parse_role_under(
+                        at.dir,
+                        &site,
+                        raw,
+                        self.charters,
+                        &mut self.sites,
+                        crate::container::hands_boundary(self.boundary),
+                    )?,
                     parse_command((self.engine, at.dir), &site, raw, at.secrets)?,
                     Vec::new(),
                     None,

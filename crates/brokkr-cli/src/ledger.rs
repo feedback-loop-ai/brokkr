@@ -2,19 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use brokkr_core::{EventEnvelope, EventType};
+use brokkr_hands::hands::{git_command_for, HandsBoundary};
 use brokkr_view::{applied_events, result_notes, ResultNotes};
 use serde_json::Value;
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .ok()?;
+fn git(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
+    let output = git_command_for(repo, boundary).args(args).output().ok()?;
     output
         .status
         .success()
@@ -97,12 +93,12 @@ fn indented(text: &str, indent: &str) -> String {
     out
 }
 
-fn commit_ids(events: &[EventEnvelope], repo: &Path) -> Vec<String> {
+fn commit_ids(events: &[EventEnvelope], repo: &Path, boundary: HandsBoundary) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut commits = Vec::new();
     if let Some(started_at) = events.first().map(|event| event.recorded_at.as_str()) {
         let since = format!("--since={started_at}");
-        if let Some(log) = git(repo, &["log", "--format=%H", &since]) {
+        if let Some(log) = git(repo, boundary, &["log", "--format=%H", &since]) {
             for commit in log.lines().filter(|line| !line.is_empty()) {
                 seen.insert(commit.to_string());
                 commits.push(commit.to_string());
@@ -155,8 +151,10 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
         .and_then(|event| event.payload.get("feature"))
         .and_then(Value::as_str)
         .unwrap_or("no delivery description recorded");
-    let head = git(repo, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unavailable".to_string());
-    let commits = commit_ids(events, repo);
+    let boundary = brokkr_runtime::container::manifest_boundary(events);
+    let head =
+        git(repo, boundary, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unavailable".to_string());
+    let commits = commit_ids(events, repo, boundary);
     let stages = brokkr_core::chain::StageIndex::of_events(events);
     let verify = phase_results(events, &stages, "verify", &["pass", "fail"]);
     let review = phase_results(
@@ -179,6 +177,7 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
             let summary = if is_commit_id(&commit) {
                 git(
                     repo,
+                    boundary,
                     &["show", "-s", "--format=%h %s", "--end-of-options", &commit],
                 )
                 .unwrap_or_else(|| format!("{commit} (not present in this repository)"))

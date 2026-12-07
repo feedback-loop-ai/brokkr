@@ -56,7 +56,9 @@ mod origins;
 mod parse;
 mod phases;
 mod pinned_refusal;
-use pinned_refusal::PinnedScriptRefusal;
+use pinned_refusal::pinned_script_under;
+#[cfg(test)]
+use pinned_refusal::{pinned_key, pinned_script, PinnedScriptRefusal};
 mod pins;
 mod reference;
 mod replay;
@@ -76,7 +78,10 @@ pub(crate) use aggregate::{
 };
 pub use aggregate::{Aggregate, BodyRefusal, SelectCase};
 use capability_record::{record_capabilities, CapabilityWalk};
+#[cfg(test)]
 use charters::parse_role;
+use charters::parse_role_under;
+pub(crate) use compose::CONTAINER_PROFILE_KEY;
 use compose::{Ancestor, COMPOSE_PREFIX};
 pub use expand::expand_command;
 pub(crate) use expand::expand_lowering;
@@ -104,8 +109,8 @@ pub(crate) use site_key::SiteKey;
 pub use survey::{survey, survey_at, survey_with, Survey};
 pub use tier::{ProvisionalRefusal, RealmLaw};
 use walk::{
-    refuse_oversized, refuse_unlisted_consumed, skipped_path, unpinned_active_input, walk_digests,
-    walk_keys, Walk,
+    refuse_oversized, refuse_unlisted_consumed, skipped_path_under, unpinned_active_input,
+    walk_digests, walk_keys, Walk,
 };
 
 #[cfg(test)]
@@ -706,6 +711,9 @@ pub struct Bundle {
     /// compile resolved, consulted at the dispatch door for a charter no
     /// layer's file map keys.
     pub charters: CharterPins,
+    /// The resolved host/realm container profile pinned for `boundary: container`
+    /// runs (from `request.workspace`, never the mutable worktree, #1570).
+    pub container_profile: Option<brokkr_hands::hands::ContainerProfile>,
     /// The phase every path to a non-stop terminal must traverse.
     pub protected_phase: String,
     /// Every protected phase enforced across standalone or chain stages.
@@ -1084,7 +1092,7 @@ impl Bundle {
             drivers,
             &projections.hands,
             &select_records,
-            boundary,
+            (boundary, crate::container::hands_boundary(boundary)),
             Some(capability_record),
             &resolved.leaf_digests(),
         )?;
@@ -1112,6 +1120,7 @@ impl Bundle {
             seats,
             manifest,
             protected_phases: vec![protected_phase.clone()],
+            container_profile: None,
             protected_phase,
             outline,
             chain_state: chain::ChainState::default(),
@@ -1245,30 +1254,7 @@ fn refuse_global_aliasing(seats: &BTreeMap<String, Seat>) -> Result<(), CompileE
     Ok(())
 }
 
-fn body_manifest(body: &SeatBody) -> Value {
-    match body {
-        SeatBody::Invocation(invocation) => invocation.manifest(),
-        SeatBody::Sequence { steps } => json!({"sequence": steps.iter().map(|step| {
-            let body = match &step.body {
-                StepBody::Invocation(invocation) => invocation.manifest(),
-                StepBody::Dialect { execution } => json!({
-                    "dialect": {"argv": execution.argv, "state": execution.state},
-                }),
-            };
-            json!({"name": step.name, "results": step.results, "body": body})
-        }).collect::<Vec<_>>() }),
-        SeatBody::Select { cases, default, .. } => {
-            let mut resolved: Map<String, Value> = cases
-                .iter()
-                .map(|(case, body)| (case.clone(), body_manifest(body)))
-                .collect();
-            if let Some(body) = default {
-                resolved.insert("default".into(), body_manifest(body));
-            }
-            Value::Object(resolved)
-        }
-    }
-}
+use invocation::body_manifest;
 
 /// A site identity rendered for a refusal, bounded and safe (decision
 /// 0065 slice one, rebuild unit 5e-fix). A site label is built from
@@ -1374,7 +1360,11 @@ fn resolve_reference(
     refuse_member_declarations(what, &name, site, &resolution)?;
     let candidates = resolved_candidates(at, &resolution, adapters)?;
     site_facts(sites, what).record = Some(resolution.record.clone());
-    let (pin, read) = bind_charter(what, &resolution)?;
+    let (pin, read) = bind_charter(
+        what,
+        &resolution,
+        crate::container::hands_boundary(boundary),
+    )?;
     site_facts(sites, what).charter = Some(pin);
     agents.reads.push(read);
     // The capability pass judges exactly the chain this site will run
@@ -2699,13 +2689,17 @@ fn inline_hands_boundary(what: &str, raw: &Value, law: SiteLaw<'_>) -> Result<()
     let boundary = law.boundary;
     let parts = command_parts(raw);
     match dispatch_driver(&parts).as_deref() {
-        Some("exec") => pinned_script(law.dir, &parts).map(drop).map_err(|problem| {
-            CompileError::Invalid(format!(
-                "seat '{what}' declares hands under the `{boundary}` boundary, where no \
+        Some("exec") => {
+            pinned_script_under(law.dir, &parts, crate::container::hands_boundary(boundary))
+                .map(drop)
+                .map_err(|problem| {
+                    CompileError::Invalid(format!(
+                        "seat '{what}' declares hands under the `{boundary}` boundary, where no \
                  box stands, so its exec command must name the bundle's own pinned \
                  script: {problem} (decision 0046 ruling 4; decision 0021)"
-            ))
-        }),
+                    ))
+                })
+        }
         Some(driver) => Err(CompileError::Invalid(format!(
             "seat '{what}' is an inline `{driver}` site that declares hands under the \
              `{boundary}` boundary; its argv is the author's own and carries the \
@@ -2728,117 +2722,6 @@ fn measured(gap: &Option<String>) -> String {
     match gap {
         Some(reason) => format!(" ({reason})"),
         None => String::new(),
-    }
-}
-
-/// The bundle's own pinned script, read off a RAW exec dispatch before
-/// `expand_command` erases the `./` spelling (decision 0046 ruling 4;
-/// design DD9): after the `--` that ends `{brokkr} driver exec`, zero or
-/// more bare interpreter names, then exactly one `./`-relative script
-/// token, then arguments nobody judges. The token's components are plain
-/// names — no `..`, no `.`, no empty component, no `\`, no drive or UNC
-/// prefix, and none of the measured startup metacharacters (0048) — and, joined
-/// to the declaring layer's directory, a regular
-/// file by `metadata` (following a symlink, as the manifest walk does)
-/// that the walk pins. Nothing is canonicalised and no two spellings are
-/// compared: a token spelled any other way is refused as not `./`-relative.
-/// This checks bundle bytes: under `harness` and `open` the interpreter
-/// is unpinned and resolved through inherited PATH, so admission defends
-/// a careless bundle, not a hostile seat (decision 0049 ruling 3).
-///
-/// Returns the manifest key the script is pinned under.
-fn pinned_script<'a>(
-    dir: &'a Path,
-    parts: &'a [String],
-) -> Result<String, PinnedScriptRefusal<'a>> {
-    let after = parts
-        .iter()
-        .position(|part| part == "--")
-        .map(|index| &parts[index + 1..])
-        .ok_or(PinnedScriptRefusal::NoSeparator)?;
-    for token in after {
-        if let Some(relative) = token.strip_prefix("./") {
-            return pinned_key(dir, token, relative);
-        }
-        if token.starts_with('-') {
-            return Err(PinnedScriptRefusal::OptionToken { token });
-        }
-        if token.contains(['/', '\\']) {
-            return Err(PinnedScriptRefusal::Spelled { token });
-        }
-        // A bare interpreter name (`bash`, `python3`, `true`): walked
-        // past, until a script token or the end of the argv.
-    }
-    Err(PinnedScriptRefusal::NoScript { after })
-}
-
-/// The lookup half of [`pinned_script`]: the components of one `./`
-/// token, and the file they name under the declaring layer.
-fn pinned_key<'a>(
-    dir: &'a Path,
-    token: &'a str,
-    relative: &'a str,
-) -> Result<String, PinnedScriptRefusal<'a>> {
-    let components: Vec<&str> = relative.split('/').collect();
-    // Closed against the interpreters measured in decision 0048 only:
-    // * ? [ ] select glob matches; { } expand brace alternatives; ( )
-    // trigger MSYS globify too; ' " delimit quotes and \ escapes them;
-    // ~ introduces tilde expansion; ` is removed by powershell.exe;
-    // CR/LF split MSYS arguments but Rust does not autoquote them.
-    // A different interpreter may reinterpret other bytes. The execution
-    // guarantee rests on a boundary supplying the filesystem and PATH,
-    // never on this set (0049 ruling 3; 0046 ruling 4). The backtick is
-    // a small engineering refusal of the reviewed route, with no guarantee.
-    // Refuse each even unmatched or in a
-    // later component: admission reads bundle bytes, never the host OS,
-    // interpreter, environment, or which matching siblings exist today.
-    // This changes admission only; walk_files and the canonical pin keep
-    // the exact filename bytes. See 0048 for evidence and scope.
-    const STARTUP_METACHARACTERS: &str = "*?[]{}()'\"\\~`\r\n";
-    for &component in &components {
-        if let Some(character) = component
-            .chars()
-            .find(|c| STARTUP_METACHARACTERS.contains(*c))
-        {
-            return Err(PinnedScriptRefusal::Startup {
-                token,
-                component,
-                character,
-            });
-        }
-    }
-    let plain = |component: &&str| {
-        !component.is_empty() && *component != "." && *component != ".." && !component.contains(':')
-    };
-    if !components.iter().all(plain) {
-        return Err(PinnedScriptRefusal::NotPlain { token });
-    }
-    if let Some(skip) = crate::places::unpinned_reason(dir, Path::new(relative))
-        .map_err(PinnedScriptRefusal::Git)?
-    {
-        let holds = match skip {
-            crate::places::Skip::Workspace
-            | crate::places::Skip::State
-            | crate::places::Skip::Shelf => "workspace data, never bundle bytes",
-            crate::places::Skip::GitMetadata => "git's own metadata, which no bundle pins",
-            crate::places::Skip::GitIgnored => {
-                "in a tree git ignores in the bundle's repository, whose bytes are not part of \
-                 the bundle's identity"
-            }
-        };
-        return Err(PinnedScriptRefusal::Unpinned {
-            token,
-            relative,
-            holds,
-        });
-    }
-    let mut path = dir.to_path_buf();
-    for component in &components {
-        path.push(component);
-    }
-    match std::fs::metadata(&path) {
-        Ok(meta) if meta.is_file() => Ok(components.join("/")),
-        _ => Err(PinnedScriptRefusal::NotAFile { token, dir }),
     }
 }
 
@@ -3449,22 +3332,39 @@ fn by_path(root: &Path) -> Result<(std::fs::File, Option<OwnerIdentity>), InputF
 /// and the buffer is still the held file's. Bytes written in place into the
 /// held file after the read are refused where the layer's walk verifies it
 /// ([`Held::intact`]), before that layer's identity is sealed.
+#[cfg(test)]
 pub(crate) fn bound_input(root: &Path, reference: &str) -> Result<BoundInput, InputFault> {
-    bound_through(root, &|| by_path(root), reference)
+    bound_input_under(
+        root,
+        reference,
+        brokkr_hands::hands::HandsBoundary::Namespace,
+    )
+}
+pub(crate) fn bound_input_under(
+    root: &Path,
+    reference: &str,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<BoundInput, InputFault> {
+    bound_through(root, &|| by_path(root), reference, boundary)
 }
 
 /// [`bound_input`] with the layer's directory given by `open`, for both of
 /// the read's resolutions.
-fn bound_through(root: &Path, open: Opener<'_>, reference: &str) -> Result<BoundInput, InputFault> {
+fn bound_through(
+    root: &Path,
+    open: Opener<'_>,
+    reference: &str,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<BoundInput, InputFault> {
     let refused =
         |error: crate::places::SkipError| Place::of(FaultKind::Unbound, error.to_string());
-    if let Some(place) = unpinned_active_input(root, reference).map_err(refused)? {
+    if let Some(place) = unpinned_active_input(root, reference, boundary).map_err(refused)? {
         return Err(Place::of(FaultKind::Unbound, place));
     }
     let reference = PathBuf::from(reference);
     let observed = observe(root, open, &reference)?;
     let target = root.join(&observed.binding.target_key);
-    if let Some(place) = skipped_path(root, &target).map_err(refused)? {
+    if let Some(place) = skipped_path_under(root, &target, boundary).map_err(refused)? {
         return Err(Place::of(FaultKind::Unbound, place));
     }
     let held = Held {
@@ -3581,8 +3481,20 @@ fn owner_open(root: &Path) -> Result<(std::fs::File, Option<OwnerIdentity>), Inp
 /// the second resolution must find the same owner, as the seal's check and
 /// the dispatch door must, or the read refuses as replaced. An owner the
 /// compile cannot observe refuses the read, by name (F3).
+#[cfg(test)]
 pub(crate) fn owned_input(root: &Path, reference: &str) -> Result<BoundInput, InputFault> {
-    bound_through(root, &|| owner_open(root), reference)
+    owned_input_under(
+        root,
+        reference,
+        brokkr_hands::hands::HandsBoundary::Namespace,
+    )
+}
+pub(crate) fn owned_input_under(
+    root: &Path,
+    reference: &str,
+    boundary: brokkr_hands::hands::HandsBoundary,
+) -> Result<BoundInput, InputFault> {
+    bound_through(root, &|| owner_open(root), reference, boundary)
 }
 
 /// Rebuild unit 18-fix (F1): the same read at the dispatch door, whose
@@ -3592,6 +3504,7 @@ fn owner_read(
     root: &Path,
     owner: &OwnerIdentity,
     reference: &str,
+    boundary: brokkr_hands::hands::HandsBoundary,
 ) -> Result<BoundInput, InputFault> {
     let open = || {
         let (handle, now) = owner_directory(root)?;
@@ -3600,7 +3513,7 @@ fn owner_read(
         }
         Ok((handle, Some(now)))
     };
-    bound_through(root, &open, reference)
+    bound_through(root, &open, reference, boundary)
 }
 
 /// A path with its `.` and `..` folded away, without touching the disk:
@@ -3885,8 +3798,13 @@ fn pinned_charter(bundle: &Bundle, pin: &CharterPin) -> Result<String, (String, 
     let (name, key) = owned(bundle, pin)?;
     let refused = |cause: &str| (name.clone(), format!("{cause}: {key}"));
     let root = pin.owner.root();
-    let bound = owner_read(root, &pin.directory, &pin.reference)
-        .map_err(|fault| refused(fault_kind(&fault)))?;
+    let bound = owner_read(
+        root,
+        &pin.directory,
+        &pin.reference,
+        crate::container::hands_boundary(bundle.boundary),
+    )
+    .map_err(|fault| refused(fault_kind(&fault)))?;
     if sha256_bytes(&bound.bytes) != pin.digest {
         return Err(refused("changed"));
     }
@@ -3932,7 +3850,12 @@ pub(crate) fn layer_drift(bundle: &Bundle, directory: &Path) -> Option<(String, 
         Ok(pinned) => pinned,
         Err(unpinned) => return Some(unpinned),
     };
-    let current = match walk_files(layer, directory, &BTreeMap::new()) {
+    let current = match walk_files(
+        layer,
+        directory,
+        &BTreeMap::new(),
+        crate::container::hands_boundary(bundle.boundary),
+    ) {
         Ok(files) => files,
         Err(error) => return Some((name.to_string(), error.to_string())),
     };
@@ -4225,7 +4148,7 @@ fn manifest_for(
     drivers: Option<&Map<String, Value>>,
     hands: &BTreeMap<String, HandsSpec>,
     select: &Map<String, Value>,
-    boundary: Boundary,
+    (boundary, git_boundary): (Boundary, brokkr_hands::hands::HandsBoundary),
     capabilities: Option<Value>,
     consumed: &BTreeMap<String, Supplied>,
 ) -> Result<Value, CompileError> {
@@ -4245,7 +4168,7 @@ fn manifest_for(
             Value::String(ancestor.digest.clone()),
         );
     }
-    for (rel, digest) in walk_files(dir, dir, consumed)? {
+    for (rel, digest) in walk_files(dir, dir, consumed, git_boundary)? {
         files.insert(rel, Value::String(digest));
     }
     let mut manifest = json!({
@@ -4349,8 +4272,9 @@ fn walk_files(
     dir: &Path,
     scope: &Path,
     consumed: &BTreeMap<String, Supplied>,
+    boundary: brokkr_hands::hands::HandsBoundary,
 ) -> Result<BTreeMap<String, String>, CompileError> {
-    let (paths, unpinned) = Walk::list(dir, scope, consumed)?;
+    let (paths, unpinned) = Walk::list(dir, scope, consumed, boundary)?;
     let walked = walk_keys(dir, paths)?;
     refuse_unlisted_consumed(consumed, &walked)?;
     refuse_oversized(dir, &walked)?;
