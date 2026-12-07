@@ -6,7 +6,11 @@
 use brokkr_core::envelope::{verify_chain, EventEnvelope};
 use rusqlite::params;
 
+use thiserror::Error;
+
+use super::inventory::OrdersSchema;
 use super::BackupError;
+use crate::orders::orders_schema;
 use crate::{Store, StoreError};
 
 /// Which stored fact of an event row a snapshot's envelope disagrees with
@@ -136,4 +140,39 @@ fn check(position: Position, envelope: &EventEnvelope) -> Result<(), BackupError
         });
     }
     Ok(())
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "the snapshot's work-order schema is {}; schemas.orders says {}",
+    schema_label(*.found),
+    schema_label(*.declared)
+)]
+pub(super) struct OrdersSchemaMismatch {
+    pub(super) found: Option<u32>,
+    pub(super) declared: Option<u32>,
+}
+
+fn schema_label(version: Option<u32>) -> String {
+    version.map_or_else(|| "null".into(), |version| version.to_string())
+}
+
+pub(super) fn verify_orders_schema(
+    store: &Store,
+    declared: &OrdersSchema,
+) -> Result<(), BackupError> {
+    let OrdersSchema::Recorded(declared) = declared else {
+        return Ok(());
+    };
+    let found = orders_schema(&store.conn)?;
+    if found == *declared {
+        return Ok(());
+    }
+    // The store API budget reserves its two new variants for work-order refusals.
+    // Carry the typed disagreement as invalid data through the existing error.
+    let mismatch = OrdersSchemaMismatch {
+        found,
+        declared: *declared,
+    };
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, mismatch).into())
 }

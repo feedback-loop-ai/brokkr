@@ -314,6 +314,67 @@ run in it passes `brokkr journal export` and `brokkr journal verify`, which veri
 its chain and not only SQLite's pages. Brokkr does not make that check
 for you yet: a supported recovery verb is a later slice of #1000.
 
+## Recovery bundles, retention and offline restore drills
+
+Decision 0100 covers the journal snapshot alone (`brokkr.journal-backup.v2`).
+Proposed decision 0141 layers a versioned recovery bundle
+(`brokkr.recovery-bundle.v1`), configurable retention pruning, and a repeatable
+offline restore drill on top of that snapshot:
+
+```sh
+# Take a full recovery bundle (journal snapshot, pinned manifests, retained
+# artifacts within retention scope, and referenced Git objects/anchors):
+brokkr journal backup --bundle --to /tmp/brokkr-backup --artifacts-root .forge --repo .
+
+# Dry-run retention over a backups directory before removing old backups:
+brokkr journal prune --dir /tmp/brokkr-backups --keep-last 5 --max-age-days 30 --dry-run
+
+# Run a repeatable offline restore drill (measures duration, size, recovery point):
+brokkr journal restore-drill --from /tmp/brokkr-backup
+
+# Restore a recovery bundle into brand-new locations (never overwrites live paths):
+brokkr journal restore --from /tmp/brokkr-backup --to /tmp/restored.db --manifests-to /tmp/restored-manifests --artifacts-to /tmp/restored-ws/.forge --repo-to /tmp/restored-repo.git
+```
+
+Each recovery bundle stages decision 0100's `VACUUM INTO` snapshot while writers
+may remain active, derives every pinned manifest, retained artifact citation,
+and cited Git object from that exact snapshot without mutating the live journal
+or source Git repository, fsyncs every payload file, and publishes `bundle.json`
+last through a noclobber hard link. An interrupted, truncated, or altered backup
+fails restore with specific diagnostics and leaves every destination absent.
+
+**Exclusions and unavailable references.** `bundle.json` always excludes
+`credentials`, `raw-harness-transcripts`, and `unrelated-working-trees` (neither
+`.git/config`, host secret stores, raw harness transcripts, nor working-tree
+files are read or copied). Any cited artifact or Git object that is missing or
+larger than `--max-artifact-bytes` is recorded explicitly under
+`unavailable_references`; a corrupt source artifact whose bytes disagree with
+its SHA-256 fails the backup closed.
+
+**Safe restore and indeterminate recovery.** Restore refuses any occupied
+destination (including SQLite `-journal`, `-wal`, and `-shm` sidecars), starts
+no agent, leaves runs that were in flight at the snapshot boundary subject to
+indeterminate recovery, and preserves `brokkr journal import` collision and
+integrity rules.
+
+**Retention pruning.** `brokkr journal prune` evaluates `--keep-last`,
+`--max-age-days`, and `--max-total-bytes` newest-first across valid
+`brokkr.recovery-bundle.v1` and `brokkr.journal-backup.v1`/`v2` backup
+directories. `--dry-run` deletes nothing and reports the full `kept`, `remove`,
+and `skipped` inventory with exact byte counts. Unmanaged files, unrelated
+directories, symlinks, and incomplete backups are always skipped rather than
+removed.
+
+**Integrity verification vs. authenticated provenance.** Checksums, SQLite
+`PRAGMA integrity_check`, hash-chained events, pinned manifests, retained
+artifact digests, and bundled Git objects prove *internal consistency* (no
+accidental corruption, truncation, or interrupted write). They do **not**
+provide cryptographically authenticated provenance against an adversary who can
+rewrite the bundle and its inventory together. Both `bundle.json` and the
+`brokkr journal restore-drill` report state this explicitly
+(`verification.kind = "integrity-only"`,
+`verification.authenticated_provenance = false`).
+
 ## Storage backends, split copies and PostgreSQL
 
 Decision 0128 puts the store behind three synchronous ports: the run

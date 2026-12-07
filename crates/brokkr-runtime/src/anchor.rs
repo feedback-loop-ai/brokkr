@@ -18,6 +18,7 @@ use std::process::Command;
 use brokkr_core::decision::ReviewedHeads;
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_store::Store;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 
@@ -232,6 +233,61 @@ pub fn anchor(store: &Store, repo: &Path, run_id: &str) -> Result<String, Anchor
     Ok(sha)
 }
 
+/// Parsed identity fields of a `forge.journal-anchor/v1..v3` commit message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchorMessage {
+    pub run_id: String,
+    pub seq: u64,
+    pub journal_head_hash: String,
+}
+
+#[derive(Deserialize)]
+struct RawAnchorHeader {
+    #[serde(default)]
+    anchor: String,
+}
+
+#[derive(Deserialize)]
+struct RawAnchorMessage {
+    anchor: String,
+    run_id: String,
+    seq: u64,
+    journal_head_hash: String,
+    #[serde(default)]
+    repo_head: Value,
+    #[serde(default)]
+    base: Value,
+    #[serde(default)]
+    patch: Value,
+}
+
+fn parse_raw_message(body: &str) -> Result<RawAnchorMessage, AnchorError> {
+    let trimmed = body.trim();
+    let header: RawAnchorHeader = serde_json::from_str(trimmed)
+        .map_err(|e| AnchorError::Mismatch(format!("unreadable anchor message: {e}")))?;
+    if !KNOWN_ANCHORS.contains(&header.anchor.as_str()) {
+        return Err(AnchorError::Mismatch(format!(
+            "unknown anchor version {:?}; this engine reads {}",
+            header.anchor,
+            KNOWN_ANCHORS.join(", ")
+        )));
+    }
+    serde_json::from_str(trimmed)
+        .map_err(|e| AnchorError::Mismatch(format!("unreadable anchor message: {e}")))
+}
+
+/// Parse and version-validate an anchor commit message body using the
+/// runtime's single known-version list. Any unreadable message or unknown
+/// anchor version is refused, never guessed at.
+pub fn parse_message(body: &str) -> Result<AnchorMessage, AnchorError> {
+    let parsed = parse_raw_message(body)?;
+    Ok(AnchorMessage {
+        run_id: parsed.run_id,
+        seq: parsed.seq,
+        journal_head_hash: parsed.journal_head_hash,
+    })
+}
+
 /// Verify the anchor tip against the journal's current head: same seq,
 /// same head hash. A mismatch distinguishes a moved journal (stale
 /// anchor) from agreement; either way the caller gets the facts.
@@ -244,35 +300,26 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
     )
     .map_err(|_| AnchorError::NoAnchor(run_id.to_string()))?;
     let message = git(repo, &["log", "-1", "--format=%B", &tip], None)?;
-    let recorded: Value = serde_json::from_str(message.trim())
-        .map_err(|e| AnchorError::Mismatch(format!("unreadable anchor message: {e}")))?;
-    let version = recorded["anchor"].as_str().unwrap_or("");
-    if !KNOWN_ANCHORS.contains(&version) {
-        return Err(AnchorError::Mismatch(format!(
-            "unknown anchor version {version:?}; this engine reads {}",
-            KNOWN_ANCHORS.join(", ")
-        )));
-    }
+    let recorded = parse_raw_message(&message)?;
     let (seq, head_hash) = store.head_hash(run_id)?;
-    let anchored_seq = recorded["seq"].as_u64().unwrap_or(0);
-    let anchored_hash = recorded["journal_head_hash"].as_str().unwrap_or("");
-    if anchored_seq != seq || anchored_hash != head_hash {
+    if recorded.run_id != run_id || recorded.seq != seq || recorded.journal_head_hash != head_hash {
         return Err(AnchorError::Mismatch(format!(
-            "anchor records seq {anchored_seq} hash {anchored_hash}; journal has \
+            "anchor records run '{}' seq {} hash {}; journal has run '{}' \
              seq {seq} hash {head_hash} — the journal moved after anchoring, or \
              was rewritten",
+            recorded.run_id, recorded.seq, recorded.journal_head_hash, run_id
         )));
     }
     let chain_length = git(repo, &["rev-list", "--count", &tip], None)?;
     Ok(json!({
         "ref": reference,
         "tip": tip,
-        "anchor": version,
+        "anchor": recorded.anchor,
         "seq": seq,
         "journal_head_hash": head_hash,
-        "repo_head": recorded.get("repo_head").cloned().unwrap_or(Value::Null),
-        "base": recorded.get("base").cloned().unwrap_or(Value::Null),
-        "patch": recorded.get("patch").cloned().unwrap_or(Value::Null),
+        "repo_head": recorded.repo_head,
+        "base": recorded.base,
+        "patch": recorded.patch,
         "chain_length": chain_length.parse::<u64>().unwrap_or(0),
         "verdict": "anchored",
     }))

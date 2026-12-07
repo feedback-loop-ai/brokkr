@@ -587,7 +587,9 @@ fn an_adapter_whose_bytes_are_not_utf8_is_refused_naming_its_file() {
     let (model, rest) = text.split_at(text.find("claude-opus-5").unwrap() + 13);
     std::fs::write(&path, [model.as_bytes(), b"\xff", rest.as_bytes()].concat()).unwrap();
     let refusal = Adapters::load(&root).unwrap_err();
-    let column = model.len() + 2;
+    // serde_json >= 1.0.157 points at the first invalid UTF-8 byte rather than
+    // the closing quote of the string (`model.len() + 1`, 1-based).
+    let column = model.len() + 1;
     let text = format!(
         "{}: invalid unicode code point at line 1 column {column}",
         path.display()

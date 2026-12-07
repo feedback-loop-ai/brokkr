@@ -735,7 +735,7 @@ fn the_pure_crates_compile_only_what_the_scan_reads() {
 const EFFECTS: [(&str, &str, &[&str]); 8] = [
     ("hex", "0.4.3", &[]),
     ("serde", "1.0.229", &[]),
-    ("serde_json", "1.0.151", &[]),
+    ("serde_json", "1.0.157", &[]),
     ("sha2", "0.10.9", &[]),
     ("thiserror", "2.0.20", &[]),
     (

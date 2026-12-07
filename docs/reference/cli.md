@@ -32,6 +32,8 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline: chain, envelopes, fold
 - [`brokkr journal backup`](#brokkr-journal-backup): Back up a whole journal — one consistent snapshot taken while writers may run, plus the versioned inventory that declares its boundary and makes the backup complete
 - [`brokkr journal restore`](#brokkr-journal-restore): Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
+- [`brokkr journal prune`](#brokkr-journal-prune): Evaluate configurable retention over a directory of Brokkr backups, reporting a dry-run inventory with `--dry-run` or deleting eligible backup directories otherwise
+- [`brokkr journal restore-drill`](#brokkr-journal-restore-drill): Run a repeatable offline restore drill into an isolated directory, verifying runs, manifests, retained artifacts, and bundled Git objects/anchors, and reporting duration, size, and recovery point
 - [`brokkr journal reindex`](#brokkr-journal-reindex): Rebuild read-model projections from the event log (`index.db` from a filesystem `runs` directory, or PostgreSQL projections via `--store`)
 - [`brokkr journal migrate`](#brokkr-journal-migrate): Migrate all runs from monolithic SQLite (`forge.db`) or local split `fs:<dir>` into a split layout or PostgreSQL (`postgres://<user>@<host>/<db>`), verifying canonical NDJSON and projection parity without modifying the source
 - [`brokkr journal anchor`](#brokkr-journal-anchor): Anchor a run's journal head in refs/forge/&lt;run&gt; (tamper evidence), or verify the existing anchor with --check
@@ -504,19 +506,55 @@ Usage: brokkr journal backup [OPTIONS] --to <TO>
 | `--to <TO>` |  |  | The directory the snapshot and its inventory are written into; it must be absent or empty, and nothing in it is overwritten |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--bundle` |  |  | Write a versioned recovery bundle (`bundle.json`, format `brokkr.recovery-bundle.v1`) capturing pinned manifests, retained artifacts (when `--artifacts-root` is given), and referenced Git objects/anchors (when `--repo` is given) |
+| `--artifacts-root <ARTIFACTS_ROOT>` |  |  | Artifact root (or run-local directory containing `artifacts/sha256/`) from which retained referenced artifacts are captured (implies `--bundle`) |
+| `--repo <REPO>` |  |  | Git repository from which cited Git objects and `refs/forge/*` anchors are bundled read-only without copying working trees or `.git/config` (implies `--bundle`) |
+| `--max-artifact-bytes <MAX_ARTIFACT_BYTES>` |  |  | Maximum bytes per retained artifact included in a recovery bundle (default 8388608; larger references are recorded as unavailable) |
 
 ## brokkr journal restore
 
 Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
 
 ```text
-Usage: brokkr journal restore --from <FROM> --to <TO>
+Usage: brokkr journal restore [OPTIONS] --from <FROM> --to <TO>
 ```
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--from <FROM>` |  |  | The backup directory holding the snapshot and its inventory |
 | `--to <TO>` |  |  | The new journal path. It must not exist; a live journal is never a restore's destination |
+| `--manifests-to <MANIFESTS_TO>` |  |  | Optional absent or empty directory to restore pinned run manifests from a recovery bundle |
+| `--artifacts-to <ARTIFACTS_TO>` |  |  | Optional absent or empty directory to restore retained artifacts from a recovery bundle (laid out under `<dir>/artifacts/sha256/<hex>`) |
+| `--repo-to <REPO_TO>` |  |  | Optional absent or empty directory to restore bundled Git objects and `refs/forge/*` refs into a new bare repository |
+
+## brokkr journal prune
+
+Evaluate configurable retention over a directory of Brokkr backups, reporting a dry-run inventory with `--dry-run` or deleting eligible backup directories otherwise
+
+```text
+Usage: brokkr journal prune [OPTIONS] --dir <DIR> <--keep-last <KEEP_LAST>|--max-age-days <MAX_AGE_DAYS>|--max-total-bytes <MAX_TOTAL_BYTES>>
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--dir <DIR>` |  |  | Directory containing Brokkr backup directories |
+| `--keep-last <KEEP_LAST>` |  |  | Keep at most the N newest valid backups |
+| `--max-age-days <MAX_AGE_DAYS>` |  |  | Mark valid backups older than D days for removal |
+| `--max-total-bytes <MAX_TOTAL_BYTES>` |  |  | Mark oldest valid backups exceeding this cumulative byte budget for removal |
+| `--dry-run` |  |  | Print the retention inventory without deleting anything |
+
+## brokkr journal restore-drill
+
+Run a repeatable offline restore drill into an isolated directory, verifying runs, manifests, retained artifacts, and bundled Git objects/anchors, and reporting duration, size, and recovery point
+
+```text
+Usage: brokkr journal restore-drill [OPTIONS] --from <FROM>
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--from <FROM>` |  |  | The backup or recovery bundle directory to drill offline |
+| `--work-dir <WORK_DIR>` |  |  | Optional absent or empty directory to keep the restored drill outputs; when omitted, a temporary directory is created and removed on exit |
 
 ## brokkr journal reindex
 

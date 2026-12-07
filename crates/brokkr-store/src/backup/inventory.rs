@@ -37,7 +37,7 @@ pub(crate) const INVENTORY_FILE: &str = "inventory.json";
 /// more than 32,000 runs at their largest, far beyond the journals this
 /// build records, while keeping one restore's inventory to a fixed handful
 /// of megabytes.
-pub(crate) const INVENTORY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const INVENTORY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The journal's schema versions, as the store records them, plus the
 /// projection version the taking build reads.
@@ -151,40 +151,60 @@ pub(crate) struct Inventory {
     pub(crate) excluded: Vec<Excluded>,
 }
 
+/// Parse and validate already-read `inventory.json` bytes against
+/// [`INVENTORY_MAX_BYTES`] and v1/v2 format rules (including `schemas.orders`
+/// presence/absence).
+pub(super) fn parse_inventory_bytes(path: &Path, bytes: &[u8]) -> Result<Inventory, BackupError> {
+    if bytes.len() as u64 > INVENTORY_MAX_BYTES {
+        return Err(BackupError::InventoryTooLarge {
+            path: path.to_path_buf(),
+            bound: INVENTORY_MAX_BYTES,
+        });
+    }
+    let inventory: Inventory =
+        serde_json::from_slice(bytes).map_err(|source| BackupError::InvalidInventory { source })?;
+    inventory.check_format()?;
+    Ok(inventory)
+}
+
+/// Read, bound-check, and parse `inventory.json` from an already-opened handle.
+pub(super) fn read_inventory_from_reader(
+    path: &Path,
+    reader: impl Read,
+) -> Result<(Inventory, Vec<u8>), BackupError> {
+    let mut bytes = Vec::new();
+    if let Err(source) = reader.take(INVENTORY_MAX_BYTES + 1).read_to_end(&mut bytes) {
+        return Err(BackupError::UnreadableInventory {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    let inventory = parse_inventory_bytes(path, &bytes)?;
+    Ok((inventory, bytes))
+}
+
 /// The inventory a backup directory states, read under
-/// [`INVENTORY_MAX_BYTES`] and only from a regular file. A missing one is
-/// the interrupted backup's own diagnostic.
-pub(crate) fn read_inventory(from: &Path) -> Result<Inventory, BackupError> {
+/// [`INVENTORY_MAX_BYTES`] without following symlinks and only from a regular
+/// file. Returns both the parsed inventory and its exact verified bytes.
+pub(crate) fn read_inventory(from: &Path) -> Result<(Inventory, Vec<u8>), BackupError> {
     let path = from.join(INVENTORY_FILE);
     let file = match open_nonblocking(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(BackupError::MissingInventory(from.to_path_buf()));
         }
+        Err(error) if is_symlink_error(&error) => {
+            return Err(BackupError::SymlinkNotAllowed(path));
+        }
         Err(source) => return Err(BackupError::UnreadableInventory { path, source }),
     };
-    // The handle's own metadata is the authority: a symlink to a regular
-    // file is followed and reads as it always has, while a FIFO, socket,
-    // directory or device is refused before a byte is read. A handle whose
-    // metadata cannot be read is not known to be regular, so it takes the
-    // same refusal.
+    // The handle's own metadata is the authority: symlinks were already
+    // refused by `O_NOFOLLOW`, while a FIFO, directory, or device is refused
+    // before a byte is read.
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Err(BackupError::InventoryNotRegular(path));
     }
-    let mut bytes = Vec::new();
-    if let Err(source) = file.take(INVENTORY_MAX_BYTES + 1).read_to_end(&mut bytes) {
-        return Err(BackupError::UnreadableInventory { path, source });
-    }
-    if bytes.len() as u64 > INVENTORY_MAX_BYTES {
-        return Err(BackupError::InventoryTooLarge {
-            path,
-            bound: INVENTORY_MAX_BYTES,
-        });
-    }
-    let inventory: Inventory = serde_json::from_slice(&bytes)
-        .map_err(|source| BackupError::InvalidInventory { source })?;
-    inventory.check_format()?;
-    Ok(inventory)
+    read_inventory_from_reader(&path, file)
 }
 
 /// Serialize `inventory` for publication, refusing a file past
@@ -217,13 +237,16 @@ pub(crate) fn write(bytes: &[u8], temporary: &Path) -> Result<(), BackupError> {
     Ok(())
 }
 
-/// Open `path` read-only without waiting for a writer: a FIFO with no
-/// writer must answer the open, not block it. The flag is the store's own
-/// `O_NONBLOCK`, stated once for both hosts in `ports::fs_openat`.
-fn open_nonblocking(path: &Path) -> std::io::Result<File> {
+/// Whether an `open(2)` error indicates `O_NOFOLLOW` refused a symbolic link.
+pub(super) fn is_symlink_error(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(crate::ports::ELOOP)
+}
+
+/// Open `path` read-only without following symlinks or waiting for a FIFO
+/// writer. Both `O_NONBLOCK` and `O_NOFOLLOW` come from `ports::fs_openat`.
+pub(super) fn open_nonblocking(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(crate::ports::O_NONBLOCK);
+    options.custom_flags(crate::ports::O_NONBLOCK | crate::ports::O_NOFOLLOW);
     options.open(path)
 }

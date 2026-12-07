@@ -71,6 +71,11 @@ thiserror = { workspace = true }
 tempfile = { workspace = true }
 time = { workspace = true }
 ratatui = { workspace = true }
+# Direct edge to a version already in Cargo.lock and already linked into
+# brokkr-cli's production graph (via url -> idna): `icu_normalizer` folds
+# Unicode NFC/NFD path aliases on restore destinations (decision 0141, #431).
+# No registry version moves.
+icu_normalizer = { workspace = true }
 
 # Decision 0055's narrow, explicit exception to the no-new-dependencies
 # default: the local transcript reader opens descendants below the
@@ -102,14 +107,13 @@ rusqlite = { workspace = true }
 # contract file before their loader runs. Already in the workspace graph
 # through store and runtime; dev-only, and linked into no binary.
 jsonschema = { workspace = true }
-# The packaging test verifies an APT `Release` file's own digests
-# against the files it indexes — the same hash the engine already
-# depends on, no new crate in the graph.
-sha2 = { workspace = true }
 # Integration tests derive typed errors with `thiserror` (decision 0071
 # ruling 8); already in the workspace graph, dev-only, and linked into no
 # binary.
 thiserror = { workspace = true }
+# Unit and integration tests compute SHA-256 digests directly; already in the
+# workspace graph through core/store, dev-only, and linked into no binary.
+sha2 = { workspace = true }
 # Decision 0055 / design D11: one pinned, default-feature-free ECMAScript
 # engine so the CLI can execute the exact marker-delimited controller
 # bytes served from `ui.html` under ordinary `cargo test`. Dev-only: it is

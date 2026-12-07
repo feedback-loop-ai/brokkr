@@ -103,22 +103,19 @@ fn a_place_under_a_file_is_refused_as_its_io_error_by_backup_and_restore() {
 #[cfg(unix)]
 #[test]
 fn a_snapshot_that_cannot_be_read_is_refused_as_its_io_error_and_not_as_missing() {
+    use std::os::unix::net::UnixListener;
+
     let dir = tempfile::tempdir().unwrap();
     let (_, taken) = completed(dir.path());
     let snapshot = taken.to.join(SNAPSHOT_FILE);
     std::fs::remove_file(&snapshot).unwrap();
-    // A link to itself: present, and never readable.
-    std::os::unix::fs::symlink(SNAPSHOT_FILE, &snapshot).unwrap();
+    // A Unix socket is present and fails open(2) with ENXIO/EOPNOTSUPP.
+    let _socket = UnixListener::bind(&snapshot).unwrap();
     let destination = absent_destination(dir.path());
     let refused = restore(&taken.to, &destination).unwrap_err();
-    let BackupError::Io(error) = refused else {
-        panic!("a snapshot that cannot be read is refused as its I/O error: {refused:?}");
-    };
     assert!(
-        error
-            .to_string()
-            .starts_with("Too many levels of symbolic links"),
-        "{error}"
+        matches!(refused, BackupError::Io(_)),
+        "a snapshot that cannot be opened is refused as its I/O error: {refused:?}"
     );
     assert_absent(&destination);
 }
@@ -143,10 +140,15 @@ fn a_dangling_symlink_at_the_destination_or_a_sidecar_is_refused_by_name() {
         // the same path: the refusal must be `refuse_existing`'s, before a
         // byte is copied.
         let mut published = false;
-        let refused = restore_through(&taken.to, &destination, &mut |temporary, final_path| {
-            published = true;
-            publish_noclobber(temporary, final_path)
-        })
+        let refused = restore_through(
+            &taken.to,
+            &destination,
+            &mut || {},
+            &mut |temporary, final_path| {
+                published = true;
+                publish_noclobber(temporary, final_path)
+            },
+        )
         .unwrap_err();
         let BackupError::RestoreDestinationExists(found) = refused else {
             panic!("a dangling symlink at {occupied:?} is refused by name: {refused:?}");
@@ -171,7 +173,7 @@ fn a_destination_that_appears_before_the_publish_is_refused_by_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let (_, taken) = completed(dir.path());
     let destination = absent_destination(dir.path());
-    let refused = restore_through(&taken.to, &destination, &mut |_, _| {
+    let refused = restore_through(&taken.to, &destination, &mut || {}, &mut |_, _| {
         Err(std::io::ErrorKind::AlreadyExists.into())
     })
     .unwrap_err();
@@ -182,7 +184,7 @@ fn a_destination_that_appears_before_the_publish_is_refused_by_its_name() {
     assert_absent(&destination);
     assert_eq!(temporaries_in(dir.path()), Vec::<PathBuf>::new());
 
-    let refused = restore_through(&taken.to, &destination, &mut |_, _| {
+    let refused = restore_through(&taken.to, &destination, &mut || {}, &mut |_, _| {
         Err(std::io::Error::other("the disk went away"))
     })
     .unwrap_err();
@@ -392,46 +394,63 @@ fn a_snapshot_whose_tables_are_not_the_journals_shape_is_refused_as_sqlites_erro
 /// the bytes is never published, though the digest names them. The writer
 /// is joined under a deadline so a restore that refuses before opening the
 /// source fails this test instead of leaving it blocked on `open(2)`.
+/// A 0-byte FIFO at `journal.db` with NO writer must be refused immediately
+/// via `O_NONBLOCK` + `fstat().is_file()` by both `restore` and `verify`
+/// without blocking, and a regular snapshot longer than declared stops at
+/// `inventory + 1` bytes with `SizeMismatch`.
 #[cfg(unix)]
 #[test]
-fn a_snapshot_whose_stream_outruns_its_metadata_is_refused_on_the_bytes_copied() {
-    const WRITER_DEADLINE: Duration = Duration::from_secs(10);
+fn a_fifo_snapshot_without_a_writer_and_oversized_snapshot_are_refused() {
+    const DEADLINE: Duration = Duration::from_secs(10);
 
     let dir = tempfile::tempdir().unwrap();
     let (_, taken) = completed(dir.path());
     let snapshot = taken.to.join(SNAPSHOT_FILE);
-    let bytes = std::fs::read(&snapshot).unwrap();
     let mut inventory = inventory_of(&taken);
     inventory.snapshot.bytes = 0;
     rewrite_inventory(&taken, &inventory);
-    std::fs::remove_file(&snapshot).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(&snapshot).status();
-    assert!(made.unwrap().success(), "mkfifo {}", snapshot.display());
-    let (finished, joined) = mpsc::channel();
-    let writer = std::thread::spawn(move || {
-        // Restore stops reading at the inventory's bound and closes; the
-        // write then meets EPIPE, which is this test's expected end.
-        let _ = std::fs::write(&snapshot, bytes);
-        let _ = finished.send(());
-    });
-    let destination = absent_destination(dir.path());
-    let refused = restore(&taken.to, &destination).unwrap_err();
-    assert!(
-        joined.recv_timeout(WRITER_DEADLINE).is_ok(),
-        "the FIFO writer did not finish within {WRITER_DEADLINE:?}"
-    );
-    writer.join().unwrap();
+
+    // Oversized regular snapshot stops after reading inventory + 1 bytes.
+    let over_dest = absent_destination(dir.path());
+    let over_err = restore(&taken.to, &over_dest).unwrap_err();
     assert!(
         matches!(
-            refused,
+            over_err,
             BackupError::SizeMismatch {
                 found: 1,
                 inventory: 0
             }
         ),
-        "{refused:?}"
+        "{over_err:?}"
     );
-    assert_absent(&destination);
+    assert_absent(&over_dest);
+
+    // 0-byte FIFO with NO writer never blocks open(2) in restore or verify.
+    std::fs::remove_file(&snapshot).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&snapshot).status();
+    assert!(made.unwrap().success(), "mkfifo {}", snapshot.display());
+    let (answered, heard) = mpsc::channel();
+    let asked = taken.to.clone();
+    let dest = absent_destination(dir.path());
+    let dest_for_thread = dest.clone();
+    let worker = std::thread::spawn(move || {
+        let r = restore(&asked, &dest_for_thread);
+        let v = verify(&asked);
+        let _ = answered.send((r, v));
+    });
+    let (r_res, v_res) = heard
+        .recv_timeout(DEADLINE)
+        .expect("restore/verify blocked on a 0-byte FIFO without a writer");
+    worker.join().unwrap();
+    assert!(
+        matches!(r_res, Err(BackupError::NotRegularFile(ref p)) if p == &snapshot),
+        "{r_res:?}"
+    );
+    assert!(
+        matches!(v_res, Err(BackupError::NotRegularFile(ref p)) if p == &snapshot),
+        "{v_res:?}"
+    );
+    assert_absent(&dest);
     assert_eq!(temporaries_in(dir.path()), Vec::<PathBuf>::new());
 }
 
@@ -466,10 +485,7 @@ fn a_snapshot_that_is_a_link_to_dev_zero_is_refused_after_one_byte() {
         assert!(
             matches!(
                 refused,
-                BackupError::SizeMismatch {
-                    found: 1,
-                    inventory: 0
-                }
+                BackupError::SymlinkNotAllowed(ref p) if p == &backup.join(SNAPSHOT_FILE)
             ),
             "{refused:?}"
         );
@@ -494,4 +510,302 @@ fn a_snapshot_that_is_a_link_to_dev_zero_is_refused_after_one_byte() {
         ],
     );
     assert_child_passed(&output, "the /dev/zero restore");
+}
+
+#[test]
+fn verify_streams_snapshot_and_enforces_v2_orders_schema_and_file_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, took) = completed(temp.path());
+    let place = took.to.clone();
+    let verified = verify(&place).unwrap();
+    assert_eq!(verified, took);
+
+    // Missing schemas.orders in v2 inventory is refused.
+    let missing_orders = temp.path().join("missing-orders");
+    std::fs::create_dir_all(&missing_orders).unwrap();
+    std::fs::copy(
+        place.join(SNAPSHOT_FILE),
+        missing_orders.join(SNAPSHOT_FILE),
+    )
+    .unwrap();
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(place.join(INVENTORY_FILE)).unwrap()).unwrap();
+    raw["schemas"].as_object_mut().unwrap().remove("orders");
+    std::fs::write(
+        missing_orders.join(INVENTORY_FILE),
+        serde_json::to_vec_pretty(&raw).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        verify(&missing_orders),
+        Err(BackupError::InvalidInventory { .. })
+    ));
+
+    // Missing snapshot is refused by name.
+    let no_snap = temp.path().join("no-snap");
+    std::fs::create_dir_all(&no_snap).unwrap();
+    std::fs::copy(place.join(INVENTORY_FILE), no_snap.join(INVENTORY_FILE)).unwrap();
+    assert!(matches!(
+        verify(&no_snap),
+        Err(BackupError::MissingSnapshot(_))
+    ));
+
+    // Non-regular snapshot (directory) is refused without blocking in both verify and restore.
+    let dir_snap = temp.path().join("dir-snap");
+    std::fs::create_dir_all(dir_snap.join(SNAPSHOT_FILE)).unwrap();
+    std::fs::copy(place.join(INVENTORY_FILE), dir_snap.join(INVENTORY_FILE)).unwrap();
+    assert!(matches!(
+        verify(&dir_snap),
+        Err(BackupError::NotRegularFile(ref p)) if p == &dir_snap.join(SNAPSHOT_FILE)
+    ));
+    assert!(matches!(
+        restore(&dir_snap, &temp.path().join("dir-snap-out.db")),
+        Err(BackupError::NotRegularFile(ref p)) if p == &dir_snap.join(SNAPSHOT_FILE)
+    ));
+}
+
+#[test]
+fn verify_and_restore_use_private_0700_dir_and_refuse_symlinks_and_tampering() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, place) = seeded(temp.path());
+    backup(
+        &store,
+        BackupOptions {
+            to: &place,
+            now: TAKEN_AT,
+            projection: PROJECTION,
+        },
+    )
+    .unwrap();
+
+    // Prove `verify()` itself stages into a private owner-only 0700 directory
+    // with a 0600 snapshot copy and cleans it up on drop.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut observed_dir: Option<PathBuf> = None;
+        let verified = verify_with(&place, &mut |copy_path| {
+            let dir_path = copy_path.parent().unwrap().to_path_buf();
+            let dir_mode = std::fs::symlink_metadata(&dir_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "verify temp dir must be private 0700");
+            let file_mode = std::fs::symlink_metadata(copy_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600, "staged snapshot copy must be 0600");
+            observed_dir = Some(dir_path);
+        })
+        .unwrap();
+        assert_eq!(verified.to, place);
+        let dir_path = observed_dir.expect("verify_with must invoke inspect_stage");
+        assert!(
+            !dir_path.exists(),
+            "verify temp dir must be cleaned up on drop"
+        );
+    }
+
+    // Unreadable snapshot returns its io error (not MissingSnapshot), guarded
+    // against root / CAP_DAC_OVERRIDE.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = temp.path().join("unreadable-snap");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::copy(place.join(INVENTORY_FILE), locked.join(INVENTORY_FILE)).unwrap();
+        let locked_snap = locked.join(SNAPSHOT_FILE);
+        std::fs::copy(place.join(SNAPSHOT_FILE), &locked_snap).unwrap();
+        std::fs::set_permissions(&locked_snap, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::File::open(&locked_snap).is_err();
+        let res = verify(&locked);
+        std::fs::set_permissions(&locked_snap, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if unreadable {
+            assert!(matches!(res, Err(BackupError::Io(_))), "{res:?}");
+        }
+    }
+
+    // Symlinked journal.db and symlinked inventory.json are refused by both verify() and restore().
+    {
+        let sym_snap = temp.path().join("symlink-snap");
+        std::fs::create_dir_all(&sym_snap).unwrap();
+        std::fs::copy(place.join(INVENTORY_FILE), sym_snap.join(INVENTORY_FILE)).unwrap();
+        std::os::unix::fs::symlink(place.join(SNAPSHOT_FILE), sym_snap.join(SNAPSHOT_FILE))
+            .unwrap();
+        assert!(matches!(
+            verify(&sym_snap),
+            Err(BackupError::SymlinkNotAllowed(ref p)) if p == &sym_snap.join(SNAPSHOT_FILE)
+        ));
+        assert!(matches!(
+            restore(&sym_snap, &temp.path().join("sym-snap-out.db")),
+            Err(BackupError::SymlinkNotAllowed(ref p)) if p == &sym_snap.join(SNAPSHOT_FILE)
+        ));
+
+        let sym_inv = temp.path().join("symlink-inv");
+        std::fs::create_dir_all(&sym_inv).unwrap();
+        std::os::unix::fs::symlink(place.join(INVENTORY_FILE), sym_inv.join(INVENTORY_FILE))
+            .unwrap();
+        std::fs::copy(place.join(SNAPSHOT_FILE), sym_inv.join(SNAPSHOT_FILE)).unwrap();
+        assert!(matches!(
+            verify(&sym_inv),
+            Err(BackupError::SymlinkNotAllowed(ref p)) if p == &sym_inv.join(INVENTORY_FILE)
+        ));
+        assert!(matches!(
+            restore(&sym_inv, &temp.path().join("sym-inv-out.db")),
+            Err(BackupError::SymlinkNotAllowed(ref p)) if p == &sym_inv.join(INVENTORY_FILE)
+        ));
+    }
+
+    // Truncated snapshot returns SizeMismatch.
+    let trunc = temp.path().join("trunc-snap");
+    std::fs::create_dir_all(&trunc).unwrap();
+    std::fs::copy(place.join(INVENTORY_FILE), trunc.join(INVENTORY_FILE)).unwrap();
+    std::fs::write(trunc.join(SNAPSHOT_FILE), b"short").unwrap();
+    assert!(matches!(
+        verify(&trunc),
+        Err(BackupError::SizeMismatch { found: 5, .. })
+    ));
+
+    // Tampered snapshot byte returns ChecksumMismatch.
+    let tampered = temp.path().join("tampered-snap");
+    std::fs::create_dir_all(&tampered).unwrap();
+    std::fs::copy(place.join(INVENTORY_FILE), tampered.join(INVENTORY_FILE)).unwrap();
+    let mut bytes = std::fs::read(place.join(SNAPSHOT_FILE)).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(tampered.join(SNAPSHOT_FILE), bytes).unwrap();
+    assert!(matches!(
+        verify(&tampered),
+        Err(BackupError::ChecksumMismatch { .. })
+    ));
+}
+
+#[test]
+fn restore_returning_and_with_inventory_bytes_verify_single_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, took) = completed(temp.path());
+    let place = took.to.clone();
+    let dest1 = temp.path().join("ret.db");
+    let (r1, raw_inv) = crate::backup::restore_returning_inventory_bytes(&place, &dest1).unwrap();
+    assert_eq!((r1.runs, r1.events), (took.runs, took.events));
+    assert_eq!(raw_inv, std::fs::read(place.join(INVENTORY_FILE)).unwrap());
+
+    let dest2 = temp.path().join("with-inv.db");
+    let r2 =
+        crate::backup::restore_with_inventory_bytes(&place.join(SNAPSHOT_FILE), &raw_inv, &dest2)
+            .unwrap();
+    assert_eq!((r2.runs, r2.events), (took.runs, took.events));
+
+    // Byte-slice inventory parser enforces INVENTORY_MAX_BYTES directly.
+    let mut oversized = raw_inv;
+    oversized.resize(
+        crate::backup::inventory::INVENTORY_MAX_BYTES as usize + 1,
+        b' ',
+    );
+    let dest3 = temp.path().join("oversized-inv.db");
+    let refused =
+        crate::backup::restore_with_inventory_bytes(&place.join(SNAPSHOT_FILE), &oversized, &dest3)
+            .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BackupError::InventoryTooLarge {
+                bound,
+                ..
+            } if bound == crate::backup::inventory::INVENTORY_MAX_BYTES
+        ),
+        "{refused:?}"
+    );
+    assert_absent(&dest3);
+}
+
+#[test]
+fn restore_rechecks_sidecars_before_and_after_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, taken) = completed(dir.path());
+
+    // 1. `<to>-wal` created during verification is refused before publishing `<to>`.
+    let dest_before = dir.path().join("before-publish.db");
+    let wal_before = PathBuf::from(format!("{}-wal", dest_before.display()));
+    let mut published = false;
+    let refused = restore_through(
+        &taken.to,
+        &dest_before,
+        &mut || {
+            std::fs::write(&wal_before, b"stale wal").unwrap();
+        },
+        &mut |temporary, final_path| {
+            published = true;
+            publish_noclobber(temporary, final_path)
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, BackupError::RestoreDestinationExists(ref p) if p == &wal_before),
+        "{refused:?}"
+    );
+    assert!(!published, "publish must not run after concurrent <to>-wal");
+    assert_absent(&dest_before);
+    assert_eq!(temporaries_in(dir.path()), Vec::<PathBuf>::new());
+
+    // 2. `<to>-shm` appearing during publication triggers best-effort rollback of `<to>`.
+    let dest_after = dir.path().join("after-publish.db");
+    let shm_after = PathBuf::from(format!("{}-shm", dest_after.display()));
+    let refused = restore_through(
+        &taken.to,
+        &dest_after,
+        &mut || {},
+        &mut |temporary, final_path| {
+            publish_noclobber(temporary, final_path)?;
+            std::fs::write(&shm_after, b"stale shm")?;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, BackupError::RestoreDestinationExists(ref p) if p == &shm_after),
+        "{refused:?}"
+    );
+    assert_absent(&dest_after);
+    assert_eq!(temporaries_in(dir.path()), Vec::<PathBuf>::new());
+
+    // 3. If a concurrent writer atomically replaces `<to>` with a different
+    //    inode and writes `<to>-wal` before the post-publish sidecar check,
+    //    rollback must leave the writer's database intact while still returning
+    //    the sidecar refusal.
+    #[cfg(unix)]
+    {
+        let dest_replaced = dir.path().join("replaced-after-publish.db");
+        let replacement = dir.path().join("writer-replacement.db");
+        let wal_replaced = PathBuf::from(format!("{}-wal", dest_replaced.display()));
+        let writer_bytes = b"concurrent-writer-database";
+        let refused = restore_through(
+            &taken.to,
+            &dest_replaced,
+            &mut || {},
+            &mut |temporary, final_path| {
+                publish_noclobber(temporary, final_path)?;
+                std::fs::write(&replacement, writer_bytes)?;
+                std::fs::rename(&replacement, final_path)?;
+                std::fs::write(&wal_replaced, b"writer wal")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(refused, BackupError::RestoreDestinationExists(ref p) if p == &wal_replaced),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read(&dest_replaced).unwrap(),
+            writer_bytes,
+            "rollback must not unlink a concurrent writer's replaced inode"
+        );
+        assert_eq!(temporaries_in(dir.path()), Vec::<PathBuf>::new());
+
+        // Missing file identity fails closed and remove_if_same_file is a no-op.
+        let absent = dir.path().join("absent-for-identity.db");
+        assert!(crate::backup::file_identity(&absent).is_err());
+        crate::backup::remove_if_same_file(&absent, (0, 0));
+    }
 }
