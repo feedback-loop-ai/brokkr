@@ -2082,13 +2082,14 @@ fn removing_only_the_plugin_manifest_names_the_drifted_file() {
         ))
     };
     let complete = run();
+    // The scripted `node` answers no version the record's measured versions
+    // can be compared with, and the row ends by saying so (#1240).
+    let tail = "(no declared wrapper_digest) · no version could be read from the binary's answer";
     assert!(
-        complete.starts_with("warn     dsh: v22.23.2 · serves"),
-        "the selected executable's own version: {complete}"
-    );
-    assert!(
-        complete.contains("· composite ") && complete.ends_with("(no declared wrapper_digest)"),
-        "a readable composite: {complete}"
+        complete.starts_with("warn     dsh: v22.23.2 · serves")
+            && complete.contains("· composite ")
+            && complete.ends_with(tail),
+        "the selected executable's own version, and a readable composite: {complete}"
     );
 
     std::fs::remove_file(
