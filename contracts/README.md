@@ -1348,7 +1348,7 @@ under `crates/brokkr-cli/trackers/`. Adopter files extend the shipped set
 in filename byte order. A duplicate tracker word, invalid definition or
 unreadable path refuses the command. Bare workspaces use the shipped set.
 
-## Effect replay safety and identity delivery (decision 0006 2026-10-11 addendum, #434; proposed decision 0140)
+## Effect replay safety and identity delivery (decision 0006 2026-10-11 addendum, #434; decision 0140)
 
 Three additive contract files land beside the frozen v1 family and `run-manifest.v14` (which is now pinned by digest beside the frozen files):
 

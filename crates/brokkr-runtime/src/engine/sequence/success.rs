@@ -10,7 +10,7 @@ use super::super::{Engine, EngineError};
 
 impl Engine {
     /// Append a successful result under the seat-record fence (decision
-    /// 0034, ruling 6; amended by proposed decision 0140): a refused result
+    /// 0034, ruling 6; amended by decision 0140): a refused result
     /// is handed to `on_refused` so the caller applies the replay reach gate
     /// instead of turning it into an engine error.
     pub(crate) fn append_succeeded_under_fence(

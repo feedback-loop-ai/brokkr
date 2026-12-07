@@ -317,7 +317,7 @@ for you yet: a supported recovery verb is a later slice of #1000.
 ## Recovery bundles, retention and offline restore drills
 
 Decision 0100 covers the journal snapshot alone (`brokkr.journal-backup.v2`).
-Proposed decision 0141 layers a versioned recovery bundle
+Decision 0141 layers a versioned recovery bundle
 (`brokkr.recovery-bundle.v1`), configurable retention pruning, and a repeatable
 offline restore drill on top of that snapshot:
 

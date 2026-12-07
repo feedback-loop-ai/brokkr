@@ -1,5 +1,5 @@
 //! Effect replay-safety orchestration in the runtime engine (decision 0006's
-//! 2026-10-11 addendum, accepted 2026-10-12, #434; proposed decision 0140).
+//! 2026-10-11 addendum, accepted 2026-10-12, #434; decision 0140).
 //!
 //! This module is the engine's one home for:
 //! - reading the run's pinned manifest and effect `idempotency_key` from the
@@ -336,7 +336,7 @@ pub(super) struct SingleTarget<'a> {
 impl Engine {
     /// Conclude a single-driver attempt with its terminal effect event,
     /// applying the ruled replay-safety matrix (decision 0006's 2026-10-11
-    /// addendum, rulings 2, 4, and 5; proposed decision 0140).
+    /// addendum, rulings 2, 4, and 5; decision 0140).
     pub(super) fn conclude_single_at(
         &mut self,
         target: SingleTarget<'_>,

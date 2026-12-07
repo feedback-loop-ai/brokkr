@@ -1,5 +1,5 @@
 //! Unprivileged outer-container execution for `brokkr hands serve` and
-//! `brokkr hands exec` (proposed decision 0142; #1570).
+//! `brokkr hands exec` (decision 0142; #1570).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -103,7 +103,7 @@ fn session_dir(prefix: &str, scratch_root: Option<&Path>) -> anyhow::Result<temp
 
 /// Serve `mcp__brokkr__workspace` under the unprivileged outer-container
 /// boundary (no nested `bwrap` required), enforcing outer-container host,
-/// binds, and secrets-store reach rules (proposed decision 0142 rulings 2 and 3).
+/// binds, and secrets-store reach rules (decision 0142 rulings 2 and 3).
 pub(super) fn serve_container(
     workdir: &Path,
     artifacts: &Path,
@@ -127,7 +127,7 @@ pub(super) fn serve_container(
 
 /// Run one command whole under the unprivileged outer-container boundary with
 /// stdio inherited (no nested `bwrap` required), enforcing outer-container host,
-/// binds, and secrets-store reach rules (proposed decision 0142 rulings 2 and 3).
+/// binds, and secrets-store reach rules (decision 0142 rulings 2 and 3).
 pub(super) fn exec_container(
     workdir: &Path,
     spec: &HandsSpec,

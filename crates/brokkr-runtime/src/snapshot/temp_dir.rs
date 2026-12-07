@@ -1,5 +1,5 @@
 //! Step-scoped isolated verification temporary directory and lossless
-//! environment overlay helpers (proposed decision 0139, #1571).
+//! environment overlay helpers (decision 0139, #1571).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 //! Unprivileged outer-container profile loading, `.brokkr/work/` scratch
 //! provisioning, mixed-panel isolation enforcement, and deterministic
-//! read-only workspace tree SHA-256 guards (proposed decision 0142; #1570).
+//! read-only workspace tree SHA-256 guards (decision 0142; #1570).
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -44,12 +44,12 @@ pub(crate) fn format_mixed_container_panel(
         "the `container` boundary refuses mixed read-only ({read_only:?}) and writable \
          ({writable:?}) concurrent panel at site '{site}'; outer-container full-tree \
          snapshot verification cannot separate concurrent mutations from a read-only vs \
-         writable sibling in one shared checkout (proposed decision 0142 ruling 4)"
+         writable sibling in one shared checkout (decision 0142 ruling 4)"
     )
 }
 
 /// Refusal when a concurrent panel under `boundary: container` mixes read-only
-/// and writable members in one shared checkout (proposed decision 0142 ruling 4).
+/// and writable members in one shared checkout (decision 0142 ruling 4).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{}", format_mixed_container_panel(&self.site, &self.read_only, &self.writable))]
 pub(crate) struct MixedContainerPanel {
@@ -149,7 +149,7 @@ impl ContainerState {
     }
 
     /// Explicit operator opt-ins governing container hands validation
-    /// (proposed decision 0142 rulings 2 and 3).
+    /// (decision 0142 rulings 2 and 3).
     pub(crate) fn hands_policy(&self) -> ContainerHandsPolicy {
         ContainerHandsPolicy {
             attest_outer_container: self.profile.attest_outer_container(),
@@ -430,7 +430,7 @@ pub fn ensure_workspace_work_dir(workdir: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Take the deterministic full-tree workspace snapshot for read-only seat
-/// enforcement under `boundary: container` (proposed decision 0142 ruling 4),
+/// enforcement under `boundary: container` (decision 0142 ruling 4),
 /// excluding only the exact caller-configured active scratch/state paths.
 pub(crate) fn snapshot_for_ro_guard(
     workdir: &Path,
@@ -475,7 +475,7 @@ pub(crate) fn site_is_read_only(bundle: &crate::Bundle, label: &str) -> bool {
     })
 }
 
-/// Classify a concurrent panel under `boundary: container` (proposed decision
+/// Classify a concurrent panel under `boundary: container` (decision
 /// 0142 ruling 4): returns `Ok(true)` when every member is read-only, `Ok(false)`
 /// when every member is writable, and `Err(MixedContainerPanel)` when a panel
 /// mixes read-only and writable members in one shared checkout.

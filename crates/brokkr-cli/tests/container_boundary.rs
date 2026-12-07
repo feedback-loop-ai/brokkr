@@ -842,8 +842,7 @@ fn container_boundary_refuses_bare_metal_and_unisolated_binds_unless_attested() 
         .unwrap_err()
         .to_string();
     assert!(
-        bare_err.contains("detected outer container")
-            && bare_err.contains("proposed decision 0142"),
+        bare_err.contains("detected outer container") && bare_err.contains("decision 0142"),
         "{bare_err}"
     );
     // When the live runner itself is NOT inside a container, also prove the CLI binary refuses.
@@ -855,8 +854,7 @@ fn container_boundary_refuses_bare_metal_and_unisolated_binds_unless_attested() 
             "refusal must occur before journaling any row"
         );
         assert!(
-            stderr.contains("detected outer container")
-                && stderr.contains("proposed decision 0142"),
+            stderr.contains("detected outer container") && stderr.contains("decision 0142"),
             "{stderr}"
         );
     }

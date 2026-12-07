@@ -1,4 +1,4 @@
-//! Cross-crate harness-dispersion gate (decision 0075 ruling 1; proposed
+//! Cross-crate harness-dispersion gate (decision 0075 ruling 1;
 //! decision 0133 ruling 7; `#347` Slice 3).
 //!
 //! Ensures every production crate outside `brokkr-drivers` and

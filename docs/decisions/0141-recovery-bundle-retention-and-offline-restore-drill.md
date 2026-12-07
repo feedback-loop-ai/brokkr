@@ -1,6 +1,6 @@
 # 0141 — Versioned recovery bundle, retention pruning, and offline restore drill
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-05
 Built: built
 Supersedes in part: 0100

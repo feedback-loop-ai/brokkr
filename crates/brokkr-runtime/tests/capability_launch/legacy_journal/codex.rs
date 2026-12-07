@@ -396,7 +396,7 @@ fn an_unheld_or_unattributable_native_call_fails_its_attempt_through_the_shipped
         let events = engine.store.load(&engine.run_id).unwrap();
         assert_eq!(journaled(&events, &root, seat, &[]), wanted, "{cause}");
         // Unboxed seats park on a post-acceptance checkpoint refusal rather
-        // than retrying automatically (decision 0034 ruling 6; proposed 0140).
+        // than retrying automatically (decision 0034 ruling 6; decision 0140).
         let parked = events
             .iter()
             .rfind(|event| event.event_type == EventType::EffectIndeterminate)

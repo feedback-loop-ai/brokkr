@@ -1,6 +1,6 @@
 # 0132 — Split brokkr-protocol into the wire, the hands and the drivers
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-11-30
 
 Built: built — #348: slice one (#348a2), slice 2A, slice 2B, slice 3A and slice 3B are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles, under ruling 8 every import of a driver module from the modules below it and the `brokkr-drivers` crate, and under ruling 9 every import of a hands module from the modules that stay and the `brokkr-hands` crate

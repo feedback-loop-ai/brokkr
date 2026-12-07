@@ -1,5 +1,5 @@
 //! Configuration parsing and scratch-path exclusion matching for opt-in
-//! `verify` seat snapshots (proposed decision 0139, #1571).
+//! `verify` seat snapshots (decision 0139, #1571).
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path};

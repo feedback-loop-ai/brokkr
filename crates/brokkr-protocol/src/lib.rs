@@ -41,7 +41,7 @@ pub const DRIVER_REFUSAL_SCHEMA: &str = "driver-refusal/v1";
 
 /// The numbered extension schema publishing optional `idempotency_key`
 /// delivery on `start` and `resume` and echo on `accepted` (decision 0006
-/// 2026-10-11 addendum, ruling 4; proposed decision 0140).
+/// 2026-10-11 addendum, ruling 4; decision 0140).
 pub const DRIVER_REPLAY_SCHEMA: &str = "driver-replay/v1";
 
 /// The class a provider's pre-session refusal falls into (decision 0103

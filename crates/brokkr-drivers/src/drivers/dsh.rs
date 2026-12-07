@@ -1,5 +1,5 @@
 //! The `dsh` (`deepseek-harness`) harness driver implementing [`HarnessDriver`]
-//! (proposed decision 0133).
+//! (decision 0133).
 
 use serde_json::Value;
 

@@ -1,5 +1,5 @@
 //! Pure effect replay-safety types and decision rules (decision 0006's
-//! 2026-10-11 addendum, accepted 2026-10-12, #434; proposed decision 0140).
+//! 2026-10-11 addendum, accepted 2026-10-12, #434; decision 0140).
 //!
 //! Process termination proves only that a local process tree ended
 //! (`Cleanup::Settled`); it proves nothing about external side effects.
@@ -26,7 +26,7 @@ use crate::realms::{Boundary, BOUNDARIES};
 pub const IDEMPOTENCY_KEY_PLACEHOLDER: &str = "{idempotency_key}";
 
 /// Closed replay-safety declaration on a compiled site (decision 0006's
-/// 2026-10-11 addendum, rulings 3 and 4; proposed decision 0140).
+/// 2026-10-11 addendum, rulings 3 and 4; decision 0140).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplayMode {
@@ -491,7 +491,7 @@ pub enum ReplayDecision {
 }
 
 /// Pure replay-safety classifier implementing the ruled retry matrix of
-/// decision 0006's 2026-10-11 addendum (rulings 2, 4, and 5) and proposed
+/// decision 0006's 2026-10-11 addendum (rulings 2, 4, and 5) and
 /// decision 0140.
 pub fn classify_terminal(ctx: &AttemptReplayContext<'_>, outcome: TerminalInput) -> ReplayDecision {
     // Ruling 5: settled cleanup is read BEFORE any declaration or outcome.

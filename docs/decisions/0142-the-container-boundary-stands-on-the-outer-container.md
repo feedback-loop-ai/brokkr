@@ -1,6 +1,6 @@
 # 0142 — The container boundary stands on the outer container: unprivileged execution with explicit attestation, full-tree read-only hashing, and fail-closed reach refusal
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-06
 
 Built: built

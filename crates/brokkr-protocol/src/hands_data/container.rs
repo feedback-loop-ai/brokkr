@@ -22,17 +22,17 @@ pub const ALLOW_ENV_OPTION: &str = "allow-env";
 /// Long option name placing container session scratch inside an explicit root (e.g. `.brokkr/work/sessions`).
 pub const SCRATCH_ROOT_OPTION: &str = "scratch-root";
 /// Long option name carrying explicit outer-container host attestation when host
-/// container markers are absent (proposed decision 0142 ruling 2).
+/// container markers are absent (decision 0142 ruling 2).
 pub const ATTEST_HOST_OPTION: &str = "attest-host";
 /// Long option name explicitly attesting that the outer container isolates and
-/// masks declared extra `hands.binds` (proposed decision 0142 ruling 3).
+/// masks declared extra `hands.binds` (decision 0142 ruling 3).
 pub const ALLOW_UNISOLATED_BINDS_OPTION: &str = "allow-unisolated-binds";
 /// Long option name explicitly attesting that the outer container isolates
 /// outbound network egress when seats declare `hands.network: false`
-/// (proposed decision 0142 ruling 3).
+/// (decision 0142 ruling 3).
 pub const NETWORK_ISOLATED_OPTION: &str = "network-isolated";
 /// Long option name explicitly permitting shared secrets-store reach under
-/// `boundary: container` (proposed decision 0142 ruling 3).
+/// `boundary: container` (decision 0142 ruling 3).
 pub const ALLOW_SHARED_STORE_OPTION: &str = "allow-shared-store";
 /// The driver-input key carrying sealed container serving options beside
 /// `artifact_root` and `sealed_reach` (decision 0071 ruling 5; #1570).
@@ -251,22 +251,22 @@ pub struct ContainerProfile {
     /// Explicit operator attestation that this host runs inside an outer
     /// container providing OS/network isolation even when standard container
     /// markers (`/.dockerenv`, `/run/.containerenv`, cgroup, `container` env)
-    /// are absent (proposed decision 0142 ruling 2).
+    /// are absent (decision 0142 ruling 2).
     #[serde(default)]
     pub attest_outer_container: Option<bool>,
     /// Explicit operator attestation that the outer container isolates and
-    /// masks declared `hands.binds` paths (proposed decision 0142 ruling 3).
+    /// masks declared `hands.binds` paths (decision 0142 ruling 3).
     #[serde(default)]
     pub allow_unisolated_binds: Option<bool>,
     /// Explicit operator attestation that the outer container isolates
     /// outbound network egress, required when any seat declares
-    /// `hands.network: false` under `boundary: container` (proposed decision
+    /// `hands.network: false` under `boundary: container` (decision
     /// 0142 rulings 2 and 3).
     #[serde(default)]
     pub network_isolated: Option<bool>,
     /// Explicit operator opt-in allowing container seats to run even when a
     /// non-empty engine secrets store stands on the shared container filesystem
-    /// (proposed decision 0142 ruling 3).
+    /// (decision 0142 ruling 3).
     #[serde(default)]
     pub allow_shared_store_reach: Option<bool>,
 }
@@ -297,25 +297,25 @@ impl ContainerProfile {
     }
 
     /// Whether the operator explicitly attested outer-container isolation on a
-    /// host without standard container markers (proposed decision 0142 ruling 2).
+    /// host without standard container markers (decision 0142 ruling 2).
     pub fn attest_outer_container(&self) -> bool {
         self.attest_outer_container.unwrap_or(false)
     }
 
     /// Whether the operator explicitly allowed `hands.binds` under `container`
-    /// mode (proposed decision 0142 ruling 3).
+    /// mode (decision 0142 ruling 3).
     pub fn allow_unisolated_binds(&self) -> bool {
         self.allow_unisolated_binds.unwrap_or(false)
     }
 
     /// Whether the operator explicitly attested that the outer container
-    /// isolates outbound network egress (proposed decision 0142 ruling 3).
+    /// isolates outbound network egress (decision 0142 ruling 3).
     pub fn network_isolated(&self) -> bool {
         self.network_isolated.unwrap_or(false)
     }
 
     /// Whether the operator explicitly allowed shared secrets-store reach under
-    /// `container` mode (proposed decision 0142 ruling 3).
+    /// `container` mode (decision 0142 ruling 3).
     pub fn allow_shared_store_reach(&self) -> bool {
         self.allow_shared_store_reach.unwrap_or(false)
     }
@@ -354,7 +354,7 @@ impl ContainerProfile {
 }
 
 /// Explicit operator attestation that the outer container isolates outbound
-/// network egress for `hands.network: false` seats (proposed decision 0142
+/// network egress for `hands.network: false` seats (decision 0142
 /// ruling 3; #1570).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

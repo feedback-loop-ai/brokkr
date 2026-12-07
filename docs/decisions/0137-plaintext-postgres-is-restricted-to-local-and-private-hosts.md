@@ -1,6 +1,6 @@
 # 0137 — Plaintext postgres:// is restricted to local and private hosts
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-04
 
 Built: built — #1516 (local/private host allowlist enforced in `brokkr-store-pg` at URL parse, pre-connect, and post-resolution `SocketAddr` boundaries, with explicit `sslmode` refusal)

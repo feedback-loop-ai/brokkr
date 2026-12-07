@@ -1,4 +1,4 @@
-//! Prompt-file staging outside the deliverable worktree (proposed decision
+//! Prompt-file staging outside the deliverable worktree (decision
 //! 0139, #1571).
 //!
 //! When an ambient `TMPDIR` points inside the seat's worktree (or inside the

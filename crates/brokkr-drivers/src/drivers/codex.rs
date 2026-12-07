@@ -1,4 +1,4 @@
-//! The `codex` harness driver implementing [`HarnessDriver`] (proposed decision
+//! The `codex` harness driver implementing [`HarnessDriver`] (decision
 //! 0133).
 
 use serde_json::{Map, Value};

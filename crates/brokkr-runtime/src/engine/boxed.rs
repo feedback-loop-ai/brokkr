@@ -333,7 +333,7 @@ pub(super) enum Unprepared {
     )]
     Storeless,
     /// `boundary: container` refused the seat's hands spec or exposed secrets
-    /// store reach (proposed decision 0142 rulings 2 and 3).
+    /// store reach (decision 0142 rulings 2 and 3).
     #[error("dispatch refused: {0}")]
     Container(#[from] brokkr_hands::hands::ContainerHandsError),
 }

@@ -1,5 +1,5 @@
 //! Byte-identical launch argv proofs for shipped `claude` and `lanetally`
-//! recipes routed through [`ClaudeDriver`] (proposed decision 0133), including
+//! recipes routed through [`ClaudeDriver`] (decision 0133), including
 //! engine-planned capability composition, sealed `check_final` serving, and
 //! qualified session resume.
 

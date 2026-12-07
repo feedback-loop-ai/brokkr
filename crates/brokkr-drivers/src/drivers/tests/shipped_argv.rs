@@ -1,8 +1,8 @@
 //! Byte-identical launch argv regression test across all seven shipped recipe
 //! harness shapes (`exec`, `claude`, `lanetally`, `codex`, `dsh`, `agy`,
 //! `qoder`), plus shipped resume and gate shapes, exercised end-to-end through
-//! `Driver::of(kind).invoke(...)` with NUL-delimited argv recording (proposed
-//! decision 0133 ruling 7; `#347` Slice 3).
+//! `Driver::of(kind).invoke(...)` with NUL-delimited argv recording
+//! (decision 0133 ruling 7; `#347` Slice 3).
 
 use std::cell::RefCell;
 use std::path::Path;

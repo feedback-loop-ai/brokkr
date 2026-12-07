@@ -1,7 +1,7 @@
 //! Incoming seat argv parsed once into typed harness-neutral slots
 //! (`SeatArgv`), the harness's parsed native grammar (`placed()`), and an
 //! ordered outgoing argv builder (`ArgvBuilder`) (decision 0071 ruling 10;
-//! proposed decision 0133).
+//! decision 0133).
 
 use crate::adapter_data::AdapterKind;
 use crate::adapters::{effort_token, placed, probe};
@@ -101,7 +101,7 @@ impl SlotGrammar {
 /// `placed()` for `claude` / `lanetally` selector and restriction checks,
 /// `passthrough` for `exec` command templates, and `raw()` for sealed
 /// composition and `check_final` verification; `effort`, `sandbox`, `patch`,
-/// and model-harness `passthrough` carry the typed slots specified by proposed
+/// and model-harness `passthrough` carry the typed slots specified by
 /// decision 0133 ruling 3 for Slice 2's `codex`, `dsh`, `agy`, and `qoder`
 /// migration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -277,7 +277,7 @@ fn take_patch(extra: &[String], at: usize) -> Option<(String, usize)> {
 }
 
 /// Ordered builder for outgoing per-harness argv (decision 0071 ruling 10;
-/// proposed decision 0133).
+/// decision 0133).
 #[derive(Debug, Default)]
 pub(crate) struct ArgvBuilder {
     argv: Vec<String>,

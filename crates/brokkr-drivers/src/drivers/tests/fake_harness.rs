@@ -1,4 +1,4 @@
-//! Fake fifth-harness locality proof test (proposed decision 0133 ruling 7;
+//! Fake fifth-harness locality proof test (decision 0133 ruling 7;
 //! decision 0075 ruling 1; `#347` Slice 3).
 //!
 //! Proves a self-contained new [`HarnessDriver`] can be wired end-to-end —

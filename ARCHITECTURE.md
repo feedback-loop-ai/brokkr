@@ -344,7 +344,7 @@ in six modules under `drivers/` (`claude.rs` serving both `claude` and
 `lanetally`, alongside `codex.rs`, `dsh.rs`, `agy.rs`, `qoder.rs` and
 `exec.rs`) behind a crate-private `HarnessDriver` trait dispatched
 statically over `AdapterKind`, with `SeatArgv` / `ArgvBuilder` and a
-shared held-stream loop (proposed decision 0133, partial — #347), bound
+shared held-stream loop (decision 0133), bound
 by the cross-crate harness-dispersion layering gate
 (`brokkr-cli/tests/layering/harness_dispersion.rs`). Qoder's and agy's
 adapter declarations ship as examples under `docs/examples/adapters/`,
@@ -354,10 +354,10 @@ hands is the realm's **boundary** (decision 0046): `namespace`,
 `seatbelt`, `container`, `harness` or `open`, pinned per site, rendered
 *unboxed* under `harness` or `open`; hands-less seats get none. Decision 0008's `driver.confine` is refused
 (0046 ruling 5); container configuration lives in the realm and
-its optional container profile (proposed decision 0142).
+its optional container profile (decision 0142).
 
 Built today: `namespace` (Linux/WSL2, bubblewrap), `container`
-(unprivileged outer-container execution, proposed decision 0142),
+(unprivileged outer-container execution, decision 0142),
 `harness` and `open`; `seatbelt` refuses at start. Harness gates need a measured
 adapter fragment, so not every shipped recipe runs under `harness`
 ([status](docs/status.md)). The manifest pins the selected boundary, and

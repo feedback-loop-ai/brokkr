@@ -140,7 +140,7 @@ is **offered** when `run`, `resume` and `runs rerun` would start a bundle under
 it here: `namespace` needs bubblewrap on `PATH` (0.11 or newer for an
 overlay bind), `container` runs inside an outer container without nested
 `bwrap`, `docker`, or `podman` (refusing on unverified non-container hosts
-unless explicitly attested, proposed decision 0142), and `harness` and
+unless explicitly attested, decision 0142), and `harness` and
 `open` are offered everywhere because they need nothing of Brokkr's. A
 boundary is **ready** only once the tree has built it, and the line says
 which slice does: `seatbelt` (slice ii) is named by the decision and

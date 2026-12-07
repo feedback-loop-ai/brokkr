@@ -1,6 +1,6 @@
 # 0130 — PostgreSQL migration runs in one serialized READ COMMITTED transaction
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-11-29
 
 Built: built — #1455 (Slice 1: transactional PostgreSQL schema init, READ COMMITTED isolation, 7-table emptiness admission, and pre-commit parity verification)

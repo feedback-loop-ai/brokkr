@@ -1,5 +1,5 @@
 //! The `claude` (and `lanetally` wrapper) harness driver implementing
-//! [`HarnessDriver`] (proposed decision 0133).
+//! [`HarnessDriver`] (decision 0133).
 
 use serde_json::{Map, Value};
 

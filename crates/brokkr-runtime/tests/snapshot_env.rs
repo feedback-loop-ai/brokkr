@@ -1,5 +1,5 @@
 //! Process-environment integration tests for opt-in verify snapshotting and
-//! isolated verification `TMPDIR` hygiene (proposed decision 0139, #1571).
+//! isolated verification `TMPDIR` hygiene (decision 0139, #1571).
 //!
 //! Kept in its own integration test binary so in-process env-mutating tests
 //! hold `EnvGuard::lock` exclusively while non-UTF-8 / relative `TMPDIR` and

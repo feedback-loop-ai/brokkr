@@ -1,6 +1,6 @@
 # 0133 — HarnessDriver trait, SeatArgv seam, and per-harness driver modules
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-01
 
 Built: built — #347: ruling 7 slices 1, 2, and 3 and ruling 6 are landed (proposed decision, `HarnessDriver` trait, `DriverError`, `SeatArgv` parser and `ArgvBuilder`, `run_held` / `stream_turn` shared driver loops, total static `Driver::of(AdapterKind)` dispatch, all seven built-in harnesses migrated under `crates/brokkr-drivers/src/drivers/`, single-source `session+probe` MCP admission on `agy`, fake-harness locality proof, shipped-recipe argv regression suite, cross-crate harness-dispersion gate, and unified per-harness descriptor tables in `brokkr-protocol::native_controls::descriptor` and `brokkr-cli::init::adapters`)

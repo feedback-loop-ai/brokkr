@@ -1,5 +1,5 @@
 //! Unit tests for `bundle::replay` compile-time guards and manifest pinning
-//! (proposed decision 0140, #434).
+//! (decision 0140, #434).
 
 use std::collections::BTreeMap;
 

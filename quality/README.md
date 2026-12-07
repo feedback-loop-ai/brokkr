@@ -5,7 +5,7 @@ The measurements every code-moving story in epic #330 is judged against. #335 re
 | File | What it holds |
 |---|---|
 | `crap-baseline.json` | cargo-crap's per-function report: cyclomatic complexity, coverage and CRAP for every production function, sorted by file. The packages the exact gate excludes by name (`coverage_exclusions` in `scripts/coverage-exact.sh`) are excluded here too, since the LCOV holds none of their code |
-| `file-lines.txt` | Code lines per Rust file (excluding line/block comments and blank lines, via `rs-lines.py`), production and test apart, sorted by path (#1518, proposed decision 0135) |
+| `file-lines.txt` | Code lines per Rust file (excluding line/block comments and blank lines, via `rs-lines.py`), production and test apart, sorted by path (#1518, decision 0135) |
 | `jscpd-baseline-prod.json` | Clone fingerprints in production Rust |
 | `jscpd-baseline-tests.json` | Clone fingerprints in test Rust |
 | `jscpd-baseline-data.json` | Clone fingerprints in JSON and Markdown. What is left out, and why, is listed in `lib.sh`: frozen copies and their pinned in-crate twins, append-only history (`openspec/changes/archive/`, `docs/evidence/`), the lint tools' generated lockfile, and build and run output |

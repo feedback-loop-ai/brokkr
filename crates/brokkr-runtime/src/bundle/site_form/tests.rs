@@ -282,7 +282,7 @@ fn every_site_form_refusal_reads_as_it_always_has() {
             "seat 'work:site' declares driver.confine; decision 0008's per-seat container confinement \
              retired into the `container` boundary a realm declares (realms.json, \
              forge.realms/v4) and container.json, and driver.confine remains refused (decision \
-             0046 ruling 5; proposed decision 0142)",
+             0046 ruling 5; decision 0142)",
         ),
         (
             SiteRefusal::DriverKey { what, key: "hands" },

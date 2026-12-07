@@ -96,7 +96,7 @@ pub(super) fn driven(body: SeatBody, gate: bool) -> (tempfile::TempDir, Vec<Even
 }
 
 /// [`driven`], with worktree-only reach pinned for `work` so refused-result
-/// retry fixtures exercise bounded retry under decision 0034 / proposed 0140.
+/// retry fixtures exercise bounded retry under decision 0034 / decision 0140.
 pub(super) fn driven_worktree(
     body: SeatBody,
     gate: bool,

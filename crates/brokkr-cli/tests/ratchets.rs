@@ -189,7 +189,7 @@ fn the_file_ratchet_holds_each_file_to_its_baseline_or_ceiling() {
     );
 }
 
-/// #1518 (proposed decision 0135): `rs_lines` counts code lines only
+/// #1518 (decision 0135): `rs_lines` counts code lines only
 /// (excluding line/block comments and blank lines), so adding documentation
 /// never trips the ceiling, deleting doc comments buys zero headroom, trailing
 /// comments on code lines still count, and root-level edge filenames (`a=b.rs`)
@@ -253,7 +253,7 @@ fn the_file_ratchet_counts_code_lines_and_ignores_comments_and_blanks() {
     );
 }
 
-/// #1518 (proposed decision 0135): `quality/rs-lines.py` lexes Rust comments,
+/// #1518 (decision 0135): `quality/rs-lines.py` lexes Rust comments,
 /// strings, raw strings, and char literals accurately: block doc comments and
 /// nested block comments never count as code, `'"'` and lifetimes do not
 /// desynchronise string state, lines starting with `//` inside multi-line raw
@@ -357,7 +357,7 @@ fn the_file_ratchet_lexes_raw_strings_block_comments_and_char_literals() {
     );
 }
 
-/// #1518 (proposed decision 0135): `quality/rs-lines.py` strips a leading
+/// #1518 (decision 0135): `quality/rs-lines.py` strips a leading
 /// `rustc` shebang (after an optional UTF-8 BOM) so `/*` on a shebang line
 /// cannot hide subsequent code while `#![...]` inner attributes still count as
 /// code, and treats every Rust `Pattern_White_Space` scalar (including

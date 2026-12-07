@@ -26,7 +26,7 @@ use super::{
 use crate::secret::{DENYLIST, DENYLIST_PREFIXES};
 
 /// Container cgroup markers inspected in `/proc/1/cgroup` when detecting an
-/// outer container runtime (proposed decision 0142 ruling 2).
+/// outer container runtime (decision 0142 ruling 2).
 const CGROUP_MARKERS: [&str; 7] = [
     "docker",
     "containerd",
@@ -38,7 +38,7 @@ const CGROUP_MARKERS: [&str; 7] = [
 ];
 
 /// Explicit operator opt-ins governing `boundary: container` hands admission
-/// (proposed decision 0142 rulings 2 and 3).
+/// (decision 0142 rulings 2 and 3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ContainerHandsPolicy {
     pub attest_outer_container: bool,
@@ -48,7 +48,7 @@ pub struct ContainerHandsPolicy {
 }
 
 /// Refusal when `boundary: container` cannot honor a seat's `HandsSpec` or
-/// sealed reach without explicit operator attestation (proposed decision 0142
+/// sealed reach without explicit operator attestation (decision 0142
 /// rulings 2 and 3; decision 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ContainerHandsError {
@@ -56,7 +56,7 @@ pub enum ContainerHandsError {
         "the `container` boundary requires running inside a detected outer container \
          (or explicit \"attest_outer_container\": true in container.json / --attest-host); \
          refusing on an unverified host rather than silently dropping isolation \
-         (proposed decision 0142 ruling 2)"
+         (decision 0142 ruling 2)"
     )]
     UnverifiedHost,
     #[error(
@@ -64,21 +64,21 @@ pub enum ContainerHandsError {
          `hands.network: false` from container presence alone; declare \
          \"network_isolated\": true in container.json (or --network-isolated) only \
          when the outer container isolates outbound network egress \
-         (proposed decision 0142 ruling 3)"
+         (decision 0142 ruling 3)"
     )]
     UnisolatedNetwork,
     #[error(
         "the `container` boundary builds no mount namespace and cannot enforce {count} extra \
          `hands.binds` mount(s) or mask(s); declare \"allow_unisolated_binds\": true in \
          container.json (or --allow-unisolated-binds) only when the outer container isolates \
-         and masks those paths (proposed decision 0142 ruling 3)"
+         and masks those paths (decision 0142 ruling 3)"
     )]
     UnisolatedBinds { count: usize },
     #[error(
         "the `container` boundary builds no mount namespace and cannot hide the non-empty or \
          uninspectable secrets store at {}; declare \"allow_shared_store_reach\": true in \
          container.json (or --allow-shared-store) only when the outer container isolates it \
-         (proposed decision 0142 ruling 3)",
+         (decision 0142 ruling 3)",
         path.display()
     )]
     ExposedSecretsStore { path: PathBuf },
@@ -143,7 +143,7 @@ fn store_exposes_secrets(path: &Path) -> bool {
     }
 }
 
-/// Enforce proposed decision 0142 rulings 2 and 3 before serving or executing
+/// Enforce decision 0142 rulings 2 and 3 before serving or executing
 /// hands under `boundary: container` so `HandsSpec.network: false`,
 /// `HandsSpec.binds`, and `Sealed.store` are never silently dropped.
 pub fn validate_container_hands(
