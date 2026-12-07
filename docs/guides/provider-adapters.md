@@ -1407,6 +1407,33 @@ and compose pins rather than guessing them. A loader older than decision
 adapter and its measured pins together. Declaring a notice qualifies no
 resume: codex's `work-site` identity stays at the measured 0.154.0.
 
+### Claude session resumption standings
+
+`brokkr driver claude` resolves a work seat's `(boundary, hands)` standing
+against one shared table (`CLAUDE_REJOIN_STANDINGS` in
+`brokkr_protocol::adapter_data`):
+
+| Standing `(boundary, hands)` | Resume shape | Launch hands binding |
+|---|---|---|
+| `("namespace", "boxed")`, `("seatbelt", "boxed")`, `("container", "boxed")` | `boxed-workspace` | Must run sealed boxed hands under that exact boundary |
+| `("not applicable", "none")` | `work-site` | Must run sealed unboxed (`hands: "none"`) with strict empty MCP isolation |
+
+`adapters/claude.json` and the `brokkr init` scaffold declare both
+`resume.boxed-workspace` and `resume.work-site` at `status: "unmeasured"`. Any
+unsealed input, unlisted standing, cross-standing borrow, standing-to-hands
+mismatch, or missing MCP resume row declines cold with
+`restrictions-unavailable` (or `unsupported-resume` when the assessment or
+paired shape is absent or unmeasured). Gate-class seats never receive a resume
+offer. `lanetally` stays on `wrapper-work-site` unchanged.
+
+Promoting either `boxed-workspace` or `work-site` from `unmeasured` to
+`supported` requires live host qualification against the installed `claude`
+CLI capturing all four axes: exact root continuity with no sibling root,
+restriction and flag re-imposition with MCP isolation against a planted
+ambient sentinel, store, outside-worktree, and `/proc` confinement for
+`boxed-workspace`, and reconciled incremental accounting across cold and warm
+turns.
+
 ### `hands.harness`
 
 ```json

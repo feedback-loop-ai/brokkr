@@ -104,6 +104,7 @@ pub brokkr_protocol::adapter_data::Observation::format: brokkr_protocol::adapter
 pub brokkr_protocol::adapter_data::Observation::tool: brokkr_protocol::adapter_data::Tool
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
+pub const brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS: [((&str, &str), &str); 4]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str

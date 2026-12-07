@@ -7,22 +7,29 @@ use super::{
     run_held, ArgvBuilder, DriverError, DriverRun, HarnessDriver, HeldFold, HeldLaunch,
     LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
 };
-use crate::adapter_data::{AdapterKind, TranscriptKind, CLAUDE_SELECTORS_BARE};
+use crate::adapter_data::{
+    sealed_servers, AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
+};
 use crate::adapters::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use crate::adapters::mcp;
 use crate::adapters::refusal::claude_refusal;
+use crate::adapters::resume_gate::{lookup_rejoin_standing, RejoinStanding};
 use crate::adapters::row::Row;
 use crate::adapters::step::Emitted;
 use crate::adapters::{
-    composed_launch, originating_harness_version, placed, qualify, resume_gate, served, Invocation,
-    LaunchPlan, ResumeGate,
+    composed_launch, originating_harness_version, placed, qualify, resume_assessment, resume_gate,
+    served, Invocation, LaunchPlan, ResumeGate,
 };
 use crate::native_controls::grammar::{Command, Effect};
+use crate::native_controls::{SealedBoundary, SealedServers};
 use crate::overrides::Override;
 use crate::transcript::Transcript;
 use crate::PreSessionRefusal;
 
-pub(crate) const CLAUDE_SHAPE: &str = "boxed-workspace";
+#[cfg(test)]
+pub(crate) const CLAUDE_SHAPE: &str = CLAUDE_REJOIN_STANDINGS[0].1;
+#[cfg(test)]
+pub(crate) const CLAUDE_WORK_SITE_SHAPE: &str = CLAUDE_REJOIN_STANDINGS[3].1;
 pub(crate) const LANETALLY_SHAPE: &str = "wrapper-work-site";
 
 /// Every claude flag that selects, copies or relocates a conversation.
@@ -71,13 +78,6 @@ impl ClaudeDriver {
     pub(crate) const fn lanetally() -> Self {
         Self {
             flavor: ClaudeFlavor::Lanetally,
-        }
-    }
-
-    const fn shape(self) -> &'static str {
-        match self.flavor {
-            ClaudeFlavor::Plain => CLAUDE_SHAPE,
-            ClaudeFlavor::Lanetally => LANETALLY_SHAPE,
         }
     }
 
@@ -140,7 +140,6 @@ impl ClaudeDriver {
         // never delivered it. LaneTally forwards claude's grammar, and is
         // composed under its own name so it inherits no floor but its own.
         let provider = self.provider_name();
-        let shape = self.shape();
         // The session and duplicate/arity refusals judge the argv the seat was
         // handed, BEFORE the plan is composed into it: the composition emits
         // each list flag exactly once, so a duplicate in the final command can
@@ -160,15 +159,16 @@ impl ClaudeDriver {
         // rejoin alike.
         let edge = mcp::Edge::new(input);
         let isolated = mcp::isolated(provider, &edge, &composed.extra, session.is_some())?;
+        let (gate, resumes) = self.resolve_resume(input, &edge, &isolated);
         let inputs = ClaudePlanInputs {
             bin,
             provider,
-            shape,
+            gate,
             transcript_kind: self.transcript_kind(),
             extra: isolated.argv.as_slice(),
             input,
             persistent: claude_is_persistent(provider, isolated.argv.as_slice()),
-            resumes: isolated.resumes(provider, shape),
+            resumes,
             wrapper_digest,
         };
         let mut launch = qualify_claude_plan(&inputs, session);
@@ -186,6 +186,86 @@ impl ClaudeDriver {
             .map_err(DriverError::ServingCheck)?;
         Ok(launch)
     }
+
+    /// Resolve the resume gate and MCP resume admission for this launch.
+    ///
+    /// For `ClaudeFlavor::Plain` (decision 0056 addendum; decision 0075 R6):
+    /// absent or empty assessment declines `unsupported-resume`; a missing or
+    /// unlisted `(boundary, hands)` standing declines `restrictions-unavailable`;
+    /// a listed standing's paired shape is checked through [`resume_gate`],
+    /// bound to the launch's actual hands mode ([`ClaudeLaunchHands`]), and
+    /// checked against `isolated.resumes_sealed(provider, shape)`.
+    ///
+    /// For `ClaudeFlavor::Lanetally`: unchanged (`LANETALLY_SHAPE`).
+    fn resolve_resume(
+        self,
+        input: &Value,
+        edge: &mcp::Edge<'_>,
+        isolated: &mcp::Isolated,
+    ) -> (ResumeGate, bool) {
+        let provider = self.provider_name();
+        match self.flavor {
+            ClaudeFlavor::Lanetally => (
+                resume_gate(input, LANETALLY_SHAPE),
+                isolated.resumes(provider, LANETALLY_SHAPE),
+            ),
+            ClaudeFlavor::Plain => {
+                if resume_assessment(input).is_none() {
+                    return (ResumeGate::Disabled("unsupported-resume"), false);
+                }
+                let Some((standing, shape)) = claude_rejoin_standing(input) else {
+                    return (ResumeGate::Disabled("restrictions-unavailable"), false);
+                };
+                let gate = resume_gate(input, shape);
+                if matches!(gate, ResumeGate::Disabled(_)) {
+                    return (gate, false);
+                }
+                if !ClaudeLaunchHands::of(edge).is_some_and(|hands| hands.matches(standing)) {
+                    return (ResumeGate::Disabled("restrictions-unavailable"), false);
+                }
+                (gate, isolated.resumes_sealed(provider, shape))
+            }
+        }
+    }
+}
+
+/// The hands mode a `claude` launch is actually running with, derived from
+/// its sealed serving inputs: `Some(Boxed(boundary))` when the engine sealed
+/// typed hands under a boxing boundary, `Some(Unboxed)` when the engine sealed
+/// an unboxed launch, and `None` when no sealed serving inputs are present (so
+/// an unsealed hand-invoked launch never satisfies any rejoin standing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaudeLaunchHands {
+    Unboxed,
+    Boxed(SealedBoundary),
+}
+
+impl ClaudeLaunchHands {
+    fn of(edge: &mcp::Edge<'_>) -> Option<Self> {
+        let Some(Ok(sealed)) = edge.sealed() else {
+            return None;
+        };
+        match sealed_servers(sealed) {
+            SealedServers::Hands => sealed.dialect.stands.map(Self::Boxed),
+            SealedServers::Empty | SealedServers::Brokered(_) | SealedServers::NoModelSurface => {
+                Some(Self::Unboxed)
+            }
+        }
+    }
+
+    fn matches(self, (boundary, hands): (&str, &str)) -> bool {
+        match self {
+            Self::Boxed(actual) => hands == "boxed" && actual.word() == boundary,
+            Self::Unboxed => hands == "none",
+        }
+    }
+}
+
+/// The listed `((boundary, hands), resume_shape)` pair in
+/// [`CLAUDE_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing
+/// `input` states, or `None` when either marker is absent or unlisted.
+fn claude_rejoin_standing(input: &Value) -> Option<RejoinStanding> {
+    lookup_rejoin_standing(&CLAUDE_REJOIN_STANDINGS, input)
 }
 
 struct ClaudeStream {
@@ -554,7 +634,7 @@ fn claude_is_persistent(provider: &str, extra: &[String]) -> bool {
 struct ClaudePlanInputs<'a> {
     bin: &'a str,
     provider: &'static str,
-    shape: &'a str,
+    gate: ResumeGate,
     transcript_kind: TranscriptKind,
     extra: &'a [String],
     input: &'a Value,
@@ -584,15 +664,14 @@ fn build_claude_plan(
 }
 
 fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> LaunchPlan {
-    let gate = resume_gate(inputs.input, inputs.shape);
     let probe = ArgvBuilder::new(inputs.bin).arg("--version").build();
     let Some(session) = session else {
-        let qualification = qualify(&gate, &probe, None);
+        let qualification = qualify(&inputs.gate, &probe, None);
         return build_claude_plan(inputs, None, None, qualification.observed);
     };
     // The gate first, as on the codex and dsh paths: a closed gate names its
     // own reason, whatever the offered id or the seat's argv looks like.
-    if let ResumeGate::Disabled(reason) = &gate {
+    if let ResumeGate::Disabled(reason) = &inputs.gate {
         return build_claude_plan(inputs, None, Some(reason), None);
     }
     if !inputs.resumes {
@@ -604,7 +683,11 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
     if !inputs.persistent {
         return build_claude_plan(inputs, None, Some("nonpersistent-session"), None);
     }
-    let qualification = qualify(&gate, &probe, originating_harness_version(inputs.input));
+    let qualification = qualify(
+        &inputs.gate,
+        &probe,
+        originating_harness_version(inputs.input),
+    );
     match qualification.refusal {
         Some(refusal) => build_claude_plan(inputs, None, Some(refusal), qualification.observed),
         None => build_claude_plan(
@@ -619,4 +702,8 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{claude_launch, run_claude_on_hold};
+pub(crate) use tests::{
+    assert_claude_measurement_does_not_enable_wrapper, claude_launch,
+    compiled_claude_read_limit_plan, lifted_work_site_isolation, run_claude_on_hold,
+    seal_claude_boxed_launch, seal_claude_unboxed_launch, seal_claude_work_site,
+};

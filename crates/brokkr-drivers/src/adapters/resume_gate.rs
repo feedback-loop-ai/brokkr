@@ -24,6 +24,28 @@ pub(crate) fn resume_assessment(input: &Value) -> Option<&Map<String, Value>> {
         .filter(|map| !map.is_empty())
 }
 
+/// One `((boundary, hands), resume_shape)` row in a driver's
+/// `*_REJOIN_STANDINGS` table.
+pub(crate) type RejoinStanding = ((&'static str, &'static str), &'static str);
+
+/// The listed `((boundary, hands), resume_shape)` pair in `standings`
+/// matching the `(boundary, hands)` standing `input` states, or `None` when
+/// either marker is absent or the standing is not listed (decision 0075
+/// addendum of 2026-12-01, rule R6).
+pub(crate) fn lookup_rejoin_standing(
+    standings: &[RejoinStanding],
+    input: &Value,
+) -> Option<RejoinStanding> {
+    let standing = (
+        input.get("boundary").and_then(Value::as_str)?,
+        input.get("hands").and_then(Value::as_str)?,
+    );
+    standings
+        .iter()
+        .copied()
+        .find(|(listed, _)| *listed == standing)
+}
+
 /// Read the selected adapter's assessment out of the private start
 /// context and decide whether THIS invocation may rejoin (proposed
 /// decision 0056 ruling 5).

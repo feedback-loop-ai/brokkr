@@ -430,20 +430,22 @@ fn names_map(bundle: &Path) -> Value {
 fn the_scaffolded_adapter_declares_an_honest_unmeasured_resume_assessment() {
     let (_dir, bundle) = scaffold_from("rust");
     let adapter = read_json(&bundle.join(DEFAULT_ADAPTERS_DIR).join("claude.json"));
-    let shape = &adapter["resume"]["boxed-workspace"];
-    assert_eq!(shape["status"], "unmeasured");
-    assert!(
-        shape["identity"]["unknown"].is_string(),
-        "the identity is explicitly unknown, not invented: {shape}"
-    );
-    assert!(
-        shape["identity"].get("version").is_none(),
-        "a scaffold has measured no version to claim: {shape}"
-    );
-    assert!(
-        shape["reason"].as_str().is_some_and(|r| !r.is_empty()),
-        "and it says what has not been measured: {shape}"
-    );
+    for name in ["boxed-workspace", "work-site"] {
+        let shape = &adapter["resume"][name];
+        assert_eq!(shape["status"], "unmeasured", "{name}");
+        assert!(
+            shape["identity"]["unknown"].is_string(),
+            "the identity is explicitly unknown, not invented ({name}): {shape}"
+        );
+        assert!(
+            shape["identity"].get("version").is_none(),
+            "a scaffold has measured no version to claim ({name}): {shape}"
+        );
+        assert!(
+            shape["reason"].as_str().is_some_and(|r| !r.is_empty()),
+            "and it says what has not been measured ({name}): {shape}"
+        );
+    }
     // It loads, and the seat it serves compiles and would invoke cold.
     compiles(&bundle);
 }
