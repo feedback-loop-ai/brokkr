@@ -564,10 +564,14 @@ fn claude_usage(usage: Option<Row<'_>>) -> Map<String, Value> {
         && write_5m
             .checked_add(write_1h)
             .is_some_and(|sum| sum <= write);
+    let (input, cache_read) = match raw("/input_tokens").checked_add(read) {
+        Some(total) => (total, read),
+        None => (0, 0),
+    };
     [
-        ("input_tokens", raw("/input_tokens").saturating_add(read)),
+        ("input_tokens", input),
         ("output_tokens", raw("/output_tokens")),
-        ("cache_read_tokens", read),
+        ("cache_read_tokens", cache_read),
         (CACHE_WRITE, write),
         (CACHE_WRITE_5M, if tiers_valid { write_5m } else { 0 }),
         (CACHE_WRITE_1H, if tiers_valid { write_1h } else { 0 }),

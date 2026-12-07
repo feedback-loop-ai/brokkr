@@ -3,9 +3,14 @@
 //! run view's participants and the attempt walk the analytics readout and
 //! the recipe's graph share both read it here (decision 0071 ruling 5).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 
 use super::{add_token, finish_usage, token_usage, TokenUsage};
+use crate::envelope::EventEnvelope;
+use crate::residual::text as field;
+use crate::stamp::parse_millis;
 
 /// Whether `step` is a per-turn checkpoint step (`seat-turn` or
 /// `turn-completed`): the one home shared by [`Meter::of`], seat rows, and
@@ -27,6 +32,52 @@ pub(crate) fn is_finishing_step(step: Option<&str>) -> bool {
 /// and `seat_costs` (decision 0071 ruling 5; decision 0075 ruling 1).
 pub(crate) fn is_settling_finishing_step(step: Option<&str>) -> bool {
     is_finishing_step(step) && step.is_some_and(|step| step.starts_with("claude-"))
+}
+
+/// Opening generation `(reopen_count, sited)` for one `(attempt_id, member)`
+/// pair, shared by `seat_costs` and `brokkr-view` so per-opening turn
+/// deduplication and finishing-session ownership match `SeatRow` (`sited.rs`)
+/// identically (decision 0071 rulings 5 and 7).
+pub type Opening = (u64, bool);
+
+/// Tracks `(attempt_id, member)` opening generations across `EffectStarted`
+/// events: pre-start checkpoints sit at `(0, false)`, a first providerless
+/// start stays on `(0, false)`, a first sited start advances each
+/// provider-bearing provenance member to `(0, true)`, and every reopen
+/// increments the reopen count for every member.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpeningTracker {
+    reopens: BTreeMap<String, u64>,
+    sited: BTreeSet<(String, Option<String>)>,
+}
+
+impl OpeningTracker {
+    /// Record an `EffectStarted` event for `attempt_id`.
+    pub fn start(&mut self, attempt_id: &str, event: &EventEnvelope) {
+        self.reopens
+            .entry(attempt_id.to_string())
+            .and_modify(|count| *count += 1)
+            .or_insert(0);
+        if parse_millis(&event.recorded_at).is_none() {
+            return;
+        }
+        let entries = event.payload.get("provenance").and_then(Value::as_array);
+        for entry in entries.into_iter().flatten() {
+            if field(entry, "provider").is_some() {
+                let member = field(entry, "member").map(str::to_string);
+                self.sited.insert((attempt_id.to_string(), member));
+            }
+        }
+    }
+
+    /// Current opening generation for `(attempt_id, member)`.
+    pub fn generation(&self, attempt_id: &str, member: Option<&str>) -> Opening {
+        let reopen = self.reopens.get(attempt_id).copied().unwrap_or(0);
+        let sited = self
+            .sited
+            .contains(&(attempt_id.to_string(), member.map(str::to_string)));
+        (reopen, sited)
+    }
 }
 
 /// Whether `step` is a session-opening checkpoint (`session-started`): the one

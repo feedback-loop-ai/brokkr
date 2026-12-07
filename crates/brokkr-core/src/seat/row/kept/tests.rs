@@ -15,7 +15,7 @@ fn every_hand_built_row_reads_back_from_its_data() {
             read += 1;
         }
     }
-    assert_eq!(read, 86);
+    assert_eq!(read, 87);
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn full() -> Vec<Datum> {
                 | "session_cache_write_tokens",
                 _,
             ) => Datum::Integer(2),
-            ("started_ms", _) => Datum::Null,
+            ("started_ms" | "opening", _) => Datum::Null,
             ("phase_key", _) => text("phase"),
             ("provider_key", _) => text("provider"),
             ("model_key", _) => text("model"),
@@ -290,6 +290,7 @@ fn a_row_holding_each_part_it_may_omit_reads_back_as_its_data() {
             ("early_lines", Datum::Null),
         ],
         vec![("live", Datum::Integer(0))],
+        vec![("site", Datum::Null), ("opening", Datum::Integer(1))],
     ];
     for columns in variants.into_iter().chain(costs_variants) {
         let data = with(&columns);
@@ -433,6 +434,9 @@ fn data_no_row_writes_reads_as_none() {
         vec![("early_lines", Datum::Integer(1))],
         vec![("live", none())],
         vec![("live", Datum::Integer(2))],
+        vec![("opening", Datum::Integer(1))],
+        vec![("site", none()), ("opening", Datum::Integer(0))],
+        own(&[("site", none()), ("opening", Datum::Integer(1))]),
     ];
     for columns in refused.into_iter().chain(unsaid()).chain(uncounted()) {
         assert_eq!(SeatRow::of_data(with(&columns)), None, "{columns:?}");

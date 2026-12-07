@@ -973,7 +973,6 @@ struct Build {
     /// inside its one turn; `None` while none has arrived.
     items: Option<u64>,
     last_turn: Option<Value>,
-    session: Option<told::SessionState>,
     transcript: Option<Transcript>,
     member_outcome: Option<Value>,
     member_finished_at: Option<String>,
@@ -1011,7 +1010,6 @@ fn ensure(scan: &mut Scan, slot: usize, effect_id: &str, member: Option<&str>) -
         turns: None,
         items: None,
         last_turn: None,
-        session: None,
         transcript: None,
         member_outcome: None,
         member_finished_at: None,
@@ -1034,7 +1032,7 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         boundaries: boundaries_of(events),
     };
     let mut by_effect_id: BTreeMap<String, usize> = BTreeMap::new();
-    let mut opening_gen: BTreeMap<(usize, String), u64> = BTreeMap::new();
+    let mut openings: BTreeMap<usize, brokkr_core::seat::meter::OpeningTracker> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
         let payload = &event.payload;
         if event.event_type == EventType::EffectRequested {
@@ -1062,11 +1060,8 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         match event.event_type {
             EventType::EffectStarted => {
                 let attempt_id = field(payload, "attempt_id").map(str::to_string);
-                if let Some(id) = attempt_id.clone() {
-                    opening_gen
-                        .entry((slot, id))
-                        .and_modify(|gen| *gen += 1)
-                        .or_insert(0);
+                if let Some(id) = attempt_id.as_deref() {
+                    openings.entry(slot).or_default().start(id, event);
                 }
                 {
                     let effect = &mut scan.effects[slot];
@@ -1121,11 +1116,15 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                 }
                 let boundary = row_boundary(event, &scan);
                 let attempt_id = field(payload, "attempt_id").map(str::to_string);
-                let gen = attempt_id
-                    .as_ref()
-                    .and_then(|id| opening_gen.get(&(slot, id.clone())).copied())
-                    .unwrap_or(0);
-                let attempt_key = (slot, attempt_id, gen);
+                let opening = attempt_id
+                    .as_deref()
+                    .and_then(|id| {
+                        openings
+                            .get(&slot)
+                            .map(|tracker| tracker.generation(id, member.as_deref()))
+                    })
+                    .unwrap_or((0, false));
+                let attempt_key = (slot, attempt_id, opening);
                 scan.parts[part].checkpoints.push(told::Recorded::new(
                     checkpoint.clone(),
                     event,
@@ -1151,15 +1150,6 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                 count_item(&mut scan.parts[part].items, step);
                 if step == Some("seat-turn") {
                     scan.parts[part].last_turn = Some(checkpoint);
-                } else if step.is_some_and(|step| step.ends_with("-session-finished")) {
-                    scan.parts[part].session =
-                        Some(told::SessionState::of(attempt_key, &checkpoint));
-                } else if step == Some("session-started") {
-                    told::SessionState::note_opener(
-                        &mut scan.parts[part].session,
-                        attempt_key,
-                        &checkpoint,
-                    );
                 } else if step == Some("panel-member-finished") && member.is_some() {
                     scan.parts[part].member_outcome = checkpoint.get("outcome").cloned();
                     scan.parts[part].member_finished_at = Some(event.recorded_at.clone());

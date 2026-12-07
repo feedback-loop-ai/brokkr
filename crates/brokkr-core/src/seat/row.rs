@@ -227,6 +227,9 @@ pub struct SeatRow {
     /// seat row a site and keeps two sites of one attempt apart (decision
     /// 0089 ruling 7).
     site: Option<u64>,
+    /// Distinguishes a reopened or post-checkpoint unsited opening of a named
+    /// attempt from its earlier unsited row (`None` on normal and sited rows).
+    opening: Option<u64>,
     /// How its site's checkpoints meter it, from brokkr-core's reading of
     /// the run's sites (decision 0089 ruling 7).
     metering: Metering,
@@ -267,6 +270,8 @@ pub(crate) struct Seats {
     /// The id the next site's row is opened under, so one attempt's two
     /// sites are two rows.
     sites: u64,
+    /// Monotonic id for reopened or post-checkpoint unsited rows of a named attempt.
+    openings: u64,
     /// Each site's row, by the start that opened it and its member: what a
     /// session record a later site moves the flag off names.
     site_starts: BTreeMap<(u64, Member), usize>,

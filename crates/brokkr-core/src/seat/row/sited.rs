@@ -117,21 +117,36 @@ impl Seats {
                     .position(|entry| entry.member.is_none() && entry.provider.is_some())
             })
             .flatten();
+        let key = (request, start.attempt.clone());
+        let existing: Vec<Member> = if start.attempt.is_some() {
+            self.at
+                .get(&key)
+                .into_iter()
+                .flat_map(|members| members.iter())
+                .filter(|(_, &at)| self.rows[at].since.is_some())
+                .map(|(member, _)| member.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         match seat {
             Some(seat) => {
                 let provider = provenance[seat].provider.as_deref().expect("a provider");
                 self.sited_row(request, attempt_id, Member::Seat, start, provider);
             }
+            None if existing.contains(&Member::Seat) => {
+                self.unsited_row(request, attempt_id, Member::Seat, start);
+            }
             None => {
                 self.place(request, start.attempt.as_deref(), Member::Seat);
             }
         }
+        self.reopen_unsited_members(request, attempt_id, start, sited, existing);
         // Every start moves its participant rows' current facts: the seq
         // the attempt last started at, and, for a row no site opened, the
         // start's own stamp. A site row is dated by the start that opened
         // it, never by a later re-open, even when that start states the
         // participant's provider.
-        let key = (request, start.attempt.clone());
         let rows: Vec<usize> = self
             .at
             .get(&key)
@@ -223,32 +238,79 @@ impl Seats {
     ) -> usize {
         let site = self.sites;
         self.sites += 1;
-        let at = self.fresh(request, attempt, member.clone(), site);
+        let at = self.fresh_opening(request, attempt, member.clone(), start, Some(site), None);
         let row = &mut self.rows[at];
+        row.provider = Some((start.seq, Provider::of(Some(provider))));
+        row.site_provider = Some(Bounded::within(provider, NAME_BYTES).cut.to_string());
+        let key = (attempt.to_string(), member.tag().map(str::to_string));
+        self.sited.insert(key, at);
+        self.site_starts.insert((start.seq, member), at);
+        at
+    }
+
+    /// Open fresh unsited rows for non-seat members already present on this
+    /// named attempt that are not opening a new sited row in `start`.
+    fn reopen_unsited_members(
+        &mut self,
+        request: usize,
+        attempt: &str,
+        start: &Start,
+        sited: bool,
+        existing: Vec<Member>,
+    ) {
+        for member in existing {
+            if member == Member::Seat {
+                continue;
+            }
+            let gets_site = sited
+                && start.provenance.iter().any(|entry| {
+                    entry.provider.is_some() && Member::of(entry.member.as_deref()) == member
+                });
+            if !gets_site {
+                self.unsited_row(request, attempt, member, start);
+            }
+        }
+    }
+
+    /// An unsited opening row for a named attempt that already has a prior row,
+    /// isolating per-opening turn deduplication and session metering without
+    /// opening a site row.
+    fn unsited_row(
+        &mut self,
+        request: usize,
+        attempt: &str,
+        member: Member,
+        start: &Start,
+    ) -> usize {
+        self.openings += 1;
+        let opening = self.openings;
+        self.fresh_opening(request, attempt, member, start, None, Some(opening))
+    }
+
+    /// Open a new row for one attempt opening (either a site row or a reopened
+    /// unsited row), dated by `start`, and point `self.at` to it.
+    fn fresh_opening(
+        &mut self,
+        request: usize,
+        attempt: &str,
+        member: Member,
+        start: &Start,
+        site: Option<u64>,
+        opening: Option<u64>,
+    ) -> usize {
+        let key = (request, Some(attempt.to_string()));
+        let mut row = self.aside.lit(self.opened(&key, &member));
+        row.site = site;
+        row.opening = opening;
         row.started = Some(Stamp {
             seq: start.seq,
             at: start.at.clone(),
         });
         row.since = Some(start.seq);
         row.phase = start.phase.clone();
-        row.provider = Some((start.seq, Provider::of(Some(provider))));
-        row.site_provider = Some(Bounded::within(provider, NAME_BYTES).cut.to_string());
-        self.site_starts.insert((start.seq, member.clone()), at);
-        at
-    }
-
-    /// A site's row, opened by a start's provenance entry: never the row
-    /// its key opened before, so a re-opened attempt keeps one row per
-    /// site, and the key points at the new row.
-    fn fresh(&mut self, request: usize, attempt: &str, member: Member, site: u64) -> usize {
-        let key = (request, Some(attempt.to_string()));
-        let mut row = self.aside.lit(self.opened(&key, &member));
-        row.site = Some(site);
         self.rows.push(row);
         let at = self.rows.len() - 1;
-        self.at.entry(key).or_default().insert(member.clone(), at);
-        let key = (attempt.to_string(), member.tag().map(str::to_string));
-        self.sited.insert(key, at);
+        self.at.entry(key).or_default().insert(member, at);
         at
     }
 

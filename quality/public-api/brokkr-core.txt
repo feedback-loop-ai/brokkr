@@ -1308,10 +1308,15 @@ pub fn brokkr_core::seat::meter::Meter::counted(&self, brokkr_core::seat::meter:
 pub fn brokkr_core::seat::meter::Meter::of(&serde_json::value::Value) -> brokkr_core::seat::meter::Meter
 pub fn brokkr_core::seat::meter::Meter::turn(&self) -> bool
 pub fn brokkr_core::seat::meter::Meter::usage(&self) -> core::option::Option<&brokkr_core::seat::TokenUsage>
+pub struct brokkr_core::seat::meter::OpeningTracker
+impl brokkr_core::seat::meter::OpeningTracker
+pub fn brokkr_core::seat::meter::OpeningTracker::generation(&self, &str, core::option::Option<&str>) -> brokkr_core::seat::meter::Opening
+pub fn brokkr_core::seat::meter::OpeningTracker::start(&mut self, &str, &brokkr_core::envelope::EventEnvelope)
 pub fn brokkr_core::seat::meter::add_usage(&mut brokkr_core::seat::TokenUsage, &brokkr_core::seat::TokenUsage)
 pub fn brokkr_core::seat::meter::counted(brokkr_core::seat::meter::Metering, bool, bool, core::option::Option<brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
 pub fn brokkr_core::seat::meter::once<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a mut brokkr_core::seat::meter::Meter>)
 pub fn brokkr_core::seat::meter::sum_usage(impl core::iter::traits::iterator::Iterator<Item = brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
+pub type brokkr_core::seat::meter::Opening = (u64, bool)
 pub mod brokkr_core::seat::row
 pub enum brokkr_core::seat::row::Datum
 pub brokkr_core::seat::row::Datum::Integer(i64)
@@ -1362,7 +1367,7 @@ pub brokkr_core::seat::row::SeatFacts::usage: core::option::Option<brokkr_core::
 pub brokkr_core::seat::row::SeatFacts::usage_aggregated: bool
 pub struct brokkr_core::seat::row::SeatRow
 impl brokkr_core::seat::row::SeatRow
-pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 100]
+pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 101]
 pub fn brokkr_core::seat::row::SeatRow::data(&self) -> alloc::vec::Vec<brokkr_core::seat::row::Datum>
 pub fn brokkr_core::seat::row::SeatRow::of_data(alloc::vec::Vec<brokkr_core::seat::row::Datum>) -> core::option::Option<brokkr_core::seat::row::SeatRow>
 pub fn brokkr_core::seat::row::costs(&[brokkr_core::seat::row::SeatRow]) -> (alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::seat::SeatCost>, f64)

@@ -1087,4 +1087,86 @@ fn repeated_turn_dedup_and_interleaved_late_finish_stay_attributed_per_attempt()
     assert_eq!(seat["cache_write_tokens"], 80);
     assert_eq!(seat["cache_write_5m_tokens"], 40);
     assert!(seat.get("cache_write_1h_tokens").is_none());
+    // Settling finish also supplies final output/reasoning (not streamed turn output).
+    assert_eq!(seat["output_tokens"], 11);
+}
+
+#[test]
+fn settled_tiers_output_invalid_split_and_reopen_two_finishings() {
+    let turn_cp = |input: u64, write: u64| {
+        json!({"step": "seat-turn", "turn": 1, "input_tokens": input,
+               "output_tokens": 1, "cache_write_tokens": write})
+    };
+    // SettledTiers replaces streamed turn output and carries reasoning from the finish.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp("a1", turn_cp(100, 40)),
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished", "input_tokens": 100,
+                "output_tokens": 10, "reasoning_output_tokens": 2,
+                "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+            }),
+        ),
+    ]);
+    assert_eq!(seat["output_tokens"], 10);
+    assert_eq!(seat["reasoning_output_tokens"], 2);
+    assert_eq!(seat["cache_write_tokens"], 40);
+    assert_eq!(seat["cache_write_5m_tokens"], 40);
+
+    // Invalid per-turn tier split (5m > cache_write) is discarded per record,
+    // never validated only after summing with a later valid turn.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp(
+            "a1",
+            json!({
+                "step": "seat-turn", "turn": 1, "input_tokens": 100,
+                "output_tokens": 1, "cache_write_tokens": 10, "cache_write_5m_tokens": 20
+            }),
+        ),
+        att_cp("a1", turn_cp(120, 20)),
+    ]);
+    assert_eq!(seat["cache_write_tokens"], 30);
+    assert!(seat.get("cache_write_5m_tokens").is_none());
+    assert!(seat.get("cache_write_1h_tokens").is_none());
+
+    // Reopened attempt with two finishing records moves the finishing session
+    // flag off opening 1, matching sites and SeatRow.
+    let seat = implement_seq(vec![
+        att_start("a1"),
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished", "input_tokens": 100,
+                "output_tokens": 10, "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+            }),
+        ),
+        event(
+            EventType::EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+        ),
+        att_start("a1"),
+        att_cp(
+            "a1",
+            json!({
+                "step": "seat-turn", "turn": 1, "input_tokens": 120, "output_tokens": 2,
+                "cache_write_tokens": 15, "cache_write_1h_tokens": 15
+            }),
+        ),
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished", "input_tokens": 120,
+                "output_tokens": 20, "reasoning_output_tokens": 3
+            }),
+        ),
+    ]);
+    assert_eq!(seat["input_tokens"], 120);
+    assert_eq!(seat["output_tokens"], 20);
+    assert_eq!(seat["reasoning_output_tokens"], 3);
+    assert_eq!(seat["cache_write_tokens"], 15);
+    assert!(seat.get("cache_write_5m_tokens").is_none());
+    assert_eq!(seat["cache_write_1h_tokens"], 15);
 }

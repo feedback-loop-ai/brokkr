@@ -305,17 +305,27 @@ impl<I: Iterator<Item = Datum>> Take<I> {
         let model = self.text()?;
         let metering = self.int()?.and_then(|value| Metering::at(value as i64))?;
         let site = self.int()?;
+        let opening = self.int()?;
         if site.is_some() {
+            if opening.is_some() {
+                return None;
+            }
             // A site's provider key is its own start's, which no other
             // field holds once a later start moves the participant's
             // provider: it is read back as written, checked by the digest.
             row.site_provider = provider;
             row.site_model = model;
-        } else if provider != row.provider_key() || model != row.model_key() {
-            return None;
+        } else {
+            if opening.is_some_and(|n| n == 0 || row.attempt_id.is_none()) {
+                return None;
+            }
+            if provider != row.provider_key() || model != row.model_key() {
+                return None;
+            }
         }
         row.metering = metering;
         row.site = site;
+        row.opening = opening;
         Some(())
     }
 
@@ -470,13 +480,14 @@ impl SeatRow {
             live: false,
             costs: None,
             site: None,
+            opening: None,
             metering: Metering::Session,
         }
     }
 
     /// The columns a row is kept in, by name and SQL type, in the order
     /// [`SeatRow::data`] gives their values.
-    pub const COLUMNS: [(&'static str, &'static str); 100] = [
+    pub const COLUMNS: [(&'static str, &'static str); 101] = [
         ("request_seq", INTEGER),
         ("effect_id", TEXT),
         ("attempt_id", TEXT),
@@ -577,6 +588,7 @@ impl SeatRow {
         ("model_key", TEXT),
         ("metering", INTEGER),
         ("site", INTEGER),
+        ("opening", INTEGER),
     ];
 
     /// This row's values, in [`SeatRow::COLUMNS`]' order.
@@ -635,6 +647,7 @@ impl SeatRow {
         put.text(self.model_key().as_deref());
         put.int(Some(self.metering.index() as u64));
         put.int(self.site);
+        put.int(self.opening);
         put.0
     }
 

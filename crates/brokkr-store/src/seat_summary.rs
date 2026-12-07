@@ -102,7 +102,7 @@ fn declared() -> String {
 /// is another build's and its run lags until this build refolds it. 1 was
 /// the columns alone; 2 is a participant record before its effect's
 /// request keeping no seat head (#753, decision 0089 ruling 8).
-const PROJECTION: u32 = 2;
+const PROJECTION: u32 = 3;
 
 /// The shape of the rows this build writes, a digest of their declared
 /// columns and the [`PROJECTION`] that derived them, which every seat head
@@ -414,32 +414,36 @@ fn part(datum: &Datum) -> Part {
 /// two rows.
 #[derive(Default)]
 struct Opened {
-    keys: BTreeSet<[Part; 5]>,
+    keys: BTreeSet<[Part; 6]>,
     asked: Option<Part>,
 }
 
-/// The column a row's key takes beside its first four: the site its start
-/// opened, `None` for a row no provenance entry did.
-static SITE: LazyLock<usize> = LazyLock::new(|| {
+/// The columns a row's key takes beside its first four: `site` and `opening`.
+static SITE: LazyLock<usize> = LazyLock::new(|| col("site"));
+static OPENING: LazyLock<usize> = LazyLock::new(|| col("opening"));
+
+fn col(name: &str) -> usize {
     SeatRow::COLUMNS
         .iter()
-        .position(|(name, _)| *name == "site")
-        .expect("the site column")
-});
+        .position(|(column, _)| *column == name)
+        .expect("seat row key column")
+}
 
 impl Opened {
     fn admits(&mut self, data: &[Datum]) -> bool {
-        let key: [Part; 5] = [
+        let key: [Part; 6] = [
             part(&data[0]),
             part(&data[1]),
             part(&data[2]),
             part(&data[3]),
             part(&data[*SITE]),
+            part(&data[*OPENING]),
         ];
         let none = (None, None);
         let own = [
             key[0].clone(),
             key[1].clone(),
+            none.clone(),
             none.clone(),
             none.clone(),
             none,

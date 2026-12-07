@@ -216,6 +216,18 @@ impl Seats {
         let open = self.requests[request].open.as_deref() == record.attempt.as_deref();
         let member = record.member.clone();
         let at = self.place(request, record.attempt.as_deref(), member.clone());
+        if record.finishing && record.attempt.is_some() {
+            let effect_id = self.requests[request].effect_id.as_str();
+            for (index, row) in self.rows.iter_mut().enumerate() {
+                if index != at
+                    && row.effect_id == effect_id
+                    && row.attempt_id == record.attempt
+                    && row.member == member
+                {
+                    row.session = None;
+                }
+            }
+        }
         let spent = record.cost.map(|cost| {
             let effect_id = self.requests[request].effect_id.clone();
             let total = self.spent.entry((effect_id, member)).or_insert(0.0);

@@ -272,6 +272,10 @@ fn assert_run_and_composed_view_parity(
         waits: &crate::Waits::default(),
     };
     let composed = crate::composed_view(&parts, None).expect("run composes");
+    assert_eq!(
+        scanned.participants[0].usage, composed.participants[0].usage,
+        "run_view vs composed_view full TokenUsage"
+    );
     for view in [&scanned, &composed] {
         let p = &view.participants[0];
         let usage = p.usage.as_ref().expect("usage present");
@@ -288,47 +292,54 @@ fn assert_run_and_composed_view_parity(
     }
 }
 
+fn start_a1(with_prov: bool) -> (EventType, serde_json::Value) {
+    let payload = if with_prov {
+        json!({"effect_id": "fx", "attempt_id": "a1", "provenance": [{"member": null, "provider": "anthropic"}]})
+    } else {
+        json!({"effect_id": "fx", "attempt_id": "a1"})
+    };
+    (EventType::EffectStarted, payload)
+}
+
+fn cp_a1(checkpoint: serde_json::Value) -> (EventType, serde_json::Value) {
+    (
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": checkpoint}),
+    )
+}
+
+fn turn_40() -> (EventType, serde_json::Value) {
+    cp_a1(json!({
+        "step": "seat-turn", "turn": 1, "input_tokens": 100,
+        "output_tokens": 1, "cache_write_tokens": 40
+    }))
+}
+
+fn finish_5m(cost: f64, session_id: &str) -> (EventType, serde_json::Value) {
+    cp_a1(json!({
+        "step": "claude-code-session-finished", "input_tokens": 100,
+        "output_tokens": 10, "cache_write_tokens": 40,
+        "cache_write_5m_tokens": 40, "total_cost_usd": cost,
+        "session_id": session_id
+    }))
+}
+
 #[test]
 fn reopened_attempt_and_late_opener_agree_between_run_view_and_composed_view() {
-    let prov = json!([{"member": null, "provider": "anthropic"}]);
-
-    let start_a1 = || {
+    let fail = || {
         (
-            EventType::EffectStarted,
-            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": prov}),
+            EventType::EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
         )
-    };
-    let cp_a1 = |checkpoint: serde_json::Value| {
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": checkpoint}),
-        )
-    };
-    let turn_40 = || {
-        cp_a1(json!({
-            "step": "seat-turn", "turn": 1, "input_tokens": 100,
-            "output_tokens": 1, "cache_write_tokens": 40
-        }))
-    };
-    let finish_5m = |cost: f64, session_id: &str| {
-        cp_a1(json!({
-            "step": "claude-code-session-finished", "input_tokens": 100,
-            "output_tokens": 10, "cache_write_tokens": 40,
-            "cache_write_5m_tokens": 40, "total_cost_usd": cost,
-            "session_id": session_id
-        }))
     };
 
     // 1. Reopened same attempt_id: opening 1 untiered (40), opening 2 SettledTiers (40 all-5m).
     assert_run_and_composed_view_parity(
         vec![
-            start_a1(),
+            start_a1(true),
             turn_40(),
-            (
-                EventType::EffectFailed,
-                json!({"effect_id": "fx", "attempt_id": "a1"}),
-            ),
-            start_a1(),
+            fail(),
+            start_a1(true),
             turn_40(),
             finish_5m(0.4, "s-reopen"),
         ],
@@ -340,7 +351,7 @@ fn reopened_attempt_and_late_opener_agree_between_run_view_and_composed_view() {
     // 2. Late session-started after claude-code-session-finished keeps 5m split & cost.
     assert_run_and_composed_view_parity(
         vec![
-            start_a1(),
+            start_a1(true),
             turn_40(),
             finish_5m(0.5, "s-1"),
             cp_a1(json!({"step": "session-started", "session_id": "s-2"})),
@@ -348,5 +359,97 @@ fn reopened_attempt_and_late_opener_agree_between_run_view_and_composed_view() {
         (Some(40), Some(40), None),
         Some(0.5),
         Some("s-2"),
+    );
+
+    // 3. Reopened attempt with two finishings clears opening 1's session (both sited & providerless).
+    for with_prov in [true, false] {
+        assert_run_and_composed_view_parity(
+            vec![
+                start_a1(with_prov),
+                finish_5m(0.4, "s-1"),
+                fail(),
+                start_a1(with_prov),
+                cp_a1(json!({
+                    "step": "seat-turn", "turn": 1, "input_tokens": 120,
+                    "output_tokens": 2, "cache_write_tokens": 15, "cache_write_1h_tokens": 15
+                })),
+                cp_a1(json!({
+                    "step": "claude-code-session-finished", "input_tokens": 120,
+                    "output_tokens": 20, "total_cost_usd": 0.9, "session_id": "s-2"
+                })),
+            ],
+            (Some(15), None, Some(15)),
+            Some(0.9),
+            Some("s-2"),
+        );
+    }
+}
+
+#[test]
+fn providerless_reopen_pre_start_and_cross_attempt_opener_agree_in_views() {
+    let fail = (
+        EventType::EffectFailed,
+        json!({"effect_id": "fx", "attempt_id": "a1"}),
+    );
+
+    // 4. Providerless reopen with SettledTiers on opening 2 keeps both openings separated.
+    assert_run_and_composed_view_parity(
+        vec![
+            start_a1(false),
+            turn_40(),
+            fail,
+            start_a1(false),
+            turn_40(),
+            finish_5m(0.4, "s-pl"),
+        ],
+        (Some(80), Some(40), None),
+        Some(0.4),
+        Some("s-pl"),
+    );
+
+    // 5. Pre-start turn before first sited start sums 80; before providerless start dedups to 40.
+    assert_run_and_composed_view_parity(
+        vec![turn_40(), start_a1(true), turn_40()],
+        (Some(80), None, None),
+        None,
+        None,
+    );
+    assert_run_and_composed_view_parity(
+        vec![turn_40(), start_a1(false), turn_40()],
+        (Some(40), None, None),
+        None,
+        None,
+    );
+
+    // 6. Late session-started naming an earlier finished attempt (a1) after a2 finished
+    // preserves a1's last_attempt_cost across both run_view and composed_view.
+    let start_a2 = (
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "a2", "provenance": [{"member": null, "provider": "anthropic"}]}),
+    );
+    let finish_a2 = (
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "a2",
+            "checkpoint": {
+                "step": "claude-code-session-finished", "input_tokens": 120,
+                "output_tokens": 20, "cache_write_tokens": 15,
+                "cache_write_1h_tokens": 15, "total_cost_usd": 0.8, "session_id": "s-2"
+            }
+        }),
+    );
+    assert_run_and_composed_view_parity(
+        vec![
+            start_a1(true),
+            turn_40(),
+            finish_5m(0.5, "s-1"),
+            start_a2,
+            finish_a2,
+            cp_a1(json!({"step": "session-started", "session_id": "s-1-late"})),
+        ],
+        (Some(55), Some(40), Some(15)),
+        Some(0.5),
+        Some("s-1-late"),
     );
 }

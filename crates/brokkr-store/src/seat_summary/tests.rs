@@ -893,9 +893,9 @@ fn a_seat_table_without_the_accounting_s_columns_gains_them_at_a_writable_open()
     let reader = Store::open_read_only(&path).unwrap();
     let count = "SELECT count(*) FROM pragma_table_info('seat_summary')";
     let columns: i64 = reader.conn.query_row(count, [], |row| row.get(0)).unwrap();
-    // Its run and place, the seat view's 69 columns, the seats' six dated
-    // ones, and the digest.
-    assert_eq!(columns, 2 + 73 + 6 + 1);
+    // Its run and place, the seat view's 73 columns, the seats' seven dated
+    // and opening ones, and the digest.
+    assert_eq!(columns, 2 + 73 + 7 + 1);
     assert!(!seats_intact(&reader.conn).unwrap());
     assert_eq!(reader.seat_rows("r").unwrap(), SeatRows::Stale);
     let mut store = Store::open(&path).unwrap();

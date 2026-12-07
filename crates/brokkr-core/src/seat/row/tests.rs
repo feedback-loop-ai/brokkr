@@ -1500,36 +1500,37 @@ fn assert_implement_cache_tiers(
     let (cost_map, _) = crate::seat::seat_costs(events);
     let (row_costs, _) = crate::seat::row::costs(&reloaded);
     assert_eq!(cost_map, row_costs);
+    assert_eq!(part, by_sites, "participant usage vs site usage");
     let seat_json = serde_json::to_value(&cost_map["implement"]).unwrap();
-    let expected = (Some(expected_write), expected_5m, expected_1h);
+    let field_u64 = |k: &str| seat_json.get(k).and_then(serde_json::Value::as_u64);
+    assert_eq!(
+        (
+            field_u64("input_tokens"),
+            field_u64("output_tokens"),
+            field_u64("cache_read_tokens"),
+            field_u64("cache_write_tokens"),
+            field_u64("cache_write_5m_tokens"),
+            field_u64("cache_write_1h_tokens"),
+            field_u64("reasoning_output_tokens"),
+        ),
+        (
+            part.input_tokens,
+            part.output_tokens,
+            part.cache_read_tokens,
+            part.cache_write_tokens,
+            part.cache_write_5m_tokens,
+            part.cache_write_1h_tokens,
+            part.reasoning_output_tokens,
+        ),
+        "seat_costs usage vs participant usage"
+    );
     assert_eq!(
         (
             part.cache_write_tokens,
             part.cache_write_5m_tokens,
             part.cache_write_1h_tokens,
         ),
-        expected
-    );
-    assert_eq!(
-        (
-            by_sites.cache_write_tokens,
-            by_sites.cache_write_5m_tokens,
-            by_sites.cache_write_1h_tokens,
-        ),
-        expected
-    );
-    assert_eq!(seat_json["cache_write_tokens"], expected_write);
-    assert_eq!(
-        seat_json
-            .get("cache_write_5m_tokens")
-            .and_then(serde_json::Value::as_u64),
-        expected_5m
-    );
-    assert_eq!(
-        seat_json
-            .get("cache_write_1h_tokens")
-            .and_then(serde_json::Value::as_u64),
-        expected_1h
+        (Some(expected_write), expected_5m, expected_1h)
     );
 }
 
@@ -1831,36 +1832,75 @@ fn round_trip_rows(events: &[EventEnvelope]) -> Vec<SeatRow> {
         .collect()
 }
 
+fn assert_unsited(events: &[EventEnvelope], want: (u64, u64, Option<u64>, Option<u64>)) {
+    let reloaded = round_trip_rows(events);
+    let seat = facts(&reloaded);
+    let u = seat[0].usage.as_ref().unwrap();
+    let expected = (Some(want.0), Some(want.1), want.2, want.3);
+    assert_eq!(
+        (
+            u.output_tokens,
+            u.cache_write_tokens,
+            u.cache_write_5m_tokens,
+            u.cache_write_1h_tokens
+        ),
+        expected
+    );
+    let (journal_costs, _) = crate::seat::seat_costs(events);
+    let (row_costs, _) = crate::seat::row::costs(&reloaded);
+    assert_eq!(journal_costs, row_costs);
+    let j = serde_json::to_value(&journal_costs["implement"]).unwrap();
+    let u64_of = |k: &str| j.get(k).and_then(serde_json::Value::as_u64);
+    assert_eq!(
+        (
+            u64_of("output_tokens"),
+            u64_of("cache_write_tokens"),
+            u64_of("cache_write_5m_tokens"),
+            u64_of("cache_write_1h_tokens")
+        ),
+        expected
+    );
+}
+
 /// Reopening the same `attempt_id` opens a fresh generation across participant
 /// facts, sites, journal `seat_costs`, and reloaded `seat_summary` rows so
 /// identical turns across openings sum instead of deduplicating together.
 #[test]
 fn reopened_same_attempt_id_agrees_across_participant_site_and_costs() {
     let prov = json!([{"member": null, "provider": "anthropic"}]);
-    let build = |with_prov: bool, tail: Option<serde_json::Value>| {
-        let start = if with_prov {
+    let start_ev = |with_prov: bool| {
+        let p = if with_prov {
             json!({"effect_id": "fx", "attempt_id": "a1", "provenance": prov})
         } else {
             json!({"effect_id": "fx", "attempt_id": "a1"})
         };
-        let cp = |c| {
-            (
-                EventType::EffectCheckpointed,
-                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": c}),
-            )
-        };
+        (EventType::EffectStarted, p)
+    };
+    let req = || {
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        )
+    };
+    let fail = || {
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+        )
+    };
+    let cp = |c| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": c}),
+        )
+    };
+    let build = |with_prov: bool, tail: Option<serde_json::Value>| {
         let mut steps = vec![
-            (
-                EventType::EffectRequested,
-                json!({"effect_id": "fx", "seat": "implement"}),
-            ),
-            (EventType::EffectStarted, start.clone()),
+            req(),
+            start_ev(with_prov),
             cp(turn_cp(100, 40, None)),
-            (
-                EventType::EffectFailed,
-                json!({"effect_id": "fx", "attempt_id": "a1"}),
-            ),
-            (EventType::EffectStarted, start),
+            fail(),
+            start_ev(with_prov),
             cp(turn_cp(100, 40, None)),
         ];
         if let Some(finish) = tail {
@@ -1868,26 +1908,52 @@ fn reopened_same_attempt_id_agrees_across_participant_site_and_costs() {
         }
         journals::journal(steps)
     };
-
     assert_implement_cache_tiers(&build(true, Some(finish_cp(100, 10, &[]))), 80, None, None);
     assert_implement_cache_tiers(&build(true, Some(finish_5m_40())), 80, Some(40), None);
+    assert_unsited(&build(false, None), (2, 80, None, None));
+    assert_unsited(
+        &build(false, Some(finish_5m_40())),
+        (11, 80, Some(40), None),
+    );
 
-    let providerless = build(false, None);
-    let reloaded = round_trip_rows(&providerless);
-    assert_eq!(
-        facts(&reloaded)[0]
-            .usage
-            .as_ref()
-            .and_then(|u| u.cache_write_tokens),
-        Some(80)
-    );
-    let (journal_costs, _) = crate::seat::seat_costs(&providerless);
-    let (row_costs, _) = crate::seat::row::costs(&reloaded);
-    assert_eq!(journal_costs, row_costs);
-    assert_eq!(
-        serde_json::to_value(&journal_costs["implement"]).unwrap()["cache_write_tokens"],
-        80
-    );
+    // Reopened attempt with two finishing records moves the finishing session flag off opening 1.
+    for with_prov in [true, false] {
+        let two_fin = journals::journal(vec![
+            req(),
+            start_ev(with_prov),
+            cp(finish_5m_40()),
+            fail(),
+            start_ev(with_prov),
+            cp(turn_cp(120, 15, Some(("cache_write_1h_tokens", 15)))),
+            cp(finish_cp(120, 20, &[("reasoning_output_tokens", 3)])),
+        ]);
+        if with_prov {
+            assert_implement_cache_tiers(&two_fin, 15, None, Some(15));
+        } else {
+            assert_unsited(&two_fin, (20, 15, None, Some(15)));
+        }
+    }
+
+    // Pre-start turn before first sited start sums 80; before providerless start dedups to 40.
+    for (with_prov, want_out, want_w) in [(true, 2, 80), (false, 1, 40)] {
+        let pre = journals::journal(vec![
+            req(),
+            cp(turn_cp(100, 40, None)),
+            start_ev(with_prov),
+            cp(turn_cp(100, 40, None)),
+        ]);
+        assert_unsited(&pre, (want_out, want_w, None, None));
+    }
+
+    // Invalid per-turn tier split (5m > cache_write) is dropped per record across all surfaces.
+    let bad_split = implement_attempts(&[(
+        "a1",
+        vec![
+            turn_cp(100, 10, Some(("cache_write_5m_tokens", 20))),
+            turn_cp(120, 20, None),
+        ],
+    )]);
+    assert_implement_cache_tiers(&bad_split, 30, None, None);
 }
 
 /// A late `session-started` arriving after `claude-code-session-finished` on

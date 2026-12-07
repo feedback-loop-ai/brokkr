@@ -519,6 +519,26 @@ fn model_usage_merges_aliases_breaks_ties_and_handles_hostile_and_empty_inputs()
     assert!(!capped.contains_key("m-01"));
     assert!(capped.contains_key("m-02"));
     assert!(capped.contains_key("m-17"));
+
+    // Activity tie-breaker uses `u128` (no `u64` saturation): equal-price models
+    // with `inputTokens = u64::MAX` still rank `outputTokens: 2` ahead of `1`
+    // even when the lower-activity model sorts first alphabetically (`m-00`).
+    let big: Map<String, Value> = (0..17u64)
+        .map(|i| {
+            (
+                format!("m-{i:02}"),
+                model_entry(u64::MAX, if i == 0 { 1 } else { 2 }, 0, 0, 1.0),
+            )
+        })
+        .collect();
+    let big_meta = fold_events(
+        &mut ClaudeFold::default(),
+        &[json!({"type": "result", "modelUsage": big})],
+    );
+    let big_capped = big_meta["model_usage"].as_object().unwrap();
+    assert_eq!(big_capped.len(), 16);
+    assert!(!big_capped.contains_key("m-00"));
+    assert!(big_capped.contains_key("m-16"));
 }
 
 #[test]
@@ -1437,15 +1457,52 @@ fn distinct_model_inf_cost_sum_and_inclusive_input_overflow_fail_closed() {
     assert_close(&meta["total_cost_usd"], 1.30);
     assert!(meta.get("model_usage").is_none());
 
+    // 2. Finite baseline (`2 * 8.9e307 = 1.78e308 < f64::MAX`) passes baseline
+    // parsing, and finite per-model deltas (`0.1e307` each, sum `0.2e307`) would
+    // pass `format_model_usage`, so `read_stream_model_usage`'s cumulative sum
+    // guard is what rejects `2 * 9.0e307 = +inf`.
+    let finite_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({
+                "claude-opus-5-5": model_entry(1, 1, 0, 0, 8.9e307),
+                "claude-sonnet-5-5": model_entry(1, 1, 0, 0, 8.9e307)
+            }),
+        )],
+    );
+    let restored_finite =
+        restored_cost_state(finite_base.path(), id).expect("finite baseline loads");
+    assert!(
+        restored_finite.model_usage.is_some(),
+        "finite 1.78e308 baseline must be accepted so stream guard is bound"
+    );
+    let stream_overflow = json!({
+        "type": "result",
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(1, 2, 0, 0, 9.0e307),
+            "claude-sonnet-5-5": model_entry(1, 2, 0, 0, 9.0e307)
+        }
+    });
+    let mut resumed_stream = ClaudeFold::rejoining(finite_base.path(), Some(id));
+    let meta = fold_events(&mut resumed_stream, &[stream_overflow]);
+    assert!(meta.get("model_usage").is_none());
+
     // 5. Inclusive `input_tokens = inputTokens + cacheReadInputTokens` uses
-    // checked `u64` addition and omits `model_usage` fail-closed on overflow
-    // instead of clamping to `u64::MAX`, while retaining `total_cost_usd`.
+    // checked `u64` addition in both `model_usage` and `claude_usage`, failing
+    // closed instead of clamping to `u64::MAX`.
     let mut cold_input_overflow = ClaudeFold::default();
     let meta = fold_events(
         &mut cold_input_overflow,
         &[json!({
             "type": "result",
             "total_cost_usd": 0.42,
+            "usage": {
+                "input_tokens": u64::MAX,
+                "cache_read_input_tokens": 5,
+                "output_tokens": 10
+            },
             "modelUsage": {
                 "claude-opus-5-5": model_entry(u64::MAX, 10, 5, 0, 0.42)
             }
@@ -1453,6 +1510,9 @@ fn distinct_model_inf_cost_sum_and_inclusive_input_overflow_fail_closed() {
     );
     assert_close(&meta["total_cost_usd"], 0.42);
     assert!(meta.get("model_usage").is_none());
+    assert!(meta.get("input_tokens").is_none());
+    assert!(meta.get("cache_read_tokens").is_none());
+    assert_eq!(meta["output_tokens"], 10);
 }
 
 #[test]
