@@ -24,7 +24,7 @@
 //! also keeps its effect's accounting,
 //! what `brokkr stats costs` reads ([`costs`]; decision 0089 slice 3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::meter::{sum_usage, Meter, Metering};
 use super::{TokenUsage, Transcript};
@@ -280,6 +280,10 @@ pub(crate) struct Seats {
     /// Each attempt row's last metered turn, by row index, so repeated turns
     /// deduplicate per attempt (`meter::once`) rather than across attempts.
     last_turn: BTreeMap<usize, Meter>,
+    /// Rows holding a `session` for each `(effect_id, attempt_id, member)`, so
+    /// a later finishing checkpoint clears earlier openings in `O(log n)`
+    /// instead of scanning every accumulated row.
+    session_rows: BTreeMap<(String, String, Member), BTreeSet<usize>>,
     /// Every start so far, by its effect and attempt: what a source's ordinal counts.
     begun: Vec<(Option<String>, Option<String>)>,
     /// Each record of an effect not yet asked, by the effect, in journal

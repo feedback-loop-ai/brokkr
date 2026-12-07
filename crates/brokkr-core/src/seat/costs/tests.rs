@@ -1410,3 +1410,116 @@ fn many_distinct_model_attempts_sync_incrementally_with_interleaved_mutation() {
     assert_eq!(mu["m1-reopen"]["output_tokens"], 7);
     assert_eq!(mu["m999"]["output_tokens"], 2);
 }
+
+/// An agent-resolved sequence step (provenance `member = Some(step)`, no
+/// seat-level provenance entry) shares its attempt opening bucket between
+/// member-tagged checkpoints and the terminal result, preventing double
+/// counting both with and without `"step"` on `EffectSucceeded`, while still
+/// falling back to the result when no checkpoint reported usage/turns/cost.
+#[test]
+fn agent_resolved_sequence_step_dedups_result_and_falls_back_when_silent() {
+    let sited_step_start = || {
+        event(
+            EventType::EffectStarted,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "provenance": [{"member": "build", "provider": "anthropic"}]
+            }),
+        )
+    };
+    let finish = json!({
+        "step": "claude-code-session-finished",
+        "member": "build",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "num_turns": 3,
+        "total_cost_usd": 0.25,
+        "model_usage": {"claude": {"output_tokens": 50, "cost_usd": 0.25}}
+    });
+    let result_body = json!({
+        "result": "complete",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "num_turns": 3,
+        "total_cost_usd": 0.25,
+        "model_usage": {"claude": {"output_tokens": 50, "cost_usd": 0.25}}
+    });
+
+    for with_step in [true, false] {
+        let mut payload = json!({"effect_id": "fx", "attempt_id": "a1", "result": result_body});
+        if with_step {
+            payload["step"] = json!("build");
+        }
+        let events = numbered(vec![
+            implement_req(),
+            sited_step_start(),
+            att_cp("a1", finish.clone()),
+            event(EventType::EffectSucceeded, payload),
+        ]);
+        let (v, _) = verify_row_parity(&events);
+        assert_eq!(v["input_tokens"], 100);
+        assert_eq!(v["output_tokens"], 50);
+        assert_eq!(v["turns"], 3);
+        assert_eq!(v["cost_usd"], 0.25);
+        assert_eq!(
+            v["model_usage"],
+            json!({"claude": {"output_tokens": 50, "cost_usd": 0.25}})
+        );
+    }
+
+    // Without checkpoints reporting accounting, result fallback still populates it.
+    let silent = numbered(vec![
+        implement_req(),
+        sited_step_start(),
+        event(
+            EventType::EffectSucceeded,
+            json!({"effect_id": "fx", "attempt_id": "a1", "step": "build", "result": result_body}),
+        ),
+    ]);
+    let (v_silent, _) = verify_row_parity(&silent);
+    assert_eq!(v_silent["input_tokens"], 100);
+    assert_eq!(v_silent["output_tokens"], 50);
+    assert_eq!(v_silent["turns"], 3);
+    assert_eq!(v_silent["cost_usd"], 0.25);
+    assert_eq!(
+        v_silent["model_usage"],
+        json!({"claude": {"output_tokens": 50, "cost_usd": 0.25}})
+    );
+}
+
+/// Clearing legacy `usage-reported` via a finishing step and an empty finish
+/// (or directly via an empty finish) leaves no stale bit blocking
+/// `add_result`'s token fallback.
+#[test]
+fn legacy_usage_cleared_by_empty_finishing_allows_result_fallback() {
+    let legacy = json!({"step": "usage-reported", "input_tokens": 100});
+    let finish_full = json!({
+        "step": "claude-code-session-finished",
+        "input_tokens": 100,
+        "output_tokens": 50
+    });
+    let finish_empty = json!({"step": "claude-code-session-finished"});
+    let succeeded = || {
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx",
+                "attempt_id": "a1",
+                "result": {"result": "complete", "output_tokens": 12}
+            }),
+        )
+    };
+
+    for checkpoints in [
+        vec![legacy.clone(), finish_full, finish_empty.clone()],
+        vec![legacy, finish_empty],
+    ] {
+        let mut steps = vec![implement_req(), att_start("a1")];
+        steps.extend(checkpoints.into_iter().map(|cp| att_cp("a1", cp)));
+        steps.push(succeeded());
+        let (v, _) = verify_row_parity(&numbered(steps));
+        assert!(v.get("input_tokens").is_none());
+        assert_eq!(v["output_tokens"], 12);
+    }
+}

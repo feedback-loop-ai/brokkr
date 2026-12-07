@@ -283,7 +283,12 @@ impl EffectAccounting {
                 self.add_checkpoint(attempt_id, &payload["checkpoint"], attempt);
             }
             EventType::EffectSucceeded => {
-                self.add_result(attempt_id, &payload["result"], attempt);
+                self.add_result(
+                    attempt_id,
+                    field(payload, "step"),
+                    &payload["result"],
+                    attempt,
+                );
             }
             EventType::RunStarted
             | EventType::PhaseEntered
@@ -327,8 +332,8 @@ impl EffectAccounting {
             .get("num_turns")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let member = field(checkpoint, "member");
-        let idx = attempt.index_for(attempt_id, member);
+        let member = field(checkpoint, "member").map(str::to_string);
+        let (idx, sited) = attempt.opening_for(attempt_id, member.as_deref());
         let bucket = attempt.bucket_at_mut(idx);
         if turns > 0 {
             self.turns = self.turns.saturating_add(turns);
@@ -343,42 +348,48 @@ impl EffectAccounting {
             }
         }
         self.add_claims(checkpoint);
-        let mut changed = record_checkpoint_usage(bucket, checkpoint);
-        if changed {
-            attempt.note_mutated(idx);
-        }
         let step = checkpoint.get("step").and_then(Value::as_str);
-        if is_finishing_step(step) {
-            let member = field(checkpoint, "member").map(str::to_string);
-            changed |= attempt.clear_earlier_finishing(attempt_id, &member);
+        let mut changed = if is_finishing_step(step) {
+            attempt.clear_earlier_finishing(attempt_id, &member, idx, sited)
+        } else {
+            false
+        };
+        let bucket = attempt.bucket_at_mut(idx);
+        if record_checkpoint_usage(bucket, (member, sited), checkpoint) {
+            attempt.note_mutated(idx);
+            changed = true;
         }
         if changed {
             attempt.sync(self);
         }
     }
 
-    fn add_result(&mut self, attempt_id: Option<&str>, result: &Value, attempt: &mut AttemptState) {
+    fn add_result(
+        &mut self,
+        attempt_id: Option<&str>,
+        step: Option<&str>,
+        result: &Value,
+        attempt: &mut AttemptState,
+    ) {
         self.add_claims(result);
-        let idx = attempt.index_for(attempt_id, None);
+        let (idx, sited) = attempt.opening_for(attempt_id, step);
         let bucket = attempt.bucket_at_mut(idx);
+        let member_key = (step.map(str::to_string), sited);
         let mut changed = false;
-        if !bucket.has(AttemptBucket::FINISHING_USAGE)
-            && !bucket.has(AttemptBucket::LEGACY_USAGE)
-            && !bucket.has_any_turns()
-        {
+        if !bucket.has_any_finishing_usage() && !bucket.has_any_turns() {
             let usage = Usage::from_record(result);
             if usage.has_any() {
-                let member = bucket.members.entry(None).or_default();
+                let member = bucket.members.entry(member_key.clone()).or_default();
                 member.finishing_usage = usage;
                 member.finishing_settles = false;
                 changed = true;
             }
         }
-        if !bucket.has(AttemptBucket::MODEL_USAGE) {
+        if !bucket.has_any_model_usage() {
             let models = read_model_usage(result);
             if !models.is_empty() {
                 merge_model_usage(
-                    &mut bucket.members.entry(None).or_default().model_usage,
+                    &mut bucket.members.entry(member_key).or_default().model_usage,
                     &models,
                 );
                 changed = true;

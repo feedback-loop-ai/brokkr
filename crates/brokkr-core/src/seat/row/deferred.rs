@@ -216,18 +216,7 @@ impl Seats {
         let open = self.requests[request].open.as_deref() == record.attempt.as_deref();
         let member = record.member.clone();
         let at = self.place(request, record.attempt.as_deref(), member.clone());
-        if record.finishing && record.attempt.is_some() {
-            let effect_id = self.requests[request].effect_id.as_str();
-            for (index, row) in self.rows.iter_mut().enumerate() {
-                if index != at
-                    && row.effect_id == effect_id
-                    && row.attempt_id == record.attempt
-                    && row.member == member
-                {
-                    row.session = None;
-                }
-            }
-        }
+        self.note_session_row(request, &record, &member, at);
         let spent = record.cost.map(|cost| {
             let effect_id = self.requests[request].effect_id.clone();
             let total = self.spent.entry((effect_id, member)).or_insert(0.0);
@@ -239,6 +228,33 @@ impl Seats {
             self.rows[at].metered(&meter);
             self.last_turn.insert(at, meter);
         }
+    }
+
+    /// Record `at` in `session_rows` for a named attempt's opener or finishing
+    /// checkpoint, clearing `session` off earlier openings on a finishing
+    /// checkpoint in `O(log n)` rather than scanning every accumulated row.
+    fn note_session_row(&mut self, request: usize, record: &Record, member: &Member, at: usize) {
+        let Some(attempt_id) = record
+            .attempt
+            .as_ref()
+            .filter(|_| record.finishing || record.opener)
+        else {
+            return;
+        };
+        let key = (
+            self.requests[request].effect_id.clone(),
+            attempt_id.clone(),
+            member.clone(),
+        );
+        let rows = self.session_rows.entry(key).or_default();
+        if record.finishing {
+            for index in std::mem::take(rows) {
+                if index != at {
+                    self.rows[index].session = None;
+                }
+            }
+        }
+        rows.insert(at);
     }
 
     /// A terminal of the attempt in flight, read only for that attempt: a

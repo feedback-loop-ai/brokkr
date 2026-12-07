@@ -11,8 +11,43 @@ use super::figures::cost_parts;
 use super::ledger::Tally;
 use super::ranked::Ranked;
 use super::RecipeRow;
-use crate::meter::add_usage;
+use brokkr_core::seat::add_token;
+
 use crate::{finish_usage, js, TokenUsage};
+
+/// The four token counters [`RecipeRow::tokens_per_run`] reads (`total`,
+/// `input`, `output`, and `cache_hit`): summed across sites before averaging
+/// per run without folding cache-write tier splits or reasoning counts that
+/// [`crate::TokenCells`] never displays.
+#[derive(Default)]
+struct RecipeTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+}
+
+impl RecipeTokens {
+    fn add(&mut self, usage: &TokenUsage) {
+        add_token(&mut self.input, usage.input_tokens);
+        add_token(&mut self.output, usage.output_tokens);
+        add_token(&mut self.cache_read, usage.cache_read_tokens);
+        add_token(&mut self.cache_write, usage.cache_write_tokens);
+    }
+
+    fn average(self, runs: f64) -> Option<TokenUsage> {
+        let per_run = |tokens: Option<u64>| {
+            tokens.map(|tokens| js::round_half_up(tokens as f64 / runs) as u64)
+        };
+        finish_usage(TokenUsage {
+            input_tokens: per_run(self.input),
+            output_tokens: per_run(self.output),
+            cache_read_tokens: per_run(self.cache_read),
+            cache_write_tokens: per_run(self.cache_write),
+            ..TokenUsage::default()
+        })
+    }
+}
 
 /// One recipe's accumulator: its runs, their endings, the cost they
 /// reported, the tokens their sites metered and the providers behind them,
@@ -23,7 +58,7 @@ struct Retained {
     ledger: Tally,
     spent: Option<f64>,
     providers: Ranked<String, bool, ()>,
-    usage: TokenUsage,
+    usage: RecipeTokens,
     /// The recipe's done rate where any run was judged, and its cost per
     /// run where any reported one; the frontier reads these as it folds.
     rate: Option<f64>,
@@ -135,7 +170,7 @@ fn add_sites(
         let provider_name = name_key(&fact.provider).to_string();
         if let Some(position) = index.get(&(realm.clone(), recipe.clone())) {
             if let Some(usage) = &fact.usage {
-                add_usage(&mut kept[*position].1.usage, usage);
+                kept[*position].1.usage.add(usage);
             }
         }
         let reported = fact.reported;
@@ -205,16 +240,7 @@ fn row(realm: String, recipe: String, group: Retained) -> RecipeRow {
     };
     // The tokens a run spent: each kind summed over the range, then
     // averaged over its runs, so the cache hit is the share it read.
-    let sum = finish_usage(usage).unwrap_or_default();
-    let per_run =
-        |tokens: Option<u64>| tokens.map(|tokens| js::round_half_up(tokens as f64 / count) as u64);
-    let averaged = TokenUsage {
-        input_tokens: per_run(sum.input_tokens),
-        output_tokens: per_run(sum.output_tokens),
-        cache_read_tokens: per_run(sum.cache_read_tokens),
-        cache_write_tokens: per_run(sum.cache_write_tokens),
-        ..TokenUsage::default()
-    };
+    let averaged = usage.average(count);
     let (providers, providers_more) = providers.finish();
     let on_frontier = match (rate, cost) {
         (Some(_), Some(_)) => Some(!dominated),
@@ -235,7 +261,7 @@ fn row(realm: String, recipe: String, group: Retained) -> RecipeRow {
         // of the checkpoint that metered them, never by the attempt's
         // start.
         cost_per_run: cost_parts(providers, spent.map(|usd| usd / count), providers_more),
-        tokens_per_run: crate::tokens::usage_cells(finish_usage(averaged).as_ref(), "").1,
+        tokens_per_run: crate::tokens::usage_cells(averaged.as_ref(), "").1,
         on_frontier,
     }
 }

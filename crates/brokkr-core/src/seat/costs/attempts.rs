@@ -12,10 +12,9 @@ use serde_json::Value;
 
 use super::{merge_model_usage, read_model_usage, EffectAccounting, ModelUsage, Usage};
 use crate::envelope::EventEnvelope;
-use crate::residual::text as field;
 use crate::seat::meter::{
     is_finishing_step, is_session_started, is_settling_finishing_step, is_turn_step,
-    settles_cache_tiers, Meter, Opening, OpeningTracker,
+    settles_cache_tiers, Meter, OpeningTracker,
 };
 use crate::seat::{enforce_cache_write_tiers, TokenUsage};
 
@@ -76,22 +75,27 @@ impl MemberAttempt {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum AttemptKey {
-    Named(String, Opening),
+    Named(String, u64),
     Unnamed(u64),
 }
 
+/// Key within one `(attempt_id, reopen)` bucket: the member tag plus whether
+/// that member has entered a provider-bearing opening (`sited`), keeping
+/// pre-start unsited turns isolated from post-start sited turns while letting
+/// member-tagged checkpoints and terminal results share the attempt opening's
+/// deduplication flags.
+pub(super) type MemberKey = (Option<String>, bool);
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AttemptBucket {
-    pub(super) members: BTreeMap<Option<String>, MemberAttempt>,
+    pub(super) members: BTreeMap<MemberKey, MemberAttempt>,
     seen: u8,
 }
 
 impl AttemptBucket {
     pub(super) const FINISHING_USAGE: u8 = 1 << 0;
-    pub(super) const MODEL_USAGE: u8 = 1 << 1;
-    pub(super) const TURNS: u8 = 1 << 2;
-    pub(super) const COST: u8 = 1 << 3;
-    pub(super) const LEGACY_USAGE: u8 = 1 << 4;
+    pub(super) const TURNS: u8 = 1 << 1;
+    pub(super) const COST: u8 = 1 << 2;
 
     pub(super) fn has_any_turns(&self) -> bool {
         self.members
@@ -175,7 +179,7 @@ impl AttemptState {
         let key = match attempt_id {
             Some(id) => {
                 self.openings.start(id, event);
-                AttemptKey::Named(id.to_string(), self.openings.generation(id, None))
+                AttemptKey::Named(id.to_string(), self.openings.generation(id, None).0)
             }
             None => {
                 self.next_unnamed += 1;
@@ -193,40 +197,60 @@ impl AttemptState {
         &mut self,
         attempt_id: Option<&str>,
         member: &Option<String>,
+        current_idx: usize,
+        current_sited: bool,
     ) -> bool {
         let Some(id) = attempt_id else {
             return false;
         };
-        let current = self.openings.generation(id, member.as_deref());
+        let reopen = self.openings.generation(id, member.as_deref()).0;
         let earlier: Vec<usize> = self
             .index
-            .range(
-                AttemptKey::Named(id.to_string(), (0, false))
-                    ..AttemptKey::Named(id.to_string(), current),
-            )
+            .range(AttemptKey::Named(id.to_string(), 0)..AttemptKey::Named(id.to_string(), reopen))
             .map(|(_, &idx)| idx)
             .collect();
         let mut cleared = false;
         for idx in earlier {
-            let Some(entry) = self.buckets[idx].1.members.get_mut(member) else {
-                continue;
-            };
-            if entry.finishing_usage.has_any() {
-                entry.finishing_usage = Usage::default();
-                entry.finishing_settles = false;
-                self.note_mutated(idx);
-                cleared = true;
+            for sited in [false, true] {
+                cleared |= self.clear_member_finishing(idx, member, sited);
             }
+        }
+        if current_sited {
+            cleared |= self.clear_member_finishing(current_idx, member, false);
         }
         cleared
     }
 
-    pub(super) fn index_for(&mut self, attempt_id: Option<&str>, member: Option<&str>) -> usize {
-        let key = match attempt_id {
-            Some(id) => AttemptKey::Named(id.to_string(), self.openings.generation(id, member)),
-            None => self.last_started.clone().unwrap_or(AttemptKey::Unnamed(0)),
+    fn clear_member_finishing(&mut self, idx: usize, member: &Option<String>, sited: bool) -> bool {
+        let key = (member.clone(), sited);
+        let Some(entry) = self.buckets[idx].1.members.get_mut(&key) else {
+            return false;
         };
-        self.bucket_index(key)
+        if !entry.finishing_usage.has_any() {
+            return false;
+        }
+        entry.finishing_usage = Usage::default();
+        entry.finishing_settles = false;
+        self.note_mutated(idx);
+        true
+    }
+
+    pub(super) fn opening_for(
+        &mut self,
+        attempt_id: Option<&str>,
+        member: Option<&str>,
+    ) -> (usize, bool) {
+        let (key, sited) = match attempt_id {
+            Some(id) => {
+                let (reopen, sited) = self.openings.generation(id, member);
+                (AttemptKey::Named(id.to_string(), reopen), sited)
+            }
+            None => (
+                self.last_started.clone().unwrap_or(AttemptKey::Unnamed(0)),
+                false,
+            ),
+        };
+        (self.bucket_index(key), sited)
     }
 
     pub(super) fn bucket_at_mut(&mut self, idx: usize) -> &mut AttemptBucket {
@@ -298,9 +322,12 @@ impl AttemptState {
     }
 }
 
-pub(super) fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &Value) -> bool {
+pub(super) fn record_checkpoint_usage(
+    bucket: &mut AttemptBucket,
+    member_key: MemberKey,
+    checkpoint: &Value,
+) -> bool {
     let step = checkpoint.get("step").and_then(Value::as_str);
-    let member_key = field(checkpoint, "member").map(str::to_string);
     if is_turn_step(step) {
         let meter = Meter::of(checkpoint);
         if !meter.metered() {
@@ -323,7 +350,6 @@ pub(super) fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &V
             let member = bucket.members.entry(member_key).or_default();
             member.finishing_usage = usage;
             member.finishing_settles = false;
-            bucket.mark(AttemptBucket::LEGACY_USAGE);
             return true;
         }
     }
@@ -333,7 +359,7 @@ pub(super) fn record_checkpoint_usage(bucket: &mut AttemptBucket, checkpoint: &V
 fn record_finishing_checkpoint(
     bucket: &mut AttemptBucket,
     step: Option<&str>,
-    member_key: Option<String>,
+    member_key: MemberKey,
     checkpoint: &Value,
 ) -> bool {
     let mut changed = false;
@@ -358,16 +384,12 @@ fn record_finishing_checkpoint(
     let models = read_model_usage(checkpoint);
     if !models.is_empty() {
         bucket.members.entry(member_key).or_default().model_usage = models;
-        bucket.mark(AttemptBucket::MODEL_USAGE);
         changed = true;
     } else if let Some(member) = bucket.members.get_mut(&member_key) {
         if !member.model_usage.is_empty() {
             member.model_usage.clear();
             changed = true;
         }
-    }
-    if !bucket.has_any_model_usage() {
-        bucket.unmark(AttemptBucket::MODEL_USAGE);
     }
     changed
 }
