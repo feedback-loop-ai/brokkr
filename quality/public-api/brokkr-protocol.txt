@@ -107,6 +107,11 @@ pub struct brokkr_protocol::adapter_data::Observation
 pub brokkr_protocol::adapter_data::Observation::call: core::option::Option<alloc::string::String>
 pub brokkr_protocol::adapter_data::Observation::format: brokkr_protocol::adapter_data::Format
 pub brokkr_protocol::adapter_data::Observation::tool: brokkr_protocol::adapter_data::Tool
+pub struct brokkr_protocol::adapter_data::ObservedVersionReader
+impl brokkr_protocol::adapter_data::ObservedVersionReader
+pub fn brokkr_protocol::adapter_data::ObservedVersionReader::finish(self) -> core::option::Option<alloc::string::String>
+pub fn brokkr_protocol::adapter_data::ObservedVersionReader::new() -> Self
+pub fn brokkr_protocol::adapter_data::ObservedVersionReader::push(&mut self, &[u8])
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]

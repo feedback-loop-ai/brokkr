@@ -23,16 +23,99 @@ pub fn recordable_version(version: &str) -> bool {
         && bytes.iter().copied().all(is_version_byte)
 }
 
-/// Strictly decode `stdout` from a harness's `--version` probe and pick the
-/// first token of the first non-empty line that begins with an ASCII digit and
-/// fits [`recordable_version`]. Shared by every driver and by `brokkr doctor`
-/// (decision 0071 ruling 5).
-pub fn parse_observed_version(stdout: &[u8]) -> Option<String> {
-    // Strictly decoded: output that is not valid UTF-8 is unreadable, and
-    // an unreadable answer observes no version even where the bytes also
-    // carry one (tasks 5302–5306). A lossy read would substitute and
-    // qualify the matching number beside the garbage.
-    let text = std::str::from_utf8(stdout).ok()?;
+/// Incremental UTF-8 validator and version-token reader over raw `--version`
+/// stdout chunks (#1240; decision 0071 ruling 5).
+///
+/// Streams arbitrarily long output in bounded memory while producing the exact
+/// same result as [`parse_observed_version`] on the complete byte stream:
+/// strict UTF-8 across every byte (tasks 5302–5306) and the first token of the
+/// first non-empty line that begins with an ASCII digit and fits
+/// [`recordable_version`].
+#[derive(Debug, Default)]
+pub struct ObservedVersionReader {
+    /// Trailing incomplete UTF-8 sequence carried across chunk boundaries
+    /// (at most 3 bytes; a 4-byte buffer holds any single completed code point).
+    carry: [u8; 4],
+    carry_len: usize,
+    utf8_invalid: bool,
+    state: ScanState,
+    token_buf: String,
+    token_too_long: bool,
+    found: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ScanState {
+    #[default]
+    BeforeLine,
+    OnFirstLine,
+    Done,
+}
+
+impl ObservedVersionReader {
+    /// Create a streaming reader positioned before the first byte of stdout.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed the next raw stdout `chunk` into the reader.
+    pub fn push(&mut self, mut chunk: &[u8]) {
+        if self.utf8_invalid || chunk.is_empty() {
+            return;
+        }
+        self.push_carry(&mut chunk);
+        if self.utf8_invalid || chunk.is_empty() {
+            return;
+        }
+        if let Err(err) = std::str::from_utf8(chunk) {
+            if err.error_len().is_some() {
+                self.utf8_invalid = true;
+                return;
+            }
+        }
+        for part in chunk.utf8_chunks() {
+            self.scan_str(part.valid());
+            let tail = part.invalid();
+            if !tail.is_empty() {
+                self.carry[..tail.len()].copy_from_slice(tail);
+                self.carry_len = tail.len();
+            }
+        }
+    }
+
+    /// Complete the stream and return the observed version token if the entire
+    /// stream was valid UTF-8 and its first non-empty line carried a recordable
+    /// digit-leading version token.
+    pub fn finish(mut self) -> Option<String> {
+        if self.utf8_invalid || self.carry_len > 0 {
+            return None;
+        }
+        if self.state == ScanState::OnFirstLine {
+            self.commit_token();
+        }
+        self.found
+    }
+
+    fn push_carry(&mut self, chunk: &mut &[u8]) {
+        while self.carry_len > 0 && !chunk.is_empty() {
+            self.carry[self.carry_len] = chunk[0];
+            self.carry_len += 1;
+            *chunk = &chunk[1..];
+            let buf = self.carry;
+            match std::str::from_utf8(&buf[..self.carry_len]) {
+                Ok(text) => {
+                    self.carry_len = 0;
+                    self.scan_str(text);
+                }
+                Err(err) if err.error_len().is_some() => {
+                    self.utf8_invalid = true;
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
     // The version token, not the banner around it. The installed CLIs put
     // the number in a different place on the line, and the shapes are
     // measured rather than guessed:
@@ -47,12 +130,56 @@ pub fn parse_observed_version(stdout: &[u8]) -> Option<String> {
     // a product name and stops before a parenthesised suffix, and a line
     // with no such token is read as no version at all — which disables
     // resume with `unverified-harness` rather than recording a banner.
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?
-        .split_whitespace()
-        .find(|token| token.starts_with(|c: char| c.is_ascii_digit()) && recordable_version(token))
-        .map(str::to_string)
+    fn scan_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            match self.state {
+                ScanState::Done => return,
+                ScanState::BeforeLine if ch.is_whitespace() => {}
+                ScanState::BeforeLine => {
+                    self.state = ScanState::OnFirstLine;
+                    self.push_token_char(ch);
+                }
+                ScanState::OnFirstLine if ch == '\n' => {
+                    self.commit_token();
+                    self.state = ScanState::Done;
+                    return;
+                }
+                ScanState::OnFirstLine if ch.is_whitespace() => self.commit_token(),
+                ScanState::OnFirstLine => self.push_token_char(ch),
+            }
+        }
+    }
+
+    fn push_token_char(&mut self, ch: char) {
+        if self.token_too_long || self.token_buf.len() + ch.len_utf8() > 80 {
+            self.token_too_long = true;
+        } else {
+            self.token_buf.push(ch);
+        }
+    }
+
+    fn commit_token(&mut self) {
+        let valid = !self.token_too_long
+            && self.token_buf.starts_with(|c: char| c.is_ascii_digit())
+            && recordable_version(&self.token_buf);
+        if valid {
+            self.found = Some(std::mem::take(&mut self.token_buf));
+            self.state = ScanState::Done;
+        } else {
+            self.token_buf.clear();
+        }
+        self.token_too_long = false;
+    }
+}
+
+/// Strictly decode `stdout` from a harness's `--version` probe and pick the
+/// first token of the first non-empty line that begins with an ASCII digit and
+/// fits [`recordable_version`]. Shared by every driver and by `brokkr doctor`
+/// (decision 0071 ruling 5).
+pub fn parse_observed_version(stdout: &[u8]) -> Option<String> {
+    let mut reader = ObservedVersionReader::new();
+    reader.push(stdout);
+    reader.finish()
 }
 
 /// How an observed harness version compares with one version an adapter's

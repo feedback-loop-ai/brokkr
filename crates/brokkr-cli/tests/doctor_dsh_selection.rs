@@ -37,6 +37,9 @@ use crate::isolated::{alone, Isolated};
 #[cfg(target_os = "linux")]
 #[path = "doctor_dsh_selection/bounded.rs"]
 mod bounded;
+#[path = "doctor_dsh_selection/report.rs"]
+mod report;
+use report::{dsh_body, dsh_line, dsh_serves, DSH_NO_VERSION_TAIL};
 
 /// What the cwd decoy prints, and must never reach doctor's output.
 const SENTINEL: &str = "SECURITY_CWD_SENTINEL_9f3";
@@ -197,15 +200,6 @@ fn doctor(cwd: &Path) -> Isolated {
 fn stdout_of(command: &mut Command) -> String {
     let output = spawn(command).expect("the built doctor runs");
     String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-/// The report's `dsh` line, whichever status it carries.
-fn dsh_line(stdout: &str) -> String {
-    stdout
-        .lines()
-        .find(|line| line.starts_with("ok       dsh:") || line.starts_with("warn     dsh:"))
-        .unwrap_or_else(|| panic!("a dsh line in the report:\n{stdout}"))
-        .to_string()
 }
 
 /// A native child's own lookup of `name` under the same cwd and `PATH`
@@ -501,7 +495,7 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
     if cfg!(target_os = "linux") {
         match &banner {
             Some(banner) => assert!(
-                line.starts_with(&format!("warn     dsh: {banner} · serves")),
+                dsh_serves(&line, banner),
                 "the default-search sh's own version: {line}"
             ),
             None => assert!(
@@ -652,11 +646,11 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
                 line.starts_with(&format!("warn     dsh: {ran} · serves")),
                 "doctor observed the very runtime the native child ran ({ran}): {line}"
             );
-            let observed = line
-                .trim_start_matches("warn     dsh: ")
+            let observed = dsh_body(&line)
+                .expect("dsh line")
                 .split(" · ")
                 .next()
-                .expect("a version field");
+                .expect("version");
             assert_eq!(
                 std::fs::canonicalize(observed).unwrap(),
                 std::fs::canonicalize(&ran).unwrap(),
@@ -671,10 +665,11 @@ fn absent_path_default_search_matches_native_dsh_and_node() {
             // `absent_path_node_identity_is_retained_by_the_composite`
             // (run `09ec8d81`, R5).
             assert!(
-                line.contains("· composite ") && line.ends_with("(no declared wrapper_digest)"),
+                line.contains("· composite ")
+                    && line.ends_with(DSH_NO_VERSION_TAIL)
+                    && !line.contains("composite unreadable"),
                 "the observation consumed the retained runtime into a readable composite: {line}"
             );
-            assert!(!line.contains("composite unreadable"), "{line}");
         }
     }
 }
@@ -1951,7 +1946,7 @@ fn a_native_image_on_path_is_selected_as_the_child_selects_it() {
     assert!(!banner.is_empty(), "the image answers --version");
     let line = dsh_line(&stdout_of(doctor(cwd).env("PATH", &native)));
     assert!(
-        line.starts_with(&format!("warn     dsh: {banner} · serves")),
+        dsh_serves(&line, &banner),
         "doctor's version is the native child's own first line: {line}"
     );
 }
@@ -2084,11 +2079,10 @@ fn removing_only_the_plugin_manifest_names_the_drifted_file() {
     let complete = run();
     // The scripted `node` answers no version the record's measured versions
     // can be compared with, and the row ends by saying so (#1240).
-    let tail = "(no declared wrapper_digest) · no version could be read from the binary's answer";
     assert!(
         complete.starts_with("warn     dsh: v22.23.2 · serves")
             && complete.contains("· composite ")
-            && complete.ends_with(tail),
+            && complete.ends_with(DSH_NO_VERSION_TAIL),
         "the selected executable's own version, and a readable composite: {complete}"
     );
 
@@ -2782,13 +2776,10 @@ fn a_dsh_alias_of_env_is_refused_and_an_admitted_alias_runs_as_selected() {
             .env("DSH_HOME", &home),
     ));
     match &env_version {
-        Some(env_version) => {
-            assert!(
-                line.starts_with(&format!("warn     dsh: {env_version} · serves")),
-                "{line}"
-            );
-            assert!(line.contains("· composite unreadable: "), "{line}");
-        }
+        Some(env_version) => assert!(
+            dsh_serves(&line, env_version) && line.contains("· composite unreadable: "),
+            "{line}"
+        ),
         None => assert!(
             line.starts_with(&format!("warn     dsh: binary '{ENV}' not found — ")),
             "{line}"

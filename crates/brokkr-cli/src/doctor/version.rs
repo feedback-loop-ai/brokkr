@@ -61,7 +61,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use brokkr_drivers::adapters::DshInvocation;
+#[cfg(test)]
 use brokkr_protocol::adapter_data::parse_observed_version;
+use brokkr_protocol::adapter_data::ObservedVersionReader;
 use rustix::event::PollFlags;
 use rustix::fs::{access, Access};
 use rustix::io::Errno;
@@ -91,9 +93,19 @@ const READ_CAP: usize = 4096;
 /// How often the wait looks whether the tool has exited.
 const POLL: Duration = Duration::from_millis(10);
 
-/// What a `--version` probe answered: the terminal-safe display line and the
-/// version token read once from the probe's raw stdout bytes by
-/// [`parse_observed_version`] (#1240).
+/// What a closed stdout pipe carried: the first [`READ_CAP`] bytes for
+/// terminal-safe display, and the version token streamed across every raw byte
+/// of stdout by [`ObservedVersionReader`].
+#[derive(Debug, PartialEq, Eq)]
+struct StdoutCapture {
+    head: Vec<u8>,
+    token: Option<String>,
+}
+
+/// What a `--version` probe answered: the terminal-safe first line for display
+/// (unchanged from `safe_line`, so non-provider rows keep byte-for-byte
+/// identical output) and the version token streamed from the probe's complete
+/// raw stdout bytes by [`ObservedVersionReader`] (#1240).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VersionAnswer {
     pub(super) display: String,
@@ -101,17 +113,19 @@ pub(super) struct VersionAnswer {
 }
 
 impl VersionAnswer {
-    /// Decode a probe's raw stdout bytes once: [`safe_line`] for display
-    /// (falling back to the parsed token when the first line is blank) and
-    /// [`parse_observed_version`] on the raw bytes for version comparison.
+    fn from_capture(capture: StdoutCapture) -> Self {
+        Self {
+            display: safe_line(&capture.head),
+            token: capture.token,
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn from_bytes(stdout: &[u8]) -> Self {
-        let display = safe_line(stdout);
-        let token = parse_observed_version(stdout);
-        let display = match (display.is_empty(), &token) {
-            (true, Some(token)) => token.clone(),
-            _ => display,
-        };
-        Self { display, token }
+        Self {
+            display: safe_line(stdout),
+            token: parse_observed_version(stdout),
+        }
     }
 }
 
@@ -246,14 +260,14 @@ pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
         true => &["-c", "printf 'POSIX shell'"],
         false => &["--version"],
     };
-    let read: fn(Vec<u8>) -> VersionAnswer = match sh {
+    let read: fn(StdoutCapture) -> VersionAnswer = match sh {
         true => |out| VersionAnswer {
-            display: String::from_utf8_lossy(&out).into(),
+            display: String::from_utf8_lossy(&out.head).into(),
             token: None,
         },
-        false => |out| VersionAnswer::from_bytes(&out),
+        false => VersionAnswer::from_capture,
     };
-    let line = |out| Some(read(out)).filter(|answer| !answer.display.is_empty());
+    let line = |out: StdoutCapture| (!out.head.is_empty()).then(|| read(out));
     let mut at = None;
     let spawn = || spawned(program, search, args, &mut at);
     let probed = probed_by(spawn, VERSION_BOUND, &mut sent, disposed, line);
@@ -382,52 +396,48 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
 pub(super) fn invocation_version(invocation: &DshInvocation) -> Option<VersionAnswer> {
     let mut command = invocation.command();
     command.arg("--version");
-    answered(command, VERSION_BOUND).map(|out| VersionAnswer::from_bytes(&out))
+    let read =
+        |out: StdoutCapture| (!out.head.is_empty()).then(|| VersionAnswer::from_capture(out));
+    probed_with(command, VERSION_BOUND, &mut sent, disposed, read).answer()
 }
 
-/// What `command` wrote on its standard output, when it exited 0 within
-/// `bound` and its output closed within it too, it was reaped within
-/// [`SETTLE`], and the kernel answered its group gone by then.
-fn answered(command: Command, bound: Duration) -> Option<Vec<u8>> {
-    answered_with(command, bound, &mut sent, disposed)
-}
-
-/// [`answered`], with every kill and every question about the group put
-/// to `call`, and SIGCHLD's disposition set through `set`: [`sent`] and
-/// [`disposed`] on the host, a played answer in a test. A default that
-/// `set` refuses spawns nothing.
+/// What `command` wrote on its standard output (capped to [`READ_CAP`]), with
+/// every kill and every question about the group put to `call`, and SIGCHLD's
+/// disposition set through `set`. A default that `set` refuses spawns nothing.
+#[cfg(test)]
 fn answered_with(
     command: Command,
     bound: Duration,
     call: &mut Calls<'_>,
     set: Sigaction,
 ) -> Option<Vec<u8>> {
-    probed_with(command, bound, call, set, Some).answer()
+    probed_with(command, bound, call, set, |out| Some(out.head)).answer()
 }
 
-/// What `command` did, probed as [`answered_with`] probes it, with what
-/// it wrote read by `read`: `None` from `read` is a tool that printed no
-/// version. A default that `set` refuses spawns nothing.
+/// What `command` did, probed with every kill and group question put to `call`
+/// and SIGCHLD set through `set`, with its captured stdout read by `read`:
+/// `None` from `read` is a silent tool. A default that `set` refuses spawns
+/// nothing.
 fn probed_with<V>(
     mut command: Command,
     bound: Duration,
     call: &mut Calls<'_>,
     set: Sigaction,
-    read: impl FnOnce(Vec<u8>) -> Option<V>,
+    read: impl FnOnce(StdoutCapture) -> Option<V>,
 ) -> Probed<V> {
     let spawned = || spawn(&mut command).map_err(|error| unspawned(error, false));
     probed_by(spawned, bound, call, set, read)
 }
 
-/// What the child `spawn` gives did, probed as [`answered_with`] probes
-/// it; `spawn` runs only once SIGCHLD's default is held, and a default
-/// that `set` refuses spawns nothing.
+/// What the child `spawn` gives did, probed as [`probed_with`] probes it;
+/// `spawn` runs only once SIGCHLD's default is held, and a default that `set`
+/// refuses spawns nothing.
 fn probed_by<V>(
     spawn: impl FnOnce() -> Result<Child, Probed<V>>,
     bound: Duration,
     call: &mut Calls<'_>,
     set: Sigaction,
-    read: impl FnOnce(Vec<u8>) -> Option<V>,
+    read: impl FnOnce(StdoutCapture) -> Option<V>,
 ) -> Probed<V> {
     let Some(_waited) = ChildrenWaited::held(set) else {
         return Probed::NotAsked;
@@ -479,10 +489,10 @@ fn settled_with<V>(
     mut child: Child,
     deadline: Instant,
     call: &mut Calls<'_>,
-    read: impl FnOnce(Vec<u8>) -> Option<V>,
+    read: impl FnOnce(StdoutCapture) -> Option<V>,
 ) -> Probed<V> {
-    let out = drained(child.stdout.take(), deadline);
-    let err = drained(child.stderr.take(), deadline);
+    let out = drained(child.stdout.take(), deadline, kept_stdout);
+    let err = drained(child.stderr.take(), deadline, kept);
     let exited = match exited_by(&child, deadline) {
         Leader::Reaped => return Probed::Unanswered,
         Leader::Exited => true,
@@ -708,52 +718,90 @@ fn reaped(child: &mut Child, until: Instant) -> Option<ExitStatus> {
 /// How a probe's read of the tool's output ended. Only a closed read is
 /// a version.
 #[derive(Debug, PartialEq, Eq)]
-enum Answer {
-    /// Every holder closed the pipe: what it carried, to the cap.
-    Closed(Vec<u8>),
+enum Answer<T = Vec<u8>> {
+    /// Every holder closed the pipe: what the reader collected from it.
+    Closed(T),
     /// The deadline passed with the pipe still open, or a read failed.
     Expired,
 }
 
 /// How `pipe` ended by `deadline`, read on a thread of its own so the
 /// wait keeps its bound.
-fn drained<P>(pipe: Option<P>, deadline: Instant) -> Receiver<Answer>
+fn drained<P, T>(
+    pipe: Option<P>,
+    deadline: Instant,
+    read: fn(P, Instant) -> Answer<T>,
+) -> Receiver<Answer<T>>
 where
     P: Read + AsFd + Send + 'static,
+    T: Send + 'static,
 {
     let (sender, received) = channel();
     std::thread::spawn(move || {
-        let answer = pipe.map_or(Answer::Expired, |pipe| kept(pipe, deadline));
+        let answer = pipe.map_or(Answer::Expired, |pipe| read(pipe, deadline));
         sender.send(answer).ok();
     });
     received
 }
 
-/// Read `pipe` until its end or `deadline`, keeping the first
-/// [`READ_CAP`] bytes and discarding the rest, so a long answer is never
-/// ended by its pipe and one without end costs no more than the cap. A
-/// read waits only on what poll finds ready, so a pipe that a descendant
-/// outside the group holds open ends the read at the deadline, expired,
-/// and a close first seen at or past the deadline is expired too
-/// ([`before`]).
-fn kept(mut pipe: impl Read + AsFd, deadline: Instant) -> Answer {
-    let mut bytes = Vec::new();
+/// Read `pipe` until its end or `deadline`, feeding each chunk to `on_chunk`
+/// with bounded memory. A read waits only on what poll finds ready, so a pipe
+/// that a descendant outside the group holds open ends the read at the
+/// deadline, expired, and a close first seen at or past the deadline is
+/// expired too ([`before`]).
+fn read_pipe<S>(
+    mut pipe: impl Read + AsFd,
+    deadline: Instant,
+    mut state: S,
+    mut on_chunk: impl FnMut(&mut S, &[u8]),
+) -> Answer<S> {
     let mut chunk = [0; READ_CAP];
     let ended = before(deadline, |left| {
         if !ready(&pipe, PollFlags::IN, left).unwrap_or(false) {
             return None;
         }
         match pipe.read(&mut chunk) {
-            Ok(0) => Some(Answer::Closed(std::mem::take(&mut bytes))),
+            Ok(0) => Some(Answer::Closed(())),
             Err(_) => Some(Answer::Expired),
             Ok(read) => {
-                let room = READ_CAP - bytes.len();
-                bytes.extend_from_slice(&chunk[..read.min(room)]);
+                on_chunk(&mut state, &chunk[..read]);
                 None
             }
         }
     });
-    ended.unwrap_or(Answer::Expired)
+    match ended {
+        Some(Answer::Closed(())) => Answer::Closed(state),
+        Some(Answer::Expired) | None => Answer::Expired,
+    }
+}
+
+fn append_capped(bytes: &mut Vec<u8>, chunk: &[u8]) {
+    let room = READ_CAP - bytes.len();
+    bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+}
+
+/// Read `pipe` until its end or `deadline`, keeping the first [`READ_CAP`]
+/// bytes and discarding the rest.
+fn kept(pipe: impl Read + AsFd, deadline: Instant) -> Answer {
+    read_pipe(pipe, deadline, Vec::new(), append_capped)
+}
+
+/// Read a probe's stdout pipe until its end or `deadline`, keeping the first
+/// [`READ_CAP`] bytes for display while streaming every raw byte through
+/// [`ObservedVersionReader`] so doctor reads the exact same token as the
+/// drivers regardless of output length (#1240).
+fn kept_stdout(pipe: impl Read + AsFd, deadline: Instant) -> Answer<StdoutCapture> {
+    let state = (Vec::new(), ObservedVersionReader::new());
+    match read_pipe(pipe, deadline, state, |state, chunk| {
+        append_capped(&mut state.0, chunk);
+        state.1.push(chunk);
+    }) {
+        Answer::Closed((head, reader)) => Answer::Closed(StdoutCapture {
+            head,
+            token: reader.finish(),
+        }),
+        Answer::Expired => Answer::Expired,
+    }
 }
 
 /// What the wait saw of the probe's leader by its deadline.

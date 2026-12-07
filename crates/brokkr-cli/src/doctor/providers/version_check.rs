@@ -37,6 +37,12 @@ pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) ->
     assess_versions(token, &measured)
 }
 
+/// Whether `adapter` declares at least one measured MCP shape whose version
+/// doctor compares.
+pub(super) fn has_measured_versions(adapter: &Adapter) -> bool {
+    !measured_versions(adapter).is_empty()
+}
+
 /// Distinct `measured_on.version` values of `adapter`'s declared MCP shapes,
 /// in deterministic `BTreeSet` order. Empty for `Legacy`, `Inapplicable`, or
 /// declared adapters with no shapes.

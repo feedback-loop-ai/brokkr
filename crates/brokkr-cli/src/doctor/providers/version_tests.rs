@@ -337,35 +337,11 @@ fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
     ];
 
     for (name, raw, expected_template, expected_healthy) in cases {
-        let payload = dir.path().join(format!("{name}.bin"));
-        std::fs::write(&payload, raw).unwrap();
-        let bin = stage_fake_binary(
-            dir.path(),
-            name,
-            &format!("#!/bin/sh\ncat '{}'\n", payload.display()),
-        );
-        let observed = dsh_provider_line_with(
-            &dsh,
-            invocation_version,
-            || {
-                Ok(DshSelection {
-                    executable: bin.display().to_string(),
-                    admission: Err(DshUnprepared::Unlocated {
-                        invocation: DshInvocation::of(&bin),
-                        cause: brokkr_drivers::adapters::CompositeError::Config(
-                            "no dsh home".into(),
-                        ),
-                    }),
-                })
-            },
-            |_| panic!("unlocated skips composite producer"),
-        );
-        let version = observed.version.as_ref().expect("dsh answered");
-        let mut report = Report::empty();
-        emit_answered(&mut report, &dsh, version, &dsh_serves, &observed);
-        assert_eq!(report.healthy, expected_healthy, "{name}");
+        let (row, healthy, presence, _) = run_real_fake_dsh(dir.path(), name, raw);
+        assert_eq!(presence, Presence::Available, "{name}");
+        assert_eq!(healthy, expected_healthy, "{name}");
         assert_eq!(
-            report.render(),
+            row,
             expected_template.replace("{SERVES}", &dsh_serves),
             "{name}"
         );
@@ -791,6 +767,224 @@ fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
             "MISSING  dsh: 1.0.0 · {dsh_serves} · {DSH_WARN_SUFFIX} · \
  observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
  (different major version is not compatible)"
+        )
+    );
+}
+
+fn run_real_fake_dsh(
+    dir: &Path,
+    name: &str,
+    raw: &[u8],
+) -> (String, bool, Presence, std::path::PathBuf) {
+    let dsh = shipped_adapter("dsh");
+    let dsh_serves = serves(&dsh);
+    let payload = dir.join(format!("{name}.bin"));
+    std::fs::write(&payload, raw).unwrap();
+    let bin = stage_fake_binary(
+        dir,
+        name,
+        &format!("#!/bin/sh\ncat '{}'\n", payload.display()),
+    );
+    let observed = dsh_provider_line_with(
+        &dsh,
+        invocation_version,
+        || {
+            Ok(DshSelection {
+                executable: bin.display().to_string(),
+                admission: Err(DshUnprepared::Unlocated {
+                    invocation: DshInvocation::of(&bin),
+                    cause: brokkr_drivers::adapters::CompositeError::Config("no dsh home".into()),
+                }),
+            })
+        },
+        |_| unreachable!("unlocated home skips composite"),
+    );
+    let mut report = Report::empty();
+    let presence = match &observed.version {
+        Some(version) => {
+            emit_answered(&mut report, &dsh, version, &dsh_serves, &observed);
+            Presence::Available
+        }
+        None => {
+            report_not_found(&mut report, &dsh, observed, &dsh_serves);
+            Presence::Unavailable
+        }
+    };
+    (report.render(), report.healthy, presence, bin)
+}
+
+#[test]
+fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
+    let codex_serves =
+        "serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
+
+    // Valid UTF-8 multibyte character split across byte 4096 still yields token 9.0.0 -> MISSING.
+    let mut split_utf8 = b"9.0.0 (Claude Code)\n".to_vec();
+    split_utf8.extend(std::iter::repeat_n(b'a', 4075));
+    split_utf8.extend_from_slice("é".as_bytes());
+    let (row, healthy, presence) =
+        run_real_fake_binary("claude", dir.path(), "claude-split-utf8", &split_utf8);
+    assert!(!healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "MISSING  claude: 9.0.0 (Claude Code) · {claude_serves} · observed 9.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 (different major version is not compatible)"
+        )
+    );
+
+    // >4096 bytes of leading banner text before 9.0.0 -> MISSING.
+    let long_banner = format!("{} 9.0.0\n", "a".repeat(4096));
+    let (row, healthy, _) = run_real_fake_binary(
+        "codex",
+        dir.path(),
+        "codex-long-banner",
+        long_banner.as_bytes(),
+    );
+    assert!(!healthy);
+    assert_eq!(
+        row,
+        format!(
+            "MISSING  codex: {} · {codex_serves} · observed 9.0.0 differs from measured 0.164.0 (different major version is not compatible)",
+            "a".repeat(4096)
+        )
+    );
+
+    // >4096 blank lines before 9.0.0 -> MISSING (display falls back to token on provider row).
+    let long_blanks = format!("{}9.0.0\n", "\n".repeat(4096));
+    let (row, healthy, _) = run_real_fake_binary(
+        "claude",
+        dir.path(),
+        "claude-long-blanks",
+        long_blanks.as_bytes(),
+    );
+    assert!(!healthy);
+    assert_eq!(
+        row,
+        format!(
+            "MISSING  claude: 9.0.0 · {claude_serves} · observed 9.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 (different major version is not compatible)"
+        )
+    );
+
+    // Token straddling byte 4096 (`0.164.0-beta`) is not truncated to measured `0.164.0`.
+    let straddling = format!("{} 0.164.0-beta\n", "a".repeat(4088));
+    let (row, healthy, _) =
+        run_real_fake_binary("codex", dir.path(), "codex-straddle", straddling.as_bytes());
+    assert!(healthy);
+    assert_eq!(
+        row,
+        format!(
+            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured 0.164.0 (same major, compatible)",
+            "a".repeat(4088)
+        )
+    );
+
+    // Invalid UTF-8 past byte 4096 rejects the whole answer -> F2 warn (not silent ok).
+    let mut late_bad = b"0.164.0\n".to_vec();
+    late_bad.extend(std::iter::repeat_n(b'a', 4088));
+    late_bad.push(0xff);
+    let (row, healthy, _) = run_real_fake_binary("codex", dir.path(), "codex-late-bad", &late_bad);
+    assert!(healthy);
+    assert_eq!(
+        row,
+        format!(
+            "warn     codex: 0.164.0 · {codex_serves} · no version could be read from the binary's answer"
+        )
+    );
+
+    // Same uncapped streaming holds for dsh through invocation_version.
+    let dsh_serves = serves(&shipped_adapter("dsh"));
+    let (row, healthy, presence, _) =
+        run_real_fake_dsh(dir.path(), "dsh-long-blanks", long_blanks.as_bytes());
+    assert!(!healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "MISSING  dsh: 9.0.0 · {dsh_serves} · composite unreadable: the DSH layout is unreadable: no dsh home (no declared wrapper_digest) · observed 9.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)"
+        )
+    );
+}
+
+#[test]
+fn blank_first_line_does_not_alter_non_provider_or_no_shape_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("blank-ver.bin");
+    std::fs::write(&payload, b"\n0.11.0\n").unwrap();
+    let bin = stage_fake_binary(
+        dir.path(),
+        "blank-tool",
+        &format!("#!/bin/sh\ncat '{}'\n", payload.display()),
+    );
+    // Non-provider rows (git, python3, boundary/bwrap floor) read Probed::version(),
+    // which keeps safe_line's empty first line byte for byte unchanged.
+    assert_eq!(
+        tool_probed(&bin.display().to_string()).version(),
+        Some(String::new())
+    );
+
+    // A provider whose adapter declares no shapes (Inapplicable) keeps printed no version.
+    let mut exec = shipped_adapter("exec");
+    exec.binary = bin.display().to_string();
+    let (row, healthy, presence) = run_provider(&exec, tool_probed, no_composite);
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     exec: binary '{}' found at '{}', and its version probe printed no version · {}",
+            bin.display(),
+            bin.display(),
+            serves(&exec)
+        )
+    );
+}
+
+#[test]
+fn silent_and_blank_tokenless_answers_are_classified_consistently() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
+    let dsh_serves = serves(&shipped_adapter("dsh"));
+
+    // Blank first line + non-empty tokenless second line -> F2 warn with no empty display slot.
+    let (row, healthy, presence) = run_real_fake_binary(
+        "claude",
+        dir.path(),
+        "claude-blank-tokenless",
+        b"\nno-version-here\n",
+    );
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     claude: {claude_serves} · no version could be read from the binary's answer"
+        )
+    );
+
+    // Same blank-first-line tokenless answer on dsh -> F2 warn with no empty display slot.
+    let (row, healthy, presence, _) =
+        run_real_fake_dsh(dir.path(), "dsh-blank-tokenless", b"\nno-version-here\n");
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     dsh: {dsh_serves} · composite unreadable: the DSH layout is unreadable: no dsh home (no declared wrapper_digest) · no version could be read from the binary's answer"
+        )
+    );
+
+    // Truly silent dsh (0 bytes stdout) -> invocation_version returns None (not an empty display slot).
+    let (row, healthy, presence, silent_bin) = run_real_fake_dsh(dir.path(), "dsh-silent", b"");
+    assert!(healthy);
+    assert_eq!(presence, Presence::Unavailable);
+    assert_eq!(
+        row,
+        format!(
+            "warn     dsh: binary '{}' not found — seats resolving to this provider will fail to spawn · {dsh_serves}",
+            silent_bin.display()
         )
     );
 }

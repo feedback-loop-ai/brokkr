@@ -868,7 +868,7 @@ fn an_esrch_first_asked_past_the_settle_is_not_gone() {
 /// What the spawned `child` answered by `deadline`, as [`settled_with`]
 /// reads it: its output, only where it answered.
 fn settled(child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<Vec<u8>> {
-    settled_with(child, deadline, call, Some).answer()
+    settled_with(child, deadline, call, |out| Some(out.head)).answer()
 }
 
 /// K2 of #1137: a leader the probe cannot wait for (ECHILD) left no
@@ -1289,4 +1289,35 @@ fn a_failed_tools_error_says_nothing_unless_its_pipe_closed() {
     assert_eq!(answered(None), "");
     let closed = Answer::Closed(b"first\nsecond".to_vec());
     assert_eq!(answered(Some(closed)), "first");
+}
+
+/// #1240: `kept_stdout` streams the version token past `READ_CAP` while capping
+/// retained display bytes and returns `Expired` on an unreadable pipe.
+#[test]
+fn kept_stdout_streams_past_read_cap_and_expires_on_unreadable_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("long.bin");
+    let raw = format!("{} 9.0.0\n", "a".repeat(READ_CAP));
+    std::fs::write(&payload, &raw).unwrap();
+    let mut reader = Command::new("/bin/cat")
+        .arg(&payload)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = reader.stdout.take().unwrap();
+    let answer = kept_stdout(pipe, Instant::now() + PATIENCE);
+    assert!(reaped(&mut reader, Instant::now() + PATIENCE).is_some());
+    assert_eq!(
+        answer,
+        Answer::Closed(StdoutCapture {
+            head: vec![b'a'; READ_CAP],
+            token: Some("9.0.0".to_string()),
+        })
+    );
+
+    let unreadable = std::fs::File::open(dir.path()).unwrap();
+    assert_eq!(
+        kept_stdout(unreadable, Instant::now() + PATIENCE),
+        Answer::Expired
+    );
 }

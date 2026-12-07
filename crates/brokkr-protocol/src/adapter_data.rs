@@ -38,7 +38,8 @@ pub use route_credential::{
 pub use serving_shape::ServingShape;
 pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
 pub use version::{
-    compare_harness_version, parse_observed_version, recordable_version, VersionCompatibility,
+    compare_harness_version, parse_observed_version, recordable_version, ObservedVersionReader,
+    VersionCompatibility,
 };
 
 /// The site standings measured for an `agy` rejoin through the driver, each

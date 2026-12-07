@@ -2,7 +2,8 @@
 //! comparison (#1240).
 
 use super::{
-    compare_harness_version, parse_observed_version, recordable_version, VersionCompatibility,
+    compare_harness_version, parse_observed_version, recordable_version, ObservedVersionReader,
+    VersionCompatibility,
 };
 
 #[test]
@@ -175,4 +176,72 @@ fn measured_side_over_80_bytes_still_compares_while_observed_keeps_80_byte_bound
         compare_harness_version(&long_measured_other_major, "1.0.0"),
         VersionCompatibility::CannotCompare
     );
+}
+
+#[test]
+fn streaming_reader_matches_parse_observed_version_across_chunk_boundaries() {
+    let long_prefix_banner = format!("{} 9.0.0\n", "a".repeat(4096));
+    let long_blank_lines = format!("{}9.0.0\n", "\n".repeat(4096));
+    let straddling_token = format!("{} 0.164.0-beta\n", "a".repeat(4088));
+    let mut split_multibyte = b"9.0.0 (Claude Code)\n".to_vec();
+    split_multibyte.extend(std::iter::repeat_n(b'a', 4075));
+    split_multibyte.extend_from_slice("é".as_bytes());
+    let mut late_invalid_utf8 = b"0.164.0\n".to_vec();
+    late_invalid_utf8.extend(std::iter::repeat_n(b'a', 4088));
+    late_invalid_utf8.push(0xff);
+    let mut three_byte_split = b"codex-cli 0.164.0\n".to_vec();
+    three_byte_split.extend_from_slice("€".as_bytes());
+    let trailing_incomplete_utf8 = b"1.2.3\n\xc3".to_vec();
+    let invalid_continuation_after_carry = b"1.2.3\n\xc3 ".to_vec();
+    let overlong_then_valid = format!("{} 2.3.4\n", "9".repeat(81));
+    let cr_and_spaces = b"\r\n  \t foo\r9.0.0  \nignored 1.0.0\n".to_vec();
+    let first_line_tokenless = b"  \r\n  banner-only \n9.0.0\n".to_vec();
+    let utf8_whitespace_lead = " \u{00a0}\n\u{feff} 3.4.5\n".as_bytes().to_vec();
+
+    let inputs: &[(&[u8], Option<&str>)] = &[
+        (b"", None),
+        (b"1.2.3", Some("1.2.3")),
+        (b"2.1.251 (Claude Code)\n", Some("2.1.251")),
+        (b"codex-cli\t0.164.0\n", Some("0.164.0")),
+        (b"\n9.0.0\n", Some("9.0.0")),
+        (long_prefix_banner.as_bytes(), Some("9.0.0")),
+        (long_blank_lines.as_bytes(), Some("9.0.0")),
+        (straddling_token.as_bytes(), Some("0.164.0-beta")),
+        (&split_multibyte, Some("9.0.0")),
+        (&late_invalid_utf8, None),
+        (&three_byte_split, Some("0.164.0")),
+        (&trailing_incomplete_utf8, None),
+        (&invalid_continuation_after_carry, None),
+        (overlong_then_valid.as_bytes(), Some("2.3.4")),
+        (&cr_and_spaces, Some("9.0.0")),
+        (&first_line_tokenless, None),
+        (&utf8_whitespace_lead, Some("3.4.5")),
+        (b"\xef\xbb\xbf9.0.0\n", None),
+        (b"2.1.\x07316\n", None),
+    ];
+
+    for &(raw, expected) in inputs {
+        let expected = expected.map(str::to_string);
+        assert_eq!(parse_observed_version(raw), expected, "whole: {raw:?}");
+        for step in [1usize, 2, 3, 7, 4096] {
+            let mut reader = ObservedVersionReader::new();
+            reader.push(b"");
+            for chunk in raw.chunks(step) {
+                reader.push(chunk);
+            }
+            reader.push(b"");
+            assert_eq!(
+                reader.finish(),
+                expected,
+                "chunk step={step} for raw len={}",
+                raw.len()
+            );
+        }
+    }
+
+    // Pushing further bytes after an invalid UTF-8 chunk stays invalid.
+    let mut reader = ObservedVersionReader::new();
+    reader.push(b"1.0.0 \xff");
+    reader.push(b"2.0.0\n");
+    assert_eq!(reader.finish(), None);
 }
