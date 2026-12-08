@@ -7,8 +7,6 @@
 //! the seats `seat_costs` gives ([`row::costs`](crate::seat::row::costs)).
 
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -21,6 +19,8 @@ mod model_fold;
 
 pub(crate) use attempts::AttemptState;
 pub(crate) use model_fold::ModelFold;
+#[cfg(test)]
+use tests::TestCounter;
 
 use crate::seat::meter::is_finishing_step;
 use crate::seat::{enforce_cache_write_tiers, reported_cost};
@@ -144,40 +144,6 @@ impl Usage {
         }
     }
 }
-
-/// Pure per-instance test counter (no globals or thread-locals; decision 0071 ruling 1)
-/// ignored by equality and serialization.
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub(super) struct TestCounter(AtomicUsize);
-
-#[cfg(test)]
-impl TestCounter {
-    pub(super) fn inc(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(super) fn get(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-#[cfg(test)]
-impl Clone for TestCounter {
-    fn clone(&self) -> Self {
-        Self(AtomicUsize::new(self.get()))
-    }
-}
-
-#[cfg(test)]
-impl PartialEq for TestCounter {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-#[cfg(test)]
-impl Eq for TestCounter {}
 
 /// A cost, the same by its bits alone: a result reporting -0.0 where an
 /// effect's records priced nothing replaces the 0.0 it equals as a float,

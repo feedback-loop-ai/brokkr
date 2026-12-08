@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::envelope_builder;
 use serde_json::{json, Map};
@@ -5,6 +7,35 @@ use serde_json::{json, Map};
 #[path = "../../../../../tests/support/seat_journal.rs"]
 mod seat_journal;
 use seat_journal::{boxed_seat, event};
+
+/// Pure per-instance test counter (no globals or thread-locals; decision 0071 ruling 1)
+/// ignored by equality and serialization.
+#[derive(Debug, Default)]
+pub(in crate::seat) struct TestCounter(AtomicUsize);
+
+impl TestCounter {
+    pub(super) fn inc(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Clone for TestCounter {
+    fn clone(&self) -> Self {
+        Self(AtomicUsize::new(self.get()))
+    }
+}
+
+impl PartialEq for TestCounter {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for TestCounter {}
 
 /// The report as `brokkr stats costs` prints it: these tests pin the bytes.
 fn seat_costs(events: &[EventEnvelope]) -> (Map<String, Value>, f64) {

@@ -2,7 +2,6 @@
 //! only rebuild one path, including when a finish arrives out of key order.
 //! A request's row can keep the earlier root while its effect continues.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -48,11 +47,11 @@ impl Node {
             return Self::new(entry, [None, None]);
         };
         let mut children = node.children.clone();
-        let side = match entry.site.cmp(&node.entry.site) {
-            Ordering::Less => 0,
-            Ordering::Equal => return Self::new(entry, children),
-            Ordering::Greater => 1,
-        };
+        let ordering = entry.site.cmp(&node.entry.site);
+        if ordering.is_eq() {
+            return Self::new(entry, children);
+        }
+        let side = usize::from(ordering.is_gt());
         children[side] = Some(Self::set(
             &children[side],
             entry,
