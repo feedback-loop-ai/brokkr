@@ -601,8 +601,8 @@ fn claude_web_cell(library: &Library, claude: &Adapter) -> String {
         .collect();
     format!(
         "Off unless the realm grants it: each of {} that a seat does not hold is denied by name \
-         in its command ([native powers](#native-powers)), which is composition, not a live \
-         measurement. \
+         in its command ([native powers](#native-powers); recorded evidence scope in \
+         [notes on native powers](#notes-on-native-powers)). \
          An agent asks for one under `capabilities`, as {} does. An agent that lists no tools and \
          declares no hands, as {} do, runs unboxed with no tool list, so Claude Code's other \
          default tools and the operator's MCP servers reach it \

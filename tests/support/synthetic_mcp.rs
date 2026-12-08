@@ -31,16 +31,30 @@ pub(crate) fn facts(adapter: &Value) -> Value {
     let unprobed = json!({"unmeasured": "synthetic fixture: not probed"});
     let measured = json!({"measured": "synthetic fixture plumbing, not U0"});
     let on = json!({"harness": harness, "binary": adapter["binary"], "version": "synthetic", "host": host});
-    let shapes: Vec<Value> = ["cold", "replacement"]
+    let shape_row = |invocation: Value, hands: &str| {
+        json!({"invocation": invocation, "hands": hands, "measured_on": on,
+               "ambient": measured, "native_write": unprobed, "store_read": unprobed,
+               "process_read": unprobed})
+    };
+    let mut shapes: Vec<Value> = ["cold", "replacement"]
         .into_iter()
         .flat_map(|invocation| hands.map(|(hands, held)| held.then_some((invocation, hands))))
         .flatten()
-        .map(|(invocation, hands)| {
-            json!({"invocation": invocation, "hands": hands, "measured_on": on,
-                   "ambient": measured, "native_write": unprobed, "store_read": unprobed,
-                   "process_read": unprobed})
-        })
+        .map(|(invocation, hands)| shape_row(json!(invocation), hands))
         .collect();
+    if let Some(resume) = adapter.get("resume").and_then(Value::as_object) {
+        for (name, entry) in resume {
+            if entry.get("status").and_then(Value::as_str) != Some("supported") {
+                continue;
+            }
+            let Some(resume_hands) = entry.get("hands").and_then(Value::as_str) else {
+                continue;
+            };
+            if hands.iter().any(|(h, held)| *h == resume_hands && *held) {
+                shapes.push(shape_row(json!({"resume": name}), resume_hands));
+            }
+        }
+    }
     json!({"carriage": measured, "shapes": shapes})
 }
 
