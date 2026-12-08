@@ -1,0 +1,607 @@
+//! Native `dsh 0.2.2-rc.5` `--json --session-id` resume standing binding,
+//! qualification, and cross-visit engine-home ownership validation
+//! (proposed decision 0056 addendum of 2026-12-08).
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::adapter_data::{dsh_route, DshRejoinStanding, DshStreamMode};
+use crate::native_controls::SealedBoundary;
+use crate::transcript::DshHome;
+
+use super::resume_gate::{resume_assessment, resume_gate, ResumeGate};
+use super::{
+    dsh_hands, dsh_session_file_for, dsh_session_last_seq_reading, mcp, originating_boundary,
+    originating_harness_version, originating_wrapper_digest, plain_dsh_session_id,
+    recordable_digest, DshComposite, DSH_LOCATOR_LIMIT, DSH_SESSION_FILE_LIMIT, DSH_TRANSCRIPT,
+    DSH_TRANSCRIPT_V4,
+};
+
+/// The listed DSH rejoin standing matching the `(boundary, hands)` markers
+/// carried in `input`, or `None` when either marker is absent or the pair
+/// is unlisted.
+pub(super) fn dsh_rejoin_standing(input: &Value) -> Option<DshRejoinStanding> {
+    let boundary = input.get("boundary").and_then(Value::as_str)?;
+    let hands = input.get("hands").and_then(Value::as_str)?;
+    DshRejoinStanding::parse(boundary, hands)
+}
+
+/// Which stored transcript file a DSH stream mode censuses and validates:
+/// `session.v4.jsonl` for native `0.2.2-rc.1`, `session.v3.jsonl` for the
+/// legacy `0.1.5-rc.1` plugin route.
+pub(super) const fn stream_transcript_name(mode: Option<DshStreamMode>) -> &'static str {
+    match mode {
+        Some(DshStreamMode::NativeJson(_)) => DSH_TRANSCRIPT_V4,
+        Some(DshStreamMode::LegacyPlugin) | None => DSH_TRANSCRIPT,
+    }
+}
+
+/// Whether the concrete boxed-hands presence and sealed boundary match
+/// `standing`.
+fn standing_matches(
+    standing: DshRejoinStanding,
+    has_boxed_hands: bool,
+    sealed_stands: Option<SealedBoundary>,
+) -> bool {
+    match standing {
+        DshRejoinStanding::HeadlessBoxedNamespace => {
+            has_boxed_hands && sealed_stands == Some(SealedBoundary::Namespace)
+        }
+        DshRejoinStanding::HeadlessWork => !has_boxed_hands,
+    }
+}
+
+const MEASURED_DASHSCOPE: &[u8] = include_bytes!("route_overlay/dashscope.yml");
+
+/// Whether the seat's route is live-measured for native `0.2.2-rc.5` resume
+/// under `standing` (`docs/evidence/adapters/dsh-resume-0-2-2.md`):
+/// - `HeadlessBoxedNamespace`: `deepseek-official` only.
+/// - `HeadlessWork`: `deepseek-official` and `dashscope`.
+///
+/// Unmeasured routes (`meta`, `meta-contributor`, `spark-glm`, `spark`, or an
+/// unnamed `--patch` overlay without a pinned model) decline fail-closed.
+fn native_route_refusal(
+    standing: DshRejoinStanding,
+    model: Option<&str>,
+    route_overlay: Option<&[u8]>,
+) -> Option<&'static str> {
+    let route = model.map_or("deepseek-official", dsh_route);
+    match (standing, route) {
+        (_, "deepseek-official") => route_overlay.is_some().then_some("unverified-harness"),
+        (DshRejoinStanding::HeadlessWork, "dashscope") => (model != Some("dashscope/qwen4-max")
+            || route_overlay != Some(MEASURED_DASHSCOPE))
+        .then_some("unverified-harness"),
+        _ => Some("restrictions-unavailable"),
+    }
+}
+
+/// Evaluate the fail-closed pre-version resume gate for a DSH launch, BEFORE
+/// any `dsh --version` probe runs for resume planning (unboxed or boxed).
+pub(super) fn pre_version_gate(
+    input: &Value,
+    isolation: mcp::DshIsolation,
+    has_boxed_hands: bool,
+) -> (Option<DshRejoinStanding>, ResumeGate) {
+    if resume_assessment(input).is_none() {
+        return (None, ResumeGate::Disabled("unsupported-resume"));
+    }
+    let Some(standing) = dsh_rejoin_standing(input) else {
+        return (None, ResumeGate::Disabled("restrictions-unavailable"));
+    };
+    let sealed_stands = mcp::Edge::new(input)
+        .sealed()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|sealed| sealed.dialect.stands);
+    if !standing_matches(standing, has_boxed_hands, sealed_stands) {
+        return (
+            Some(standing),
+            ResumeGate::Disabled("restrictions-unavailable"),
+        );
+    }
+    let gate = isolation.gate(standing, resume_gate(input, standing.shape()));
+    (Some(standing), gate)
+}
+
+/// The outcome of qualifying a DSH launch's harness identity and stream mode.
+pub(super) struct QualifiedLaunch {
+    pub(super) mode: Option<DshStreamMode>,
+    pub(super) observed: Option<String>,
+    pub(super) wrapper_digest: Option<String>,
+    pub(super) refusal: Option<&'static str>,
+}
+
+/// Context for qualifying a DSH launch once its pre-version gate is settled.
+pub(super) struct QualifyContext<'a> {
+    pub(super) bin: &'a str,
+    pub(super) home: &'a Path,
+    pub(super) session: Option<&'a str>,
+    pub(super) input: &'a Value,
+    pub(super) isolation: mcp::DshIsolation,
+    pub(super) selection: &'a dsh_hands::Selection,
+    pub(super) model: Option<&'a str>,
+    pub(super) route_overlay: Option<&'a [u8]>,
+}
+
+/// Qualify the launch's harness version and choose between `LegacyPlugin`
+/// (declared `identity.wrapper_digest`) and `NativeJson` (absent
+/// `identity.wrapper_digest` under `DshIsolation::Engine` only).
+pub(super) fn qualify_launch(
+    ctx: &QualifyContext<'_>,
+    standing: Option<DshRejoinStanding>,
+    gate: &ResumeGate,
+    composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
+) -> QualifiedLaunch {
+    match gate {
+        ResumeGate::Disabled(reason) => QualifiedLaunch {
+            mode: None,
+            observed: None,
+            wrapper_digest: None,
+            refusal: ctx.session.map(|_| *reason),
+        },
+        ResumeGate::Enabled { applies_to } => {
+            let Some(standing) = standing else {
+                return declined_unverified(ctx.session, None);
+            };
+            let raw_digest = ctx.input.pointer(&format!(
+                "/resume_context/assessment/{}/identity/wrapper_digest",
+                standing.shape()
+            ));
+            if let Some(raw) = raw_digest.filter(|value| !value.is_null()) {
+                qualify_legacy(ctx, applies_to, raw, composite)
+            } else {
+                qualify_native(ctx, standing, applies_to)
+            }
+        }
+    }
+}
+
+fn declined_with(
+    session: Option<&str>,
+    reason: &'static str,
+    observed: Option<String>,
+) -> QualifiedLaunch {
+    QualifiedLaunch {
+        mode: None,
+        observed,
+        wrapper_digest: None,
+        refusal: session.map(|_| reason),
+    }
+}
+
+fn declined_unverified(session: Option<&str>, observed: Option<String>) -> QualifiedLaunch {
+    declined_with(session, "unverified-harness", observed)
+}
+
+fn qualify_legacy(
+    ctx: &QualifyContext<'_>,
+    applies_to: &str,
+    raw_digest: &Value,
+    composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
+) -> QualifiedLaunch {
+    let Some(declared) = raw_digest.as_str().filter(|value| recordable_digest(value)) else {
+        return declined_unverified(ctx.session, None);
+    };
+    let Some(version) = ctx.selection.resume_version(ctx.bin) else {
+        return declined_unverified(ctx.session, None);
+    };
+    let observed = Some(version.clone());
+    let mut digest = None;
+    let mut qualified = false;
+    if version == applies_to {
+        if let Ok(value) = composite(ctx.home) {
+            if value.canonical() == declared {
+                digest = Some(value.canonical().to_string());
+                qualified = true;
+            }
+        }
+    }
+    if qualified && ctx.session.is_some() {
+        qualified = originating_harness_version(ctx.input) == observed.as_deref()
+            && originating_wrapper_digest(ctx.input) == digest.as_deref();
+    }
+    QualifiedLaunch {
+        mode: qualified.then_some(DshStreamMode::LegacyPlugin),
+        observed,
+        wrapper_digest: digest,
+        refusal: (!qualified && ctx.session.is_some()).then_some("unverified-harness"),
+    }
+}
+
+fn qualify_native(
+    ctx: &QualifyContext<'_>,
+    standing: DshRejoinStanding,
+    applies_to: &str,
+) -> QualifiedLaunch {
+    // NativeJson is admitted ONLY under a fresh empty engine-only DSH_HOME,
+    // never under an operator home that could carry unmeasured plugins.
+    if !matches!(ctx.isolation, mcp::DshIsolation::Engine { .. }) {
+        return declined_unverified(ctx.session, None);
+    }
+    if let Some(reason) = native_route_refusal(standing, ctx.model, ctx.route_overlay) {
+        return declined_with(ctx.session, reason, None);
+    }
+    if ctx.session.is_some() && originating_boundary(ctx.input) != Some(standing.resume_boundary())
+    {
+        return declined_with(ctx.session, "restrictions-unavailable", None);
+    }
+    let Some(version) = ctx.selection.resume_version(ctx.bin) else {
+        return declined_unverified(ctx.session, None);
+    };
+    let observed = Some(version.clone());
+    let mut qualified = version == applies_to;
+    if qualified && ctx.session.is_some() {
+        let no_originating_digest = ctx
+            .input
+            .pointer("/resume_context/originating_wrapper_digest")
+            .is_none_or(Value::is_null);
+        qualified =
+            originating_harness_version(ctx.input) == observed.as_deref() && no_originating_digest;
+    }
+    QualifiedLaunch {
+        mode: qualified.then_some(DshStreamMode::NativeJson(standing)),
+        observed,
+        wrapper_digest: None,
+        refusal: (!qualified && ctx.session.is_some()).then_some("unverified-harness"),
+    }
+}
+
+/// Stable file identity captured on the first admission selection and required
+/// to match on the second selection so a symlink swap or directory replacement
+/// between the two reads always fails closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileIdentity {
+    pub(super) canonical: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    /// Read the sequence from the open file whose inode is checked.
+    pub(super) fn last_seq(&self) -> Option<u64> {
+        let file = std::fs::File::open(&self.canonical).ok()?;
+        let meta = file.metadata().ok()?;
+        if (meta.dev(), meta.ino()) != (self.dev, self.ino) {
+            return None;
+        }
+        dsh_session_last_seq_reading(file, DSH_SESSION_FILE_LIMIT)
+    }
+}
+
+pub(super) fn file_identity(path: &Path) -> Result<FileIdentity, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("dsh driver: the stored session file is not a regular file".into());
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
+    Ok(FileIdentity {
+        canonical,
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+struct ResolvedDshRoot {
+    root: PathBuf,
+    file: FileIdentity,
+}
+
+struct OwnedDshTarget<'a> {
+    locator: &'a str,
+    recorded_home: &'a str,
+}
+
+/// Validated cross-visit engine-home admission result for `NativeJson`.
+#[derive(Debug)]
+pub(super) struct ValidatedEngineRoot {
+    pub(super) recorded_home: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) first_seq: u64,
+    pub(super) file: FileIdentity,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum OwnedDshTargetError {
+    #[error("dsh driver: the offered session id is outside the admitted grammar")]
+    InvalidSessionId,
+    #[error("dsh driver: the owned target carries no provider id")]
+    MissingProviderId,
+    #[error("dsh driver: the owned target names a different root")]
+    DifferentRoot,
+    #[error("dsh driver: the owned target carries no persistence locator")]
+    MissingLocator,
+    #[error("dsh driver: the owned target carries no persistence home")]
+    MissingHome,
+    #[error("dsh driver: the owned target names a different persistence home")]
+    DifferentHome,
+    #[error(
+        "dsh driver: the owned target names a persistence home outside this host's engine homes"
+    )]
+    OutsideEngineHomes,
+    #[error("dsh driver: the recorded persistence home is owned by another user")]
+    OtherOwner,
+    #[error("dsh driver: the recorded persistence home carries a trailing slash")]
+    TrailingSeparator,
+    #[error("dsh driver: the recorded persistence home contains traversal")]
+    NonNormalHome,
+    #[error("dsh driver: {0}")]
+    Home(&'static str),
+    #[error("{0}")]
+    Store(String),
+}
+
+impl OwnedDshTargetError {
+    pub(super) fn refusal(&self) -> &'static str {
+        match self {
+            Self::InvalidSessionId => "invalid-session-id",
+            Self::DifferentHome | Self::OutsideEngineHomes | Self::OtherOwner => "instance-changed",
+            Self::MissingProviderId
+            | Self::DifferentRoot
+            | Self::MissingLocator
+            | Self::MissingHome
+            | Self::TrailingSeparator
+            | Self::NonNormalHome
+            | Self::Home(_)
+            | Self::Store(_) => "unverified-harness",
+        }
+    }
+}
+
+fn parse_owned_dsh_target<'a>(
+    input: &'a Value,
+    id: &str,
+) -> Result<OwnedDshTarget<'a>, OwnedDshTargetError> {
+    use OwnedDshTargetError::*;
+    if !plain_dsh_session_id(id) {
+        return Err(InvalidSessionId);
+    }
+    let provider = input
+        .pointer("/resume_context/owned_target/provider_id")
+        .and_then(Value::as_str)
+        .ok_or(MissingProviderId)?;
+    if provider != id {
+        return Err(DifferentRoot);
+    }
+    let locator = input
+        .pointer("/resume_context/owned_target/persistence_locator")
+        .and_then(Value::as_str)
+        .filter(|locator| !locator.is_empty())
+        .ok_or(MissingLocator)?;
+    let recorded_home = input
+        .pointer("/resume_context/owned_target/persistence_home")
+        .and_then(Value::as_str)
+        .filter(|home| !home.is_empty())
+        .ok_or(MissingHome)?;
+    Ok(OwnedDshTarget {
+        locator,
+        recorded_home,
+    })
+}
+
+fn validate_locator_components(locator: &str) -> Result<&Path, String> {
+    if locator.is_empty() {
+        return Err("dsh driver: the owned target carries no persistence locator".into());
+    }
+    if locator.chars().count() > DSH_LOCATOR_LIMIT {
+        return Err("dsh driver: the owned persistence locator exceeds the admitted bound".into());
+    }
+    let relative = Path::new(locator);
+    if relative.is_absolute() {
+        return Err(
+            "dsh driver: the owned persistence locator is not a bounded relative path".into(),
+        );
+    }
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) if !name.to_string_lossy().contains('\\') => {}
+            _ => {
+                return Err(
+                    "dsh driver: the owned persistence locator is not a bounded, round-tripping \
+                     relative path"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(relative)
+}
+
+fn reject_symlink_segments(canonical_home: &Path, relative: &Path) -> Result<(), String> {
+    let mut cursor = canonical_home.to_path_buf();
+    for component in relative.components() {
+        if let Component::Normal(name) = component {
+            cursor.push(name);
+            let meta = std::fs::symlink_metadata(&cursor).map_err(|_| {
+                "dsh driver: the owned persistence locator does not resolve".to_string()
+            })?;
+            if meta.file_type().is_symlink() {
+                return Err("dsh driver: the owned persistence locator traverses a symlink".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve one owned DSH persistence locator beneath `home`, verifying
+/// canonical containment, rejecting symlink segments inside the home, and
+/// capturing the first selected file's `(canonical, dev, ino)` identity.
+fn resolve_dsh_root_checked(
+    home: &Path,
+    locator: &str,
+    expected: &str,
+    filename: &str,
+) -> Result<ResolvedDshRoot, String> {
+    let relative = validate_locator_components(locator)?;
+    let canonical_home = std::fs::canonicalize(home)
+        .map_err(|_| "dsh driver: the admitted dsh home is unreadable".to_string())?;
+    let resolved = std::fs::canonicalize(canonical_home.join(relative))
+        .map_err(|_| "dsh driver: the owned persistence locator does not resolve".to_string())?;
+    if !resolved.starts_with(&canonical_home) {
+        return Err("dsh driver: the owned persistence locator escapes the dsh home".into());
+    }
+    reject_symlink_segments(&canonical_home, relative)?;
+    if !resolved.is_dir() {
+        return Err("dsh driver: the owned persistence locator is not a directory".into());
+    }
+    let first_file = dsh_session_file_for(&resolved, expected, filename)?;
+    let file = file_identity(&first_file)?;
+    Ok(ResolvedDshRoot {
+        root: resolved,
+        file,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn resolve_dsh_root(
+    home: &Path,
+    locator: &str,
+    expected: &str,
+) -> Result<PathBuf, String> {
+    resolve_dsh_root_checked(home, locator, expected, DSH_TRANSCRIPT)?;
+    Ok(home.join(locator))
+}
+
+fn verify_second_selection(
+    resolved: &ResolvedDshRoot,
+    id: &str,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+) -> Result<u64, OwnedDshTargetError> {
+    use OwnedDshTargetError::Store;
+    let second = select_file(&resolved.root, id).map_err(Store)?;
+    let second_id = file_identity(&second).map_err(Store)?;
+    if second_id != resolved.file {
+        return Err(Store(
+            "dsh driver: the stored session drifted between admission reads".into(),
+        ));
+    }
+    second_id
+        .last_seq()
+        .ok_or_else(|| Store("dsh driver: the stored session sequence is unreadable".into()))
+}
+
+/// Validate a cross-visit retained transcript root owned by a prior
+/// `DshHome::Engine` directory under the current host's `ENGINE_HOMES` base.
+pub(super) fn owned_dsh_root_engine(
+    input: &Value,
+    id: &str,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+) -> Result<ValidatedEngineRoot, OwnedDshTargetError> {
+    let base = DshHome::engine_homes_base();
+    let euid = rustix::process::geteuid().as_raw();
+    owned_dsh_root_engine_with(base.as_deref(), euid, input, id, select_file)
+}
+
+/// Testable seam for [`owned_dsh_root_engine`] with explicit `ENGINE_HOMES`
+/// base and expected effective UID.
+pub(super) fn owned_dsh_root_engine_with(
+    engine_homes_base: Option<&Path>,
+    euid: u32,
+    input: &Value,
+    id: &str,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+) -> Result<ValidatedEngineRoot, OwnedDshTargetError> {
+    let target = parse_owned_dsh_target(input, id)?;
+    let canonical_recorded = validate_engine_home(engine_homes_base, euid, target.recorded_home)?;
+    let resolved =
+        resolve_dsh_root_checked(&canonical_recorded, target.locator, id, DSH_TRANSCRIPT_V4)
+            .map_err(OwnedDshTargetError::Store)?;
+    let first_seq = verify_second_selection(&resolved, id, select_file)?;
+    Ok(ValidatedEngineRoot {
+        recorded_home: canonical_recorded,
+        root: resolved.root,
+        first_seq,
+        file: resolved.file,
+    })
+}
+
+fn validate_engine_home(
+    engine_homes_base: Option<&Path>,
+    euid: u32,
+    recorded_home: &str,
+) -> Result<PathBuf, OwnedDshTargetError> {
+    use OwnedDshTargetError::{
+        Home, NonNormalHome, OtherOwner, OutsideEngineHomes, TrailingSeparator,
+    };
+    if recorded_home.ends_with('/') {
+        return Err(TrailingSeparator);
+    }
+    // Path::components normalizes interior dots and trailing '/.' away.
+    if recorded_home
+        .split('/')
+        .any(|part| matches!(part, "." | ".."))
+    {
+        return Err(NonNormalHome);
+    }
+    let base = engine_homes_base.ok_or(Home("the engine homes base is unset"))?;
+    let canonical_base =
+        std::fs::canonicalize(base).map_err(|_| Home("the engine homes base is unreadable"))?;
+    let recorded = Path::new(recorded_home);
+    let relative = recorded
+        .strip_prefix(base)
+        .or_else(|_| recorded.strip_prefix(&canonical_base))
+        .map_err(|_| OutsideEngineHomes)?;
+    let mut components = relative.components();
+    let (Some(Component::Normal(leaf)), None) = (components.next(), components.next()) else {
+        return Err(OutsideEngineHomes);
+    };
+    if !leaf
+        .to_str()
+        .is_some_and(|name| name.starts_with("engine-home-"))
+    {
+        return Err(Home(
+            "the recorded persistence home does not match the engine-home prefix",
+        ));
+    }
+    let canonical_recorded = canonical_base.join(leaf);
+    let meta = std::fs::symlink_metadata(&canonical_recorded)
+        .map_err(|_| Home("the recorded persistence home is unreadable"))?;
+    if !meta.file_type().is_dir() {
+        return Err(Home(
+            "the recorded persistence home is not a real directory",
+        ));
+    }
+    if meta.uid() != euid {
+        return Err(OtherOwner);
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(Home(
+            "the recorded persistence home is group- or world-writable",
+        ));
+    }
+    Ok(canonical_recorded)
+}
+
+/// Production second-selection helper for `NativeJson` (`session.v4.jsonl`).
+pub(super) fn dsh_session_file_v4(root: &Path, expected: &str) -> Result<PathBuf, String> {
+    dsh_session_file_for(root, expected, DSH_TRANSCRIPT_V4)
+}
+
+/// The offered root resolved beneath the admitted operator home, plus the
+/// sequence boundary a warm fold starts after (legacy `0.1.5-rc.1` plugin
+/// route; task 8.8(d); design D6 and D10).
+pub(super) fn owned_dsh_root(
+    home: &Path,
+    input: &Value,
+    id: &str,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+) -> Result<(PathBuf, u64), OwnedDshTargetError> {
+    use OwnedDshTargetError::{DifferentHome, Home, Store};
+    let target = parse_owned_dsh_target(input, id)?;
+    let canonical_home =
+        std::fs::canonicalize(home).map_err(|_| Home("the admitted dsh home is unreadable"))?;
+    let canonical_recorded = std::fs::canonicalize(target.recorded_home)
+        .map_err(|_| Home("the recorded persistence home is unreadable"))?;
+    if canonical_home != canonical_recorded {
+        return Err(DifferentHome);
+    }
+    let resolved = resolve_dsh_root_checked(&canonical_home, target.locator, id, DSH_TRANSCRIPT)
+        .map_err(Store)?;
+    let boundary = verify_second_selection(&resolved, id, select_file)?;
+    Ok((resolved.root, boundary))
+}
+
+#[cfg(test)]
+mod tests;

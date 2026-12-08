@@ -39,6 +39,18 @@ pub brokkr_protocol::adapter_data::DriverDispatch::Driver::tail: &'a [alloc::str
 pub brokkr_protocol::adapter_data::DriverDispatch::Raw
 impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub enum brokkr_protocol::adapter_data::DshRejoinStanding
+pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessBoxedNamespace
+pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessWork
+impl brokkr_protocol::adapter_data::DshRejoinStanding
+pub const fn brokkr_protocol::adapter_data::DshRejoinStanding::boundary(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::DshRejoinStanding::hands(self) -> &'static str
+pub fn brokkr_protocol::adapter_data::DshRejoinStanding::parse(&str, &str) -> core::option::Option<Self>
+pub const fn brokkr_protocol::adapter_data::DshRejoinStanding::resume_boundary(self) -> brokkr_protocol::adapter_data::ResumeBoundary
+pub const fn brokkr_protocol::adapter_data::DshRejoinStanding::shape(self) -> &'static str
+pub enum brokkr_protocol::adapter_data::DshStreamMode
+pub brokkr_protocol::adapter_data::DshStreamMode::LegacyPlugin
+pub brokkr_protocol::adapter_data::DshStreamMode::NativeJson(brokkr_protocol::adapter_data::DshRejoinStanding)
 pub enum brokkr_protocol::adapter_data::Format
 pub brokkr_protocol::adapter_data::Format::Claude
 pub brokkr_protocol::adapter_data::Format::Codex
@@ -62,6 +74,12 @@ pub brokkr_protocol::adapter_data::NoticeRefusal::NotString
 pub brokkr_protocol::adapter_data::NoticeRefusal::NotString::name: &'static str
 pub brokkr_protocol::adapter_data::NoticeRefusal::UnknownMember
 pub brokkr_protocol::adapter_data::NoticeRefusal::UnknownMember::key: alloc::string::String
+pub enum brokkr_protocol::adapter_data::ResumeBoundary
+pub brokkr_protocol::adapter_data::ResumeBoundary::Bounded(brokkr_core::realms::Boundary)
+pub brokkr_protocol::adapter_data::ResumeBoundary::NoHands
+impl brokkr_protocol::adapter_data::ResumeBoundary
+pub fn brokkr_protocol::adapter_data::ResumeBoundary::from_recorded(&str) -> core::option::Option<Self>
+pub const fn brokkr_protocol::adapter_data::ResumeBoundary::word(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::RouteCredentialDelivery
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::DeclaredNotDelivered(brokkr_protocol::adapter_data::NotDeliveredReason)
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::Delivered
@@ -129,6 +147,7 @@ pub const brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS: [brokkr_protoc
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
+pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
@@ -139,6 +158,7 @@ pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
 pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
 pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
 pub fn brokkr_protocol::adapter_data::parse_observed_version(&[u8]) -> core::option::Option<alloc::string::String>
+pub fn brokkr_protocol::adapter_data::plain_dsh_session_id(&str) -> bool
 pub fn brokkr_protocol::adapter_data::recordable_version(&str) -> bool
 pub fn brokkr_protocol::adapter_data::resume_shape_covers(&[&str], &[&str], core::option::Option<&str>, &str, &str, &str) -> bool
 pub fn brokkr_protocol::adapter_data::route_credential_delivery(core::option::Option<brokkr_protocol::adapter_data::AdapterKind>, core::option::Option<&brokkr_protocol::native_controls::SealedServing>) -> brokkr_protocol::adapter_data::RouteCredentialDelivery
@@ -856,7 +876,7 @@ pub brokkr_protocol::native_controls::Serving::removed: &'a [alloc::string::Stri
 pub brokkr_protocol::native_controls::Serving::serve_options: brokkr_protocol::hands_data::ServeOptions<'a>
 pub brokkr_protocol::native_controls::Serving::session: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::store: core::option::Option<&'a str>
-pub brokkr_protocol::native_controls::Serving::stream: bool
+pub brokkr_protocol::native_controls::Serving::stream: core::option::Option<brokkr_protocol::adapter_data::DshStreamMode>
 pub brokkr_protocol::native_controls::Serving::workdir: &'a str
 pub struct brokkr_protocol::native_controls::ServingRefusal(pub brokkr_protocol::native_controls::FieldFault)
 pub struct brokkr_protocol::native_controls::Site<'a>

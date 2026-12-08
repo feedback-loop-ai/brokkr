@@ -123,12 +123,12 @@ fn the_tail_finds_the_version_four_name_first() {
     let header = b"{\"type\":\"session\",\"id\":\"s\",\"delegationDepth\":0}\n";
     std::fs::write(session.join("session.v4.jsonl"), header).unwrap();
     assert_eq!(
-        find_dsh_transcript(&root).as_deref(),
+        find_dsh_transcript(&root, None).as_deref(),
         Some(&*session.join("session.v4.jsonl"))
     );
     std::fs::write(session.join("session.v3.jsonl"), header).unwrap();
     assert_eq!(
-        find_dsh_transcript(&root).as_deref(),
+        find_dsh_transcript(&root, None).as_deref(),
         Some(&*session.join("session.v4.jsonl"))
     );
 }

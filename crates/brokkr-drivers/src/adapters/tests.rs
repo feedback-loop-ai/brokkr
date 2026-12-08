@@ -1,6 +1,8 @@
 use super::claude_fold::Source::Claude;
+use super::dsh_native::owned_dsh_root;
 use super::raw_fold_tests::claude_refusal;
 use super::*;
+use crate::adapter_data::DshStreamMode;
 use crate::env_guard::EnvGuard;
 use crate::fixtures_tests::dsh_plan::plan as dsh_plan;
 use std::{os::unix::ffi::OsStrExt, path::Path};
@@ -1495,9 +1497,9 @@ fn a_cold_dsh_launch_folds_its_first_event_and_a_warm_one_folds_past_the_boundar
         fold(Some(27), &[Some(26), Some(27), Some(28), Some(29)]),
         vec![Some(28), Some(29)]
     );
-    // A row with no sequence cannot be placed against a boundary and is
-    // folded on both routes rather than guessed to be history.
-    assert_eq!(fold(Some(27), &[None]), vec![None]);
+    // On a warm visit a row with no sequence is NOT strictly past `first_seq`
+    // and is skipped fail-closed; cold visits carry no boundary and still fold it.
+    assert_eq!(fold(Some(27), &[None]), vec![]);
     assert_eq!(fold(None, &[None]), vec![None]);
 
     // The same fact through the transcript drain the driver actually
@@ -2538,7 +2540,12 @@ fn codex_shim(dir: &std::path::Path, name: &str, argv: &std::path::Path) -> std:
 /// declined `unsupported-resume`, which is the fail-closed default and
 /// what an unmeasured provider gets.
 pub(super) fn enabled_input(shape: &str, version: &str, workdir: &std::path::Path) -> Value {
-    let mut input = enabled_assessment(shape, version, "namespace", "boxed");
+    let (boundary, hands) = if shape == DSH_SHAPE {
+        ("not applicable", "none")
+    } else {
+        ("namespace", "boxed")
+    };
+    let mut input = enabled_assessment(shape, version, boundary, hands);
     input["workdir"] = json!(workdir);
     input["role_path"] = json!("/dev/null");
     input
@@ -4835,7 +4842,7 @@ fn a_dsh_offer_is_declined_and_its_retained_directory_is_not_a_handle() {
         launch.refusal, None,
         "a cold seat that offered nothing carries no refusal token"
     );
-    assert!(!launch.stream_json);
+    assert!(launch.stream_mode.is_none());
     assert!(launch.rejoining.is_none());
 
     // An offer on the disabled gate is declined and ships cold.
@@ -4864,7 +4871,7 @@ fn a_dsh_offer_is_declined_and_its_retained_directory_is_not_a_handle() {
     )
     .unwrap();
     assert_eq!(missing.refusal, Some("unverified-harness"));
-    assert!(!missing.stream_json);
+    assert!(missing.stream_mode.is_none());
     assert!(missing.rejoining.is_none());
 }
 
@@ -5198,7 +5205,7 @@ fn a_retained_dsh_directory_alone_never_supplies_a_provider_handle() {
     })
     .unwrap();
     assert_eq!(idless.refusal, Some("unverified-harness"));
-    assert!(!idless.stream_json);
+    assert!(idless.stream_mode.is_none());
     assert_eq!(idless.rejoining, None);
     assert_ne!(idless.root, home.join("sessions/brokkr/seat-1"));
 
@@ -5222,7 +5229,7 @@ fn a_retained_dsh_directory_alone_never_supplies_a_provider_handle() {
     )
     .unwrap();
     assert_eq!(warm.refusal, None);
-    assert!(warm.stream_json);
+    assert!(warm.stream_mode.is_some());
     assert_eq!(warm.rejoining.as_deref(), Some("session-1"));
     assert_eq!(warm.first_seq, Some(9));
     assert_eq!(warm.root, home.join("sessions/brokkr/seat-1"));
@@ -5248,7 +5255,7 @@ fn a_qualified_dsh_launch_uses_the_stream_json_forms_and_records_observed_identi
         || Ok(synthetic_dsh_composite(&digest)),
     )
     .unwrap();
-    assert!(cold.stream_json);
+    assert!(cold.stream_mode.is_some());
     assert_eq!(cold.observed.as_deref(), Some("0.1.5-rc.1"));
     assert_eq!(cold.wrapper_digest.as_deref(), Some(digest.as_str()));
     assert!(cold
@@ -5272,7 +5279,7 @@ fn a_qualified_dsh_launch_uses_the_stream_json_forms_and_records_observed_identi
         drifted.refusal, None,
         "a cold drift ships silently; only an offer carries a refusal token"
     );
-    assert!(!drifted.stream_json);
+    assert!(drifted.stream_mode.is_none());
     assert_eq!(drifted.observed.as_deref(), Some("9.9.9"));
     assert!(!drifted.command.contains(&"--new".to_string()));
     assert!(!drifted
@@ -5292,7 +5299,7 @@ fn a_qualified_dsh_launch_uses_the_stream_json_forms_and_records_observed_identi
     )
     .unwrap();
     assert_eq!(mismatched.refusal, None);
-    assert!(!mismatched.stream_json);
+    assert!(mismatched.stream_mode.is_none());
     assert!(
         mismatched.wrapper_digest.is_none(),
         "a mismatched composite never records a declared identity"
@@ -5343,9 +5350,7 @@ fn a_warm_dsh_offer_names_the_owned_root_and_folds_past_its_sequence() {
         || Ok(synthetic_dsh_composite(&digest)),
     )
     .unwrap();
-    assert!(warm.stream_json);
-    assert_eq!(warm.rejoining.as_deref(), Some("session-1"));
-    assert_eq!(warm.first_seq, Some(27));
+    assert_warm_dsh_plan(&warm, 27);
     assert!(warm
         .command
         .windows(2)
@@ -5365,7 +5370,7 @@ fn a_warm_dsh_offer_names_the_owned_root_and_folds_past_its_sequence() {
     )
     .unwrap();
     assert_eq!(declined.refusal, Some("unverified-harness"));
-    assert!(!declined.stream_json);
+    assert!(declined.stream_mode.is_none());
     assert!(declined.rejoining.is_none());
 
     // An offer whose locator escapes the home declines and ships cold.
@@ -5385,7 +5390,7 @@ fn a_warm_dsh_offer_names_the_owned_root_and_folds_past_its_sequence() {
     )
     .unwrap();
     assert_eq!(declined.refusal, Some("unverified-harness"));
-    assert!(!declined.stream_json);
+    assert!(declined.stream_mode.is_none());
 }
 
 /// The boundary the planner settles is the boundary the real transcript
@@ -5555,13 +5560,15 @@ pub(super) fn dsh_stream_launch(
         refusal: None,
         observed: Some("0.1.5-rc.1".to_string()),
         wrapper_digest: Some("a".repeat(64)),
-        stream_json: true,
+        stream_mode: Some(DshStreamMode::LegacyPlugin),
         effortless: false,
         facts: crate::hands::GitFacts::default(),
         staged: None,
         first_seq,
+        engine_file: None,
         locator: "seat".to_string(),
         root: root.to_path_buf(),
+        persistence_home: dsh_planted_home(root).path().to_path_buf(),
         workdir: ".".to_string(),
         overlay: dsh_seat_overlay_with(None, None, root, None, None).unwrap(),
         home: dsh_planted_home(root),
@@ -5591,18 +5598,26 @@ fn dsh_effortless_launch(shim: &std::path::Path, root: &std::path::Path) -> DshL
 /// Run one synthetic stream-json child through production's dispatch and
 /// report the invocation beside every row it published.
 #[cfg(unix)]
-fn run_dsh_stream(launch: DshLaunch, workdir: &std::path::Path) -> (Invocation, Vec<Value>) {
+fn try_dsh_stream(
+    launch: DshLaunch,
+    workdir: &std::path::Path,
+) -> (Result<Invocation, String>, Vec<Value>) {
     let mut emitted = Vec::new();
-    let invocation = invoke_dsh_launch(
+    let res = invoke_dsh_launch(
         launch,
         "the prompt",
         workdir.to_str().unwrap(),
         &[],
-        &mut |value| emitted.push(value.row.clone()),
+        &mut |v| emitted.push(v.row.clone()),
         wait_for_exit,
-    )
-    .unwrap();
-    (invocation, emitted)
+    );
+    (res, emitted)
+}
+
+#[cfg(unix)]
+fn run_dsh_stream(launch: DshLaunch, workdir: &std::path::Path) -> (Invocation, Vec<Value>) {
+    let (res, emitted) = try_dsh_stream(launch, workdir);
+    (res.unwrap(), emitted)
 }
 
 #[cfg(unix)]
@@ -5746,10 +5761,17 @@ fn the_dsh_launch_hold_needs_every_confirmation_before_it_publishes() {
              \"session_id\":\"session-1\"}\\n'\n",
         );
         let shim = executable(dir.path(), &format!("dsh-hold-{index}"), &body);
-        let (invocation, emitted) = run_dsh_stream(
-            dsh_stream_launch(&shim, &root, Some("session-1"), boundary.then_some(27u64)),
-            dir.path(),
-        );
+        let launch = dsh_stream_launch(&shim, &root, Some("session-1"), boundary.then_some(27u64));
+        if !boundary || case.starts_with("a second header") {
+            let (res, emitted) = try_dsh_stream(launch, dir.path());
+            let err = res.err().expect("refuses before spawn");
+            assert!(
+                err.contains("refusing to spawn warm rejoin") && emitted.is_empty(),
+                "{case}: {err}"
+            );
+            continue;
+        }
+        let (invocation, emitted) = run_dsh_stream(launch, dir.path());
         assert!(
             invocation.launch.is_unsettled(),
             "{case}: an incomplete evidence set never settles the rejoin"
@@ -5912,12 +5934,9 @@ fn dsh_uncertainty_before_the_init_event_is_never_cured_by_a_later_reading() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("seat");
         plant_dsh_session(dir.path(), "seat", "--w--", "session-1", 27);
-        if case.starts_with("a second header") {
-            // Planted BEHIND the offered boundary, so the ambiguity is
-            // the only thing a pre-init reading can object to: neither
-            // header has moved past `firstSeq` yet.
-            plant_dsh_session(dir.path(), "seat", "--other--", "session-1", 5);
-        }
+        // For `"a second header"`, the child plants the ambiguous sibling
+        // AFTER spawn (so the pre-spawn baseline holds) and BEFORE its init
+        // event, then removes it before emitting init.
         let file = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
         let result = dir.path().join("result.json");
         let work = "printf '{\"type\":\"assistant/message\",\"seq\":28,\"data\":{\"message\":\
@@ -5949,14 +5968,14 @@ fn dsh_uncertainty_before_the_init_event_is_never_cured_by_a_later_reading() {
             ),
             // Two depth-zero headers name the offer, so which root the
             // plan selected is no longer a fact this reading holds.
-            _ => (
-                String::new(),
-                format!(
-                    "rm -rf '{other}'\n{work} >> '{file}'\nprintf '\\n' >> '{file}'\n",
-                    other = root.join("--other--").to_string_lossy(),
-                    file = file.display()
-                ),
-            ),
+            _ => {
+                let other = root.join("--other--");
+                let hdr = r#"{"type":"session","version":3,"id":"session-1","delegationDepth":0}\n{"type":"permission/preset","seq":5}\n"#;
+                (
+                    format!("mkdir -p '{o}/session-1'\nprintf '{hdr}' > '{o}/session-1/{DSH_TRANSCRIPT}'\n", o = other.display()),
+                    format!("rm -rf '{}'\n{work} >> '{}'\nprintf '\\n' >> '{}'\n", other.display(), file.display(), file.display()),
+                )
+            }
         };
         let mut body = format!(
             "#!/bin/sh\n\
@@ -6240,7 +6259,8 @@ pub(super) fn dsh_census_display(census: &DshCensus) -> Vec<(String, PathBuf)> {
 }
 
 fn dsh_depth_zero_sessions(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    super::dsh_depth_zero_sessions(root).map(|census| dsh_census_display(&census))
+    super::dsh_depth_zero_sessions_for(root, DSH_TRANSCRIPT)
+        .map(|census| dsh_census_display(&census))
 }
 
 /// How many admitted occurrences in one observed census name `id`.
@@ -6759,38 +6779,26 @@ fn dsh_a_rejoin_without_its_pre_spawn_baseline_is_refused_before_the_child_runs(
             acks: 0,
         },
     ];
-    refused_on_both_endings(&cases, |case, run, label| {
+    for case in &cases {
+        let run = run_dsh_latch(case, true);
+        let (ok, payload, err) = run.terminal();
         assert!(
-            !run.observations.is_empty()
-                && run.observations.iter().all(|observation| {
-                    observation.disposition == DshDisposition::Refused
-                        && observation.census.is_none()
-                }),
-            "{label}: refused from the first observation, and the store is \
-                 never consulted for history it cannot supply: {:?}",
-            run.observations
+            !run.here.join("spawns").exists() && !run.here.join("result.json").exists(),
+            "{}",
+            case.name
         );
-        let survivor = if case.name.ends_with("first header removed") {
-            "--other--"
-        } else {
-            "--w--"
-        };
-        let mut expected = vec![("session-1".to_string(), run.file(survivor, "session-1"))];
-        if case.name.starts_with("no baseline header") {
-            expected.push(("session-9".to_string(), run.file("--old--", "session-9")));
-        }
-        let mut found = dsh_depth_zero_sessions(&run.root).unwrap();
-        found.sort();
-        assert_eq!(
-            found, expected,
-            "{label}: exactly one header names the offer"
+        assert!(
+            !ok && payload.is_none()
+                && err.is_some_and(|e| e.contains("refusing to spawn warm rejoin")),
+            "{}: {err:?}",
+            case.name
         );
-        assert_eq!(
-            dsh_session_last_seq(&run.file(survivor, "session-1")),
-            Some(28),
-            "{label}: a store that would otherwise confirm"
+        assert!(
+            run.checkpoints().is_empty() && run.dispositions() == vec![DshDisposition::Refused],
+            "{}",
+            case.name
         );
-    });
+    }
 }
 
 /// The remaining identity comparisons of the counted census, each with a
@@ -8051,36 +8059,39 @@ fn the_transcript_is_found_by_construction_and_never_by_a_directory_scan() {
     let root = dir.path().join("root");
     // No root yet: nothing to follow, and no error either — dsh
     // materializes the root on its first append, not at boot.
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
     std::fs::create_dir_all(&root).unwrap();
     // A plain file where a project directory would be is not one.
     std::fs::write(root.join("stray"), b"x").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
     let session = root.join("--project--").join("session-1");
     std::fs::create_dir_all(&session).unwrap();
     // A session directory that holds other artifacts but no transcript.
     std::fs::write(session.join("notes.txt"), b"x").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
 
     // dsh creates the file before its first append, and a header still
     // being written is not JSON. Neither names a session yet, so neither
     // is the answer yet — the poll loop asks again.
     let transcript = session.join(DSH_TRANSCRIPT);
     std::fs::write(&transcript, b"").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
     std::fs::write(&transcript, b"{\"type\":\"session\",\"id\":\"s").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
     // A line that parses but is not the header names nothing either.
     std::fs::write(&transcript, b"{\"type\":\"turn/start\"}\n").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
     // Nor does a header line that is not text at all: the read itself
     // fails, and a file that cannot be read names no session.
     std::fs::write(&transcript, b"\xff\xfe not utf-8 at all\n").unwrap();
-    assert!(find_dsh_transcript(&root).is_none());
+    assert!(find_dsh_transcript(&root, None).is_none());
 
     let header = b"{\"type\":\"session\",\"id\":\"s\",\"delegationDepth\":0}\n";
     std::fs::write(&transcript, header).unwrap();
-    assert_eq!(find_dsh_transcript(&root).as_deref(), Some(&*transcript));
+    assert_eq!(
+        find_dsh_transcript(&root, None).as_deref(),
+        Some(&*transcript)
+    );
 
     // A transcript the seat cannot read is left alone and retried; it is
     // never guessed at from a neighbouring file.
@@ -8143,7 +8154,7 @@ fn both_shipped_generations_of_the_transcript_name_are_discovered() {
         )
         .unwrap();
         assert_eq!(
-            find_dsh_transcript(&dir.path().join("root")).as_deref(),
+            find_dsh_transcript(&dir.path().join("root"), None).as_deref(),
             Some(&*transcript),
             "the {name} generation is not discovered"
         );
@@ -8163,7 +8174,7 @@ fn the_selected_generation_is_preferred_when_a_session_holds_both() {
     std::fs::write(session.join("session.jsonl"), header).unwrap();
     std::fs::write(session.join("session.v3.jsonl"), header).unwrap();
     assert_eq!(
-        find_dsh_transcript(&root).as_deref(),
+        find_dsh_transcript(&root, None).as_deref(),
         Some(&*session.join("session.v3.jsonl"))
     );
 }
@@ -8194,7 +8205,7 @@ fn a_delegated_sub_session_never_becomes_the_one_the_seat_reports() {
             }
         }
         assert_eq!(
-            find_dsh_transcript(&dir.path().join("root")).as_deref(),
+            find_dsh_transcript(&dir.path().join("root"), None).as_deref(),
             Some(&*wanted),
             "the seat's own session is {seat}, not {delegated}"
         );
@@ -10131,6 +10142,8 @@ fn a_closed_dsh_gate_reaches_neither_probe_nor_producer_and_keeps_the_cold_route
 
     let unmeasured = json!({
         "workdir": dir.path(),
+        "boundary": "not applicable",
+        "hands": "none",
         "resume_context": {"assessment": {DSH_SHAPE: {"status": "unmeasured"}}},
     });
     let mut unsupported = enabled_input(DSH_SHAPE, "0.1.5-rc.1", dir.path());
@@ -10143,7 +10156,7 @@ fn a_closed_dsh_gate_reaches_neither_probe_nor_producer_and_keeps_the_cold_route
     let mut restricted = enabled_input(DSH_SHAPE, "0.1.5-rc.1", dir.path());
     restricted["boundary"] = json!("none");
     let mut hands_mismatch = enabled_input(DSH_SHAPE, "0.1.5-rc.1", dir.path());
-    hands_mismatch["resume_context"]["assessment"][DSH_SHAPE]["hands"] = json!("none");
+    hands_mismatch["resume_context"]["assessment"][DSH_SHAPE]["hands"] = json!("boxed");
     let mut no_identity = enabled_input(DSH_SHAPE, "0.1.5-rc.1", dir.path());
     no_identity["resume_context"]["assessment"][DSH_SHAPE]["identity"] = json!({});
     let mut mistyped_identity = enabled_input(DSH_SHAPE, "0.1.5-rc.1", dir.path());
@@ -10214,7 +10227,7 @@ fn a_closed_dsh_gate_reaches_neither_probe_nor_producer_and_keeps_the_cold_route
                 !marker.exists(),
                 "{case}: the disabled gate must not probe the version"
             );
-            assert!(!launch.stream_json, "{case}");
+            assert!(launch.stream_mode.is_none(), "{case}");
             assert!(launch.rejoining.is_none(), "{case}");
             assert!(
                 launch.first_seq.is_none(),
@@ -10286,7 +10299,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     assert_eq!(cold.refusal, None, "a cold mismatch is silent");
     assert_eq!(cold.observed.as_deref(), Some("0.1.5-rc.1"));
     assert!(cold.wrapper_digest.is_none());
-    assert!(!cold.stream_json);
+    assert!(cold.stream_mode.is_none());
 
     // A canonical-composite mismatch records no declared identity.
     let moved = dsh_launch_with(&shim_text, &[], workdir, None, &input, || {
@@ -10295,7 +10308,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     .unwrap();
     assert_eq!(moved.observed.as_deref(), Some("0.1.5-rc.1"));
     assert!(moved.wrapper_digest.is_none());
-    assert!(!moved.stream_json);
+    assert!(moved.stream_mode.is_none());
 
     // A version-command failure and a version-less banner both observe
     // nothing and never reach the producer.
@@ -10310,7 +10323,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     )
     .unwrap();
     assert_eq!(failed.observed, None);
-    assert!(!failed.stream_json);
+    assert!(failed.stream_mode.is_none());
     let banner = dsh_version_shim(home, "dsh-id-banner", "no-version-here");
     let bannered = dsh_launch_with(
         &banner.to_string_lossy(),
@@ -10322,7 +10335,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     )
     .unwrap();
     assert_eq!(bannered.observed, None);
-    assert!(!bannered.stream_json);
+    assert!(bannered.stream_mode.is_none());
 
     // Version drift observes the shim's version, never the requested pin,
     // and calls the producer zero times because the version gate is first.
@@ -10341,7 +10354,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     .unwrap();
     assert_eq!(drifted.observed.as_deref(), Some("9.9.9"));
     assert!(drifted.wrapper_digest.is_none());
-    assert!(!drifted.stream_json);
+    assert!(drifted.stream_mode.is_none());
     assert_eq!(calls.get(), 0, "a drifted version never recomputes");
 
     // A missing or malformed declared digest prevents the probe AND the
@@ -10360,7 +10373,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     )
     .unwrap();
     assert_eq!(absent.refusal, Some("unverified-harness"));
-    assert!(!absent.stream_json && absent.rejoining.is_none());
+    assert!(absent.stream_mode.is_none() && absent.rejoining.is_none());
     assert!(!marker_absent.exists(), "no declared digest, no probe");
 
     let marker_bad = home.join("m-bad");
@@ -10378,7 +10391,7 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     )
     .unwrap();
     assert_eq!(bad.refusal, Some("unverified-harness"));
-    assert!(!bad.stream_json);
+    assert!(bad.stream_mode.is_none());
     assert!(!marker_bad.exists(), "a malformed digest, no probe");
 
     // A matching current identity still declines an offer whose recorded
@@ -10446,22 +10459,8 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
             },
         )
         .unwrap();
-        assert_eq!(declined.refusal, Some("unverified-harness"), "{case}");
         assert_eq!(calls.get(), 1, "{case}: one producer call, never more");
-        assert!(!declined.stream_json, "{case}");
-        assert_eq!(declined.rejoining, None, "{case}");
-        assert_eq!(declined.first_seq, None, "{case}");
-        assert_ne!(declined.root, offered_root, "{case}");
-        assert_eq!(
-            declined.root.parent(),
-            Some(home.join("sessions/brokkr").as_path()),
-            "{case}: the cold root is fresh under the current home"
-        );
-        assert!(
-            !declined.command.contains(&"--session".to_string()),
-            "{case}: {:?}",
-            declined.command
-        );
+        assert_fresh_dsh_plan(&declined, home, &offered_root, case);
     }
 
     // The rest of B59's version-output matrix on the same offer, each
@@ -10504,23 +10503,9 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
             || panic!("{case}: a probe that observes nothing never reaches the producer"),
         )
         .unwrap();
-        assert_eq!(declined.refusal, Some("unverified-harness"), "{case}");
         assert_eq!(declined.observed, None, "{case}");
         assert_eq!(declined.wrapper_digest, None, "{case}");
-        assert!(!declined.stream_json, "{case}");
-        assert_eq!(declined.rejoining, None, "{case}");
-        assert_eq!(declined.first_seq, None, "{case}");
-        assert_ne!(declined.root, offered_root, "{case}");
-        assert_eq!(
-            declined.root.parent(),
-            Some(home.join("sessions/brokkr").as_path()),
-            "{case}: the cold root is fresh under the current home"
-        );
-        assert!(
-            !declined.command.contains(&"--session".to_string()),
-            "{case}: {:?}",
-            declined.command
-        );
+        assert_fresh_dsh_plan(&declined, home, &offered_root, case);
     }
 
     // Unreadable version output: bytes that are not valid UTF-8 on exit
@@ -10557,24 +10542,43 @@ fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
             || panic!("{case}: an unreadable probe never reaches the producer"),
         )
         .unwrap();
-        assert_eq!(declined.refusal, Some("unverified-harness"), "{case}");
         assert_eq!(declined.observed, None, "{case}");
         assert_eq!(declined.wrapper_digest, None, "{case}");
-        assert!(!declined.stream_json, "{case}");
-        assert_eq!(declined.rejoining, None, "{case}");
-        assert_eq!(declined.first_seq, None, "{case}");
-        assert_ne!(declined.root, offered_root, "{case}");
-        assert_eq!(
-            declined.root.parent(),
-            Some(home.join("sessions/brokkr").as_path()),
-            "{case}: the cold root is fresh under the current home"
-        );
-        assert!(
-            !declined.command.contains(&"--session".to_string()),
-            "{case}: {:?}",
-            declined.command
-        );
+        assert_fresh_dsh_plan(&declined, home, &offered_root, case);
     }
+}
+
+#[cfg(unix)]
+fn assert_fresh_dsh_plan(launch: &DshLaunch, home: &Path, offered_root: &Path, case: &str) {
+    assert_eq!(launch.refusal, Some("unverified-harness"), "{case}");
+    assert!(launch.stream_mode.is_none(), "{case}");
+    assert_eq!(launch.rejoining, None, "{case}");
+    assert_eq!(launch.first_seq, None, "{case}");
+    assert_ne!(launch.root, offered_root, "{case}");
+    assert_eq!(
+        launch.root.parent(),
+        Some(home.join("sessions/brokkr").as_path()),
+        "{case}: the cold root is fresh under the current home"
+    );
+    assert!(
+        !launch.command.iter().any(|arg| arg == "--session"),
+        "{case}: {:?}",
+        launch.command
+    );
+}
+
+#[cfg(unix)]
+fn assert_warm_dsh_plan(launch: &DshLaunch, first_seq: u64) {
+    assert_eq!(launch.stream_mode, Some(DshStreamMode::LegacyPlugin));
+    assert_eq!(launch.rejoining.as_deref(), Some("session-1"));
+    assert_eq!(launch.first_seq, Some(first_seq));
+}
+
+#[cfg(unix)]
+fn assert_unverified_dsh_cold(launch: &DshLaunch, shim: &str) {
+    assert_eq!(launch.refusal, Some("unverified-harness"));
+    assert!(launch.stream_mode.is_none() && launch.rejoining.is_none());
+    assert_shipped_cold_command(&launch.command, shim);
 }
 
 /// Which fixed diagnostic a rejected spelling must name: the residual
@@ -11263,9 +11267,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
         || Ok(synthetic_dsh_composite(&digest)),
     )
     .unwrap();
-    assert!(warm.stream_json);
-    assert_eq!(warm.rejoining.as_deref(), Some("session-1"));
-    assert_eq!(warm.first_seq, Some(3));
+    assert_warm_dsh_plan(&warm, 3);
     assert_eq!(warm.locator, "sessions/brokkr/seat-1");
 
     // A symlinked spelling of the same canonical home is equivalent.
@@ -11284,7 +11286,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
         || Ok(synthetic_dsh_composite(&digest)),
     )
     .unwrap();
-    assert!(linked.stream_json && linked.rejoining.as_deref() == Some("session-1"));
+    assert!(linked.stream_mode.is_some() && linked.rejoining.as_deref() == Some("session-1"));
 
     // A literal backslash inside a component is a filename byte on Unix but
     // a separator to the shared locator clamp: the offered address would be
@@ -11306,9 +11308,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
         || Ok(synthetic_dsh_composite(&digest)),
     )
     .unwrap();
-    assert_eq!(declined.refusal, Some("unverified-harness"));
-    assert!(!declined.stream_json && declined.rejoining.is_none());
-    assert_shipped_cold_command(&declined.command, &shim_text);
+    assert_unverified_dsh_cold(&declined, &shim_text);
 
     // A second home holding the identical ID/locator is never read.
     let other = tempfile::tempdir().unwrap();
@@ -11397,7 +11397,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
         )
         .unwrap();
         assert_eq!(declined.refusal, Some(token), "{case}");
-        assert!(!declined.stream_json, "{case}");
+        assert!(declined.stream_mode.is_none(), "{case}");
         assert!(declined.rejoining.is_none(), "{case}");
         assert_shipped_cold_command(&declined.command, &shim_text);
     }
@@ -11419,7 +11419,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
     )
     .unwrap();
     assert_eq!(declined.refusal, Some("unverified-harness"));
-    assert!(!declined.stream_json);
+    assert!(declined.stream_mode.is_none());
 
     // Two stored depth-zero sessions naming the offered id are ambiguous.
     plant_dsh_session(
@@ -11443,7 +11443,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
     )
     .unwrap();
     assert_eq!(ambiguous.refusal, Some("unverified-harness"));
-    assert!(!ambiguous.stream_json && ambiguous.rejoining.is_none());
+    assert!(ambiguous.stream_mode.is_none() && ambiguous.rejoining.is_none());
 
     // Storage refusals never echo the offered path or id.
     let error =
@@ -11843,14 +11843,13 @@ fn dsh_stored_sequences_decline_instead_of_reporting_a_partial_maximum() {
     );
 
     // Complete-but-malformed sequence evidence declines: a non-integer,
-    // null, negative, missing or non-object row must not be silently
+    // null, negative or non-object row must not be silently
     // skipped while the reader reports the lower maximum (design D6;
     // task 8.8(d)).
-    let malformed: [(&str, &[u8]); 6] = [
+    let malformed: [(&str, &[u8]); 5] = [
         ("string sequence", b"{\"seq\":\"8\"}\n"),
         ("null sequence", b"{\"seq\":null}\n"),
         ("negative sequence", b"{\"seq\":-1}\n"),
-        ("missing sequence", b"{\"type\":\"user/message\"}\n"),
         ("json null row", b"null\n"),
         ("non-object row", b"[]\n"),
     ];
@@ -11903,7 +11902,7 @@ fn a_dsh_warm_offer_reads_the_selected_storage_generation() {
         Ok(synthetic_dsh_composite(&digest))
     })
     .unwrap();
-    assert!(warm.stream_json, "{:?}", warm.refusal);
+    assert!(warm.stream_mode.is_some(), "{:?}", warm.refusal);
     assert_eq!(warm.rejoining.as_deref(), Some("session-1"));
     assert_eq!(warm.first_seq, Some(4));
     assert_eq!(warm.locator, "sessions/brokkr/seat-1");
@@ -11926,9 +11925,7 @@ fn a_dsh_warm_offer_reads_the_selected_storage_generation() {
         Ok(synthetic_dsh_composite(&digest))
     })
     .unwrap();
-    assert_eq!(declined.refusal, Some("unverified-harness"));
-    assert!(!declined.stream_json && declined.rejoining.is_none());
-    assert_shipped_cold_command(&declined.command, &shim_text);
+    assert_unverified_dsh_cold(&declined, &shim_text);
 }
 
 #[test]
@@ -12024,7 +12021,10 @@ fn dsh_unsafe_stored_candidates_decline_instead_of_being_skipped() {
     let refused = |label: &str| {
         let plan = launch(label);
         assert_eq!(plan.refusal, Some("unverified-harness"), "{label}");
-        assert!(!plan.stream_json && plan.rejoining.is_none(), "{label}");
+        assert!(
+            plan.stream_mode.is_none() && plan.rejoining.is_none(),
+            "{label}"
+        );
         assert_shipped_cold_command(&plan.command, &shim_text);
     };
 
@@ -12032,7 +12032,7 @@ fn dsh_unsafe_stored_candidates_decline_instead_of_being_skipped() {
     // different depth-zero session are valid non-matches, not unsafe.
     let safe = make_root("safe");
     assert!(dsh_session_file(&safe, "session-1").is_ok());
-    assert!(launch("safe").stream_json);
+    assert!(launch("safe").stream_mode.is_some());
     let mixed = make_root("mixed");
     std::fs::create_dir_all(mixed.join("--w--").join("session-child")).unwrap();
     std::fs::write(
@@ -12228,7 +12228,7 @@ fn a_dsh_overlong_locator_is_never_truncated_into_another_valid_root() {
     )
     .unwrap();
     assert_eq!(launch.refusal, Some("unverified-harness"));
-    assert!(!launch.stream_json && launch.rejoining.is_none());
+    assert!(launch.stream_mode.is_none() && launch.rejoining.is_none());
 }
 
 #[cfg(unix)]
@@ -12286,7 +12286,7 @@ fn a_dsh_route_overlay_planner_folds_on_the_offered_and_unmeasured_paths() {
         || Ok(synthetic_dsh_composite(&declared)),
     )
     .unwrap();
-    assert!(warm.stream_json && warm.rejoining.as_deref() == Some("session-1"));
+    assert!(warm.stream_mode.is_some() && warm.rejoining.as_deref() == Some("session-1"));
     assert_eq!(warm.locator, "sessions/brokkr/seat-1");
     let folded = std::fs::read_to_string(warm.overlay.path()).unwrap();
     assert!(folded.contains("- id: llm-pi-ai"), "{folded}");
@@ -12299,7 +12299,7 @@ fn a_dsh_route_overlay_planner_folds_on_the_offered_and_unmeasured_paths() {
         panic!("the disabled gate never recomputes")
     })
     .unwrap();
-    assert!(!cold.stream_json && cold.rejoining.is_none());
+    assert!(cold.stream_mode.is_none() && cold.rejoining.is_none());
     let folded = std::fs::read_to_string(cold.overlay.path()).unwrap();
     assert!(folded.contains("- id: llm-pi-ai"), "{folded}");
 }
@@ -12424,7 +12424,7 @@ fn dsh_positive_planner_paths_fold_the_shipped_route_ahead_of_rust_owned_rows() 
     .unwrap();
     assert_eq!(calls.get(), 1, "qualified cold recomputes once");
     assert_eq!(dsh_staging_calls(), 1, "qualified cold stages exactly once");
-    assert!(cold.stream_json && cold.rejoining.is_none());
+    assert!(cold.stream_mode.is_some() && cold.rejoining.is_none());
     assert_dsh_planner_overlay(&cold, true);
     levels(&cold);
 
@@ -12456,7 +12456,7 @@ fn dsh_positive_planner_paths_fold_the_shipped_route_ahead_of_rust_owned_rows() 
     )
     .unwrap();
     assert_eq!(dsh_staging_calls(), 1, "qualified warm stages exactly once");
-    assert!(warm.stream_json && warm.rejoining.as_deref() == Some("session-1"));
+    assert!(warm.stream_mode.is_some() && warm.rejoining.as_deref() == Some("session-1"));
     assert_eq!(warm.locator, "sessions/brokkr/seat-1");
     assert_dsh_planner_overlay(&warm, true);
     levels(&warm);
@@ -12470,7 +12470,7 @@ fn dsh_positive_planner_paths_fold_the_shipped_route_ahead_of_rust_owned_rows() 
     })
     .unwrap();
     assert_eq!(dsh_staging_calls(), 1, "disabled cold stages exactly once");
-    assert!(!disabled.stream_json && disabled.rejoining.is_none());
+    assert!(disabled.stream_mode.is_none() && disabled.rejoining.is_none());
     assert_dsh_planner_overlay(&disabled, false);
     levels(&disabled);
 
@@ -12488,7 +12488,7 @@ fn dsh_positive_planner_paths_fold_the_shipped_route_ahead_of_rust_owned_rows() 
         1,
         "a mismatch still stages one cold plan"
     );
-    assert!(!mismatched.stream_json && mismatched.refusal.is_none());
+    assert!(mismatched.stream_mode.is_none() && mismatched.refusal.is_none());
     assert_dsh_planner_overlay(&mismatched, false);
     levels(&mismatched);
 
@@ -12519,7 +12519,7 @@ fn dsh_positive_planner_paths_fold_the_shipped_route_ahead_of_rust_owned_rows() 
         "an origin mismatch stages one cold plan"
     );
     assert_eq!(origin.refusal, Some("unverified-harness"));
-    assert!(!origin.stream_json && origin.rejoining.is_none());
+    assert!(origin.stream_mode.is_none() && origin.rejoining.is_none());
     assert_dsh_planner_overlay(&origin, false);
     levels(&origin);
 }
@@ -13018,7 +13018,7 @@ fn an_eighty_character_multibyte_dsh_locator_round_trips_through_warm_planning()
     })
     .unwrap();
     assert!(
-        launch.stream_json,
+        launch.stream_mode.is_some(),
         "the admitted multibyte locator is offered"
     );
     assert_eq!(launch.rejoining.as_deref(), Some("session-mb"));
@@ -13152,20 +13152,6 @@ fn the_seat_overlay_terminates_a_route_that_carries_no_trailing_newline() {
 }
 
 #[test]
-fn owned_dsh_root_refuses_a_session_id_outside_the_grammar() {
-    let dir = tempfile::tempdir().unwrap();
-    for id in ["bad id", "-flag"] {
-        let (token, error) =
-            owned_dsh_root(dir.path(), &json!({}), id, &dsh_session_file).unwrap_err();
-        assert_eq!(token, "invalid-session-id", "{id}");
-        assert!(
-            error.contains("outside the admitted grammar"),
-            "{id}: {error}"
-        );
-    }
-}
-
-#[test]
 fn a_session_file_whose_first_row_is_not_the_header_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(DSH_TRANSCRIPT);
@@ -13208,7 +13194,7 @@ fn a_route_overlay_that_is_not_utf8_is_refused_before_staging() {
 #[test]
 fn owned_dsh_root_refuses_a_store_whose_sequence_cannot_be_read() {
     // The offer resolves to a real store whose header names this very
-    // session, and the refusal still stands: a complete row carrying no
+    // session, and the refusal still stands: a complete row carrying a non-integer
     // sequence is malformed storage, and reporting a lower boundary from
     // it would let a warm fold re-count history it has already seen. The
     // offer is declined as unverified rather than trusted (design D6).
@@ -13220,7 +13206,7 @@ fn owned_dsh_root_refuses_a_store_whose_sequence_cannot_be_read() {
     std::fs::write(
         session_dir.join("session.v3.jsonl"),
         "{\"type\":\"session\",\"version\":3,\"id\":\"session-1\",\"delegationDepth\":0}\n\
-         {\"type\":\"user/message\",\"text\":\"no sequence here\"}\n",
+         {\"type\":\"user/message\",\"seq\":\"no sequence here\"}\n",
     )
     .unwrap();
     let input = json!({
@@ -13230,10 +13216,12 @@ fn owned_dsh_root_refuses_a_store_whose_sequence_cannot_be_read() {
             "persistence_home": dir.path().to_str().unwrap(),
         }}
     });
-    let (token, error) = owned_dsh_root(dir.path(), &input, id, &dsh_session_file).unwrap_err();
-    assert_eq!(token, "unverified-harness");
+    let error = owned_dsh_root(dir.path(), &input, id, &dsh_session_file).unwrap_err();
+    assert_eq!(error.refusal(), "unverified-harness");
     assert!(
-        error.contains("stored session sequence is unreadable"),
+        error
+            .to_string()
+            .contains("stored session sequence is unreadable"),
         "{error}"
     );
 }
@@ -13276,10 +13264,12 @@ fn owned_dsh_root_refuses_a_store_that_drifts_after_initial_resolution() {
         .unwrap();
         dsh_session_file(root, expected)
     };
-    let (token, error) = owned_dsh_root(dir.path(), &input, id, &drifting).unwrap_err();
-    assert_eq!(token, "unverified-harness");
+    let error = owned_dsh_root(dir.path(), &input, id, &drifting).unwrap_err();
+    assert_eq!(error.refusal(), "unverified-harness");
     assert!(
-        error.contains("no stored depth-zero session names the offered id"),
+        error
+            .to_string()
+            .contains("no stored depth-zero session names the offered id"),
         "{error}"
     );
     assert_eq!(calls.get(), 1, "the second selection ran exactly once");
@@ -13299,9 +13289,14 @@ fn owned_dsh_root_refuses_a_persistence_home_that_does_not_resolve() {
         }}
     });
     let absent = dir.path().join("absent-home");
-    let (token, error) = owned_dsh_root(&absent, &input, id, &dsh_session_file).unwrap_err();
-    assert_eq!(token, "unverified-harness");
-    assert!(error.contains("admitted dsh home is unreadable"), "{error}");
+    let error = owned_dsh_root(&absent, &input, id, &dsh_session_file).unwrap_err();
+    assert_eq!(error.refusal(), "unverified-harness");
+    assert!(
+        error
+            .to_string()
+            .contains("admitted dsh home is unreadable"),
+        "{error}"
+    );
 
     let recorded_absent = json!({
         "resume_context": {"owned_target": {
@@ -13310,11 +13305,12 @@ fn owned_dsh_root_refuses_a_persistence_home_that_does_not_resolve() {
             "persistence_home": absent.to_str().unwrap(),
         }}
     });
-    let (token, error) =
-        owned_dsh_root(dir.path(), &recorded_absent, id, &dsh_session_file).unwrap_err();
-    assert_eq!(token, "unverified-harness");
+    let error = owned_dsh_root(dir.path(), &recorded_absent, id, &dsh_session_file).unwrap_err();
+    assert_eq!(error.refusal(), "unverified-harness");
     assert!(
-        error.contains("recorded persistence home is unreadable"),
+        error
+            .to_string()
+            .contains("recorded persistence home is unreadable"),
         "{error}"
     );
 }
@@ -13405,7 +13401,7 @@ fn the_real_dsh_launch_resolves_its_own_seams_and_composite() {
         &input,
     )
     .unwrap();
-    assert!(!launch.stream_json);
+    assert!(launch.stream_mode.is_none());
 }
 
 /// `dsh_launch`'s own seam probe refuses an unreadable seam set; the
@@ -13453,7 +13449,7 @@ fn the_dsh_launch_reports_unreadable_seams_over_the_injected_resolver() {
         "a matching version probe must reach the injected seam resolver"
     );
     let launch = launch.unwrap();
-    assert!(!launch.stream_json);
+    assert!(launch.stream_mode.is_none());
     assert!(launch.rejoining.is_none());
 }
 
@@ -13789,7 +13785,7 @@ fn every_dsh_component_drift_declines_the_offer_before_any_provider_work() {
             warm.refusal, None,
             "{case}: the readable install is offerable"
         );
-        assert!(warm.stream_json, "{case}");
+        assert!(warm.stream_mode.is_some(), "{case}");
         assert_eq!(warm.rejoining.as_deref(), Some("s-1"), "{case}");
         drop(warm);
 
@@ -13808,7 +13804,7 @@ fn every_dsh_component_drift_declines_the_offer_before_any_provider_work() {
         })
         .unwrap();
         assert_eq!(drifted.refusal, Some("unverified-harness"), "{case}");
-        assert!(!drifted.stream_json, "{case}");
+        assert!(drifted.stream_mode.is_none(), "{case}");
         assert!(drifted.rejoining.is_none(), "{case}");
         assert_eq!(
             drifted.wrapper_digest, None,
@@ -13952,7 +13948,7 @@ fn a_bound_dsh_route_reaches_neither_the_composite_nor_the_launch_row_nor_the_jo
     );
     assert_eq!(bound.wrapper_digest.as_deref(), Some(declared.as_str()));
     assert_eq!(unbound.wrapper_digest.as_deref(), Some(declared.as_str()));
-    assert!(bound.stream_json && unbound.stream_json);
+    assert!(bound.stream_mode.is_some() && unbound.stream_mode.is_some());
     // The route really is folded — into the bound seat's overlay only —
     // and the producer, run again while that overlay is staged, still
     // observes the one identity.
@@ -17367,8 +17363,8 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
         Ok([cold.clone(), words(&[prompt])].concat())
     );
     let mut streamed = launch_for_dsh_final_check(workdir, input);
-    streamed.stream_json = true;
-    streamed.command = dsh_command(bin, &overlay(&streamed), true, None);
+    streamed.stream_mode = Some(DshStreamMode::LegacyPlugin);
+    streamed.command = dsh_command(bin, &overlay(&streamed), streamed.stream_mode, None);
     assert_eq!(
         dsh_launch_command(bin, &streamed, &[], prompt, workdir, input),
         Ok(words(&[
@@ -17798,10 +17794,10 @@ fn a_sealed_dsh_rejoin_is_spawned_only_as_its_final_check_returns_it() {
     // rejoin is the same launch as an owned, qualified root settles it.
     let launch = |rejoining: Option<&str>, spelled: Option<&str>| {
         let mut launch = launch_for_dsh_final_check(workdir, input);
-        launch.stream_json = true;
+        launch.stream_mode = Some(DshStreamMode::LegacyPlugin);
         launch.rejoining = rejoining.map(str::to_string);
         let overlay = launch.overlay.path().to_str().unwrap().to_string();
-        launch.command = dsh_command(bin, &overlay, true, spelled);
+        launch.command = dsh_command(bin, &overlay, launch.stream_mode, spelled);
         (launch, overlay)
     };
     let prompt = "--new --session x";

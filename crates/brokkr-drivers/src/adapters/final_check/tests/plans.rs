@@ -979,7 +979,9 @@ fn a_dsh_command_checks_only_under_its_sealed_native_inventory() {
                 Serving {
                     session,
                     overlay: staged,
-                    stream: session.is_some(),
+                    stream: session
+                        .is_some()
+                        .then_some(crate::adapter_data::DshStreamMode::LegacyPlugin),
                     prompt: Some(DSH_PROMPT),
                     ..Serving::default()
                 },
@@ -1003,7 +1005,7 @@ fn a_dsh_command_checks_only_under_its_sealed_native_inventory() {
             command.to_vec(),
             Serving {
                 overlay: staged,
-                stream: true,
+                stream: Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
                 prompt: Some(DSH_PROMPT),
                 ..Serving::default()
             },
@@ -1105,7 +1107,7 @@ fn a_dsh_command_checks_only_under_its_sealed_native_inventory() {
             ..Serving::default()
         },
         Serving {
-            stream: true,
+            stream: Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
             ..Serving::default()
         },
         Serving {
@@ -1252,5 +1254,5 @@ pub(super) const DSH_TAIL: &str =
                         argument, or '--output-format stream-json', belongs";
 pub(super) const DSH_ENDING: &str =
     "stands where '--new', or '--session' and a plain session identifier \
-                          of ASCII letters, digits and dashes, and then the seat's prompt, end a \
+                          of ASCII letters, digits, underscores and dashes, and then the seat's prompt, end a \
                           dsh serving command";
