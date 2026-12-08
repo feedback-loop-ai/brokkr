@@ -808,10 +808,12 @@ without modifying earlier rulings or removing legacy history:
   canonical path, device, inode and `first_seq`. Live observations can wait
   for an unfinished append or for the native session event to arrive after
   sequence activity. A live sequence below the baseline refuses immediately.
-  Once confirmed, a contradictory session event latches a mismatch and
-  leaves the confirmed ID in the metadata. The final census checks for a
-  sibling depth-zero root or store drift and retracts the warm root as a
-  mismatch when either is found. A normal exit still requires complete rows. When the driver stops
+  Once confirmed, a contradictory session event ends the rejoin as a
+  mismatch, retracts the warm root and leaves the confirmed ID in the
+  metadata. A refusal before confirmation stays refused on later session
+  events. The final census also retracts the warm root as a mismatch if
+  it finds a sibling depth-zero root or store drift. A normal exit still
+  requires complete rows. When the driver stops
   a confirmed probe at its first answer, the final recheck can use complete
   rows preceding one unfinished append. A complete object with no `seq`
   contributes neither to the warm sequence boundary nor to the warm fold.

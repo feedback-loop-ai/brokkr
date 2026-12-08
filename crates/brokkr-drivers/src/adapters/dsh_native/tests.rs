@@ -1312,6 +1312,35 @@ fn settled_rejoin_rejects_a_contradictory_session_event() {
     assert!(!watch.named(&Ident::from_offered(other), other, &mut hold, &mut emit));
     assert!(watch.mismatched);
     assert!(!watch.named(&matching, SESSION, &mut hold, &mut emit));
+    assert_eq!(hold.terminal(), LaunchTerminal::Mismatch);
+    assert!(!watch.may_fold());
+}
+
+#[test]
+fn refused_rejoin_keeps_its_disposition_after_later_session_events() {
+    let world = NativeWorld::new();
+    let (mut watch, mut hold, file) = world.warm_watch();
+    let mut meta = Map::new();
+    let mut emit = |_: &Emitted| panic!("refused rejoin published a row");
+    let mut dispositions = Vec::new();
+    let mut observe = |obs: &DshObservation| dispositions.push(obs.disposition);
+
+    watch.unread(DshStreamLine::Malformed);
+    append(&file, "{\"type\":\"user/message\",\"seq\":27}\n");
+    for name in ["session-2", SESSION] {
+        watch.named(&Ident::from_offered(name), name, &mut hold, &mut emit);
+        watch.settle(
+            DshStreamLine::Event,
+            &mut hold,
+            &mut meta,
+            &mut emit,
+            &mut observe,
+        );
+    }
+
+    assert_eq!(dispositions, [DshDisposition::Refused; 2]);
+    assert_eq!(hold.terminal(), LaunchTerminal::Unconfirmed);
+    assert!(!watch.may_fold());
 }
 
 #[test]
@@ -1465,12 +1494,12 @@ fn native_cold_probe_can_read_an_answer_after_the_child_exits() {
 }
 
 #[test]
-fn confirmed_rejoin_stops_folding_after_a_conflicting_session_event() {
+fn confirmed_rejoin_retracts_after_a_conflicting_session_event() {
     let world = NativeWorld::new();
     let (home, file) = world.plant("warm-conflict", &[(26, 100, 10, 0)]);
     let script = r#"
 printf '{"type":"user/message","seq":27}\n' >> "$root/--w--/session-1/session.v4.jsonl"
-printf '%s\n' '{"type":"session","sessionId":"session-1"}' '{"type":"session","sessionId":"session-2"}'
+printf '%s\n' '{"type":"session","sessionId":"session-1"}' '{"type":"session","sessionId":"session-2"}' '{"type":"session","sessionId":"session-2"}' '{"type":"session","sessionId":"session-1"}'
 "#;
     let shim = executable(
         world.dir.path(),
@@ -1482,20 +1511,45 @@ printf '%s\n' '{"type":"session","sessionId":"session-1"}' '{"type":"session","s
         &warm_input(&world.workdir, WORK, &home),
         Some(SESSION),
     );
-    let mut events = 0;
-    let inv = invoke_native(launch, &mut |_| {}, &mut |obs| {
-        if obs.line == DshStreamLine::Event {
-            assert_eq!(obs.disposition, DshDisposition::Confirmed);
-            events += 1;
-            if events == 2 {
+    let mut observations = Vec::new();
+    let mut rows = Vec::new();
+    let inv = invoke_native_with_probe(launch, true, &mut |e| rows.push(e.row.clone()), &mut |obs| {
+        if matches!(obs.line, DshStreamLine::Event | DshStreamLine::End) {
+            observations.push((obs.line, obs.disposition));
+            if observations.len() == 2 {
                 append(&file, "{\"type\":\"assistant/message\",\"seq\":28,\"data\":{\"usage\":{\"outputTokens\":42}}}\n");
             }
         }
     })
     .unwrap();
-    assert_eq!(events, 2);
+    assert_eq!((inv.exit_code, inv.launch), (0, LaunchTerminal::Mismatch));
     assert_eq!(inv.session_meta["session_id"], SESSION);
     assert_eq!(inv.session_meta.get("output_tokens"), None);
+    assert_eq!(inv.answer, None);
+    assert_eq!(
+        observations,
+        [
+            (DshStreamLine::Event, DshDisposition::Confirmed),
+            (DshStreamLine::Event, DshDisposition::Mismatched),
+            (DshStreamLine::Event, DshDisposition::Mismatched),
+            (DshStreamLine::Event, DshDisposition::Mismatched),
+            (DshStreamLine::End, DshDisposition::Mismatched),
+        ]
+    );
+    let roots: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.get("root_session").map(|root| (&row["step"], root)))
+        .collect();
+    let published = json!({"kind": "dsh-session", "id": SESSION, "harness_version": RELEASE, "persistent": true});
+    let mut retracted = published.clone();
+    retracted["persistent"] = json!(false);
+    assert_eq!(
+        roots,
+        [
+            (&json!("harness-started"), &published),
+            (&json!("root-retracted"), &retracted)
+        ]
+    );
 }
 
 // The observer releases the child only after confirmation, then acknowledges
@@ -1662,7 +1716,7 @@ fn native_cold_success_requires_the_named_depth_zero_root() {
 }
 
 #[test]
-fn native_cold_visit_refuses_contradictory_session_events() {
+fn native_cold_probe_refuses_contradictory_session_events() {
     let world = NativeWorld::new();
     let shim = executable(
         world.dir.path(),
@@ -1672,9 +1726,26 @@ fn native_cold_visit_refuses_contradictory_session_events() {
         ),
     );
     let launch = world.plan(&shim, &native_input(&world.workdir, WORK), None);
-    plant_v4_session(&launch.root, "", SESSION, &[(10, 100, 20, 0)]);
+    let root = launch.root.clone();
+    let mut events = 0;
     let mut rows = Vec::new();
-    let inv = invoke_native(launch, &mut |e| rows.push(e.row.clone()), &mut |_| {}).unwrap();
+    let inv = invoke_native_with_probe(
+        launch,
+        true,
+        &mut |e| rows.push(e.row.clone()),
+        &mut |obs| {
+            if obs.line == DshStreamLine::Event {
+                events += 1;
+                // Make the answer available as soon as the contradictory name is read.
+                if events == 2 {
+                    plant_v4_session(&root, "", SESSION, &[(10, 100, 20, 0)]);
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(events, 2);
+    assert_eq!(inv.answer, None);
     assert_eq!(inv.launch, LaunchTerminal::Mismatch);
     assert_eq!(inv.session_meta["session_id"], SESSION);
     assert_eq!(inv.session_meta.get("output_tokens"), None);

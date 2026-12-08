@@ -146,10 +146,8 @@ pub(super) struct DshRootWatch {
     /// and a refusal or a mismatch is not revisited by a later reading.
     /// Nothing clears it.
     pub(super) settled: bool,
-    /// Latched only by the settle that released the hold, so `released`
-    /// implies `settled`. A rejoin folds its transcript from here and
-    /// never before: until this is true the driver cannot say which
-    /// session a work row would belong to.
+    /// The hold has released and the confirmed root remains valid.
+    /// A rejoin folds its transcript only while this is true.
     released: bool,
     /// Whether the settled outcome is the hold's mismatch, which keeps its
     /// own terminal reason.
@@ -301,9 +299,9 @@ impl DshRootWatch {
     /// The child named a session. A DIFFERENT one settles at once —
     /// there is nothing left to wait for and nothing to publish, and the
     /// hold latches the mismatch — while the offered one still has to
-    /// survive the retained-store reads below. After settling a rejoin,
-    /// only a consistent name can update the metadata, and a mismatch
-    /// stays latched.
+    /// survive the retained-store reads below. A contradictory name
+    /// after confirmation retracts the warm root and preserves its ID
+    /// in the metadata. An earlier refusal keeps its disposition.
     /// For a native cold launch the first name owns the session metadata;
     /// a conflicting event excludes the root and leaves that name intact.
     pub(super) fn named(
@@ -321,11 +319,14 @@ impl DshRootWatch {
             return !self.mismatched;
         }
         if self.settled {
-            self.mismatched |= self
+            let contradicts_offer = self
                 .offered
                 .as_deref()
                 .is_some_and(|offered| !id.is_offered(offered));
-            return !self.mismatched;
+            if self.released && contradicts_offer {
+                self.invalidate_rejoin(hold, emit);
+            }
+            return !contradicts_offer && !self.mismatched;
         }
         if self
             .offered
@@ -338,6 +339,13 @@ impl DshRootWatch {
             self.settled = true;
         }
         true
+    }
+
+    /// Retract a released root and close its transcript fold together.
+    fn invalidate_rejoin(&mut self, hold: &mut LaunchHold, emit: &mut impl FnMut(&Emitted)) {
+        self.released = false;
+        self.mismatched = true;
+        hold.invalidate_rejoin(emit);
     }
 
     /// One stream line the driver could not decode, or could not read at
@@ -424,9 +432,7 @@ impl DshRootWatch {
                     &mut observation,
                 );
                 if reading != DshDisposition::Confirmed {
-                    self.released = false;
-                    self.mismatched = true;
-                    hold.invalidate_rejoin(emit);
+                    self.invalidate_rejoin(hold, emit);
                 }
                 observation.disposition = self.disposition();
             }
