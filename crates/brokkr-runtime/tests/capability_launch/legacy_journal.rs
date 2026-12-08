@@ -204,6 +204,7 @@ fn adapters(root: &Path) {
         "evidence": {"interface": "fixture", "restrictions": "fixture",
                      "root": "fixture", "accounting": "fixture"}}});
     let shapes = claude["mcp"]["shapes"].as_array_mut().unwrap();
+    shapes.retain(|shape| !shape["invocation"].is_object());
     let replacement =
         |shape: &&Value| shape["invocation"] == "replacement" && shape["hands"] == "none";
     let mut rejoin = shapes.iter().find(replacement).unwrap().clone();
