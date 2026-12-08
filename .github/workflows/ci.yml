@@ -854,8 +854,8 @@ jobs:
       - run: bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu
       - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr
       - run: bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr
-      # The binary size budget (#342): a ceiling (50 MB, operator ruling
-      # 2026-11-21), so growth past it is raised on purpose; the size prints.
+      # The binary size budget (#342): a ceiling (80 MB, operator ruling
+      # 2026-12-08), so growth past it is raised on purpose; the size prints.
       - run: bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json
       # One binary: the `forge` shim is gone (decision 0019 ruling 9).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
