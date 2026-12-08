@@ -313,14 +313,14 @@ Planted `- insert:` `ambient_sentinel` in
 
 ## Limitations
 
-- Route scope is enforced fail-closed in `brokkr-drivers` to match this
-  evidence: `headless-boxed` admits `deepseek-official` only (`dashscope`,
-  `meta`, `meta-contributor`, `spark-glm`, `spark` decline with
-  `restrictions-unavailable`); `headless-work` admits `deepseek-official` and
-  `dashscope/qwen4-max` with the byte-identical [measured overlay](../../../crates/brokkr-drivers/src/adapters/route_overlay/dashscope.yml).
-  `deepseek-official` uses the built-in route. An unlisted provider declines
-  `restrictions-unavailable` and an unverified overlay declines
-  `unverified-harness`. macOS remains outside this qualification.
+- The driver admits native resume only on Linux. Both standings require
+  an explicit `deepseek-official/deepseek-flash` pin for the built-in route.
+  `headless-work` also admits `dashscope/qwen4-max` with the byte-identical
+  [measured overlay](../../../crates/brokkr-drivers/src/adapters/route_overlay/dashscope.yml).
+  Non-Linux hosts and routes outside the standing's scope decline cold with
+  `resume_refusal: "restrictions-unavailable"`. A missing or unmeasured
+  model pin on one of those providers, or an unverified overlay, declines
+  with `unverified-harness`.
 - Unboxed `headless-work` reads `0600` `.forge/secrets.env` (`work_store:
   read`); `store_read` remains `unsupported` on `headless-work`, so
   secret-bearing MCP brokers stay refused on unboxed `dsh` seats.

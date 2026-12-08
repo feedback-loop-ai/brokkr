@@ -2825,7 +2825,9 @@ fn dsh_launch_with(
         session,
         input,
         composite,
-        dsh_native::pre_version_gate,
+        |input, isolation, has_boxed_hands| {
+            dsh_native::pre_version_gate(input, isolation, has_boxed_hands, std::env::consts::OS)
+        },
     )
     .map_err(|error| error.to_string())
 }
@@ -2949,8 +2951,7 @@ fn prepared_dsh_target(
                     rejoining: Some(id.to_string()),
                     first_seq: Some(seq),
                     engine_file: None,
-                    persistence_home: std::fs::canonicalize(home)
-                        .unwrap_or_else(|_| home.to_path_buf()),
+                    persistence_home: std::fs::canonicalize(home).unwrap_or(home.to_path_buf()),
                     root,
                 }
             })

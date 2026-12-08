@@ -84,6 +84,14 @@ fn dsh_native_json_final_serving_shapes_parse_and_refuse_malformed_tails() {
     for bad in [
         &["fix it"][..],
         &["--approval-policy", "ask", "fix it"][..],
+        &["--approval-mode", "never", "fix it"][..],
+        &[
+            "--session-id",
+            "session!",
+            "--approval-policy",
+            "never",
+            "fix it",
+        ][..],
         &[
             "--permission-mode",
             "workspace-write",
@@ -119,6 +127,99 @@ fn dsh_native_json_final_serving_shapes_parse_and_refuse_malformed_tails() {
         assert!(
             err.to_string().contains("stands after '--json'"),
             "{bad:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn dsh_final_places_cold_and_legacy_arguments() {
+    use super::super::grammar;
+
+    let parse = |words: &[&str]| {
+        grammar::parse_final(
+            "dsh",
+            &words
+                .iter()
+                .map(|word| (*word).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let lead = ["--profile", "headless", "--patch", "/o.yml"];
+    let command = |tail: &[&'static str]| [lead.as_slice(), tail].concat();
+
+    for (tail, session) in [
+        (&["fix it"][..], None),
+        (
+            &["--output-format", "stream-json", "--new", "fix it"][..],
+            None,
+        ),
+        (
+            &[
+                "--output-format",
+                "stream-json",
+                "--session",
+                "session-1",
+                "fix it",
+            ][..],
+            Some("session-1"),
+        ),
+    ] {
+        let placed = parse(&command(tail)).unwrap();
+        assert_eq!(
+            (
+                placed.overlay.as_deref(),
+                placed.session.as_deref(),
+                placed.prompt.as_deref()
+            ),
+            (Some("/o.yml"), session, Some("fix it"))
+        );
+    }
+
+    for (argv, position, token) in [
+        (vec!["--wrong"], 0, "--wrong"),
+        (vec!["--profile", "headless", "--patch", ""], 3, ""),
+        (
+            vec!["--profile", "headless", "--patch", "--wrong"],
+            3,
+            "--wrong",
+        ),
+        (lead.to_vec(), 4, ""),
+        (command(&["--jsonx", "fix it"]), 4, "--jsonx"),
+        (command(&["--output-format", "json", "fix it"]), 5, "json"),
+        (
+            command(&["--output-format", "stream-json", "--wrong", "fix it"]),
+            6,
+            "--wrong",
+        ),
+        (
+            command(&[
+                "--output-format",
+                "stream-json",
+                "--wrong",
+                "session-1",
+                "fix it",
+            ]),
+            6,
+            "--wrong",
+        ),
+        (
+            command(&[
+                "--output-format",
+                "stream-json",
+                "--session",
+                "session!",
+                "fix it",
+            ]),
+            6,
+            "--session",
+        ),
+    ] {
+        let error = parse(&argv).unwrap_err();
+        assert_eq!(
+            (error.at, error.token.as_str()),
+            (position, token),
+            "{argv:?}"
         );
     }
 }

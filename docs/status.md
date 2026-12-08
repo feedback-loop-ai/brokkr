@@ -102,6 +102,15 @@ The dsh hands rows were measured on 0.2.1-rc.2 and rc.3 (2026-10-26) and on
 0.2.2-rc.1 (2026-11-11); the 0.2.2 record is
 [here](evidence/adapters/dsh-hands-0-2-2.md).
 
+DSH native resume on `0.2.2-rc.5` is Linux-only. Both standings admit an
+explicit `deepseek-official/deepseek-flash` pin on the built-in route.
+`headless-work` also admits `dashscope/qwen4-max` with the byte-identical
+measured overlay and keeps `store_read: unsupported`. Non-Linux hosts
+and unlisted routes decline cold with
+`resume_refusal: "restrictions-unavailable"`. Missing or unmeasured model
+pins on admitted routes and unverified overlays decline with
+`unverified-harness`. See the [qualification record](evidence/adapters/dsh-resume-0-2-2.md).
+
 ## Native powers
 
 A native power is one the provider or the harness runs itself, such as

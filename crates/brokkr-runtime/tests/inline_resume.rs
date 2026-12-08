@@ -9,9 +9,6 @@
 //! does for an agent-resolved site. Before this, an inline seat carried no
 //! assessment, the gate read `unsupported-resume` and main's shipping retry
 //! spawned cold — the regression this test names.
-//!
-//! The other three shipped shapes stay unmeasured: they are new rejoins main
-//! does not perform, and this slice enables none of them.
 
 use std::path::PathBuf;
 
@@ -66,14 +63,10 @@ fn the_shipped_inline_codex_work_seats_carry_the_preserved_assessment() {
     }
 }
 
-/// The other three shipped shapes are not enabled by this ruling: an inline
-/// site of each still carries its provider's own assessment, whose shape is
-/// `unmeasured`, so the driver declines as `unsupported-resume`. The
-/// claude shape is read at preflight's inline judge and the dsh shape at
-/// research-dsh's inline researcher since `fast`, `node` and the dsh wager
-/// arm hire library offices (#360).
+/// Preflight's inline judge carries Claude's unmeasured assessments.
+/// Research DSH's inline researcher carries the Linux-qualified work shape.
 #[test]
-fn the_other_shipped_shapes_stay_unmeasured_at_inline_sites() {
+fn inline_sites_carry_claude_and_dsh_resume_assessments() {
     for (relative, seat, shape, expected) in [
         (
             "recipes/preflight",

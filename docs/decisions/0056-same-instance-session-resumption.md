@@ -783,12 +783,15 @@ without modifying earlier rulings or removing legacy history:
   declared (preserving the `0.1.5-rc.1` `--output-format stream-json`,
   composite-digest, `init` event, and `session.v3.jsonl` path unchanged).
   `NativeJson(standing)` is selected only when `identity.wrapper_digest` is
-  absent, the launch uses `DshIsolation::Engine` (never operator `~/.dsh`),
-  the route is within the live-measured scope (built-in `deepseek-official`
-  for both standings, and `dashscope/qwen4-max` for `headless-work` with the
-  byte-identical [measured overlay](../../crates/brokkr-drivers/src/adapters/route_overlay/dashscope.yml)).
-  An unlisted provider declines `restrictions-unavailable` and an unverified
-  route overlay declines `unverified-harness`. The observed
+  absent, the launch is on Linux with `DshIsolation::Engine`, and the seat
+  explicitly pins the measured model. Both standings admit the built-in
+  `deepseek-official/deepseek-flash` route. `headless-work` also admits
+  `dashscope/qwen4-max` with the byte-identical
+  [measured overlay](../../crates/brokkr-drivers/src/adapters/route_overlay/dashscope.yml).
+  Non-Linux hosts and unlisted routes decline cold with
+  `resume_refusal: "restrictions-unavailable"`. An absent or different model
+  pin on an admitted route or an unverified overlay declines with
+  `unverified-harness`. The observed
   `dsh --version` matches `applies_to`, and on rejoin both
   typed `originating_boundary` (matching the standing, preventing cross-standing
   rejoin) and `originating_harness_version`
@@ -804,9 +807,11 @@ without modifying earlier rulings or removing legacy history:
   the cold route. The pre-spawn retained file must match the admitted
   canonical path, device, inode and `first_seq`. Live observations can wait
   for an unfinished append or for the native session event to arrive after
-  sequence activity. The final census checks for a sibling depth-zero root
-  or store drift and retracts the warm root as a mismatch when either is
-  found. A normal exit still requires complete rows. When the driver stops
+  sequence activity. A live sequence below the baseline refuses immediately.
+  Once confirmed, a contradictory session event latches a mismatch and
+  leaves the confirmed ID in the metadata. The final census checks for a
+  sibling depth-zero root or store drift and retracts the warm root as a
+  mismatch when either is found. A normal exit still requires complete rows. When the driver stops
   a confirmed probe at its first answer, the final recheck can use complete
   rows preceding one unfinished append. A complete object with no `seq`
   contributes neither to the warm sequence boundary nor to the warm fold.
@@ -829,7 +834,5 @@ without modifying earlier rulings or removing legacy history:
   `DSH_HOME` on drop without touching Visit 1's retained home.
 - **Honest limitations.** Unboxed `headless-work` keeps `store_read:
   unsupported` (its `workspace-write` sandbox reads `0600`
-  `.forge/secrets.env`). macOS, unmeasured routes (`meta`, `meta-contributor`,
-  `spark-glm`, `spark`; plus `dashscope` on `headless-boxed`), and post-build
-  live `brokkr run` corroboration remain outside the measured scope until
-  observed.
+  `.forge/secrets.env`). Post-build live `brokkr run` corroboration remains
+  pending.

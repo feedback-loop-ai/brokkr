@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::adapter_data::{dsh_route, DshRejoinStanding, DshStreamMode};
+use crate::adapter_data::{dsh_route, split_route, DshRejoinStanding, DshStreamMode};
 use crate::native_controls::SealedBoundary;
 use crate::transcript::DshHome;
 
@@ -58,11 +58,8 @@ const MEASURED_DASHSCOPE: &[u8] = include_bytes!("route_overlay/dashscope.yml");
 
 /// Whether the seat's route is live-measured for native `0.2.2-rc.5` resume
 /// under `standing` (`docs/evidence/adapters/dsh-resume-0-2-2.md`):
-/// - `HeadlessBoxedNamespace`: `deepseek-official` only.
-/// - `HeadlessWork`: `deepseek-official` and `dashscope`.
-///
-/// Unmeasured routes (`meta`, `meta-contributor`, `spark-glm`, `spark`, or an
-/// unnamed `--patch` overlay without a pinned model) decline fail-closed.
+/// - `HeadlessBoxedNamespace`: `deepseek-official/deepseek-flash` only.
+/// - `HeadlessWork`: also `dashscope/qwen4-max` with its measured overlay.
 fn native_route_refusal(
     standing: DshRejoinStanding,
     model: Option<&str>,
@@ -70,7 +67,9 @@ fn native_route_refusal(
 ) -> Option<&'static str> {
     let route = model.map_or("deepseek-official", dsh_route);
     match (standing, route) {
-        (_, "deepseek-official") => route_overlay.is_some().then_some("unverified-harness"),
+        (_, "deepseek-official") => (model.map(|pin| split_route(pin).1) != Some("deepseek-flash")
+            || route_overlay.is_some())
+        .then_some("unverified-harness"),
         (DshRejoinStanding::HeadlessWork, "dashscope") => (model != Some("dashscope/qwen4-max")
             || route_overlay != Some(MEASURED_DASHSCOPE))
         .then_some("unverified-harness"),
@@ -84,6 +83,7 @@ pub(super) fn pre_version_gate(
     input: &Value,
     isolation: mcp::DshIsolation,
     has_boxed_hands: bool,
+    host_os: &str,
 ) -> (Option<DshRejoinStanding>, ResumeGate) {
     if resume_assessment(input).is_none() {
         return (None, ResumeGate::Disabled("unsupported-resume"));
@@ -95,7 +95,9 @@ pub(super) fn pre_version_gate(
         .sealed()
         .and_then(|res| res.as_ref().ok())
         .and_then(|sealed| sealed.dialect.stands);
-    if !standing_matches(standing, has_boxed_hands, sealed_stands) {
+    if !standing_matches(standing, has_boxed_hands, sealed_stands)
+        || (host_os != "linux" && legacy_wrapper_digest(input, standing).is_none())
+    {
         return (
             Some(standing),
             ResumeGate::Disabled("restrictions-unavailable"),
@@ -145,17 +147,22 @@ pub(super) fn qualify_launch(
             let Some(standing) = standing else {
                 return declined_unverified(ctx.session, None);
             };
-            let raw_digest = ctx.input.pointer(&format!(
-                "/resume_context/assessment/{}/identity/wrapper_digest",
-                standing.shape()
-            ));
-            if let Some(raw) = raw_digest.filter(|value| !value.is_null()) {
+            if let Some(raw) = legacy_wrapper_digest(ctx.input, standing) {
                 qualify_legacy(ctx, applies_to, raw, composite)
             } else {
                 qualify_native(ctx, standing, applies_to)
             }
         }
     }
+}
+
+fn legacy_wrapper_digest(input: &Value, standing: DshRejoinStanding) -> Option<&Value> {
+    input
+        .pointer(&format!(
+            "/resume_context/assessment/{}/identity/wrapper_digest",
+            standing.shape()
+        ))
+        .filter(|value| !value.is_null())
 }
 
 fn declined_with(
@@ -331,7 +338,7 @@ pub(super) fn read_sequence(file: std::fs::File, event_budget: u64) -> Option<Ds
             last = last.max(seq);
         }
     }
-    Some(DshSequence::Complete(last))
+    (!first).then_some(DshSequence::Complete(last))
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -550,14 +557,15 @@ fn reject_symlink_segments(
     relative: &Path,
 ) -> Result<(), OwnedDshTargetError> {
     let mut cursor = canonical_home.to_path_buf();
-    for component in relative.components() {
-        if let Component::Normal(name) = component {
-            cursor.push(name);
-            let meta = std::fs::symlink_metadata(&cursor)
-                .map_err(|_| OwnedDshTargetError::LocatorUnresolved)?;
-            if meta.file_type().is_symlink() {
-                return Err(OwnedDshTargetError::LocatorSymlink);
-            }
+    // `resolve_dsh_root_checked` first calls `validate_locator_components`.
+    // `dsh_owned_locators_resolve_only_beneath_the_home_and_name_the_offered_root`
+    // binds the validated-relative-path invariant.
+    for name in relative {
+        cursor.push(name);
+        let meta = std::fs::symlink_metadata(&cursor)
+            .map_err(|_| OwnedDshTargetError::LocatorUnresolved)?;
+        if meta.file_type().is_symlink() {
+            return Err(OwnedDshTargetError::LocatorSymlink);
         }
     }
     Ok(())

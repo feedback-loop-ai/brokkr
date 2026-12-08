@@ -16,11 +16,9 @@ Changes merged since v0.18.0 that the next release's notes carry.
   engine-only `DSH_HOME` (cleaned up on drop for warm visits while retaining
   Visit 1's transcript-owning home), validates the originating retained
   `session.v4.jsonl` root under `ENGINE_HOMES` with symlink/TOCTOU `(dev, ino)`
-  protection, enforces `originating_boundary` (no cross-standing rejoin) and
-  measured route scope (`deepseek-official` on `headless-boxed`;
-  `deepseek-official` and `dashscope` on `headless-work`), gates warm spawn on
-  the pre-spawn census and continues post-confirmation sibling-root censusing
-  through exit, keeps 102-row `--dump-config` composition gating
+  protection, enforces `originating_boundary` (no cross-standing rejoin),
+  gates warm spawn on the pre-spawn census and continues post-confirmation
+  sibling-root censusing through exit, keeps 102-row `--dump-config` composition gating
   (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled)
   and post-run `startup_gate` active on cold and warm boxed launches, and
   refuses seat-authored `--session-id`, `--permission-mode`,
@@ -28,8 +26,13 @@ Changes merged since v0.18.0 that the next release's notes carry.
   legacy `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route remains intact
   when `identity.wrapper_digest` is declared. `adapters/dsh.json` pins
   `headless-boxed` (all four MCP confinement axes `measured`) and
-  `headless-work` (`store_read: unsupported` kept honest) on Linux to
-  `0.2.2-rc.5`.
+  `headless-work` (`store_read: unsupported`) to `0.2.2-rc.5` on Linux.
+  Both require an explicit `deepseek-official/deepseek-flash` pin on the
+  built-in route, and `headless-work` also admits `dashscope/qwen4-max` with
+  the byte-identical measured overlay. Non-Linux hosts and unlisted routes
+  decline cold with `resume_refusal: "restrictions-unavailable"`. An absent or
+  different model pin on an admitted route or an unverified overlay declines
+  with `unverified-harness`.
 
 ## Changed
 

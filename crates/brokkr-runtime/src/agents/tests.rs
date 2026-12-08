@@ -2853,8 +2853,8 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     // harness/none AND inline/not-applicable rejoins as `supported`; both
     // identity fields now name the proof-exercised 0.154.0, with 0030's
     // historical 0.148.0 measurement and the earlier 0.153.4 applicability
-    // retained in evidence. The other three are new rejoins main does not
-    // perform and stay `unmeasured`.
+    // retained in evidence. Claude boxed work and LaneTally wrapper work
+    // stay unmeasured. DSH's two native shapes are qualified on Linux.
     let codex_resume = adapters.adapter("codex").unwrap().resume.shape("work-site");
     let codex_resume = codex_resume.expect("codex declares work-site");
     assert_eq!(codex_resume.status, ResumeStatus::Supported);

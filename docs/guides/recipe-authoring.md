@@ -1205,11 +1205,15 @@ such as `standby` and `wager-harness` as well as unboxed
 `harness`-boundary `codex` work seats; if the installed `codex` CLI
 reports a different version or cannot be probed, the driver declines the
 offer and launches cold with `resume_refusal: "unverified-harness"`).
-The remaining warm-reforge shapes — `adapters/claude.json` (`boxed-workspace`,
-`"status": "unmeasured"`), `adapters/dsh.json` (`headless-work`,
-`"status": "unmeasured"`), and boxed `codex` `hands.workspace` seats —
-still launch returned `implement` visits cold with
-`context.returned_from` and are tracked under `#226` and `#1557`.
+On Linux, `adapters/dsh.json` qualifies `headless-boxed` under a sealed
+namespace and unboxed `headless-work` at `identity.applies_to: "0.2.2-rc.5"`.
+Both admit `deepseek-official/deepseek-flash` on the built-in route.
+`headless-work` also admits `dashscope/qwen4-max` with its measured overlay.
+DSH retries outside the measured host, route or model scope start cold.
+`adapters/claude.json` (`boxed-workspace`, `"status": "unmeasured"`) and
+boxed `codex` `hands.workspace` seats still launch returned `implement`
+visits cold with `context.returned_from`. Those shapes are tracked under
+`#226` and `#1557`.
 Diff-only re-review (`#1088` — measured `$0.022–$0.027` in `9–13s` in
 Dev Rev 4) and automated before/after reforge benchmarking (`#1386`) are
 likewise pending follow-ups and introduce no recipe or policy keys

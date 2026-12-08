@@ -8,19 +8,19 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::adapter_data::{DshRejoinStanding, DshStreamMode, ACCESS};
 use crate::adapters::dsh_hands::Selection;
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
-use crate::adapters::dsh_watch::{DshDisposition, DshStreamLine};
+use crate::adapters::dsh_watch::{DshDisposition, DshRootWatch, DshStreamLine};
 use crate::adapters::mcp::tests::reach;
 use crate::adapters::mcp::DshIsolation;
 use crate::adapters::resume_gate::ResumeGate;
 use crate::adapters::tests::{dsh_version_shim, executable};
 use crate::adapters::{
-    dsh_launch_with, dsh_launch_with_gate, DshLaunch, DshObservation, Emitted, LaunchTerminal,
-    ProbeAnswer, DSH_TRANSCRIPT_V4,
+    dsh_launch_with, dsh_launch_with_gate, fold_dsh_stream_event, DshLaunch, DshObservation,
+    Emitted, Ident, LaunchHold, LaunchTerminal, ProbeAnswer, Row, Transcript, DSH_TRANSCRIPT_V4,
 };
 use crate::drivers::dsh::{dsh_argv, dsh_command, dsh_control_conflict, dsh_launch_command};
 use crate::env_guard::EnvGuard;
@@ -31,8 +31,8 @@ use crate::native_controls::{
 };
 
 use super::{
-    dsh_rejoin_standing, dsh_session_file_v4, owned_dsh_root_engine_with, pre_version_gate,
-    qualify_launch, stream_transcript_name, DshStoreError, OwnedDshTargetError, QualifyContext,
+    dsh_rejoin_standing, dsh_session_file_v4, owned_dsh_root_engine_with, qualify_launch,
+    read_sequence, stream_transcript_name, DshStoreError, OwnedDshTargetError, QualifyContext,
     MEASURED_DASHSCOPE,
 };
 
@@ -81,15 +81,29 @@ impl NativeWorld {
     }
 
     fn plan(&self, shim: &Path, input: &Value, offered: Option<&str>) -> DshLaunch {
-        dsh_launch_with(
+        dsh_launch_with_gate(
             shim.to_str().unwrap(),
             &model_pin(),
             self.workdir.to_str().unwrap(),
             offered,
             input,
             |_| panic!("native must not compute legacy composite"),
+            pre_version_gate,
         )
         .unwrap()
+    }
+
+    fn warm_watch(&self) -> (DshRootWatch, LaunchHold, PathBuf) {
+        let (home, file) = self.plant("watch", &[(26, 100, 10, 0)]);
+        let shim = dsh_version_shim(self.dir.path(), "dsh-watch", RELEASE);
+        let launch = self.plan(
+            &shim,
+            &warm_input(&self.workdir, WORK, &home),
+            Some(SESSION),
+        );
+        let hold = LaunchHold::new("deepseek", launch.plan());
+        let watch = DshRootWatch::new(&launch, Transcript::dsh_at(launch.persistence_home.clone()));
+        (watch, hold, file)
     }
 }
 
@@ -338,6 +352,49 @@ fn invoke_native_with_probe(
 const MISSING_SEQUENCE: &str =
     "{\"type\":\"assistant/message\",\"data\":{\"usage\":{\"outputTokens\":2001}}}\n";
 
+fn pre_version_gate(
+    input: &Value,
+    isolation: DshIsolation,
+    has_boxed_hands: bool,
+) -> (Option<DshRejoinStanding>, ResumeGate) {
+    super::pre_version_gate(input, isolation, has_boxed_hands, "linux")
+}
+
+#[test]
+fn non_linux_declines_native_resume_but_retains_the_legacy_gate() {
+    let world = NativeWorld::new();
+    let (home, _) = world.plant("host", &[(26, 100, 10, 0)]);
+    let shim = dsh_version_shim(world.dir.path(), "dsh-host", RELEASE);
+    let mut input = warm_input(&world.workdir, WORK, &home);
+    let mac_gate =
+        |input: &Value, isolation, hands| super::pre_version_gate(input, isolation, hands, "macos");
+    let launch = dsh_launch_with_gate(
+        shim.to_str().unwrap(),
+        &model_pin(),
+        world.workdir.to_str().unwrap(),
+        Some(SESSION),
+        &input,
+        |_| panic!("native must not compute legacy composite"),
+        mac_gate,
+    )
+    .unwrap();
+    assert_eq!(launch.refusal, Some("restrictions-unavailable"));
+    assert_eq!(
+        (launch.rejoining, launch.stream_mode, launch.observed),
+        (None, None, None)
+    );
+
+    input["resume_context"]["assessment"]["headless-work"]["identity"]["wrapper_digest"] =
+        json!("a".repeat(64));
+    let engine = DshIsolation::Engine {
+        rejoins_boxed: false,
+        rejoins_work: true,
+    };
+    let (standing, gate) = mac_gate(&input, engine, false);
+    assert_eq!(standing, Some(WORK));
+    assert!(matches!(gate, ResumeGate::Enabled { applies_to } if applies_to == RELEASE));
+}
+
 #[test]
 fn standing_gate_refuses_missing_unlisted_and_cross_standing() {
     let runner = false;
@@ -475,15 +532,7 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
     let gate = ResumeGate::Enabled {
         applies_to: "0.2.2-rc.5".into(),
     };
-    let input = json!({
-        "boundary": "not applicable",
-        "hands": "none",
-        "resume_context": {
-            "assessment": native_assessment("headless-work", "0.2.2-rc.5", "not applicable", "none"),
-            "originating_harness_version": "0.2.2-rc.5",
-            "originating_boundary": "not applicable",
-        }
-    });
+    let input = warm_input(dir.path(), WORK, dir.path());
 
     let op_ctx = QualifyContext {
         bin: shim_ok.to_str().unwrap(),
@@ -495,24 +544,18 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
         model: Some("deepseek-flash"),
         route_overlay: None,
     };
-    let op = qualify_launch(
-        &op_ctx,
-        Some(DshRejoinStanding::HeadlessWork),
-        &gate,
-        |_| panic!("native path never computes legacy composite"),
-    );
+    let op = qualify_launch(&op_ctx, Some(WORK), &gate, |_| {
+        panic!("native path never computes legacy composite")
+    });
     assert_eq!((op.mode, op.refusal), (None, Some("unverified-harness")));
 
     let ok_ctx = QualifyContext {
         isolation: engine,
         ..op_ctx
     };
-    let ok = qualify_launch(
-        &ok_ctx,
-        Some(DshRejoinStanding::HeadlessWork),
-        &gate,
-        |_| panic!("native path never computes legacy composite"),
-    );
+    let ok = qualify_launch(&ok_ctx, Some(WORK), &gate, |_| {
+        panic!("native path never computes legacy composite")
+    });
     assert_eq!(
         ok.mode,
         Some(DshStreamMode::NativeJson(DshRejoinStanding::HeadlessWork))
@@ -526,15 +569,40 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
         bin: shim_drift.to_str().unwrap(),
         ..ok_ctx
     };
-    let drift = qualify_launch(
-        &drift_ctx,
-        Some(DshRejoinStanding::HeadlessWork),
-        &gate,
-        |_| panic!("no composite"),
-    );
+    let drift = qualify_launch(&drift_ctx, Some(WORK), &gate, |_| panic!("no composite"));
     assert_eq!(
         (drift.mode, drift.refusal),
         (None, Some("unverified-harness"))
+    );
+
+    let missing = dir.path().join("no-executable");
+    for (ctx, standing) in [
+        (
+            QualifyContext {
+                bin: missing.to_str().unwrap(),
+                ..ok_ctx
+            },
+            Some(WORK),
+        ),
+        (QualifyContext { ..ok_ctx }, None),
+    ] {
+        let q = qualify_launch(&ctx, standing, &gate, |_| panic!("no composite"));
+        assert_eq!(
+            (q.mode, q.observed, q.refusal),
+            (None, None, Some("unverified-harness"))
+        );
+    }
+
+    let mut other_origin = input.clone();
+    other_origin["resume_context"]["originating_harness_version"] = json!("0.2.2-rc.1");
+    let other_ctx = QualifyContext {
+        input: &other_origin,
+        ..ok_ctx
+    };
+    let other = qualify_launch(&other_ctx, Some(WORK), &gate, |_| panic!("no composite"));
+    assert_eq!(
+        (other.mode, other.observed.as_deref(), other.refusal),
+        (None, Some(RELEASE), Some("unverified-harness"))
     );
 
     let mut legacy_origin = input.clone();
@@ -543,12 +611,7 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
         input: &legacy_origin,
         ..ok_ctx
     };
-    let leg = qualify_launch(
-        &leg_ctx,
-        Some(DshRejoinStanding::HeadlessWork),
-        &gate,
-        |_| panic!("no composite"),
-    );
+    let leg = qualify_launch(&leg_ctx, Some(WORK), &gate, |_| panic!("no composite"));
     assert_eq!((leg.mode, leg.refusal), (None, Some("unverified-harness")));
 }
 
@@ -683,10 +746,9 @@ fn owned_dsh_root_engine_rejects_wrong_parent_prefix_uid_and_writable_mode() {
     }
     std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o770)).unwrap();
 
-    assert_eq!(
-        check(&outside, euid),
-        OwnedDshTargetError::OutsideEngineHomes
-    );
+    for path in [outside, good.join("engine-home-child")] {
+        assert_eq!(check(&path, euid), OwnedDshTargetError::OutsideEngineHomes);
+    }
     assert_eq!(
         check(&good, euid.wrapping_add(1)),
         OwnedDshTargetError::OtherOwner
@@ -1067,6 +1129,19 @@ fn owned_dsh_root_engine_refuses_symlink_alias_inode_swap_and_trailing_slash() {
 }
 
 #[test]
+fn retained_session_file_identity_requires_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    for path in [dir.path(), &alias] {
+        assert_eq!(
+            super::file_identity(path),
+            Err(DshStoreError::FileNotRegular)
+        );
+    }
+}
+
+#[test]
 fn native_admission_with_a_sibling_root_plans_cold() {
     let world = NativeWorld::new();
     let (home, _) = world.plant("admission-sibling", &[(26, 100, 10, 0)]);
@@ -1150,6 +1225,129 @@ fn native_warm_launch_never_spawns_when_baseline_vanishes_or_mutates_before_spaw
 }
 
 #[test]
+fn boxed_rejoin_rechecks_the_baseline_after_composition() {
+    let world = NativeWorld::new();
+    let (home, file) = world.plant("boxed-probe", &[(26, 100, 10, 0)]);
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo '{RELEASE}'; exit 0; fi
+if [ "$5" = "--dump-config" ]; then
+  : > '{file}'
+  cat <<'YAML'
+- id: {policy}
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: workspace-write
+- id: {hands}
+  name: '{client}'
+YAML
+else
+  touch '{spawned}'
+fi
+"#,
+        file = file.display(),
+        policy = crate::adapters::dsh_hands::SANDBOX_POLICY,
+        hands = crate::adapters::dsh_hands::HANDS_ID,
+        client = crate::adapters::dsh_hands::MCP_CLIENT,
+        spawned = world.workdir.join("spawned").display(),
+    );
+    let shim = executable(world.dir.path(), "dsh-boxed-probe", &script);
+    let launch = world.plan(
+        &shim,
+        &warm_input(&world.workdir, BOXED, &home),
+        Some(SESSION),
+    );
+    let err = invoke_native(
+        launch,
+        &mut |_| panic!("refused launch emitted a row"),
+        &mut |_| {},
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.to_string(), "dsh driver: pre-spawn session baseline is missing, ambiguous, or drifted; refusing to spawn warm rejoin");
+    assert!(!world.workdir.join("spawned").exists());
+    assert_eq!(std::fs::metadata(file).unwrap().len(), 0);
+}
+
+#[test]
+fn settled_rejoin_rejects_a_contradictory_session_event() {
+    let world = NativeWorld::new();
+    let (mut watch, mut hold, file) = world.warm_watch();
+    let mode = DshStreamMode::NativeJson(WORK);
+    let mut meta = Map::new();
+    let mut emit = |_: &Emitted| {};
+    let offered = json!({"type": "session", "sessionId": SESSION});
+    fold_dsh_stream_event(
+        &Row::new(&offered, &[]),
+        mode,
+        &mut watch,
+        &mut hold,
+        &mut meta,
+        &mut emit,
+    );
+    append(&file, "{\"type\":\"assistant/message\",\"seq\":30}\n");
+    watch.settle(
+        DshStreamLine::Event,
+        &mut hold,
+        &mut meta,
+        &mut emit,
+        &mut |obs| {
+            assert_eq!(obs.disposition, DshDisposition::Confirmed);
+        },
+    );
+    let matching = Ident::from_offered(SESSION);
+    assert!(watch.named(&matching, SESSION, &mut hold, &mut emit));
+
+    let other = "session-2";
+    let conflicting = json!({"type": "session", "sessionId": other});
+    fold_dsh_stream_event(
+        &Row::new(&conflicting, &[]),
+        mode,
+        &mut watch,
+        &mut hold,
+        &mut meta,
+        &mut emit,
+    );
+    assert_eq!(meta["session_id"], SESSION);
+    assert!(!watch.named(&Ident::from_offered(other), other, &mut hold, &mut emit));
+    assert!(watch.mismatched);
+    assert!(!watch.named(&matching, SESSION, &mut hold, &mut emit));
+}
+
+#[test]
+fn live_sequence_below_baseline_is_refused() {
+    let world = NativeWorld::new();
+    for suffix in ["", "{"] {
+        let (mut watch, mut hold, _) = world.warm_watch();
+        let (_, file) = world.plant("watch", &[(25, 100, 10, 0)]);
+        append(&file, suffix);
+        watch.settle(
+            DshStreamLine::Idle,
+            &mut hold,
+            &mut Map::new(),
+            &mut |_| {},
+            &mut |obs| {
+                assert_eq!(
+                    (obs.last_seq, obs.disposition),
+                    (suffix.is_empty().then_some(25), DshDisposition::Refused)
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn unusable_transcript_has_no_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DSH_TRANSCRIPT_V4);
+    for bytes in ["", "{", "{\"type\":\"session\"}\n{ "] {
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        assert!(read_sequence(file, 2).is_none(), "{bytes:?}");
+    }
+}
+
+#[test]
 fn native_pending_rejoin_waits_for_a_partial_row() {
     let world = NativeWorld::new();
     let (home, _) = world.plant("pending-append", &[(26, 100, 10, 0)]);
@@ -1228,11 +1426,84 @@ sleep 5
     assert_eq!(answer["output_tokens"], 42);
 }
 
+#[test]
+fn native_cold_probe_can_read_an_answer_after_the_child_exits() {
+    let world = NativeWorld::new();
+    let shim = executable(
+        world.dir.path(),
+        "dsh-cold-probe",
+        &native_script(r#"printf '%s\n' '{"type":"session","sessionId":"session-1"}'"#),
+    );
+    let launch = world.plan(&shim, &native_input(&world.workdir, WORK), None);
+    let file = plant_v4_session(&launch.root, "", SESSION, &[]);
+    let command = launch.command.clone();
+    let mut last_line = None;
+    let mut reaped = false;
+    let inv = invoke_dsh_launch_observed(
+        launch,
+        command,
+        &[],
+        &mut ProbeAnswer::new(true),
+        &mut |_| {},
+        |child| {
+            assert!(child.wait()?.success());
+            if std::mem::replace(&mut reaped, true) {
+                return Ok(Some(0));
+            }
+            // The complete answer is published on the tick after reaping.
+            append(&file, "{\"type\":\"assistant/message\",\"seq\":1,\"data\":{\"usage\":{\"outputTokens\":42}}}\n");
+            Ok(None)
+        },
+        &mut |obs| last_line = Some(obs.line),
+    )
+    .unwrap();
+    assert_eq!(
+        (inv.exit_code, inv.launch, last_line),
+        (0, LaunchTerminal::Cold, Some(DshStreamLine::End))
+    );
+    assert_eq!(inv.answer.unwrap()["output_tokens"], 42);
+}
+
+#[test]
+fn confirmed_rejoin_stops_folding_after_a_conflicting_session_event() {
+    let world = NativeWorld::new();
+    let (home, file) = world.plant("warm-conflict", &[(26, 100, 10, 0)]);
+    let script = r#"
+printf '{"type":"user/message","seq":27}\n' >> "$root/--w--/session-1/session.v4.jsonl"
+printf '%s\n' '{"type":"session","sessionId":"session-1"}' '{"type":"session","sessionId":"session-2"}'
+"#;
+    let shim = executable(
+        world.dir.path(),
+        "dsh-warm-conflict",
+        &native_script(script),
+    );
+    let launch = world.plan(
+        &shim,
+        &warm_input(&world.workdir, WORK, &home),
+        Some(SESSION),
+    );
+    let mut events = 0;
+    let inv = invoke_native(launch, &mut |_| {}, &mut |obs| {
+        if obs.line == DshStreamLine::Event {
+            assert_eq!(obs.disposition, DshDisposition::Confirmed);
+            events += 1;
+            if events == 2 {
+                append(&file, "{\"type\":\"assistant/message\",\"seq\":28,\"data\":{\"usage\":{\"outputTokens\":42}}}\n");
+            }
+        }
+    })
+    .unwrap();
+    assert_eq!(events, 2);
+    assert_eq!(inv.session_meta["session_id"], SESSION);
+    assert_eq!(inv.session_meta.get("output_tokens"), None);
+}
+
 // The observer releases the child only after confirmation, then acknowledges
 // the precise snapshot that contains a partial row or a complete sibling.
 fn late_store_case(
     sibling_depth: u32,
     finish_append: bool,
+    record_root: bool,
 ) -> (crate::adapters::Invocation, Vec<Value>) {
     use crate::adapters::DshDisposition;
     let world = NativeWorld::new();
@@ -1270,11 +1541,14 @@ printf '}}\n' >> '{sibling}'
     );
     let script = NATIVE_WARM_OK_SCRIPT.replace("f3=", &format!("{late_write}\nf3="));
     let shim = executable(world.dir.path(), "dsh-late-store", &native_script(&script));
-    let launch = world.plan(
+    let mut launch = world.plan(
         &shim,
         &warm_input(&world.workdir, WORK, &home),
         Some(SESSION),
     );
+    if !record_root {
+        launch.observed = None;
+    }
     let mut rows = Vec::new();
     let inv = invoke_native(launch, &mut |e| rows.push(e.row.clone()), &mut |obs| {
         if obs.disposition == DshDisposition::Confirmed && !confirmed.exists() {
@@ -1296,7 +1570,7 @@ printf '}}\n' >> '{sibling}'
 #[test]
 fn native_warm_rejoin_lets_partial_live_rows_finish_before_exit_census() {
     use crate::adapters::LaunchTerminal;
-    let (inv, rows) = late_store_case(1, true);
+    let (inv, rows) = late_store_case(1, true, true);
     assert_eq!(inv.launch, LaunchTerminal::Resumed);
     assert_eq!(inv.session_meta["output_tokens"], 623);
     assert_eq!(rows.last().unwrap()["step"], "seat-turn");
@@ -1304,15 +1578,19 @@ fn native_warm_rejoin_lets_partial_live_rows_finish_before_exit_census() {
 
 #[test]
 fn native_warm_rejoin_retracts_a_partial_row_at_normal_exit() {
-    let (inv, rows) = late_store_case(1, false);
+    let (inv, rows) = late_store_case(1, false, true);
     assert_eq!((inv.exit_code, inv.launch), (0, LaunchTerminal::Mismatch));
     assert_eq!(rows.last().unwrap()["step"], "root-retracted");
+
+    let (inv, rows) = late_store_case(1, false, false);
+    assert_eq!(inv.launch, LaunchTerminal::Mismatch);
+    assert_eq!(rows.iter().find_map(|r| r.get("root_session")), None);
 }
 
 #[test]
 fn native_warm_rejoin_refuses_sibling_root_created_after_confirmation() {
     use crate::adapters::LaunchTerminal;
-    let (inv, rows) = late_store_case(0, true);
+    let (inv, rows) = late_store_case(0, true, true);
     assert_eq!(inv.launch, LaunchTerminal::Mismatch);
     let retracted = rows.last().unwrap();
     assert_eq!(retracted["step"], "root-retracted");
@@ -1357,6 +1635,29 @@ fn native_cold_visit_refuses_sibling_and_folds_only_the_named_root() {
             assert_eq!(inv.session_meta["output_tokens"], 20);
             assert_eq!(persistent_root.unwrap()["id"], SESSION);
         }
+    }
+}
+
+#[test]
+fn native_cold_success_requires_the_named_depth_zero_root() {
+    let world = NativeWorld::new();
+    let shim = executable(
+        world.dir.path(),
+        "dsh-cold-unverified",
+        &native_script(
+            r#"printf '%s\n' '{"type":"session","sessionId":""}' '{"type":"session","sessionId":"session-1"}'"#,
+        ),
+    );
+    for stored in [None, Some("session-2")] {
+        let launch = world.plan(&shim, &native_input(&world.workdir, WORK), None);
+        if let Some(id) = stored {
+            plant_v4_session(&launch.root, "", id, &[]);
+        }
+        let mut rows = Vec::new();
+        let inv = invoke_native(launch, &mut |e| rows.push(e.row.clone()), &mut |_| {}).unwrap();
+        assert_eq!((inv.exit_code, inv.launch), (0, LaunchTerminal::Mismatch));
+        assert_eq!(inv.session_meta["session_id"], SESSION);
+        assert_eq!(rows.iter().find_map(|r| r.get("root_session")), None);
     }
 }
 
@@ -1638,6 +1939,8 @@ fn native_qualification_enforces_measured_route_scope() {
     let model = "dashscope/qwen4-max";
     crate::adapters::route_overlay::validate(MEASURED_DASHSCOPE, model).unwrap();
     crate::adapters::route_overlay::validate(modified.as_bytes(), model).unwrap();
+    let unverified = Some("unverified-harness");
+    let unavailable = Some("restrictions-unavailable");
     let cases = [
         (Work, Some("deepseek-flash"), None, None),
         (
@@ -1650,57 +1953,50 @@ fn native_qualification_enforces_measured_route_scope() {
             Work,
             Some("dashscope/qwen4-max"),
             Some(modified.as_bytes()),
-            Some("unverified-harness"),
+            unverified,
         ),
+        (Work, Some("dashscope/qwen4-max"), None, unverified),
+        (Work, Some("deepseek-official/deepseek-flash"), None, None),
+        (Work, None, None, unverified),
+        (Work, Some("deepseek-v4-pro"), None, unverified),
         (
             Work,
-            Some("dashscope/qwen4-max"),
-            None,
-            Some("unverified-harness"),
-        ),
-        (Work, None, None, None),
-        (
-            Work,
-            None,
+            Some("deepseek-flash"),
             Some(MEASURED_DASHSCOPE),
-            Some("unverified-harness"),
+            unverified,
         ),
         (
             Work,
-            Some("spark/qwen3.8-flash"),
-            None,
-            Some("restrictions-unavailable"),
+            Some("dashscope/qwen3.8-flash"),
+            Some(MEASURED_DASHSCOPE),
+            unverified,
         ),
+        (Work, Some("spark/qwen3.8-flash"), None, unavailable),
         (
             Work,
             Some("spark-glm/GLM-5.3-Flash-EXL3"),
             None,
-            Some("restrictions-unavailable"),
+            unavailable,
         ),
-        (
-            Work,
-            Some("meta/meta/muse-spark-1.3"),
-            None,
-            Some("restrictions-unavailable"),
-        ),
+        (Work, Some("meta/meta/muse-spark-1.3"), None, unavailable),
         (
             Work,
             Some("meta-contributor/meta/muse-spark-1.3-contributor"),
             None,
-            Some("restrictions-unavailable"),
+            unavailable,
         ),
         (Boxed, Some("deepseek-flash"), None, None),
         (
             Boxed,
             Some("dashscope/qwen4-max"),
             Some(MEASURED_DASHSCOPE),
-            Some("restrictions-unavailable"),
+            unavailable,
         ),
         (
             Boxed,
             Some("spark-glm/GLM-5.3-Flash-EXL3"),
             None,
-            Some("restrictions-unavailable"),
+            unavailable,
         ),
     ];
     for (standing, model, route_overlay, refusal) in cases {

@@ -301,8 +301,9 @@ impl DshRootWatch {
     /// The child named a session. A DIFFERENT one settles at once —
     /// there is nothing left to wait for and nothing to publish, and the
     /// hold latches the mismatch — while the offered one still has to
-    /// survive the retained-store reads below. A settled watch hears
-    /// nothing: an init event cannot reset a refusal or a mismatch.
+    /// survive the retained-store reads below. After settling a rejoin,
+    /// only a consistent name can update the metadata, and a mismatch
+    /// stays latched.
     /// For a native cold launch the first name owns the session metadata;
     /// a conflicting event excludes the root and leaves that name intact.
     pub(super) fn named(
@@ -320,7 +321,11 @@ impl DshRootWatch {
             return !self.mismatched;
         }
         if self.settled {
-            return true;
+            self.mismatched |= self
+                .offered
+                .as_deref()
+                .is_some_and(|offered| !id.is_offered(offered));
+            return !self.mismatched;
         }
         if self
             .offered
@@ -477,6 +482,9 @@ fn dsh_read_offered_store(
         Some(DshSequence::Partial(_)) | None => return DshDisposition::Refused,
     };
     observation.last_seq = Some(last);
+    if last < baseline.first_seq {
+        return DshDisposition::Refused;
+    }
     match (last > baseline.first_seq, named_the_offer) {
         (false, _) => DshDisposition::Pending,
         (true, true) => DshDisposition::Confirmed,

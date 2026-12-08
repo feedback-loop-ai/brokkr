@@ -193,3 +193,29 @@ fn dsh_rejoin_standings_pair_exact_boundary_hands_and_shape() {
         );
     }
 }
+
+#[test]
+fn recorded_dsh_resume_boundaries_keep_unknown_distinct_from_no_hands() {
+    use super::ResumeBoundary;
+    use brokkr_core::realms::Boundary;
+
+    for (word, expected) in [
+        (
+            "namespace",
+            Some(ResumeBoundary::Bounded(Boundary::Namespace)),
+        ),
+        ("not applicable", Some(ResumeBoundary::NoHands)),
+        ("unknown", None),
+    ] {
+        assert_eq!(ResumeBoundary::from_recorded(word), expected);
+    }
+}
+
+#[test]
+fn dsh_session_ids_limit_the_full_identifier_to_eighty_bytes() {
+    use super::plain_dsh_session_id;
+
+    let longest = "s".repeat(80);
+    assert!(plain_dsh_session_id(&longest));
+    assert!(!plain_dsh_session_id(&format!("{longest}1")));
+}

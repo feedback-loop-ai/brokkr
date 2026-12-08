@@ -597,6 +597,97 @@ mod tests {
         }
     }
 
+    #[test]
+    fn composition_probe_keeps_the_launch_prefix_and_removes_the_session_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = hands_launch(dir.path(), DshHome::operator().unwrap());
+        for (profile, name, patch) in [
+            ("--profile", "headless", "--patch"),
+            ("--other", "headless", "--patch"),
+            ("--profile", "other", "--patch"),
+            ("--profile", "headless", "--other"),
+        ] {
+            let prefix = [profile, name, patch, "/o.yml"];
+            let tail = ["--json", "--session-id", "session-1"];
+            launch.command = ["dsh"]
+                .into_iter()
+                .chain(prefix)
+                .chain(tail)
+                .map(str::to_owned)
+                .collect();
+            let canonical = (profile, name, patch) == ("--profile", "headless", "--patch");
+            let mut expected = prefix.to_vec();
+            if !canonical {
+                expected.extend(tail);
+            }
+            expected.push("--dump-config");
+            let probe = probe_command(&launch, "", &[]).unwrap();
+            assert_eq!(probe.get_args().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn completed_dsh_launch_promotes_the_staged_seat_ref() {
+        use crate::adapters::tests::{dsh_stream_launch, real_linked_worktree};
+
+        let _env = EnvGuard::lock();
+        let (dir, workdir, facts) = real_linked_worktree();
+        let scope = dsh_sandbox::GitScope {
+            workspace: workdir.clone(),
+            git_dir: facts.git_dir.unwrap(),
+            common_dir: facts.common_dir.unwrap(),
+        };
+        let git = |common: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(common)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let branch = "refs/heads/slice";
+        let rev = ["rev-parse", branch];
+        let from = git(&scope.common_dir, &rev);
+        for changed in [false, true] {
+            let store = dsh_sandbox::stage_seat_store(&scope).unwrap();
+            if changed {
+                let tree = git(
+                    store.store_path(),
+                    &["rev-parse", "refs/heads/slice^{tree}"],
+                );
+                let commit = git(
+                    store.store_path(),
+                    &["commit-tree", &tree, "-p", &from, "-m", "seat work"],
+                );
+                git(store.store_path(), &["update-ref", branch, &commit]);
+            }
+            let to = git(store.store_path(), &rev);
+            assert_eq!(git(&scope.common_dir, &rev), from);
+            let mut launch = dsh_stream_launch(Path::new("/bin/true"), dir.path(), None, None);
+            launch.staged = Some((String::new(), scope.clone(), store));
+            let inv = invoke_dsh_launch_observed(
+                launch,
+                vec!["/bin/true".into()],
+                &[],
+                &mut ProbeAnswer::new(false),
+                &mut |_| {},
+                |child| child.wait().map(|status| status.code()),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(git(&scope.common_dir, &rev), to);
+            let expected = if changed {
+                format!("brokkr dsh: promoted the seat's commits to {branch} ({from} -> {to})")
+            } else {
+                String::new()
+            };
+            assert_eq!(inv.stderr.trim(), expected);
+        }
+    }
+
     /// A binding the injector refuses because its value is not UTF-8.
     fn invalid_utf8() -> Vec<secret::BoundSecret> {
         let store = tempfile::NamedTempFile::new().unwrap();
