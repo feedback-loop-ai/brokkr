@@ -65,6 +65,32 @@ fn create_fifo(dir: &Path, name: &str) -> PathBuf {
     fifo
 }
 
+/// Write `payload` to `fifo` from a short-lived child process and reap it so
+/// the test process never opens the FIFO write end. Opening a FIFO writer in a
+/// multi-threaded test process lets a concurrent `Command::new` (`fork`..`exec`)
+/// temporarily inherit the `O_CLOEXEC` write fd and turn immediate kernel EOF
+/// into `WouldBlock`.
+fn write_and_close_fifo_via_child(fifo: &Path, payload: &[u8]) {
+    let mut child = Command::new("tee")
+        .arg(fifo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn tee fifo writer");
+    {
+        let mut stdin = child.stdin.take().expect("tee stdin");
+        stdin.write_all(payload).expect("write payload to tee");
+        stdin.flush().expect("flush payload to tee");
+    }
+    let status = child.wait().expect("wait for tee fifo writer");
+    assert!(
+        status.success(),
+        "tee fifo writer failed for {}",
+        fifo.display()
+    );
+}
+
 fn seed_live_sleeper(scratch: &Path, kill_bin: &str) -> (ChildReaper, u32, TrackedIdentities) {
     let payload_dir = scratch.join("payload");
     fs::create_dir_all(&payload_dir).expect("create payload dir");
@@ -619,14 +645,8 @@ fn retained_pipe_reader_refuses_regular_file_and_detects_premature_eof() {
     let fifo = create_fifo(&scratch, "payload.pipe");
 
     let mut reader = RetainedPipeReader::open(&fifo).expect("open real FIFO");
-    {
-        let mut writer = open_fifo_writer(&fifo, Duration::from_secs(2)).expect("open writer");
-        writer
-            .write_all(b"retained-pipe-open\n")
-            .expect("write marker");
-        writer.flush().expect("flush marker");
-        // Drop writer immediately: no process retains the pipe write end.
-    }
+    // Write from a reaped child so no sibling fork/exec can retain the write end.
+    write_and_close_fifo_via_child(&fifo, b"retained-pipe-open\n");
     reader
         .wait_for_marker("retained-pipe-open", Duration::from_secs(1))
         .expect("marker delivered");
@@ -1503,13 +1523,9 @@ fn retained_pipe_drains_buffered_padding_before_declaring_writer_alive() {
     // assert_still_open(). Single 64-byte read would falsely report alive;
     // draining until EOF/WouldBlock must report premature EOF.
     let mut reader = RetainedPipeReader::open(&fifo).expect("open FIFO reader");
-    {
-        let mut writer = open_fifo_writer(&fifo, Duration::from_secs(2)).expect("open writer");
-        let mut payload = b"retained-pipe-open\n".to_vec();
-        payload.extend_from_slice(&[b'x'; 400]);
-        writer.write_all(&payload).expect("write marker + padding");
-        writer.flush().expect("flush");
-    }
+    let mut payload = b"retained-pipe-open\n".to_vec();
+    payload.extend_from_slice(&[b'x'; 400]);
+    write_and_close_fifo_via_child(&fifo, &payload);
     reader
         .wait_for_marker("retained-pipe-open", Duration::from_secs(1))
         .expect("marker delivered");
@@ -1809,13 +1825,7 @@ fn retained_pipe_poll_eof_reprobes_fifo_when_new_writer_reopens() {
     let mut reader = RetainedPipeReader::open(&fifo).expect("open FIFO reader");
 
     // Writer 1 writes the marker and closes -> poll_eof() observes true.
-    {
-        let mut first = open_fifo_writer(&fifo, Duration::from_secs(2)).expect("open writer 1");
-        first
-            .write_all(b"retained-pipe-open\n")
-            .expect("write marker");
-        first.flush().expect("flush marker");
-    }
+    write_and_close_fifo_via_child(&fifo, b"retained-pipe-open\n");
     reader
         .wait_for_marker("retained-pipe-open", Duration::from_secs(1))
         .expect("marker delivered");
@@ -1844,10 +1854,12 @@ fn retained_pipe_poll_eof_reprobes_fifo_when_new_writer_reopens() {
         "FIFO must drain new writer bytes and still return false while writer 2 stays open"
     );
 
-    // Once writer 2 closes, poll_eof() returns true again.
+    // Once writer 2 closes, poll_eof() returns true again (allowing any
+    // concurrent sibling fork/exec to close an inherited O_CLOEXEC fd).
     drop(second);
     assert!(
-        reader.poll_eof().expect("poll eof after writer 2 closes"),
+        wait_for_pipe_eof(&mut reader, Duration::from_secs(1))
+            .expect("poll eof after writer 2 closes"),
         "FIFO must report EOF again once writer 2 closes"
     );
 
