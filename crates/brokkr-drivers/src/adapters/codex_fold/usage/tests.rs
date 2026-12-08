@@ -778,23 +778,41 @@ fn snapshot_rejects_duplicate_payload_type_after_null() {
     );
 }
 
-#[test]
-fn snapshot_rejects_non_object_or_ambiguous_rollout_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let rollout = format!("rollout-{THREAD}.jsonl");
+fn write_rollout_with_trailing_line(home: &Path, line: String) {
     let valid = token_count_line(json!({
         "input_tokens": 100,
         "cached_input_tokens": 50,
         "output_tokens": 20
     }));
+    write_rollout(home, &format!("rollout-{THREAD}.jsonl"), &[valid, line]);
+}
+
+#[test]
+fn snapshot_skips_unrelated_non_object_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    for payload in ["null", "true", "-1", "1", "1.5", r#""text""#, "[1, 2]"] {
+        let line = format!(r#"{{"type":"session_meta","payload":{payload}}}"#);
+        write_rollout_with_trailing_line(dir.path(), line);
+        assert_eq!(
+            CodexUsageBaseline::snapshot(dir.path(), THREAD),
+            sample_baseline(),
+            "{payload}"
+        );
+    }
+}
+
+#[test]
+fn snapshot_rejects_non_object_or_ambiguous_rollout_lines() {
+    let dir = tempfile::tempdir().unwrap();
     for line in [
         "[]",
         r#"["session_meta",{}]"#,
         "null",
         r#"{"type":null,"type":"session_meta"}"#,
-        r#"{"type":"session_meta","payload":null,"payload":{}}"#,
+        r#"{"type":"session_meta","payload":null,"payload":{"type":"token_count"}}"#,
+        r#"{"type":"session_meta","payload":{},"payload":null}"#,
     ] {
-        write_rollout(dir.path(), &rollout, &[valid.clone(), line.into()]);
+        write_rollout_with_trailing_line(dir.path(), line.into());
         assert_eq!(
             CodexUsageBaseline::snapshot(dir.path(), THREAD),
             CodexUsageBaseline::Unusable,

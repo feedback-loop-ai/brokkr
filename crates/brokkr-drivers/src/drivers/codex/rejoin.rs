@@ -67,14 +67,6 @@ impl CodexRejoinRefusal {
     }
 }
 
-impl std::fmt::Display for CodexRejoinRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.token())
-    }
-}
-
-impl std::error::Error for CodexRejoinRefusal {}
-
 impl From<CodexRejoinRefusal> for RebuildRefusal {
     fn from(refusal: CodexRejoinRefusal) -> Self {
         match refusal {

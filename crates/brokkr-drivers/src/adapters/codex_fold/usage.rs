@@ -306,7 +306,7 @@ impl<'de> Visitor<'de> for RolloutLineVisitor {
         }
         Ok(RolloutLineProbe {
             kind: kind.flatten(),
-            payload: payload.flatten(),
+            payload,
         })
     }
 }
@@ -329,7 +329,7 @@ struct PayloadVisitor;
 impl<'de> Visitor<'de> for PayloadVisitor {
     type Value = PayloadTypeProbe;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a rollout payload value")
+        f.write_str("a rollout payload with at most one `type` field")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut kind = None;
@@ -338,7 +338,9 @@ impl<'de> Visitor<'de> for PayloadVisitor {
                 let _: IgnoredAny = map.next_value()?;
                 continue;
             }
-            take_unique_value(&mut map, &mut kind, "type")?;
+            take_unique_value_or_else(&mut map, &mut kind, || {
+                de::Error::invalid_value(de::Unexpected::Map, &self)
+            })?;
         }
         Ok(PayloadTypeProbe {
             kind: kind.flatten(),
@@ -379,8 +381,16 @@ fn take_unique_value<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
     slot: &mut Option<T>,
     key: &'static str,
 ) -> Result<(), A::Error> {
+    take_unique_value_or_else(map, slot, || de::Error::duplicate_field(key))
+}
+
+fn take_unique_value_or_else<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
+    map: &mut A,
+    slot: &mut Option<T>,
+    duplicate: impl FnOnce() -> A::Error,
+) -> Result<(), A::Error> {
     if slot.is_some() {
-        return Err(de::Error::duplicate_field(key));
+        return Err(duplicate());
     }
     *slot = Some(map.next_value()?);
     Ok(())
