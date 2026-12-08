@@ -318,7 +318,7 @@ exactly as it does for a driver the machine cannot reach.
 | You send `result: failed` with no `accepted` and no checkpoint | `failed` | A **fail-to-start**: the next model in the chain is hired (decision 0016). |
 | Your process exits **without** `accepted` and without a result | `indeterminate`, reason `driver exited before accepting the attempt` | The run **parks**. |
 | Your process exits **after** `accepted` and without a result | `indeterminate`, reason `driver exited after accepting, before a result — attempt cannot be established as complete` | The run **parks**. |
-| You send `result` with `status: "failed"` | `failed` (worktree-only reach) or `indeterminate` (beyond worktree) | After `accepted`, retries automatically inside `max_attempts` on the SAME model ONLY when the pinned manifest proves worktree-only reach (boxed hands, `hands.network == false`, no writable `rw` host binds, no `writes` capability); every other seat — including an unboxed `deduplicates` `exec` that exited nonzero or reported `failed` — parks `indeterminate` (decision 0006's 2026-10-11 addendum; proposed decision 0140). |
+| You send `result` with `status: "failed"` | `failed` (worktree-only reach) or `indeterminate` (beyond worktree) | After `accepted`, retries automatically inside `max_attempts` on the SAME model ONLY when the pinned manifest proves worktree-only reach (boxed hands, `hands.network == false`, no writable `rw` host binds, no `writes` capability); every other seat — including an unboxed `deduplicates` `exec` that exited nonzero or reported `failed` — parks `indeterminate` (decision 0006's 2026-10-11 addendum; decision 0140). |
 | You violate the protocol in the handshake, before `start` | `failed` (driver defect) | A retry is a new attempt: nothing began. |
 | You violate the protocol after `start`: a foreign id, a message out of place, an unreadable line, a wrong `proto` | `indeterminate`, the violation's own words followed by `; no result was read after start, and what the attempt did is unknown` | The run **parks**: no result was read, so what the attempt did is unknown (decision 0006's 2026-10-11 addendum). |
 | You send `result` with `status: "succeeded"` and no `result` payload | `indeterminate`, reason `succeeded result carried no payload; no result was read after start, and what the attempt did is unknown` | The run **parks**, as for any end after `start` with no result read; a line the engine refused past a limit outranks it (decision 0079 ruling 3). |
@@ -387,7 +387,7 @@ a shell command line, a diff, a rationale: none of these belong in a
 seat record. Numeric accounting is absent when a harness does not report it;
 zero and string sentinels are not measurements and must not be written.
 The journal enforces this at the write (decision 0034, ruling 6; amended
-by proposed decision 0140): a checkpoint or result outside the vocabulary
+by decision 0140): a checkpoint or result outside the vocabulary
 is refused before it is sealed. When every executed site is proven
 worktree-only (or a pinned `deduplicates` single `exec` whose driver succeeded
 echoes its `idempotency_key` with settled cleanup, recorded with
@@ -899,12 +899,12 @@ There is no per-driver confinement key. `driver.confine` (decision 0008's
 `image`, `network`, `mounts`) is refused by the compiler naming the
 `container` boundary and decision 0046 ruling 5: what stands around a
 seat's hands is the realm's `boundary`, declared in `realms.json` (and
-configured via `.brokkr/container.json` under `boundary: container`, proposed
+configured via `.brokkr/container.json` under `boundary: container`,
 decision 0142) and never in a bundle (a seat without hands has none). A
 driver that wants walls declares `hands` on its site and lets the realm
 name the boundary; `namespace` builds a bubblewrap box, `container`
 relies on the outer container with explicit attestation, scrubbed
-environments, and full-tree read-only hashing (proposed decision 0142),
+environments, and full-tree read-only hashing (decision 0142),
 `harness` and `open` build none, and `seatbelt` refuses at start.
 
 Then check it before you run it:

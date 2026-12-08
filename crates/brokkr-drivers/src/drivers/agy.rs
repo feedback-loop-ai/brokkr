@@ -1,5 +1,5 @@
 //! The `agy` (Antigravity CLI) harness driver implementing [`HarnessDriver`]
-//! (proposed decision 0133; `#1200`, `#1224`, `#1227`).
+//! (decision 0133; `#1200`, `#1224`, `#1227`).
 
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::agy::{self, Prepared, StartMode};

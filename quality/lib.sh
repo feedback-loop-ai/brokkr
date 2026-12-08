@@ -123,7 +123,7 @@ api_file() {
 
 # Code lines per Rust file (excluding line and nested block comments and blank
 # lines, with Rust string/char lexing), production and test apart, sorted by
-# path (#1518, proposed decision 0135).
+# path (#1518, decision 0135).
 rs_lines() {
   python3 -B quality/rs-lines.py
 }

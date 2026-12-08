@@ -1,5 +1,5 @@
 //! End-to-end hermetic integration tests for the opt-in deterministic verify
-//! snapshot step and isolated verification `TMPDIR` hygiene (proposed decision
+//! snapshot step and isolated verification `TMPDIR` hygiene (decision
 //! 0139, #1571).
 
 use std::path::{Path, PathBuf};

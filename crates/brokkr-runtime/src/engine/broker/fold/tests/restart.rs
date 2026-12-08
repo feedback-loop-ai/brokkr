@@ -916,7 +916,7 @@ fn operator_conclude_folds_nothing_of_a_recoverable_attempt() {
     assert_eq!(recheck(&held), Ok(()));
 }
 
-/// Proposed decision 0140 (#434): a restarted brokered `Closed` failure passes
+/// Decision 0140 (#434): a restarted brokered `Closed` failure passes
 /// through the worktree-reach gate. On an unboxed site holding a brokered
 /// capability, even `Failure::Refused(Refusal::Establishment)` with zero calls
 /// parks `effect/indeterminate` with `partial_side_effect_beyond_worktree` so

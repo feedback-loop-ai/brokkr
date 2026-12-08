@@ -29,7 +29,7 @@ and a realm that names none gets `namespace`:
 |---|---|
 | `namespace` | Brokkr's box, built by bubblewrap 0.11 or newer on Linux 5.11 or newer. Linux only, WSL2 included. |
 | `seatbelt` | **Refused.** macOS's `sandbox-exec` box is not built. |
-| `container` | Unprivileged outer-container execution (proposed decision [0142](decisions/0142-the-container-boundary-stands-on-the-outer-container.md)): relies on the outer container for OS, mount, and network isolation without nested `bwrap`, `docker`, or `podman`; refuses on non-container hosts unless `attest_outer_container: true` is declared, refuses `hands.network: false` without explicit `network_isolated: true` attestation, refuses extra `hands.binds`, exposed non-empty secrets stores unless explicitly opted in, and mixed read-only/writable concurrent panels, scrubs per-call environments with private `HOME`/`TMPDIR` and deadline-bounded process-group/pipe timeout handling, and enforces read-only seats via full-tree SHA-256 hashing (`GATE-CHANGED-TREE`). |
+| `container` | Unprivileged outer-container execution (decision [0142](decisions/0142-the-container-boundary-stands-on-the-outer-container.md)): relies on the outer container for OS, mount, and network isolation without nested `bwrap`, `docker`, or `podman`; refuses on non-container hosts unless `attest_outer_container: true` is declared, refuses `hands.network: false` without explicit `network_isolated: true` attestation, refuses extra `hands.binds`, exposed non-empty secrets stores unless explicitly opted in, and mixed read-only/writable concurrent panels, scrubs per-call environments with private `HOME`/`TMPDIR` and deadline-bounded process-group/pipe timeout handling, and enforces read-only seats via full-tree SHA-256 hashing (`GATE-CHANGED-TREE`). |
 | `harness` | Nothing of Brokkr's. A model seat's harness sandbox stands only where its adapter declares a fragment for the seat's class, as that fragment addresses it (the status page's *Own sandbox for* column). An `exec` seat's script runs unboxed in a rebuilt environment. |
 | `open` | Nothing at all. A model gate whose agent declares hands is refused under `open`. |
 
@@ -811,7 +811,7 @@ an instruction:
 ## Effect replay safety and retry limits
 
 Process termination does not authorize retrying external side effects
-(decision 0006's 2026-10-11 addendum, accepted 2026-10-12; proposed
+(decision 0006's 2026-10-11 addendum, accepted 2026-10-12;
 decision 0140). A settled cleanup (`Cleanup::Settled`) proves only that
 the attempt's local process tree ended; it is never proof of rollback,
 locally or remotely.

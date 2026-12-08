@@ -86,7 +86,7 @@ fn started_in(dir: &Path, tree: &str, body: SeatBody, limits: Limits) -> Engine 
 
 /// [`started_in`], additionally pinning worktree-only reach for `sites` so
 /// mixed-panel and multi-step retry tests prove confinement for executed sites
-/// (proposed decision 0140).
+/// (decision 0140).
 fn started_with_reach(
     dir: &Path,
     tree: &str,

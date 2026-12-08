@@ -615,7 +615,7 @@ fn a_refused_early_ending_is_the_attempts_failure_and_parks() {
 
     // Unboxed review steps park indeterminate on a refused early ending so
     // automatic retry never replays unboxed side effects (decision 0034 ruling
-    // 6; proposed decision 0140).
+    // 6; decision 0140).
     let error = unboxed_refusal_reason(
         &events,
         "effect/indeterminate names the refused ending on an unboxed seat",

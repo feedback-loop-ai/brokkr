@@ -1,6 +1,6 @@
 //! Unit tests for `SeatArgv`, `ArgvBuilder`, `Dispatch`, `HarnessDriver`,
 //! `DriverError`, and the shared `read_stream_rows` / `run_held_on` loop
-//! (proposed decision 0133).
+//! (decision 0133).
 
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::PathBuf;

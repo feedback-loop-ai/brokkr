@@ -1,6 +1,6 @@
 //! Per-harness drivers behind the [`HarnessDriver`] process-boundary trait,
 //! dispatched statically through [`AdapterKind`] (decision 0071 rulings 2 and
-//! 10; proposed decision 0133).
+//! 10; decision 0133).
 //!
 //! All seven built-in harness kinds (`claude`, `lanetally`, `exec`, `codex`,
 //! `dsh`, `qoder`, `agy`) implement [`HarnessDriver`] under this module and
@@ -47,7 +47,7 @@ pub(crate) enum PromptStageError {
 }
 
 /// Typed failure returned by [`HarnessDriver`] planning and execution
-/// (decision 0071 ruling 8; proposed decision 0133).
+/// (decision 0071 ruling 8; decision 0133).
 ///
 /// Every failure category carries its own variant and preserves the exact
 /// operator-facing text pinned by the refusal and conformance suites.
@@ -111,7 +111,7 @@ impl From<ConcludeError> for DriverError {
 }
 
 /// Parameter object passed to a [`HarnessDriver`] during launch planning and
-/// execution (decision 0071 ruling 10; proposed decision 0133).
+/// execution (decision 0071 ruling 10; decision 0133).
 pub(crate) struct LaunchContext<'a> {
     pub(crate) bin: &'a str,
     pub(crate) seat: &'a SeatArgv,
@@ -124,7 +124,7 @@ pub(crate) struct LaunchContext<'a> {
 }
 
 /// Mutable execution hooks passed into [`HarnessDriver::execute`] and
-/// [`Driver::invoke`] (decision 0071 ruling 10; proposed decision 0133).
+/// [`Driver::invoke`] (decision 0071 ruling 10; decision 0133).
 pub(crate) struct DriverRun<'a> {
     pub(crate) probe: &'a mut ProbeAnswer,
     pub(crate) emit: &'a mut dyn FnMut(&Emitted),
@@ -181,7 +181,7 @@ pub(crate) struct HeldFold<S> {
 }
 
 /// The per-harness driver seam across the OS child-process boundary (decision
-/// 0071 ruling 2; proposed decision 0133).
+/// 0071 ruling 2; decision 0133).
 ///
 /// Every built-in harness CLI is reached across an OS process boundary over
 /// stdin, stdout, and stderr, and one harness module must keep its binary
@@ -257,7 +257,7 @@ pub(crate) trait HarnessDriver {
 
 /// Total static dispatch over [`AdapterKind`] mapping every built-in harness
 /// to its [`HarnessDriver`] implementation without wildcards or a trait-object
-/// registry (decision 0071 rulings 2 and 10; proposed decision 0133).
+/// registry (decision 0071 rulings 2 and 10; decision 0133).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Driver {
     Claude(claude::ClaudeDriver),
@@ -395,7 +395,7 @@ fn invoke_driver<D: HarnessDriver>(
 }
 
 /// Run one held model-harness launch through the shared stream-folding driver
-/// loop (proposed decision 0133): opens [`LaunchHold`], runs [`run_held_on`],
+/// loop (decision 0133): opens [`LaunchHold`], runs [`run_held_on`],
 /// finishes the hold, and stamps `invocation.launch = hold.terminal()`.
 pub(crate) fn run_held<D: HarnessDriver, S>(
     driver: &D,
@@ -429,7 +429,7 @@ struct StreamOutcome {
 }
 
 /// Execute one stream-folding harness turn against an existing [`LaunchHold`]
-/// (proposed decision 0133).
+/// (decision 0133).
 ///
 /// Four invariants, each load-bearing:
 /// - stdout is folded LIVE line-by-line (checkpoints are streamed telemetry —

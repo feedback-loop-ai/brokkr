@@ -1,6 +1,6 @@
 # 0135 — File-size gate counts Rust code lines and requires responsibility-driven splits
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-04
 
 Built: built — #1518: `quality/rs-lines.py` counts Rust code lines, `quality/file-lines.txt` is re-baselined, `docs/house-rules.md` and the implementer/correctness-review charters forbid doc-comment trimming and mechanical `impl` scatter, and `crates/brokkr-protocol/src/process.rs` docs are restored

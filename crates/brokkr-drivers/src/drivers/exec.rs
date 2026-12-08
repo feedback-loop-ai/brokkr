@@ -1,5 +1,5 @@
 //! The `exec` harness driver implementing [`HarnessDriver`]: no model turn,
-//! no provider, and no tool target (proposed decision 0133).
+//! no provider, and no tool target (decision 0133).
 
 use std::io::Write;
 

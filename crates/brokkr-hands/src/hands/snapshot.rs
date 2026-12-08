@@ -1,5 +1,5 @@
 //! Deterministic workspace tree SHA-256 snapshotting for read-only seat
-//! confinement under `boundary: container` (proposed decision 0142 ruling 4;
+//! confinement under `boundary: container` (decision 0142 ruling 4;
 //! #1570).
 //!
 //! Snapshots walk the workspace filesystem tree directly (never filtering

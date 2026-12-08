@@ -1,6 +1,6 @@
 //! Compile-time parsing, validation, and manifest pinning for the closed
 //! `replay` seat declaration (decision 0006's 2026-10-11 addendum, rulings 3,
-//! 4, and 7; #434; proposed decision 0140).
+//! 4, and 7; #434; decision 0140).
 //!
 //! `replay` accepts only `none` (the default, omitted from `run-manifest/v15`
 //! so non-adopting bundles keep their digest byte for byte) or `deduplicates`.

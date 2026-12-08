@@ -1,5 +1,5 @@
 //! Hermetic runtime tests for #434 (decision 0006's 2026-10-11 addendum,
-//! rulings 2–7; proposed decision 0140):
+//! rulings 2–7; decision 0140):
 //! - compile-time refusals for invalid `replay` declarations;
 //! - manifest pinning and digest preservation for non-adopting bundles;
 //! - worktree-only reach checks including `writes` capability and unreadable

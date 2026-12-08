@@ -70,36 +70,36 @@ pub enum Unboxable {
     #[error("seat '{site}': {reason}")]
     Overlay { site: String, reason: String },
     /// `boundary: container` refused on an unverified non-container host
-    /// (proposed decision 0142 ruling 2).
+    /// (decision 0142 ruling 2).
     #[error(
         "the `container` boundary requires running inside a detected outer container \
          (or explicit \"attest_outer_container\": true in container.json); the seats {seats:?} \
          declare hands and cannot run on an unverified host — the boundary is never simulated \
-         (proposed decision 0142 ruling 2)"
+         (decision 0142 ruling 2)"
     )]
     UnverifiedContainerHost { seats: Vec<String> },
     /// `boundary: container` refused seats requesting `hands.network: false`
     /// without explicit outer-container network-isolation attestation
-    /// (proposed decision 0142 ruling 3).
+    /// (decision 0142 ruling 3).
     #[error(
         "the `container` boundary builds no network namespace and cannot enforce \
          `hands.network: false` for seats {seats:?} from container presence alone; \
          declare \"network_isolated\": true in container.json only when the outer \
-         container isolates outbound network egress (proposed decision 0142 ruling 3)"
+         container isolates outbound network egress (decision 0142 ruling 3)"
     )]
     ContainerNetwork { seats: Vec<String> },
     /// `boundary: container` refused seats declaring extra `hands.binds`
-    /// mounts/masks without explicit operator attestation (proposed decision
+    /// mounts/masks without explicit operator attestation (decision
     /// 0142 ruling 3).
     #[error(
         "the `container` boundary builds no mount namespace and cannot enforce extra \
          `hands.binds` mounts or masks for seats {seats:?}; declare \
          \"allow_unisolated_binds\": true in container.json only when the outer container \
-         isolates and masks those paths (proposed decision 0142 ruling 3)"
+         isolates and masks those paths (decision 0142 ruling 3)"
     )]
     ContainerBinds { seats: Vec<String> },
     /// `boundary: container` refused a concurrent panel mixing read-only and
-    /// writable members in one shared checkout (proposed decision 0142 ruling 4).
+    /// writable members in one shared checkout (decision 0142 ruling 4).
     #[error(
         "{}",
         crate::container::format_mixed_container_panel(site, read_only, writable)
@@ -190,7 +190,7 @@ pub fn refuse_unboxable(bundle: &Bundle, path: &OsStr) -> Result<(), Unboxable> 
 
 /// [`refuse_unboxable`] with an explicit `outer_container_detected` seam so
 /// tests can verify bare-metal refusal and outer-container admission without
-/// mutating host files or environment (proposed decision 0142 ruling 2).
+/// mutating host files or environment (decision 0142 ruling 2).
 pub fn refuse_unboxable_with(
     bundle: &Bundle,
     path: &OsStr,

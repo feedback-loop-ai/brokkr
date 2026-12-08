@@ -211,7 +211,7 @@ fn is_pseudoref_name(refname: &[u8]) -> bool {
             .all(|&b| b.is_ascii_uppercase() || b == b'_' || b == b'-')
 }
 
-/// Per `gitrepository-layout(5)` (proposed decision 0142 ruling 4), ONLY
+/// Per `gitrepository-layout(5)` (decision 0142 ruling 4), ONLY
 /// single-level pseudorefs (`HEAD`, `FETCH_HEAD`, etc. — non-empty ASCII
 /// uppercase, `_`, or `-`) and `refs/{bisect,worktree,rewritten}/*` live under
 /// a linked worktree's per-worktree `gitdir`; all shared refs (`refs/heads/*`,

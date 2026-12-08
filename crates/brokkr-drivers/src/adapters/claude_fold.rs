@@ -177,7 +177,7 @@ pub(crate) fn fold_stream_event(
 
 /// Classify a raw refusal with `classify` before folding anything this row
 /// reported, so [`crate::drivers::HarnessDriver::classify_refusal`] is the
-/// single refusal classifier in live stream folding (proposed decision 0133).
+/// single refusal classifier in live stream folding (decision 0133).
 pub(crate) fn fold_stream_event_with(
     event: &Row<'_>,
     source: Source<'_>,

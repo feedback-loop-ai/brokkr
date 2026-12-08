@@ -1,5 +1,5 @@
 //! The `qoder` (Qoder CLI) harness driver implementing [`HarnessDriver`]
-//! (proposed decision 0133; `#1178`).
+//! (decision 0133; `#1178`).
 
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::qoder::{self, Launch};

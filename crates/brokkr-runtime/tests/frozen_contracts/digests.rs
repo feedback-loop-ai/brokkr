@@ -12,7 +12,7 @@ use super::{contracts_tree, digest, workspace};
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
 const FROZEN: [(&str, &str); 66] = [
-    // Decision 0006's 2026-10-11 addendum (#434; proposed decision 0140) adds
+    // Decision 0006's 2026-10-11 addendum (#434; decision 0140) adds
     // `driver-replay.v1`, `effect-replay.v1`, and `run-manifest.v15` beside v14.
     (
         "contracts/driver-replay.v1.schema.json",

@@ -1,5 +1,5 @@
 //! Built-in opt-in deterministic snapshot step and isolated verification
-//! `TMPDIR` hygiene (proposed decision 0139, #1571).
+//! `TMPDIR` hygiene (decision 0139, #1571).
 //!
 //! Non-committing authoring workflows may opt into `snapshot` on the `verify`
 //! seat so working-tree changes are staged and committed with a deterministic
@@ -40,7 +40,7 @@ pub(crate) use temp_dir::{is_verify_seat, spawn_site_isolated, VerifyTempDir};
 
 /// Per-worktree `.git` state markers that indicate an unfinished Git operation
 /// whose multi-parent or sequencer state must never be flattened into a single-
-/// parent `commit-tree` snapshot (proposed decision 0139, #1571).
+/// parent `commit-tree` snapshot (decision 0139, #1571).
 const IN_PROGRESS_GIT_STATES: [&str; 6] = [
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -173,7 +173,7 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
 
 /// Validate that `repo` is a git worktree root with no active disallowed
 /// content filters and no in-progress merge, cherry-pick, revert, or rebase
-/// state (proposed decision 0139, #1571).
+/// state (decision 0139, #1571).
 ///
 /// Called both inside [`run`] and by `Engine::start_dispatch` *before* arming
 /// the pre-attempt gate observation span so `git diff` / `git status` never
@@ -446,7 +446,7 @@ enum ContentFilterCheck {
 /// commands before running any worktree-inspecting Git command so untrusted
 /// content filters never execute in the host engine process and legitimate
 /// filters (such as `git-lfs`) are never silently bypassed or corrupted
-/// (proposed decision 0139, #1571).
+/// (decision 0139, #1571).
 ///
 /// Uses `git config --show-scope --null --list` with raw byte keys so distinct
 /// non-UTF-8 subsection names never collide under lossy UTF-8 decoding and are

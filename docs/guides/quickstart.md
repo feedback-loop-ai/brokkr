@@ -115,7 +115,7 @@ the run header, `brokkr runs seats`, the TUI, the web console and the
 delivery gate's check summary on the pull request — renders such a run
 *unboxed*. `open`, nothing at all, is the fifth word; `container` runs
 inside an outer container without nested `bwrap`, `docker`, or `podman`
-(refusing on non-container hosts unless explicitly attested, proposed
+(refusing on non-container hosts unless explicitly attested,
 decision [0142](../decisions/0142-the-container-boundary-stands-on-the-outer-container.md));
 and `seatbelt` (the same box built by macOS's `sandbox-exec`) is named
 by decision 0046 and refuses at start until slice (ii) builds it.

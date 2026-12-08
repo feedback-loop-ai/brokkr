@@ -1,5 +1,5 @@
 //! Shared test builders for worktree-only reach pinning and operator-retry
-//! driving under proposed decision 0140 (#434).
+//! driving under decision 0140 (#434).
 
 use std::path::Path;
 

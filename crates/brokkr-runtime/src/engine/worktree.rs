@@ -84,7 +84,7 @@ pub(super) fn read_tree_with_excludes(
 
 /// Read the worktree's porcelain status, ignoring ONLY untracked (`??`) paths
 /// that match `excludes` (used when a verify seat explicitly opts into
-/// deterministic snapshotting with configured scratch exclusions; proposed
+/// deterministic snapshotting with configured scratch exclusions;
 /// decision 0139, #1571), and scoping `safe.directory` under
 /// [`HandsBoundary::Container`] (#1570) or non-empty snapshot `excludes`. Any
 /// tracked modification, staged change, or non-excluded untracked file still

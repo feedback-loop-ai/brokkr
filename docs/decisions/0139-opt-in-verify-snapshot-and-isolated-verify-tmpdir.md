@@ -1,6 +1,6 @@
 # 0139 — Opt-in deterministic verify snapshot and isolated verify TMPDIR hygiene
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-05
 
 Built: built

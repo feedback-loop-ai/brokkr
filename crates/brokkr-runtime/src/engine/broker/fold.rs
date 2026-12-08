@@ -339,7 +339,7 @@ impl Engine {
     /// journaled as its drivers' `tallies` leave it ([`restarted`]):
     /// indeterminate, saying why its completion cannot be established, or
     /// failed by the cause its calls fail it with when every executed site is
-    /// proven worktree-only (proposed decision 0140).
+    /// proven worktree-only (decision 0140).
     fn ended_restarted(
         &mut self,
         events: &[EventEnvelope],

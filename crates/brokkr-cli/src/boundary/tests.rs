@@ -329,8 +329,7 @@ fn container_boundary_refuses_unverified_host_unisolated_network_and_binds() {
     .unwrap_err()
     .to_string();
     assert!(
-        unverified.contains("detected outer container")
-            && unverified.contains("proposed decision 0142"),
+        unverified.contains("detected outer container") && unverified.contains("decision 0142"),
         "{unverified}"
     );
     let net_err =

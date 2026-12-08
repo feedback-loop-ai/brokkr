@@ -720,7 +720,7 @@ impl Engine {
     /// End the sequence at its final step (`why: None`) or on a compiled word
     /// (`why: Some(why)`), naming the step that produced it (fix round
     /// 0109a1r4, K6) under the seat-record fence (decision 0034; amended by
-    /// proposed decision 0140). A result contradicting a deterministic dialect
+    /// decision 0140). A result contradicting a deterministic dialect
     /// check's failure parks here first.
     fn finish_sequence_with(
         &mut self,
@@ -809,7 +809,7 @@ impl Engine {
     /// acceptance: parks `effect/indeterminate` if any executed site sits
     /// beyond its worktree, or journals `effect/failed` with
     /// `worktree_only_failure` when every executed site is proven confined
-    /// (decision 0034 ruling 6; proposed decision 0140).
+    /// (decision 0034 ruling 6; decision 0140).
     fn end_refused_step<T>(
         &mut self,
         run: &SequenceRun,

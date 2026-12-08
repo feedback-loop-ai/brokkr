@@ -1673,7 +1673,7 @@ fn a_held_result_the_fence_refuses_settles_the_attempt_indeterminate() {
     );
 }
 
-/// Proposed decision 0140 (#434): when a worktree-only single seat's held
+/// Decision 0140 (#434): when a worktree-only single seat's held
 /// result is refused by the seat-record fence after lock contention clears,
 /// `land_held_outcome` preserves the bounded retry as `effect/failed` with
 /// `replay.basis = "worktree_only_failure"` instead of dropping it to an
@@ -1707,7 +1707,7 @@ fn a_held_result_the_fence_refuses_preserves_retryable_failed_for_worktree_only_
     );
 }
 
-/// Proposed decision 0140 (#434): a held succeeded result that fails the fence
+/// Decision 0140 (#434): a held succeeded result that fails the fence
 /// on an unboxed pinned `deduplicates` single `exec` gets bounded
 /// `deduplicated_replay` retry (`received.status = "refused"`) when the held
 /// payload carries the attempt's `deduplicated_succeeded` echo, and parks
@@ -1785,7 +1785,7 @@ fn a_held_refused_result_on_deduplicates_exec_matches_uncontended_retry_rules() 
     );
 }
 
-/// Proposed decision 0140 (#434): a held final record for a sequence or panel
+/// Decision 0140 (#434): a held final record for a sequence or panel
 /// evaluates reach across the actual executed sites (`work:first`, `work:last`),
 /// never the enclosing parent seat `work` (which holds no `hands` entry).
 #[test]
