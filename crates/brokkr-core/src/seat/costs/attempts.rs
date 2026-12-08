@@ -12,7 +12,6 @@
 //! the cumulative map, identical replays do not roll back at all, and
 //! `clear_member_finishing` never resets the model prefix.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -565,17 +564,17 @@ impl AttemptState {
                 {
                     self.model_entry_writes += 1;
                 }
-                let updated = match self.frozen_models.entry(model.clone()) {
-                    Entry::Occupied(mut occ) => {
-                        self.frozen_model_undo
-                            .push((idx, model.clone(), Some(occ.get().clone())));
-                        occ.get_mut().merge(mu);
-                        occ.get().clone()
-                    }
-                    Entry::Vacant(vac) => {
-                        self.frozen_model_undo.push((idx, model.clone(), None));
-                        vac.insert(mu.clone()).clone()
-                    }
+                let updated = if let Some(existing) = self.frozen_models.get_mut(model) {
+                    self.frozen_model_undo
+                        .push((idx, model.clone(), Some(existing.clone())));
+                    existing.merge(mu);
+                    existing.clone()
+                } else {
+                    self.frozen_model_undo.push((idx, model.clone(), None));
+                    self.frozen_models
+                        .entry(model.clone())
+                        .or_insert_with(|| mu.clone())
+                        .clone()
                 };
                 accounting.model_usage.insert(model.clone(), updated);
             }
