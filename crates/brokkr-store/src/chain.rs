@@ -8,7 +8,7 @@ use brokkr_core::envelope::{EventEnvelope, EventType, EVENT_SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::ports::sqlite_probes::{read_prior_seat_events, HAS_RUN_STARTED};
+use crate::ports::sqlite_probes::{load_marked_members, read_prior_seat_events, HAS_RUN_STARTED};
 use crate::queue::insert_cooldowns;
 use crate::{
     head_of, now_rfc3339, patiently, seat_record, summary, terminal, CooldownAppend, Cooling,
@@ -60,9 +60,13 @@ pub(crate) fn fence(
         .unwrap_or((None, None));
     let manifest_version = SeatRecordVersion::of_manifest(manifest_engine.as_deref());
     let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
-    let marked = match settled {
-        true => marked_members(tx, run_id, payload)?,
-        false => BTreeSet::new(),
+    let marked = if settled {
+        let attempt = payload["attempt_id"].as_str().unwrap_or_default();
+        load_marked_members(tx, run_id, &BTreeSet::from([attempt]))?
+            .remove(attempt)
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
     };
     for version in manifest_version.intersection(started_version) {
         if let Some(Err(refusal)) =
@@ -102,45 +106,6 @@ fn fence_late_started(
         &existing,
         started_version,
     ))
-}
-
-/// Every checkpoint payload of one attempt of a run, read from its
-/// journal: where the fence finds the engine's member markers.
-const CHECKPOINTS_OF_ATTEMPT: &str = "SELECT json_extract(envelope, '$.payload') FROM events
-     WHERE run_id = ?1
-       AND CASE WHEN json_valid(envelope) THEN
-           CASE json_type(envelope) WHEN 'object' THEN
-               json_extract(envelope, '$.type') = 'effect/checkpointed'
-               AND json_type(envelope, '$.payload') = 'object'
-               AND CASE json_type(envelope, '$.payload.attempt_id')
-                   WHEN 'text' THEN json_extract(envelope, '$.payload.attempt_id')
-                   ELSE ''
-               END = ?2
-           END
-       END = 1";
-
-/// The members the engine's own markers settled in `payload`'s attempt,
-/// read inside the fence's transaction, so the append fence judges a
-/// settled member's payload by the mark export and verify read (fix round
-/// 0109a1r6, W3).
-fn marked_members(
-    tx: &Connection,
-    run_id: &str,
-    payload: &Value,
-) -> Result<BTreeSet<String>, StoreError> {
-    let attempt = payload["attempt_id"].as_str().unwrap_or_default();
-    let mut statement = tx.prepare_cached(CHECKPOINTS_OF_ATTEMPT)?;
-    let rows = statement.query_map(params![run_id, attempt], |row| row.get::<_, String>(0))?;
-    let mut marked = BTreeSet::new();
-    for row in rows {
-        let checkpointed: Value = serde_json::from_str(&row?)?;
-        if let Some(member) =
-            seat_record::marked_member(EventType::EffectCheckpointed, &checkpointed)
-        {
-            marked.insert(member.to_owned());
-        }
-    }
-    Ok(marked)
 }
 
 /// The one insert every append seals its row with, prepared through the

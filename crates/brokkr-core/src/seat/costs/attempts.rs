@@ -6,13 +6,12 @@
 //! and a separate left-to-right cost fold when totals are read.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde_json::Value;
 
 #[cfg(test)]
 use super::TestCounter;
-use super::{read_model_usage, EffectAccounting, ModelFold, ModelUsage, Usage};
+use super::{read_model_usage, EffectAccounting, ModelFold, Usage};
 use crate::envelope::EventEnvelope;
 use crate::seat::meter::{
     is_finishing_step, is_session_started, is_settling_finishing_step, is_turn_step,
@@ -60,18 +59,15 @@ impl FinishingCheckpoint {
     }
 }
 
-/// Per-member token and model accounting within a single attempt of an effect:
-/// a panel's members each keep their own turns/finishing usage and `model_usage`
-/// so a second member's finishing checkpoint accumulates alongside the first
-/// instead of overwriting it, while a repeated finishing checkpoint for the same
-/// member replaces only that member's finishing state.
+/// Per-member token accounting within a single attempt of an effect. Each
+/// member's finishing checkpoint replaces its own state. ModelFold keeps the
+/// per-member model contributions separately so reporting can visit them in order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct MemberAttempt {
     pub(super) turns_usage: Usage,
     pub(super) last_turn: Option<Meter>,
     pub(super) finishing_usage: Usage,
     pub(super) finishing_checkpoint: FinishingCheckpoint,
-    pub(super) model_usage: Arc<BTreeMap<String, ModelUsage>>,
     pub(super) seen_turns: bool,
     pub(super) seen_cost: bool,
     #[cfg(test)]
@@ -154,10 +150,6 @@ impl AttemptBucket {
         self.any_for_step(step, |member| {
             member.finishing_usage.has_any() || member.turns_usage.has_any()
         })
-    }
-
-    pub(super) fn has_model_usage_for(&self, step: Option<&str>) -> bool {
-        self.any_for_step(step, |member| !member.model_usage.is_empty())
     }
 
     pub(super) fn has_turns_count_for(&self, step: Option<&str>) -> bool {
@@ -331,6 +323,7 @@ impl AttemptState {
         member: &Option<String>,
         current_idx: usize,
         current_sited: bool,
+        model_fold: &mut ModelFold,
     ) -> bool {
         let Some(id) = self.named_attempt(current_idx) else {
             return false;
@@ -341,21 +334,25 @@ impl AttemptState {
         let mut cleared = false;
         for (prev_idx, prev_sited) in sites {
             if (prev_idx, prev_sited) != (current_idx, current_sited) {
-                self.clear_member_finishing(prev_idx, member, prev_sited);
+                self.clear_member_finishing(prev_idx, member, prev_sited, model_fold);
                 cleared = true;
             }
         }
         cleared
     }
 
-    fn clear_member_finishing(&mut self, idx: usize, member: &Option<String>, sited: bool) {
-        // Every site in `finishing_sites` was recorded after populating
-        // `members` (never removed) and `finishing_usage` (pinned by
-        // `finishing_checkpoint_clears_earlier_legacy_and_result_finishing`).
+    fn clear_member_finishing(
+        &mut self,
+        idx: usize,
+        member: &Option<String>,
+        sited: bool,
+        model_fold: &mut ModelFold,
+    ) {
         let key = (member.clone(), sited);
         let entry = self.buckets[idx].1.members.entry(key.clone()).or_default();
         entry.finishing_usage = Usage::default();
         entry.finishing_checkpoint.clear_settling();
+        model_fold.set((idx, key.clone()), BTreeMap::new());
         let member_usage = entry.bucket_usage();
         self.update_usage_tree(idx, &key, member_usage);
     }
@@ -486,15 +483,11 @@ impl AttemptState {
                 usage_changed = true;
             }
         }
-        // A replay of identical counters and cost bits leaves the index intact.
         let models = read_model_usage(checkpoint);
-        let models_changed = *member.model_usage != models;
-        if models_changed {
-            member.model_usage = Arc::new(models);
-            model_fold.set((idx, member_key.clone()), member.model_usage.clone());
-        }
+        let has_models = !models.is_empty();
+        model_fold.set((idx, member_key.clone()), models);
         let updated_usage = usage_changed.then(|| member.bucket_usage());
-        if has_usage {
+        if has_usage || has_models {
             self.note_finishing(&member_name, idx, sited);
         }
         if let Some(member_usage) = updated_usage {

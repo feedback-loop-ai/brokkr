@@ -240,15 +240,14 @@ ruling 3).
 | `brokkr.evidence-archive/v1` | `contracts/evidence-archive.v1.schema.json` | input | 0105 | operator | load brokkr_runtime::engine::evidence::read_archive | current | | decision |
 | `work-order/v1` | `contracts/work-order.v1.schema.json` | input | 0116 | engine crates/brokkr-core/src/work_order.rs | load brokkr_core::work_order::Header::read | current | | decision |
 
-`seat-record/v9` landed on the `0.17` development line after the `v0.17.0`
-tag: tagged `0.17.0` wrote `seat-record/v8` records, while the engine-line
-dispatch table records `0.16` as `seat-record/v8`'s last whole engine line
-(`Last written: 0.16`) and dispatches `0.17`+ to `seat-record/v9`. It is
-additive for integer-encoded `v8` records written by built-in `v0.17.0`
-drivers, while strict `u64` integer decoding on `v9` (`0.17`+) intentionally
-refuses JSON float-encoded integer counts — including hypothetical tagged
-`v0.17.0` custom `exec`-script float-encoded counts such as
-`output_tokens: 5.0` — and pre-`0.17` lines remain on non-strict `v1..v8`.
+Tagged `v0.17.0` and `v0.18.0` both wrote `seat-record/v8` records. Under
+the operator's `2026-12-06` ruling, the engine-line dispatch table lists
+`0.16` as `seat-record/v8`'s last whole writer line (`Last written: 0.16`),
+keeps its reader through `0.19`, and dispatches `0.17`+ to `seat-record/v9`.
+Integer-encoded `v8` records from the tagged built-in drivers remain valid.
+Strict `u64` decoding on `0.17`+ refuses JSON float-encoded integer counts,
+such as `output_tokens: 5.0` from a custom `exec` script. Pre-`0.17` lines
+use non-strict `v1..v8`.
 Its cache-write tier, per-model `model_usage`, and strict `u64` decoding rules
 are recorded in [Decision 0035](../decisions/0035-effort-is-part-of-the-hire.md)'s
 `2026-12-05` addendum (`Addendum status: accepted (operator, 2026-12-06)`).

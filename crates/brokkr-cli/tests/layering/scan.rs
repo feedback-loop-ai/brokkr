@@ -13,7 +13,7 @@ const ROOTS: [&str; 3] = ["std", "core", "alloc"];
 /// the pure crates may name, each a whole module or a single item, and
 /// each one they use today. Every other path under a root is refused,
 /// the root itself included.
-const PURE_STD: [&str; 12] = [
+const PURE_STD: [&str; 10] = [
     "cell",
     "cmp::Reverse",
     "collections::BTreeMap",
@@ -26,10 +26,6 @@ const PURE_STD: [&str; 12] = [
     "mem",
     "rc",
     "str",
-    // The persistent accounting index and its memoized report travel with
-    // the engine across threads. Both types share only in-memory values.
-    "sync::Arc",
-    "sync::OnceLock",
 ];
 
 /// The macros the pure crates may invoke besides those they define with
@@ -1029,15 +1025,7 @@ fn impurities(source: &str, file: &Path) -> Vec<String> {
 /// The scanner's cases: a source, and exactly what it refuses there, by
 /// line. Every form the allowlists do not name is refused; the last
 /// rows are clean or unterminated sources that refuse nothing.
-const SCANNER_CASES: [(&str, &[&str]); 49] = [
-    (
-        "use std::sync::{Arc, OnceLock, Mutex, atomic::AtomicUsize};\nuse std::sync::*;",
-        &[
-            "1: std::sync::Mutex: outside the pure std allowlist",
-            "1: std::sync::atomic::AtomicUsize: outside the pure std allowlist",
-            "2: std::sync::*: outside the pure std allowlist",
-        ],
-    ),
+const SCANNER_CASES: [(&str, &[&str]); 48] = [
     (
         "use std::{collections::BTreeMap, /* c */ os::unix::process::parent_id};",
         &["1: std::os::unix::process::parent_id: outside the pure std allowlist"],

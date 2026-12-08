@@ -463,6 +463,94 @@ fn pg_first_run_started_returns_none_when_run_has_no_run_started() {
     ));
 }
 
+const SEAT_PROBE_PREDICATE: &str = "envelope IS NULL OR (envelope->>'type') IN ('effect/checkpointed', 'effect/succeeded', 'effect/failed', 'effect/indeterminate') OR event_type IN ('effect/checkpointed', 'effect/succeeded', 'effect/failed', 'effect/indeterminate')";
+
+#[test]
+fn pg_late_start_filters_candidates_and_checks_prior_records() {
+    let (srv, store) = start_mock_pg();
+    let journal = Journal::new(&store, &store, &store);
+    let earlier = json!({"engine": "0.16.0"});
+    let started = json!({"manifest": {"engine": "0.18.0"}});
+    for (run, count, note, damaged) in [
+        ("pg-late-valid", json!(5), "m", false),
+        ("pg-late-invalid", json!(5.0), "m", false),
+        ("pg-late-nul", json!(5.0), "m\0", false),
+        ("pg-late-damaged", json!(5), "m", true),
+    ] {
+        journal.create_run(run, &earlier).unwrap();
+        let phase = || (EventType::PhaseEntered, json!({"phase": "implement"}));
+        let checkpoint = json!({
+            "effect_id": "eff-1",
+            "attempt_id": "att-1",
+            "note": note,
+            "checkpoint": {"step": "seat-turn", "turn": 1, "output_tokens": count}
+        });
+        for (kind, payload) in [
+            phase(),
+            (EventType::EffectCheckpointed, checkpoint),
+            phase(),
+            phase(),
+        ] {
+            journal
+                .append_event(run, new_event(kind, payload, "2026-11-27T10:00:00Z"))
+                .unwrap();
+        }
+        let (seq, hash) = store.head(run).unwrap();
+        let before = {
+            let mut db = srv.db.lock().unwrap();
+            let key = (run.into(), 2);
+            if damaged {
+                // Leave the stored hash intact but break the interior candidate's seal.
+                let raw = &mut db.events.get_mut(&key).unwrap().4;
+                let mut envelope: Value = serde_json::from_str(raw).unwrap();
+                envelope["payload"]["checkpoint"]["output_tokens"] = json!(6);
+                *raw = envelope.to_string();
+            }
+            if note.contains('\0') {
+                // A missing JSONB representation must qualify even with a non-seat type tag.
+                assert_eq!(db.events_jsonb[&key], None);
+                db.events.get_mut(&key).unwrap().0 = "phase/entered".into();
+            }
+            db.queries.len()
+        };
+        let start = sealed_env(
+            run,
+            seq + 1,
+            &hash,
+            EventType::RunStarted,
+            started.clone(),
+            "2026-11-27T10:00:01Z",
+        );
+        let appended = store.append_envelopes(run, (seq, &hash), &[start]);
+        let db = srv.db.lock().unwrap();
+        let stream_queries: Vec<_> = db.queries[before..]
+            .iter()
+            .filter(|query| {
+                query.starts_with("SELECT seq, event_hash, envelope_json FROM brokkr_events")
+            })
+            .collect();
+        assert_eq!(
+            stream_queries,
+            [&format!("SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 AND ({SEAT_PROBE_PREDICATE}) ORDER BY seq ASC")]
+        );
+        drop(db);
+        if damaged {
+            assert!(matches!(
+                appended,
+                Err(StoreError::Chain(ChainError::BadHash { seq: 2 }))
+            ));
+        } else if count.is_f64() {
+            assert!(matches!(appended, Err(StoreError::SeatRecord(e))
+                if e.seq == 2 && e.path == "/output_tokens" && e.contract == SeatRecordVersion::V9.contract()));
+        } else {
+            appended.unwrap();
+            assert_eq!(store.head(run).unwrap().0, seq + 1);
+            continue;
+        }
+        assert_eq!(store.head(run).unwrap(), (seq, hash));
+    }
+}
+
 #[test]
 fn pg_checkpoint_lookup_filters_by_target_attempt_id() {
     let srv = MockPgServer::start();
@@ -849,7 +937,9 @@ fn assert_pg_extra_index_reconnect_and_repair(srv: &MockPgServer) {
     let _again = PgStore::connect(&srv.config()).unwrap();
     let reconnect_queries = srv.db.lock().unwrap().queries[before_reconnect..].to_vec();
     assert!(reconnect_queries.iter().all(|q| {
-        !q.starts_with("DROP INDEX") && !q.contains("brokkr_events_checkpoint_attempt_idx")
+        !q.starts_with("DROP INDEX")
+            && !q.contains("brokkr_events_checkpoint_attempt_idx")
+            && !q.contains("brokkr_events_seat_candidates_idx")
     }));
 
     // A stale index definition (e.g. referencing envelope_json) is dropped and rebuilt.
@@ -889,6 +979,10 @@ fn assert_pg_canonical_schema_ddl(srv: &MockPgServer) {
     assert!(db.queries.iter().all(|q| !(q.contains("CREATE TRIGGER")
         && !q.contains("ON brokkr_worktrees"))
         && !q.contains("envelope_json::json")));
+    let seat_index = format!(
+        "CREATE INDEX IF NOT EXISTS brokkr_events_seat_candidates_idx ON brokkr_events (run_id, seq) WHERE {SEAT_PROBE_PREDICATE}"
+    );
+    assert!(db.queries.contains(&seat_index));
     let term_idx = db
         .queries
         .iter()

@@ -7,7 +7,6 @@
 //! the seats `seat_costs` gives ([`row::costs`](crate::seat::row::costs)).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -190,7 +189,7 @@ impl Clone for ModelUsage {
             cache_write_tokens: self.cache_write_tokens,
             reasoning_output_tokens: self.reasoning_output_tokens,
             cost_usd: self.cost_usd,
-            clones: TestCounter::default(),
+            clones: self.clones.clone(),
         }
     }
 }
@@ -390,7 +389,7 @@ impl EffectAccounting {
         self.add_claims(checkpoint);
         let step = checkpoint.get("step").and_then(Value::as_str);
         let mut changed = if is_finishing_step(step) {
-            attempt.clear_earlier_finishing(&member, idx, sited)
+            attempt.clear_earlier_finishing(&member, idx, sited, &mut self.model_usage)
         } else {
             false
         };
@@ -423,18 +422,10 @@ impl EffectAccounting {
                 finishing_usage = Some(member.bucket_usage());
             }
         }
-        if !bucket.has_model_usage_for(step) {
-            let models = read_model_usage(result);
-            if !models.is_empty() {
-                let models = Arc::new(models);
-                bucket
-                    .members
-                    .entry(member_key.clone())
-                    .or_default()
-                    .model_usage = models.clone();
-                self.model_usage.set((idx, member_key.clone()), models);
-            }
-        }
+        let models_added = !self.model_usage.has_usage_for(idx, step)
+            && self
+                .model_usage
+                .set((idx, member_key.clone()), read_model_usage(result));
         if !bucket.has_turns_count_for(step) {
             let turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
             if turns > 0 {
@@ -462,8 +453,10 @@ impl EffectAccounting {
                 }
             }
         }
-        if let Some(member_usage) = finishing_usage {
+        if finishing_usage.is_some() || models_added {
             attempt.note_finishing(&member_name, idx, sited);
+        }
+        if let Some(member_usage) = finishing_usage {
             attempt.update_usage_tree(idx, &member_key, member_usage);
             attempt.sync(self);
         }
@@ -520,7 +513,7 @@ impl SeatAccounting {
         } else {
             &effect.finishing_usage
         });
-        merge_model_usage(&mut self.model_usage, effect.model_usage.total());
+        merge_model_usage(&mut self.model_usage, effect.model_usage.total().as_ref());
     }
 }
 

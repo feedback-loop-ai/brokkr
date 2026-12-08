@@ -367,7 +367,7 @@ pub(super) fn load_first_started(
     Ok(first_started_of(&envelope))
 }
 
-pub(super) fn load_marked_members(
+pub(crate) fn load_marked_members(
     tx: &Connection,
     run_id: &str,
     attempts: &BTreeSet<&str>,

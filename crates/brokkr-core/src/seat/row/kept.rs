@@ -150,7 +150,7 @@ impl Put {
                 self.int(count);
             }
         }
-        let models = costs.and_then(|costs| kept_model_usage(costs.model_usage.total()));
+        let models = costs.and_then(|costs| kept_model_usage(costs.model_usage.total().as_ref()));
         self.text(models.as_deref());
     }
 }

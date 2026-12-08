@@ -6,12 +6,14 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 - **Seat-record v9 cache-write tiers and bounded per-model `model_usage`
   accounting** ([#1557](https://github.com/feedback-loop-ai/brokkr/issues/1557)):
-  `contracts/seat-record.v9.schema.json` (dispatched for the `0.17` engine
-  line and later; integer-encoded `v8` records remain valid while strict `u64`
-  count decoding on `0.17`+ deliberately refuses JSON float-encoded integer
-  counts, including hypothetical tagged `v0.17.0` custom `exec`-script float
-  counts such as `5.0`, per Decision `0035`'s accepted `2026-12-05` addendum;
-  pre-`0.17` lines stay on non-strict `v1`..`v8`) adds optional
+  Tagged `v0.17.0` and `v0.18.0` both wrote `seat-record/v8`. Under the
+  operator's `2026-12-06` ruling, engine-line dispatch selects
+  `contracts/seat-record.v9.schema.json` for `0.17` and later, with `0.16`
+  listed as the last whole line to write `v8` and its reader kept through
+  `0.19`. Integer-encoded `v8` records remain valid. Strict `u64` count
+  decoding on `0.17`+ refuses JSON float-encoded integer counts such as
+  `5.0` from custom `exec` scripts. Pre-`0.17` lines use non-strict
+  `v1`..`v8`. The new schema adds optional
   `cache_write_5m_tokens` and `cache_write_1h_tokens` subsets of
   `cache_write_tokens` (enforcing
   `cache_write_5m_tokens + cache_write_1h_tokens <= cache_write_tokens` and

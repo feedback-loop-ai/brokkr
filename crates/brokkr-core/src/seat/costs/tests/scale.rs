@@ -1,13 +1,28 @@
 //! Scale, complexity, and independent-reference parity tests for
 //! [`super::super::AttemptState`] and [`super::super::EffectAccounting`].
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
 use super::{att_cp, att_start, event, implement_req, numbered, verify_row_parity};
 use crate::envelope::{EventEnvelope, EventType};
-use crate::seat::costs::{AttemptState, EffectAccounting};
+use crate::seat::costs::model_fold::{ModelTotal, Site};
+use crate::seat::costs::{AttemptState, EffectAccounting, ModelFold};
+
+// Count the comparisons made by BTreeMap without changing the order of its keys.
+impl PartialOrd for Site {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Site {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.counted_key().cmp(&other.counted_key())
+    }
+}
 
 const TOKEN_KEYS: [&str; 7] = [
     "input_tokens",
@@ -194,6 +209,7 @@ fn clear_ref_earlier_finishing(
             if m == member && (b_idx != pos || *s != is_sited) {
                 entry.finishing = [None; 7];
                 entry.settling = false;
+                entry.models.clear();
             }
         }
     }
@@ -366,6 +382,7 @@ pub(super) fn fold_and_check(events: &[EventEnvelope]) -> (AttemptState, EffectA
     let actual_models: BTreeMap<String, RefModel<u64>> = acct
         .model_usage
         .total()
+        .as_ref()
         .iter()
         .map(|(k, v)| {
             (
@@ -423,7 +440,7 @@ fn model_usage_cost_usd_preserves_bit_exact_insertion_order() {
             evs.push(finish_with_model(&id, 1, "m-a", cost));
         }
         let (_, acct, _) = fold_and_check(&numbered(evs));
-        acct.model_usage.total()["m-a"]
+        acct.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0
@@ -447,7 +464,7 @@ fn model_usage_cost_usd_preserves_bit_exact_insertion_order() {
     ]);
     let (_, acct_mid, _) = fold_and_check(&lagged_order);
     assert_eq!(
-        acct_mid.model_usage.total()["m-a"]
+        acct_mid.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0
@@ -469,7 +486,7 @@ fn model_usage_cost_usd_preserves_bit_exact_insertion_order() {
     ]);
     let (_, acct_head, _) = fold_and_check(&mutate_head);
     assert_eq!(
-        acct_head.model_usage.total()["m-a"]
+        acct_head.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0
@@ -481,7 +498,7 @@ fn model_usage_cost_usd_preserves_bit_exact_insertion_order() {
 /// Late checkpoints on earlier attempts touch logarithmic index paths
 /// and still match the independent reference fold bit-for-bit.
 #[test]
-fn lagged_checkpoints_keep_model_index_visits_bounded_and_bit_exact() {
+fn lagged_checkpoints_keep_model_index_work_bounded_and_bit_exact() {
     let mut evs = vec![implement_req(), att_start("att-0"), att_start("att-1")];
     for i in 2..500usize {
         evs.push(att_start(&format!("att-{i}")));
@@ -489,16 +506,17 @@ fn lagged_checkpoints_keep_model_index_visits_bounded_and_bit_exact() {
     }
     let (_, acct, v) = fold_and_check(&numbered(evs));
     assert_eq!(v["output_tokens"], 498 * 3);
-    let mu = &acct.model_usage.total()["m-a"];
+    let total = acct.model_usage.total();
+    let mu = &total.as_ref()["m-a"];
     assert_eq!(mu.input_tokens, Some(498 * 3 * 11));
     assert_eq!(mu.output_tokens, Some(498 * 3));
     assert_eq!(mu.cache_read_tokens, Some(498 * 3 * 7));
     assert_eq!(mu.cache_write_tokens, Some(498 * 3 * 5));
     assert_eq!(mu.reasoning_output_tokens, Some(498 * 3 * 3));
     assert!(
-        acct.model_usage.node_visits < 5_000,
-        "expected O(N log N) model node visits for lagged checkpoints, got {}",
-        acct.model_usage.node_visits
+        (498..30_000).contains(&acct.model_usage.site_comparisons()),
+        "expected O(N log N) model site comparisons for lagged checkpoints, got {}",
+        acct.model_usage.site_comparisons()
     );
     assert!(
         acct.model_usage.entry_writes > 0 && acct.model_usage.entry_writes < 5_000,
@@ -519,9 +537,15 @@ fn distinct_models_lagged_checkpoints_avoid_quadratic_clones() {
         evs.push(finish_with_model(&format!("att-{}", i - 2), 3, &model, 0.1));
     }
     let (_, acct, _) = fold_and_check(&numbered(evs));
-    assert_eq!(acct.model_usage.total().len(), 498);
+    // fold_and_check reads one report from this fold, cloning each model once.
+    assert_eq!(acct.model_usage.model_clones(), 498);
+    let total = acct.model_usage.total();
+    let models = total.as_ref();
+    assert_eq!(models.len(), 498);
+    let kept = ModelFold::from_kept(models.clone());
+    assert!(matches!(kept.total(), ModelTotal::Borrowed(totals) if totals == models));
     for key in ["m-000", "m-497"] {
-        let mu = &acct.model_usage.total()[key];
+        let mu = &models[key];
         assert_eq!(mu.input_tokens, Some(33));
         assert_eq!(mu.output_tokens, Some(3));
         assert_eq!(mu.cache_read_tokens, Some(21));
@@ -529,19 +553,14 @@ fn distinct_models_lagged_checkpoints_avoid_quadratic_clones() {
         assert_eq!(mu.reasoning_output_tokens, Some(9));
     }
     assert!(
-        acct.model_usage.node_visits < 5_000,
-        "expected O(N log N) model node visits for distinct models, got {}",
-        acct.model_usage.node_visits
+        (498..30_000).contains(&acct.model_usage.site_comparisons()),
+        "expected O(N log N) model site comparisons for distinct models, got {}",
+        acct.model_usage.site_comparisons()
     );
     assert!(
         acct.model_usage.entry_writes > 0 && acct.model_usage.entry_writes < 5_000,
         "expected O(N) model entry writes without full-map clones, got {}",
         acct.model_usage.entry_writes
-    );
-    let clones = acct.model_usage.model_clones();
-    assert!(
-        (497..5_000).contains(&clones),
-        "expected O(N) ModelUsage clones without full-map snapshots, got {clones}"
     );
 }
 
@@ -562,7 +581,7 @@ fn identical_model_usage_replay_leaves_the_index_untouched() {
         acct.note(ev, &mut att);
     }
     let writes_before = acct.model_usage.entry_writes;
-    let visits_before = acct.model_usage.node_visits;
+    let comparisons_before = acct.model_usage.site_comparisons();
     assert_eq!(writes_before, 500);
 
     for _ in 0..500 {
@@ -571,7 +590,7 @@ fn identical_model_usage_replay_leaves_the_index_untouched() {
         raw.push(replay);
     }
     assert_eq!(acct.model_usage.entry_writes, writes_before);
-    assert_eq!(acct.model_usage.node_visits, visits_before);
+    assert!(acct.model_usage.site_comparisons() - comparisons_before < 10_000);
     fold_and_check(&numbered(raw));
 
     // Replacing +0.0 with -0.0 also invalidates a report already read.
@@ -586,7 +605,7 @@ fn identical_model_usage_replay_leaves_the_index_untouched() {
         sign_acct.note(&ev, &mut sign_att);
     }
     assert_eq!(
-        sign_acct.model_usage.total()["m-a"]
+        sign_acct.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0
@@ -596,7 +615,7 @@ fn identical_model_usage_replay_leaves_the_index_untouched() {
     sign_acct.note(&finish_with_model("att-0", 1, "m-a", -0.0), &mut sign_att);
     assert_eq!(sign_acct.model_usage.entry_writes, 3);
     assert_eq!(
-        sign_acct.model_usage.total()["m-a"]
+        sign_acct.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0
@@ -688,7 +707,8 @@ fn wide_single_opening_keeps_model_usage_m_log_m_and_bit_exact() {
     ] {
         let (_, acct, _) = fold_and_check(&wide_model_opening(values.into_iter()));
         let index = &acct.model_usage;
-        let models = index.total();
+        let total = index.total();
+        let models = total.as_ref();
         assert_eq!(
             models["m-head-big"].cost_usd.unwrap().0.to_bits(),
             1e16_f64.to_bits()
@@ -699,9 +719,9 @@ fn wide_single_opening_keeps_model_usage_m_log_m_and_bit_exact() {
         );
         assert_eq!(models["m-head-big"].output_tokens, Some(1000));
         assert!(
-            (500..5_000).contains(&index.node_visits),
-            "expected O(M log M) model index visits, got {}",
-            index.node_visits
+            (500..30_000).contains(&index.site_comparisons()),
+            "expected O(M log M) model site comparisons, got {}",
+            index.site_comparisons()
         );
         assert_eq!(index.entry_writes, 1000);
     }
@@ -730,7 +750,7 @@ fn wide_single_opening_keeps_model_usage_m_log_m_and_bit_exact() {
     let (_, acct_mut, _) = fold_and_check(&mutate_in_opening);
     assert_eq!(acct_mut.model_usage.entry_writes, 4);
     assert_eq!(
-        acct_mut.model_usage.total()["m-a"]
+        acct_mut.model_usage.total().as_ref()["m-a"]
             .cost_usd
             .unwrap()
             .0

@@ -1436,7 +1436,14 @@ fn many_distinct_model_attempts_sync_incrementally_with_interleaved_mutation() {
     // 998 * 2 + 5 (a0) + 7 (a1 reopen, earlier finish cleared) = 2008
     assert_eq!(v["output_tokens"], 2008);
     let mu = v["model_usage"].as_object().unwrap();
-    assert_eq!(mu.len(), 1_001);
+    assert_eq!(mu.len(), 1_000);
+    assert_eq!(mu.get("m1"), None);
+    assert_eq!(
+        mu.values()
+            .map(|usage| usage["output_tokens"].as_u64().unwrap())
+            .sum::<u64>(),
+        2008
+    );
     assert_eq!(mu["m0"]["output_tokens"], 5);
     assert_eq!(mu["m1-reopen"]["output_tokens"], 7);
     assert_eq!(mu["m999"]["output_tokens"], 2);
@@ -1779,6 +1786,42 @@ fn finishing_checkpoint_clears_earlier_legacy_and_result_finishing() {
     assert_eq!(v6["output_tokens"], 40);
 }
 
+#[test]
+fn reopened_finish_clears_model_only_checkpoint_and_result() {
+    let stale = json!({"stale": {"output_tokens": 100}});
+    let checkpoint = att_cp(
+        "a1",
+        json!({"step": "claude-code-session-finished", "model_usage": stale}),
+    );
+    let result = event(
+        EventType::EffectSucceeded,
+        json!({"effect_id": "fx", "attempt_id": "a1", "result": {"model_usage": stale}}),
+    );
+    for earlier in [checkpoint, result] {
+        let source = earlier.event_type;
+        let (v, _) = verify_row_parity(&numbered(vec![
+            implement_req(),
+            att_start("a1"),
+            earlier,
+            att_start("a1"),
+            att_cp(
+                "a1",
+                json!({
+                    "step": "claude-code-session-finished",
+                    "output_tokens": 40,
+                    "model_usage": {"current": {"output_tokens": 40}}
+                }),
+            ),
+        ]));
+        assert_eq!(v["output_tokens"], 40);
+        assert_eq!(
+            v["model_usage"],
+            json!({"current": {"output_tokens": 40}}),
+            "{source:?}"
+        );
+    }
+}
+
 /// Legacy `usage-reported` suppression after a finishing checkpoint is scoped
 /// per member: step-1's finishing checkpoint suppresses step-1's own later
 /// `usage-reported` checkpoint without suppressing step-2's `usage-reported`.
@@ -1943,7 +1986,7 @@ fn usage_tree_keeps_distinct_attempts_legacy_openings_and_reopens_n_log_n() {
                 "step": "claude-code-session-finished",
                 "member": "alpha",
                 "output_tokens": 100 + i,
-                "model_usage": {"m-a": {"output_tokens": 1, "cost_usd": 0.01}}
+                "model_usage": {"m-a": {"output_tokens": 100 + i, "cost_usd": 0.01}}
             }),
         ));
         reopens.push(att_cp(
@@ -1953,15 +1996,15 @@ fn usage_tree_keeps_distinct_attempts_legacy_openings_and_reopens_n_log_n() {
                 "member": "beta",
                 "input_tokens": 5,
                 "output_tokens": 200 + i,
-                "model_usage": {"m-b": {"output_tokens": 2, "cost_usd": 0.02}}
+                "model_usage": {"m-b": {"output_tokens": 200 + i, "cost_usd": 0.02}}
             }),
         ));
     }
     let (att_reopens, v_reopens) = run_fold(&numbered(reopens));
     assert_eq!(v_reopens["input_tokens"], 5005);
     assert_eq!(v_reopens["output_tokens"], 1298);
-    assert_eq!(v_reopens["model_usage"]["m-a"]["output_tokens"], 500);
-    assert_eq!(v_reopens["model_usage"]["m-b"]["output_tokens"], 1000);
+    assert_eq!(v_reopens["model_usage"]["m-a"]["output_tokens"], 599);
+    assert_eq!(v_reopens["model_usage"]["m-b"]["output_tokens"], 699);
     assert!(
         att_reopens.usage_tree_updates() < 30_000,
         "expected O(N log N) updates for multi-member reopens, got {}",
