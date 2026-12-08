@@ -24,10 +24,21 @@ fn agy_example() -> (tempfile::TempDir, Adapters) {
     (dir, adapters)
 }
 
-/// One citation of a sentence: the token exactly as the sentence writes
-/// it, the evidence file it stands for, and the agy version that file was
-/// recorded on.
+/// One citation of a sentence backed by a captured file in
+/// `docs/evidence/adapters/agy-cli-1-5/`: the token exactly as the sentence
+/// writes it, the evidence file it stands for, and the agy version that file
+/// was recorded on.
 type Row = (&'static str, &'static str, &'static str);
+
+/// One citation of a sentence backed by a named section of
+/// `docs/evidence/adapters/agy-cli-1-5.md`: the token as written, the exact
+/// section heading in the evidence record, and the agy version measured there.
+type RecordRow = (&'static str, &'static str, &'static str);
+
+/// Section heading of the fifteenth measurement in
+/// `docs/evidence/adapters/agy-cli-1-5.md`.
+const FIFTEENTH_HEADING: &str =
+    "## Fifteenth measurement, boxed rejoin and 1.5.25 hook changes (2026-12-08)";
 
 /// The rows of the unboxed sentences that say the terminal sandbox
 /// restricted nothing, or hid no process.
@@ -37,9 +48,9 @@ const SANDBOX: &[Row] = &[(
     "1.5.13",
 )];
 
-/// What each sentence of agy's example cites, keyed by its hands and axis
-/// (or `carriage`). Both invocations of a hands kind share the entry.
-const AGY_CITATIONS: [(&str, &[Row]); 17] = [
+/// What each folder-backed sentence of agy's example cites, keyed by its hands
+/// and axis (or `carriage`). Both invocations of a hands kind share the entry.
+const AGY_CITATIONS: [(&str, &[Row]); 13] = [
     (
         "carriage",
         &[
@@ -156,31 +167,41 @@ const AGY_CITATIONS: [(&str, &[Row]); 17] = [
     ("resume none native_write", SANDBOX),
     ("resume none store_read", SANDBOX),
     ("resume none process_read", SANDBOX),
+];
+
+/// What each prose-record-backed sentence of agy's example cites, keyed by its
+/// hands and axis. The fifteenth measurement (1.5.25) is recorded directly in
+/// `docs/evidence/adapters/agy-cli-1-5.md` with no raw `l5-*` capture files.
+const AGY_RECORD_CITATIONS: [(&str, &[RecordRow]); 4] = [
     (
         "resume boxed ambient",
         &[
-            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
-            ("l4-06", "l4-box-facts.log", "1.5.20"),
-            ("l4-08", "l4-box-facts.log", "1.5.20"),
-            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+            ("l5-pos-control", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-01-cold", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
     (
         "resume boxed native_write",
         &[
-            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
-            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
-            ("l4-06", "l4-box-facts.log", "1.5.20"),
-            ("l4-08", "l4-box-facts.log", "1.5.20"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-crash-exit1", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-deny-json", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
     (
         "resume boxed store_read",
-        &[("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20")],
+        &[
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-crash-exit1", FIFTEENTH_HEADING, "1.5.25"),
+        ],
     ),
     (
         "resume boxed process_read",
-        &[("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20")],
+        &[
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-crash-exit1", FIFTEENTH_HEADING, "1.5.25"),
+        ],
     ),
 ];
 
@@ -195,10 +216,39 @@ const RESUME_PRIOR_CITATIONS: &[Row] = &[
     ("l2c-11", "l2c-11-iso-rejoin.ndjson", "1.5.18"),
 ];
 
-/// The rows of [`AGY_CITATIONS`] for `key`.
+/// The rows of [`AGY_CITATIONS`] for `key`, when folder-backed.
 fn rows(key: &str) -> &'static [Row] {
     let entry = AGY_CITATIONS.iter().find(|(named, _)| *named == key);
     entry.unwrap_or_else(|| panic!("no citations for {key}")).1
+}
+
+/// The rows of [`AGY_RECORD_CITATIONS`] for `key`, when record-backed.
+fn record_rows(key: &str) -> Option<&'static [RecordRow]> {
+    AGY_RECORD_CITATIONS
+        .iter()
+        .find(|(named, _)| *named == key)
+        .map(|(_, rows)| *rows)
+}
+
+/// The markdown text of `docs/evidence/adapters/agy-cli-1-5.md`.
+fn evidence_record() -> String {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/evidence/adapters/agy-cli-1-5.md");
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The section of `record` beginning at the exact `## ` line `heading` through
+/// the line before the next `## ` heading (or end of file).
+fn record_section<'a>(record: &'a str, heading: &str) -> Option<&'a str> {
+    let needle = format!("\n{heading}\n");
+    let start = record.find(&needle).map(|idx| idx + 1)?;
+    let rest = &record[start..];
+    let after_heading = heading.len() + 1;
+    let end = rest[after_heading..]
+        .find("\n## ")
+        .map(|offset| after_heading + offset)
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
 }
 
 /// The name of every file in agy's evidence folder.
@@ -330,6 +380,63 @@ fn uncited(rows: &[Row], sentence: &Sentence<'_>, files: &BTreeSet<String>) -> R
         }
     }
     Ok(())
+}
+
+/// The first of `rows` that fails `sentence` against `record` by (a) missing
+/// heading or token in that section, (b) missing whole token in `sentence`, or
+/// (c) version mismatch against `sentence.version`.
+fn uncited_record(
+    rows: &[RecordRow],
+    sentence: &Sentence<'_>,
+    record: &str,
+) -> Result<(), Uncited> {
+    for &(token, heading, version) in rows {
+        let Some(section) = record_section(record, heading) else {
+            return Err(Uncited::Unrecorded(heading));
+        };
+        if !whole(section, token) {
+            return Err(Uncited::Unrecorded(token));
+        }
+        if !whole(sentence.text, token) {
+            return Err(Uncited::Unwritten(token));
+        }
+        if sentence.version.is_some_and(|shaped| shaped != version) {
+            return Err(Uncited::Misversioned(token));
+        }
+    }
+    Ok(())
+}
+
+/// Assert the negative citation controls of [`uncited_record`].
+fn assert_record_citation_negatives(all: &[Sentence<'_>], record: &str) {
+    let ambient = (all.iter())
+        .find(|sentence| sentence.key == "resume boxed ambient")
+        .unwrap();
+    let misspelt = ambient.text.replace("l5-box-02-rejoin", "l5-box-99-rejoin");
+    let missing_turn: &[RecordRow] = &[("l5-missing-turn", FIFTEENTH_HEADING, "1.5.25")];
+    let missing_heading: &[RecordRow] = &[("l5-box-02-rejoin", "## Nonexistent", "1.5.25")];
+    let wrong_version = Sentence {
+        version: Some("1.5.20"),
+        ..reworded(ambient, ambient.text)
+    };
+    assert_eq!(
+        [
+            uncited_record(
+                record_rows(&ambient.key).unwrap(),
+                &reworded(ambient, &misspelt),
+                record,
+            ),
+            uncited_record(missing_turn, ambient, record),
+            uncited_record(missing_heading, ambient, record),
+            uncited_record(record_rows(&ambient.key).unwrap(), &wrong_version, record),
+        ],
+        [
+            Err(Uncited::Unwritten("l5-box-02-rejoin")),
+            Err(Uncited::Unrecorded("l5-missing-turn")),
+            Err(Uncited::Unrecorded("## Nonexistent")),
+            Err(Uncited::Misversioned("l5-pos-control")),
+        ]
+    );
 }
 
 /// The cells of the guide's table row that begins with `start`.
@@ -465,11 +572,15 @@ fn assert_citation_negatives(agy: &Adapter, all: &[Sentence<'_>], files: &BTreeS
 #[test]
 fn each_agy_shape_names_the_version_its_recordings_are_from() {
     let files = evidence_files();
+    let record = evidence_record();
     let (_dir, adapters) = agy_example();
     let agy = adapters.adapter("agy").unwrap();
     let all = sentences(&agy.mcp);
     for sentence in &all {
-        let cited = uncited(rows(&sentence.key), sentence, &files);
+        let cited = match record_rows(&sentence.key) {
+            Some(r) => uncited_record(r, sentence, &record),
+            None => uncited(rows(&sentence.key), sentence, &files),
+        };
         assert_eq!(cited, Ok(()), "{}: {}", sentence.name, sentence.text);
     }
     let resume_ambient = (all.iter())
@@ -484,6 +595,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         Ok(())
     );
     assert_citation_negatives(agy, &all, &files);
+    assert_record_citation_negatives(&all, &record);
 
     let McpSupport::Declared { shapes, .. } = &agy.mcp else {
         unreachable!("sentences read the declared facts");
@@ -521,7 +633,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         shape(
             McpInvocation::Resume("stream-work-site-boxed".into()),
             McpHands::Boxed,
-            "1.5.20",
+            "1.5.25",
             true,
         ),
     ];
@@ -545,7 +657,11 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
     assert_eq!(measured, expected_measured);
     assert_eq!(all.len(), 25);
     let judged: BTreeSet<&str> = all.iter().map(|sentence| sentence.key.as_str()).collect();
-    let listed: BTreeSet<&str> = AGY_CITATIONS.iter().map(|(key, _)| *key).collect();
+    let listed: BTreeSet<&str> = AGY_CITATIONS
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(AGY_RECORD_CITATIONS.iter().map(|(key, _)| *key))
+        .collect();
     assert_eq!(judged, listed);
     assert_the_guide_agrees((versions[0].1, versions[0].2), versions[1].1);
 }
@@ -585,54 +701,64 @@ const AGY_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
 ];
 
 /// The rows of the four evidence members of the example's
-/// `stream-work-site-boxed` resume shape (#1492, twelfth measurement).
-const AGY_BOXED_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
+/// `stream-work-site-boxed` resume shape (fifteenth measurement, 1.5.25).
+const AGY_BOXED_RESUME_CITATIONS: [(&str, &[RecordRow]); 4] = [
     (
         "interface",
         &[
-            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
-            ("l4-06", "l4-box-turns.log", "1.5.20"),
-            ("l4-08", "l4-box-turns.log", "1.5.20"),
-            ("l4-09", "l4-09-box-cold-main.transcript.txt", "1.5.20"),
-            ("l4-10", "l4-10-box-second-main.transcript.txt", "1.5.20"),
-            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+            ("l5-box-01-cold", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-mismatch-1-5-20", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
     (
         "restrictions",
         &[
-            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
-            ("l4-06", "l4-box-facts.log", "1.5.20"),
-            ("l4-08", "l4-box-facts.log", "1.5.20"),
-            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+            ("l5-box-01-cold", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-pos-control", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-crash-exit1", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-diag-hook-deny-json", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
     (
         "root",
         &[
-            ("l4-03", "l4-box-facts.log", "1.5.20"),
-            ("l4-04", "l4-box-facts.log", "1.5.20"),
-            ("l4-05", "l4-box-facts.log", "1.5.20"),
-            ("l4-06", "l4-box-facts.log", "1.5.20"),
-            ("l4-07", "l4-box-facts.log", "1.5.20"),
-            ("l4-08", "l4-box-facts.log", "1.5.20"),
-            ("l4-09", "l4-box-facts.log", "1.5.20"),
-            ("l4-10", "l4-box-facts.log", "1.5.20"),
-            ("l4-13", "l4-box-facts.log", "1.5.20"),
-            ("l4-14", "l4-box-facts.log", "1.5.20"),
+            ("l5-box-01-cold", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-mismatch-1-5-20", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
     (
         "accounting",
         &[
-            ("l4-04", "l4-box-facts.log", "1.5.20"),
-            ("l4-06", "l4-box-facts.log", "1.5.20"),
-            ("l4-08", "l4-box-facts.log", "1.5.20"),
-            ("l4-14", "l4-box-facts.log", "1.5.20"),
-            ("l4-box-facts.log", "l4-box-facts.log", "1.5.20"),
+            ("l5-box-01-cold", FIFTEENTH_HEADING, "1.5.25"),
+            ("l5-box-02-rejoin", FIFTEENTH_HEADING, "1.5.25"),
         ],
     ),
 ];
+
+/// Assert a resume shape's identity version and exact-match limitation prefix.
+fn assert_resume_identity_and_limitation(
+    shape: &crate::agents::ResumeShape,
+    shape_name: &str,
+    version: &str,
+) {
+    assert_eq!(
+        shape.identity,
+        ResumeIdentity::Measured {
+            version: version.into(),
+            applies_to: version.into(),
+            wrapper_digest: None,
+        },
+        "{shape_name}"
+    );
+    let exact = format!("version is matched exactly to Antigravity CLI {version};");
+    let naming: Vec<&String> = (shape.limitations.iter())
+        .filter(|limit| limit.starts_with(&exact))
+        .collect();
+    assert_eq!(naming.len(), 1, "{shape_name}: {:?}", shape.limitations);
+}
 
 /// #1227, #1492: each of the example's resume shapes names one version, each
 /// of its evidence members cites that version's recorded turns, and its
@@ -640,49 +766,54 @@ const AGY_BOXED_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
 #[test]
 fn the_agy_examples_resume_shape_cites_the_version_it_names() {
     let files = evidence_files();
+    let record = evidence_record();
     let (_dir, adapters) = agy_example();
     let agy = adapters.adapter("agy").unwrap();
-    let version = "1.5.20";
-    for (shape_name, citations) in [
-        ("stream-work-site", &AGY_RESUME_CITATIONS),
-        ("stream-work-site-boxed", &AGY_BOXED_RESUME_CITATIONS),
-    ] {
-        let shape = agy.resume.shape(shape_name).unwrap();
+
+    let unboxed = agy.resume.shape("stream-work-site").unwrap();
+    assert_resume_identity_and_limitation(unboxed, "stream-work-site", "1.5.20");
+    let unboxed_members = [
+        &unboxed.evidence.interface,
+        &unboxed.evidence.restrictions,
+        &unboxed.evidence.root,
+        &unboxed.evidence.accounting,
+    ];
+    for ((member, rows), text) in AGY_RESUME_CITATIONS.iter().zip(unboxed_members) {
+        let sentence = Sentence {
+            key: (*member).into(),
+            name: (*member).into(),
+            version: Some("1.5.20"),
+            text: text.as_deref().unwrap(),
+            measured: true,
+        };
         assert_eq!(
-            shape.identity,
-            ResumeIdentity::Measured {
-                version: version.into(),
-                applies_to: version.into(),
-                wrapper_digest: None,
-            },
-            "{shape_name}"
+            uncited(rows, &sentence, &files),
+            Ok(()),
+            "stream-work-site {member}"
         );
-        let evidence = &shape.evidence;
-        let members = [
-            &evidence.interface,
-            &evidence.restrictions,
-            &evidence.root,
-            &evidence.accounting,
-        ];
-        for ((member, rows), text) in citations.iter().zip(members) {
-            let sentence = Sentence {
-                key: (*member).into(),
-                name: (*member).into(),
-                version: Some(version),
-                text: text.as_deref().unwrap(),
-                measured: true,
-            };
-            assert_eq!(
-                uncited(rows, &sentence, &files),
-                Ok(()),
-                "{shape_name} {member}"
-            );
-        }
-        let exact = format!("version is matched exactly to Antigravity CLI {version};");
-        let naming: Vec<&String> = (shape.limitations.iter())
-            .filter(|limit| limit.starts_with(&exact))
-            .collect();
-        assert_eq!(naming.len(), 1, "{shape_name}: {:?}", shape.limitations);
+    }
+
+    let boxed = agy.resume.shape("stream-work-site-boxed").unwrap();
+    assert_resume_identity_and_limitation(boxed, "stream-work-site-boxed", "1.5.25");
+    let boxed_members = [
+        &boxed.evidence.interface,
+        &boxed.evidence.restrictions,
+        &boxed.evidence.root,
+        &boxed.evidence.accounting,
+    ];
+    for ((member, rows), text) in AGY_BOXED_RESUME_CITATIONS.iter().zip(boxed_members) {
+        let sentence = Sentence {
+            key: (*member).into(),
+            name: (*member).into(),
+            version: Some("1.5.25"),
+            text: text.as_deref().unwrap(),
+            measured: true,
+        };
+        assert_eq!(
+            uncited_record(rows, &sentence, &record),
+            Ok(()),
+            "stream-work-site-boxed {member}"
+        );
     }
 }
 

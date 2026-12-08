@@ -1118,7 +1118,7 @@ fn run_opaque_wrapper_engine(
         "root_session": {
             "kind": "agy-conversation",
             "id": offered,
-            "harness_version": "1.5.20",
+            "harness_version": "1.5.25",
             "persistent": true,
         }
     });
@@ -1374,7 +1374,7 @@ fn run_agy_driver_with_engine_input(
         &fake_bin,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then printf '1.5.20\\n'; exit 0; fi\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.25\\n'; exit 0; fi\n\
              printf '%s\\n' \"$@\" > '{}'\n\
              cat >/dev/null\n\
              printf '{{\"result\":\"complete\"}}' > '{}'\n\
@@ -1465,7 +1465,7 @@ fn opaque_wrapper_boxed_decline(
 /// An opaque adapter command on a boxed work seat (`namespace`, `boxed`) names
 /// only `stream-work-site` in `record_kinds.resume_shape` (hand-edited to cover
 /// `namespace`/`boxed`), while declaring `stream-work-site-boxed` `supported`
-/// at `1.5.20` with its measured MCP row and NOT naming it. The engine's generic
+/// at `1.5.25` with its measured MCP row and NOT naming it. The engine's generic
 /// arm offers the kept root by the named entry, narrows `Start.input`'s
 /// assessment to hold ONLY `stream-work-site`, and `brokkr driver agy` — given
 /// that exact engine-built `Start.input` at `("namespace", "boxed")` — declines
@@ -1492,7 +1492,7 @@ fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_
 /// construction end to end through both the real engine and `brokkr driver agy`.
 /// Both shapes are named in `record_kinds.resume_shape`; `stream-work-site` is
 /// hand-edited to cover (`work`, `namespace`, `boxed`); `stream-work-site-boxed`
-/// stays `supported` at `1.5.20` with its measured MCP row and `classes: ["gate"]`.
+/// stays `supported` at `1.5.25` with its measured MCP row and `classes: ["gate"]`.
 /// The engine's generic arm offers the kept root (earned by `stream-work-site`)
 /// and hands both named shapes in `Start.input`. `brokkr driver agy`, given that
 /// exact engine-built `Start.input`, pairs `("namespace", "boxed")` with
