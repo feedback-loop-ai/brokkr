@@ -50,9 +50,12 @@ fn the_shipped_realm_grants_the_researcher_read_only_web_and_names_every_native_
     }
     for expected in [
         "warn     capabilities brokkr native codex 'web-search': NOT granted here: the \
-         adapter-level plan above switches it off · evidence: codex-cli 0.154.0, cold `codex \
-         exec` only",
-        "whether the OFF switch holds on a RESUMED codex session is unmeasured",
+         adapter-level plan above switches it off · evidence: codex-cli 0.154.0 cold OFF/ON \
+         (.forge/tasks/controller-codex-web-search-switch-2026-09-21.json) and 0.166.0/0.174.0 \
+         (Linux, 2026-12-08): cold default ON issued 1 web_search item",
+        "resumed with `-c web_search=\"disabled\"` issued 0",
+        "engine work-site cold+warm runs with `-c web_search=\"disabled\"` recorded \
+         web_search_avail: no",
         "ok       capabilities brokkr native claude 'web-fetch': granted to offices \
          [researcher] only through dialect 'claude-native-fetch'; the adapter-level plan of a \
          seat of office 'researcher' that wants it is admitted with it ON; for a seat that \

@@ -17,7 +17,9 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapter_data::{AdapterKind, AGY_REJOIN_STANDINGS};
+use brokkr_protocol::adapter_data::{
+    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+};
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -152,6 +154,7 @@ pub(crate) struct SeatKinds {
 struct AdapterKinds {
     declared: Option<RecordKinds>,
     rejoin: Option<(String, ResumeAssessment)>,
+    resume: ResumeAssessment,
 }
 
 impl AdapterKinds {
@@ -174,6 +177,7 @@ impl AdapterKinds {
         AdapterKinds {
             declared: adapter.record_kinds.clone(),
             rejoin,
+            resume: adapter.resume.clone(),
         }
     }
 }
@@ -254,8 +258,22 @@ impl SeatKinds {
     /// id: never where its adapter declares its kinds (the controller's
     /// ruling R5), nor where its driver keeps v7's roads to a rejoin closed
     /// ([`keeps_v7_rejoin`]).
-    pub(crate) fn rejoins_by_legacy(&self) -> bool {
-        !self.declares_its_kinds() && keeps_v7_rejoin(self.driver)
+    pub(crate) fn rejoins_by_legacy(&self, standing: Option<Standing>) -> bool {
+        if self.declares_its_kinds() {
+            return false;
+        }
+        match keeps_v7_rejoin(self.driver) {
+            V7Rejoin::Open => true,
+            V7Rejoin::Closed => false,
+            V7Rejoin::StandingBound => standing.is_some_and(|s| {
+                matches!(
+                    CodexRejoinStanding::lookup(s.boundary, s.hands),
+                    Some(
+                        CodexRejoinStanding::WorkSiteHarness | CodexRejoinStanding::WorkSiteInline
+                    )
+                ) && codex_standing_supported(s, self.adapter.as_ref())
+            }),
+        }
     }
 
     /// Whether a work site of this harness standing at `standing` may be
@@ -276,7 +294,11 @@ impl SeatKinds {
     /// rules R2, R4 and R5).
     pub(crate) fn rejoins(&self, kind: &str, standing: Option<Standing>) -> bool {
         if driver_kinds().contains(&kind) {
-            return keeps_v7_rejoin(self.driver);
+            return match keeps_v7_rejoin(self.driver) {
+                V7Rejoin::Open => true,
+                V7Rejoin::Closed => false,
+                V7Rejoin::StandingBound => codex_rejoins(kind, standing, self.adapter.as_ref()),
+            };
         }
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
             return false;
@@ -356,17 +378,21 @@ impl SeatKinds {
 /// roads closed too (#1200, #1227 slice 3): an agy seat's only road to an
 /// offer is its adapter's declared root under a `supported` covering shape
 /// ([`rejoins_declared_root`]).
-fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
+#[derive(Clone, Copy)]
+enum V7Rejoin {
+    Open,
+    Closed,
+    StandingBound,
+}
+
+fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7Rejoin {
     match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Agy) => false,
+        Some(AdapterKind::Qoder | AdapterKind::Agy) => V7Rejoin::Closed,
+        Some(AdapterKind::Codex) => V7Rejoin::StandingBound,
         None
         | Some(
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Dsh
-            | AdapterKind::Exec,
-        ) => true,
+            AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Dsh | AdapterKind::Exec,
+        ) => V7Rejoin::Open,
     }
 }
 
@@ -380,6 +406,33 @@ fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
         .iter()
         .find(|&((boundary, hands), _)| Standing { boundary, hands } == standing)
         .map(|(_, shape)| *shape)
+}
+
+/// Whether `standing` is listed in [`CodexRejoinStanding`] and its paired shape
+/// (`work-site` or `boxed-workspace`) is `supported` in `adapter` and covers
+/// the site (proposed decision 0056 addendum of 2026-12-08).
+fn codex_standing_supported(standing: Standing, adapter: Option<&AdapterKinds>) -> bool {
+    let Some(adapter) = adapter else {
+        return false;
+    };
+    let Some(codex_standing) = CodexRejoinStanding::lookup(standing.boundary, standing.hands)
+    else {
+        return false;
+    };
+    adapter
+        .resume
+        .shape(codex_standing.shape())
+        .is_some_and(|shape| {
+            shape.status == ResumeStatus::Supported
+                && shape.covers(REJOIN_SEAT_CLASS, standing.boundary, standing.hands)
+        })
+}
+
+/// Whether a Codex work site at `standing` may be offered a `codex-thread`
+/// root under [`codex_standing_supported`].
+fn codex_rejoins(kind: &str, standing: Option<Standing>, adapter: Option<&AdapterKinds>) -> bool {
+    kind == TranscriptKind::CodexThread.label()
+        && standing.is_some_and(|s| codex_standing_supported(s, adapter))
 }
 
 /// Whether a seat whose own command runs `driver` at `standing` may be offered

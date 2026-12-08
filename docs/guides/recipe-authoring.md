@@ -1200,15 +1200,17 @@ adapter declares a matching `"status": "supported"` `resume` shape and
 the installed CLI matches the shape's `identity.applies_to` version pin
 — today `adapters/codex.json`'s `work-site` shape (`classes: ["work"]`,
 `boundaries: ["harness", "not applicable"]`, `hands: "none"`,
-`identity.applies_to: "0.154.0"`, covering inline `codex` work seats
+`identity.applies_to: "0.166.0"`, covering inline `codex` work seats
 such as `standby` and `wager-harness` as well as unboxed
-`harness`-boundary `codex` work seats; if the installed `codex` CLI
-reports a different version or cannot be probed, the driver declines the
-offer and launches cold with `resume_refusal: "unverified-harness"`).
+`harness`-boundary `codex` work seats) and `boxed-workspace` shape
+(`classes: ["work"]`, `boundaries: ["namespace"]`, `hands: "boxed"`,
+`identity.applies_to: "0.166.0"`, covering boxed `namespace` `codex`
+work seats; if the installed `codex` CLI reports a different version or
+cannot be probed, the driver declines the offer and launches cold with
+`resume_refusal: "unverified-harness"`).
 The remaining warm-reforge shapes — `adapters/claude.json` (`boxed-workspace`,
-`"status": "unmeasured"`), `adapters/dsh.json` (`headless-work`,
-`"status": "unmeasured"`), and boxed `codex` `hands.workspace` seats —
-still launch returned `implement` visits cold with
+`"status": "unmeasured"`) and `adapters/dsh.json` (`headless-work`,
+`"status": "unmeasured"`) — still launch returned `implement` visits cold with
 `context.returned_from` and are tracked under `#226` and `#1557`.
 Diff-only re-review (`#1088` — measured `$0.022–$0.027` in `9–13s` in
 Dev Rev 4) and automated before/after reforge benchmarking (`#1386`) are

@@ -2205,8 +2205,8 @@ fn a_closed_gate_names_its_own_reason_ahead_of_the_seat_s_local_checks() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let unmeasured = json!({"workdir": "/w", "boundary": "namespace", "hands": "boxed"});
     let mut elsewhere = enabled_assessment(CODEX_SHAPE, "0.153.4", "harness", "none");
-    elsewhere["boundary"] = json!("namespace");
-    elsewhere["hands"] = json!("boxed");
+    elsewhere["boundary"] = json!("open");
+    elsewhere["hands"] = json!("none");
     let thread = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     for (case, extra, session) in [
         ("no sandbox class", vec!["--model", "sol"], thread),
@@ -2538,7 +2538,8 @@ fn codex_shim(dir: &std::path::Path, name: &str, argv: &std::path::Path) -> std:
 /// declined `unsupported-resume`, which is the fail-closed default and
 /// what an unmeasured provider gets.
 pub(super) fn enabled_input(shape: &str, version: &str, workdir: &std::path::Path) -> Value {
-    let mut input = enabled_assessment(shape, version, "namespace", "boxed");
+    let (boundary, hands) = super::codex_fold::usage::tests::default_standing(shape);
+    let mut input = enabled_assessment(shape, version, boundary, hands);
     input["workdir"] = json!(workdir);
     input["role_path"] = json!("/dev/null");
     input
@@ -2638,6 +2639,8 @@ fn codex_uses_its_own_model_header_only_when_it_is_the_seats_pin() {
 fn a_codex_resume_carries_the_thread_the_class_and_the_prompt() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
+    super::codex_fold::usage::tests::stage_rollout_baseline(dir.path(), THREAD, 0, 0, 0);
+    env.set("CODEX_HOME", dir.path());
     for (case, sandbox, class) in [
         ("short-separate", vec!["-s", "read-only"], "read-only"),
         ("long-separate", vec!["--sandbox", "read-only"], "read-only"),
@@ -4752,9 +4755,12 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
     for (case, rejected, spawns, usage) in [
         (
             "a rejoin that turned is not re-run, whatever it exits with",
-            "printf '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":900,\
-             \"cached_input_tokens\":10,\"output_tokens\":90}}\\n'\n"
-                .to_string(),
+            format!(
+                "printf '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\\n'\n\
+                 printf '{{\"type\":\"turn.started\"}}\\n'\n\
+                 printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1000,\
+                 \"cached_input_tokens\":20,\"output_tokens\":100}}}}\\n'\n"
+            ),
             1,
             900,
         ),
@@ -4766,6 +4772,8 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
+        super::codex_fold::usage::tests::stage_rollout_baseline(dir.path(), THREAD, 100, 10, 10);
+        env.set("CODEX_HOME", dir.path());
         let argv = dir.path().join("argv");
         let shim = executable(
             dir.path(),
@@ -4794,7 +4802,8 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
         });
         assert_eq!(recorded(&argv).len(), spawns, "{case}");
         assert_eq!(
-            invocation.session_meta["input_tokens"], usage,
+            invocation.session_meta.get("input_tokens"),
+            Some(&json!(usage)),
             "{case}: the reported totals are one invocation's, never two summed"
         );
         assert!(
@@ -14264,7 +14273,7 @@ fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
 
 /// The engine's plan for a Codex seat that holds no web search, exactly
 /// as `adapters/codex.json` declares the OFF switch and its guards.
-fn codex_denied() -> Value {
+pub(crate) fn codex_denied() -> Value {
     json!({
         "inventory": "known",
         "provider": "codex",
@@ -14743,7 +14752,7 @@ fn a_boxed_codex_offer_stays_ineligible_and_its_denied_cold_fallback_carries_off
     let boxed_extra = [seat.clone(), hands.clone()].concat();
     // `managed` is how many trailing tokens of `extra` the engine appended.
     let site = |hands: &str, plan: Value, extra: &[String], managed: usize| {
-        let mut input = enabled_assessment(CODEX_SHAPE, CODEX_VERSION, "namespace", "none");
+        let mut input = enabled_assessment(CODEX_SHAPE, CODEX_VERSION, "harness", "none");
         input["hands"] = json!(hands);
         let (seal, managed) = match managed {
             0 => (Seal::codex_template(4, &["--sandbox", "read-only"]), 0),
@@ -18609,7 +18618,7 @@ fn a_serving_command_is_built_in_its_harness_shape_from_the_whole_composition() 
         managed: whole[2..].to_vec(),
     };
     assert_eq!(
-        serving_command(Claude, &serving, &composed),
+        serving_command(Claude, &serving, &composed, None),
         Ok(claude_serving("claude", &whole, None))
     );
 }
