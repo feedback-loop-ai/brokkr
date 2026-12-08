@@ -1877,6 +1877,8 @@ fn insert_unchecked_seat_tree(store: &Store, run_id: &str, attempt_id: &str, roo
 
 #[test]
 fn dispatched_keyed_roots_discovers_xdg_state_and_canonical_home_dirs() {
+    // Hold the environment guard so sibling tests mutating TMPDIR cannot race with tempdir().
+    let _env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let xdg_real = dir.path().join("xdg-real");
