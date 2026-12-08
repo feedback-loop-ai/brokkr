@@ -324,7 +324,7 @@ fn bin_without_sandbox_tools(root: &Path) -> PathBuf {
     fs::create_dir_all(&bin).unwrap();
     for tool in [
         "sh", "bash", "git", "env", "printf", "cat", "ls", "mkdir", "rm", "mv", "touch", "sleep",
-        "dirname", "basename", "tr", "sed", "awk", "grep", "true", "false", "chmod",
+        "dirname", "basename", "tr", "sed", "awk", "grep", "true", "false", "chmod", "ps",
     ] {
         for dir in ["/usr/bin", "/bin"] {
             let src = Path::new(dir).join(tool);
@@ -789,7 +789,7 @@ fn container_workspace_scratch_locates_prompt_work_and_result_inside_brokkr_work
         .find(|ev| ev.event_type == EventType::EffectSucceeded)
         .expect("review gate succeeded cleanly");
     let notes = succeeded.payload["result"]["notes"].as_str().unwrap();
-    let work_dir = repo.join(".brokkr/work");
+    let work_dir = std::fs::canonicalize(&repo).unwrap().join(".brokkr/work");
     let work_str = work_dir.to_string_lossy();
     assert!(
         notes.contains(&format!("prompt={work_str}/scratch/")),

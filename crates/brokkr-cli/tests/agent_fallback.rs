@@ -349,6 +349,9 @@ fn a_refusal_before_the_session_still_descends_within_its_bound() {
 /// by construction rather than by convention.
 #[test]
 fn a_mid_session_failure_does_not_fall_back() {
+    if !crate::engine::require_bwrap_or_skip() {
+        return;
+    }
     let ws = Workspace::new();
     for (prov, model) in [("fake", "second"), ("other", "third")] {
         let mut a = ws.fake_adapter(prov, model);

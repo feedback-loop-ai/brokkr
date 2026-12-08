@@ -4513,10 +4513,13 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
                 .to_vec(),
             hands.to_vec(),
             owned(&["--disallowedTools", "WebFetch,WebSearch"]),
-            // Without hands, the measured empty set's strict pair (U1d3).
-            match hands.is_empty() {
-                true => owned(&rejoin_isolated(session)),
-                false => owned(&["--resume", session]),
+            // Without hands, the measured empty set's strict pair (U1d3);
+            // on macOS the shipped Linux-only Claude adapter stays unmeasured,
+            // so `resumes_sealed` declines `--resume` for both shapes (#226).
+            match (hands.is_empty(), cfg!(target_os = "macos")) {
+                (true, _) => owned(&rejoin_isolated(session)),
+                (false, true) => Vec::new(),
+                (false, false) => owned(&["--resume", session]),
             },
         ]
         .concat())

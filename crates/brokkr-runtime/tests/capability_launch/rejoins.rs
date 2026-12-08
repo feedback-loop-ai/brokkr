@@ -75,9 +75,19 @@ pub(super) fn measured_rejoin(input: &mut Value) {
 }
 
 /// A Claude rejoin of `session` whose shape is sealed measured, beside the
-/// replacement U0b measured (U1d3): the empty set, then the selector.
+/// replacement U0b measured (U1d3): the empty set, then the selector. On macOS,
+/// `adapters/claude.json` is Linux-measured and `resumes_sealed` declines
+/// `--resume` when MCP isolation is unmeasured (#226).
 pub(super) fn rejoin_isolated(session: &str) -> Vec<&str> {
-    [ISOLATED, &["--resume", session]].concat()
+    #[cfg(not(target_os = "macos"))]
+    {
+        [ISOLATED, &["--resume", session]].concat()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = session;
+        Vec::new()
+    }
 }
 
 #[test]

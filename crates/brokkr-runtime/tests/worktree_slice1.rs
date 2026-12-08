@@ -965,10 +965,11 @@ fn dispatched_run_state_lives_outside_tree_and_survives_tree_removal_and_sweep()
 #[test]
 fn sweep_discovers_and_reaps_dead_boxed_sessions_for_dispatched_runs() {
     let dir = tempdir().unwrap();
-    let home = dir.path().join("home");
-    let hearth = dir.path().join("hearth");
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let home = root.join("home");
+    let hearth = root.join("hearth");
     let db = hearth.join("forge.db");
-    let ws_state = dir.path().join("workspace/.forge");
+    let ws_state = root.join("workspace/.forge");
     for d in [&home, &hearth, &ws_state] {
         std::fs::create_dir_all(d).unwrap();
     }

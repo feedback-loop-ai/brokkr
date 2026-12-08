@@ -651,6 +651,8 @@ fn sample_spawn(env: SpawnEnv, origin: Origin) -> SiteSpawn {
     spawn
 }
 
+// APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ (#1586).
+#[cfg(target_os = "linux")]
 #[test]
 fn prepare_verify_spawn_overlays_temp_env_losslessly_across_spawn_envs() {
     let dir = test_tempdir();
@@ -1096,6 +1098,8 @@ fn snapshot_preserves_trailing_cr_in_repo_root_path() {
     );
 }
 
+// APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ (#1586).
+#[cfg(target_os = "linux")]
 #[test]
 fn verify_temp_dir_preserves_non_utf8_and_absolutizes_relative_roots() {
     let dir = test_tempdir();

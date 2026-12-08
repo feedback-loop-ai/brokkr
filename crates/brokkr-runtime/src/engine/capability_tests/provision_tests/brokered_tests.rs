@@ -476,7 +476,13 @@ impl Claude {
         let site = (label, argv);
         let served = self.served(site, input.clone(), ("claude", None));
         assert_eq!(served, Ok(cold("claude", &whole)), "{label} {attempt}");
-        let rejoined = [cold(bin, &whole), strings(&["--resume", SESSION])].concat();
+        // Shipped adapters/claude.json is measured on Linux only; on macOS the standing
+        // MCP fence leaves isolation unmeasured, so resumes_sealed declines --resume (#226).
+        let rejoined = if cfg!(target_os = "macos") {
+            cold(bin, &whole)
+        } else {
+            [cold(bin, &whole), strings(&["--resume", SESSION])].concat()
+        };
         let rejoin = (offered(input.clone(), true), (bin, Some(SESSION)));
         assert_eq!(self.served(site, rejoin.0, rejoin.1), Ok(rejoined));
         let declined = (offered(input.clone(), false), (bin, Some(SESSION)));

@@ -1172,6 +1172,11 @@ fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_r
     use crate::engine::broker::admission::tests::{opened, unhurried, Host};
     use crate::engine::capability_tests::provision_tests::selected;
 
+    if brokkr_hands::hands::require_bwrap().is_err() {
+        let required = brokkr_hands::hands::boundary_evidence_required();
+        return brokkr_hands::hands::skip_boundary_proof(required, "no bubblewrap on PATH");
+    }
+
     let (dir, mut engine) = engine(single_body(Vec::new()));
     engine.boundary = brokkr_core::realms::Boundary::Namespace;
     let external_dir = tempfile::tempdir().unwrap();

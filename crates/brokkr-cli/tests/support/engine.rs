@@ -267,3 +267,30 @@ pub(crate) fn dead_pid() -> u32 {
     child.wait().unwrap();
     child.id()
 }
+
+/// Returns `true` when this process can open a real bubblewrap namespace;
+/// otherwise records an explicit boundary-proof skip (panicking when
+/// `BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1`).
+pub(crate) fn require_bwrap_or_skip() -> bool {
+    let required = brokkr_hands::hands::boundary_evidence_required();
+    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
+        brokkr_hands::hands::skip_boundary_proof(required, "this environment is already a box");
+        return false;
+    }
+    let Ok(bwrap) = brokkr_hands::hands::require_bwrap() else {
+        brokkr_hands::hands::skip_boundary_proof(required, "no bubblewrap on PATH");
+        return false;
+    };
+    let can_open = Command::new(bwrap)
+        .args(["--ro-bind", "/", "/", "--", "true"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !can_open {
+        brokkr_hands::hands::skip_boundary_proof(
+            required,
+            "this environment cannot create a bubblewrap namespace",
+        );
+        return false;
+    }
+    true
+}
