@@ -2,8 +2,8 @@ use super::super::tests::{
     claude_plan, enabled_input, executable, sealed_pair, version_preamble, Seal,
 };
 use super::super::{
-    claude_launch, codex_command, dsh_argv, dsh_launch_with, CLAUDE_SHAPE, DSH_SHAPE,
-    LANETALLY_SHAPE,
+    claude_launch, codex_command, dsh_argv, dsh_launch_with, CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE,
+    DSH_SHAPE, LANETALLY_SHAPE,
 };
 use super::*;
 use crate::served_home::RouteRow;
@@ -68,10 +68,15 @@ fn fenced(mut input: Value, servers: &str, assessments: [Value; 3], fence: &str)
     if input.get(SERVING_INPUTS).is_none() {
         input[SERVING_INPUTS] = SealedServing::default().value();
     }
-    let resume: serde_json::Map<String, Value> = [CLAUDE_SHAPE, LANETALLY_SHAPE, DSH_SHAPE]
-        .into_iter()
-        .map(|shape| (shape.to_string(), resume.clone()))
-        .collect();
+    let resume: serde_json::Map<String, Value> = [
+        CLAUDE_SHAPE,
+        CLAUDE_WORK_SITE_SHAPE,
+        LANETALLY_SHAPE,
+        DSH_SHAPE,
+    ]
+    .into_iter()
+    .map(|shape| (shape.to_string(), resume.clone()))
+    .collect();
     input[SERVING_INPUTS]["isolation"] = json!({
         "servers": servers, "cold": cold, "replacement": replacement, "resume": resume,
         "fence": fence,
@@ -349,10 +354,13 @@ fn a_rejoin_keeps_the_isolation_only_where_its_resume_shape_is_measured() {
     let bin = claude_shim(&dir.path().canonicalize().unwrap(), "2.1.287");
     // A sealed launch, so its final check rebuilds the isolated command.
     let mut enabled = sealed_claude(&[], 0, Seal::authored(0));
-    let assessment = enabled_input(CLAUDE_SHAPE, "2.1.287", Path::new("/w"));
-    for key in ["boundary", "hands", "resume_context"] {
-        enabled[key] = assessment[key].clone();
-    }
+    let assessment = enabled_input(CLAUDE_WORK_SITE_SHAPE, "2.1.287", Path::new("/w"));
+    enabled["boundary"] = json!("not applicable");
+    enabled["hands"] = json!("none");
+    enabled["resume_context"] = assessment["resume_context"].clone();
+    enabled["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["boundaries"] =
+        json!(["not applicable"]);
+    enabled["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["hands"] = json!("none");
     let (extra, denied) = (Vec::new(), s(&["--disallowedTools", "WebSearch,WebFetch"]));
     let session = "019c4b7e-0000-7000-8000-000000000001";
     let launch_offered = |offered: Option<&str>, replacement: Value, resume: Value| {
@@ -398,7 +406,7 @@ fn a_rejoin_keeps_the_isolation_only_where_its_resume_shape_is_measured() {
         let assessments = [json!("unmeasured"), json!("measured"), json!("measured")];
         let mut input = intended(enabled.clone(), "empty", assessments);
         input[SERVING_INPUTS]["isolation"]["resume"] =
-            json!({"work-site": other, CLAUDE_SHAPE: own});
+            json!({CLAUDE_WORK_SITE_SHAPE: own, CLAUDE_SHAPE: other});
         let plan = claude_launch(&bin, &extra, Some(session), &input, CLAUDE_SHAPE, None).unwrap();
         (plan.rejoining, plan.refusal)
     };

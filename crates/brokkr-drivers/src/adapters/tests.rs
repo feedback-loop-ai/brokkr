@@ -3935,24 +3935,20 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
         ),
     );
     let bin = bin.to_str().unwrap();
-    let restrictions = [
+    let extra = s(&[
         "--permission-mode",
         "acceptEdits",
         "--model",
         "claude-opus-5",
         "--effort",
         "high",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        "/run/hands.json",
-        "--allowedTools",
-        "mcp__brokkr__workspace",
-    ];
-    let extra: Vec<String> = restrictions.iter().map(|part| part.to_string()).collect();
+    ]);
+    let pins = ["--model", "claude-opus-5", "--effort", "high"];
     let session = "019c4b7e-0000-7000-8000-000000000001";
-    let enabled = enabled_input(CLAUDE_SHAPE, CLAUDE_VERSION, std::path::Path::new("/w"));
+    let seal = |argv: &[String]| {
+        crate::drivers::claude::seal_claude_work_site(CLAUDE_VERSION, "/w", argv, &pins)
+    };
+    let enabled = seal(&extra);
 
     let cold = claude_launch(bin, &extra, None, &enabled, CLAUDE_SHAPE, None).unwrap();
     assert_eq!(
@@ -3965,7 +3961,7 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
             "--verbose".into()
         ]
     );
-    assert_eq!(cold.command[5..], extra[..]);
+    assert_eq!(cold.command[5..5 + extra.len()], extra[..]);
     assert!(cold.rejoining.is_none() && cold.refusal.is_none());
 
     // The warm argv is that, plus the one pair — in that order, with the
@@ -3989,19 +3985,13 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
         ),
         (
             "an explicitly nonpersistent shape has no root to rejoin",
-            [extra.clone(), s(&["--no-session-persistence"])].concat(),
-            session,
-            "nonpersistent-session",
-        ),
-        (
-            "an argv the grammar cannot place is read for the switch by spelling",
-            [extra.clone(), s(&["--no-session-persistence", "--debug"])].concat(),
+            [s(&["--no-session-persistence"]), extra.clone()].concat(),
             session,
             "nonpersistent-session",
         ),
     ] {
-        let launch =
-            claude_launch(bin, &extra, Some(session), &enabled, CLAUDE_SHAPE, None).unwrap();
+        let input = seal(&extra);
+        let launch = claude_launch(bin, &extra, Some(session), &input, CLAUDE_SHAPE, None).unwrap();
         assert!(launch.rejoining.is_none(), "{case}");
         assert_eq!(launch.refusal, Some(refusal), "{case}");
         assert!(
@@ -4009,6 +3999,14 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
             "{case}: the cold argv carries no selector"
         );
     }
+    // An argv the grammar cannot place is still read for the switch by spelling.
+    let unplaced = [extra.clone(), s(&["--no-session-persistence", "--debug"])].concat();
+    let probe = &json!({"workdir": "/w"});
+    assert!(
+        !claude_launch(bin, &unplaced, None, probe, CLAUDE_SHAPE, None)
+            .unwrap()
+            .persistent
+    );
 
     // An unmeasured shape declines every offer with the token that says
     // so, and spends no version probe to find out.
@@ -4041,7 +4039,7 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     // And a `supported` entry with no measured current-work boundary
     // cannot buy a rejoin whose totals nobody can attribute (ruling 9).
     let mut unaccounted = enabled.clone();
-    unaccounted["resume_context"]["assessment"][CLAUDE_SHAPE]["evidence"]
+    unaccounted["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["evidence"]
         .as_object_mut()
         .unwrap()
         .remove("accounting");
@@ -4053,7 +4051,7 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     // adapter loader refuses it — so this arm is only ever reached by
     // data that came by some other road. It still fails closed.
     let mut identityless = enabled.clone();
-    identityless["resume_context"]["assessment"][CLAUDE_SHAPE]["identity"] = json!({});
+    identityless["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["identity"] = json!({});
     let launch = claude_launch(
         bin,
         &extra,
@@ -4092,7 +4090,9 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
 #[test]
 fn a_claude_argument_that_selects_a_conversation_refuses_before_any_provider_work() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let enabled = enabled_input(CLAUDE_SHAPE, "2.1.266", std::path::Path::new("/w"));
+    let mut enabled =
+        enabled_assessment(CLAUDE_WORK_SITE_SHAPE, "2.1.266", "not applicable", "none");
+    enabled["workdir"] = json!("/w");
     for conflicting in [
         "-c",
         "--continue",
@@ -4251,30 +4251,13 @@ fn the_lanetally_wrapper_resumes_on_its_own_shape_and_its_own_binary() {
     );
 
     // A claude measurement is not a wrapper measurement: the same input
-    // read at claude's shape enables, and at the wrapper's it does not.
-    let claude_only = enabled_input(CLAUDE_SHAPE, WRAPPER_VERSION, std::path::Path::new("/w"));
-    assert!(claude_launch(
+    // read at claude's shape enables (when sealed), and at the wrapper's it does not.
+    crate::drivers::claude::assert_claude_measurement_does_not_enable_wrapper(
         wrapper,
+        WRAPPER_VERSION,
         &restrictions,
-        Some(session),
-        &claude_only,
-        CLAUDE_SHAPE,
-        None
-    )
-    .unwrap()
-    .refusal
-    .is_none());
-    let borrowed = claude_launch(
-        wrapper,
-        &restrictions,
-        Some(session),
-        &claude_only,
-        LANETALLY_SHAPE,
-        None,
-    )
-    .unwrap();
-    assert_eq!(borrowed.refusal, Some("unsupported-resume"));
-    assert!(borrowed.rejoining.is_none());
+        session,
+    );
 
     // Unsupported hands stay unsupported: a wrapper measured with no
     // hands cannot open a session at a site whose hands Brokkr built.
@@ -4373,7 +4356,8 @@ fn the_lanetally_wrapper_resumes_on_its_own_shape_and_its_own_binary() {
 #[test]
 fn claude_refuses_a_duplicate_or_valueless_authoritative_restriction() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let enabled = enabled_input(CLAUDE_SHAPE, "2.1.266", std::path::Path::new("/w"));
+    let mut enabled = enabled_assessment(LANETALLY_SHAPE, "2.1.266", "not applicable", "none");
+    enabled["workdir"] = json!("/w");
     let session = "019c4b7e-0000-7000-8000-000000000001";
     for (case, extra) in [
         (
@@ -4438,38 +4422,38 @@ fn claude_refuses_a_duplicate_or_valueless_authoritative_restriction() {
         ),
     );
     let bin = bin.to_str().unwrap();
-    for extra in [
-        s(&[
-            "--permission-mode",
-            "acceptEdits",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "x",
-            "--allowedTools",
-            "Bash",
-            "--model",
-            "m",
-            "--effort",
-            "low",
-        ]),
-        s(&[
-            "--permission-mode=acceptEdits",
-            "--tools=",
-            "--mcp-config=x",
-            "--allowed-tools=Bash",
-            "--model=m",
-            "--effort=low",
-            "--strict-mcp-config",
-        ]),
-    ] {
+    let separate = s(&[
+        "--permission-mode",
+        "acceptEdits",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "x",
+        "--allowedTools",
+        "Bash",
+        "--model",
+        "m",
+        "--effort",
+        "low",
+    ]);
+    let joined = s(&[
+        "--permission-mode=acceptEdits",
+        "--tools=",
+        "--mcp-config=x",
+        "--allowed-tools=Bash",
+        "--model=m",
+        "--effort=low",
+        "--strict-mcp-config",
+    ]);
+    for extra in [separate, joined] {
         let cold = claude_launch(bin, &extra, None, &enabled, CLAUDE_SHAPE, None).unwrap();
         assert!(
             cold.rejoining.is_none() && cold.refusal.is_none(),
             "{extra:?}"
         );
-        let warm = claude_launch(bin, &extra, Some(session), &enabled, CLAUDE_SHAPE, None).unwrap();
+        let warm =
+            claude_launch(bin, &extra, Some(session), &enabled, LANETALLY_SHAPE, None).unwrap();
         assert_eq!(warm.rejoining.as_deref(), Some(session), "{extra:?}");
         assert!(warm.refusal.is_none(), "{extra:?}");
     }
@@ -4724,13 +4708,19 @@ fn an_unsettled_claude_rejoin_is_never_accepted_even_when_it_delivers_a_result()
                 result = result.display()
             ),
         );
-        let mut input = enabled_input(CLAUDE_SHAPE, "2.1.266", dir.path());
+        let seat_argv = ["--permission-mode".to_string(), "acceptEdits".into()];
+        let mut input = crate::drivers::claude::seal_claude_work_site(
+            "2.1.266",
+            dir.path().to_str().unwrap(),
+            &seat_argv,
+            &[],
+        );
         input["result_path"] = json!(result);
         env.set("BROKKR_CLAUDE_BIN", &shim);
         let mut messages = Vec::new();
         run_seat(
             AdapterKind::Claude,
-            &["--permission-mode".to_string(), "acceptEdits".into()],
+            &seat_argv,
             &json!({
                 "effect_id":"effect", "attempt_id":"attempt", "input": input
             }),
@@ -15795,7 +15785,7 @@ fn every_model_launch_path_refuses_a_site_with_no_computed_authority() {
     }
 }
 
-pub(super) fn claude_plan(include: &[&str], allow: &[&str], deny: &[&str]) -> Value {
+pub(crate) fn claude_plan(include: &[&str], allow: &[&str], deny: &[&str]) -> Value {
     // The plan answers for both of Claude's known powers: OFF where its
     // tool is denied by name, ON otherwise.
     let powers = [("web-search", "WebSearch"), ("web-fetch", "WebFetch")];
@@ -16125,32 +16115,18 @@ fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume(
         .chain(&pins)
         .map(|part| part.to_string())
         .collect();
-    let guard = |capability: &str, tool: &str| {
-        json!({"capability": capability, "config_flags": [], "config_keys": [],
-               "feature_flags": [], "features": [], "flags": [],
-               "list_flags": ["--tools", "--allowedTools", "--allowed-tools"],
-               "tools": [tool],
-               "value_flags": ["--model", "--effort", "--permission-mode", "--mcp-config"]})
-    };
-    let compiled = |off: &[&str]| {
-        json!({"admits": {}, "argv": off,
-               "guards": [guard("web-fetch", "WebFetch"), guard("web-search", "WebSearch")],
-               "hands": 0, "harness": "claude", "inventory": "known", "local": [],
-               "off": ["web-fetch", "web-search"], "on": [], "provider": "claude",
-               "selection": {"allow": [], "deny": ["WebFetch"], "include": [],
-                   "flags": {"allow": {"flag": "--allowedTools", "separator": ","},
-                             "deny": {"flag": "--disallowedTools", "separator": ","},
-                             "include": {"flag": "--tools", "separator": ","}}}})
-    };
+    let compiled = crate::drivers::claude::compiled_claude_read_limit_plan;
     let served = |plan: Value, offered: Option<&str>| {
-        let mut input = enabled_assessment(CLAUDE_SHAPE, CLAUDE_VERSION, "not applicable", "none");
+        let mut input = enabled_assessment("work-site", CLAUDE_VERSION, "not applicable", "none");
         input["workdir"] = json!("/w");
         input["seat"] = json!("work");
-        let input = sealed_pair(
+        let mut input = sealed_pair(
             engine_input(input, plan, &extra, 0),
             &extra,
             Seal::claude(0, &template, &pins, &[]),
         );
+        input[crate::native_controls::SERVING_INPUTS]["isolation"] =
+            crate::drivers::claude::lifted_work_site_isolation();
         let program = match offered {
             Some(_) => bin,
             None => "claude",
@@ -16160,6 +16136,11 @@ fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume(
     };
     let limited = ["--tools", "", "--disallowedTools", "WebFetch"];
     let both = ["--disallowedTools", "WebFetch,WebSearch"];
+    let empty_mcp = [
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+    ];
     let mut failures = Vec::new();
     for (case, off, tail) in [
         ("split Read", &["--tools", "Read"][..], &limited[..]),
@@ -16172,11 +16153,15 @@ fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume(
         ),
     ] {
         let whole = |program: &str, resumed: bool| {
-            let mut argv: Vec<String> = [&[program][..], &CLAUDE_HEAD[1..], &template, &pins, tail]
-                .concat()
-                .iter()
-                .map(|part| part.to_string())
-                .collect();
+            let parts = [
+                &[program][..],
+                &CLAUDE_HEAD[1..],
+                &template,
+                &pins,
+                tail,
+                &empty_mcp,
+            ];
+            let mut argv: Vec<String> = parts.concat().iter().map(|p| p.to_string()).collect();
             if resumed {
                 argv.extend(["--resume".to_string(), session.to_string()]);
             }

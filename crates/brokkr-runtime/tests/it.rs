@@ -27,6 +27,7 @@ mod budgets;
 mod capability_broker_launch;
 mod capability_ledger;
 mod chains;
+mod claude_resume_agents;
 mod crews;
 mod crucible_review_sequence;
 mod dispatch_seam;
