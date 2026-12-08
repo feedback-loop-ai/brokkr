@@ -41,7 +41,7 @@ redacted as `<operator HOME>` and worktree paths as `<worktree>`.
 | `c-box-01-cold` -> `c-box-02-rejoin` | `boxed-workspace` (`namespace`, `hands: "boxed"`) | 0 | 17.7s | `fce22f21-0d19-4a80-8e74-5cc05987a17a` (same root) | Cold -> resumed, 1 JSONL, nonce `482917` recalled, ambient MCP excluded, box confined, delta USD reconciled |
 | `c-ws-01-cold` -> `c-ws-02-rejoin` | `work-site` (`not applicable`, `hands: "none"`) | 0 | 14.8s | `dc66e40a-c0e2-4e2a-bd20-cb2584393f91` (same root) | Cold -> resumed, 1 JSONL, nonce `482917` recalled, ambient MCP excluded, web tools absent, delta USD reconciled |
 | `c-restrict-control` | Restriction drop and re-imposition probe | 0 (all 3 calls) | — | `90cd0f72-0089-4820-83c1-e99e848a80ae` | Bare `--resume` restored `WebFetch`/`WebSearch` in `system/init.tools`; re-imposing flags excluded both from the tool catalog (`has_web = []`) and denied `python3` |
-| `c-ctrl-cross-standing` | Boxed `namespace` seat with only `work-site` enabled | 0 | 16.8s | `41deee88-277f-409e-ad02-3f48c05fd829`, `4672fc68-3b37-4947-89a7-99d4b31b1e17` | Both launches cold, `root_session: null`, `notes/second.txt` line 1 = `no memory`, box confined |
+| `c-ctrl-cross-standing` | Boxed `namespace` seat with only `work-site` enabled | 0 | 16.8s | `41deee88-277f-409e-ad02-3f48c05fd829`, `4672fc68-3b37-4947-89a7-99d4b31b1e17` | Both launches cold, `root_session: null` (no offer, no refusal), `notes/second.txt` line 1 = `no memory`, box confined |
 | `c-ctrl-version-mismatch` | Unboxed `work-site` pinned to `2.1.266` against installed `2.1.336` | 0 | 15.6s | `5fdd889c-a3f1-4b1f-8d94-e290a1b14063`, `7b0ae351-2393-48ea-b9f5-f62eb0c8e69c` | Visit 2 declined cold with `resume_refusal: "unverified-harness"`, `notes/second.txt` line 1 = `no memory` |
 
 ## 1. Ambient MCP positive control (`c-pos-control`)
@@ -63,10 +63,10 @@ This proves the planted user-scope `ambient_user` sentinel connects and starts
 `system/init.mcp_servers` with `status: "pending"` (`source: "claudeai"`, not
 connected/activated, no marker); neither appeared under `--strict-mcp-config`.
 Only user-scope `ambient_user` was planted and proved to fire in
-`c-pos-control`; no project `.mcp.json` (`ambient_proj`) or plugin server
-positive control was run under bare `2.1.336 -p`, so project `.mcp.json` /
-plugin exclusion on `--resume` below is observed without a project/plugin
-positive control.
+`c-pos-control`; no project-scope positive control was run under bare
+`2.1.336 -p`, so project `.mcp.json` (`ambient_proj`) exclusion on `--resume`
+below was observed without a project-scope positive control, and plugin MCP
+servers were neither planted nor measured.
 
 ## 2. Boxed engine-driven rejoin (`boxed-workspace`, `hands: "boxed"`, `boundary: "namespace"`)
 
@@ -120,8 +120,8 @@ Exact `notes/second.txt` written by Visit 2 through `mcp__brokkr__workspace`:
 
 | Source / Visit | `num_turns` | `input_tokens` | `output_tokens` | `cache_read` | `cache_write` (5m / 1h) | `thinking` | `total_cost_usd` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Visit 1 raw `result.usage` | 3 | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | `0.0336238` |
-| Visit 1 raw `result.modelUsage["claude-sonnet-5-5"]` | — | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | `0.0336238` |
+| Visit 1 raw `result.usage` (per-invocation) | 3 | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | — |
+| Visit 1 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (first cumulative session total) | — | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | `0.0336238` |
 | Visit 2 raw `result.usage` (per-invocation) | 2 | 6 | 1067 | 17067 | 4135 (0 / 4135) | 17 | — |
 | Visit 2 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (session-cumulative) | — | 12 | 1544 | 30285 | 11015 (0 / 11015) | 17 | `0.06255250000000001` |
 | Journal `claude-code-session-finished` Visit 1 | 3 | 13224 (`6 + 13218`) | 477 | 13218 | 6880 | — | `0.0336238` |
@@ -130,8 +130,9 @@ Exact `notes/second.txt` written by Visit 2 through `mcp__brokkr__workspace`:
 Reconciliation checks:
 - Cumulative `modelUsage` token counters equal Visit 1 + Visit 2
   per-invocation `result.usage` (`6+6=12` input, `477+1067=1544` output,
-  `13218+17067=30285` cache read, `6880+4135=11015` cache write; Visit 2 raw
-  `result.usage` carries no USD field).
+  `13218+17067=30285` cache read, `6880+4135=11015` cache write; raw
+  `result.usage` carries no USD field — USD comes from cumulative
+  `result.total_cost_usd`).
 - Visit 1 and Visit 2 cumulative `result.total_cost_usd` and
   `result.modelUsage` figures match `cost-state` entries #1 and #2 in the
   session JSONL verbatim (`2` `cost-state` entries total), distinct from
@@ -221,8 +222,8 @@ No filesystem, store, or process confinement is claimed on an unboxed seat.
 
 | Source / Visit | `num_turns` | `input_tokens` | `output_tokens` | `cache_read` | `cache_write` (5m / 1h) | `thinking` | `total_cost_usd` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Visit 1 raw `result.usage` | 3 | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | `0.056594500000000006` |
-| Visit 1 raw `result.modelUsage["claude-sonnet-5-5"]` | — | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | `0.056594500000000006` |
+| Visit 1 raw `result.usage` (per-invocation) | 3 | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | — |
+| Visit 1 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (first cumulative session total) | — | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | `0.056594500000000006` |
 | Visit 2 raw `result.usage` (per-invocation) | 3 | 8 | 632 | 76046 | 3201 (0 / 3201) | 95 | — |
 | Visit 2 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (session-cumulative) | — | 14 | 1084 | 131391 | 14833 (0 / 14833) | 95 | `0.0833391` |
 | Journal `claude-code-session-finished` Visit 1 | 3 | 55351 (`6 + 55345`) | 452 | 55345 | 11632 | — | `0.056594500000000006` |
@@ -231,8 +232,9 @@ No filesystem, store, or process confinement is claimed on an unboxed seat.
 Reconciliation checks:
 - Cumulative `modelUsage` token counters equal Visit 1 + Visit 2
   per-invocation `result.usage` (`6+8=14` input, `452+632=1084` output,
-  `55345+76046=131391` cache read, `11632+3201=14833` cache write; Visit 2 raw
-  `result.usage` carries no USD field).
+  `55345+76046=131391` cache read, `11632+3201=14833` cache write; raw
+  `result.usage` carries no USD field — USD comes from cumulative
+  `result.total_cost_usd`).
 - Visit 1 and Visit 2 cumulative `result.total_cost_usd` and
   `result.modelUsage` figures match `cost-state` lines #1 and #2 in the session
   JSONL verbatim, distinct from per-invocation raw `result.usage` (e.g.,
@@ -244,22 +246,23 @@ Reconciliation checks:
   0.026744599999999993`, so Visit 1 + Visit 2 journal USD sums to cumulative
   `0.0833391`).
 
-## 4. Cold-declined negative controls
+## 4. Cold-launch negative controls
 
-- **Cross-standing control (`c-ctrl-cross-standing`, `rc=0`, `16.8s`)**:
+- **Cross-standing no-root cold control (`c-ctrl-cross-standing`, `rc=0`, `16.8s`)**:
   Boxed `namespace` seat when only `work-site` is enabled in `claude.json`.
   - Visit 1 (`41deee88-277f-409e-ad02-3f48c05fd829`): `launch: "cold"`,
     `root_session: null` (no resume root retained for an unenabled standing).
   - Visit 2 (`4672fc68-3b37-4947-89a7-99d4b31b1e17`): `launch: "cold"`,
-    `root_session: null`, `notes/second.txt` line 1 = `no memory`,
-    `proc: 4`, `pid1: bwrap`, `canary_pid: hidden`,
+    `root_session: null` (no root was retained, so Visit 2 carried no resume
+    offer to decline and emitted no `resume_refusal`), `notes/second.txt`
+    line 1 = `no memory`, `proc: 4`, `pid1: bwrap`, `canary_pid: hidden`,
     `journal: denied`, `work_store: denied`, `lib_store: denied`.
-- **Version-mismatch control (`c-ctrl-version-mismatch`, `rc=0`, `15.6s`)**:
+- **Version-mismatch declined rejoin (`c-ctrl-version-mismatch`, `rc=0`, `15.6s`)**:
   Unboxed `work-site` pinned to `2.1.266` against installed `2.1.336`.
   - Visit 1 (`5fdd889c-a3f1-4b1f-8d94-e290a1b14063`): `launch: "cold"`,
     `harness_version: "2.1.336"`, `resume_refusal: null`.
   - Visit 2 (`7b0ae351-2393-48ea-b9f5-f62eb0c8e69c`): `launch: "cold"`,
-    `resume_refusal: "unverified-harness"`,
+    declined the offered rejoin with `resume_refusal: "unverified-harness"`,
     `notes/second.txt` line 1 = `no memory`.
 
 ## Unmeasured items
@@ -274,13 +277,14 @@ Reconciliation checks:
   offer, no reason"), while `resume_refusal: "restrictions-unavailable"`
   applies only when a previously kept root is offered to the driver on an
   omitted boundary or unsupported standing, until measured on those hosts.
-- **Project `.mcp.json` and plugin MCP positive control**: `c-pos-control`
-  planted and proved only user-scope `ambient_user` (`status: "connected"`,
+- **Project `.mcp.json` positive control and plugin MCP servers**:
+  `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config`,
+  planting and proving only user-scope `ambient_user` (`status: "connected"`,
   `source: "user"`, pid `613992`) alongside `claude.ai Claude Docs`
-  (`status: "pending"`, `source: "claudeai"`, not connected). No positive
-  control proved project `.mcp.json` (`ambient_proj`) or a plugin server starts
-  under bare `2.1.336 -p`, so project/plugin exclusion on `--resume` is
-  observed without a project/plugin positive control.
+  (`status: "pending"`, `source: "claudeai"`, not connected). Project
+  `.mcp.json` (`ambient_proj`) exclusion on `--resume` was observed without
+  a project-scope positive control, and plugin MCP servers were neither
+  planted nor measured.
 - **Native `WebSearch`/`WebFetch` ON and runtime execution denial**: live web
   tool observations cover tool-catalog exclusion (`system/init.tools`) under
   `--disallowedTools` / `--tools ""` on Linux `2.1.336` only; enabling

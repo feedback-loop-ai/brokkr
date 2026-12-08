@@ -599,10 +599,10 @@ fn claude_web_cell(library: &Library, claude: &Adapter) -> String {
             format!("`{}` ({})", agent.name, asks.join(", "))
         })
         .collect();
-    let evidence = claude_evidence_summary(known);
     format!(
         "Off unless the realm grants it: each of {} that a seat does not hold is denied by name \
-         in its command ([native powers](#native-powers)); {evidence}. \
+         in its command ([native powers](#native-powers); recorded evidence scope in \
+         [notes on native powers](#notes-on-native-powers)). \
          An agent asks for one under `capabilities`, as {} does. An agent that lists no tools and \
          declares no hands, as {} do, runs unboxed with no tool list, so Claude Code's other \
          default tools and the operator's MCP servers reach it \
@@ -611,39 +611,6 @@ fn claude_web_cell(library: &Library, claude: &Adapter) -> String {
         words(&asking),
         names(tool_less),
     )
-}
-
-fn claude_evidence_summary(known: &BTreeMap<String, NativeCapability>) -> String {
-    let (measured, unmeasured): (Vec<_>, Vec<_>) = known.values().partition(|power| {
-        power
-            .evidence
-            .scope
-            .contains("live tool-catalog exclusion measured")
-    });
-    let measured: Vec<&String> = measured.into_iter().map(|p| &p.capability).collect();
-    let unmeasured: Vec<&String> = unmeasured.into_iter().map(|p| &p.capability).collect();
-    match (measured.is_empty(), unmeasured.is_empty()) {
-        (false, true) => format!(
-            "live tool-catalog exclusion is recorded for {} ([notes on native powers](#notes-on-native-powers))",
-            names(measured),
-        ),
-        (false, false) => {
-            let verb = if unmeasured.len() == 1 {
-                "remains"
-            } else {
-                "remain"
-            };
-            format!(
-                "live tool-catalog exclusion is recorded for {} only; {} {verb} unmeasured live ([notes on native powers](#notes-on-native-powers))",
-                names(measured),
-                names(unmeasured),
-            )
-        }
-        (true, _) => {
-            "no live measurement is recorded ([notes on native powers](#notes-on-native-powers))"
-                .to_string()
-        }
-    }
 }
 
 #[test]
@@ -665,48 +632,6 @@ fn the_claude_web_cell_names_what_decides() {
     assert_eq!(
         cell, rendered,
         "docs/status.md's claude web-search cell drifted from agents/*.json; the rendering is:\n{rendered}"
-    );
-}
-
-#[test]
-fn claude_web_cell_tracks_each_powers_live_evidence() {
-    let root = workspace();
-    let adapters = Adapters::load(&root.join("adapters")).expect("the shipped adapters load");
-    let library = Library::load(&root.join("agents")).expect("the shipped agents load");
-    let mut claude = adapters
-        .adapter("claude")
-        .expect("a claude adapter")
-        .clone();
-    let NativeInventory::Known { known, .. } = &mut claude.native else {
-        panic!("the claude adapter's native inventory is known");
-    };
-    known
-        .get_mut("web-fetch")
-        .expect("web-fetch")
-        .evidence
-        .scope = "adapter data and argv composition only".into();
-    let partial = claude_web_cell(&library, &claude);
-    assert!(
-        partial.contains(
-            "live tool-catalog exclusion is recorded for `web-search` only; \
-             `web-fetch` remains unmeasured live ([notes on native powers](#notes-on-native-powers))"
-        ),
-        "partial live evidence should name only the measured power: {partial}"
-    );
-    let NativeInventory::Known { known, .. } = &mut claude.native else {
-        panic!("the claude adapter's native inventory is known");
-    };
-    known
-        .get_mut("web-search")
-        .expect("web-search")
-        .evidence
-        .scope = "adapter data and argv composition only".into();
-    let none = claude_web_cell(&library, &claude);
-    assert!(
-        none.contains(
-            "no live measurement is recorded ([notes on native powers](#notes-on-native-powers))"
-        ),
-        "clearing all live evidence should report none: {none}"
     );
 }
 

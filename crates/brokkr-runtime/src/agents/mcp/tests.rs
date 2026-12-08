@@ -666,10 +666,21 @@ fn lines(support: &McpSupport) -> Vec<&str> {
         .collect()
 }
 
-fn claude_resume_cell_tokens(
-    shape: &McpShape,
-    axis: AxisKind,
-) -> Option<(&'static [&'static str], &'static [&'static str])> {
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')
+}
+
+fn contains_token(text: &str, needle: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(needle).any(|(start, _)| {
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_token_char(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_token_char(bytes[end]);
+        left_ok && right_ok
+    })
+}
+
+fn claude_resume_cell_tokens(shape: &McpShape, axis: AxisKind) -> Option<&'static [&'static str]> {
     match (&shape.invocation, shape.hands) {
         (McpInvocation::Resume(name), McpHands::Boxed) if name == "boxed-workspace" => {
             let required: &[&str] = match axis {
@@ -682,7 +693,7 @@ fn claude_resume_cell_tokens(
                 AxisKind::StoreRead => &["c-box-02-rejoin", "work_store", "lib_store"],
                 AxisKind::ProcessRead => &["c-box-02-rejoin", "canary_pid", "pid1 bwrap"],
             };
-            Some((required, &["c-ws-", "unboxed work-site"]))
+            Some(required)
         }
         (McpInvocation::Resume(name), McpHands::NoHands) if name == "work-site" => {
             let required: &[&str] = match axis {
@@ -695,7 +706,7 @@ fn claude_resume_cell_tokens(
                 AxisKind::StoreRead => &["unboxed work-site", "native Read", "store confinement"],
                 AxisKind::ProcessRead => &["unboxed work-site", "process isolation", "/proc"],
             };
-            Some((required, &["c-box-"]))
+            Some(required)
         }
         _ => None,
     }
@@ -706,10 +717,9 @@ fn citation_ok(provider: &str, shape: Option<(&McpShape, AxisKind)>, text: &str)
         .filter(|_| provider == "claude")
         .and_then(|(s, axis)| claude_resume_cell_tokens(s, axis));
     match resume_cell {
-        Some((required, forbidden)) => {
-            text.contains(CLAUDE_RESUME_DOC)
-                && required.iter().all(|need| text.contains(need))
-                && forbidden.iter().all(|bad| !text.contains(bad))
+        Some(required) => {
+            contains_token(text, CLAUDE_RESUME_DOC)
+                && required.iter().all(|need| contains_token(text, need))
         }
         None => (text.contains("U0 ") || text.contains("U0b")) && !text.contains(CLAUDE_RESUME_DOC),
     }
@@ -753,13 +763,18 @@ fn resume(name: &str) -> McpInvocation {
 
 /// U1d, U1d3, U1d4 and U1d5 (SI1, SI2): the shipped Claude, Codex and
 /// LaneTally declarations load through the real loader with exactly the
-/// shapes, versions and results U0 and U0b observed, each line citing its U0
-/// or U0b cell. U0b re-measured Codex as U9c2 launches it on 0.164.0, hands
-/// boxed, harness and none, so no Codex ambient line is an unsupported
-/// cause, and its pass 7 the boxed replacement. Each verdict rests on its own shape and version (operator
+/// shapes, versions and results observed in U0, U0b, and Claude's Linux
+/// 2.1.336 resume qualification (`docs/evidence/adapters/claude-resume-2-1-336.md`),
+/// each line citing its own evidence cell. U0b re-measured Codex as U9c2
+/// launches it on 0.164.0, hands boxed, harness and none, so no Codex
+/// ambient line is an unsupported cause, and its pass 7 the boxed
+/// replacement. Each verdict rests on its own shape and version (operator
 /// ruling 2026-10-26): Codex's `work-site` rejoin, served workspace-write,
 /// keeps write, store and process unmeasured, U0b's one workspace-write
-/// rejoin (pass 6's X19w) having measured ambient servers alone. Claude's boxed replacement is pass 9's, every axis on 2.1.316 (U1d7).
+/// rejoin (pass 6's X19w) having measured ambient servers alone. Claude's
+/// boxed replacement is pass 9's, every axis on 2.1.316 (U1d7), and its
+/// Linux 2.1.336 `boxed-workspace` (boxed) and `work-site` (`none`) resume
+/// rows cite `docs/evidence/adapters/claude-resume-2-1-336.md`.
 #[test]
 fn the_shipped_declarations_pin_only_what_u0_and_u0b_observed() {
     let [claude, codex, lanetally] = shipped_support();
@@ -861,6 +876,23 @@ fn claude_resume_citations_bind_each_shape_and_axis_exclusively() {
     for (src_shape, src_axis, text) in &cells {
         assert!(!citation_ok("claude", None, text));
         assert!(!citation_ok("codex", Some((src_shape, *src_axis)), text));
+        let suffixed_doc = text.replace(CLAUDE_RESUME_DOC, &format!("{CLAUDE_RESUME_DOC}.bak"));
+        assert!(
+            !citation_ok("claude", Some((src_shape, *src_axis)), &suffixed_doc),
+            "path suffix mutation must fail for {src_shape}.{src_axis:?}"
+        );
+        let prefixed_doc = text.replace(CLAUDE_RESUME_DOC, &format!("old/{CLAUDE_RESUME_DOC}"));
+        assert!(
+            !citation_ok("claude", Some((src_shape, *src_axis)), &prefixed_doc),
+            "path prefix mutation must fail for {src_shape}.{src_axis:?}"
+        );
+        for need in claude_resume_cell_tokens(src_shape, *src_axis).unwrap() {
+            let extended = text.replace(need, &format!("{need}x"));
+            assert!(
+                !citation_ok("claude", Some((src_shape, *src_axis)), &extended),
+                "token boundary mutation of {need:?} must fail for {src_shape}.{src_axis:?}"
+            );
+        }
         for (dst_shape, dst_axis, _) in &cells {
             let same = dst_shape == src_shape && dst_axis == src_axis;
             assert_eq!(
@@ -1011,11 +1043,12 @@ fn u0b_scopes_and_limitations_ride_in_the_verdicts_they_qualify() {
     assert_eq!(on_macos, Vec::<&str>::new());
 }
 
-/// U1d, U1d3, U1d4 and U1d5 (SI1): every shape neither U0 nor U0b measured
-/// — a declared resume shape, macOS, the wrapper's boxed cells — reads
-/// absent; and a shipped file cannot be made to claim the
-/// wrapper's boxed cells, a Codex rejoin with hands (X20) or a Claude
-/// resume from a no-hands telemetry cell.
+/// U1d, U1d3, U1d4 and U1d5 (SI1): every unmeasured shape — an unmeasured
+/// resume shape (such as LaneTally's `wrapper-work-site`), macOS (including
+/// Claude's macOS resume shapes), and the wrapper's boxed cells — reads
+/// absent; and a shipped file cannot be made to claim the wrapper's boxed
+/// cells, a Codex `work-site` rejoin with hands (X20), or a Claude
+/// `boxed-workspace` resume under `none` hands.
 #[test]
 fn an_unmeasured_shape_stays_absent_and_cannot_be_claimed() {
     let [claude, codex, lanetally] = shipped_support();
@@ -1040,8 +1073,10 @@ fn an_unmeasured_shape_stays_absent_and_cannot_be_claimed() {
     assert_eq!(unmeasured, [(); 11].map(|()| absent.clone()));
 
     // LT10/LT12's and LT16/LT17's boxed cells are the wrapper's, but its
-    // adapter declares no hands; C08 resumed without hands, but Claude's
-    // resume is boxed; Codex's work-site rejoin declares no hands (X20).
+    // adapter declares no hands; Claude's `boxed-workspace` resume declares
+    // `boxed` hands (its `work-site` resume separately qualifies Linux 2.1.336
+    // `none` hands), so claiming `boxed-workspace` under `none` is rejected;
+    // Codex's `work-site` rejoin declares no hands (X20).
     let read = |provider: &str| -> Value {
         serde_json::from_slice(&std::fs::read(shipped().join(format!("{provider}.json"))).unwrap())
             .unwrap()
