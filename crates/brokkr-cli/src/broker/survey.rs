@@ -14,13 +14,14 @@
 //! authority: it reads no store, plan or secret, and writes no file beyond
 //! the box's own scratch identity, removed before it replies.
 
-use std::io::{BufRead, Read, Write};
+use std::fs::File;
+use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use brokkr_core::canonical;
 use brokkr_hands::broker::{Bootstrap, Provisioned, Refusal, Survey, Surveyed, Tree, Unread};
 use brokkr_hands::hands::{ServerBox, ServerProfile, ServerProgram};
+use brokkr_store::backup::stream_copy_and_hash;
 use rustix::process::{getpgid, getpid, kill_current_process_group, Signal};
 
 /// The most bytes a request line may hold, its newline included: MB3's
@@ -133,11 +134,9 @@ fn provisioned(
 /// bytes.
 fn bootstrap(this: &dyn Fn() -> std::io::Result<PathBuf>) -> Option<Bootstrap> {
     let path = this().and_then(std::fs::canonicalize).ok()?;
-    let bytes = std::fs::read(&path).ok()?;
-    Some(Bootstrap {
-        digest: canonical::sha256_bytes(&bytes),
-        path,
-    })
+    let file = File::open(&path).ok()?;
+    let (_, digest) = stream_copy_and_hash(file, io::sink()).ok()?;
+    Some(Bootstrap { digest, path })
 }
 
 #[cfg(test)]
