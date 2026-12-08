@@ -815,3 +815,183 @@ fn sqlite_append_fence_handles_late_run_started_and_batch_appends() {
         matches!(batch_err, StoreError::SeatRecord(ref e) if e.seq == 2 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
     );
 }
+
+/// When a run has no `run/started` event yet, `chain::fence` judges incoming
+/// records against the intersection of `runs.manifest` and `V1` — identically
+/// to `export_ndjson` (`version_of_events`) and `ports::validate_seat_records`
+/// — so a post-v1 record cannot be sealed at append only to poison export.
+#[test]
+fn sqlite_append_fence_absent_run_started_matches_export_and_ports() {
+    use crate::ports::{EventLog, SqlitePorts};
+    use crate::StoreError;
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_core::envelope::EventType;
+
+    let m17 = json!({"engine": "0.17.0"});
+    let refused = [
+        (
+            v9_cp(json!({
+                "step": "seat-turn", "turn": 1,
+                "cache_write_tokens": 10, "cache_write_5m_tokens": 10
+            })),
+            SeatRecordVersion::V1.contract(),
+            "/",
+        ),
+        (
+            v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0})),
+            CONTRACT_V9,
+            "/output_tokens",
+        ),
+    ];
+
+    let (_dir, mut store) = crate::tests::store();
+    store.create_run("adv-s1", "feat", "self", &m17).unwrap();
+    let (_pdir, ports_store) = crate::tests::store();
+    let ports = SqlitePorts::new(&ports_store);
+    ports.create_run("adv-s1-ports", &m17).unwrap();
+
+    for (rec, contract, path) in refused {
+        let store_err = store
+            .append_next(
+                "adv-s1",
+                EventType::EffectCheckpointed,
+                rec.clone(),
+                None,
+                None,
+            )
+            .unwrap_err();
+        let ev = sealed_event(
+            "adv-s1-ports",
+            1,
+            EventType::EffectCheckpointed,
+            rec,
+            ZERO_HASH,
+        );
+        let ports_err = ports
+            .append_envelopes("adv-s1-ports", (0, ZERO_HASH), &[ev])
+            .unwrap_err();
+        for err in [store_err, ports_err] {
+            assert!(
+                matches!(err, StoreError::SeatRecord(ref e) if e.seq == 1 && e.contract == contract && e.path == path),
+                "{err:?}"
+            );
+        }
+    }
+
+    let ok_v1 = v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5}));
+    assert_eq!(
+        store
+            .append_next("adv-s1", EventType::EffectCheckpointed, ok_v1, None, None)
+            .unwrap()
+            .seq,
+        1
+    );
+    assert_eq!(store.export_ndjson("adv-s1").unwrap().lines().count(), 1);
+}
+
+/// `CHECKPOINTS_OF_ATTEMPT` normalizes missing, `null`, and non-string
+/// `payload.attempt_id` to `""` exactly like `serde_json::Value::as_str().unwrap_or_default()`
+/// in `marked_members` and `export_ndjson`, refusing float-encoded settled
+/// results under v9 regardless of how empty/non-string `attempt_id` is encoded.
+#[test]
+fn sqlite_append_fence_settled_members_matches_empty_and_non_string_attempt_id() {
+    use crate::StoreError;
+    use brokkr_core::envelope::EventType;
+
+    let cases: [(&str, Option<Value>, Option<Value>); 5] = [
+        ("absent-both", None, None),
+        ("null-both", Some(Value::Null), Some(Value::Null)),
+        ("int-both", Some(json!(123)), Some(json!(123))),
+        ("empty-both", Some(json!("")), Some(json!(""))),
+        ("absent-vs-empty", None, Some(json!(""))),
+    ];
+    let with_attempt = |mut base: Value, attempt: &Option<Value>| -> Value {
+        if let Some(val) = attempt {
+            base["attempt_id"] = val.clone();
+        }
+        base
+    };
+    let marker_body = || {
+        json!({
+            "effect_id": "fx",
+            "checkpoint": {
+                "step": "panel-member-finished",
+                "member": "a",
+                "outcome": "succeeded",
+                "model": "m",
+                "authored": "engine"
+            }
+        })
+    };
+    let failed_body = |tokens: Value| {
+        json!({
+            "effect_id": "fx",
+            "error": "b failed",
+            "tree": {},
+            "settled_members": {
+                "a": {"result": "complete", "output_tokens": tokens}
+            }
+        })
+    };
+
+    for (label, marker_attempt, failed_attempt) in cases {
+        let (_dir, mut store) = crate::tests::store();
+        let run_id = format!("settled-{label}");
+        store
+            .create_run(&run_id, "feat", "self", &json!({"engine": "0.16.0"}))
+            .unwrap();
+        store
+            .append_next(
+                &run_id,
+                EventType::RunStarted,
+                json!({"feature": "feat", "manifest": {"engine": "0.17.0"}}),
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .append_next(
+                &run_id,
+                EventType::EffectCheckpointed,
+                with_attempt(marker_body(), &marker_attempt),
+                None,
+                None,
+            )
+            .unwrap();
+        let bad_err = store
+            .append_next(
+                &run_id,
+                EventType::EffectFailed,
+                with_attempt(failed_body(json!(5.0)), &failed_attempt),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                bad_err,
+                StoreError::SeatRecord(ref e)
+                    if e.seq == 3
+                        && e.path == "/settled_members/a/output_tokens"
+                        && e.contract == CONTRACT_V9
+                        && e.settled_member.as_deref().map(String::as_str) == Some("a")
+            ),
+            "{label}: {bad_err:?}"
+        );
+        // Integer count lands and exports cleanly, confirming append and export agree.
+        store
+            .append_next(
+                &run_id,
+                EventType::EffectFailed,
+                with_attempt(failed_body(json!(5)), &failed_attempt),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.export_ndjson(&run_id).unwrap().lines().count(),
+            3,
+            "{label}"
+        );
+    }
+}

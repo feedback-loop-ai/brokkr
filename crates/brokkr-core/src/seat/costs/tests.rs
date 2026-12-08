@@ -1836,18 +1836,16 @@ fn legacy_usage_reported_gate_is_scoped_per_member() {
     assert_eq!(v_fresh_and_result["output_tokens"], 41);
 }
 
+mod scale;
+
 /// `UsageTree` keeps token-usage updates `O(N log N)` with zero model-prefix
 /// resets across distinct finished attempts, legacy-usage openings cleared at
-/// the end, and multi-member sequential reopenings.
+/// the end, and multi-member sequential reopenings, verified bit-exact against
+/// an independent from-scratch reference fold.
 #[test]
 fn usage_tree_keeps_distinct_attempts_legacy_openings_and_reopens_n_log_n() {
     let run_fold = |events: &[EventEnvelope]| -> (super::AttemptState, Value) {
-        let mut acct = super::EffectAccounting::default();
-        let mut attempt = super::AttemptState::default();
-        for ev in &events[1..] {
-            acct.note(ev, &mut attempt);
-        }
-        let (v, _) = verify_row_parity(events);
+        let (attempt, _, v) = scale::fold_and_check(events);
         (attempt, v)
     };
 

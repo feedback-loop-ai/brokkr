@@ -382,14 +382,14 @@ impl EffectAccounting {
         let member_name = step.map(str::to_string);
         let bucket = attempt.bucket_at_mut(idx);
         let member_key = (member_name.clone(), sited);
-        let mut wrote_finishing = false;
+        let mut finishing_usage = None;
         let mut wrote_models = false;
         if !bucket.has_usage_for(step) {
             let usage = Usage::from_record(result);
             if usage.has_any() {
                 let member = bucket.members.entry(member_key.clone()).or_default();
                 member.finishing_usage = usage;
-                wrote_finishing = true;
+                finishing_usage = Some(member.bucket_usage());
             }
         }
         if !bucket.has_model_usage_for(step) {
@@ -425,13 +425,18 @@ impl EffectAccounting {
                     self.cost.0 += cost;
                 }
                 if cost != 0.0 {
-                    bucket.members.entry(member_key).or_default().seen_cost = true;
+                    bucket
+                        .members
+                        .entry(member_key.clone())
+                        .or_default()
+                        .seen_cost = true;
                 }
             }
         }
-        if wrote_finishing {
+        let wrote_finishing = finishing_usage.is_some();
+        if let Some(member_usage) = finishing_usage {
             attempt.note_finishing(&member_name, idx, sited);
-            attempt.update_usage_tree(idx);
+            attempt.update_usage_tree(idx, &member_key, member_usage);
         }
         if wrote_models {
             attempt.note_models_mutated(idx);

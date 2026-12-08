@@ -1,12 +1,15 @@
 //! Per-attempt and per-opening accounting buckets for [`super::EffectAccounting`].
 //!
-//! Associative token usage across all buckets is maintained in a bottom-up
-//! binary reduction tree ([`UsageTree`]) so every point mutation updates in
-//! `O(log N)` and `sync` reads the combined usage in `O(1)` regardless of how
-//! many distinct attempts, legacy-usage openings, or finishing members exist.
-//! Per-model `model_usage` stays folded in strict insertion order over finalized
-//! buckets (`frozen_models`) so floating-point `cost_usd` summation order is
-//! preserved and `clear_member_finishing` never resets the model prefix.
+//! Associative token usage across all buckets — and across members inside each
+//! bucket — is maintained in bottom-up binary reduction trees ([`UsageTree`]) so
+//! every point mutation updates in `O(log M + log N)` and `sync` reads the
+//! combined usage in `O(1)` regardless of how many distinct attempts,
+//! legacy-usage openings, or finishing members exist. Per-model `model_usage`
+//! stays folded in strict insertion order over finalized buckets using a
+//! rollbackable prefix snapshot stack (`frozen_models`) so floating-point
+//! `cost_usd` summation order is preserved, lagged updates roll back only to the
+//! mutated bucket, identical replays do not roll back at all, and
+//! `clear_member_finishing` never resets the model prefix.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,11 +35,6 @@ fn validated_cache_tiers(usage: &Usage) -> TokenUsage {
     }
 }
 
-/// Per-member token and model accounting within a single attempt of an effect:
-/// a panel's members each keep their own turns/finishing usage and `model_usage`
-/// so a second member's finishing checkpoint accumulates alongside the first
-/// instead of overwriting it, while a repeated finishing checkpoint for the same
-/// member replaces only that member's finishing state.
 /// Sticky finishing-checkpoint state for one member in an opening: once any
 /// finishing checkpoint arrives, `Unseen` transitions to `Seen` or `Settling`
 /// and never returns to `Unseen`, while clearing finishing usage only downgrades
@@ -65,6 +63,11 @@ impl FinishingCheckpoint {
     }
 }
 
+/// Per-member token and model accounting within a single attempt of an effect:
+/// a panel's members each keep their own turns/finishing usage and `model_usage`
+/// so a second member's finishing checkpoint accumulates alongside the first
+/// instead of overwriting it, while a repeated finishing checkpoint for the same
+/// member replaces only that member's finishing state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct MemberAttempt {
     pub(super) turns_usage: Usage,
@@ -103,6 +106,13 @@ impl MemberAttempt {
         }
         out
     }
+
+    pub(super) fn bucket_usage(&self) -> BucketUsage {
+        BucketUsage {
+            usage: self.effective_usage(),
+            has_turns: self.turns_usage.has_any(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,6 +133,8 @@ type FinishingSite = (usize, bool);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AttemptBucket {
     pub(super) members: BTreeMap<MemberKey, MemberAttempt>,
+    member_index: BTreeMap<MemberKey, usize>,
+    member_tree: UsageTree,
 }
 
 impl AttemptBucket {
@@ -163,21 +175,22 @@ impl AttemptBucket {
         })
     }
 
-    fn summary_usage(&self) -> BucketUsage {
-        let mut usage = Usage::default();
-        let mut has_turns = false;
-        for member in self.members.values() {
-            if member.turns_usage.has_any() {
-                has_turns = true;
+    fn set_member_usage(&mut self, key: &MemberKey, value: BucketUsage) -> BucketUsage {
+        let pos = match self.member_index.get(key) {
+            Some(&pos) => pos,
+            None => {
+                let pos = self.member_index.len();
+                self.member_index.insert(key.clone(), pos);
+                pos
             }
-            usage.merge(&member.effective_usage());
-        }
-        BucketUsage { usage, has_turns }
+        };
+        self.member_tree.set(pos, value);
+        self.member_tree.total()
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-struct BucketUsage {
+pub(super) struct BucketUsage {
     usage: Usage,
     has_turns: bool,
 }
@@ -256,16 +269,19 @@ pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
     index: BTreeMap<AttemptKey, usize>,
     usage_tree: UsageTree,
-    frozen_models: BTreeMap<String, ModelUsage>,
+    frozen_models: Vec<(usize, BTreeMap<String, ModelUsage>)>,
     frozen_models_len: usize,
     active_model_keys: BTreeSet<String>,
     models_dirty: bool,
+    models_need_sync: bool,
     openings: OpeningTracker,
     finishing_sites: BTreeMap<FinishingOwner, BTreeSet<FinishingSite>>,
     last_started: Option<AttemptKey>,
     next_unnamed: u64,
     #[cfg(test)]
     frozen_model_resets: usize,
+    #[cfg(test)]
+    model_bucket_visits: usize,
 }
 
 impl AttemptState {
@@ -342,14 +358,12 @@ impl AttemptState {
         // Every site in `finishing_sites` was recorded after populating
         // `members` (never removed) and `finishing_usage` (pinned by
         // `finishing_checkpoint_clears_earlier_legacy_and_result_finishing`).
-        let entry = self.buckets[idx]
-            .1
-            .members
-            .entry((member.clone(), sited))
-            .or_default();
+        let key = (member.clone(), sited);
+        let entry = self.buckets[idx].1.members.entry(key.clone()).or_default();
         entry.finishing_usage = Usage::default();
         entry.finishing_checkpoint.clear_settling();
-        self.update_usage_tree(idx);
+        let member_usage = entry.bucket_usage();
+        self.update_usage_tree(idx, &key, member_usage);
     }
 
     pub(super) fn opening_for(
@@ -374,15 +388,25 @@ impl AttemptState {
         &mut self.buckets[idx].1
     }
 
-    pub(super) fn update_usage_tree(&mut self, idx: usize) {
-        let summary = self.buckets[idx].1.summary_usage();
+    pub(super) fn update_usage_tree(
+        &mut self,
+        idx: usize,
+        member_key: &MemberKey,
+        member_usage: BucketUsage,
+    ) {
+        let summary = self.buckets[idx]
+            .1
+            .set_member_usage(member_key, member_usage);
         self.usage_tree.set(idx, summary);
     }
 
     pub(super) fn note_models_mutated(&mut self, idx: usize) {
+        self.models_need_sync = true;
         if idx < self.frozen_models_len {
-            self.frozen_models.clear();
-            self.frozen_models_len = 0;
+            while self.frozen_models.last().is_some_and(|(b, _)| *b >= idx) {
+                self.frozen_models.pop();
+            }
+            self.frozen_models_len = idx;
             self.models_dirty = true;
             #[cfg(test)]
             {
@@ -403,13 +427,18 @@ impl AttemptState {
             if !meter.metered() {
                 return false;
             }
-            let member = self.buckets[idx].1.members.entry(member_key).or_default();
+            let member = self.buckets[idx]
+                .1
+                .members
+                .entry(member_key.clone())
+                .or_default();
             if member.last_turn.as_ref() == Some(&meter) {
                 return false;
             }
             member.last_turn = Some(meter);
             member.turns_usage.merge(&Usage::from_record(checkpoint));
-            self.update_usage_tree(idx);
+            let member_usage = member.bucket_usage();
+            self.update_usage_tree(idx, &member_key, member_usage);
             return true;
         }
         if is_finishing_step(step) {
@@ -423,10 +452,15 @@ impl AttemptState {
             let usage = Usage::from_record(checkpoint);
             if usage.has_any() {
                 let (member_name, sited) = (member_key.0.clone(), member_key.1);
-                let member = self.buckets[idx].1.members.entry(member_key).or_default();
+                let member = self.buckets[idx]
+                    .1
+                    .members
+                    .entry(member_key.clone())
+                    .or_default();
                 member.finishing_usage = usage;
+                let member_usage = member.bucket_usage();
                 self.note_finishing(&member_name, idx, sited);
-                self.update_usage_tree(idx);
+                self.update_usage_tree(idx, &member_key, member_usage);
                 return true;
             }
         }
@@ -445,7 +479,11 @@ impl AttemptState {
         let usage = Usage::from_record(checkpoint);
         let has_usage = usage.has_any();
         let (member_name, sited) = (member_key.0.clone(), member_key.1);
-        let member = self.buckets[idx].1.members.entry(member_key).or_default();
+        let member = self.buckets[idx]
+            .1
+            .members
+            .entry(member_key.clone())
+            .or_default();
         if has_usage {
             member.finishing_checkpoint =
                 if is_settling_finishing_step(step) && usage.output.is_some() {
@@ -464,19 +502,20 @@ impl AttemptState {
                 usage_changed = true;
             }
         }
+        // `ModelUsage` compares `cost_usd` via `Cost`'s bit-exact `to_bits`
+        // equality alongside every `u64` counter and model key, so replaying an
+        // identical `model_usage` map leaves the frozen prefix untouched.
         let models = read_model_usage(checkpoint);
-        if !models.is_empty() {
+        if member.model_usage != models {
             member.model_usage = models;
             models_changed = true;
-        } else if !member.model_usage.is_empty() {
-            member.model_usage.clear();
-            models_changed = true;
         }
+        let updated_usage = usage_changed.then(|| member.bucket_usage());
         if has_usage {
             self.note_finishing(&member_name, idx, sited);
         }
-        if usage_changed {
-            self.update_usage_tree(idx);
+        if let Some(member_usage) = updated_usage {
+            self.update_usage_tree(idx, &member_key, member_usage);
         }
         if models_changed {
             self.note_models_mutated(idx);
@@ -484,15 +523,21 @@ impl AttemptState {
         usage_changed || models_changed
     }
 
-    pub(super) fn sync(&mut self, accounting: &mut EffectAccounting) {
+    fn sync_models(&mut self, accounting: &mut EffectAccounting) {
+        self.models_need_sync = false;
         let target = self.buckets.len().saturating_sub(1);
         if self.models_dirty {
-            accounting.model_usage.clear();
+            accounting.model_usage = self
+                .frozen_models
+                .last()
+                .map(|(_, m)| m.clone())
+                .unwrap_or_default();
             self.active_model_keys.clear();
             self.models_dirty = false;
         } else {
+            let base = self.frozen_models.last().map(|(_, m)| m);
             for key in std::mem::take(&mut self.active_model_keys) {
-                match self.frozen_models.get(&key) {
+                match base.and_then(|m| m.get(&key)) {
                     Some(frozen) => {
                         accounting.model_usage.insert(key, frozen.clone());
                     }
@@ -503,14 +548,30 @@ impl AttemptState {
             }
         }
         while self.frozen_models_len < target {
-            let bucket = &self.buckets[self.frozen_models_len].1;
+            let idx = self.frozen_models_len;
+            let bucket = &self.buckets[idx].1;
+            #[cfg(test)]
+            {
+                self.model_bucket_visits += 1;
+            }
+            let mut has_models = false;
             for member in bucket.members.values() {
-                merge_model_usage(&mut self.frozen_models, &member.model_usage);
-                merge_model_usage(&mut accounting.model_usage, &member.model_usage);
+                if !member.model_usage.is_empty() {
+                    has_models = true;
+                    merge_model_usage(&mut accounting.model_usage, &member.model_usage);
+                }
+            }
+            if has_models {
+                self.frozen_models
+                    .push((idx, accounting.model_usage.clone()));
             }
             self.frozen_models_len += 1;
         }
         for (_, bucket) in &self.buckets[self.frozen_models_len..] {
+            #[cfg(test)]
+            {
+                self.model_bucket_visits += 1;
+            }
             for member in bucket.members.values() {
                 for (model, mu) in &member.model_usage {
                     self.active_model_keys.insert(model.clone());
@@ -521,6 +582,12 @@ impl AttemptState {
                         .or_insert_with(|| mu.clone());
                 }
             }
+        }
+    }
+
+    pub(super) fn sync(&mut self, accounting: &mut EffectAccounting) {
+        if self.models_need_sync {
+            self.sync_models(accounting);
         }
         let BucketUsage {
             mut usage,
@@ -546,7 +613,20 @@ impl AttemptState {
     }
 
     #[cfg(test)]
+    pub(super) fn member_tree_updates(&self) -> usize {
+        self.buckets
+            .iter()
+            .map(|(_, bucket)| bucket.member_tree.node_updates)
+            .sum()
+    }
+
+    #[cfg(test)]
     pub(super) fn frozen_model_resets(&self) -> usize {
         self.frozen_model_resets
+    }
+
+    #[cfg(test)]
+    pub(super) fn model_bucket_visits(&self) -> usize {
+        self.model_bucket_visits
     }
 }

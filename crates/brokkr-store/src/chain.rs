@@ -44,23 +44,21 @@ pub(crate) fn fence(
         return Ok(Ok(()));
     }
     // Judge incoming seat records against the strict intersection of
-    // `runs.manifest`'s `engine` and (once a `run/started` event exists) the
-    // first `run/started` event's `/manifest/engine`, read in one SQLite
-    // statement, matching `ports::validate_seat_records` so a mismatched pair
-    // cannot admit records at append that `export_ndjson` later refuses
-    // forever (#354). Before any `run/started` row exists, `runs.manifest`
-    // governs, and a later `run/started` re-validates sealed rows in
+    // `runs.manifest`'s `engine` and the first `run/started` event's
+    // `/manifest/engine` (falling back to `V1` when no `run/started` row
+    // exists yet, matching `version_of_events`, `export_ndjson`, and
+    // `ports::validate_seat_records`), read in one SQLite statement so an
+    // absent or mismatched `run/started` cannot admit records at append that
+    // `export_ndjson` later refuses forever (#354). A `run/started` arriving
+    // at `seq > 1` still re-validates already-sealed rows in
     // `fence_late_started`.
-    let (manifest_engine, has_started, started_engine): (Option<String>, bool, Option<String>) = tx
+    let (manifest_engine, started_engine): (Option<String>, Option<String>) = tx
         .prepare_cached(ENGINE_OF_RUN)?
-        .query_row(params![run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
-        .unwrap_or((None, false, None));
+        .unwrap_or((None, None));
     let manifest_version = SeatRecordVersion::of_manifest(manifest_engine.as_deref());
-    let started_version = match has_started {
-        true => SeatRecordVersion::of_manifest(started_engine.as_deref()),
-        false => manifest_version,
-    };
+    let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
     let marked = match settled {
         true => marked_members(tx, run_id, payload)?,
         false => BTreeSet::new(),
@@ -123,8 +121,17 @@ fn fence_late_started(
 /// Every checkpoint payload of one attempt of a run, read from its
 /// journal: where the fence finds the engine's member markers.
 const CHECKPOINTS_OF_ATTEMPT: &str = "SELECT json_extract(envelope, '$.payload') FROM events
-     WHERE run_id = ?1 AND json_extract(envelope, '$.type') = 'effect/checkpointed'
-       AND json_extract(envelope, '$.payload.attempt_id') = ?2";
+     WHERE run_id = ?1
+       AND CASE WHEN json_valid(envelope) THEN
+           CASE json_type(envelope) WHEN 'object' THEN
+               json_extract(envelope, '$.type') = 'effect/checkpointed'
+               AND json_type(envelope, '$.payload') = 'object'
+               AND CASE json_type(envelope, '$.payload.attempt_id')
+                   WHEN 'text' THEN json_extract(envelope, '$.payload.attempt_id')
+                   ELSE ''
+               END = ?2
+           END
+       END = 1";
 
 /// The members the engine's own markers settled in `payload`'s attempt,
 /// read inside the fence's transaction, so the append fence judges a
