@@ -4752,25 +4752,22 @@ fn an_unsettled_claude_rejoin_is_never_accepted_even_when_it_delivers_a_result()
 fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
     let mut env = EnvGuard::lock();
     let version = version_preamble(&format!("codex-cli {CODEX_VERSION}"));
-    for (case, rejected, spawns, usage) in [
-        (
-            "a rejoin that turned is not re-run, whatever it exits with",
-            format!(
-                "printf '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\\n'\n\
-                 printf '{{\"type\":\"turn.started\"}}\\n'\n\
-                 printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1000,\
-                 \"cached_input_tokens\":20,\"output_tokens\":100}}}}\\n'\n"
-            ),
-            1,
-            900,
-        ),
-        (
-            "a rejoin that began nothing is replaced once",
-            String::new(),
-            2,
-            7,
-        ),
+    let sandbox = strings(&["--sandbox", "read-only"]);
+    let thread = json!({"type": "thread.started", "thread_id": THREAD});
+    let started = json!({"type": "turn.started"});
+    let completed = json!({"type": "turn.completed", "usage": {
+        "input_tokens": 1000, "cached_input_tokens": 20, "output_tokens": 100
+    }});
+    for (rows, spawns, usage) in [
+        (vec![&thread, &started, &completed], 1, Some(900)),
+        // A completion alone blocks replacement before any thread confirmation.
+        (vec![&completed], 1, None),
+        (vec![], 2, Some(7)),
     ] {
+        let rejected: String = rows
+            .iter()
+            .map(|row| format!("printf '%s\\n' '{row}'\n"))
+            .collect();
         let dir = tempfile::tempdir().unwrap();
         super::codex_fold::usage::tests::stage_rollout_baseline(dir.path(), THREAD, 100, 10, 10);
         env.set("CODEX_HOME", dir.path());
@@ -4787,28 +4784,29 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
                 argv = argv.display()
             ),
         );
+        let input = enabled_input(CODEX_SHAPE, CODEX_VERSION, dir.path());
         let mut emitted = Vec::new();
         let invocation = with_codex_bin(&mut env, &shim, || {
             invoke(
                 AdapterKind::Codex,
-                &["--sandbox".to_string(), "read-only".into()],
+                &sandbox,
                 "prompt",
-                &enabled_input(CODEX_SHAPE, CODEX_VERSION, dir.path()),
+                &input,
                 Some(THREAD),
                 &[],
                 &mut |event| emitted.push(event.clone()),
             )
-            .unwrap()
-        });
-        assert_eq!(recorded(&argv).len(), spawns, "{case}");
+        })
+        .unwrap();
+        assert_eq!(recorded(&argv).len(), spawns, "{rows:?}");
         assert_eq!(
             invocation.session_meta.get("input_tokens"),
-            Some(&json!(usage)),
-            "{case}: the reported totals are one invocation's, never two summed"
+            usage.map(Value::from).as_ref(),
+            "{rows:?}: the reported totals are one invocation's, never two summed"
         );
         assert!(
             launch_rows(&emitted).len() <= 1,
-            "{case}: one launch per executing model site: {emitted:?}"
+            "{rows:?}: one launch per executing model site: {emitted:?}"
         );
     }
 }

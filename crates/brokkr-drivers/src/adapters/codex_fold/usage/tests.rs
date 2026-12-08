@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use super::{CodexUsageBaseline, CodexUsageCounts, TokenCountPayload};
-use crate::adapters::codex_fold::{fold_codex_row_with, CodexFoldState, ResumedThread};
+use crate::adapters::codex_fold::{
+    fold_codex_row, fold_codex_row_with, CodexFoldState, ResumedThread,
+};
 use crate::adapters::refusal::codex_refusal;
 use crate::adapters::row::Row;
 use crate::adapters::{CodexThreadEcho, Step};
@@ -749,6 +751,59 @@ fn live_stream_rejects_duplicate_counter_keys_arrays_and_malformed_usage() {
 }
 
 #[test]
+fn bare_turn_completion_produces_a_result() {
+    let completed = json!({"type": "turn.completed"});
+    let outcome = fold_codex_row(
+        &Row::new(&completed, &[]),
+        &mut 0,
+        &mut Map::new(),
+        &mut Transcript::none(),
+        &mut CodexThreadEcho::default(),
+        &mut |_| {},
+    );
+    assert!(outcome.produced_result);
+}
+
+#[test]
+fn snapshot_rejects_duplicate_payload_type_after_null() {
+    let dir = tempfile::tempdir().unwrap();
+    write_rollout(
+        dir.path(),
+        &format!("rollout-{THREAD}.jsonl"),
+        &[r#"{"type":"event_msg","payload":{"type":null,"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}"#.into()],
+    );
+    assert_eq!(
+        CodexUsageBaseline::snapshot(dir.path(), THREAD),
+        CodexUsageBaseline::Unusable
+    );
+}
+
+#[test]
+fn snapshot_rejects_non_object_or_ambiguous_rollout_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = format!("rollout-{THREAD}.jsonl");
+    let valid = token_count_line(json!({
+        "input_tokens": 100,
+        "cached_input_tokens": 50,
+        "output_tokens": 20
+    }));
+    for line in [
+        "[]",
+        r#"["session_meta",{}]"#,
+        "null",
+        r#"{"type":null,"type":"session_meta"}"#,
+        r#"{"type":"session_meta","payload":null,"payload":{}}"#,
+    ] {
+        write_rollout(dir.path(), &rollout, &[valid.clone(), line.into()]);
+        assert_eq!(
+            CodexUsageBaseline::snapshot(dir.path(), THREAD),
+            CodexUsageBaseline::Unusable,
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn snapshot_rejects_positional_arrays_and_duplicate_envelopes() {
     for (label, line) in [
         (
@@ -788,8 +843,13 @@ fn snapshot_rejects_positional_arrays_and_duplicate_envelopes() {
             "{label}"
         );
     }
-    assert!(serde_json::from_str::<TokenCountPayload>(
+    let error = serde_json::from_str::<TokenCountPayload>(
         r#"["token_count",{"total_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}]"#
     )
-    .is_err());
+    .err()
+    .unwrap();
+    assert_eq!(error.classify(), serde_json::error::Category::Data);
+    assert!(error
+        .to_string()
+        .starts_with("invalid type: sequence, expected a JSON object with a unique `info` field"));
 }

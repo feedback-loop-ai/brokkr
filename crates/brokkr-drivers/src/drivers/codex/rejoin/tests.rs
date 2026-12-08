@@ -10,7 +10,7 @@ use crate::drivers::tests::helpers::{executable, strings, supported_resume_shape
 use crate::drivers::SeatArgv;
 use crate::hands::{HandsSpec, Sealed};
 use crate::native_controls::{
-    Dialect, Expected, Identity, LocalExpectation, NativeExpectation, SealedAssessment,
+    Dialect, Expected, Identity, LocalExpectation, NativeExpectation, Refusal, SealedAssessment,
     SealedDialect, SealedFence, SealedIsolation, SealedServing, Segment, TemplateExpectation,
     Transport, SERVING_INPUTS,
 };
@@ -270,15 +270,25 @@ fn assert_boxed_check_final(bin: &str, workdir: &str, input: &Value, command: &[
         .position(|t| t == "web_search=\"disabled\"")
         .unwrap();
     tampered.drain(ws_idx - 1..=ws_idx);
-    assert!(check_final(
-        "codex",
-        tampered,
-        &controls,
-        &record.expected,
-        dialect,
-        serving,
-    )
-    .is_err());
+    assert_eq!(
+        check_final(
+            "codex",
+            tampered,
+            &controls,
+            &record.expected,
+            dialect,
+            serving,
+        ),
+        Err(Refusal {
+            authored: false,
+            cause: "the final command of harness 'codex' leaves native capability 'web-search' \
+                    on, which its plan denies by its measured OFF; a complete command is parsed \
+                    back before its spawn and must express exactly the capability state its \
+                    sealed plan records, so it is refused rather than spawned (operator ruling \
+                    2 of 2026-09-23; design D6)"
+                .into(),
+        })
+    );
 }
 
 #[test]

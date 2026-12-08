@@ -271,11 +271,8 @@ fn read_rollout_baseline(
     Some(parsed.payload.info.total_token_usage.0)
 }
 
-#[derive(serde::Deserialize)]
 struct RolloutLineProbe {
-    #[serde(rename = "type", default)]
     kind: Option<String>,
-    #[serde(default)]
     payload: Option<PayloadTypeProbe>,
 }
 
@@ -283,6 +280,40 @@ impl RolloutLineProbe {
     fn is_token_count(&self) -> bool {
         self.kind.as_deref() == Some("event_msg")
             && self.payload.as_ref().and_then(|p| p.kind.as_deref()) == Some("token_count")
+    }
+}
+
+struct RolloutLineVisitor;
+
+impl<'de> Visitor<'de> for RolloutLineVisitor {
+    type Value = RolloutLineProbe;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a rollout line object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut kind = None;
+        let mut payload = None;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "type" => take_unique_value(&mut map, &mut kind, "type")?,
+                "payload" => take_unique_value(&mut map, &mut payload, "payload")?,
+                _ => {
+                    let _: IgnoredAny = map.next_value()?;
+                }
+            }
+        }
+        Ok(RolloutLineProbe {
+            kind: kind.flatten(),
+            payload: payload.flatten(),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RolloutLineProbe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RolloutLineVisitor)
     }
 }
 
@@ -307,12 +338,11 @@ impl<'de> Visitor<'de> for PayloadVisitor {
                 let _: IgnoredAny = map.next_value()?;
                 continue;
             }
-            if kind.is_some() {
-                return Err(de::Error::duplicate_field("type"));
-            }
-            kind = map.next_value::<Option<String>>()?;
+            take_unique_value(&mut map, &mut kind, "type")?;
         }
-        Ok(PayloadTypeProbe { kind })
+        Ok(PayloadTypeProbe {
+            kind: kind.flatten(),
+        })
     }
     fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
         Ok(PayloadTypeProbe { kind: None })
