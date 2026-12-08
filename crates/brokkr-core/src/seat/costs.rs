@@ -7,20 +7,32 @@
 //! the seats `seat_costs` gives ([`row::costs`](crate::seat::row::costs)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::reported_cost;
+mod attempts;
+mod model_fold;
+
+pub(crate) use attempts::AttemptState;
+pub(crate) use model_fold::ModelFold;
+#[cfg(test)]
+use tests::TestCounter;
+
+use crate::seat::meter::is_finishing_step;
+use crate::seat::{enforce_cache_write_tiers, reported_cost};
 
 /// The token counters one record can carry, by the seat-record names.
-const USAGE_KEYS: [&str; 5] = [
+const USAGE_KEYS: [&str; 7] = [
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
 ];
 
@@ -36,6 +48,16 @@ pub(crate) struct Usage {
     pub(crate) cache_read: Option<u64>,
     #[serde(rename = "cache_write_tokens", skip_serializing_if = "Option::is_none")]
     pub(crate) cache_write: Option<u64>,
+    #[serde(
+        rename = "cache_write_5m_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) cache_write_5m: Option<u64>,
+    #[serde(
+        rename = "cache_write_1h_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) cache_write_1h: Option<u64>,
     /// A reported subset of `output`, summed on its own key and
     /// never folded into it a second time (decision 0035 ruling 4)
     /// — the same treatment `cache_read` gets inside `input`.
@@ -44,18 +66,34 @@ pub(crate) struct Usage {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) reasoning: Option<u64>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) merges: TestCounter,
 }
 
 impl Usage {
     /// Every counter beside its seat-record name, in [`USAGE_KEYS`] order.
-    fn counters(&mut self) -> [(&mut Option<u64>, &'static str); 5] {
+    fn counters(&mut self) -> [(&mut Option<u64>, &'static str); 7] {
         [
             (&mut self.input, USAGE_KEYS[0]),
             (&mut self.output, USAGE_KEYS[1]),
             (&mut self.cache_read, USAGE_KEYS[2]),
             (&mut self.cache_write, USAGE_KEYS[3]),
-            (&mut self.reasoning, USAGE_KEYS[4]),
+            (&mut self.cache_write_5m, USAGE_KEYS[4]),
+            (&mut self.cache_write_1h, USAGE_KEYS[5]),
+            (&mut self.reasoning, USAGE_KEYS[6]),
         ]
+    }
+
+    fn from_record(record: &Value) -> Self {
+        let mut usage = Self::default();
+        usage.add_record(record);
+        enforce_cache_write_tiers(
+            usage.cache_write,
+            &mut usage.cache_write_5m,
+            &mut usage.cache_write_1h,
+        );
+        usage
     }
 
     fn add_record(&mut self, record: &Value) {
@@ -67,12 +105,14 @@ impl Usage {
     }
 
     /// Every counter, in [`USAGE_KEYS`] order.
-    pub(crate) fn counts(&self) -> [Option<u64>; 5] {
+    pub(crate) fn counts(&self) -> [Option<u64>; 7] {
         [
             self.input,
             self.output,
             self.cache_read,
             self.cache_write,
+            self.cache_write_5m,
+            self.cache_write_1h,
             self.reasoning,
         ]
     }
@@ -87,11 +127,15 @@ impl Usage {
     }
 
     fn merge(&mut self, other: &Self) {
+        #[cfg(test)]
+        self.merges.inc();
         for (total, value) in [
             (&mut self.input, other.input),
             (&mut self.output, other.output),
             (&mut self.cache_read, other.cache_read),
             (&mut self.cache_write, other.cache_write),
+            (&mut self.cache_write_5m, other.cache_write_5m),
+            (&mut self.cache_write_1h, other.cache_write_1h),
             (&mut self.reasoning, other.reasoning),
         ] {
             if let Some(value) = value {
@@ -114,6 +158,117 @@ impl PartialEq for Cost {
     }
 }
 
+/// Per-model token and cost breakdown reported on a finishing checkpoint or result.
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(not(test), derive(Clone))]
+pub(crate) struct ModelUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_write_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost_usd: Option<Cost>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) clones: TestCounter,
+}
+
+#[cfg(test)]
+impl Clone for ModelUsage {
+    fn clone(&self) -> Self {
+        self.clones.inc();
+        Self {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            reasoning_output_tokens: self.reasoning_output_tokens,
+            cost_usd: self.cost_usd,
+            clones: TestCounter::default(),
+        }
+    }
+}
+
+impl ModelUsage {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (total, value) in [
+            (&mut self.input_tokens, other.input_tokens),
+            (&mut self.output_tokens, other.output_tokens),
+            (&mut self.cache_read_tokens, other.cache_read_tokens),
+            (&mut self.cache_write_tokens, other.cache_write_tokens),
+            (
+                &mut self.reasoning_output_tokens,
+                other.reasoning_output_tokens,
+            ),
+        ] {
+            if let Some(value) = value {
+                *total = Some(total.unwrap_or_default().saturating_add(value));
+            }
+        }
+        if let Some(cost) = other.cost_usd {
+            self.cost_usd = Some(match self.cost_usd {
+                Some(existing) => Cost(existing.0 + cost.0),
+                None => cost,
+            });
+        }
+    }
+}
+
+fn read_model_usage(record: &Value) -> BTreeMap<String, ModelUsage> {
+    let Some(map) = record.get("model_usage").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (model, entry) in map {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let usage = ModelUsage {
+            input_tokens: obj.get("input_tokens").and_then(Value::as_u64),
+            output_tokens: obj.get("output_tokens").and_then(Value::as_u64),
+            cache_read_tokens: obj.get("cache_read_tokens").and_then(Value::as_u64),
+            cache_write_tokens: obj.get("cache_write_tokens").and_then(Value::as_u64),
+            reasoning_output_tokens: obj.get("reasoning_output_tokens").and_then(Value::as_u64),
+            // `serde_json` numbers are always finite (invariant pinned by
+            // `seat_costs_model_usage_edge_cases`), so `as_f64()` cannot yield
+            // NaN or infinity.
+            cost_usd: obj
+                .get("cost_usd")
+                .and_then(Value::as_f64)
+                .filter(|c| *c >= 0.0)
+                .map(Cost),
+            #[cfg(test)]
+            clones: TestCounter::default(),
+        };
+        if !usage.is_empty() {
+            out.insert(model.clone(), usage);
+        }
+    }
+    out
+}
+
+fn merge_model_usage(
+    target: &mut BTreeMap<String, ModelUsage>,
+    source: &BTreeMap<String, ModelUsage>,
+) {
+    for (model, usage) in source {
+        target
+            .entry(model.clone())
+            .and_modify(|existing| existing.merge(usage))
+            .or_insert_with(|| usage.clone());
+    }
+}
+
 /// One effect's accounting, as its events fold it in journal order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct EffectAccounting {
@@ -133,6 +288,7 @@ pub(crate) struct EffectAccounting {
     pub(crate) boundaries: BTreeSet<String>,
     pub(crate) turns_usage: Usage,
     pub(crate) finishing_usage: Usage,
+    pub(crate) model_usage: ModelFold,
 }
 
 /// The word a record carries beside its model, if it names one: a
@@ -146,12 +302,25 @@ fn boundary_beside_model(record: &Value) -> Option<&str> {
 impl EffectAccounting {
     /// One event of a seated effect: a start is an attempt, and its
     /// checkpoints and results are read; no other event is.
-    pub(crate) fn note(&mut self, event: &EventEnvelope) {
+    pub(crate) fn note(&mut self, event: &EventEnvelope, attempt: &mut AttemptState) {
         let payload = &event.payload;
+        let attempt_id = field(payload, "attempt_id");
         match event.event_type {
-            EventType::EffectStarted => self.attempts += 1,
-            EventType::EffectCheckpointed => self.add_checkpoint(&payload["checkpoint"]),
-            EventType::EffectSucceeded => self.add_result(&payload["result"]),
+            EventType::EffectStarted => {
+                self.attempts += 1;
+                attempt.start_attempt(attempt_id, event);
+            }
+            EventType::EffectCheckpointed => {
+                self.add_checkpoint(attempt_id, &payload["checkpoint"], attempt);
+            }
+            EventType::EffectSucceeded => {
+                self.add_result(
+                    attempt_id,
+                    field(payload, "step"),
+                    &payload["result"],
+                    attempt,
+                );
+            }
             EventType::RunStarted
             | EventType::PhaseEntered
             | EventType::EffectRequested
@@ -181,41 +350,122 @@ impl EffectAccounting {
         }
     }
 
-    fn add_checkpoint(&mut self, checkpoint: &Value) {
+    fn add_checkpoint(
+        &mut self,
+        attempt_id: Option<&str>,
+        checkpoint: &Value,
+        attempt: &mut AttemptState,
+    ) {
         // The contract bounds a count below and never above, so a sum
         // past `u64::MAX` saturates as the token counts do: a sealed
         // journal folds, never panics or wraps (decision 0071 ruling 8).
-        self.turns = self.turns.saturating_add(
-            checkpoint
-                .get("num_turns")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        );
+        let turns = checkpoint
+            .get("num_turns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let member = field(checkpoint, "member").map(str::to_string);
+        let (idx, sited) = attempt.opening_for(attempt_id, member.as_deref());
+        let member_key = (member.clone(), sited);
+        let bucket = attempt.bucket_at_mut(idx);
+        if turns > 0 {
+            self.turns = self.turns.saturating_add(turns);
+            bucket
+                .members
+                .entry(member_key.clone())
+                .or_default()
+                .seen_turns = true;
+        }
         // Every attempt's report is summed: the rule the
         // view states once, and reads as its `cost` (#376).
-        self.cost.0 += reported_cost(checkpoint).unwrap_or(0.0);
+        if let Some(cost) = reported_cost(checkpoint) {
+            self.cost.0 += cost;
+            if cost != 0.0 {
+                bucket
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .seen_cost = true;
+            }
+        }
         self.add_claims(checkpoint);
-        if matches!(
-            checkpoint.get("step").and_then(Value::as_str),
-            Some("seat-turn" | "turn-completed")
-        ) {
-            self.turns_usage.add_record(checkpoint);
-        } else if USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some()) {
-            self.finishing_usage = Usage::default();
-            self.finishing_usage.add_record(checkpoint);
+        let step = checkpoint.get("step").and_then(Value::as_str);
+        let mut changed = if is_finishing_step(step) {
+            attempt.clear_earlier_finishing(&member, idx, sited)
+        } else {
+            false
+        };
+        if attempt.record_checkpoint_usage(idx, member_key, checkpoint, &mut self.model_usage) {
+            changed = true;
+        }
+        if changed {
+            attempt.sync(self);
         }
     }
 
-    fn add_result(&mut self, result: &Value) {
+    fn add_result(
+        &mut self,
+        attempt_id: Option<&str>,
+        step: Option<&str>,
+        result: &Value,
+        attempt: &mut AttemptState,
+    ) {
         self.add_claims(result);
-        if !self.finishing_usage.has_any() {
-            self.finishing_usage.add_record(result);
+        let (idx, sited) = attempt.opening_for(attempt_id, step);
+        let member_name = step.map(str::to_string);
+        let bucket = attempt.bucket_at_mut(idx);
+        let member_key = (member_name.clone(), sited);
+        let mut finishing_usage = None;
+        if !bucket.has_usage_for(step) {
+            let usage = Usage::from_record(result);
+            if usage.has_any() {
+                let member = bucket.members.entry(member_key.clone()).or_default();
+                member.finishing_usage = usage;
+                finishing_usage = Some(member.bucket_usage());
+            }
         }
-        if self.turns == 0 {
-            self.turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
+        if !bucket.has_model_usage_for(step) {
+            let models = read_model_usage(result);
+            if !models.is_empty() {
+                let models = Arc::new(models);
+                bucket
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .model_usage = models.clone();
+                self.model_usage.set((idx, member_key.clone()), models);
+            }
         }
-        if self.cost.0 == 0.0 {
-            self.cost.0 = reported_cost(result).unwrap_or(0.0);
+        if !bucket.has_turns_count_for(step) {
+            let turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
+            if turns > 0 {
+                self.turns = self.turns.saturating_add(turns);
+                bucket
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .seen_turns = true;
+            }
+        }
+        if !bucket.has_cost_for(step) {
+            if let Some(cost) = reported_cost(result) {
+                if self.cost.0 == 0.0 {
+                    self.cost.0 = cost;
+                } else {
+                    self.cost.0 += cost;
+                }
+                if cost != 0.0 {
+                    bucket
+                        .members
+                        .entry(member_key.clone())
+                        .or_default()
+                        .seen_cost = true;
+                }
+            }
+        }
+        if let Some(member_usage) = finishing_usage {
+            attempt.note_finishing(&member_name, idx, sited);
+            attempt.update_usage_tree(idx, &member_key, member_usage);
+            attempt.sync(self);
         }
     }
 }
@@ -224,8 +474,10 @@ impl EffectAccounting {
 /// last `effect/requested` naming one names: attempts from
 /// `effect/started`, turns, cost and usage from the checkpoints and the
 /// result. Evidence for an effect no request seated is not read.
-fn effects_of(events: &[EventEnvelope]) -> BTreeMap<String, (String, EffectAccounting)> {
-    let mut effects: BTreeMap<String, (String, EffectAccounting)> = BTreeMap::new();
+fn effects_of(
+    events: &[EventEnvelope],
+) -> BTreeMap<String, (String, EffectAccounting, AttemptState)> {
+    let mut effects: BTreeMap<String, (String, EffectAccounting, AttemptState)> = BTreeMap::new();
     for event in events {
         let payload = &event.payload;
         let id = field(payload, "effect_id");
@@ -236,8 +488,8 @@ fn effects_of(events: &[EventEnvelope]) -> BTreeMap<String, (String, EffectAccou
             }
             continue;
         }
-        if let Some((_, accounting)) = id.and_then(|id| effects.get_mut(id)) {
-            accounting.note(event);
+        if let Some((_, accounting, attempt)) = id.and_then(|id| effects.get_mut(id)) {
+            accounting.note(event, attempt);
         }
     }
     effects
@@ -252,6 +504,7 @@ struct SeatAccounting {
     efforts: BTreeSet<String>,
     boundaries: BTreeSet<String>,
     usage: Usage,
+    model_usage: BTreeMap<String, ModelUsage>,
 }
 
 impl SeatAccounting {
@@ -267,6 +520,7 @@ impl SeatAccounting {
         } else {
             &effect.finishing_usage
         });
+        merge_model_usage(&mut self.model_usage, effect.model_usage.total());
     }
 }
 
@@ -313,10 +567,23 @@ pub struct SeatCost {
     effort: String,
     #[serde(flatten)]
     usage: Usage,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    model_usage: BTreeMap<String, ModelUsage>,
 }
 
 impl SeatCost {
-    fn of(accounting: SeatAccounting) -> SeatCost {
+    fn of(mut accounting: SeatAccounting) -> SeatCost {
+        enforce_cache_write_tiers(
+            accounting.usage.cache_write,
+            &mut accounting.usage.cache_write_5m,
+            &mut accounting.usage.cache_write_1h,
+        );
+        accounting.model_usage.retain(|_, usage| {
+            if usage.cost_usd.is_some_and(|c| !c.0.is_finite()) {
+                usage.cost_usd = None;
+            }
+            !usage.is_empty()
+        });
         SeatCost {
             attempts: accounting.attempts,
             turns: accounting.turns,
@@ -325,6 +592,7 @@ impl SeatCost {
             boundary: reduce(accounting.boundaries, "not recorded"),
             effort: reduce(accounting.efforts, "not reported"),
             usage: accounting.usage,
+            model_usage: accounting.model_usage,
         }
     }
 }
@@ -357,7 +625,7 @@ pub fn seat_costs(events: &[EventEnvelope]) -> (BTreeMap<String, SeatCost>, f64)
     summed(
         effects
             .values()
-            .map(|(seat, accounting)| (seat.as_str(), accounting)),
+            .map(|(seat, accounting, _)| (seat.as_str(), accounting)),
     )
 }
 

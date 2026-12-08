@@ -1004,6 +1004,26 @@ fn assert_sqlite_probe_query_plans(path: &std::path::Path) {
         started_plan.contains("event_index_started"),
         "expected event_index_started in plan: {started_plan}"
     );
+    for sql in [
+        crate::ENGINE_OF_RUN.as_str(),
+        super::super::sqlite_probes::HAS_RUN_STARTED.as_str(),
+    ] {
+        let plan = explain(sql, &[&"o1-run"]);
+        assert!(plan.contains("event_index_started"), "{plan}");
+        assert!(!plan.contains("sqlite_autoindex_events_1"), "{plan}");
+    }
+    let seat_plan = explain(
+        super::super::sqlite_probes::SELECT_SEAT_CANDIDATES.as_str(),
+        &[&"o1-run"],
+    );
+    assert!(
+        seat_plan.contains("event_index_seat_candidates"),
+        "{seat_plan}"
+    );
+    assert!(
+        !seat_plan.contains("sqlite_autoindex_events_1"),
+        "{seat_plan}"
+    );
     let cp_plan = explain(
         super::super::sqlite_probes::SELECT_CHECKPOINT_PAYLOAD_SQL.as_str(),
         &[&"o1-run", &"att-absent-b"],
@@ -1026,6 +1046,7 @@ fn assert_sqlite_index_repairs_and_gap_detection(path: &std::path::Path) {
     for tamper_sql in [
         "DROP INDEX event_index_started;".to_string(),
         "DROP INDEX event_index_checkpoint_attempt;".to_string(),
+        "DROP INDEX event_index_seat_candidates;".to_string(),
         wrong_order_sql,
     ] {
         exec_raw_sql(path, &tamper_sql);

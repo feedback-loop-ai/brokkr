@@ -21,8 +21,9 @@ pub(super) const MAX_CACHED_RUNS: usize = 64;
 
 const STARTED_INDEX_NAME: &str = "event_index_started";
 const CHECKPOINT_INDEX_NAME: &str = "event_index_checkpoint_attempt";
+const SEAT_INDEX_NAME: &str = "event_index_seat_candidates";
 
-fn started_predicate() -> String {
+pub(crate) fn started_predicate() -> String {
     format!("{} = 'run/started'", summary::text_at("envelope", "$.type"))
 }
 
@@ -40,24 +41,33 @@ fn checkpoint_attempt_expr() -> String {
     )
 }
 
-fn started_index_ddl() -> String {
-    format!(
-        "CREATE INDEX IF NOT EXISTS {STARTED_INDEX_NAME}
-         ON events (run_id, seq)
-         WHERE {}",
-        started_predicate()
-    )
+fn seat_candidate_predicate() -> String {
+    let kinds = [
+        EventType::EffectCheckpointed,
+        EventType::EffectSucceeded,
+        EventType::EffectFailed,
+        EventType::EffectIndeterminate,
+    ]
+    .map(|kind| format!("'{}'", kind.as_str()))
+    .join(", ");
+    format!("{} IN ({kinds})", summary::text_at("envelope", "$.type"))
 }
 
-fn checkpoint_index_ddl() -> String {
+pub(crate) static HAS_RUN_STARTED: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "CREATE INDEX IF NOT EXISTS {CHECKPOINT_INDEX_NAME}
-         ON events (run_id, {}, seq)
-         WHERE {}",
-        checkpoint_attempt_expr(),
-        checkpoint_predicate()
+        "SELECT EXISTS(SELECT 1 FROM events WHERE run_id = ?1 AND {})",
+        started_predicate()
     )
-}
+});
+
+pub(crate) static SELECT_SEAT_CANDIDATES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT seq, event_hash, envelope FROM events
+         WHERE run_id = ?1 AND {}
+         ORDER BY seq",
+        seat_candidate_predicate()
+    )
+});
 
 pub(super) const SELECT_HEAD_STATS_SQL: &str =
     "SELECT COUNT(*), MIN(seq) FROM events WHERE run_id = ?1";
@@ -85,21 +95,31 @@ pub(super) static SELECT_CHECKPOINT_PAYLOAD_SQL: LazyLock<String> = LazyLock::ne
     )
 });
 
-fn started_index_parts() -> [String; 2] {
+fn probe_indexes() -> [(&'static str, String); 3] {
     [
-        "ON events (run_id, seq)".to_string(),
-        format!("WHERE {}", started_predicate()),
+        (
+            STARTED_INDEX_NAME,
+            format!("ON events (run_id, seq) WHERE {}", started_predicate()),
+        ),
+        (
+            CHECKPOINT_INDEX_NAME,
+            format!(
+                "ON events (run_id, {}, seq) WHERE {}",
+                checkpoint_attempt_expr(),
+                checkpoint_predicate()
+            ),
+        ),
+        (
+            SEAT_INDEX_NAME,
+            format!(
+                "ON events (run_id, seq) WHERE {}",
+                seat_candidate_predicate()
+            ),
+        ),
     ]
 }
 
-fn checkpoint_index_parts() -> [String; 2] {
-    [
-        format!("ON events (run_id, {}, seq)", checkpoint_attempt_expr()),
-        format!("WHERE {}", checkpoint_predicate()),
-    ]
-}
-
-fn index_matches(conn: &Connection, name: &str, required: &[String]) -> Result<bool, StoreError> {
+fn index_matches(conn: &Connection, name: &str, required: &str) -> Result<bool, StoreError> {
     let sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
@@ -109,40 +129,70 @@ fn index_matches(conn: &Connection, name: &str, required: &[String]) -> Result<b
         .optional()?;
     Ok(sql.as_deref().is_some_and(|actual| {
         let norm = normalize_sql(actual);
-        let expected = normalize_sql(&required.join(" "));
+        let expected = normalize_sql(required);
         norm.ends_with(&expected)
     }))
 }
 
-/// Pure `sqlite_master` read checking whether the partial `run/started` and
-/// checkpoint-attempt indexes carry this build's exact key order and predicates.
+/// Pure `sqlite_master` read checking exact key order and predicates.
 pub(crate) fn intact(conn: &Connection) -> Result<bool, StoreError> {
-    let started_parts = started_index_parts();
-    let cp_parts = checkpoint_index_parts();
-    Ok(index_matches(conn, STARTED_INDEX_NAME, &started_parts)?
-        && index_matches(conn, CHECKPOINT_INDEX_NAME, &cp_parts)?)
+    for (name, definition) in probe_indexes() {
+        if !index_matches(conn, name, &definition)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Additive migration installing or repairing the partial `run/started` and
-/// checkpoint-attempt indexes.
+/// Additive migration installing or repairing the event-log probe indexes.
 pub(crate) fn migrate(conn: &Connection) -> Result<(), StoreError> {
-    let started_parts = started_index_parts();
-    if !index_matches(conn, STARTED_INDEX_NAME, &started_parts)? {
-        let sql = format!(
-            "DROP INDEX IF EXISTS {STARTED_INDEX_NAME}; {};",
-            started_index_ddl()
-        );
-        conn.execute_batch(&sql)?;
-    }
-    let cp_parts = checkpoint_index_parts();
-    if !index_matches(conn, CHECKPOINT_INDEX_NAME, &cp_parts)? {
-        let sql = format!(
-            "DROP INDEX IF EXISTS {CHECKPOINT_INDEX_NAME}; {};",
-            checkpoint_index_ddl()
-        );
-        conn.execute_batch(&sql)?;
+    for (name, definition) in probe_indexes() {
+        if !index_matches(conn, name, &definition)? {
+            conn.execute_batch(&format!(
+                "DROP INDEX IF EXISTS {name}; CREATE INDEX {name} {definition};"
+            ))?;
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEAT_CANDIDATE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_seat_candidate_reads() -> usize {
+    SEAT_CANDIDATE_READS.with(std::cell::Cell::take)
+}
+
+/// The first late start rechecks prior seat candidates in seq order. The
+/// partial index visits only checkpoint and outcome rows (including member
+/// markers). Verify each selected seal; head checks and full journal
+/// verification keep their own chain checks.
+pub(crate) fn read_prior_seat_events(
+    conn: &Connection,
+    run_id: &str,
+) -> Result<Vec<EventEnvelope>, StoreError> {
+    let mut statement = conn.prepare_cached(&SELECT_SEAT_CANDIDATES)?;
+    let rows = statement.query_map([run_id], read_local_event)?;
+    let mut events = Vec::new();
+    for row in rows {
+        let (sql_seq, sql_hash, raw) = row?;
+        #[cfg(test)]
+        SEAT_CANDIDATE_READS.with(|count| count.set(count.get() + 1));
+        let envelope = damage::envelope(run_id, sql_seq, &raw)?;
+        super::append_ops::verify_stored_row(
+            run_id,
+            &StoredHeadRow {
+                sql_seq,
+                sql_hash: &sql_hash,
+                envelope: &envelope,
+            },
+        )?;
+        events.push(envelope);
+    }
+    Ok(events)
 }
 
 /// Bounded per-run LRU cache of carried projection accounts so alternating

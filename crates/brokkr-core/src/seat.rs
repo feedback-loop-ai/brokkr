@@ -35,6 +35,10 @@ pub struct TokenUsage {
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u64>,
     pub reasoning_output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
 }
@@ -59,7 +63,42 @@ pub fn add_token(total: &mut Option<u64>, count: Option<u64>) {
     }
 }
 
+/// Drop split cache-write tier counters fail-closed whenever
+/// `cache_write_tokens` is absent or saturated (`u64::MAX`), `5m + 1h`
+/// overflows `u64`, or `5m + 1h` exceeds `cache_write_tokens`.
+///
+/// Treating `cache_write_tokens == u64::MAX` as saturated guarantees that
+/// folding across turns, seat rows, persisted rows, panel members, and
+/// analytics sites is associative and matches one-shot [`meter::sum_usage`]
+/// without per-accumulator taint state: once `cache_write_tokens` saturates,
+/// no later term can repopulate partial tiers.
+pub(crate) fn enforce_cache_write_tiers(
+    total: Option<u64>,
+    write_5m: &mut Option<u64>,
+    write_1h: &mut Option<u64>,
+) {
+    if write_5m.is_none() && write_1h.is_none() {
+        return;
+    }
+    let valid = total.is_some_and(|total| {
+        total < u64::MAX
+            && write_5m
+                .unwrap_or(0)
+                .checked_add(write_1h.unwrap_or(0))
+                .is_some_and(|sum| sum <= total)
+    });
+    if !valid {
+        *write_5m = None;
+        *write_1h = None;
+    }
+}
+
 pub fn finish_usage(mut usage: TokenUsage) -> Option<TokenUsage> {
+    enforce_cache_write_tiers(
+        usage.cache_write_tokens,
+        &mut usage.cache_write_5m_tokens,
+        &mut usage.cache_write_1h_tokens,
+    );
     usage.total_tokens = match (usage.input_tokens, usage.output_tokens) {
         (None, None) => None,
         (input, output) => Some(
@@ -72,6 +111,11 @@ pub fn finish_usage(mut usage: TokenUsage) -> Option<TokenUsage> {
     // `output_tokens` (decision 0035 ruling 4), exactly as a cache read
     // is already inside `input_tokens`. It counts only towards whether
     // this record has anything to say at all.
+    // `enforce_cache_write_tiers` above guarantees neither tier can remain
+    // `Some` when `cache_write_tokens` is `None` (pinned by
+    // `sum_usage_drops_cache_write_tiers_on_u64_saturation_and_orphans`), so
+    // `cache_write_tokens.is_some()` already covers both tier fields without
+    // unreachable branches.
     if usage.total_tokens.is_some()
         || usage.cache_read_tokens.is_some()
         || usage.cache_write_tokens.is_some()
@@ -90,6 +134,8 @@ pub fn token_usage<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Token
         output_tokens: count(record, "output_tokens"),
         cache_read_tokens: count(record, "cache_read_tokens"),
         cache_write_tokens: count(record, "cache_write_tokens"),
+        cache_write_5m_tokens: count(record, "cache_write_5m_tokens"),
+        cache_write_1h_tokens: count(record, "cache_write_1h_tokens"),
         reasoning_output_tokens: count(record, "reasoning_output_tokens"),
         total_tokens: None,
     }))

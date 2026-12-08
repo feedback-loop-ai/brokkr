@@ -313,7 +313,8 @@ fn the_zero_fourteen_line_writes_the_gate_report_and_the_thirteen_line_still_rea
         ("0.14.0-rc.1", SeatRecordVersion::V8),
         ("0.14.0", SeatRecordVersion::V8),
         ("0.14.2", SeatRecordVersion::V8),
-        ("1.0.0", SeatRecordVersion::V8),
+        ("0.16.0", SeatRecordVersion::V8),
+        ("1.0.0", SeatRecordVersion::V9),
         ("0.14", SeatRecordVersion::V1),
     ] {
         assert_eq!(SeatRecordVersion::of_engine(engine), want, "{engine}");

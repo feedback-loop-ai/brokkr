@@ -343,3 +343,60 @@ fn a_live_start_no_row_is_of_leaves_the_rows_unkept() {
         [true, true, false, false, false, false, true, true, false]
     );
 }
+
+/// A finishing checkpoint on a reopened attempt clears `session` from every
+/// earlier opening of the same `(effect_id, attempt_id, member)` — including
+/// `session-started` openers — via `Seats::session_rows` without touching
+/// other attempts' sessions.
+#[test]
+fn finishing_checkpoint_clears_earlier_opener_sessions_for_same_attempt_only() {
+    let start = |id: &str| {
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "p", "attempt_id": id}),
+        )
+    };
+    let cp = |id: &str, body: serde_json::Value| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "p", "attempt_id": id, "checkpoint": body}),
+        )
+    };
+    let events = journal(vec![
+        asked(),
+        start("other"),
+        cp(
+            "other",
+            json!({"step": "claude-code-session-finished", "session_id": "s-other", "output_tokens": 5}),
+        ),
+        start("a1"),
+        cp(
+            "a1",
+            json!({"step": "session-started", "session_id": "s-open-0"}),
+        ),
+        start("a1"),
+        cp(
+            "a1",
+            json!({"step": "session-started", "session_id": "s-open-1"}),
+        ),
+        start("a1"),
+        cp(
+            "a1",
+            json!({"step": "claude-code-session-finished", "session_id": "s-final", "output_tokens": 9}),
+        ),
+    ]);
+    let account = Account::whole("run", &events);
+    let rows = account.seats();
+    let other_sessions: Vec<_> = rows
+        .iter()
+        .filter(|r| r.attempt_id.as_deref() == Some("other"))
+        .filter_map(|r| r.session.as_ref().and_then(|(_, s)| s.id.as_deref()))
+        .collect();
+    assert_eq!(other_sessions, ["s-other"]);
+    let a1_sessions: Vec<_> = rows
+        .iter()
+        .filter(|r| r.attempt_id.as_deref() == Some("a1"))
+        .map(|r| r.session.as_ref().and_then(|(_, s)| s.id.as_deref()))
+        .collect();
+    assert_eq!(a1_sessions, [None, None, Some("s-final")]);
+}

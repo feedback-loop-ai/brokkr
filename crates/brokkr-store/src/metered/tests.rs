@@ -5,6 +5,7 @@
 
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::concluded;
+use brokkr_core::seat::meter::sum_usage;
 use brokkr_core::seat::row::{Datum, SeatRow};
 use brokkr_core::stamp::parse_millis;
 use brokkr_core::summary::{
@@ -17,6 +18,7 @@ use super::*;
 use crate::test_support::{fixture_events, import_fixtures, plant_older_writer};
 use crate::tests::envelope_builder::EnvelopeBuilder;
 
+mod cache_tiers;
 mod stale;
 
 /// A window's expected spend: its run, its run's stored realm key, its
@@ -172,6 +174,7 @@ fn key(
             Metering::Session => 0,
             Metering::Turns => 1,
             Metering::Settled => 2,
+            Metering::SettledTiers => 3,
         },
     )
 }
@@ -1881,4 +1884,97 @@ fn a_refused_or_acknowledged_run_contributes_no_metered_row() {
         )
         .unwrap();
     assert_eq!(read(&store), both, "the control reads both again");
+}
+
+#[test]
+fn window_sites_four_term_tier_overflow_does_not_repopulate_tiers() {
+    let half = i64::MAX as u64;
+    let at = "2026-04-01T12:00:00Z";
+    let mut j = Journal::new("r-ovf");
+    j.started_recipe(at, Some("brokkr"), Some("self"));
+    j.phase(at, "implement");
+    j.effect(at, "fx", "a1", "anthropic");
+    let payloads = [
+        json!({"step": "seat-turn", "turn": 1, "cache_write_tokens": half, "cache_write_5m_tokens": half}),
+        json!({"step": "seat-turn", "turn": 2, "cache_write_tokens": half - 1, "cache_write_5m_tokens": half - 1}),
+        json!({"step": "seat-turn", "turn": 3, "cache_write_tokens": 3, "cache_write_1h_tokens": 3}),
+        json!({"step": "seat-turn", "turn": 4, "cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
+    ];
+    for (idx, cp) in payloads.into_iter().enumerate() {
+        let ts = format!("2026-04-01T12:00:0{}Z", idx + 1);
+        j.checkpoint(&ts, "fx", "a1", cp);
+    }
+    let (_dir, store, _events) = j.plant();
+
+    let from = ms("2026-04-01T11:00:00Z");
+    let to = ms("2026-04-01T13:00:00Z");
+    let mut observed = Vec::new();
+    store
+        .window_sites(from, to, None, SiteOrder::RecipeProvider, |site| {
+            observed.push(site.usage.clone());
+        })
+        .unwrap();
+    assert_eq!(observed.len(), 1);
+    let usage = observed[0].as_ref().unwrap();
+    assert_eq!(usage.cache_write_tokens, Some(u64::MAX));
+    assert_eq!(usage.cache_write_5m_tokens, None);
+    assert_eq!(usage.cache_write_1h_tokens, None);
+}
+
+#[test]
+fn window_sites_settled_cache_tiers_are_additive_across_disjoint_windows() {
+    let at = "2026-04-01T12:00:00Z";
+    let finish = json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                        "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20});
+    let cases = [
+        (
+            "r-settled",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+            Metering::Settled,
+        ),
+        (
+            "r-settled-tiers-untiered",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+                   "cache_write_tokens": 60}),
+            Metering::SettledTiers,
+        ),
+        (
+            "r-settled-tiers-none",
+            json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1}),
+            Metering::SettledTiers,
+        ),
+    ];
+    for (run_id, turn_1, expected_rule) in cases {
+        let mut j = Journal::new(run_id);
+        j.started_recipe(at, Some("brokkr"), Some("self"));
+        j.phase(at, "implement");
+        j.effect(at, "fx", "a1", "anthropic");
+        j.checkpoint("2026-04-01T12:00:10Z", "fx", "a1", turn_1);
+        j.checkpoint("2026-04-01T12:00:25Z", "fx", "a1", finish.clone());
+        let (_dir, store, _events) = j.plant();
+        let read = |from: &str, to: &str| {
+            let mut out = Vec::new();
+            store
+                .window_sites(ms(from), ms(to), None, SiteOrder::RecipeProvider, |site| {
+                    assert_eq!(site.metering, expected_rule, "{run_id}");
+                    out.push(site.usage.clone());
+                })
+                .unwrap();
+            assert_eq!(out.len(), 1, "{run_id}");
+            out.pop().unwrap().unwrap()
+        };
+        let whole = read("2026-04-01T11:59:00Z", "2026-04-01T12:01:00Z");
+        let first = read("2026-04-01T11:59:00Z", "2026-04-01T12:00:15Z");
+        let second = read("2026-04-01T12:00:15Z", "2026-04-01T12:01:00Z");
+        assert_eq!(
+            sum_usage([first, second].into_iter()).unwrap(),
+            whole,
+            "{run_id}"
+        );
+        assert_eq!(whole.cache_write_tokens, Some(60), "{run_id}");
+        assert_eq!(whole.cache_write_5m_tokens, Some(40), "{run_id}");
+        assert_eq!(whole.cache_write_1h_tokens, Some(20), "{run_id}");
+        assert_eq!(whole.output_tokens, Some(50), "{run_id}");
+    }
 }
