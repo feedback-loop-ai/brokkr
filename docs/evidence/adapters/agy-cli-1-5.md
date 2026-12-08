@@ -1446,19 +1446,29 @@ call reached the hook, and its entry in `web-turns.log` or `web25-turns.log`.
   the hook, the loopback page at `http://127.0.0.1:18473/marker.txt` was never
   requested, and the self-reported tool lists (`web-12-*`, 14 tools; `web25-12-*`,
   15 tools with `update_steps` added) name no fetch tool.
-- **The query appears in both the hook input and the stream.** Every `search_web`
-  hook log carries `toolCall.args.query`, and the stream's `tool_info.parameters`
-  carries the same query. Journaling those queries is out of scope for slice 1
-  (#1269 slice 2).
+- **Native tool calls enter the journal without their arguments or queries.**
+  Every `search_web` hook log carries `toolCall.args.query`, and the stream's
+  `tool_info.parameters` carries the same query. Each native tool step that ran
+  (`DONE`) or failed after the turn's gate admitted it (`ERROR`) enters the
+  journal as a `seat-turn` row, and a held `search_web` call is stamped with
+  its tool, capability (`web-search`), dialect (`agy-native-search`) and an
+  attempt-owned call id derived from the stream's `(conversation_id, step_index)`
+  pair (unique per call within one attempt and shared by `ACTIVE` and terminal
+  rows across the recordings; rejoined streams continue `step_index` without
+  replaying earlier turns' steps, as in `l2c-19` and `l2c-22`). Its search
+  query and tool arguments are not journaled, by the seat record's rule. MCP
+  calls through `call_mcp_tool` are not observed by this reader because agy
+  carries the server and tool names only in `call_mcp_tool`'s arguments, which
+  the reader does not read, and a generic call type is not treated as a tool
+  name.
 - **A model with search and a shell may try to fetch a search result with the
   shell.** In `web-05-on-allow-search`, after `search_web` ran, the model called
   `run_command` with `curl` on the returned redirect URL; the gate denied it
   there because `run_command` was not listed.
 
 Not measured in these passes: restrictions on `search_web`, whether a
-`PreToolUse` hook sees a subagent's calls, journaling of search queries (slice 2),
-and running the driver's own `brokkr driver agy -- --gate` binary instead of
-`web-gate.py`.
+`PreToolUse` hook sees a subagent's calls, and running the driver's own
+`brokkr driver agy -- --gate` binary instead of `web-gate.py`.
 
 ## Not measured
 
@@ -1474,9 +1484,6 @@ and running the driver's own `brokkr driver agy -- --gate` binary instead of
   no URL-fetching tool in print mode, and no fetch call was ever made.)
 - Whether a `PreToolUse` hook also sees the tool calls of a subagent.
 - Native restrictions on `search_web` (no restriction transport is measured).
-- Journaling of `search_web` queries: the query appears in the hook's input and
-  in the stream (fourteenth measurement), and is not journaled by slice 1
-  (#1269).
 - A self-update landing in the middle of a running turn, `agy update`, and
   the settings member `AutoUpdate`. The fifth measurement has the rest.
 - The launch grammar, the stream's shape and the refusals of the first

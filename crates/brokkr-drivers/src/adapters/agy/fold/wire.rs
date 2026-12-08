@@ -76,14 +76,30 @@ impl Event {
     pub(super) fn typed(self, text: &str, rejoined: bool) -> Option<Row> {
         match self {
             Event::Init => Self::typed_init(text).map(Row::Init),
-            Event::StepUpdate if !rejoined => read_row::<ColdStepRow>(text).map(|r| {
-                Row::Step(Step {
-                    step_type: r.step_update.step_type,
-                    state: r.step_update.state,
-                    usage: Usage::default(),
+            Event::StepUpdate if !rejoined => {
+                read_row::<StepRow<Option<IgnoredAny>>>(text).map(|row| {
+                    let s = row.step_update;
+                    Row::Step(step_of(
+                        s.step_type,
+                        s.state,
+                        s.conversation_id,
+                        s.step_index,
+                        s.tool_name,
+                        Usage::default(),
+                    ))
                 })
+            }
+            Event::StepUpdate => read_row::<StepRow<RejoinUsage>>(text).map(|row| {
+                let s = row.step_update;
+                Row::Step(step_of(
+                    s.step_type,
+                    s.state,
+                    s.conversation_id,
+                    s.step_index,
+                    s.tool_name,
+                    s.usage.0,
+                ))
             }),
-            Event::StepUpdate => read_row::<StepRow>(text).map(|row| Row::Step(row.step_update)),
             Event::Result => read_row::<ResultRow>(text).map(|row| Row::Result(row.result)),
         }
     }
@@ -216,21 +232,83 @@ struct InitRow {
 }
 
 #[derive(Deserialize)]
-struct ColdStepRow {
+#[serde(bound(deserialize = "U: Deserialize<'de> + Default"))]
+struct StepRow<U> {
     #[serde(deserialize_with = "object::one")]
-    step_update: ColdStep,
+    step_update: RawStep<U>,
 }
 
 #[derive(Deserialize)]
-struct ColdStep {
+#[serde(untagged)]
+enum RawText {
+    Text(String),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawIndex {
+    Index(u64),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize, Default)]
+struct ToolInfo {
+    /// Presence of `tool_info.error` only — the error's text and
+    /// `tool_info.parameters` are never read into typed state.
+    #[serde(default, rename = "error")]
+    _error: Option<IgnoredAny>,
+}
+
+#[derive(Default)]
+struct RejoinUsage(Usage);
+
+impl<'de> Deserialize<'de> for RejoinUsage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object::one(deserializer).map(Self)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawStep<U> {
     step_type: StepType,
     state: StepState,
+    #[serde(default)]
+    conversation_id: Option<RawText>,
+    #[serde(default)]
+    step_index: Option<RawIndex>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default, rename = "tool_info", deserialize_with = "object::one")]
+    _tool_info: ToolInfo,
+    #[serde(default, bound(deserialize = "U: Deserialize<'de> + Default"))]
+    usage: U,
 }
 
-#[derive(Deserialize)]
-struct StepRow {
-    #[serde(deserialize_with = "object::one")]
-    step_update: Step,
+fn step_of(
+    step_type: StepType,
+    state: StepState,
+    conversation_id: Option<RawText>,
+    step_index: Option<RawIndex>,
+    tool_name: Option<String>,
+    usage: Usage,
+) -> Step {
+    let conversation_id = match conversation_id {
+        Some(RawText::Text(id)) => Some(id),
+        Some(RawText::Other(_)) | None => None,
+    };
+    let step_index = match step_index {
+        Some(RawIndex::Index(index)) => Some(index),
+        Some(RawIndex::Other(_)) | None => None,
+    };
+    Step {
+        step_type,
+        state,
+        conversation_id,
+        step_index,
+        tool_name,
+        usage,
+    }
 }
 
 #[derive(Deserialize)]
@@ -244,17 +322,19 @@ pub(super) struct Init {
     pub(super) model: Option<String>,
 }
 
-#[derive(Deserialize)]
 pub(super) struct Step {
     pub(super) step_type: StepType,
     pub(super) state: StepState,
-    #[serde(default, deserialize_with = "object::one")]
+    pub(super) conversation_id: Option<String>,
+    pub(super) step_index: Option<u64>,
+    pub(super) tool_name: Option<String>,
     pub(super) usage: Usage,
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) enum StepType {
     AgentResponse,
+    Tool,
     Other,
 }
 
@@ -262,6 +342,7 @@ impl<'de> Deserialize<'de> for StepType {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match read_name(deserializer)?.as_str() {
             "agent_response" => StepType::AgentResponse,
+            "tool" => StepType::Tool,
             _ => StepType::Other,
         })
     }
@@ -270,6 +351,7 @@ impl<'de> Deserialize<'de> for StepType {
 #[derive(PartialEq, Eq)]
 pub(super) enum StepState {
     Done,
+    Error,
     Other,
 }
 
@@ -277,6 +359,7 @@ impl<'de> Deserialize<'de> for StepState {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match read_name(deserializer)?.as_str() {
             "DONE" => StepState::Done,
+            "ERROR" => StepState::Error,
             _ => StepState::Other,
         })
     }
@@ -395,6 +478,97 @@ mod tests {
         ];
         for (label, event, rejoined, text) in cases {
             assert!(event.typed(text, rejoined).is_none(), "{label}");
+        }
+    }
+
+    #[test]
+    fn tool_step_wire_enforces_k1_and_treats_unmeasured_call_id_sides_as_none() {
+        let cid = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+        let rejected = [
+            (
+                "tool-info-array",
+                format!(
+                    r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":["bad"]}}}}"#
+                ),
+            ),
+            (
+                "tool-info-null",
+                format!(
+                    r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":null}}}}"#
+                ),
+            ),
+            (
+                "tool-info-dup",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"search_web","tool_info":{},"tool_info":{}}}"#.to_string(),
+            ),
+            (
+                "tool-info-error-dup",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"ERROR","tool_name":"search_web","tool_info":{"error":{},"error":{}}}}"#.to_string(),
+            ),
+            (
+                "tool-name-dup",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"a","tool_name":"b"}}"#.to_string(),
+            ),
+            (
+                "tool-name-non-str",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":123}}"#.to_string(),
+            ),
+            (
+                "cid-dup",
+                format!(
+                    r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","conversation_id":"{cid}","step_index":2,"tool_name":"search_web"}}}}"#
+                ),
+            ),
+            (
+                "step-index-dup",
+                format!(
+                    r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"step_index":3,"tool_name":"search_web"}}}}"#
+                ),
+            ),
+        ];
+        for rejoined in [false, true] {
+            for (label, text) in &rejected {
+                assert!(
+                    Event::StepUpdate.typed(text, rejoined).is_none(),
+                    "{label} rejoined={rejoined}"
+                );
+            }
+        }
+
+        let unmeasured = [
+            (
+                "cid-int",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","conversation_id":123,"step_index":2,"tool_name":"search_web"}}"#,
+                None,
+                Some(2),
+            ),
+            (
+                "idx-neg",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","conversation_id":"748dd25c-0bb4-4139-8382-5ca1f2c1991c","step_index":-1,"tool_name":"search_web"}}"#,
+                Some(cid),
+                None,
+            ),
+            (
+                "idx-str",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"ERROR","conversation_id":"748dd25c-0bb4-4139-8382-5ca1f2c1991c","step_index":"2","tool_name":"search_web","tool_info":{"error":{"message":"denied"},"parameters":{"query":"secret"}}}}"#,
+                Some(cid),
+                None,
+            ),
+            (
+                "both-absent",
+                r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"search_web","tool_info":{"error":null}}}"#,
+                None,
+                None,
+            ),
+        ];
+        for rejoined in [false, true] {
+            for (label, text, want_cid, want_idx) in unmeasured {
+                let Some(Row::Step(step)) = Event::StepUpdate.typed(text, rejoined) else {
+                    panic!("{label} rejoined={rejoined}: expected Step");
+                };
+                assert_eq!(step.conversation_id.as_deref(), want_cid, "{label}");
+                assert_eq!(step.step_index, want_idx, "{label}");
+            }
         }
     }
 }

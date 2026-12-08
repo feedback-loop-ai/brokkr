@@ -26,8 +26,13 @@ Changes merged since v0.17.0 that the next release's notes carry.
   control, but the adapter declares no 'selection' list flags to express it
   with`, and must declare `web-search` ON as `unsupported` or `unmeasured`
   instead (or declare `native_capabilities` as `unmeasured`, or supply
-  top-level `selection` list flags if the wrapper accepts them). Search-query
-  journaling is slice 2 and is not part of this change.
+  top-level `selection` list flags if the wrapper accepts them). Each native
+  tool call that runs (or fails after the gate admitted it) enters the journal
+  as a `seat-turn` row, and each `search_web` call under a `web-search` grant
+  is stamped with its tool, capability, dialect and attempt-owned call id
+  ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2);
+  its search query and tool arguments are not journaled, by the seat record's
+  rule, and MCP calls through `call_mcp_tool` are not observed by this reader.
 
 - **Per-model route overlays on an adapter route** (#1588): a `dsh` adapter's
   route object may now declare per-model `overlays` keyed by plain model id

@@ -5,7 +5,8 @@ use super::super::claude_fold::{fold_stream_event, Source::Claude};
 use super::super::tests::fold_codex_into;
 use super::super::{dsh_effort, fold_dsh_event, seat_row, AdapterKind, CodexThreadEcho, Row};
 use super::{
-    onto_codex_row, read_claude, read_codex, read_dsh, Format, Observation, Tool, OBSERVATION_KEY,
+    onto_codex_row, onto_row, read_agy, read_claude, read_codex, read_dsh, Format, Observation,
+    Tool, OBSERVATION_KEY,
 };
 use crate::secret::{self, BoundSecret};
 use crate::transcript::{Kind as TranscriptKind, Transcript};
@@ -201,6 +202,20 @@ fn each_reading_has_one_encoding_and_decodes_back() {
             codex_observation(json!({})),
             json!({"format": "codex", "call": null, "tool": {"kind": "missing"}}),
         ),
+        (
+            read_agy(
+                Some("748dd25c-0bb4-4139-8382-5ca1f2c1991c"),
+                Some(2),
+                "search_web",
+            ),
+            json!({"format": "agy", "call": "748dd25c-0bb4-4139-8382-5ca1f2c1991c:2",
+                   "tool": {"kind": "named", "name": "search_web"}}),
+        ),
+        (
+            read_agy(None, Some(2), "search_web"),
+            json!({"format": "agy", "call": null,
+                   "tool": {"kind": "named", "name": "search_web"}}),
+        ),
     ];
     for (read, wire) in cases {
         assert_eq!(serde_json::to_value(&read).unwrap(), wire);
@@ -374,6 +389,53 @@ fn the_folds_write_each_calls_shown_tool_and_its_observation() {
         ]
     );
     assert_eq!(dsh_rows(0, &calls, &[]), Vec::<Value>::new());
+}
+
+#[test]
+fn agy_reads_measured_call_identity_and_clamps_display_separately() {
+    let cid = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    for (read, want) in [
+        (
+            read_agy(Some(cid), Some(2), "search_web"),
+            seen(Format::Agy, Some(&format!("{cid}:2")), named("search_web")),
+        ),
+        (
+            read_agy(Some(cid), Some(3), LONG_TOOL),
+            seen(Format::Agy, Some(&format!("{cid}:3")), named(LONG_TOOL)),
+        ),
+        (
+            read_agy(None, Some(2), "search_web"),
+            seen(Format::Agy, None, named("search_web")),
+        ),
+        (
+            read_agy(Some(cid), None, "search_web"),
+            seen(Format::Agy, None, named("search_web")),
+        ),
+        (
+            read_agy(Some("not-a-uuid"), Some(2), "search_web"),
+            seen(Format::Agy, None, named("search_web")),
+        ),
+    ] {
+        assert_eq!(read, want);
+    }
+    let long_shown: String = LONG_TOOL.chars().take(80).collect();
+    let base = json!({"turn": 1, "model": "gemini-4-hydrogen-low", "effort": "not reported"});
+    assert_eq!(
+        onto_row(read_agy(Some(cid), Some(2), "search_web"), base.clone()),
+        carrying(
+            json!({"turn": 1, "model": "gemini-4-hydrogen-low", "effort": "not reported",
+                   "tool": "search_web"}),
+            seen(Format::Agy, Some(&format!("{cid}:2")), named("search_web")),
+        )
+    );
+    assert_eq!(
+        onto_row(read_agy(Some(cid), Some(3), LONG_TOOL), base),
+        carrying(
+            json!({"turn": 1, "model": "gemini-4-hydrogen-low", "effort": "not reported",
+                   "tool": long_shown}),
+            seen(Format::Agy, Some(&format!("{cid}:3")), named(LONG_TOOL)),
+        )
+    );
 }
 
 #[test]
