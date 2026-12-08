@@ -742,7 +742,7 @@ fn a_refusal_counts_what_was_held_behind_it_against_the_other_members() {
             .into(),
     };
     let refused = AttemptOutcome::Failed {
-        error: "seat record at journal seq 6 violates contracts/seat-record.v8.schema.json at /"
+        error: "seat record at journal seq 6 violates contracts/seat-record.v9.schema.json at /"
             .into(),
     };
     let members = ["one", "two", "three", "four"];
@@ -1660,7 +1660,7 @@ fn a_held_result_the_fence_refuses_settles_the_attempt_indeterminate() {
                 "effect_id": "effect-1",
                 "attempt_id": "attempt-1",
                 "reason": "the journal refused the result a peer's lock had held back: seat \
-                           record at journal seq 5 violates contracts/seat-record.v8.schema.json \
+                           record at journal seq 5 violates contracts/seat-record.v9.schema.json \
                            at /; seat reach is not proven to be its worktree (seat has no boxed \
                            hands in the pinned manifest), so automatic retry is refused to avoid \
                            repeating external side effects",
@@ -1697,7 +1697,7 @@ fn a_held_result_the_fence_refuses_preserves_retryable_failed_for_worktree_only_
                 "effect_id": "effect-1",
                 "attempt_id": "attempt-1",
                 "error": "the journal refused the result a peer's lock had held back: seat \
-                          record at journal seq 5 violates contracts/seat-record.v8.schema.json \
+                          record at journal seq 5 violates contracts/seat-record.v9.schema.json \
                           at /",
                 "replay": {
                     "basis": "worktree_only_failure"

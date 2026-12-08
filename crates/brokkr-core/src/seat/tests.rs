@@ -1,4 +1,4 @@
-use super::meter::{counted, once, sum_usage, Meter, Metering};
+use super::meter::{counted, once, sum_usage, Meter, Metering, OpeningTracker};
 use super::*;
 use serde_json::json;
 
@@ -29,6 +29,7 @@ fn reading(by: Metering) -> &'static str {
     match by {
         Metering::Turns => "turns",
         Metering::Settled => "settled",
+        Metering::SettledTiers => "settled-tiers",
         Metering::Session => "session",
     }
 }
@@ -247,6 +248,8 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
         output_tokens: Some(2),
         cache_read_tokens: Some(80),
         cache_write_tokens: Some(8),
+        cache_write_5m_tokens: Some(3),
+        cache_write_1h_tokens: Some(5),
         reasoning_output_tokens: Some(1),
         total_tokens: Some(102),
     };
@@ -261,6 +264,8 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
         output_tokens: Some(2),
         cache_read_tokens: None,
         cache_write_tokens: None,
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         reasoning_output_tokens: Some(1),
         total_tokens: None,
     });
@@ -441,4 +446,393 @@ fn shared_record_kind_grammar_and_transcript_home_rule_bind() {
     ] {
         assert!(!is_valid_transcript_home(bad_home), "rejected {bad_home:?}");
     }
+}
+
+#[test]
+fn sum_usage_drops_cache_write_tiers_on_u64_saturation_and_orphans() {
+    let half = i64::MAX as u64;
+    let usages = [
+        TokenUsage {
+            cache_write_tokens: Some(half),
+            cache_write_5m_tokens: Some(half),
+            ..TokenUsage::default()
+        },
+        TokenUsage {
+            cache_write_tokens: Some(half),
+            cache_write_5m_tokens: Some(half),
+            ..TokenUsage::default()
+        },
+        TokenUsage {
+            cache_write_tokens: Some(2),
+            cache_write_1h_tokens: Some(2),
+            ..TokenUsage::default()
+        },
+    ];
+    let summed = sum_usage(usages.into_iter()).unwrap();
+    assert_eq!(summed.cache_write_tokens, Some(u64::MAX));
+    assert_eq!(summed.cache_write_5m_tokens, None);
+    assert_eq!(summed.cache_write_1h_tokens, None);
+
+    // Removal-control for `finish_usage`: orphan tier counters without
+    // `cache_write_tokens` are dropped fail-closed, returning `None`.
+    let orphan_5m = TokenUsage {
+        cache_write_5m_tokens: Some(10),
+        ..TokenUsage::default()
+    };
+    let orphan_1h = TokenUsage {
+        cache_write_1h_tokens: Some(10),
+        ..TokenUsage::default()
+    };
+    assert_eq!(finish_usage(orphan_5m), None);
+    assert_eq!(finish_usage(orphan_1h), None);
+
+    // Non-overflowing tier sum exceeding cache_write_tokens, or overflowing
+    // `5m + 1h` beneath a non-saturated parent total, also drops tiers.
+    for (write_5m, write_1h) in [(6, 5), (u64::MAX, 1)] {
+        let exceeded = finish_usage(TokenUsage {
+            cache_write_tokens: Some(10),
+            cache_write_5m_tokens: Some(write_5m),
+            cache_write_1h_tokens: Some(write_1h),
+            ..TokenUsage::default()
+        })
+        .unwrap();
+        assert_eq!(exceeded.cache_write_tokens, Some(10));
+        assert_eq!(exceeded.cache_write_5m_tokens, None);
+        assert_eq!(exceeded.cache_write_1h_tokens, None);
+    }
+}
+
+#[test]
+fn settled_claude_turns_own_cache_tiers_and_windows_are_additive() {
+    let turn_1 = checkpoint(
+        "seat-turn",
+        json!({
+            "input_tokens": 100,
+            "output_tokens": 1,
+            "cache_write_tokens": 60,
+            "cache_write_5m_tokens": 40,
+            "cache_write_1h_tokens": 20
+        }),
+    );
+    let turn_2 = checkpoint(
+        "seat-turn",
+        json!({"input_tokens": 200, "output_tokens": 1}),
+    );
+    let finish = checkpoint(
+        "claude-code-session-finished",
+        json!({
+            "input_tokens": 300,
+            "output_tokens": 50,
+            "reasoning_output_tokens": 12,
+            "cache_write_tokens": 60,
+            "cache_write_5m_tokens": 40,
+            "cache_write_1h_tokens": 20
+        }),
+    );
+    let turns = [&turn_1, &turn_2];
+    let by = Metering::of(turns, Some(&finish));
+    assert_eq!(by, Metering::Settled);
+
+    // Whole run: turns own input/cache_write/tiers, finish owns output/reasoning.
+    let whole = sum_usage(
+        turns
+            .into_iter()
+            .filter_map(|m| m.counted(by, false))
+            .chain(finish.counted(by, true)),
+    )
+    .unwrap();
+    assert_eq!(whole.input_tokens, Some(300));
+    assert_eq!(whole.output_tokens, Some(50));
+    assert_eq!(whole.reasoning_output_tokens, Some(12));
+    assert_eq!(whole.cache_write_tokens, Some(60));
+    assert_eq!(whole.cache_write_5m_tokens, Some(40));
+    assert_eq!(whole.cache_write_1h_tokens, Some(20));
+
+    // Disjoint windows `[turn_1]` + `[turn_2, finish]` sum to the exact whole run.
+    let w1 = sum_usage(turn_1.counted(by, false).into_iter()).unwrap();
+    let w2 = sum_usage(
+        turn_2
+            .counted(by, false)
+            .into_iter()
+            .chain(finish.counted(by, true)),
+    )
+    .unwrap();
+    assert_eq!(w1.cache_write_tokens, Some(60));
+    assert_eq!(w1.cache_write_5m_tokens, Some(40));
+    assert_eq!(w2.cache_write_tokens, None);
+    assert_eq!(w2.cache_write_5m_tokens, None);
+    assert_eq!(w2.cache_write_1h_tokens, None);
+    assert_eq!(sum_usage([w1, w2].into_iter()).unwrap(), whole);
+
+    // Under Session metering (no metered turns), finishing session owns cache_write + tiers.
+    assert_eq!(Metering::of([], Some(&finish)), Metering::Session);
+    let session_only = sum_usage(finish.counted(Metering::Session, true).into_iter()).unwrap();
+    assert_eq!(session_only.cache_write_tokens, Some(60));
+    assert_eq!(session_only.cache_write_5m_tokens, Some(40));
+    assert_eq!(session_only.cache_write_1h_tokens, Some(20));
+}
+
+#[test]
+fn pairwise_meter_and_matches_one_shot_sum_usage_on_tier_overflow() {
+    let half = i64::MAX as u64;
+    let terms = [
+        checkpoint(
+            "seat-turn",
+            json!({"cache_write_tokens": half, "cache_write_5m_tokens": half}),
+        ),
+        checkpoint(
+            "seat-turn",
+            json!({"cache_write_tokens": half, "cache_write_5m_tokens": half}),
+        ),
+        checkpoint(
+            "seat-turn",
+            json!({"cache_write_tokens": 2, "cache_write_1h_tokens": 2}),
+        ),
+        checkpoint(
+            "seat-turn",
+            json!({"cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
+        ),
+    ];
+    let one_shot = sum_usage(terms.iter().filter_map(|m| m.usage().cloned())).unwrap();
+    let folded = terms
+        .iter()
+        .skip(1)
+        .fold(terms[0].clone(), |acc, next| acc.and(next));
+    assert_eq!(one_shot.cache_write_tokens, Some(u64::MAX));
+    assert_eq!(one_shot.cache_write_5m_tokens, None);
+    assert_eq!(one_shot.cache_write_1h_tokens, None);
+    assert_eq!(folded.usage(), Some(&one_shot));
+}
+
+/// Mixed-tier Claude turns (`(40, 5m=40)` + untiered `20`) recover a strict
+/// refinement from the finishing record across every surface (`Metering::of`,
+/// `Account`/`sites`, `SeatRow` round-trip, `seat_costs`, `row::costs`), while
+/// a contradicting finish stays fail-closed on `Metering::Settled`.
+#[test]
+fn mixed_tier_turns_recover_session_refinement_and_reject_contradiction() {
+    use crate::envelope::EventType;
+    use crate::seat::row::{costs as row_costs, facts, SeatRow};
+    use crate::summary::test_support::journal;
+    use crate::summary::{sites, Account};
+
+    let build = |finish: Value| {
+        let t1 = json!({
+            "step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1,
+            "cache_write_tokens": 40, "cache_write_5m_tokens": 40
+        });
+        let t2 = json!({
+            "step": "seat-turn", "turn": 2, "input_tokens": 200, "output_tokens": 1,
+            "cache_write_tokens": 20
+        });
+        journal(&[
+            (
+                EventType::PhaseEntered,
+                json!({"phase": "implement"}),
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                EventType::EffectRequested,
+                json!({"effect_id": "fx", "seat": "implement", "phase": "implement"}),
+                "2026-01-01T00:00:01Z",
+            ),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "fx", "attempt_id": "a1", "provenance": [{"member": null, "provider": "anthropic"}]}),
+                "2026-01-01T00:00:02Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": t1}),
+                "2026-01-01T00:00:03Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": t2}),
+                "2026-01-01T00:00:04Z",
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": finish}),
+                "2026-01-01T00:00:05Z",
+            ),
+        ])
+    };
+    let cases = [
+        (
+            // Recovers measured 1h=20 alongside turn-measured 5m=40.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 40, "cache_write_1h_tokens": 20}),
+            Metering::SettledTiers,
+            (Some(60), Some(40), Some(20)),
+        ),
+        (
+            // Recovers additional 5m=20 (60 > 40) when 1h is absent.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 60}),
+            Metering::SettledTiers,
+            (Some(60), Some(60), None),
+        ),
+        (
+            // Contradicts turn-measured 5m=40 (30 < 40) -> fail-closed Settled.
+            json!({"step": "claude-code-session-finished", "input_tokens": 300, "output_tokens": 50,
+                   "cache_write_tokens": 60, "cache_write_5m_tokens": 30, "cache_write_1h_tokens": 30}),
+            Metering::Settled,
+            (Some(60), Some(40), None),
+        ),
+    ];
+    for (finish, want_rule, want_tiers) in cases {
+        let events = build(finish);
+        let account = Account::whole("r", &events);
+        assert_eq!(account.sites()[0].metering, want_rule);
+        assert_eq!(sites(&events)[0].metering, want_rule);
+        let reloaded: Vec<SeatRow> = account
+            .seats()
+            .iter()
+            .map(|r| SeatRow::of_data(r.data()).expect("round-trip"))
+            .collect();
+        let part = facts(&reloaded)[0].usage.clone().unwrap();
+        assert_eq!(
+            (
+                part.cache_write_tokens,
+                part.cache_write_5m_tokens,
+                part.cache_write_1h_tokens
+            ),
+            want_tiers
+        );
+        assert_eq!(part.output_tokens, Some(50));
+        let (j_costs, _) = seat_costs(&events);
+        let (r_costs, _) = row_costs(&reloaded);
+        assert_eq!(j_costs, r_costs);
+        let v = serde_json::to_value(&j_costs["implement"]).unwrap();
+        let u = |k: &str| v.get(k).and_then(Value::as_u64);
+        assert_eq!(
+            (
+                u("cache_write_tokens"),
+                u("cache_write_5m_tokens"),
+                u("cache_write_1h_tokens")
+            ),
+            want_tiers
+        );
+    }
+}
+
+/// `OpeningTracker::start` clears prior `sited` entries for `attempt_id` on
+/// every reopen (before timestamp validation), so providerless, unparseable,
+/// and narrowed-panel reopens report `(reopen, false)` in agreement with
+/// `SiteMap::detach` and `SeatRow`.
+#[test]
+fn opening_tracker_clears_sited_on_reopen_and_omitted_panel_member() {
+    use crate::envelope::EventType;
+    use crate::seat::row::{costs as row_costs, SeatRow};
+    use crate::summary::test_support::journal;
+    use crate::summary::Account;
+
+    let ts = "2026-12-07T00:00:00Z";
+    let started = |recorded_at: &str, provenance: Value| {
+        journal(&[(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": provenance}),
+            recorded_at,
+        )])
+        .pop()
+        .unwrap()
+    };
+
+    // Initial unsited start stays `(0, false)`.
+    let mut unsited = OpeningTracker::default();
+    assert_eq!(unsited.generation("a0", None), (0, false));
+    unsited.start("a0", &started(ts, json!([])));
+    assert_eq!(unsited.generation("a0", None), (0, false));
+
+    // Sited start -> providerless reopen -> sited reopen -> unparseable-timestamp reopen.
+    let mut tracker = OpeningTracker::default();
+    tracker.start(
+        "a1",
+        &started(ts, json!([{"member": null, "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("a1", None), (0, true));
+
+    tracker.start("a1", &started(ts, json!([])));
+    assert_eq!(tracker.generation("a1", None), (1, false));
+
+    tracker.start(
+        "a1",
+        &started(ts, json!([{"member": null, "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("a1", None), (2, true));
+
+    tracker.start(
+        "a1",
+        &started(
+            "not-a-timestamp",
+            json!([{"member": null, "provider": "anthropic"}]),
+        ),
+    );
+    assert_eq!(tracker.generation("a1", None), (3, false));
+
+    // Panel reopen omitting previously sited member `"m2"` clears `"m2"` to
+    // `(1, false)` while keeping re-sited `"m1"` at `(1, true)` and leaving
+    // unrelated attempt `"other"` untouched.
+    tracker.start(
+        "other",
+        &started(ts, json!([{"member": "m2", "provider": "anthropic"}])),
+    );
+    tracker.start(
+        "panel",
+        &started(
+            ts,
+            json!([
+                {"member": "m1", "provider": "anthropic"},
+                {"member": "m2", "provider": "anthropic"}
+            ]),
+        ),
+    );
+    assert_eq!(tracker.generation("panel", Some("m1")), (0, true));
+    assert_eq!(tracker.generation("panel", Some("m2")), (0, true));
+    tracker.start(
+        "panel",
+        &started(ts, json!([{"member": "m1", "provider": "anthropic"}])),
+    );
+    assert_eq!(tracker.generation("panel", Some("m1")), (1, true));
+    assert_eq!(tracker.generation("panel", Some("m2")), (1, false));
+    assert_eq!(tracker.generation("other", Some("m2")), (0, true));
+
+    // End-to-end parity across Account/SeatRow/seat_costs on sited -> providerless reopen.
+    let turn = (
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": {"step": "seat-turn", "turn": 1, "input_tokens": 50, "output_tokens": 4}}),
+        ts,
+    );
+    let events = journal(&[
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+            ts,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": [{"member": null, "provider": "anthropic"}]}),
+            ts,
+        ),
+        turn.clone(),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+            ts,
+        ),
+        turn,
+    ]);
+    let account = Account::whole("r", &events);
+    let rows: Vec<SeatRow> = account
+        .seats()
+        .iter()
+        .map(|r| SeatRow::of_data(r.data()).expect("round-trip"))
+        .collect();
+    let (j_costs, _) = super::costs::seat_costs(&events);
+    let (r_costs, _) = row_costs(&rows);
+    assert_eq!(j_costs, r_costs);
+    assert_eq!(
+        serde_json::to_value(&j_costs["implement"]).unwrap()["input_tokens"],
+        100
+    );
 }

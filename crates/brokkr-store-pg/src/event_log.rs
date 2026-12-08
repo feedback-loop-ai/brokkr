@@ -189,6 +189,7 @@ pub(crate) fn append_envelopes_tx(
             existing_terminal: load_terminal_status,
             first_started: load_first_started,
             marked_members: load_marked_members,
+            existing_events: load_verified_events,
         },
     )?;
     insert_events(tx, run_id, envelopes)?;

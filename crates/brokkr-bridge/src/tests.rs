@@ -1315,16 +1315,25 @@ fn sync_admits_the_sealed_audience_with_or_without_a_trailing_slash() {
 
 #[test]
 fn checkpoint_fields_outside_the_producer_vocabulary_stay_withheld() {
-    // `effort` and `reasoning_output_tokens` reached checkpoints after
-    // the producer vocabulary was fixed. Forwarding them is a change to
-    // that vocabulary, ruled on its consumer's side, so they are withheld
-    // on purpose and this pins it: the next field is a decision, not a
-    // drift.
-    let safe = safe_checkpoint(&json!({
+    // `effort`, `reasoning_output_tokens`, `cache_write_5m_tokens`, and
+    // `cache_write_1h_tokens` reached checkpoints after the producer
+    // vocabulary was fixed. Forwarding them is a change to that vocabulary,
+    // ruled on its consumer's side, so they are withheld on purpose and this
+    // pins it: the next field is a decision, not a drift.
+    let checkpoint = json!({
         "step": "seat-turn",
         "input_tokens": 12,
         "effort": "high",
         "reasoning_output_tokens": 34,
-    }));
-    assert_eq!(safe, json!({"step": "seat-turn", "input_tokens": 12}));
+        "cache_write_tokens": 80,
+        "cache_write_5m_tokens": 30,
+        "cache_write_1h_tokens": 50,
+    });
+    let safe = safe_checkpoint(&checkpoint);
+    assert_eq!(
+        safe,
+        json!({"step": "seat-turn", "input_tokens": 12, "cache_write_tokens": 80})
+    );
+    let usage = observed_usage(&json!({"checkpoint": checkpoint}));
+    assert_eq!(usage, json!({"input_tokens": 12, "cache_write_tokens": 80}));
 }

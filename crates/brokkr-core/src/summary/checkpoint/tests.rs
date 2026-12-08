@@ -236,7 +236,7 @@ fn a_start_no_site_opens_reads_nothing() {
     for event in &events {
         checking.note(event);
     }
-    assert_eq!(checking.sites.id("a", Some("m")), None);
+    assert_eq!(checking.openings.generation("a", Some("m")), (0, false));
     assert_eq!(
         checking.checkpoint(3).unwrap().repeat,
         Some(false),
@@ -272,4 +272,215 @@ fn a_reopened_site_s_first_turn_does_not_repeat() {
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].repeat, Some(false));
     assert_eq!(read[1].repeat, Some(false));
+}
+
+/// Mixed sited/providerless reopens of one attempt keep turn deduplication
+/// identical across `checkpoints`, `sites`, `Account`/`facts`, and `seat_costs`.
+fn mixed_step_req() -> (EventType, serde_json::Value, &'static str) {
+    (
+        EventType::EffectRequested,
+        json!({"effect_id": "fx", "seat": "impl"}),
+        "2026-01-01T00:00:00Z",
+    )
+}
+
+fn mixed_step_start(sited: bool, at: &'static str) -> (EventType, serde_json::Value, &'static str) {
+    let payload = if sited {
+        json!({"effect_id": "fx", "attempt_id": "a",
+               "provenance": [{"member": null, "provider": "anthropic"}]})
+    } else {
+        json!({"effect_id": "fx", "attempt_id": "a"})
+    };
+    (EventType::EffectStarted, payload, at)
+}
+
+fn mixed_step_fail(at: &'static str) -> (EventType, serde_json::Value, &'static str) {
+    (
+        EventType::EffectFailed,
+        json!({"effect_id": "fx", "attempt_id": "a"}),
+        at,
+    )
+}
+
+fn mixed_step_cp(
+    c: serde_json::Value,
+    at: &'static str,
+) -> (EventType, serde_json::Value, &'static str) {
+    (
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "attempt_id": "a", "checkpoint": c}),
+        at,
+    )
+}
+
+#[test]
+fn mixed_sited_and_providerless_reopen_keeps_dedup_parity() {
+    use crate::seat::meter::sum_usage;
+    use crate::seat::row::{costs as row_costs, facts};
+    use crate::seat::seat_costs;
+    use crate::summary::{sites, Account};
+
+    let turn = || json!({"step": "seat-turn", "input_tokens": 100, "output_tokens": 1});
+    for (first_sited, second_sited, want_site_inputs) in [
+        (true, false, Some(100)),
+        (false, false, None),
+        (false, true, Some(100)),
+    ] {
+        let events = journal(&[
+            mixed_step_req(),
+            mixed_step_start(first_sited, "2026-01-01T00:00:01Z"),
+            mixed_step_cp(turn(), "2026-01-01T00:00:02Z"),
+            mixed_step_fail("2026-01-01T00:00:03Z"),
+            mixed_step_start(second_sited, "2026-01-01T00:00:04Z"),
+            mixed_step_cp(turn(), "2026-01-01T00:00:05Z"),
+        ]);
+        let cps = checkpoints(&events);
+        assert_eq!(
+            cps.iter().map(|c| c.repeat).collect::<Vec<_>>(),
+            [Some(false), Some(false)]
+        );
+
+        let site_usage = sites(&events)
+            .into_iter()
+            .next()
+            .and_then(|s| {
+                sum_usage(
+                    s.metered
+                        .into_iter()
+                        .filter_map(|c| c.meter.counted(s.metering, c.session)),
+                )
+            })
+            .and_then(|u| u.input_tokens);
+        assert_eq!(site_usage, want_site_inputs);
+
+        let account = Account::whole("r", &events);
+        assert_eq!(
+            facts(account.seats())[0]
+                .usage
+                .as_ref()
+                .unwrap()
+                .input_tokens,
+            Some(200)
+        );
+        let (j_costs, _) = seat_costs(&events);
+        let (r_costs, _) = row_costs(account.seats());
+        assert_eq!(j_costs, r_costs);
+        assert_eq!(
+            serde_json::to_value(&j_costs["impl"]).unwrap()["input_tokens"],
+            200
+        );
+    }
+}
+
+/// A providerless reopen after a sited start detaches analytics sites from the
+/// earlier site so finishing records on either opening never cross-settle or
+/// corrupt the earlier site's metering rule, while `Account` / `seat_costs`
+/// sum both openings per opening.
+#[test]
+fn sited_start_plus_providerless_reopen_keeps_site_and_seat_settlement_coherent() {
+    use crate::seat::meter::{sum_usage, Metering};
+    use crate::seat::row::{costs as row_costs, facts};
+    use crate::seat::seat_costs;
+    use crate::summary::{sites, Account};
+
+    let (req, start, fail, cp) = (
+        mixed_step_req,
+        mixed_step_start,
+        mixed_step_fail,
+        mixed_step_cp,
+    );
+    let turn_40 = json!({"step": "seat-turn", "input_tokens": 100, "output_tokens": 1, "cache_write_tokens": 40});
+    let fin_5m = json!({
+        "step": "claude-code-session-finished", "input_tokens": 100, "output_tokens": 10,
+        "cache_write_tokens": 40, "cache_write_5m_tokens": 40, "reasoning_output_tokens": 2
+    });
+    let site_usage = |events: &[EventEnvelope]| {
+        let ss = sites(events);
+        assert_eq!(ss.len(), 1);
+        let usage = sum_usage(
+            ss[0]
+                .metered
+                .iter()
+                .filter_map(|c| c.meter.counted(ss[0].metering, c.session)),
+        );
+        (ss[0].metering, usage)
+    };
+
+    // Case 1: sited turn + providerless reopen with turn and settling 5m finish.
+    // Site 0 stays Opening 0's turn alone; seat facts / costs sum both openings (11 out, 80 w, 40 5m).
+    let case1 = journal(&[
+        req(),
+        start(true, "2026-01-01T00:00:01Z"),
+        cp(turn_40.clone(), "2026-01-01T00:00:02Z"),
+        fail("2026-01-01T00:00:03Z"),
+        start(false, "2026-01-01T00:00:04Z"),
+        cp(turn_40.clone(), "2026-01-01T00:00:05Z"),
+        cp(fin_5m.clone(), "2026-01-01T00:00:06Z"),
+    ]);
+    let (m1, u1) = site_usage(&case1);
+    assert_eq!(m1, Metering::Turns);
+    let u1 = u1.unwrap();
+    assert_eq!(
+        (
+            u1.output_tokens,
+            u1.cache_write_tokens,
+            u1.cache_write_5m_tokens
+        ),
+        (Some(1), Some(40), None)
+    );
+    let acc1 = Account::whole("r", &case1);
+    let f1 = facts(acc1.seats())[0].usage.clone().unwrap();
+    assert_eq!(
+        (
+            f1.output_tokens,
+            f1.cache_write_tokens,
+            f1.cache_write_5m_tokens
+        ),
+        (Some(11), Some(80), Some(40))
+    );
+    assert_eq!(seat_costs(&case1).0, row_costs(acc1.seats()).0);
+
+    // Case 2: sited turn + 5m finish, then providerless reopen turn must not corrupt Site 0's 5m tier.
+    let case2 = journal(&[
+        req(),
+        start(true, "2026-01-01T00:00:01Z"),
+        cp(turn_40.clone(), "2026-01-01T00:00:02Z"),
+        cp(fin_5m.clone(), "2026-01-01T00:00:03Z"),
+        fail("2026-01-01T00:00:04Z"),
+        start(false, "2026-01-01T00:00:05Z"),
+        cp(turn_40, "2026-01-01T00:00:06Z"),
+    ]);
+    let (m2, u2) = site_usage(&case2);
+    assert_eq!(m2, Metering::SettledTiers);
+    let u2 = u2.unwrap();
+    assert_eq!(
+        (
+            u2.output_tokens,
+            u2.cache_write_tokens,
+            u2.cache_write_5m_tokens
+        ),
+        (Some(10), Some(40), Some(40))
+    );
+
+    // Case 3: sited finish, then providerless reopen finish moves the session flag off Site 0.
+    let case3 = journal(&[
+        req(),
+        start(true, "2026-01-01T00:00:01Z"),
+        cp(fin_5m, "2026-01-01T00:00:02Z"),
+        fail("2026-01-01T00:00:03Z"),
+        start(false, "2026-01-01T00:00:04Z"),
+        cp(
+            json!({"step": "claude-code-session-finished", "output_tokens": 20}),
+            "2026-01-01T00:00:05Z",
+        ),
+    ]);
+    let (m3, u3) = site_usage(&case3);
+    assert_eq!(m3, Metering::Session);
+    assert_eq!(u3, None);
+    let acc3 = Account::whole("r", &case3);
+    assert_eq!(
+        facts(acc3.seats())[0].usage.as_ref().unwrap().output_tokens,
+        Some(20)
+    );
+    assert_eq!(seat_costs(&case3).0, row_costs(acc3.seats()).0);
 }

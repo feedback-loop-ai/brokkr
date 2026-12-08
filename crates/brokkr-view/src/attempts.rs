@@ -53,8 +53,10 @@ impl Site {
     /// What the checkpoints `keeps` holds metered, by the rule
     /// [`Metering`] states.
     pub(crate) fn usage(&self, keeps: Keeps) -> Option<TokenUsage> {
-        let counted = self.kept(keeps);
-        sum_usage(counted.filter_map(|metered| metered.meter.counted(self.by, metered.session)))
+        sum_usage(
+            self.kept(keeps)
+                .filter_map(|metered| metered.meter.counted(self.by, metered.session)),
+        )
     }
 
     fn kept<'a>(&'a self, keeps: Keeps<'a>) -> impl Iterator<Item = &'a Checkpoint> + 'a {

@@ -24,10 +24,10 @@ use serde_json::Value;
 use super::listed::Kind;
 use super::said::{self, Turned};
 use super::sited::Start;
-use super::{state, Member, Outcome, Pin, Running, SeatRow, Seats, Session, Stamp};
+use super::{state, Member, Outcome, Pin, SeatRow, Seats, Session, Stamp};
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::meter::Meter;
+use crate::seat::meter::{is_finishing_step, is_session_started, is_turn_step, Meter};
 use crate::seat::{count_item, reported_cost, stamp_of, transcript_of, Transcript};
 
 /// An effect's record before its first request, typed as the rows read it:
@@ -61,7 +61,8 @@ pub(super) struct Record {
     cost: Option<f64>,
     meter: Meter,
     session_id: Option<String>,
-    session: bool,
+    finishing: bool,
+    opener: bool,
     finish_step: bool,
     finish: Option<(Pin, said::Finish)>,
     turned: Option<Turned>,
@@ -73,9 +74,8 @@ impl Record {
     pub(super) fn of(event: &EventEnvelope) -> Record {
         let checkpoint = event.payload.get("checkpoint").unwrap_or(&Value::Null);
         let step = field(checkpoint, "step").map(str::to_string);
-        let session = step
-            .as_deref()
-            .is_some_and(|step| step.ends_with("-session-finished") || step == "session-started");
+        let finishing = is_finishing_step(step.as_deref());
+        let opener = is_session_started(step.as_deref());
         let finish_step = step.as_deref() == Some("panel-member-finished");
         let seat_turn = step.as_deref() == Some("seat-turn");
         Record {
@@ -93,7 +93,8 @@ impl Record {
             cost: reported_cost(checkpoint),
             meter: Meter::of(checkpoint),
             session_id: field(checkpoint, "session_id").map(str::to_string),
-            session,
+            finishing,
+            opener,
             finish_step,
             finish: finish_step.then(|| said::finished(checkpoint, &event.recorded_at)),
             turned: seat_turn.then(|| Turned::of(checkpoint)),
@@ -215,9 +216,45 @@ impl Seats {
         let open = self.requests[request].open.as_deref() == record.attempt.as_deref();
         let member = record.member.clone();
         let at = self.place(request, record.attempt.as_deref(), member.clone());
-        let effect_id = self.requests[request].effect_id.clone();
-        let running = self.running.entry((effect_id, member)).or_default();
-        self.rows[at].checkpointed(record, open, running);
+        self.note_session_row(request, &record, &member, at);
+        let spent = record.cost.map(|cost| {
+            let effect_id = self.requests[request].effect_id.clone();
+            let total = self.spent.entry((effect_id, member)).or_insert(0.0);
+            *total += cost;
+            *total
+        });
+        let meter = self.rows[at].checkpointed(record, open, spent);
+        if meter.metered() && self.last_turn.get(&at) != Some(&meter) {
+            self.rows[at].metered(&meter);
+            self.last_turn.insert(at, meter);
+        }
+    }
+
+    /// Record `at` in `session_rows` for a named attempt's opener or finishing
+    /// checkpoint, clearing `session` off earlier openings on a finishing
+    /// checkpoint in `O(log n)` rather than scanning every accumulated row.
+    fn note_session_row(&mut self, request: usize, record: &Record, member: &Member, at: usize) {
+        let Some(attempt_id) = record
+            .attempt
+            .as_ref()
+            .filter(|_| record.finishing || record.opener)
+        else {
+            return;
+        };
+        let key = (
+            self.requests[request].effect_id.clone(),
+            attempt_id.clone(),
+            member.clone(),
+        );
+        let rows = self.session_rows.entry(key).or_default();
+        if record.finishing {
+            for index in std::mem::take(rows) {
+                if index != at {
+                    self.rows[index].session = None;
+                }
+            }
+        }
+        rows.insert(at);
     }
 
     /// A terminal of the attempt in flight, read only for that attempt: a
@@ -243,7 +280,7 @@ impl SeatRow {
     /// One checkpoint's dated facts: what it last stated stands, its first
     /// and last stamped, its turn's number, its item and cost counted, its
     /// meter kept once, and its step, member and model listed.
-    fn checkpointed(&mut self, record: Record, open: bool, running: &mut Running) {
+    fn checkpointed(&mut self, record: Record, open: bool, spent: Option<f64>) -> Meter {
         let seq = record.seq;
         self.listed.noted(
             seq,
@@ -262,44 +299,57 @@ impl SeatRow {
             seq,
             at: record.at.clone(),
         });
-        if matches!(record.step.as_deref(), Some("seat-turn" | "turn-completed")) {
+        if is_turn_step(record.step.as_deref()) {
             if let Some(turn) = record.turn {
                 self.turns = Some(self.turns.map_or(turn, |turns| turns.max(turn)));
             }
         }
         count_item(&mut self.items, record.step.as_deref());
-        if let Some(cost) = record.cost {
-            let spent = running.spent.unwrap_or(0.0) + cost;
-            running.spent = Some(spent);
+        if let Some(spent) = spent {
             self.spent = Some((seq, spent));
         }
-        if record.session {
+        if record.finishing {
             self.session = Some((
                 seq,
-                Session {
+                Box::new(Session {
                     meter: record.meter.clone(),
                     cost: record.cost,
                     id: record.session_id,
-                },
+                }),
             ));
+        } else if record.opener {
+            match &mut self.session {
+                Some((existing_seq, existing)) => {
+                    *existing_seq = seq;
+                    if record.session_id.is_some() {
+                        existing.id = record.session_id;
+                    }
+                }
+                None => {
+                    self.session = Some((
+                        seq,
+                        Box::new(Session {
+                            meter: record.meter.clone(),
+                            cost: record.cost,
+                            id: record.session_id,
+                        }),
+                    ));
+                }
+            }
         } else if record.finish_step && self.member != Member::Seat {
             self.finish = record.finish.map(|finish| (seq, finish));
         } else if record.step.as_deref() == Some("seat-turn") {
             self.turn = record.turned.map(|turn| (seq, turn));
         }
         self.last = Some(Stamp { seq, at: record.at });
-        self.metered(record.meter, running);
+        record.meter
     }
 
-    /// One checkpoint's meter, each message once: a turn whose tokens are
-    /// its participant's last metered turn's is that message again
-    /// (`meter::once`).
-    fn metered(&mut self, meter: Meter, running: &mut Running) {
-        if !meter.metered() || running.last_turn.as_ref() == Some(&meter) {
-            return;
-        }
+    /// Accumulate a deduplicated metered turn onto this attempt row.
+    fn metered(&mut self, meter: &Meter) {
         let metered = self.metered.take();
-        self.metered = Some(metered.map_or_else(|| meter.clone(), |metered| metered.and(&meter)));
-        running.last_turn = Some(meter);
+        self.metered = Some(Box::new(
+            metered.map_or_else(|| meter.clone(), |metered| metered.and(meter)),
+        ));
     }
 }

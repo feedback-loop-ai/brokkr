@@ -46,13 +46,33 @@ pub struct Site {
     /// 0089 ruling 9).
     pub metered: Vec<Checkpoint>,
     /// Whether any checkpoint is a metered turn: one of
-    /// [`Metering::of`]'s two inputs, carried so a later checkpoint costs
+    /// [`Metering::of`]'s inputs, carried so a later checkpoint costs
     /// the site one flag and not its history.
     turns: bool,
+    /// Sum of `cache_write_tokens` across non-repeated metered turns.
+    turn_cache_write: Option<u64>,
+    /// Sum of `cache_write_5m_tokens` across non-repeated metered turns.
+    turn_cache_write_5m: Option<u64>,
+    /// Sum of `cache_write_1h_tokens` across non-repeated metered turns.
+    turn_cache_write_1h: Option<u64>,
     /// The last finishing session record of the site's own checkpoints
     /// whose participant flag still stands, as main's `settle` finds it:
     /// [`Metering::of`]'s other input, carried as its meter.
     session: Option<Meter>,
+}
+
+impl Site {
+    fn decide_metering(&self) -> Metering {
+        let settles = self.session.as_ref().is_some_and(|meter| meter.settles);
+        let settles_tiers = settles
+            && meter::settles_cache_tiers(
+                self.turn_cache_write,
+                self.turn_cache_write_5m,
+                self.turn_cache_write_1h,
+                self.session.as_ref().and_then(Meter::usage),
+            );
+        Metering::decide(self.turns, settles, settles_tiers)
+    }
 }
 
 /// The sites a run's starts have opened so far: each provenance entry
@@ -63,7 +83,7 @@ pub struct Site {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SiteMap {
     next: u64,
-    at: BTreeMap<(String, Option<String>), u64>,
+    at: BTreeMap<String, BTreeMap<Option<String>, u64>>,
 }
 
 /// One provenance entry that opens a site: its member and provider.
@@ -73,6 +93,13 @@ pub(crate) struct SiteEntry<'a> {
 }
 
 impl SiteMap {
+    /// Detach every earlier site of `attempt` when a new `EffectStarted`
+    /// opens a fresh generation, so a providerless reopen does not leak
+    /// checkpoints onto an earlier sited opening (decision 0071 rulings 5, 7).
+    pub(crate) fn detach(&mut self, attempt: &str) {
+        self.at.remove(attempt);
+    }
+
     /// The sites `attempt`'s provenance opens, each naming a provider, and
     /// the key it now names.
     pub(crate) fn note<'a>(&mut self, attempt: &str, payload: &'a Value) -> Vec<SiteEntry<'a>> {
@@ -86,7 +113,9 @@ impl SiteMap {
             let id = self.next;
             self.next += 1;
             self.at
-                .insert((attempt.to_string(), member.map(str::to_string)), id);
+                .entry(attempt.to_string())
+                .or_default()
+                .insert(member.map(str::to_string), id);
             opened.push(SiteEntry { member, provider });
         }
         opened
@@ -96,7 +125,8 @@ impl SiteMap {
     /// its start opened last, or none where no start named it a provider.
     pub(crate) fn id(&self, attempt: &str, member: Option<&str>) -> Option<u64> {
         self.at
-            .get(&(attempt.to_string(), member.map(str::to_string)))
+            .get(attempt)?
+            .get(&member.map(str::to_string))
             .copied()
     }
 }
@@ -190,14 +220,20 @@ impl Siting {
             self.phase = entered_phase(event).map(str::to_string);
             return;
         }
-        let (Some(at), Some(attempt)) = (
-            parse_millis(&event.recorded_at),
-            field(&event.payload, "attempt_id"),
-        ) else {
+        let Some(attempt) = field(&event.payload, "attempt_id") else {
             return;
         };
+        if event.event_type == EventType::EffectStarted {
+            self.opened.detach(attempt);
+            if let Some(at) = parse_millis(&event.recorded_at) {
+                self.started(at, event.seq, attempt, &event.payload);
+            }
+            return;
+        }
+        if parse_millis(&event.recorded_at).is_none() {
+            return;
+        }
         match event.event_type {
-            EventType::EffectStarted => self.started(at, event.seq, attempt, &event.payload),
             EventType::EffectCheckpointed => {
                 self.recorded(attempt, event.payload.get("checkpoint"), checkpoint)
             }
@@ -223,6 +259,9 @@ impl Siting {
                 metering: Metering::Session,
                 metered: Vec::new(),
                 turns: false,
+                turn_cache_write: None,
+                turn_cache_write_5m: None,
+                turn_cache_write_1h: None,
                 session: None,
             });
         }
@@ -234,20 +273,25 @@ impl Siting {
     fn recorded(&mut self, attempt: &str, record: Option<&Value>, checkpoint: Option<&Checkpoint>) {
         let Some(record) = record else { return };
         let member = field(record, "member");
-        let Some(at) = self.opened.id(attempt, member) else {
-            return;
-        };
+        let at = self.opened.id(attempt, member);
         if checkpoint.is_some_and(|checkpoint| checkpoint.session) {
             let participant = (attempt.to_string(), member.map(str::to_string));
-            if let Some(previous) = self.sessions.insert(participant, at as usize) {
-                if previous != at as usize {
+            let previous = match at {
+                Some(id) => self.sessions.insert(participant, id as usize),
+                None => self.sessions.remove(&participant),
+            };
+            if let Some(previous) = previous {
+                if Some(previous as u64) != at {
                     let earlier = &mut self.sites[previous];
                     earlier.session = None;
-                    earlier.metering = Metering::decide(earlier.turns, false);
+                    earlier.metering = Metering::decide(earlier.turns, false, false);
                     self.cleared = Some(previous);
                 }
             }
         }
+        let Some(at) = at else {
+            return;
+        };
         let site = &mut self.sites[at as usize];
         if let Some(model) = field(record, "model") {
             site.model = Some(model.to_string());
@@ -257,14 +301,20 @@ impl Siting {
         };
         if checkpoint.meter.metered() {
             site.turns = true;
+            if let Some(usage) = checkpoint
+                .meter
+                .usage()
+                .filter(|_| checkpoint.repeat != Some(true))
+            {
+                crate::seat::add_token(&mut site.turn_cache_write, usage.cache_write_tokens);
+                crate::seat::add_token(&mut site.turn_cache_write_5m, usage.cache_write_5m_tokens);
+                crate::seat::add_token(&mut site.turn_cache_write_1h, usage.cache_write_1h_tokens);
+            }
         }
         if checkpoint.session {
             site.session = Some(checkpoint.meter.clone());
         }
-        site.metering = Metering::decide(
-            site.turns,
-            site.session.as_ref().is_some_and(|meter| meter.settles),
-        );
+        site.metering = site.decide_metering();
         if self.keeping {
             site.metered.push(checkpoint.clone());
         }
@@ -274,11 +324,11 @@ impl Siting {
     /// its metering rule decided over them: the whole-run projection.
     fn settled(mut self) -> Vec<Site> {
         for site in &mut self.sites {
-            let meters = site
-                .metered
-                .iter_mut()
-                .map(|checkpoint| &mut checkpoint.meter);
-            meter::once(meters);
+            for checkpoint in &mut site.metered {
+                if checkpoint.repeat == Some(true) {
+                    checkpoint.meter.clear_usage();
+                }
+            }
             site.metering = Metering::of(
                 site.metered.iter().map(|checkpoint| &checkpoint.meter),
                 site.session.as_ref(),
