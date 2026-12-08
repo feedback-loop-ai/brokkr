@@ -61,7 +61,7 @@ fn the_shipped_realm_grants_the_researcher_read_only_web_and_names_every_native_
          [researcher] only through dialect 'claude-native-search'; the adapter-level plan of a \
          seat of office 'researcher' that wants it is admitted with it ON; for a seat that \
          does not hold it, the adapter-level plan above switches it off",
-        "no live denial or enablement of WebSearch has been measured",
+        "live tool-catalog exclusion measured — WebSearch absent from system/init.tools",
         "ok       capabilities brokkr native dsh 'web-fetch': granted to offices \
          [researcher] only through dialect 'dsh-native-fetch'; the adapter-level plan of a \
          seat of office 'researcher' that wants it is admitted with it ON; for a seat that \

@@ -72,10 +72,30 @@ Changes merged since v0.17.0 that the next release's notes carry.
   (`not applicable` with `none` → `work-site`). `brokkr driver claude`
   enforces fail-closed sealed standing-to-hands and MCP isolation binding
   (mirroring decision 0075 R6) before any rejoin, proved end-to-end by hermetic
-  `Engine` + `ClaudeDriver` reforge tests. Both `boxed-workspace` and
-  `work-site` are declared in `adapters/claude.json` and `brokkr init` at
-  `status: "unmeasured"` until live 4-axis host qualification is captured on
-  the installed Claude CLI.
+  `Engine` + `ClaudeDriver` reforge tests. `brokkr init`
+  (`crates/brokkr-cli/src/init/adapters.rs`) continues to scaffold both
+  `boxed-workspace` (`boundaries: ["namespace", "seatbelt", "container"]`) and
+  `work-site` (`boundaries: ["not applicable"]`) at `status: "unmeasured"`
+  with unknown identity until the operator qualifies their installed Claude
+  CLI, while the shipped `adapters/claude.json` promotes both shapes on Linux
+  at `2.1.336` (below).
+
+- **Claude Code `2.1.336` session resumption qualified on Linux** (#226):
+  `adapters/claude.json` qualifies `resume.boxed-workspace` on Linux
+  `namespace` for Claude Code `2.1.336`. The declaration omits `container`
+  (built per decision 0142) and macOS `seatbelt`. The engine refuses boxed
+  `seatbelt` runs with `EngineError::UnbuiltBoundary` before launch.
+  A fresh, unoffered visit that reaches the driver on an omitted boundary
+  retains no root and launches cold with no offer or `resume_refusal`.
+  The same version qualifies `resume.work-site` (`not applicable`,
+  `hands: "none"`). Both shapes have matching `mcp.shapes` resume rows
+  backed by the 4-axis live qualification record in
+  `docs/evidence/adapters/claude-resume-2-1-336.md`. The `brokkr init`
+  scaffolds keep both shapes `unmeasured`.
+  The driver declines an offered kept root and launches cold with
+  `resume_refusal: "restrictions-unavailable"` on an omitted boundary or when a
+  restriction prerequisite is missing, such as the MCP isolation row on a
+  supported `namespace` standing.
 
 ## Changed
 

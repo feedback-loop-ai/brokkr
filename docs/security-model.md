@@ -216,7 +216,9 @@ nonempty restriction refuses a `requires` and drops a `wants` with the
 power off. Codex's OFF was measured live on codex-cli 0.154.0's cold
 `codex exec`. DSH composes its native web tools ON or OFF through the
 two `tool-web` keys measured on 0.2.1-rc.2 with the backend rows enabled.
-Claude's evidence covers composition.
+Claude's 2.1.336 Linux evidence covers live tool-catalog exclusion on cold
+and resumed seats; ON beside the hands tool and runtime tool-execution
+denial remain unmeasured.
 [Status page notes](status.md#notes-on-native-powers). `brokkr doctor`
 says per realm what is granted and which native powers are switched off.
 
