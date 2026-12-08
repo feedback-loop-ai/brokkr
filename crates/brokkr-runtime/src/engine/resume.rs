@@ -513,7 +513,7 @@ pub(super) fn eligible_offer(
     // A Qoder seat is offered neither: `SeatKinds::rejoins` closed the
     // declared root above, and this road stays closed to it whatever its
     // adapter declares (the controller's Y1).
-    if !key.is_single() || !context.kinds.rejoins_by_legacy() {
+    if !key.is_single() || !context.kinds.rejoins_by_legacy(context.standing) {
         return None;
     }
     legacy_offer(events, &seat_effects, &legacy).map(|provider_id| ResumeTarget {

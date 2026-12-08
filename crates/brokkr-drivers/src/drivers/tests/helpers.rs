@@ -136,23 +136,27 @@ pub(crate) fn resume_input_standing(
     hands: &str,
     workdir: &str,
 ) -> Value {
-    let evidence = json!({"interface": "i", "restrictions": "r", "root": "o", "accounting": "a"});
-    let entry = json!({
-        "status": "supported",
-        "identity": {"version": version, "applies_to": version},
-        "classes": ["work"],
-        "boundaries": [boundary],
-        "hands": hands,
-        "evidence": evidence,
-        "limitations": [],
-        "reason": null,
-    });
+    let entry = supported_resume_shape(version, &[boundary], hands);
     json!({
         "workdir": workdir,
         "role_path": "/dev/null",
         "boundary": boundary,
         "hands": hands,
         "resume_context": {"originating_harness_version": version, "assessment": {shape: entry}},
+    })
+}
+
+pub(crate) fn supported_resume_shape(version: &str, boundaries: &[&str], hands: &str) -> Value {
+    let evidence = json!({"interface": "i", "restrictions": "r", "root": "o", "accounting": "a"});
+    json!({
+        "status": "supported",
+        "identity": {"version": version, "applies_to": version},
+        "classes": ["work"],
+        "boundaries": boundaries,
+        "hands": hands,
+        "evidence": evidence,
+        "limitations": [],
+        "reason": null,
     })
 }
 

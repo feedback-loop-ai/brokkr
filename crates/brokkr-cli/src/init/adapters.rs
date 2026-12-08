@@ -519,7 +519,7 @@ const CODEX: &str = r#"{
           "web_search"
         ],
         "on": {
-          "default": "codex-cli 0.154.0 cold `codex exec` has server-side web search ON with no flag: the default run of the 2026-09-21 controller measurement issued a web_search item and answered with a cited version. No explicit ON value is declared because none was measured."
+          "default": "codex-cli 0.154.0 cold and 0.166.0/0.174.0 cold and resumed `codex exec` have server-side web search ON with no flag: the 2026-09-21 cold probe and 2026-12-08 cold+resume controls each issued a web_search item without `-c web_search=\"disabled\"`. No explicit ON value is declared because none was measured."
         },
         "off": {
           "argv": [
@@ -531,15 +531,13 @@ const CODEX: &str = r#"{
           "unsupported": "no native transport for a restriction on codex's server-side search has been established; the measurement covers only the key's \"disabled\" value"
         },
         "evidence": {
-          "source": ".forge/tasks/controller-codex-web-search-switch-2026-09-21.json",
-          "scope": "codex-cli 0.154.0, cold `codex exec` only: with `-c web_search=\"disabled\"` the model answered NO SEARCH TOOL; without it the tool ran",
+          "source": "docs/evidence/adapters/codex-resume-0-166.md",
+          "scope": "codex-cli 0.154.0 cold OFF/ON (.forge/tasks/controller-codex-web-search-switch-2026-09-21.json) and 0.166.0/0.174.0 (Linux, 2026-12-08): cold default ON issued 1 web_search item, resumed with `-c web_search=\"disabled\"` issued 0, resumed without override issued 1, and engine work-site cold+warm runs with `-c web_search=\"disabled\"` recorded web_search_avail: no",
           "limitations": [
-            "whether the OFF switch holds on a RESUMED codex session is unmeasured; the engine composes the pair on the `exec resume` argv too, and the live check is owed to the controller",
-            "whether a resumed session that holds web-search has it ON is unmeasured",
             "values of web_search other than \"disabled\" were not measured, and the interactive CLI's --search flag was not exercised under `codex exec`",
-            "codex-cli versions other than 0.154.0 were not measured",
+            "codex-cli versions other than 0.154.0 (cold), 0.166.0, and 0.174.0 were not measured",
             "this is one native capability that was measured, not an exhaustive inventory of what codex can reach on its own; profile and config.toml precedence over the -c override is unmeasured",
-            "the hands fragment adds mcp_servers.brokkr and does not establish that an ambient MCP server in the operator's codex configuration is excluded"
+            "ambient MCP exclusion is a separate MCP isolation fact measured under `mcp.shapes`, not established by the hands fragment alone"
           ]
         },
         "authored": {
