@@ -11699,7 +11699,7 @@ fn the_guide_sample_shows_the_producer_s_measured_fixture_output() {
     .expect("the provider-adapters guide");
     let line = guide
         .lines()
-        .find(|line| line.starts_with("ok       dsh:"))
+        .find(|line| line.starts_with("warn     dsh:"))
         .expect("the guide shows a dsh doctor line");
     assert!(
         line.contains(&format!("composite {}", observed.canonical)),

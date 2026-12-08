@@ -174,7 +174,10 @@ fn only_a_binary_not_found_carries_the_hint_and_the_spawn_failure() {
 #[test]
 fn an_answered_probe_is_the_providers_version_and_available() {
     let serves = serves(&lanetally());
-    let expected = format!("ok       lanetally: lanetally 0.3 · {serves}");
+    let expected = format!(
+        "warn     lanetally: lanetally 0.3 · {serves} · observed '0.3' cannot be compared: \
+         2 measured versions in the record are not version numbers"
+    );
     let answered = reported(|_| Probed::Answered("lanetally 0.3".into()).into());
     assert_eq!(answered, (expected, Presence::Available));
 }

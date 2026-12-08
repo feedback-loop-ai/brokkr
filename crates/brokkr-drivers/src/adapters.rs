@@ -841,16 +841,7 @@ fn recordable_session_id(id: &str) -> bool {
         && characters.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// A harness version as v5 records it: 1–80 ASCII characters,
-/// alphanumeric first, then alphanumerics, dots, underscores, plus and
-/// hyphen. A version string that does not fit is not recorded, which
-/// disables resume rather than recording a version nobody can compare.
-fn recordable_version(version: &str) -> bool {
-    let mut characters = version.chars();
-    matches!(characters.next(), Some(first) if first.is_ascii_alphanumeric())
-        && version.len() <= 80
-        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-}
+pub(super) use crate::adapter_data::{parse_observed_version, recordable_version};
 
 /// One invocation's launch plan, settled before the child spawns: the
 /// argv, the root this launch intends to rejoin (`None` is a fresh
@@ -1203,38 +1194,6 @@ impl LaunchHold {
 /// before this ruling.
 fn observed_version(command: &[String]) -> Option<String> {
     spawn::observed_version_in(command, "", &[])
-}
-
-/// Strictly decode `stdout` from a harness's `--version` probe and pick the
-/// first token of the first non-empty line that begins with an ASCII digit and
-/// fits [`recordable_version`]. Shared by every driver that observes its
-/// harness's version (decision 0071 ruling 5).
-pub(super) fn parse_observed_version(stdout: &[u8]) -> Option<String> {
-    // Strictly decoded: output that is not valid UTF-8 is unreadable, and
-    // an unreadable answer observes no version even where the bytes also
-    // carry one (tasks 5302–5306). A lossy read would substitute and
-    // qualify the matching number beside the garbage.
-    let text = std::str::from_utf8(stdout).ok()?;
-    // The version token, not the banner around it. The installed CLIs put
-    // the number in a different place on the line, and the shapes are
-    // measured rather than guessed:
-    //
-    //   codex  --version  →  "codex-cli 0.153.4"
-    //   claude --version  →  "2.1.266 (Claude Code)"
-    //   dsh    --version  →  "0.1.2-rc.1"
-    //   agy    --version  →  "1.5.14"
-    //
-    // So the rule is the first token of the first non-empty line that
-    // BEGINS WITH A DIGIT and fits the record's own grammar. That skips
-    // a product name and stops before a parenthesised suffix, and a line
-    // with no such token is read as no version at all — which disables
-    // resume with `unverified-harness` rather than recording a banner.
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?
-        .split_whitespace()
-        .find(|token| token.starts_with(|c: char| c.is_ascii_digit()) && recordable_version(token))
-        .map(str::to_string)
 }
 
 /// What this invocation observed about its own harness, and whether

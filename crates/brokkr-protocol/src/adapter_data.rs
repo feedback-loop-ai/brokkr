@@ -18,6 +18,7 @@ mod route;
 mod route_credential;
 mod serving_shape;
 pub(crate) mod transcript_kind;
+mod version;
 
 pub use capability_calls::{Format, Observation, Tool, OBSERVATION_KEY};
 pub use cold_command::ColdCommand;
@@ -36,6 +37,10 @@ pub use route_credential::{
 };
 pub use serving_shape::ServingShape;
 pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
+pub use version::{
+    compare_harness_version, parse_observed_version, recordable_version, ObservedVersionReader,
+    VersionCompatibility,
+};
 
 use crate::native_controls::SealedBoundary;
 
