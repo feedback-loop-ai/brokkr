@@ -593,3 +593,191 @@ fn codex_rejoin_refusal_variants_map_exhaustively_to_rebuild_refusal() {
         assert_eq!(RebuildRefusal::from(refusal), rebuild);
     }
 }
+
+#[test]
+fn boxed_layout_requires_namespace_required_hands_and_a_nonempty_fragment() {
+    let layout = BoxedHandsLayout {
+        stands: Some(SealedBoundary::Namespace),
+        hands_intent: HandsIntent::Required,
+        has_boxed_hands: true,
+        hands_len: 8,
+        extra_len: 11,
+        boundary_len: 1,
+        mcp_len: 1,
+    };
+    assert_eq!(layout.range(), Some(1..9));
+    for rejected in [
+        BoxedHandsLayout {
+            stands: None,
+            ..layout
+        },
+        BoxedHandsLayout {
+            hands_intent: HandsIntent::None,
+            ..layout
+        },
+        BoxedHandsLayout {
+            has_boxed_hands: false,
+            ..layout
+        },
+        BoxedHandsLayout {
+            hands_len: 0,
+            ..layout
+        },
+    ] {
+        assert_eq!(rejected.range(), None, "{rejected:?}");
+    }
+}
+
+#[test]
+fn cold_boxed_launch_probes_only_verified_hands() {
+    let (_dir, bin, probe_log) = probe_site();
+    let workdir = "/work";
+    let (extra, input) = sealed_boxed_input(
+        workdir,
+        &[],
+        &codex_hands_template(),
+        SealedBoundary::Namespace,
+        true,
+    );
+    let composed = Composed {
+        extra,
+        managed: Vec::new(),
+    };
+    let mut unverified = input.clone();
+    unverified.as_object_mut().unwrap().remove("launch_record");
+
+    for (input, observed, probes) in [(&unverified, None, 0), (&input, Some(VERSION), 1)] {
+        let edge = mcp::Edge::new(input);
+        let isolated = mcp::isolated("codex", &edge, &composed.extra, false).unwrap();
+        let launch = plan(PlanInput {
+            bin: &bin,
+            isolated: &isolated,
+            edge: &edge,
+            composed: &composed,
+            workdir,
+            session: None,
+            input,
+        });
+        assert_eq!(launch.rejoining, None);
+        assert_eq!(launch.refusal, None);
+        assert_eq!(launch.harness_version.as_deref(), observed);
+        assert_eq!(probe_count(&probe_log), probes);
+    }
+}
+
+#[test]
+fn boxed_hands_verification_rejects_missing_or_inconsistent_records() {
+    let hands = codex_hands_template();
+    let (extra, input) = sealed_boxed_input(
+        "/work",
+        &["--model", "gpt-6.2-sol"],
+        &hands,
+        SealedBoundary::Namespace,
+        true,
+    );
+    let edge = mcp::Edge::new(&input);
+    let expected = Err(CodexRejoinRefusal::RestrictionsUnavailable);
+    for (field, replacement) in [
+        ("native_controls", None),
+        ("native_controls", Some(json!(null))),
+        ("launch_record", None),
+        ("launch_record", Some(json!({}))),
+        (
+            "launch_arguments",
+            Some(json!({"authored": [], "managed": hands})),
+        ),
+    ] {
+        let mut bad = input.clone();
+        let fields = bad.as_object_mut().unwrap();
+        match replacement {
+            Some(value) => {
+                fields.insert(field.into(), value);
+            }
+            None => {
+                fields.remove(field);
+            }
+        }
+        assert_eq!(
+            verify_boxed_namespace_hands(&bad, &edge, &extra),
+            expected,
+            "{field}"
+        );
+    }
+
+    let mut different_argv = extra.clone();
+    different_argv[1] = "different-model".into();
+    assert_eq!(
+        verify_boxed_namespace_hands(&input, &edge, &different_argv),
+        expected
+    );
+
+    let mut overlapping = input.clone();
+    overlapping["launch_arguments"] = json!({"authored": extra[..3], "managed": extra[3..]});
+    assert_eq!(
+        verify_boxed_namespace_hands(&overlapping, &edge, &extra),
+        expected
+    );
+
+    let mut wrong_origin = input.clone();
+    let mut record = LaunchRecord::decode(input.get("launch_record")).unwrap();
+    record.segments[1].origin = Origin::Local;
+    wrong_origin["launch_record"] = record.value();
+    assert_eq!(
+        verify_boxed_namespace_hands(&wrong_origin, &edge, &extra),
+        expected
+    );
+}
+
+#[test]
+fn only_hands_segments_can_cover_the_expected_slice() {
+    let segments = [
+        Segment::new(Origin::Template, &strings(&["--model", "gpt-6.2-sol"])),
+        Segment::new(Origin::Hands, &strings(&["--sandbox", "read-only"])),
+        Segment::new(Origin::Local, &strings(&["--disable", "plugins"])),
+    ];
+    for (range, matches) in [(2..4, true), (1..4, false), (2..3, false), (2..5, false)] {
+        assert_eq!(
+            hands_segment_matches(&segments, &range),
+            matches,
+            "{range:?}"
+        );
+    }
+}
+
+#[test]
+fn boxed_rejoin_refuses_malformed_hands_and_trailing_flags() {
+    let hands = codex_hands_template();
+    let bound = Bound {
+        workdir: "/work",
+        store: Some(STORE),
+    };
+    let build = |before: &[&str], hands: &[String], after: &[&str]| {
+        let extra = [strings(before), hands.to_vec(), strings(after)].concat();
+        let range = before.len()..before.len() + hands.len();
+        codex_rejoin_boxed("codex", &extra, range, bound, &[], THREAD)
+    };
+    assert_eq!(
+        build(&[], &hands[2..], &[]),
+        Err(CodexRejoinRefusal::SandboxUnavailable)
+    );
+    for (index, replacement, refusal) in [
+        (1, "unknown", CodexRejoinRefusal::UnsupportedSandbox),
+        (2, "--config", CodexRejoinRefusal::IncompatibleArgv),
+        (3, BOXED_HANDS_KEYS[0], CodexRejoinRefusal::IncompatibleArgv),
+        (3, "unlisted=value", CodexRejoinRefusal::IncompatibleArgv),
+    ] {
+        let mut malformed = hands.clone();
+        malformed[index] = replacement.into();
+        assert_eq!(build(&[], &malformed, &[]), Err(refusal), "{replacement}");
+    }
+    for (before, after) in [
+        (&["--effort", "low"][..], &["--effort", "high"][..]),
+        (&[][..], &["--search"][..]),
+    ] {
+        assert_eq!(
+            build(before, &hands, after),
+            Err(CodexRejoinRefusal::IncompatibleArgv),
+            "{before:?}, {after:?}"
+        );
+    }
+}

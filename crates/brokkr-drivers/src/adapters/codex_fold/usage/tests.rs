@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::{CodexUsageBaseline, CodexUsageCounts, TokenCountPayload};
+use super::{
+    read_bounded_bytes, read_rollout_baseline, CodexUsageBaseline, CodexUsageCounts,
+    StrictRolloutCounts, TokenCountPayload,
+};
 use crate::adapters::codex_fold::{
     fold_codex_row, fold_codex_row_with, CodexFoldState, ResumedThread,
 };
@@ -870,4 +873,102 @@ fn snapshot_rejects_positional_arrays_and_duplicate_envelopes() {
     assert!(error
         .to_string()
         .starts_with("invalid type: sequence, expected a JSON object with a unique `info` field"));
+}
+
+#[test]
+fn snapshot_matches_only_delimited_jsonl_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = token_count_line(json!({
+        "input_tokens": 100,
+        "cached_input_tokens": 50,
+        "output_tokens": 20
+    }));
+    for name in [
+        format!("rollout-{THREAD}.jsonl"),
+        format!("rollout-{THREAD}.txt"),
+        format!("rollout-a{THREAD}.jsonl"),
+        format!("rollout-{THREAD}b.jsonl"),
+    ] {
+        write_rollout(dir.path(), &name, std::slice::from_ref(&line));
+    }
+    assert_eq!(
+        CodexUsageBaseline::snapshot(dir.path(), THREAD),
+        sample_baseline()
+    );
+    assert_eq!(
+        CodexUsageBaseline::snapshot(dir.path(), "../thread"),
+        CodexUsageBaseline::Unusable
+    );
+}
+
+#[test]
+fn bounded_rollout_read_rejects_growth_past_metadata_limit() {
+    for (limit, expected) in [(3, Some(b"abc".to_vec())), (2, None)] {
+        assert_eq!(read_bounded_bytes(&b"abc"[..], limit), expected, "{limit}");
+    }
+}
+
+#[test]
+fn rollout_read_refuses_nonfiles_empty_files_and_blank_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_rollout_baseline(dir.path(), 4096, 10), None);
+
+    let path = write_rollout(dir.path(), "empty.jsonl", &[]);
+    assert_eq!(read_rollout_baseline(&path, 4096, 10), None);
+
+    write_rollout_with_trailing_line(dir.path(), String::new());
+    let path = dir
+        .path()
+        .join("sessions")
+        .join(format!("rollout-{THREAD}.jsonl"));
+    assert_eq!(read_rollout_baseline(&path, 4096, 10), None);
+}
+
+#[test]
+fn strict_rollout_counts_require_input_and_output() {
+    for (field, raw) in [
+        (
+            "input_tokens",
+            r#"{"cached_input_tokens":2,"output_tokens":3}"#,
+        ),
+        (
+            "output_tokens",
+            r#"{"input_tokens":5,"cached_input_tokens":2}"#,
+        ),
+    ] {
+        let error = serde_json::from_str::<StrictRolloutCounts>(raw)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("missing field `{field}` at line 1 column {}", raw.len())
+        );
+    }
+}
+
+#[test]
+fn snapshot_keeps_cache_writes_and_ignores_unknown_usage_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let totals = json!({
+        "input_tokens": 100,
+        "cached_input_tokens": 50,
+        "cache_write_input_tokens": 12,
+        "output_tokens": 20,
+        "future_counter": {"total": 42}
+    });
+    write_rollout(
+        dir.path(),
+        &format!("rollout-{THREAD}.jsonl"),
+        &[token_count_line(totals)],
+    );
+    assert_eq!(
+        CodexUsageBaseline::snapshot(dir.path(), THREAD),
+        CodexUsageBaseline::Ready(CodexUsageCounts {
+            input_tokens: 100,
+            cached_input_tokens: 50,
+            cache_write_input_tokens: 12,
+            output_tokens: 20,
+            reasoning_output_tokens: 0,
+        })
+    );
 }

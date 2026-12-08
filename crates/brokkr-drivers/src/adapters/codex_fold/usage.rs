@@ -219,9 +219,10 @@ fn locate_unique_rollout(
 }
 
 fn matches_rollout_name(path: &Path, ident: &Ident) -> bool {
+    // The walk filters extensions, as pinned by snapshot_matches_only_delimited_jsonl_names.
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".jsonl") && ident.names_rollout(name))
+        .is_some_and(|name| ident.names_rollout(name))
 }
 
 fn read_rollout_baseline(
@@ -238,13 +239,7 @@ fn read_rollout_baseline(
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
     }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
+    let buf = read_bounded_bytes(file, max_bytes)?;
     let text = std::str::from_utf8(&buf).ok()?;
     if text.is_empty() {
         return None;
@@ -269,6 +264,18 @@ fn read_rollout_baseline(
     let line = last_token_count?;
     let parsed: TokenCountLine = serde_json::from_str(line).ok()?;
     Some(parsed.payload.info.total_token_usage.0)
+}
+
+fn read_bounded_bytes(reader: impl Read, max_bytes: u64) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(buf)
 }
 
 struct RolloutLineProbe {

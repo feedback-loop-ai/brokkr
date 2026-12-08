@@ -68,6 +68,19 @@ fn codex_thread_refusal_since_fails_closed_when_directory_budget_exceeded() {
 }
 
 #[test]
+fn refusal_census_skips_symlinked_rollouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    std::fs::write(&rollout, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&rollout, dir.path().join("alias.jsonl")).unwrap();
+
+    assert_eq!(
+        find_codex_threads_since_with(dir.path(), 0, 4, 10),
+        Some(vec![rollout])
+    );
+}
+
+#[test]
 fn unreadable_jsonl_entry_fails_closed_on_refusal_census_and_thread_lookup() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::adapter_data::{sealed_servers, CodexRejoinStanding, TranscriptKind};
 use crate::adapters::codex;
-use crate::adapters::resume_gate::{resume_assessment, resume_gate};
+use crate::adapters::resume_gate::{resume_assessment, resume_gate, standing_markers};
 use crate::adapters::{
     mcp, originating_harness_version, qualify, split_codex_sandbox, split_effort, LaunchPlan,
     ResumeGate,
@@ -127,7 +127,6 @@ pub(super) struct PlanInput<'a> {
 /// [`CodexRejoinStanding`] coordinates.
 pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
     let (extra, store) = (p.isolated.argv.as_slice(), codex::store(p.input));
-    let (standing, gate) = standing_gate(p.input, p.isolated);
     let probe = vec![p.bin.to_string(), "--version".to_string()];
     let cold = |refusal: Option<&'static str>, version: Option<String>| LaunchPlan {
         command: codex_cold(p.bin, extra, p.workdir, store, &p.composed.managed),
@@ -141,29 +140,26 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
         confirms_from_locator: true,
         effort: None,
     };
+    let (standing, applies_to) = match standing_gate(p.input, p.isolated) {
+        StandingGate::Enabled {
+            standing,
+            applies_to,
+        } => (standing, applies_to),
+        StandingGate::Disabled(reason) => return cold(p.session.map(|_| reason), None),
+    };
+    let gate = ResumeGate::Enabled { applies_to };
     let Some(session) = p.session else {
-        let cold_gate = match standing {
-            Some(CodexRejoinStanding::BoxedNamespace)
-                if matches!(gate, ResumeGate::Enabled { .. })
-                    && verify_boxed_namespace_hands(p.input, p.edge, &p.composed.extra)
-                        .is_err() =>
-            {
-                ResumeGate::Disabled("restrictions-unavailable")
-            }
-            _ => gate,
-        };
-        let qualification = qualify(&cold_gate, &probe, None);
+        if standing == CodexRejoinStanding::BoxedNamespace
+            && verify_boxed_namespace_hands(p.input, p.edge, &p.composed.extra).is_err()
+        {
+            return cold(None, None);
+        }
+        let qualification = qualify(&gate, &probe, None);
         return cold(None, qualification.observed);
     };
-    if let ResumeGate::Disabled(reason) = &gate {
-        return cold(Some(reason), None);
-    }
     if !plain_thread_id(session) {
         return cold(Some("invalid-session-id"), None);
     }
-    let Some(standing) = standing else {
-        return cold(Some("restrictions-unavailable"), None);
-    };
     let bound = Bound {
         workdir: p.workdir,
         store,
@@ -200,31 +196,36 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
     }
 }
 
+enum StandingGate {
+    Enabled {
+        standing: CodexRejoinStanding,
+        applies_to: String,
+    },
+    Disabled(&'static str),
+}
+
 /// Resolve the Codex standing from `input`'s `(boundary, hands)` markers and
 /// evaluate the shared `resume_gate` and MCP isolation check for that
 /// standing's paired shape alone.
-fn standing_gate(
-    input: &Value,
-    isolated: &mcp::Isolated,
-) -> (Option<CodexRejoinStanding>, ResumeGate) {
+fn standing_gate(input: &Value, isolated: &mcp::Isolated) -> StandingGate {
     if resume_assessment(input).is_none() {
-        return (None, ResumeGate::Disabled("unsupported-resume"));
+        return StandingGate::Disabled("unsupported-resume");
     }
-    let standing = input
-        .get("boundary")
-        .and_then(Value::as_str)
-        .zip(input.get("hands").and_then(Value::as_str))
-        .and_then(|(boundary, hands)| CodexRejoinStanding::lookup(boundary, hands));
-    let Some(standing) = standing else {
-        return (None, ResumeGate::Disabled("restrictions-unavailable"));
+    let Some(standing) = standing_markers(input)
+        .and_then(|(boundary, hands)| CodexRejoinStanding::lookup(boundary, hands))
+    else {
+        return StandingGate::Disabled("restrictions-unavailable");
     };
-    let gate = match resume_gate(input, standing.shape()) {
+    match resume_gate(input, standing.shape()) {
         ResumeGate::Enabled { .. } if !isolated.resumes("codex", standing.shape()) => {
-            ResumeGate::Disabled("restrictions-unavailable")
+            StandingGate::Disabled("restrictions-unavailable")
         }
-        gate => gate,
-    };
-    (Some(standing), gate)
+        ResumeGate::Enabled { applies_to } => StandingGate::Enabled {
+            standing,
+            applies_to,
+        },
+        ResumeGate::Disabled(reason) => StandingGate::Disabled(reason),
+    }
 }
 
 /// Verify that a `BoxedNamespace` launch carries sealed serving inputs, sealed
