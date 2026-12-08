@@ -210,7 +210,7 @@ impl SeatRecordVersion {
     /// The older of two seat-record contract versions, capping admitted
     /// fields at the older contract (while `v9` additionally tightens
     /// integer count decoding on `0.17`+ records over `v1..v8`).
-    pub(crate) fn stricter(self, other: Self) -> Self {
+    fn stricter(self, other: Self) -> Self {
         if (self as u8) <= (other as u8) {
             self
         } else {

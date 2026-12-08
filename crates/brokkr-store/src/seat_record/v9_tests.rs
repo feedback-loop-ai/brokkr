@@ -816,6 +816,69 @@ fn sqlite_append_fence_handles_late_run_started_and_batch_appends() {
     );
 }
 
+#[test]
+fn sqlite_ports_append_envelopes_handles_late_run_started() {
+    use crate::ports::{EventLog, SqlitePorts};
+    use crate::StoreError;
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_core::envelope::EventType;
+
+    let (_dir, backing) = crate::tests::store();
+    let ports = SqlitePorts::new(&backing);
+    let started_v9 = json!({"feature": "feat", "manifest": {"engine": "0.17.0"}});
+    let append_one = |run: &str, seq: u64, kind: EventType, payload: Value, prev: &str| {
+        let ev = sealed_event(run, seq, kind, payload, prev);
+        let hash = ev.event_hash.clone();
+        ports
+            .append_envelopes(run, (seq - 1, prev), &[ev])
+            .map(|()| hash)
+    };
+
+    ports
+        .create_run("ports-late-bad", &json!({"engine": "0.16.0"}))
+        .unwrap();
+    let h1 = append_one(
+        "ports-late-bad",
+        1,
+        EventType::EffectCheckpointed,
+        v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0})),
+        ZERO_HASH,
+    )
+    .unwrap();
+    let refused = append_one(
+        "ports-late-bad",
+        2,
+        EventType::RunStarted,
+        started_v9.clone(),
+        &h1,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, StoreError::SeatRecord(ref e) if e.seq == 1 && e.path == "/output_tokens" && e.contract == CONTRACT_V9)
+    );
+
+    ports
+        .create_run("ports-late-ok", &json!({"engine": "0.16.0"}))
+        .unwrap();
+    let ok1 = append_one(
+        "ports-late-ok",
+        1,
+        EventType::EffectCheckpointed,
+        v9_cp(json!({"step": "seat-turn", "turn": 1, "output_tokens": 5})),
+        ZERO_HASH,
+    )
+    .unwrap();
+    let ok2 = append_one(
+        "ports-late-ok",
+        2,
+        EventType::RunStarted,
+        started_v9.clone(),
+        &ok1,
+    )
+    .unwrap();
+    append_one("ports-late-ok", 3, EventType::RunStarted, started_v9, &ok2).unwrap();
+}
+
 /// When a run has no `run/started` event yet, `chain::fence` judges incoming
 /// records against the intersection of `runs.manifest` and `V1` — matching
 /// `ports::validate_seat_records` and never looser than `export_ndjson`

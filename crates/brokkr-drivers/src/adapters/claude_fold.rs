@@ -27,7 +27,7 @@ use super::row::{CapturedId, FoldInput, Ident, Row};
 use super::step::{Emitted, Step};
 use super::{
     add_usage, effort_in_json, fold_result_meta, model_in_json, EFFORT_NOT_REPORTED,
-    MODEL_NOT_REPORTED, USAGE_FIELDS,
+    MODEL_NOT_REPORTED,
 };
 use crate::transcript::{Locator, Transcript};
 use crate::PreSessionRefusal;
@@ -36,6 +36,15 @@ const REASONING: &str = "reasoning_output_tokens";
 const CACHE_WRITE: &str = "cache_write_tokens";
 const CACHE_WRITE_5M: &str = "cache_write_5m_tokens";
 const CACHE_WRITE_1H: &str = "cache_write_1h_tokens";
+const USAGE_FIELDS: [&str; 7] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
+    "reasoning_output_tokens",
+];
 
 /// Monotonicity state for cumulative `result.total_cost_usd` across queued
 /// `result` rows inside one Claude process.

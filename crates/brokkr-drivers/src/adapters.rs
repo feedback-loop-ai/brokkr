@@ -51,6 +51,7 @@ pub(crate) mod qoder;
 mod reaper_tests;
 pub(crate) mod refusal;
 use refusal::masked_refusal;
+mod result_record;
 pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
@@ -164,31 +165,6 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 /// does not exist (`not applicable`).
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
-
-const USAGE_FIELDS: [&str; 7] = [
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "cache_write_5m_tokens",
-    "cache_write_1h_tokens",
-    "reasoning_output_tokens",
-];
-
-const RESULT_RECORD_FIELDS: [&str; 12] = [
-    "num_turns",
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "cache_write_5m_tokens",
-    "cache_write_1h_tokens",
-    "reasoning_output_tokens",
-    "total_cost_usd",
-    "model_usage",
-    "session_id",
-    "transcript",
-];
 
 /// What an adapter of `kind` honours of the protocol's OPTIONAL vocabulary.
 ///
@@ -4619,7 +4595,7 @@ fn run_seat_with(
     if let Some(result) = seat_result.as_object_mut() {
         result.insert("model".into(), Value::String(served_model));
         result.insert("effort".into(), Value::String(applied_effort));
-        apply_result_record(kind, result, &result_record);
+        result_record::apply(kind, result, &result_record);
     }
     send(Body::Result {
         refusal: None,
@@ -4629,38 +4605,6 @@ fn run_seat_with(
         result: Some(seat_result),
         error: None,
     });
-}
-
-/// Overlay driver-folded accounting onto the seat's result object. Model
-/// harness adapters own [`RESULT_RECORD_FIELDS`] and strip any key absent from
-/// `result_record` so seat-authored JSON cannot forge omitted fields; `Exec`
-/// scripts carry no harness stream fold, so script-authored fields pass through
-/// to the store's `seat-record` validation fence.
-fn apply_result_record(
-    kind: AdapterKind,
-    result: &mut Map<String, Value>,
-    result_record: &Map<String, Value>,
-) {
-    let strip_unreported = match kind {
-        AdapterKind::Exec => false,
-        AdapterKind::Claude
-        | AdapterKind::Lanetally
-        | AdapterKind::Codex
-        | AdapterKind::Dsh
-        | AdapterKind::Qoder
-        | AdapterKind::Agy => true,
-    };
-    for key in RESULT_RECORD_FIELDS {
-        match result_record.get(key) {
-            Some(value) => {
-                result.insert(key.into(), value.clone());
-            }
-            None if strip_unreported => {
-                result.remove(key);
-            }
-            None => {}
-        }
-    }
 }
 
 /// The longest session handle this adapter will hold. Every provider's

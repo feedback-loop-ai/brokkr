@@ -417,6 +417,7 @@ impl EventLog for SqlitePorts<'_> {
                     existing_terminal: |c, id| terminal::any_terminal(c, id),
                     first_started: |c, id| load_first_started(c, id),
                     marked_members: |c, id, attempts| load_marked_members(c, id, attempts),
+                    existing_events: |c, id| read_verified_rows(c, id, None, &StoreError::Chain),
                 },
             )?;
             insert_events(&tx, run_id, envelopes)?;

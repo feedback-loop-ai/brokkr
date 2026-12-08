@@ -225,6 +225,7 @@ pub struct BoundedAppendChecks<Ctx> {
     pub existing_terminal: fn(&mut Ctx, &str) -> Result<Option<Status>, StoreError>,
     pub first_started: fn(&mut Ctx, &str) -> Result<FirstStarted, StoreError>,
     pub marked_members: fn(&mut Ctx, &str, &BTreeSet<&str>) -> Result<MarkedMembers, StoreError>,
+    pub existing_events: fn(&mut Ctx, &str) -> Result<Vec<EventEnvelope>, StoreError>,
 }
 
 /// Validate `envelopes` against `head`, `expected_head`, and bounded storage
@@ -258,8 +259,37 @@ pub fn validate_append_batch_bounded<Ctx>(
     };
     refuse_after_terminal_from(run_id, existing_terminal, envelopes)?;
     validate_started_manifests(run_id, envelopes)?;
-    if seat_record::needs_validation(envelopes) {
-        validate_seat_records_bounded(ctx, run_id, manifest, head.0, envelopes, checks)?;
+    let incoming_started = first_started_in(envelopes);
+    let has_late_started = head.0 > 0 && matches!(incoming_started, FirstStarted::Found(_));
+    let needs_seat = seat_record::needs_validation(envelopes);
+    if !has_late_started && !needs_seat {
+        return Ok(());
+    }
+    let from_existing = if head.0 > 0 {
+        (checks.first_started)(ctx, run_id)?
+    } else {
+        FirstStarted::None
+    };
+    if let (true, FirstStarted::None, FirstStarted::Found(late_engine)) =
+        (has_late_started, &from_existing, &incoming_started)
+    {
+        let existing = (checks.existing_events)(ctx, run_id)?;
+        let started_version = SeatRecordVersion::of_manifest(late_engine.as_deref());
+        seat_record::validate_incoming(&[], &existing, started_version)?;
+    }
+    if needs_seat {
+        let started_engine = match from_existing {
+            FirstStarted::Found(engine) => engine,
+            FirstStarted::None => match incoming_started {
+                FirstStarted::Found(engine) => engine,
+                FirstStarted::None => None,
+            },
+        };
+        let versions = (
+            SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str)),
+            SeatRecordVersion::of_manifest(started_engine.as_deref()),
+        );
+        validate_seat_records_bounded(ctx, run_id, envelopes, versions, checks.marked_members)?;
     }
     Ok(())
 }
@@ -267,33 +297,19 @@ pub fn validate_append_batch_bounded<Ctx>(
 fn validate_seat_records_bounded<Ctx>(
     ctx: &mut Ctx,
     run_id: &str,
-    manifest: &Value,
-    head_seq: u64,
     envelopes: &[EventEnvelope],
-    checks: BoundedAppendChecks<Ctx>,
+    versions: (SeatRecordVersion, SeatRecordVersion),
+    marked_members: fn(&mut Ctx, &str, &BTreeSet<&str>) -> Result<MarkedMembers, StoreError>,
 ) -> Result<(), StoreError> {
-    let from_existing = if head_seq > 0 {
-        (checks.first_started)(ctx, run_id)?
-    } else {
-        FirstStarted::None
-    };
-    let started_engine = match from_existing {
-        FirstStarted::Found(engine) => engine,
-        FirstStarted::None => match first_started_in(envelopes) {
-            FirstStarted::Found(engine) => engine,
-            FirstStarted::None => None,
-        },
-    };
-    let manifest_version =
-        SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str));
-    let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
-    let version = manifest_version.stricter(started_version);
     let attempts = seat_record::settled_attempts(envelopes);
-    let mut marked = if attempts.is_empty() {
+    let marked = if attempts.is_empty() {
         BTreeMap::new()
     } else {
-        (checks.marked_members)(ctx, run_id, &attempts)?
+        marked_members(ctx, run_id, &attempts)?
     };
-    seat_record::validate_incoming_with_marked(&mut marked, envelopes, version)?;
+    for version in versions.0.intersection(versions.1) {
+        let mut marked_pass = marked.clone();
+        seat_record::validate_incoming_with_marked(&mut marked_pass, envelopes, version)?;
+    }
     Ok(())
 }

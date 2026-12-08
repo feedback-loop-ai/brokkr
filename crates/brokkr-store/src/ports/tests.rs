@@ -151,6 +151,7 @@ impl EventLog for MemEventLog {
                     }
                     Ok(marked)
                 },
+                existing_events: |evs, _| Ok(evs.to_vec()),
             },
         )?;
         events.extend(envelopes.iter().cloned());
