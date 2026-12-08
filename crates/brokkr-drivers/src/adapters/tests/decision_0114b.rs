@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::super::agy::tests::{operator_home, turn_row, FLASH, TOOLS_TURN};
+use super::super::agy::tests::{operator_home, tool_row, turn_row, FLASH, TOOLS_TURN};
 use super::super::claude_fold::Source::Claude;
 use super::decision_0114a::{bindings, claude_launch, wire_rows, Driven, Stream};
 use super::*;
@@ -397,6 +397,54 @@ fn bound_word_claude_family() {
     assert_raw_refusals();
 }
 
+const AGY_STRUCTURE: &[&str] = &[
+    "event",
+    "init",
+    "step_update",
+    "result",
+    "model",
+    "step_type",
+    "state",
+    "agent_response",
+    "DONE",
+    "status",
+    "SUCCESS",
+    "response",
+    "usage",
+    "num_turns",
+    "denied_actions",
+    "action",
+    "error",
+    "input_tokens",
+    "output_tokens",
+    "thinking_tokens",
+    "cache_read_tokens",
+    "ACTIVE",
+    "user_input",
+    "tool",
+    "ERROR",
+    "conversation_id",
+    "step_index",
+    "tool_name",
+    "tool_info",
+    "write_file",
+    "run_command",
+    "observation",
+    "format",
+    "call",
+    "named",
+    FLASH,
+    "step",
+    "seat-turn",
+    "turn",
+    "effort",
+    "transcript",
+    "kind",
+    "none",
+    "locator",
+    "home",
+];
+
 #[test]
 fn bound_word_agy_has_exact_seat_rows() {
     let mut env = EnvGuard::lock();
@@ -415,6 +463,24 @@ fn bound_word_agy_has_exact_seat_rows() {
         plain.emitted,
         [
             (Step::SeatTurn, turn_row(1, FLASH)),
+            (
+                Step::SeatTurn,
+                tool_row(
+                    1,
+                    FLASH,
+                    "write_file",
+                    Some("4f62502a-1e76-4994-877a-142a255e0faf:2")
+                )
+            ),
+            (
+                Step::SeatTurn,
+                tool_row(
+                    1,
+                    FLASH,
+                    "run_command",
+                    Some("4f62502a-1e76-4994-877a-142a255e0faf:3")
+                )
+            ),
             (Step::SeatTurn, turn_row(2, FLASH)),
             (
                 Step::Transcript,
@@ -430,46 +496,7 @@ fn bound_word_agy_has_exact_seat_rows() {
             "input_tokens":18037,"output_tokens":81,"cache_read_tokens":6851})
         )
     );
-    let structure = &[
-        // agy's event tags, fields and structural words. Bind refusal-only
-        // words here too, against the recorded successful turn.
-        "event",
-        "init",
-        "step_update",
-        "result",
-        "model",
-        "step_type",
-        "state",
-        "agent_response",
-        "DONE",
-        "status",
-        "SUCCESS",
-        "response",
-        "usage",
-        "num_turns",
-        "denied_actions",
-        "action",
-        "error",
-        "input_tokens",
-        "output_tokens",
-        "thinking_tokens",
-        "cache_read_tokens",
-        "ACTIVE",
-        "user_input",
-        "tool",
-        "ERROR",
-        FLASH,
-        // The projected checkpoint's vocabulary, including its keys.
-        "step",
-        "seat-turn",
-        "turn",
-        "effort",
-        "transcript",
-        "kind",
-        "none",
-        "locator",
-        "home",
-    ];
+    let structure = AGY_STRUCTURE;
     assert_bound_projection(
         kind,
         structure,

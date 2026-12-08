@@ -76,14 +76,30 @@ impl Event {
     pub(super) fn typed(self, text: &str, rejoined: bool) -> Option<Row> {
         match self {
             Event::Init => Self::typed_init(text).map(Row::Init),
-            Event::StepUpdate if !rejoined => read_row::<ColdStepRow>(text).map(|r| {
-                Row::Step(Step {
-                    step_type: r.step_update.step_type,
-                    state: r.step_update.state,
-                    usage: Usage::default(),
+            Event::StepUpdate if !rejoined => {
+                read_row::<StepRow<Option<IgnoredAny>>>(text).map(|row| {
+                    let s = row.step_update;
+                    Row::Step(step_of(
+                        s.step_type,
+                        s.state,
+                        s.conversation_id,
+                        s.step_index,
+                        s.tool_name,
+                        Usage::default(),
+                    ))
                 })
+            }
+            Event::StepUpdate => read_row::<StepRow<RejoinUsage>>(text).map(|row| {
+                let s = row.step_update;
+                Row::Step(step_of(
+                    s.step_type,
+                    s.state,
+                    s.conversation_id,
+                    s.step_index,
+                    s.tool_name,
+                    s.usage.0,
+                ))
             }),
-            Event::StepUpdate => read_row::<StepRow>(text).map(|row| Row::Step(row.step_update)),
             Event::Result => read_row::<ResultRow>(text).map(|row| Row::Result(row.result)),
         }
     }
@@ -216,21 +232,83 @@ struct InitRow {
 }
 
 #[derive(Deserialize)]
-struct ColdStepRow {
+#[serde(bound(deserialize = "U: Deserialize<'de> + Default"))]
+struct StepRow<U> {
     #[serde(deserialize_with = "object::one")]
-    step_update: ColdStep,
+    step_update: RawStep<U>,
 }
 
 #[derive(Deserialize)]
-struct ColdStep {
+#[serde(untagged)]
+enum RawText {
+    Text(String),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawIndex {
+    Index(u64),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize, Default)]
+struct ToolInfo {
+    /// Presence of `tool_info.error` only — the error's text and
+    /// `tool_info.parameters` are never read into typed state.
+    #[serde(default, rename = "error")]
+    _error: Option<IgnoredAny>,
+}
+
+#[derive(Default)]
+struct RejoinUsage(Usage);
+
+impl<'de> Deserialize<'de> for RejoinUsage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object::one(deserializer).map(Self)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawStep<U> {
     step_type: StepType,
     state: StepState,
+    #[serde(default)]
+    conversation_id: Option<RawText>,
+    #[serde(default)]
+    step_index: Option<RawIndex>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default, rename = "tool_info", deserialize_with = "object::one")]
+    _tool_info: ToolInfo,
+    #[serde(default, bound(deserialize = "U: Deserialize<'de> + Default"))]
+    usage: U,
 }
 
-#[derive(Deserialize)]
-struct StepRow {
-    #[serde(deserialize_with = "object::one")]
-    step_update: Step,
+fn step_of(
+    step_type: StepType,
+    state: StepState,
+    conversation_id: Option<RawText>,
+    step_index: Option<RawIndex>,
+    tool_name: Option<String>,
+    usage: Usage,
+) -> Step {
+    let conversation_id = match conversation_id {
+        Some(RawText::Text(id)) => Some(id),
+        Some(RawText::Other(_)) | None => None,
+    };
+    let step_index = match step_index {
+        Some(RawIndex::Index(index)) => Some(index),
+        Some(RawIndex::Other(_)) | None => None,
+    };
+    Step {
+        step_type,
+        state,
+        conversation_id,
+        step_index,
+        tool_name,
+        usage,
+    }
 }
 
 #[derive(Deserialize)]
@@ -244,17 +322,19 @@ pub(super) struct Init {
     pub(super) model: Option<String>,
 }
 
-#[derive(Deserialize)]
 pub(super) struct Step {
     pub(super) step_type: StepType,
     pub(super) state: StepState,
-    #[serde(default, deserialize_with = "object::one")]
+    pub(super) conversation_id: Option<String>,
+    pub(super) step_index: Option<u64>,
+    pub(super) tool_name: Option<String>,
     pub(super) usage: Usage,
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) enum StepType {
     AgentResponse,
+    Tool,
     Other,
 }
 
@@ -262,6 +342,7 @@ impl<'de> Deserialize<'de> for StepType {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match read_name(deserializer)?.as_str() {
             "agent_response" => StepType::AgentResponse,
+            "tool" => StepType::Tool,
             _ => StepType::Other,
         })
     }
@@ -270,6 +351,7 @@ impl<'de> Deserialize<'de> for StepType {
 #[derive(PartialEq, Eq)]
 pub(super) enum StepState {
     Done,
+    Error,
     Other,
 }
 
@@ -277,6 +359,7 @@ impl<'de> Deserialize<'de> for StepState {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match read_name(deserializer)?.as_str() {
             "DONE" => StepState::Done,
+            "ERROR" => StepState::Error,
             _ => StepState::Other,
         })
     }
@@ -356,45 +439,4 @@ pub(super) struct Denied {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn outer_row_arrays_with_object_payloads_are_rejected() {
-        let usage =
-            r#"{"input_tokens":1,"output_tokens":2,"thinking_tokens":3,"cache_read_tokens":4}"#;
-        let init_row_arr = r#"[{"model":"gemini-3-flash"}]"#;
-        assert!(
-            Event::typed_init(init_row_arr).is_none(),
-            "init-row-arr (typed_init)"
-        );
-
-        let cold_step_row_arr = r#"[{"step_type":"agent_response","state":"DONE"}]"#;
-        let step_row_arr =
-            format!(r#"[{{"step_type":"agent_response","state":"DONE","usage":{usage}}}]"#);
-        let result_row_arr = format!(
-            r#"[{{"status":"SUCCESS","response":"OK","usage":{usage},"num_turns":1,"denied_actions":[{{"action":"run_command"}}],"error":null}}]"#
-        );
-
-        let cases: [(&str, Event, bool, &str); 5] = [
-            ("init-row-arr", Event::Init, false, init_row_arr),
-            (
-                "cold-step-row-arr",
-                Event::StepUpdate,
-                false,
-                cold_step_row_arr,
-            ),
-            ("step-row-arr", Event::StepUpdate, true, &step_row_arr),
-            ("result-row-arr-cold", Event::Result, false, &result_row_arr),
-            (
-                "result-row-arr-rejoin",
-                Event::Result,
-                true,
-                &result_row_arr,
-            ),
-        ];
-        for (label, event, rejoined, text) in cases {
-            assert!(event.typed(text, rejoined).is_none(), "{label}");
-        }
-    }
-}
+mod tests;

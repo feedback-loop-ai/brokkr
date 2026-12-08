@@ -131,16 +131,19 @@ impl Owner {
     /// `toolu_*` ids name a call for the session's life, and a resumed
     /// session emitted only new ones (U0, C08). Codex's `item_N` restart
     /// at `item_0` on every invocation, resume included (U0, X04/X05), so
-    /// a repeated one is a fresh call; dsh's resume is unmeasured, and
-    /// its ids are judged fresh with nothing measured to call them
-    /// replayed.
+    /// a repeated one is a fresh call; agy's rejoined stream starts at
+    /// the next `step_index` without replaying earlier turns' steps
+    /// (`l2-11-box-rejoin`, `l2c-11-iso-rejoin`, `l2c-13-box-rejoin`,
+    /// `l2c-20`–`22-perm-rejoin-*`), so every step emitted is a fresh
+    /// call of this attempt; dsh's resume is unmeasured, and its ids are
+    /// judged fresh with nothing measured to call them replayed.
     fn replays(&self, format: Format, call: &str) -> bool {
         match format {
             Format::Claude => self.history.attempts.iter().any(|attempt| {
                 let earlier = self.call_id_in(attempt, call);
                 self.history.calls.contains(&earlier)
             }),
-            Format::Codex | Format::Dsh => false,
+            Format::Agy | Format::Codex | Format::Dsh => false,
         }
     }
 }

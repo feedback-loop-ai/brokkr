@@ -148,7 +148,11 @@ fn a_boxed_launch_differs_from_the_unboxed_in_its_mode_list_rules_and_document_a
     let program = program.to_str().unwrap();
     assert_eq!(open_hooks, hooks_run_by(LEVEL_ONE_HOOKS, program));
     let quoted = r#"/o'pt/"b\r"#;
-    let hooks = gate::hooks(Path::new(quoted), Hands::Native, gate::WebSearch::Off).unwrap();
+    let hooks = gate::hooks(
+        Path::new(quoted),
+        &gate::listed(Hands::Native, gate::WebSearch::Off),
+    )
+    .unwrap();
     assert_eq!(hooks, hooks_run_by(LEVEL_ONE_HOOKS, quoted));
     // The gate's list alone differs in the hooks document.
     let natives = "'read_file' 'write_file' 'edit_file' 'run_command' 'manage_task'";

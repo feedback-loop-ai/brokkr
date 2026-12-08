@@ -236,10 +236,29 @@ fn a_bound_secret_of_any_spelling_changes_no_verdict_and_leaves_masked() {
         "star",
         "seat",
     ];
-    // The rows the driver emits unbound: its two turns, then its transcript.
+    // The rows the driver emits unbound: turn 1, the two native tool calls that
+    // ran, turn 2, then its transcript.
     let unbound = driven((TOOLS_TURN, "", 0), FLASH, &[]).rows;
-    assert_eq!(unbound[..2], [turn_row(1, FLASH), turn_row(2, FLASH)]);
-    assert_eq!(unbound[2]["step"], "transcript");
+    assert_eq!(
+        unbound[..4],
+        [
+            turn_row(1, FLASH),
+            tool_row(
+                1,
+                FLASH,
+                "write_file",
+                Some("4f62502a-1e76-4994-877a-142a255e0faf:2")
+            ),
+            tool_row(
+                1,
+                FLASH,
+                "run_command",
+                Some("4f62502a-1e76-4994-877a-142a255e0faf:3")
+            ),
+            turn_row(2, FLASH),
+        ]
+    );
+    assert_eq!(unbound[4]["step"], "transcript");
     for value in values {
         let bindings = [bound("AT", value)];
         let mask = |words: &str| secret::mask_text(words.as_bytes(), &bindings);

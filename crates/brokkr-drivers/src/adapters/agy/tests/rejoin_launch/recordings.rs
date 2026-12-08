@@ -235,7 +235,7 @@ fn fold_recording(
     offered: Option<&str>,
 ) -> (Map<String, Value>, LaunchTerminal, FoldOutcome) {
     let text = recorded_box(name);
-    let mut fold = AgyFold::new(pin, &[]);
+    let mut fold = AgyFold::new(pin, &[], &[]);
     let mut plan = LaunchPlan::cold(Vec::new(), "agy-conversation", None);
     if let Some(id) = offered {
         plan.rejoining = Some(id.to_string());

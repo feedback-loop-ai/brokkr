@@ -144,7 +144,7 @@ fn the_hook_runs_the_gate_on_every_tool_with_the_level_one_list_or_the_mcp_tool_
         ),
     ];
     for (hands, list) in lists {
-        let written = hooks(Path::new(BROKKR), hands, WebSearch::Off).unwrap();
+        let written = hooks(Path::new(BROKKR), &listed(hands, WebSearch::Off)).unwrap();
         let mut document: Value = serde_json::from_str(&written).unwrap();
         let keys: Vec<&String> = document.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["brokkr-gate"]);
@@ -165,7 +165,7 @@ fn the_hook_runs_the_gate_on_every_tool_with_the_level_one_list_or_the_mcp_tool_
     use std::os::unix::ffi::OsStrExt;
     let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xfdbrokkr"));
     assert!(matches!(
-        hooks(lossy, Hands::Native, WebSearch::Off),
+        hooks(lossy, &listed(Hands::Native, WebSearch::Off)),
         Err(LaunchError::Unnamed)
     ));
 }
@@ -235,7 +235,7 @@ fn hooks_command_adds_search_web_only_when_web_search_is_on_for_both_hands() {
     let rules = ["mcp(brokkr/workspace)".to_string()];
     let boxed = Hands::Boxed(SealedBoundary::Namespace, &rules);
     let command = |hands: Hands<'_>, grant: WebSearch| -> String {
-        let written = hooks(Path::new(BROKKR), hands, grant).unwrap();
+        let written = hooks(Path::new(BROKKR), &listed(hands, grant)).unwrap();
         let mut doc: Value = serde_json::from_str(&written).unwrap();
         command_of(&mut doc["brokkr-gate"])
     };
