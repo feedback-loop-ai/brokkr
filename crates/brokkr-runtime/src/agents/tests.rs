@@ -2853,8 +2853,7 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     // harness/none AND inline/not-applicable rejoins as `supported`; both
     // identity fields now name the proof-exercised 0.154.0, with 0030's
     // historical 0.148.0 measurement and the earlier 0.153.4 applicability
-    // retained in evidence. The other three are new rejoins main does not
-    // perform and stay `unmeasured`.
+    // retained in evidence.
     let codex_resume = adapters.adapter("codex").unwrap().resume.shape("work-site");
     let codex_resume = codex_resume.expect("codex declares work-site");
     assert_eq!(codex_resume.status, ResumeStatus::Supported);
@@ -2879,8 +2878,9 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     ] {
         assert!(reference.is_some(), "a supported shape names all four");
     }
-    // Claude's qualified 2.1.336 resume shapes (`boxed-workspace`, `work-site`)
+    // Claude's Linux-qualified 2.1.336 `boxed-workspace` and `work-site` shapes
     // are pinned in `crates/brokkr-runtime/tests/claude_resume_agents.rs`.
+    // The DSH and Lanetally rejoins below stay `unmeasured`.
     for (provider, shape) in [("dsh", "headless-work"), ("lanetally", "wrapper-work-site")] {
         let entry = adapters
             .adapter(provider)
