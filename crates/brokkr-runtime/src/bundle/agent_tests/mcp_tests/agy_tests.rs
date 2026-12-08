@@ -818,10 +818,11 @@ fn the_guide_table_names_every_agy_model_and_its_measured_efforts() {
     );
 }
 
-/// Both resume shapes in `docs/examples/adapters/agy.json` stay pinned at
-/// `1.5.20` after the 2026-12-08 `1.5.25` qualification pass, and their
-/// `Fifteenth measurement` limitations bind strictly to tokens recorded under
-/// the `## Fifteenth measurement, ...` heading in `agy-cli-1-5.md`.
+/// The `Fifteenth measurement` limitations on both resume shapes in
+/// `docs/examples/adapters/agy.json` bind as whole tokens to records under the
+/// `## Fifteenth measurement, ...` heading in `agy-cli-1-5.md`. (The `1.5.20`
+/// `ResumeIdentity` pin itself is enforced once by
+/// `the_agy_examples_resume_shape_cites_the_version_it_names`.)
 #[test]
 fn the_agy_examples_fifteenth_measurement_limitations_bind_to_its_section() {
     let (_dir, adapters) = agy_example();
@@ -843,15 +844,13 @@ fn the_agy_examples_fifteenth_measurement_limitations_bind_to_its_section() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    let pinned = ResumeIdentity::Measured {
-        version: "1.5.20".into(),
-        applies_to: "1.5.20".into(),
-        wrapper_digest: None,
-    };
-    let expectations: [(&str, &[&str]); 2] = [
+    let expectations: [(&str, usize, &[&str]); 2] = [
         (
             "stream-work-site",
+            1,
             &[
+                "1.5.20",
+                "1.5.25",
                 "l5-unboxed-cache",
                 "l5-unboxed-tmp",
                 "l5-diag-hook-dup-accept-edits",
@@ -860,7 +859,12 @@ fn the_agy_examples_fifteenth_measurement_limitations_bind_to_its_section() {
         ),
         (
             "stream-work-site-boxed",
+            2,
             &[
+                "1.5.20",
+                "1.5.25",
+                "d0f6b5dcc6",
+                "35f405d7-d871-45d7-8178-72a936626f34",
                 "l5-box-01-cold",
                 "l5-box-02-rejoin",
                 "l5-diag-hook-crash-exit1",
@@ -868,24 +872,33 @@ fn the_agy_examples_fifteenth_measurement_limitations_bind_to_its_section() {
             ],
         ),
     ];
-    for (shape_name, tokens) in expectations {
+    for (shape_name, expected_count, tokens) in expectations {
         let shape = agy.resume.shape(shape_name).unwrap();
-        assert_eq!(shape.identity, pinned, "{shape_name} must stay at 1.5.20");
-        let matching: Vec<&String> = (shape.limitations.iter())
-            .filter(|limit| limit.contains("Fifteenth measurement"))
+        let matching: Vec<&str> = (shape.limitations.iter())
+            .map(String::as_str)
+            .filter(|limit| whole(limit, "Fifteenth measurement"))
             .collect();
-        assert_eq!(matching.len(), 1, "{shape_name}: {:?}", shape.limitations);
-        let limit = matching[0];
-        assert!(limit.contains("1.5.20"), "{shape_name}: {limit}");
+        assert_eq!(
+            matching.len(),
+            expected_count,
+            "{shape_name}: {:?}",
+            shape.limitations
+        );
+        let joined = matching.join("\n");
         for token in tokens {
             assert!(
-                limit.contains(token),
-                "{shape_name} limitation missing {token}"
+                whole(&joined, token),
+                "{shape_name} Fifteenth measurement limitations missing whole token {token}"
             );
             assert!(
-                section.contains(token),
-                "Fifteenth measurement section missing {token}"
+                whole(&section, token),
+                "Fifteenth measurement section missing whole token {token}"
             );
         }
     }
+    let extended = section.replace("l5-diag-hook-crash-exit1", "l5-diag-hook-crash-exit10");
+    assert!(
+        !whole(&extended, "l5-diag-hook-crash-exit1"),
+        "whole-token matcher must reject extended token l5-diag-hook-crash-exit10"
+    );
 }

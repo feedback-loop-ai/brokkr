@@ -1469,12 +1469,14 @@ Every turn ran under an isolated `HOME` with symlinked OAuth credentials (no
 credentials read or printed) and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. **Both
 `stream-work-site` and `stream-work-site-boxed` (and both resume rows in
 `mcp.shapes`) remain pinned at `1.5.20` in `docs/examples/adapters/agy.json`**,
-so `agy 1.5.25` fails closed to cold visits (`resume_refusal:
-"unverified-harness"`): boxed rejoin passed normal gate execution, but
-`PreToolUse` hooks on `1.5.25` fail open on execution error
-(`l5-diag-hook-crash-exit1`), and unboxed `stream-work-site` fails visit 1
-under `deny_unless_prior_grant`. Cold boxed `1.5.25` launches share the same
-`PreToolUse` hook transport and are outside this resume pin's scope.
+so initial `agy 1.5.25` visits launch cold (`launch: "cold"`, `resume_refusal:
+null`) and subsequent rejoin attempts fail closed to cold visits with
+`resume_refusal: "unverified-harness"` (`l5-box-mismatch-1-5-20`): boxed rejoin
+passed normal gate execution, but `PreToolUse` hooks on `1.5.25` fail open on
+execution error (`l5-diag-hook-crash-exit1`), and unboxed `stream-work-site`
+fails visit 1 under `deny_unless_prior_grant`. Cold boxed `1.5.25` launches
+share the same `PreToolUse` hook transport and are outside this resume pin's
+scope.
 
 ### Provenance
 
@@ -1611,21 +1613,23 @@ roots: visit 1 recorded `launch: "cold"`,
 ### Two `1.5.25` hook findings
 
 **`PreToolUse` `hook-crash` now fails open on `1.5.25`.** In the single
-live-injected crash probe (`l5-diag-hook-crash-exit1`), a `PreToolUse` hook
-script executing `exit 1` with no stdout JSON (under `--settings
-'{"permissions":{"allow":["command(echo)"]}}'`) returned `rc=0` and
-`run_command` (`echo HOOK_TEST_RAN`) executed (`DONE`, `ran=true`), reversing
-the first measurement's `1.5.13` `hook-crash` finding. Separately, upstream
-`agy 1.5.25` release notes state that user and workspace hooks in `hooks.json`
-fail open on execution errors (missing binaries, timeouts, invalid JSON, or
-unrecognized decisions) instead of blocking. Only `exit 1` without stdout JSON
-(`l5-diag-hook-crash-exit1`) was live-injected in this pass; missing binaries,
-timeouts, invalid JSON, unrecognized decisions, and external process-failure
-examples (`SIGKILL`, `ENOMEM`) were **not** individually live-injected. In the
-paired control `l5-diag-hook-deny-json`, a `PreToolUse` hook exiting `0` with
-`{"decision":"deny","reason":"gate denied"}` returned `rc=0` and denied
-`run_command` (`ERROR: tool call denied by pre-tool hook: gate denied`,
-`ran=false`). Because `brokkr driver agy -- --gate` exits `0` with
+live-injected crash probe (`l5-diag-hook-crash-exit1`), with a `PreToolUse`
+hook script executing `exit 1` with no stdout JSON (under `--settings
+'{"permissions":{"allow":["command(echo)"]}}'`), the enclosing `agy` invocation
+still exited `rc=0` and `run_command` (`echo HOOK_TEST_RAN`) executed (`DONE`,
+`ran=true`), reversing the first measurement's `1.5.13` `hook-crash` finding.
+Separately, upstream `agy 1.5.25` release notes state that user and workspace
+hooks in `hooks.json` fail open on execution errors (missing binaries,
+timeouts, invalid JSON, or unrecognized decisions) instead of blocking. Only
+`exit 1` without stdout JSON (`l5-diag-hook-crash-exit1`) was live-injected in
+this pass; missing binaries, timeouts, invalid JSON, unrecognized decisions,
+and external process-failure examples (`SIGKILL`, `ENOMEM`) were **not**
+individually live-injected. In the paired control `l5-diag-hook-deny-json`,
+with a `PreToolUse` hook script exiting `0` with
+`{"decision":"deny","reason":"gate denied"}`, the enclosing `agy` invocation
+exited `rc=0` while denying `run_command` (`ERROR: tool call denied by pre-tool
+hook: gate denied`, `ran=false`). Because `brokkr driver agy -- --gate` exits
+`0` with
 `{"decision":"deny"}` for every unlisted tool and for unreadable or malformed
 stdin, explicit policy denials still hold under normal gate execution, but
 marking `stream-work-site-boxed` `measured` at `1.5.25` would hide the
@@ -1666,8 +1670,10 @@ is claimed for `1.5.25`.
 
 **Pinning outcome and caveats.** Both `stream-work-site` and
 `stream-work-site-boxed` (and both resume rows in `mcp.shapes`) remain pinned
-at `1.5.20` in `docs/examples/adapters/agy.json` so `agy 1.5.25` starts cold
-with `unverified-harness` (cold boxed `1.5.25` launches share the same
+at `1.5.20` in `docs/examples/adapters/agy.json`, so initial `agy 1.5.25`
+visits launch cold (`launch: "cold"`, `resume_refusal: null`) and rejoin
+attempts fall back to cold with `resume_refusal: "unverified-harness"`
+(`l5-box-mismatch-1-5-20`; cold boxed `1.5.25` launches share the same
 `PreToolUse` hook transport and are outside this resume pin's scope). Caveats
 and not measured in this pass: a sealed/unsealed store-read control pair was
 **not** repeated on the `1.5.25` boxed rejoin (only inside-box `denied` rows
