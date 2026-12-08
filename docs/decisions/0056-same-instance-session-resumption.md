@@ -798,9 +798,12 @@ without modifying earlier rulings or removing legacy history:
   ruling 2). `NativeJson` confirms root identity strictly from
   `{"type":"session","sessionId":"<id>"}` (passing the shared
   `plain_dsh_session_id` grammar), censuses `session.v4.jsonl` before spawn
-  (before boxed `--dump-config` and again after that probe). The pre-spawn
-  retained file must match the admitted canonical path, device, inode and
-  `first_seq`. After live confirmation the full census runs at process exit
+  (before boxed `--dump-config` and again after that probe). Admission to a
+  warm native launch requires exactly one depth-zero root, naming the offered
+  session. An additional depth-zero root at admission declines the offer to
+  the cold route. The pre-spawn retained file must match the admitted
+  canonical path, device, inode and `first_seq`. After live confirmation the
+  full census runs at process exit
   so a partly written row can finish. A sibling depth-zero root or final
   store drift retracts the warm root with a newer non-persistent checkpoint
   and ends the attempt as a mismatch. A cold native visit binds its fold to

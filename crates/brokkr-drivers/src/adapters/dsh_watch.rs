@@ -161,10 +161,9 @@ impl DshRootWatch {
         let baseline = offered.as_deref().and_then(|offered| {
             let first_seq = launch.first_seq?;
             let entries = dsh_depth_zero_sessions_for(&launch.root, transcript_name).ok()?;
-            let path = dsh_only_header(&entries, offered)?;
+            let path = dsh_baseline_header(&entries, offered, transcript_name).ok()?;
             let offered_file = file_identity(path).ok()?;
-            if native && (entries.len() != 1 || launch.engine_file.as_ref() != Some(&offered_file))
-            {
+            if native && launch.engine_file.as_ref() != Some(&offered_file) {
                 return None;
             }
             if offered_file.last_seq() != Some(first_seq) {
@@ -427,7 +426,7 @@ fn dsh_read_offered_store(
     {
         observation.census = Some(super::tests::dsh_census_display(&sessions));
     }
-    let Some(file) = dsh_only_header(&sessions, offered) else {
+    let Ok(file) = dsh_only_header(&sessions, offered) else {
         return DshDisposition::Refused;
     };
     if file_identity(file).ok().as_ref() != Some(&baseline.offered_file) {
@@ -447,16 +446,29 @@ fn dsh_read_offered_store(
     }
 }
 
-/// The address of the ONE header in a census that names `id`, or `None` when
-/// there is none or more than one.
-fn dsh_only_header<'a>(census: &'a DshCensus, id: &str) -> Option<&'a PathBuf> {
+/// Native admission and the pre-spawn watch agree on the same baseline:
+/// one depth-zero root in the whole census. Legacy permits other root IDs.
+pub(super) fn dsh_baseline_header<'a>(
+    census: &'a DshCensus,
+    id: &str,
+    transcript_name: &str,
+) -> Result<&'a PathBuf, DshStoreError> {
+    if transcript_name == DSH_TRANSCRIPT_V4 && census.len() > 1 {
+        return Err(DshStoreError::MultipleNativeRoots);
+    }
+    dsh_only_header(census, id)
+}
+
+/// The address of the only header in a census that names `id`.
+fn dsh_only_header<'a>(census: &'a DshCensus, id: &str) -> Result<&'a PathBuf, DshStoreError> {
     let mut named = census
         .iter()
         .filter(|(header, _)| header.ident.is_offered(id));
-    match (named.next(), named.next()) {
-        (Some((_, file)), None) => Some(file),
-        _ => None,
+    let (_, file) = named.next().ok_or(DshStoreError::NoOfferedHeader)?;
+    if named.next().is_some() {
+        return Err(DshStoreError::AmbiguousOfferedHeader);
     }
+    Ok(file)
 }
 
 /// Sub-multiset containment: every `(header id, canonical file)` occurrence in

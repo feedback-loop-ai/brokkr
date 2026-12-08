@@ -1,5 +1,5 @@
 use super::claude_fold::Source::Claude;
-use super::dsh_native::owned_dsh_root;
+use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
 use super::*;
 use crate::adapter_data::DshStreamMode;
@@ -5052,46 +5052,43 @@ fn dsh_owned_locators_resolve_only_beneath_the_home_and_name_the_offered_root() 
             "empty",
             "",
             "session-1",
-            "dsh driver: the owned target carries no persistence locator",
+            OwnedDshTargetError::MissingLocator,
         ),
         (
             "absolute",
             "/sessions/brokkr/seat-1",
             "session-1",
-            "dsh driver: the owned persistence locator is not a bounded relative path",
+            OwnedDshTargetError::AbsoluteLocator,
         ),
         (
             "traversal",
             "sessions/../seat-1",
             "session-1",
-            "dsh driver: the owned persistence locator is not a bounded, round-tripping \
-             relative path",
+            OwnedDshTargetError::NonNormalLocator,
         ),
         (
             "a leading current-directory component",
             "./sessions/brokkr/seat-1",
             "session-1",
-            "dsh driver: the owned persistence locator is not a bounded, round-tripping \
-             relative path",
+            OwnedDshTargetError::NonNormalLocator,
         ),
         (
             "a component carrying the separator the shared clamp rewrites",
             "sessions/brokkr\\seat-1",
             "session-1",
-            "dsh driver: the owned persistence locator is not a bounded, round-tripping \
-             relative path",
+            OwnedDshTargetError::NonNormalLocator,
         ),
         (
             "absent",
             "sessions/brokkr/absent",
             "session-1",
-            "dsh driver: the owned persistence locator does not resolve",
+            OwnedDshTargetError::LocatorUnresolved,
         ),
         (
             "another id",
             "sessions/brokkr/seat-1",
             "session-2",
-            "dsh driver: no stored depth-zero session names the offered id",
+            OwnedDshTargetError::Store(DshStoreError::NoOfferedHeader),
         ),
     ] {
         assert_eq!(
@@ -5106,7 +5103,7 @@ fn dsh_owned_locators_resolve_only_beneath_the_home_and_name_the_offered_root() 
     std::fs::write(home.join("sessions/brokkr/plain"), b"not a root\n").unwrap();
     assert_eq!(
         resolve_dsh_root(home, "sessions/brokkr/plain", "session-1").unwrap_err(),
-        "dsh driver: the owned persistence locator is not a directory"
+        OwnedDshTargetError::LocatorNotDirectory
     );
 
     // Ambiguity: a second depth-zero file naming the same id under the
@@ -5115,11 +5112,11 @@ fn dsh_owned_locators_resolve_only_beneath_the_home_and_name_the_offered_root() 
     plant_dsh_session(home, "sessions/brokkr/seat-1", "--x--", "session-1", 3);
     assert_eq!(
         dsh_session_file(&root, "session-1").unwrap_err(),
-        "dsh driver: more than one stored session names the offered id"
+        DshStoreError::AmbiguousOfferedHeader
     );
     assert_eq!(
         resolve_dsh_root(home, "sessions/brokkr/seat-1", "session-1").unwrap_err(),
-        "dsh driver: more than one stored session names the offered id",
+        OwnedDshTargetError::Store(DshStoreError::AmbiguousOfferedHeader),
         "the ambiguity reaches the caller through the same locator"
     );
 
@@ -5130,7 +5127,7 @@ fn dsh_owned_locators_resolve_only_beneath_the_home_and_name_the_offered_root() 
     std::os::unix::fs::symlink(outside.path().join("tree"), home.join("escape")).unwrap();
     assert_eq!(
         resolve_dsh_root(home, "escape", "session-9").unwrap_err(),
-        "dsh driver: the owned persistence locator escapes the dsh home"
+        OwnedDshTargetError::LocatorEscape
     );
     // And the same tree planted INSIDE the home resolves, so the refusal
     // above is the escape's and not the fixture's shape.
@@ -6258,7 +6255,7 @@ pub(super) fn dsh_census_display(census: &DshCensus) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-fn dsh_depth_zero_sessions(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+fn dsh_depth_zero_sessions(root: &Path) -> Result<Vec<(String, PathBuf)>, DshStoreError> {
     super::dsh_depth_zero_sessions_for(root, DSH_TRANSCRIPT)
         .map(|census| dsh_census_display(&census))
 }
@@ -11448,7 +11445,7 @@ fn a_dsh_offer_requires_the_complete_recorded_address_and_a_bounded_locator() {
     // Storage refusals never echo the offered path or id.
     let error =
         resolve_dsh_root(dir.path(), "zzz-marker/../zzz-marker", "session-zzz-marker").unwrap_err();
-    assert!(!error.contains("zzz-marker"), "{error}");
+    assert!(!error.to_string().contains("zzz-marker"), "{error}");
 }
 
 #[cfg(unix)]
@@ -12197,7 +12194,7 @@ fn a_dsh_overlong_locator_is_never_truncated_into_another_valid_root() {
     assert_eq!(overlong.chars().count(), 81);
     assert_eq!(
         resolve_dsh_root(home, &overlong, "session-80").unwrap_err(),
-        "dsh driver: the owned persistence locator exceeds the admitted bound"
+        OwnedDshTargetError::LocatorTooLong
     );
     // The truncated evidence is unresolved, not resolved-to-the-prefix:
     // the 81st character names a directory that does not exist, and that
@@ -13218,11 +13215,9 @@ fn owned_dsh_root_refuses_a_store_whose_sequence_cannot_be_read() {
     });
     let error = owned_dsh_root(dir.path(), &input, id, &dsh_session_file).unwrap_err();
     assert_eq!(error.refusal(), "unverified-harness");
-    assert!(
-        error
-            .to_string()
-            .contains("stored session sequence is unreadable"),
-        "{error}"
+    assert_eq!(
+        error,
+        OwnedDshTargetError::Store(DshStoreError::SequenceUnreadable)
     );
 }
 
@@ -13266,11 +13261,9 @@ fn owned_dsh_root_refuses_a_store_that_drifts_after_initial_resolution() {
     };
     let error = owned_dsh_root(dir.path(), &input, id, &drifting).unwrap_err();
     assert_eq!(error.refusal(), "unverified-harness");
-    assert!(
-        error
-            .to_string()
-            .contains("no stored depth-zero session names the offered id"),
-        "{error}"
+    assert_eq!(
+        error,
+        OwnedDshTargetError::Store(DshStoreError::NoOfferedHeader)
     );
     assert_eq!(calls.get(), 1, "the second selection ran exactly once");
 }
@@ -13291,12 +13284,7 @@ fn owned_dsh_root_refuses_a_persistence_home_that_does_not_resolve() {
     let absent = dir.path().join("absent-home");
     let error = owned_dsh_root(&absent, &input, id, &dsh_session_file).unwrap_err();
     assert_eq!(error.refusal(), "unverified-harness");
-    assert!(
-        error
-            .to_string()
-            .contains("admitted dsh home is unreadable"),
-        "{error}"
-    );
+    assert_eq!(error, OwnedDshTargetError::AdmittedHomeUnreadable);
 
     let recorded_absent = json!({
         "resume_context": {"owned_target": {
@@ -13307,12 +13295,7 @@ fn owned_dsh_root_refuses_a_persistence_home_that_does_not_resolve() {
     });
     let error = owned_dsh_root(dir.path(), &recorded_absent, id, &dsh_session_file).unwrap_err();
     assert_eq!(error.refusal(), "unverified-harness");
-    assert!(
-        error
-            .to_string()
-            .contains("recorded persistence home is unreadable"),
-        "{error}"
-    );
+    assert_eq!(error, OwnedDshTargetError::RecordedHomeUnreadable);
 }
 
 /// `resolve_dsh_root` canonicalizes its admitted home before it looks for
@@ -13322,7 +13305,11 @@ fn resolve_dsh_root_refuses_an_unreadable_admitted_home() {
     let dir = tempfile::tempdir().unwrap();
     let absent = dir.path().join("absent-home");
     let error = resolve_dsh_root(&absent, "sessions/brokkr/seat-1", "session-1").unwrap_err();
-    assert!(error.contains("admitted dsh home is unreadable"), "{error}");
+    assert_eq!(error, OwnedDshTargetError::AdmittedHomeUnreadable);
+    assert_eq!(
+        error.to_string(),
+        "dsh driver: the admitted dsh home is unreadable"
+    );
 }
 
 /// A project directory that canonicalizes but cannot be enumerated is a
@@ -13339,7 +13326,7 @@ fn a_retained_project_that_cannot_be_read_is_a_bounded_refusal() {
     std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o000)).unwrap();
     let error = dsh_session_file_with(&root, "session-1", 64).unwrap_err();
     let _ = std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700));
-    assert!(error.contains("the retained root is unreadable"), "{error}");
+    assert_eq!(error, DshStoreError::RootUnreadable);
 }
 
 /// A project entry the retained root's reader cannot yield is a bounded
@@ -13356,7 +13343,7 @@ fn a_retained_project_entry_the_reader_cannot_yield_is_a_bounded_refusal() {
         )))))
     };
     let error = dsh_session_file_reading(&root, "session-1", 64, &failing).unwrap_err();
-    assert!(error.contains("the retained root is unreadable"), "{error}");
+    assert_eq!(error, DshStoreError::RootUnreadable);
 }
 
 /// A session entry the project's reader cannot yield is the same bounded
@@ -13378,7 +13365,7 @@ fn a_retained_session_entry_the_reader_cannot_yield_is_a_bounded_refusal() {
         }
     };
     let error = dsh_session_file_reading(&root, "session-1", 64, &read_dir).unwrap_err();
-    assert!(error.contains("the retained root is unreadable"), "{error}");
+    assert_eq!(error, DshStoreError::RootUnreadable);
 }
 
 #[cfg(unix)]

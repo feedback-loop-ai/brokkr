@@ -148,6 +148,6 @@ fn the_rejoin_census_does_not_admit_the_version_four_name() {
     .unwrap();
     assert_eq!(
         dsh_session_file_with(&root, "session-1", 16),
-        Err("dsh driver: the stored session file is unreadable".to_string())
+        Err(super::DshStoreError::FileUnreadable)
     );
 }

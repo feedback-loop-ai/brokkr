@@ -31,7 +31,7 @@ use crate::native_controls::{
 
 use super::{
     dsh_rejoin_standing, dsh_session_file_v4, owned_dsh_root_engine_with, pre_version_gate,
-    qualify_launch, stream_transcript_name, OwnedDshTargetError, QualifyContext,
+    qualify_launch, stream_transcript_name, DshStoreError, OwnedDshTargetError, QualifyContext,
     MEASURED_DASHSCOPE,
 };
 
@@ -595,9 +595,8 @@ fn owned_dsh_root_engine_accepts_valid_home_and_rejects_traversal_symlink_and_to
             "--bad",
             &dsh_session_file_v4,
         )
-        .unwrap_err()
-        .refusal(),
-        "invalid-session-id"
+        .unwrap_err(),
+        OwnedDshTargetError::InvalidSessionId
     );
 
     let trav = format!("{}/../dsh-homes/engine-home-abc123", base.display());
@@ -609,9 +608,8 @@ fn owned_dsh_root_engine_accepts_valid_home_and_rejects_traversal_symlink_and_to
             "session-1",
             &dsh_session_file_v4,
         )
-        .unwrap_err()
-        .refusal(),
-        "unverified-harness"
+        .unwrap_err(),
+        OwnedDshTargetError::NonNormalHome
     );
 
     let link = base.join("engine-home-link");
@@ -628,9 +626,8 @@ fn owned_dsh_root_engine_accepts_valid_home_and_rejects_traversal_symlink_and_to
             "session-1",
             &dsh_session_file_v4,
         )
-        .unwrap_err()
-        .refusal(),
-        "unverified-harness"
+        .unwrap_err(),
+        OwnedDshTargetError::HomeNotDirectory
     );
 
     assert_eq!(
@@ -639,11 +636,10 @@ fn owned_dsh_root_engine_accepts_valid_home_and_rejects_traversal_symlink_and_to
             euid,
             &owned_offer(good, "sessions/brokkr/seat-1", "session-1"),
             "session-1",
-            &|_, _| Err("drifted between selections".into()),
+            &|_, _| Err(DshStoreError::NoOfferedHeader),
         )
-        .unwrap_err()
-        .refusal(),
-        "unverified-harness"
+        .unwrap_err(),
+        OwnedDshTargetError::Store(DshStoreError::NoOfferedHeader)
     );
 }
 
@@ -661,7 +657,6 @@ fn owned_dsh_root_engine_rejects_wrong_parent_prefix_uid_and_writable_mode() {
         );
         owned_dsh_root_engine_with(Some(&base), uid, &offer, "session-1", &dsh_session_file_v4)
             .unwrap_err()
-            .refusal()
     };
     let good = base.join("engine-home-owner");
     let outside = dir.path().join("engine-home-outside");
@@ -678,10 +673,31 @@ fn owned_dsh_root_engine_rejects_wrong_parent_prefix_uid_and_writable_mode() {
     }
     std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o770)).unwrap();
 
-    assert_eq!(check(&outside, euid), "instance-changed");
-    assert_eq!(check(&bad_prefix, euid), "unverified-harness");
-    assert_eq!(check(&good, euid.wrapping_add(1)), "instance-changed");
-    assert_eq!(check(&writable, euid), "unverified-harness");
+    assert_eq!(
+        check(&outside, euid),
+        OwnedDshTargetError::OutsideEngineHomes
+    );
+    assert_eq!(
+        check(&good, euid.wrapping_add(1)),
+        OwnedDshTargetError::OtherOwner
+    );
+    for (home, variant, message) in [
+        (
+            bad_prefix,
+            OwnedDshTargetError::WrongHomePrefix,
+            "dsh driver: the recorded persistence home does not match the engine-home prefix",
+        ),
+        (
+            writable,
+            OwnedDshTargetError::WritableHome,
+            "dsh driver: the recorded persistence home is group- or world-writable",
+        ),
+    ] {
+        let error = check(&home, euid);
+        assert_eq!(error, variant);
+        assert_eq!(error.to_string(), message);
+        assert_eq!(error.refusal(), "unverified-harness");
+    }
 }
 
 #[test]
@@ -899,9 +915,9 @@ fn owned_dsh_root_refuses_a_session_id_outside_the_grammar() {
             matches!(error, OwnedDshTargetError::InvalidSessionId),
             "{id}"
         );
-        assert!(
-            error.to_string().contains("outside the admitted grammar"),
-            "{id}: {error}"
+        assert_eq!(
+            error.to_string(),
+            "dsh driver: the offered session id is outside the admitted grammar"
         );
     }
 }
@@ -980,7 +996,11 @@ fn owned_dsh_root_engine_refuses_symlink_alias_inode_swap_and_trailing_slash() {
     )
     .unwrap_err();
     assert_eq!(err.refusal(), "unverified-harness");
-    assert!(err.to_string().contains("traverses a symlink"), "{err}");
+    assert_eq!(err, OwnedDshTargetError::LocatorSymlink);
+    assert_eq!(
+        err.to_string(),
+        "dsh driver: the owned persistence locator traverses a symlink"
+    );
 
     let swapped_file = good_home.join("sessions/brokkr/seat-b/--w--/session_test/session.v4.jsonl");
     let err = owned_dsh_root_engine_with(
@@ -992,9 +1012,13 @@ fn owned_dsh_root_engine_refuses_symlink_alias_inode_swap_and_trailing_slash() {
     )
     .unwrap_err();
     assert_eq!(err.refusal(), "unverified-harness");
-    assert!(
-        err.to_string().contains("drifted between admission reads"),
-        "{err}"
+    assert_eq!(
+        err,
+        OwnedDshTargetError::Store(DshStoreError::SelectionDrift)
+    );
+    assert_eq!(
+        err.to_string(),
+        "dsh driver: the stored session drifted between admission reads"
     );
 
     let link = base.join("engine-home-link");
@@ -1017,6 +1041,38 @@ fn owned_dsh_root_engine_refuses_symlink_alias_inode_swap_and_trailing_slash() {
         let err = super::validate_engine_home(Some(&base), euid, &dotted).unwrap_err();
         assert!(matches!(err, OwnedDshTargetError::NonNormalHome), "{err}");
     }
+}
+
+#[test]
+fn native_admission_with_a_sibling_root_plans_cold() {
+    let world = NativeWorld::new();
+    let (home, _) = world.plant("admission-sibling", &[(26, 100, 10, 0)]);
+    let shim = dsh_version_shim(world.dir.path(), "dsh", RELEASE);
+    let input = warm_input(&world.workdir, WORK, &home);
+
+    let warm = world.plan(&shim, &input, Some(SESSION));
+    assert_eq!(
+        (warm.rejoining.as_deref(), warm.first_seq),
+        (Some(SESSION), Some(26))
+    );
+
+    plant_v4_session(&home, RETAINED, "session-sibling", &[]);
+    let cold = world.plan(&shim, &input, Some(SESSION));
+    assert_eq!(cold.refusal, Some("unverified-harness"));
+    assert_eq!(
+        (cold.rejoining, cold.first_seq, cold.stream_mode),
+        (None, None, None)
+    );
+    assert_eq!(&cold.command[1..4], ["--profile", "headless", "--patch"]);
+    assert_eq!(cold.command.len(), 5);
+    assert!(cold.root.starts_with(&cold.persistence_home));
+    assert_ne!(cold.persistence_home, warm.persistence_home);
+    let error = dsh_session_file_v4(&warm.root, SESSION).unwrap_err();
+    assert_eq!(error, DshStoreError::MultipleNativeRoots);
+    assert_eq!(
+        error.to_string(),
+        "dsh driver: the native retained root has more than one depth-zero session"
+    );
 }
 
 #[test]

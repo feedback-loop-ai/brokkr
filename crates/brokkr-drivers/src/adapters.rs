@@ -32,10 +32,11 @@ pub(crate) mod dsh_pin;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
 mod dsh_native;
+use dsh_native::DshStoreError;
 mod dsh_watch;
 #[cfg(test)]
 use dsh_watch::DshDisposition;
-use dsh_watch::{DshObservation, DshRootWatch, DshStreamLine};
+use dsh_watch::{dsh_baseline_header, DshObservation, DshRootWatch, DshStreamLine};
 mod dsh_overlay;
 pub(crate) mod dsh_stderr;
 pub(crate) mod escapes;
@@ -2491,7 +2492,7 @@ fn dsh_stored_session_with(candidate: &std::path::Path, budget: u64) -> Option<D
 /// match: an escaping symlink, an unreadable candidate or an
 /// invalid/truncated header cannot supply the one valid depth-zero header
 /// (design D6; task 8.8(d)).
-fn dsh_session_file(root: &std::path::Path, expected: &str) -> Result<std::path::PathBuf, String> {
+fn dsh_session_file(root: &std::path::Path, expected: &str) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_for(root, expected, DSH_TRANSCRIPT)
 }
 
@@ -2499,7 +2500,7 @@ fn dsh_session_file_for(
     root: &std::path::Path,
     expected: &str,
     filename: &str,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_reading_for(
         root,
         expected,
@@ -2525,7 +2526,7 @@ fn dsh_session_file_with(
     root: &std::path::Path,
     expected: &str,
     budget: usize,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_reading(root, expected, budget, &read_session_dir)
 }
 
@@ -2538,7 +2539,7 @@ fn dsh_session_file_reading(
     expected: &str,
     budget: usize,
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_reading_for(root, expected, budget, DSH_TRANSCRIPT, read_dir)
 }
 
@@ -2548,18 +2549,9 @@ fn dsh_session_file_reading_for(
     budget: usize,
     filename: &str,
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
-) -> Result<std::path::PathBuf, String> {
-    let mut matches: Vec<std::path::PathBuf> =
-        dsh_depth_zero_sessions_reading_for(root, budget, filename, read_dir)?
-            .into_iter()
-            .filter(|(id, _)| id.ident.is_offered(expected))
-            .map(|(_, candidate)| candidate)
-            .collect();
-    match matches.len() {
-        0 => Err("dsh driver: no stored depth-zero session names the offered id".to_string()),
-        1 => Ok(matches.remove(0)),
-        _ => Err("dsh driver: more than one stored session names the offered id".to_string()),
-    }
+) -> Result<PathBuf, DshStoreError> {
+    let census = dsh_depth_zero_sessions_reading_for(root, budget, filename, read_dir)?;
+    dsh_baseline_header(&census, expected, filename).cloned()
 }
 
 /// Every stored depth-zero session under a retained root, as `(id, file)`
@@ -2580,62 +2572,51 @@ fn dsh_depth_zero_sessions_reading_for(
     budget: usize,
     filename: &str,
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
-) -> Result<DshCensus, String> {
-    let root = std::fs::canonicalize(root)
-        .map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
+) -> Result<DshCensus, DshStoreError> {
+    let root = std::fs::canonicalize(root).map_err(|_| DshStoreError::RootUnreadable)?;
     let mut found = Vec::new();
     let mut visited = 0usize;
-    let charge = |visited: &mut usize| -> Result<(), String> {
+    let charge = |visited: &mut usize| -> Result<(), DshStoreError> {
         *visited += 1;
         if *visited > budget {
-            return Err("dsh driver: the retained root exceeds its enumeration budget".to_string());
+            return Err(DshStoreError::EnumerationBudget);
         }
         Ok(())
     };
-    let projects =
-        read_dir(&root).map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
+    let projects = read_dir(&root).map_err(|_| DshStoreError::RootUnreadable)?;
     for project in projects {
-        let project =
-            project.map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
+        let project = project.map_err(|_| DshStoreError::RootUnreadable)?;
         charge(&mut visited)?;
-        let project_dir = std::fs::canonicalize(project.path())
-            .map_err(|_| "dsh driver: a retained project path is unreadable".to_string())?;
+        let project_dir =
+            std::fs::canonicalize(project.path()).map_err(|_| DshStoreError::ProjectUnreadable)?;
         if !project_dir.starts_with(&root) {
-            return Err("dsh driver: a retained project path escapes the owned root".to_string());
+            return Err(DshStoreError::ProjectEscape);
         }
         if !project_dir.is_dir() {
-            return Err("dsh driver: a retained project path is not a directory".to_string());
+            return Err(DshStoreError::ProjectNotDirectory);
         }
-        let sessions = read_dir(&project_dir)
-            .map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
+        let sessions = read_dir(&project_dir).map_err(|_| DshStoreError::RootUnreadable)?;
         for session in sessions {
-            let session =
-                session.map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
+            let session = session.map_err(|_| DshStoreError::RootUnreadable)?;
             charge(&mut visited)?;
             let session_dir = std::fs::canonicalize(session.path())
-                .map_err(|_| "dsh driver: a retained session path is unreadable".to_string())?;
+                .map_err(|_| DshStoreError::SessionUnreadable)?;
             if !session_dir.starts_with(&root) {
-                return Err(
-                    "dsh driver: a retained session path escapes the owned root".to_string()
-                );
+                return Err(DshStoreError::SessionEscape);
             }
             if !session_dir.is_dir() {
-                return Err("dsh driver: a retained session path is not a directory".to_string());
+                return Err(DshStoreError::SessionNotDirectory);
             }
             let candidate = std::fs::canonicalize(session_dir.join(filename))
-                .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
+                .map_err(|_| DshStoreError::FileUnreadable)?;
             if !candidate.starts_with(&root) {
-                return Err(
-                    "dsh driver: the stored session file escapes the owned root".to_string()
-                );
+                return Err(DshStoreError::FileEscape);
             }
             if !candidate.is_file() {
-                return Err("dsh driver: the stored session file is not a regular file".to_string());
+                return Err(DshStoreError::FileNotRegular);
             }
             match dsh_stored_session(&candidate) {
-                None => {
-                    return Err("dsh driver: a retained session header is unreadable".to_string())
-                }
+                None => return Err(DshStoreError::HeaderUnreadable),
                 Some(DshStoredSession::Delegated) => {}
                 Some(DshStoredSession::DepthZero(id)) => found.push((id, candidate)),
             }
@@ -2649,7 +2630,7 @@ fn dsh_depth_zero_sessions_reading_for(
 fn dsh_depth_zero_sessions_for(
     root: &std::path::Path,
     filename: &str,
-) -> Result<DshCensus, String> {
+) -> Result<DshCensus, DshStoreError> {
     dsh_depth_zero_sessions_reading_for(root, DSH_DIRECTORY_ENTRIES, filename, &read_session_dir)
 }
 

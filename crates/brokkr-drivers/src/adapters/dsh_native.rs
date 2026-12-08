@@ -269,14 +269,50 @@ impl FileIdentity {
     }
 }
 
-pub(super) fn file_identity(path: &Path) -> Result<FileIdentity, String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum DshStoreError {
+    #[error("dsh driver: the retained root is unreadable")]
+    RootUnreadable,
+    #[error("dsh driver: the retained root exceeds its enumeration budget")]
+    EnumerationBudget,
+    #[error("dsh driver: a retained project path is unreadable")]
+    ProjectUnreadable,
+    #[error("dsh driver: a retained project path escapes the owned root")]
+    ProjectEscape,
+    #[error("dsh driver: a retained project path is not a directory")]
+    ProjectNotDirectory,
+    #[error("dsh driver: a retained session path is unreadable")]
+    SessionUnreadable,
+    #[error("dsh driver: a retained session path escapes the owned root")]
+    SessionEscape,
+    #[error("dsh driver: a retained session path is not a directory")]
+    SessionNotDirectory,
+    #[error("dsh driver: the stored session file is unreadable")]
+    FileUnreadable,
+    #[error("dsh driver: the stored session file escapes the owned root")]
+    FileEscape,
+    #[error("dsh driver: the stored session file is not a regular file")]
+    FileNotRegular,
+    #[error("dsh driver: a retained session header is unreadable")]
+    HeaderUnreadable,
+    #[error("dsh driver: no stored depth-zero session names the offered id")]
+    NoOfferedHeader,
+    #[error("dsh driver: more than one stored session names the offered id")]
+    AmbiguousOfferedHeader,
+    #[error("dsh driver: the native retained root has more than one depth-zero session")]
+    MultipleNativeRoots,
+    #[error("dsh driver: the stored session drifted between admission reads")]
+    SelectionDrift,
+    #[error("dsh driver: the stored session sequence is unreadable")]
+    SequenceUnreadable,
+}
+
+pub(super) fn file_identity(path: &Path) -> Result<FileIdentity, DshStoreError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| DshStoreError::FileUnreadable)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err("dsh driver: the stored session file is not a regular file".into());
+        return Err(DshStoreError::FileNotRegular);
     }
-    let canonical = std::fs::canonicalize(path)
-        .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
+    let canonical = std::fs::canonicalize(path).map_err(|_| DshStoreError::FileUnreadable)?;
     Ok(FileIdentity {
         canonical,
         dev: meta.dev(),
@@ -303,7 +339,7 @@ pub(super) struct ValidatedEngineRoot {
     pub(super) file: FileIdentity,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum OwnedDshTargetError {
     #[error("dsh driver: the offered session id is outside the admitted grammar")]
     InvalidSessionId,
@@ -327,10 +363,38 @@ pub(super) enum OwnedDshTargetError {
     TrailingSeparator,
     #[error("dsh driver: the recorded persistence home contains traversal")]
     NonNormalHome,
-    #[error("dsh driver: {0}")]
-    Home(&'static str),
-    #[error("{0}")]
-    Store(String),
+    #[error("dsh driver: the engine homes base is unset")]
+    EngineHomesUnset,
+    #[error("dsh driver: the engine homes base is unreadable")]
+    EngineHomesUnreadable,
+    #[error("dsh driver: the admitted dsh home is unreadable")]
+    AdmittedHomeUnreadable,
+    #[error("dsh driver: the recorded persistence home is unreadable")]
+    RecordedHomeUnreadable,
+    #[error("dsh driver: the recorded persistence home does not match the engine-home prefix")]
+    WrongHomePrefix,
+    #[error("dsh driver: the recorded persistence home is not a real directory")]
+    HomeNotDirectory,
+    #[error("dsh driver: the recorded persistence home is group- or world-writable")]
+    WritableHome,
+    #[error("dsh driver: the owned persistence locator exceeds the admitted bound")]
+    LocatorTooLong,
+    #[error("dsh driver: the owned persistence locator is not a bounded relative path")]
+    AbsoluteLocator,
+    #[error(
+        "dsh driver: the owned persistence locator is not a bounded, round-tripping relative path"
+    )]
+    NonNormalLocator,
+    #[error("dsh driver: the owned persistence locator does not resolve")]
+    LocatorUnresolved,
+    #[error("dsh driver: the owned persistence locator escapes the dsh home")]
+    LocatorEscape,
+    #[error("dsh driver: the owned persistence locator is not a directory")]
+    LocatorNotDirectory,
+    #[error("dsh driver: the owned persistence locator traverses a symlink")]
+    LocatorSymlink,
+    #[error(transparent)]
+    Store(#[from] DshStoreError),
 }
 
 impl OwnedDshTargetError {
@@ -344,7 +408,20 @@ impl OwnedDshTargetError {
             | Self::MissingHome
             | Self::TrailingSeparator
             | Self::NonNormalHome
-            | Self::Home(_)
+            | Self::EngineHomesUnset
+            | Self::EngineHomesUnreadable
+            | Self::AdmittedHomeUnreadable
+            | Self::RecordedHomeUnreadable
+            | Self::WrongHomePrefix
+            | Self::HomeNotDirectory
+            | Self::WritableHome
+            | Self::LocatorTooLong
+            | Self::AbsoluteLocator
+            | Self::NonNormalLocator
+            | Self::LocatorUnresolved
+            | Self::LocatorEscape
+            | Self::LocatorNotDirectory
+            | Self::LocatorSymlink
             | Self::Store(_) => "unverified-harness",
         }
     }
@@ -381,44 +458,40 @@ fn parse_owned_dsh_target<'a>(
     })
 }
 
-fn validate_locator_components(locator: &str) -> Result<&Path, String> {
+fn validate_locator_components(locator: &str) -> Result<&Path, OwnedDshTargetError> {
     if locator.is_empty() {
-        return Err("dsh driver: the owned target carries no persistence locator".into());
+        return Err(OwnedDshTargetError::MissingLocator);
     }
     if locator.chars().count() > DSH_LOCATOR_LIMIT {
-        return Err("dsh driver: the owned persistence locator exceeds the admitted bound".into());
+        return Err(OwnedDshTargetError::LocatorTooLong);
     }
     let relative = Path::new(locator);
     if relative.is_absolute() {
-        return Err(
-            "dsh driver: the owned persistence locator is not a bounded relative path".into(),
-        );
+        return Err(OwnedDshTargetError::AbsoluteLocator);
     }
     for component in relative.components() {
         match component {
             Component::Normal(name) if !name.to_string_lossy().contains('\\') => {}
             _ => {
-                return Err(
-                    "dsh driver: the owned persistence locator is not a bounded, round-tripping \
-                     relative path"
-                        .into(),
-                );
+                return Err(OwnedDshTargetError::NonNormalLocator);
             }
         }
     }
     Ok(relative)
 }
 
-fn reject_symlink_segments(canonical_home: &Path, relative: &Path) -> Result<(), String> {
+fn reject_symlink_segments(
+    canonical_home: &Path,
+    relative: &Path,
+) -> Result<(), OwnedDshTargetError> {
     let mut cursor = canonical_home.to_path_buf();
     for component in relative.components() {
         if let Component::Normal(name) = component {
             cursor.push(name);
-            let meta = std::fs::symlink_metadata(&cursor).map_err(|_| {
-                "dsh driver: the owned persistence locator does not resolve".to_string()
-            })?;
+            let meta = std::fs::symlink_metadata(&cursor)
+                .map_err(|_| OwnedDshTargetError::LocatorUnresolved)?;
             if meta.file_type().is_symlink() {
-                return Err("dsh driver: the owned persistence locator traverses a symlink".into());
+                return Err(OwnedDshTargetError::LocatorSymlink);
             }
         }
     }
@@ -433,18 +506,18 @@ fn resolve_dsh_root_checked(
     locator: &str,
     expected: &str,
     filename: &str,
-) -> Result<ResolvedDshRoot, String> {
+) -> Result<ResolvedDshRoot, OwnedDshTargetError> {
     let relative = validate_locator_components(locator)?;
-    let canonical_home = std::fs::canonicalize(home)
-        .map_err(|_| "dsh driver: the admitted dsh home is unreadable".to_string())?;
+    let canonical_home =
+        std::fs::canonicalize(home).map_err(|_| OwnedDshTargetError::AdmittedHomeUnreadable)?;
     let resolved = std::fs::canonicalize(canonical_home.join(relative))
-        .map_err(|_| "dsh driver: the owned persistence locator does not resolve".to_string())?;
+        .map_err(|_| OwnedDshTargetError::LocatorUnresolved)?;
     if !resolved.starts_with(&canonical_home) {
-        return Err("dsh driver: the owned persistence locator escapes the dsh home".into());
+        return Err(OwnedDshTargetError::LocatorEscape);
     }
     reject_symlink_segments(&canonical_home, relative)?;
     if !resolved.is_dir() {
-        return Err("dsh driver: the owned persistence locator is not a directory".into());
+        return Err(OwnedDshTargetError::LocatorNotDirectory);
     }
     let first_file = dsh_session_file_for(&resolved, expected, filename)?;
     let file = file_identity(&first_file)?;
@@ -459,7 +532,7 @@ pub(super) fn resolve_dsh_root(
     home: &Path,
     locator: &str,
     expected: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, OwnedDshTargetError> {
     resolve_dsh_root_checked(home, locator, expected, DSH_TRANSCRIPT)?;
     Ok(home.join(locator))
 }
@@ -467,19 +540,16 @@ pub(super) fn resolve_dsh_root(
 fn verify_second_selection(
     resolved: &ResolvedDshRoot,
     id: &str,
-    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, DshStoreError>,
 ) -> Result<u64, OwnedDshTargetError> {
-    use OwnedDshTargetError::Store;
-    let second = select_file(&resolved.root, id).map_err(Store)?;
-    let second_id = file_identity(&second).map_err(Store)?;
+    let second = select_file(&resolved.root, id)?;
+    let second_id = file_identity(&second)?;
     if second_id != resolved.file {
-        return Err(Store(
-            "dsh driver: the stored session drifted between admission reads".into(),
-        ));
+        return Err(DshStoreError::SelectionDrift.into());
     }
     second_id
         .last_seq()
-        .ok_or_else(|| Store("dsh driver: the stored session sequence is unreadable".into()))
+        .ok_or(DshStoreError::SequenceUnreadable.into())
 }
 
 /// Validate a cross-visit retained transcript root owned by a prior
@@ -487,7 +557,7 @@ fn verify_second_selection(
 pub(super) fn owned_dsh_root_engine(
     input: &Value,
     id: &str,
-    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, DshStoreError>,
 ) -> Result<ValidatedEngineRoot, OwnedDshTargetError> {
     let base = DshHome::engine_homes_base();
     let euid = rustix::process::geteuid().as_raw();
@@ -501,13 +571,12 @@ pub(super) fn owned_dsh_root_engine_with(
     euid: u32,
     input: &Value,
     id: &str,
-    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, DshStoreError>,
 ) -> Result<ValidatedEngineRoot, OwnedDshTargetError> {
     let target = parse_owned_dsh_target(input, id)?;
     let canonical_recorded = validate_engine_home(engine_homes_base, euid, target.recorded_home)?;
     let resolved =
-        resolve_dsh_root_checked(&canonical_recorded, target.locator, id, DSH_TRANSCRIPT_V4)
-            .map_err(OwnedDshTargetError::Store)?;
+        resolve_dsh_root_checked(&canonical_recorded, target.locator, id, DSH_TRANSCRIPT_V4)?;
     let first_seq = verify_second_selection(&resolved, id, select_file)?;
     Ok(ValidatedEngineRoot {
         recorded_home: canonical_recorded,
@@ -522,9 +591,7 @@ fn validate_engine_home(
     euid: u32,
     recorded_home: &str,
 ) -> Result<PathBuf, OwnedDshTargetError> {
-    use OwnedDshTargetError::{
-        Home, NonNormalHome, OtherOwner, OutsideEngineHomes, TrailingSeparator,
-    };
+    use OwnedDshTargetError::*;
     if recorded_home.ends_with('/') {
         return Err(TrailingSeparator);
     }
@@ -535,9 +602,8 @@ fn validate_engine_home(
     {
         return Err(NonNormalHome);
     }
-    let base = engine_homes_base.ok_or(Home("the engine homes base is unset"))?;
-    let canonical_base =
-        std::fs::canonicalize(base).map_err(|_| Home("the engine homes base is unreadable"))?;
+    let base = engine_homes_base.ok_or(EngineHomesUnset)?;
+    let canonical_base = std::fs::canonicalize(base).map_err(|_| EngineHomesUnreadable)?;
     let recorded = Path::new(recorded_home);
     let relative = recorded
         .strip_prefix(base)
@@ -551,31 +617,25 @@ fn validate_engine_home(
         .to_str()
         .is_some_and(|name| name.starts_with("engine-home-"))
     {
-        return Err(Home(
-            "the recorded persistence home does not match the engine-home prefix",
-        ));
+        return Err(WrongHomePrefix);
     }
     let canonical_recorded = canonical_base.join(leaf);
-    let meta = std::fs::symlink_metadata(&canonical_recorded)
-        .map_err(|_| Home("the recorded persistence home is unreadable"))?;
+    let meta =
+        std::fs::symlink_metadata(&canonical_recorded).map_err(|_| RecordedHomeUnreadable)?;
     if !meta.file_type().is_dir() {
-        return Err(Home(
-            "the recorded persistence home is not a real directory",
-        ));
+        return Err(HomeNotDirectory);
     }
     if meta.uid() != euid {
         return Err(OtherOwner);
     }
     if meta.mode() & 0o022 != 0 {
-        return Err(Home(
-            "the recorded persistence home is group- or world-writable",
-        ));
+        return Err(WritableHome);
     }
     Ok(canonical_recorded)
 }
 
 /// Production second-selection helper for `NativeJson` (`session.v4.jsonl`).
-pub(super) fn dsh_session_file_v4(root: &Path, expected: &str) -> Result<PathBuf, String> {
+pub(super) fn dsh_session_file_v4(root: &Path, expected: &str) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_for(root, expected, DSH_TRANSCRIPT_V4)
 }
 
@@ -586,19 +646,17 @@ pub(super) fn owned_dsh_root(
     home: &Path,
     input: &Value,
     id: &str,
-    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, String>,
+    select_file: &dyn Fn(&Path, &str) -> Result<PathBuf, DshStoreError>,
 ) -> Result<(PathBuf, u64), OwnedDshTargetError> {
-    use OwnedDshTargetError::{DifferentHome, Home, Store};
+    use OwnedDshTargetError::*;
     let target = parse_owned_dsh_target(input, id)?;
-    let canonical_home =
-        std::fs::canonicalize(home).map_err(|_| Home("the admitted dsh home is unreadable"))?;
-    let canonical_recorded = std::fs::canonicalize(target.recorded_home)
-        .map_err(|_| Home("the recorded persistence home is unreadable"))?;
+    let canonical_home = std::fs::canonicalize(home).map_err(|_| AdmittedHomeUnreadable)?;
+    let canonical_recorded =
+        std::fs::canonicalize(target.recorded_home).map_err(|_| RecordedHomeUnreadable)?;
     if canonical_home != canonical_recorded {
         return Err(DifferentHome);
     }
-    let resolved = resolve_dsh_root_checked(&canonical_home, target.locator, id, DSH_TRANSCRIPT)
-        .map_err(Store)?;
+    let resolved = resolve_dsh_root_checked(&canonical_home, target.locator, id, DSH_TRANSCRIPT)?;
     let boundary = verify_second_selection(&resolved, id, select_file)?;
     Ok((resolved.root, boundary))
 }
