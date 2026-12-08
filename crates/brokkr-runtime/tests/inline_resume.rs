@@ -10,8 +10,10 @@
 //! assessment, the gate read `unsupported-resume` and main's shipping retry
 //! spawned cold — the regression this test names.
 //!
-//! The other three shipped shapes stay unmeasured: they are new rejoins main
-//! does not perform, and this slice enables none of them.
+//! The shipped Claude 2.1.336 `boxed-workspace` and `work-site` assessments
+//! are carried on the inline gate seat in `recipes/preflight`.
+//! `classes: ["work"]` excludes that gate from resume offers.
+//! The shipped DSH `headless-work` shape stays `unmeasured`.
 
 use std::path::PathBuf;
 

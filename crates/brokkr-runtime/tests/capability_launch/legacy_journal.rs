@@ -188,11 +188,10 @@ const FORGED: &str = concat!(
 );
 
 /// The shipped Claude adapter served through the `agent` wrapper, with a
-/// model whose launch never starts, and a supported assessment for the
-/// one Claude shape at this unboxed site: the shipped one is unmeasured,
-/// so an eligible rejoin is reached only by declaring one, and its MCP
-/// shape measured as the hands-less replacement is since U1d3, which a
-/// launch with that replacement measured otherwise declines.
+/// model whose launch never starts. The shipped adapter supports `work-site`
+/// at 2.1.336. This fixture replaces `resume` with a `VERSION`-pinned
+/// assessment and strips the shipped object-invocation MCP resume rows.
+/// Its new `work-site` MCP resume row mirrors the hands-less replacement.
 fn adapters(root: &Path) {
     let shipped = workspace().join("adapters/claude.json");
     let mut claude: Value = serde_json::from_slice(&std::fs::read(shipped).unwrap()).unwrap();

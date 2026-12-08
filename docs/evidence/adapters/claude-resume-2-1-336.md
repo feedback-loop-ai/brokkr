@@ -2,8 +2,9 @@
 
 Date: 2026-12-08. Host: Linux. Harness: Claude Code `2.1.336 (Claude Code)`.
 Model: `claude-sonnet-5-5` at `low` effort. Box: bubblewrap `0.11.1`. Engine
-built from `d0f6b5dcc6` (`pr-226-signed` / PR #1596, multi-standing Claude
-session resumption on `origin/main` `b41e37d0cb`).
+built from `d0f6b5dcc6` (`pr-226-signed`, multi-standing Claude session
+resumption based on `b41e37d0cb`. PR #1596 later merged into `origin/main`
+as `f6f5d19cb8`).
 
 This record backs promoting `resume.boxed-workspace` (on Linux `namespace`
 only) and `resume.work-site` (`not applicable`, `hands: "none"`) in

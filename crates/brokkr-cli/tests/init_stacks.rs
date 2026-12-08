@@ -497,7 +497,7 @@ fn the_scaffolded_adapter_declares_an_honest_unmeasured_resume_assessment() {
         for boundary in shipped_boundaries {
             assert!(
                 scaffold_boundaries.contains(boundary),
-                "shipped resume.{name}.boundaries contains {boundary} absent from scaffold                  ({scaffold_boundaries:?})"
+                "shipped resume.{name}.boundaries contains {boundary} absent from scaffold ({scaffold_boundaries:?})"
             );
         }
         let standings: Vec<_> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
