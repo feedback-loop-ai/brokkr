@@ -58,7 +58,7 @@ impl RefModel<f64> {
 #[derive(Debug, Default)]
 struct RefMember {
     turns: [Option<u64>; 7],
-    last_turn: Option<(Option<u64>, [Option<u64>; 7])>,
+    last_turn: Option<[Option<u64>; 7]>,
     finishing: [Option<u64>; 7],
     saw_finishing: bool,
     settling: bool,
@@ -83,6 +83,67 @@ fn read_u64s<const N: usize>(record: &Value, keys: [&str; N]) -> [Option<u64>; N
     let mut out = [None; N];
     for (slot, key) in out.iter_mut().zip(keys) {
         *slot = record.get(key).and_then(Value::as_u64);
+    }
+    out
+}
+
+/// Independent cache-write tier validator: drops `5m`/`1h` split counters when
+/// `cache_write_tokens` is absent, saturated at `u64::MAX`, or smaller than
+/// `5m + 1h`.
+fn ref_validate_cache_tiers(counts: &mut [Option<u64>; 7]) {
+    if counts[4].is_none() && counts[5].is_none() {
+        return;
+    }
+    let valid = counts[3].is_some_and(|total| {
+        total < u64::MAX
+            && counts[4]
+                .unwrap_or(0)
+                .checked_add(counts[5].unwrap_or(0))
+                .is_some_and(|sum| sum <= total)
+    });
+    if !valid {
+        counts[4] = None;
+        counts[5] = None;
+    }
+}
+
+/// Independent Claude cache-tier settlement rule over validated turn counts
+/// and validated finishing counts.
+fn ref_settles_cache_tiers(turns: &[Option<u64>; 7], finish: &[Option<u64>; 7]) -> bool {
+    if finish[4].is_none() && finish[5].is_none() {
+        return false;
+    }
+    if turns[3].is_none() {
+        return true;
+    }
+    if turns[3] != finish[3] {
+        return false;
+    }
+    if turns[4].is_none() && turns[5].is_none() {
+        return true;
+    }
+    let (t5, t1) = (turns[4].unwrap_or(0), turns[5].unwrap_or(0));
+    let (s5, s1) = (finish[4].unwrap_or(0), finish[5].unwrap_or(0));
+    s5 >= t5 && s1 >= t1 && (s5 > t5 || s1 > t1)
+}
+
+fn ref_effective_usage(member: &RefMember) -> [Option<u64>; 7] {
+    if !member.turns.iter().any(Option::is_some) {
+        return member.finishing;
+    }
+    let mut out = member.turns;
+    ref_validate_cache_tiers(&mut out);
+    if !member.settling {
+        return out;
+    }
+    out[1] = member.finishing[1];
+    out[6] = member.finishing[6];
+    let mut finish = member.finishing;
+    ref_validate_cache_tiers(&mut finish);
+    if ref_settles_cache_tiers(&out, &finish) {
+        out[3] = finish[3];
+        out[4] = finish[4];
+        out[5] = finish[5];
     }
     out
 }
@@ -150,13 +211,13 @@ fn apply_ref_checkpoint(
     let is_sited = sited.get(att_id).is_some_and(|set| set.contains(&member));
     let pos = ref_bucket_pos(buckets, (att_id.to_string(), gen));
     let key = (member.clone(), is_sited);
-    let tokens = read_u64s(cp, TOKEN_KEYS);
+    let mut tokens = read_u64s(cp, TOKEN_KEYS);
+    ref_validate_cache_tiers(&mut tokens);
     if matches!(step, Some("seat-turn" | "turn-completed")) {
-        let turn = cp.get("turn").and_then(Value::as_u64);
-        if turn.is_some() || tokens.iter().any(Option::is_some) {
+        if tokens.iter().any(Option::is_some) {
             let entry = buckets[pos].1.entry(key).or_default();
-            if entry.last_turn != Some((turn, tokens)) {
-                entry.last_turn = Some((turn, tokens));
+            if entry.last_turn != Some(tokens) {
+                entry.last_turn = Some(tokens);
                 for (d, s) in entry.turns.iter_mut().zip(tokens) {
                     add_opt(d, s);
                 }
@@ -231,16 +292,7 @@ fn reference_fold(events: &[EventEnvelope]) -> RefTotals {
     let mut models: BTreeMap<String, RefModel<f64>> = BTreeMap::new();
     for (_, bucket) in &buckets {
         for member in bucket.values() {
-            let eff = if member.turns.iter().any(Option::is_some) {
-                let mut out = member.turns;
-                if member.settling {
-                    out[1] = member.finishing[1];
-                    out[6] = member.finishing[6];
-                }
-                out
-            } else {
-                member.finishing
-            };
+            let eff = ref_effective_usage(member);
             for (d, s) in counts.iter_mut().zip(eff) {
                 add_opt(d, s);
             }
@@ -252,6 +304,7 @@ fn reference_fold(events: &[EventEnvelope]) -> RefTotals {
             }
         }
     }
+    ref_validate_cache_tiers(&mut counts);
     RefTotals {
         counts,
         models: models.into_iter().map(|(k, v)| (k, v.to_bits())).collect(),
@@ -540,4 +593,204 @@ fn wide_single_opening_keeps_member_tree_updates_m_log_m() {
         "expected O(M log M) summary merges for wide opening, got {}",
         att.bucket_summary_merges()
     );
+}
+
+/// 500 distinct members finishing with `model_usage` inside ONE wide opening
+/// advance incrementally in `O(M log M)` (`model_entry_writes < 10_000`, not
+/// quadratic `250,500+`) while preserving bit-exact left-to-right `f64`
+/// `cost_usd` summation order across non-associative floats and lagged updates.
+#[test]
+fn wide_single_opening_keeps_model_usage_m_log_m_and_bit_exact() {
+    let mut evs = vec![implement_req(), att_start("a1")];
+    for i in 0..500u64 {
+        let member = format!("m-{i:03}");
+        let head_big_cost = if i == 0 { 1e16_f64 } else { 1.0 };
+        let tail_big_cost = if i == 499 { 1e16_f64 } else { 1.0 };
+        evs.push(att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": member,
+                "output_tokens": 2,
+                "model_usage": {
+                    "m-head-big": {
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "cost_usd": head_big_cost
+                    },
+                    "m-tail-big": {
+                        "input_tokens": 5,
+                        "output_tokens": 1,
+                        "cost_usd": tail_big_cost
+                    }
+                }
+            }),
+        ));
+    }
+    let (att, acct, _) = fold_and_check(&numbered(evs));
+    assert_eq!(
+        acct.model_usage["m-head-big"].cost_usd.unwrap().0.to_bits(),
+        1e16_f64.to_bits()
+    );
+    assert_eq!(
+        acct.model_usage["m-tail-big"].cost_usd.unwrap().0.to_bits(),
+        (499.0_f64 + 1e16_f64).to_bits()
+    );
+    assert_eq!(acct.model_usage["m-head-big"].output_tokens, Some(1000));
+    assert_eq!(att.frozen_model_resets(), 0);
+    assert!(
+        (500..5_000).contains(&att.model_bucket_visits()),
+        "expected O(M) site visits for wide opening, got {}",
+        att.model_bucket_visits()
+    );
+    assert!(
+        (1_000..10_000).contains(&att.model_entry_writes()),
+        "expected strictly sub-quadratic O(M log M) model entry writes for wide opening, got {}",
+        att.model_entry_writes()
+    );
+
+    // Mutating an earlier member inside the same single opening rolls back
+    // cleanly and shifts the bit-exact non-associative left-to-right sum from
+    // `1e16` to `1e16 + 2.0`.
+    let member_finish = |member: &str, cost: f64| {
+        att_cp(
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": member,
+                "output_tokens": 1,
+                "model_usage": {"m-a": {"output_tokens": 1, "cost_usd": cost}}
+            }),
+        )
+    };
+    let mutate_in_opening = numbered(vec![
+        implement_req(),
+        att_start("a1"),
+        member_finish("m-000", 1e16_f64),
+        member_finish("m-001", 1.0),
+        member_finish("m-002", 1e16_f64),
+        member_finish("m-000", 1.0),
+    ]);
+    let (att_mut, acct_mut, _) = fold_and_check(&mutate_in_opening);
+    assert_eq!(att_mut.frozen_model_resets(), 1);
+    assert_eq!(
+        acct_mut.model_usage["m-a"].cost_usd.unwrap().0.to_bits(),
+        (1e16_f64 + 2.0).to_bits()
+    );
+}
+
+/// The independent reference fold matches production `AttemptState` and
+/// `SeatRow` on Claude cache-write tier settlement/validation (unsplit turns,
+/// refined turns, mismatched totals, invalid tier sums) and token-only turn
+/// deduplication across differing `turn` numbers.
+#[test]
+fn cache_tier_settlement_and_turn_dedup_match_independent_reference() {
+    let evs = numbered(vec![
+        implement_req(),
+        // Attempt 1: differing-turn / same-token checkpoint deduplication
+        // (`turn: 2` repeats `turn: 1`'s tokens and must be deduped), followed
+        // by a settling finish that strictly refines the 5m/1h cache tiers.
+        att_start("att-1"),
+        att_cp(
+            "att-1",
+            json!({
+                "step": "seat-turn",
+                "turn": 1,
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 25
+            }),
+        ),
+        att_cp(
+            "att-1",
+            json!({
+                "step": "seat-turn",
+                "turn": 2,
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 25
+            }),
+        ),
+        att_cp(
+            "att-1",
+            json!({
+                "step": "seat-turn",
+                "turn": 3,
+                "input_tokens": 200,
+                "output_tokens": 20,
+                "cache_write_tokens": 60,
+                "cache_write_5m_tokens": 25
+            }),
+        ),
+        att_cp(
+            "att-1",
+            json!({
+                "step": "claude-code-session-finished",
+                "output_tokens": 35,
+                "reasoning_output_tokens": 5,
+                "cache_write_tokens": 100,
+                "cache_write_5m_tokens": 60,
+                "cache_write_1h_tokens": 40
+            }),
+        ),
+        // Attempt 2: unsplit turns settled by a valid finishing tier split.
+        att_start("att-2"),
+        att_cp(
+            "att-2",
+            json!({
+                "step": "seat-turn",
+                "turn": 1,
+                "input_tokens": 50,
+                "cache_write_tokens": 30
+            }),
+        ),
+        att_cp(
+            "att-2",
+            json!({
+                "step": "claude-code-session-finished",
+                "output_tokens": 12,
+                "cache_write_tokens": 30,
+                "cache_write_5m_tokens": 20,
+                "cache_write_1h_tokens": 10
+            }),
+        ),
+        // Attempt 3: mismatched finish total and invalid tier split must NOT
+        // overwrite turn-measured cache-write counts.
+        att_start("att-3"),
+        att_cp(
+            "att-3",
+            json!({
+                "step": "seat-turn",
+                "turn": 1,
+                "input_tokens": 20,
+                "cache_write_tokens": 15,
+                "cache_write_5m_tokens": 15
+            }),
+        ),
+        att_cp(
+            "att-3",
+            json!({
+                "step": "claude-code-session-finished",
+                "output_tokens": 7,
+                "cache_write_tokens": 99,
+                "cache_write_5m_tokens": 80,
+                "cache_write_1h_tokens": 40
+            }),
+        ),
+    ]);
+    let (_, acct, v) = fold_and_check(&evs);
+    // att-1: input 300 (turn 2 deduped), output 35, cw 100 (5m: 60, 1h: 40), reasoning 5
+    // att-2: input 50, output 12, cw 30 (5m: 20, 1h: 10)
+    // att-3: input 20, output 7, cw 15 (5m: 15, 1h: None)
+    assert_eq!(acct.turns_usage.input, Some(370));
+    assert_eq!(acct.turns_usage.output, Some(54));
+    assert_eq!(acct.turns_usage.cache_write, Some(145));
+    assert_eq!(acct.turns_usage.cache_write_5m, Some(95));
+    assert_eq!(acct.turns_usage.cache_write_1h, Some(50));
+    assert_eq!(acct.turns_usage.reasoning, Some(5));
+    assert_eq!(v["input_tokens"], 370);
+    assert_eq!(v["cache_write_5m_tokens"], 95);
+    assert_eq!(v["cache_write_1h_tokens"], 50);
 }

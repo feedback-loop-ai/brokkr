@@ -500,7 +500,7 @@ impl EffectAccounting {
             attempt.update_usage_tree(idx, &member_key, member_usage);
         }
         if wrote_models {
-            attempt.note_models_mutated(idx);
+            attempt.note_models_mutated(idx, &member_key, true);
         }
         if wrote_finishing || wrote_models {
             attempt.sync(self);

@@ -5,12 +5,14 @@
 //! every point mutation updates in `O(log M + log N)` and `sync` reads the
 //! combined usage in `O(1)` regardless of how many distinct attempts,
 //! legacy-usage openings, or finishing members exist. Per-model `model_usage`
-//! stays folded in strict insertion order over finalized buckets using an
-//! incremental `frozen_models` map backed by a per-entry rollback undo log
-//! (`frozen_model_undo`) so floating-point `cost_usd` summation order is
-//! preserved, lagged updates roll back only the mutated buckets without cloning
-//! the cumulative map, identical replays do not roll back at all, and
-//! `clear_member_finishing` never resets the model prefix.
+//! stays folded in strict `(bucket_idx, member_key)` order over every populated
+//! model site using an incremental `frozen_models` map backed by a `model_sites`
+//! index and a per-entry rollback undo log (`frozen_model_undo`) so wide single
+//! openings advance in `O(M log M)` without rescanning earlier members,
+//! floating-point `cost_usd` summation order is preserved bit-for-bit, lagged
+//! updates roll back only from the mutated site without cloning the cumulative
+//! map, identical replays do not roll back at all, and `clear_member_finishing`
+//! never resets the model prefix.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,6 +138,7 @@ enum AttemptKey {
 pub(super) type MemberKey = (Option<String>, bool);
 type FinishingOwner = (String, Option<String>);
 type FinishingSite = (usize, bool);
+type ModelSite = (usize, MemberKey);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AttemptBucket {
@@ -276,10 +279,11 @@ pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
     index: BTreeMap<AttemptKey, usize>,
     usage_tree: UsageTree,
+    model_sites: BTreeSet<ModelSite>,
     frozen_models: BTreeMap<String, ModelUsage>,
-    frozen_model_undo: Vec<(usize, String, Option<ModelUsage>)>,
-    frozen_models_len: usize,
-    active_model_keys: BTreeSet<String>,
+    frozen_model_undo: Vec<(ModelSite, String, Option<ModelUsage>)>,
+    frozen_cursor: Option<ModelSite>,
+    dirty_model_keys: BTreeSet<String>,
     models_need_sync: bool,
     openings: OpeningTracker,
     finishing_sites: BTreeMap<FinishingOwner, BTreeSet<FinishingSite>>,
@@ -415,15 +419,30 @@ impl AttemptState {
         self.usage_tree.set(idx, summary);
     }
 
-    pub(super) fn note_models_mutated(&mut self, idx: usize) {
+    pub(super) fn note_models_mutated(
+        &mut self,
+        idx: usize,
+        member_key: &MemberKey,
+        populated: bool,
+    ) {
+        let site = (idx, member_key.clone());
+        if populated {
+            self.model_sites.insert(site.clone());
+        } else {
+            self.model_sites.remove(&site);
+        }
         self.models_need_sync = true;
-        if idx < self.frozen_models_len {
-            while let Some((bucket_idx, model, previous)) = self.frozen_model_undo.pop() {
-                if bucket_idx < idx {
-                    self.frozen_model_undo.push((bucket_idx, model, previous));
+        if self
+            .frozen_cursor
+            .as_ref()
+            .is_some_and(|cursor| &site <= cursor)
+        {
+            while let Some((entry_site, model, previous)) = self.frozen_model_undo.pop() {
+                if entry_site < site {
+                    self.frozen_model_undo.push((entry_site, model, previous));
                     break;
                 }
-                self.active_model_keys.insert(model.clone());
+                self.dirty_model_keys.insert(model.clone());
                 match previous {
                     Some(usage) => {
                         self.frozen_models.insert(model, usage);
@@ -437,7 +456,7 @@ impl AttemptState {
                     self.model_entry_writes += 1;
                 }
             }
-            self.frozen_models_len = idx;
+            self.frozen_cursor = self.frozen_model_undo.last().map(|(pos, _, _)| pos.clone());
             #[cfg(test)]
             {
                 self.frozen_model_resets += 1;
@@ -536,6 +555,7 @@ impl AttemptState {
         // equality alongside every `u64` counter and model key, so replaying an
         // identical `model_usage` map leaves the frozen prefix untouched.
         let models = read_model_usage(checkpoint);
+        let models_populated = !models.is_empty();
         if member.model_usage != models {
             member.model_usage = models;
             models_changed = true;
@@ -548,43 +568,14 @@ impl AttemptState {
             self.update_usage_tree(idx, &member_key, member_usage);
         }
         if models_changed {
-            self.note_models_mutated(idx);
+            self.note_models_mutated(idx, &member_key, models_populated);
         }
         usage_changed || models_changed
     }
 
-    fn freeze_model_bucket(&mut self, idx: usize, accounting: &mut EffectAccounting) {
-        #[cfg(test)]
-        {
-            self.model_bucket_visits += 1;
-        }
-        for member in self.buckets[idx].1.members.values() {
-            for (model, mu) in &member.model_usage {
-                #[cfg(test)]
-                {
-                    self.model_entry_writes += 1;
-                }
-                let updated = if let Some(existing) = self.frozen_models.get_mut(model) {
-                    self.frozen_model_undo
-                        .push((idx, model.clone(), Some(existing.clone())));
-                    existing.merge(mu);
-                    existing.clone()
-                } else {
-                    self.frozen_model_undo.push((idx, model.clone(), None));
-                    self.frozen_models
-                        .entry(model.clone())
-                        .or_insert_with(|| mu.clone())
-                        .clone()
-                };
-                accounting.model_usage.insert(model.clone(), updated);
-            }
-        }
-    }
-
     fn sync_models(&mut self, accounting: &mut EffectAccounting) {
         self.models_need_sync = false;
-        let target = self.buckets.len().saturating_sub(1);
-        for key in std::mem::take(&mut self.active_model_keys) {
+        for key in std::mem::take(&mut self.dirty_model_keys) {
             #[cfg(test)]
             {
                 self.model_entry_writes += 1;
@@ -598,35 +589,49 @@ impl AttemptState {
                 }
             }
         }
-        while self.frozen_models_len < target {
-            let idx = self.frozen_models_len;
-            self.freeze_model_bucket(idx, accounting);
-            self.frozen_models_len += 1;
-        }
-        for idx in self.frozen_models_len..self.buckets.len() {
-            self.fold_active_bucket(idx, accounting);
-        }
-    }
-
-    fn fold_active_bucket(&mut self, idx: usize, accounting: &mut EffectAccounting) {
-        #[cfg(test)]
-        {
-            self.model_bucket_visits += 1;
-        }
-        for member in self.buckets[idx].1.members.values() {
-            for (model, mu) in &member.model_usage {
-                self.active_model_keys.insert(model.clone());
+        let cursor = self.frozen_cursor.take();
+        let mut last = cursor.clone();
+        // Every site in `model_sites` was inserted after populating
+        // `buckets[idx].1.members[member_key]` (never removed), and
+        // `frozen_cursor` is always a site currently present in `model_sites`
+        // (removing a site `<= cursor` rolls back `frozen_cursor` past it;
+        // pinned by `empty_second_finishing_clears_stale_model_usage_and_allows_result_fallback`
+        // and `wide_single_opening_keeps_model_usage_m_log_m_and_bit_exact`).
+        let (sites, skip) = match &cursor {
+            Some(pos) => (self.model_sites.range(pos..), 1),
+            None => (self.model_sites.range(..), 0),
+        };
+        for site in sites.skip(skip) {
+            #[cfg(test)]
+            {
+                self.model_bucket_visits += 1;
+            }
+            for (model, mu) in &self.buckets[site.0].1.members[&site.1].model_usage {
                 #[cfg(test)]
                 {
                     self.model_entry_writes += 1;
                 }
-                accounting
-                    .model_usage
-                    .entry(model.clone())
-                    .and_modify(|existing| existing.merge(mu))
-                    .or_insert_with(|| mu.clone());
+                let updated = if let Some(existing) = self.frozen_models.get_mut(model) {
+                    self.frozen_model_undo.push((
+                        site.clone(),
+                        model.clone(),
+                        Some(existing.clone()),
+                    ));
+                    existing.merge(mu);
+                    existing.clone()
+                } else {
+                    self.frozen_model_undo
+                        .push((site.clone(), model.clone(), None));
+                    self.frozen_models
+                        .entry(model.clone())
+                        .or_insert_with(|| mu.clone())
+                        .clone()
+                };
+                accounting.model_usage.insert(model.clone(), updated);
             }
+            last = Some(site.clone());
         }
+        self.frozen_cursor = last;
     }
 
     pub(super) fn sync(&mut self, accounting: &mut EffectAccounting) {
