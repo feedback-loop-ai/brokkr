@@ -1126,11 +1126,11 @@ fn profile_lines(manifest: &str) -> Vec<&str> {
 }
 
 /// Debug builds keep line tables only and dependencies no debug info
-/// (#423): full DWARF made each worktree's target 9-28 GB. The root
-/// manifest's profiles are exactly those two tables, so the release and
-/// bench profiles stay Cargo's defaults.
+/// (#423). The dev profile also optimizes SHA-256 compression to keep
+/// broker surveys within their startup deadline (#1297). These are the
+/// only overrides, so release and bench keep Cargo's defaults.
 #[test]
-fn debug_builds_keep_line_tables_and_dependencies_no_debug_info() {
+fn debug_builds_keep_line_tables_and_optimize_sha256() {
     assert_eq!(
         profile_lines(&read("Cargo.toml")),
         [
@@ -1138,6 +1138,8 @@ fn debug_builds_keep_line_tables_and_dependencies_no_debug_info() {
             "debug = \"line-tables-only\"",
             "[profile.dev.package.\"*\"]",
             "debug = false",
+            "[profile.dev.package.sha2]",
+            "opt-level = 3",
         ]
     );
 }

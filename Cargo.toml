@@ -98,3 +98,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Broker surveys hash the running debug executable under the attempt's
+# startup deadline. Optimize SHA-256 compression even in dev builds (#1297).
+[profile.dev.package.sha2]
+opt-level = 3

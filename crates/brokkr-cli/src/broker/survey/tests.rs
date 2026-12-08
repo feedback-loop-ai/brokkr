@@ -146,3 +146,23 @@ fn a_missing_program_a_relative_home_or_an_unread_bootstrap_refuses_with_its_cau
         assert_eq!((case, reply), (case, Surveyed::Refused(cause)));
     }
 }
+
+#[test]
+fn the_bootstrap_seals_the_canonical_file_and_hashes_all_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bootstrap");
+    let mut bytes = vec![b'a'; 128 * 1024];
+    bytes.extend_from_slice(b"tail");
+    std::fs::write(&path, &bytes).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+
+    assert_eq!(
+        bootstrap(&|| Ok(alias.clone())),
+        Some(Bootstrap {
+            path: path.canonicalize().unwrap(),
+            digest: brokkr_core::canonical::sha256_bytes(&bytes),
+        })
+    );
+    assert_eq!(bootstrap(&|| Ok(dir.path().to_path_buf())), None);
+}
