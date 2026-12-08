@@ -76,6 +76,16 @@ pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;
 pub use sqlite_projection::SqliteProjectionStore;
 
+/// Event types that can carry seat records or settled panel-member results.
+/// Storage backends use these to select prior events when a late
+/// `run/started` establishes their seat-record contract version.
+pub const SEAT_CANDIDATE_KINDS: [EventType; 4] = [
+    EventType::EffectCheckpointed,
+    EventType::EffectSucceeded,
+    EventType::EffectFailed,
+    EventType::EffectIndeterminate,
+];
+
 /// Why a run manifest was refused at the storage port boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ManifestRefusal {

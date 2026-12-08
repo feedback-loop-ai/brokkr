@@ -14,7 +14,7 @@ use crate::{damage, summary, StoreError};
 use super::sqlite_schema::normalize_sql;
 use super::{
     checked_seq, first_started_of, record_marked_checkpoint, verify_decoded_head, FirstStarted,
-    StoredHeadRow,
+    StoredHeadRow, SEAT_CANDIDATE_KINDS,
 };
 
 pub(super) const MAX_CACHED_RUNS: usize = 64;
@@ -42,14 +42,9 @@ fn checkpoint_attempt_expr() -> String {
 }
 
 fn seat_candidate_predicate() -> String {
-    let kinds = [
-        EventType::EffectCheckpointed,
-        EventType::EffectSucceeded,
-        EventType::EffectFailed,
-        EventType::EffectIndeterminate,
-    ]
-    .map(|kind| format!("'{}'", kind.as_str()))
-    .join(", ");
+    let kinds = SEAT_CANDIDATE_KINDS
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .join(", ");
     format!("{} IN ({kinds})", summary::text_at("envelope", "$.type"))
 }
 

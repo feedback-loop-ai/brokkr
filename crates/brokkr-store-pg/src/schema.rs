@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::TERMINAL_EVENTS;
+use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 use serde_json::Value;
 
-use crate::event_log::SEAT_CANDIDATE_KINDS;
 use crate::wire::PgClient;
 use crate::PgError;
 

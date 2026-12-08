@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use brokkr_core::canonical::ZERO_HASH;
-use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
+use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
     checked_seq, first_started_of, manifest_meta, record_marked_checkpoint, started_feature_of,
@@ -35,13 +35,6 @@ const SELECT_RUN_META_SQL: &str =
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
-/// Effects whose prior records a first late start must revalidate.
-pub(crate) const SEAT_CANDIDATE_KINDS: [EventType; 4] = [
-    EventType::EffectCheckpointed,
-    EventType::EffectSucceeded,
-    EventType::EffectFailed,
-    EventType::EffectIndeterminate,
-];
 static SELECT_SEAT_CANDIDATES_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT seq, event_hash, envelope_json FROM brokkr_events
