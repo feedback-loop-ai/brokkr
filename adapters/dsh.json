@@ -308,7 +308,7 @@
       },
       "reason": "2026-12-08 native 0.2.2-rc.5 qualification (proposed decision 0056 addendum): dsh 0.2.2-rc.5 natively supports --json, --session-id <id>, and --approval-policy never over a fresh empty engine-only DSH_HOME with 102-row boxed hands composition and post-run startup gating on cold and warm launches",
       "limitations": [
-        "measured on Linux (bubblewrap 0.11.1) on deepseek-official/deepseek-flash; macOS and all other routes (dashscope, meta, meta-contributor, spark-glm, spark) are outside the qualification and declined fail-closed by the driver",
+        "measured on Linux (bubblewrap 0.11.1) on deepseek-official/deepseek-flash. Boxed native resume requires a sealed Linux namespace boundary. The driver declines other routes (dashscope, meta, meta-contributor, spark-glm, spark)",
         "the 2026-12-08 live probes exercised the dsh 0.2.2-rc.5 CLI directly with real brokkr hands serve inside bwrap 0.11.1; post-build live brokkr run corroboration is owed while hermetic mock E2E tests verify Engine and DshDriver argv/overlay/session-fold wiring (not bwrap)",
         "the legacy 0.1.5-rc.1 extensions/dsh/plugin-cli-session/ route (--output-format stream-json --new/--session) is obsolete and broken on 0.2.2-rc.5 and is preserved only when a legacy plugin composite digest is declared"
       ]
@@ -335,7 +335,7 @@
       "reason": "2026-12-08 native 0.2.2-rc.5 qualification (proposed decision 0056 addendum): dsh 0.2.2-rc.5 natively supports --json, --session-id <id>, and --approval-policy never over fresh empty engine-only DSH_HOME directories without the obsolete 0.1.5-rc.1 CLI session plugin",
       "limitations": [
         "unboxed workspace-write reads 0600 .forge/secrets.env in the workspace (work_store: read); store_read remains honestly unsupported on headless-work and secret-bearing MCP brokers stay refused",
-        "measured on Linux (bubblewrap 0.11.1) on deepseek-official/deepseek-flash and dashscope/qwen4-max; macOS and unmeasured routes (meta, meta-contributor, spark-glm, spark) are outside the qualification and declined fail-closed by the driver",
+        "measured on Linux (bubblewrap 0.11.1) on deepseek-official/deepseek-flash and dashscope/qwen4-max. Unboxed native resume on macOS is unmeasured and the driver has no macOS-specific refusal. The driver declines unmeasured routes (meta, meta-contributor, spark-glm, spark)",
         "the driver omits --permission-mode to preserve inherited DSH_PERMISSION_MODE (decision 0054 ruling 2); the flagless argv is covered by hermetic Engine and DshDriver tests and awaits post-build live brokkr run corroboration",
         "the legacy 0.1.5-rc.1 extensions/dsh/plugin-cli-session/ route is obsolete and broken on 0.2.2-rc.5 (unpatched exits 1 unknown option --output-format; patched hits dsh-app-boot module-resolution failure) and is preserved only as history"
       ]

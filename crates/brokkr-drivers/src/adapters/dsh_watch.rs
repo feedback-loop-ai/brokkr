@@ -1,7 +1,7 @@
 //! Admission and live observation of the exact root named by a DSH launch.
 
 use super::*;
-use dsh_native::{file_identity, FileIdentity};
+use dsh_native::{file_identity, DshSequence, FileIdentity};
 
 /// Which reading of the stream-json child an observation sits behind. The
 /// watcher treats a line it could not decode differently on either side of
@@ -16,8 +16,18 @@ pub(super) enum DshStreamLine {
     Unreadable,
     /// A poll between stdout lines (430s4a3 M2).
     Idle,
-    /// The settle behind the child's exit.
+    /// The final settle, including a clean child exit.
     End,
+    /// The child ended unsuccessfully on its own.
+    FailedExit,
+    /// The probe stopped the child at its first answer.
+    ProbeStopped,
+}
+
+impl DshStreamLine {
+    fn ended(self) -> bool {
+        matches!(self, Self::End | Self::FailedExit | Self::ProbeStopped)
+    }
 }
 
 /// Where one observation left the confirmation (design D7's state table).
@@ -228,8 +238,13 @@ impl DshRootWatch {
     }
 
     /// Finalize a native cold root once all session directories have flushed.
-    fn settle_cold_native(&mut self, hold: &mut LaunchHold, emit: &mut impl FnMut(&Emitted)) {
-        let Some(id) = self.confirmed_session_id() else {
+    fn settle_cold_native(
+        &mut self,
+        line: DshStreamLine,
+        hold: &mut LaunchHold,
+        emit: &mut impl FnMut(&Emitted),
+    ) {
+        let Some(id) = self.confirmed_session_id().filter(|_| !self.mismatched) else {
             return;
         };
         match dsh_depth_zero_sessions_for(&self.root, self.transcript_name).as_deref() {
@@ -237,7 +252,10 @@ impl DshRootWatch {
                 hold.confirm(&Ident::from_offered(id), id, emit);
                 self.cold_file = Some(file.clone());
             }
-            _ => self.mismatched = true,
+            // An unsuccessful child can die before creating or flushing the
+            // session header. Without a competing root, its exit speaks for it.
+            Ok([]) | Err(_) if line == DshStreamLine::FailedExit => {}
+            Ok(_) | Err(_) => self.mismatched = true,
         }
     }
 
@@ -285,20 +303,24 @@ impl DshRootWatch {
     /// hold latches the mismatch — while the offered one still has to
     /// survive the retained-store reads below. A settled watch hears
     /// nothing: an init event cannot reset a refusal or a mismatch.
+    /// For a native cold launch the first name owns the session metadata;
+    /// a conflicting event excludes the root and leaves that name intact.
     pub(super) fn named(
         &mut self,
         id: &Ident,
         display: &str,
         hold: &mut LaunchHold,
         emit: &mut impl FnMut(&Emitted),
-    ) {
+    ) -> bool {
         if self.native() && !self.confirming() {
-            self.named_offer_display
+            let first = self
+                .named_offer_display
                 .get_or_insert_with(|| display.to_owned());
-            return;
+            self.mismatched |= !id.is_offered(first);
+            return !self.mismatched;
         }
         if self.settled {
-            return;
+            return true;
         }
         if self
             .offered
@@ -310,6 +332,7 @@ impl DshRootWatch {
             self.mismatched = hold.confirm(id, display, emit) == Confirmation::Mismatch;
             self.settled = true;
         }
+        true
     }
 
     /// One stream line the driver could not decode, or could not read at
@@ -380,11 +403,13 @@ impl DshRootWatch {
                             .expect("a confirmed dsh store has a matching init");
                         hold.confirm(&Ident::from_offered(&offered), display, emit);
                     }
-                    _ => self.refuse(),
+                    DshDisposition::Cold | DshDisposition::Refused | DshDisposition::Mismatched => {
+                        self.refuse();
+                    }
                 }
                 observation.disposition = self.disposition();
             }
-            (Some(offered), Some(baseline)) if self.released && line == DshStreamLine::End => {
+            (Some(offered), Some(baseline)) if self.released && line.ended() => {
                 let reading = dsh_read_offered_store(
                     &self.root,
                     self.transcript_name,
@@ -400,8 +425,8 @@ impl DshRootWatch {
                 }
                 observation.disposition = self.disposition();
             }
-            (None, _) if self.native() && line == DshStreamLine::End => {
-                self.settle_cold_native(hold, emit);
+            (None, _) if self.native() && line.ended() => {
+                self.settle_cold_native(line, hold, emit);
             }
             _ => {}
         }
@@ -435,13 +460,27 @@ fn dsh_read_offered_store(
     if !dsh_census_within(&sessions, &baseline.entries) {
         return DshDisposition::Refused;
     }
-    observation.last_seq = baseline.offered_file.last_seq();
-    let Some(last) = observation.last_seq else {
-        return DshDisposition::Refused;
+    let native = transcript_name == DSH_TRANSCRIPT_V4;
+    let live_native = native && !observation.line.ended();
+    let last = match baseline.offered_file.sequence() {
+        Some(DshSequence::Complete(last)) => last,
+        Some(DshSequence::Partial(last)) if live_native && last >= baseline.first_seq => {
+            return DshDisposition::Pending;
+        }
+        // A deliberately stopped native probe may leave one unfinished
+        // append. The census, identity and all complete rows still bind.
+        Some(DshSequence::Partial(last))
+            if native && observation.line == DshStreamLine::ProbeStopped =>
+        {
+            last
+        }
+        Some(DshSequence::Partial(_)) | None => return DshDisposition::Refused,
     };
+    observation.last_seq = Some(last);
     match (last > baseline.first_seq, named_the_offer) {
         (false, _) => DshDisposition::Pending,
         (true, true) => DshDisposition::Confirmed,
+        (true, false) if live_native => DshDisposition::Pending,
         (true, false) => DshDisposition::Refused,
     }
 }

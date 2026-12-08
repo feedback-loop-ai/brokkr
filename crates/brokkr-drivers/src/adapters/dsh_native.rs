@@ -2,6 +2,7 @@
 //! qualification, and cross-visit engine-home ownership validation
 //! (proposed decision 0056 addendum of 2026-12-08).
 
+use std::io::{BufRead, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -13,10 +14,10 @@ use crate::transcript::DshHome;
 
 use super::resume_gate::{resume_assessment, resume_gate, ResumeGate};
 use super::{
-    dsh_hands, dsh_session_file_for, dsh_session_last_seq_reading, mcp, originating_boundary,
+    dsh_hands, dsh_row_seq, dsh_session_file_for, mcp, originating_boundary,
     originating_harness_version, originating_wrapper_digest, plain_dsh_session_id,
-    recordable_digest, DshComposite, DSH_LOCATOR_LIMIT, DSH_SESSION_FILE_LIMIT, DSH_TRANSCRIPT,
-    DSH_TRANSCRIPT_V4,
+    recordable_digest, DshComposite, Row, DSH_HEADER_LIMIT, DSH_LOCATOR_LIMIT,
+    DSH_SESSION_FILE_LIMIT, DSH_TRANSCRIPT, DSH_TRANSCRIPT_V4,
 };
 
 /// The listed DSH rejoin standing matching the `(boundary, hands)` markers
@@ -29,7 +30,7 @@ pub(super) fn dsh_rejoin_standing(input: &Value) -> Option<DshRejoinStanding> {
 }
 
 /// Which stored transcript file a DSH stream mode censuses and validates:
-/// `session.v4.jsonl` for native `0.2.2-rc.1`, `session.v3.jsonl` for the
+/// `session.v4.jsonl` for native `0.2.2-rc.5`, `session.v3.jsonl` for the
 /// legacy `0.1.5-rc.1` plugin route.
 pub(super) const fn stream_transcript_name(mode: Option<DshStreamMode>) -> &'static str {
     match mode {
@@ -258,15 +259,79 @@ pub(super) struct FileIdentity {
 }
 
 impl FileIdentity {
-    /// Read the sequence from the open file whose inode is checked.
     pub(super) fn last_seq(&self) -> Option<u64> {
+        self.sequence()?.complete()
+    }
+
+    /// Read the sequence from the open file whose inode is checked.
+    pub(super) fn sequence(&self) -> Option<DshSequence> {
         let file = std::fs::File::open(&self.canonical).ok()?;
         let meta = file.metadata().ok()?;
         if (meta.dev(), meta.ino()) != (self.dev, self.ino) {
             return None;
         }
-        dsh_session_last_seq_reading(file, DSH_SESSION_FILE_LIMIT)
+        read_sequence(file, DSH_SESSION_FILE_LIMIT)
     }
+}
+
+/// Maximum sequence among whole rows, with or without an unfinished suffix.
+pub(super) enum DshSequence {
+    Complete(u64),
+    Partial(u64),
+}
+
+impl DshSequence {
+    pub(super) fn complete(self) -> Option<u64> {
+        match self {
+            Self::Complete(last) => Some(last),
+            Self::Partial(_) => None,
+        }
+    }
+}
+
+pub(super) fn read_sequence(file: std::fs::File, event_budget: u64) -> Option<DshSequence> {
+    if file.metadata().ok()?.len() > DSH_SESSION_FILE_LIMIT {
+        return None;
+    }
+    let mut reader = std::io::BufReader::new(file);
+    let mut last = 0u64;
+    let mut line = Vec::new();
+    // The header is the first row and stays inside the header budget;
+    // every row after it is a whole event bounded by the file budget.
+    let mut budget = DSH_HEADER_LIMIT;
+    let mut first = true;
+    loop {
+        line.clear();
+        let read = reader
+            .by_ref()
+            .take(budget)
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        if read == 0 {
+            break;
+        }
+        // A short unterminated event is an incomplete suffix. A cut
+        // header or a row at its budget has no usable sequence reading.
+        if line.last() != Some(&b'\n') {
+            return (!first && (read as u64) < budget).then_some(DshSequence::Partial(last));
+        }
+        let event = serde_json::from_slice::<Value>(&line).ok()?;
+        let row = Row::new(&event, &[]);
+        if first {
+            // The header names the session and carries no `seq`; it is not
+            // part of the current-work boundary.
+            if !row.is("/type", "session") {
+                return None;
+            }
+            first = false;
+            budget = event_budget;
+            continue;
+        }
+        if let Some(seq) = dsh_row_seq(&row).ok()? {
+            last = last.max(seq);
+        }
+    }
+    Some(DshSequence::Complete(last))
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -527,6 +592,17 @@ fn resolve_dsh_root_checked(
     })
 }
 
+/// Resolve one owned DSH persistence locator beneath the admitted home.
+/// The locator is a bounded relative path; an absolute path, a `..`
+/// component, a symlink escape or a locator over the 80-character bound is
+/// refused, and the resolved directory must hold exactly one depth-zero
+/// session header naming the offered id (task 8.8(d)).
+///
+/// The returned root keeps the caller's admitted-home spelling (rather
+/// than the canonical target) so the planned locator can be recomputed
+/// from the same address without a lossy conversion: a symlinked spelling
+/// of the same canonical home is equivalent, and the canonical containment
+/// check is what rejects an escape.
 #[cfg(test)]
 pub(super) fn resolve_dsh_root(
     home: &Path,

@@ -13,13 +13,14 @@ use serde_json::{json, Value};
 use crate::adapter_data::{DshRejoinStanding, DshStreamMode, ACCESS};
 use crate::adapters::dsh_hands::Selection;
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+use crate::adapters::dsh_watch::{DshDisposition, DshStreamLine};
 use crate::adapters::mcp::tests::reach;
 use crate::adapters::mcp::DshIsolation;
 use crate::adapters::resume_gate::ResumeGate;
 use crate::adapters::tests::{dsh_version_shim, executable};
 use crate::adapters::{
-    dsh_launch_with, dsh_launch_with_gate, DshLaunch, DshObservation, Emitted, ProbeAnswer,
-    DSH_TRANSCRIPT_V4,
+    dsh_launch_with, dsh_launch_with_gate, DshLaunch, DshObservation, Emitted, LaunchTerminal,
+    ProbeAnswer, DSH_TRANSCRIPT_V4,
 };
 use crate::drivers::dsh::{dsh_argv, dsh_command, dsh_control_conflict, dsh_launch_command};
 use crate::env_guard::EnvGuard;
@@ -307,13 +308,22 @@ fn invoke_native(
     emit: &mut impl FnMut(&Emitted),
     observe: &mut impl FnMut(&DshObservation),
 ) -> Result<crate::adapters::Invocation, std::io::Error> {
+    invoke_native_with_probe(launch, false, emit, observe)
+}
+
+fn invoke_native_with_probe(
+    launch: DshLaunch,
+    probe: bool,
+    emit: &mut impl FnMut(&Emitted),
+    observe: &mut impl FnMut(&DshObservation),
+) -> Result<crate::adapters::Invocation, std::io::Error> {
     let mut cmd = launch.command.clone();
     cmd.push("follow up".into());
     invoke_dsh_launch_observed(
         launch,
         cmd,
         &[],
-        &mut ProbeAnswer::new(false),
+        &mut ProbeAnswer::new(probe),
         emit,
         |child| {
             child
@@ -842,6 +852,19 @@ fn native_warm_rejoin_confirms_and_folds_only_past_first_seq() {
 }
 
 #[test]
+fn native_warm_rejoin_accepts_session_event_after_store_growth() {
+    let world = NativeWorld::new();
+    let mut lines = NATIVE_WARM_OK_SCRIPT.lines();
+    let file = lines.next().unwrap();
+    let session_event = lines.next().unwrap();
+    let work = lines.collect::<Vec<_>>().join("\n");
+    let script = format!("{file}\n{work}\n{session_event}\n");
+    let (_, inv) = run_warm_native_case(&world, &script, true);
+    assert_eq!(inv.launch, LaunchTerminal::Resumed);
+    assert_eq!(inv.session_meta["output_tokens"], 623);
+}
+
+#[test]
 fn native_warm_rejoin_refuses_legacy_init_sibling_root_and_unknown_session() {
     let world = NativeWorld::new();
 
@@ -1126,9 +1149,91 @@ fn native_warm_launch_never_spawns_when_baseline_vanishes_or_mutates_before_spaw
     }
 }
 
+#[test]
+fn native_pending_rejoin_waits_for_a_partial_row() {
+    let world = NativeWorld::new();
+    let (home, _) = world.plant("pending-append", &[(26, 100, 10, 0)]);
+    let observed = world.dir.path().join("observed-partial");
+    let script = format!(
+        r#"
+f="$root/--w--/session-1/session.v4.jsonl"
+printf '{{"type":"user/message","seq":27' >> "$f"
+printf '{{"type":"session","sessionId":"session-1"}}\n'
+i=0
+while [ ! -f '{observed}' ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i + 1)); done
+[ -f '{observed}' ] || exit 9
+printf '}}\n' >> "$f"
+"#,
+        observed = observed.display(),
+    );
+    let shim = executable(world.dir.path(), "dsh-pending", &native_script(&script));
+    let launch = world.plan(
+        &shim,
+        &warm_input(&world.workdir, WORK, &home),
+        Some(SESSION),
+    );
+    let mut first = None;
+    let inv = invoke_native(launch, &mut |_| {}, &mut |obs| {
+        if first.is_none() {
+            first = Some((obs.line, obs.last_seq, obs.disposition));
+            std::fs::write(&observed, b"").unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        first,
+        Some((DshStreamLine::Event, None, DshDisposition::Pending))
+    );
+    assert_eq!((inv.exit_code, inv.launch), (0, LaunchTerminal::Resumed));
+}
+
+#[test]
+fn native_warm_probe_keeps_its_answer_when_stopped_mid_append() {
+    let world = NativeWorld::new();
+    let (home, file) = world.plant("probe-append", &[(26, 100, 10, 0)]);
+    let script = r#"
+printf '{"type":"user/message","seq":27}\n' >> "$root/--w--/session-1/session.v4.jsonl"
+printf '{"type":"session","sessionId":"session-1"}\n'
+sleep 5
+"#;
+    let shim = executable(world.dir.path(), "dsh-probe-append", &native_script(script));
+    let launch = world.plan(
+        &shim,
+        &warm_input(&world.workdir, WORK, &home),
+        Some(SESSION),
+    );
+    let mut final_read = None;
+    let inv = invoke_native_with_probe(launch, true, &mut |_| {}, &mut |obs| {
+        match obs.line {
+            DshStreamLine::Event if obs.disposition == DshDisposition::Confirmed => {
+                // Hold an unfinished append in view before the driver can
+                // fold the complete answer and stop the shim.
+                append(
+                    &file,
+                    concat!(
+                        "{\"type\":\"assistant/message\",\"seq\":28,\"data\":{\"usage\":{\"outputTokens\":42}}}\n",
+                        "{\"type\":\"user/message\",\"seq\":29",
+                    ),
+                );
+            }
+            DshStreamLine::ProbeStopped => final_read = Some(obs.disposition),
+            _ => {}
+        }
+    })
+    .unwrap();
+    assert_eq!(inv.launch, LaunchTerminal::Resumed);
+    assert_eq!(final_read, Some(DshDisposition::Confirmed));
+    let answer = inv.answer.unwrap();
+    assert_eq!(answer["step"], "seat-turn");
+    assert_eq!(answer["output_tokens"], 42);
+}
+
 // The observer releases the child only after confirmation, then acknowledges
 // the precise snapshot that contains a partial row or a complete sibling.
-fn late_store_case(sibling_depth: u32) -> (crate::adapters::Invocation, Vec<Value>) {
+fn late_store_case(
+    sibling_depth: u32,
+    finish_append: bool,
+) -> (crate::adapters::Invocation, Vec<Value>) {
     use crate::adapters::DshDisposition;
     let world = NativeWorld::new();
     let (home, file) = world.plant("late-store", &[(26, 100, 10, 0)]);
@@ -1150,9 +1255,14 @@ printf '{{"type":"user/message","seq":57' >> "$f"
 printf '{{"type":"step_end","step":3}}\n'
 i=0
 while [ ! -f '{observed}' ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i + 1)); done
-printf '}}\n' >> "$f"
+{finish_append}
 printf '}}\n' >> '{sibling}'
 "#,
+        finish_append = if finish_append {
+            r#"printf '}\n' >> "$f""#
+        } else {
+            ""
+        },
         confirmed = confirmed.display(),
         observed = observed.display(),
         sibling = sibling.display(),
@@ -1186,16 +1296,23 @@ printf '}}\n' >> '{sibling}'
 #[test]
 fn native_warm_rejoin_lets_partial_live_rows_finish_before_exit_census() {
     use crate::adapters::LaunchTerminal;
-    let (inv, rows) = late_store_case(1);
+    let (inv, rows) = late_store_case(1, true);
     assert_eq!(inv.launch, LaunchTerminal::Resumed);
     assert_eq!(inv.session_meta["output_tokens"], 623);
     assert_eq!(rows.last().unwrap()["step"], "seat-turn");
 }
 
 #[test]
+fn native_warm_rejoin_retracts_a_partial_row_at_normal_exit() {
+    let (inv, rows) = late_store_case(1, false);
+    assert_eq!((inv.exit_code, inv.launch), (0, LaunchTerminal::Mismatch));
+    assert_eq!(rows.last().unwrap()["step"], "root-retracted");
+}
+
+#[test]
 fn native_warm_rejoin_refuses_sibling_root_created_after_confirmation() {
     use crate::adapters::LaunchTerminal;
-    let (inv, rows) = late_store_case(0);
+    let (inv, rows) = late_store_case(0, true);
     assert_eq!(inv.launch, LaunchTerminal::Mismatch);
     let retracted = rows.last().unwrap();
     assert_eq!(retracted["step"], "root-retracted");
@@ -1241,6 +1358,44 @@ fn native_cold_visit_refuses_sibling_and_folds_only_the_named_root() {
             assert_eq!(persistent_root.unwrap()["id"], SESSION);
         }
     }
+}
+
+#[test]
+fn native_cold_visit_refuses_contradictory_session_events() {
+    let world = NativeWorld::new();
+    let shim = executable(
+        world.dir.path(),
+        "dsh-cold-contradiction",
+        &native_script(
+            r#"printf '%s\n' '{"type":"session","sessionId":"session-1"}' '{"type":"session","sessionId":"session-2"}'"#,
+        ),
+    );
+    let launch = world.plan(&shim, &native_input(&world.workdir, WORK), None);
+    plant_v4_session(&launch.root, "", SESSION, &[(10, 100, 20, 0)]);
+    let mut rows = Vec::new();
+    let inv = invoke_native(launch, &mut |e| rows.push(e.row.clone()), &mut |_| {}).unwrap();
+    assert_eq!(inv.launch, LaunchTerminal::Mismatch);
+    assert_eq!(inv.session_meta["session_id"], SESSION);
+    assert_eq!(inv.session_meta.get("output_tokens"), None);
+    assert_eq!(rows.iter().find_map(|r| r.get("root_session")), None);
+}
+
+#[test]
+fn native_cold_exit_without_a_flushed_root_keeps_the_exit_code() {
+    let world = NativeWorld::new();
+    let script = r#"
+d="$root/--w--/session-1"
+mkdir -p "$d"
+printf '{"type":"session"' > "$d/session.v4.jsonl"
+printf '{"type":"session","sessionId":"session-1"}\n'
+exit 7
+"#;
+    let shim = executable(world.dir.path(), "dsh-cold-crash", &native_script(script));
+    let launch = world.plan(&shim, &native_input(&world.workdir, WORK), None);
+    let mut rows = Vec::new();
+    let inv = invoke_native(launch, &mut |e| rows.push(e.row.clone()), &mut |_| {}).unwrap();
+    assert_eq!((inv.exit_code, inv.launch), (7, LaunchTerminal::Cold));
+    assert_eq!(rows.iter().find_map(|r| r.get("root_session")), None);
 }
 
 #[test]

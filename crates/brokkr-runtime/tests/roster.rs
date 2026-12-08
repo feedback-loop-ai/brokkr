@@ -1271,10 +1271,13 @@ fn every_shipped_adapter_declares_the_shape_its_gate_and_doctor_read() {
         names.dedup();
         names
     };
+    let mut dsh_shapes =
+        brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS.map(|standing| standing.shape());
+    dsh_shapes.sort_unstable();
     for (adapter, expected) in [
         ("claude", claude_shapes.as_slice()),
         ("codex", &["work-site"][..]),
-        ("dsh", &["headless-boxed", "headless-work"][..]),
+        ("dsh", dsh_shapes.as_slice()),
         ("lanetally", &["wrapper-work-site"][..]),
     ] {
         let declared = json(&root.join(format!("adapters/{adapter}.json")));

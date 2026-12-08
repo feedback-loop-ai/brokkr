@@ -352,7 +352,9 @@ impl DshStreamState<'_> {
                 DshStreamLine::Malformed
                 | DshStreamLine::Unreadable
                 | DshStreamLine::Idle
-                | DshStreamLine::End,
+                | DshStreamLine::End
+                | DshStreamLine::FailedExit
+                | DshStreamLine::ProbeStopped,
             )
             | None => self.poll(emit, observer),
         };
@@ -466,8 +468,14 @@ fn invoke_dsh_stream_json(
             DshPass::Exited(code) => break code,
         }
     };
-    // The child has exited and flushed its store.
-    state.settle(DshStreamLine::End, emit, observer);
+    let ending = if stopped && lost::by_signal(status) {
+        DshStreamLine::ProbeStopped
+    } else if status == 0 {
+        DshStreamLine::End
+    } else {
+        DshStreamLine::FailedExit
+    };
+    state.settle(ending, emit, observer);
     if !stopped {
         state.drain(emit);
     }

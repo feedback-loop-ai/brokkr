@@ -3634,7 +3634,7 @@ fn the_launch_hold_bounds_its_facts_and_publishes_exactly_once() {
         ("a".repeat(80).as_str(), true),
         ("a".repeat(81).as_str(), false),
     ] {
-        assert_eq!(recordable_session_id(id), ok, "{id:?}");
+        assert_eq!(plain_dsh_session_id(id), ok, "{id:?}");
     }
     for (version, ok) in [
         ("0.153.4", true),

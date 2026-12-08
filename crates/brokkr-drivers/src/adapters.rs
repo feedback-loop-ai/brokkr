@@ -836,16 +836,7 @@ impl RootSession {
     }
 }
 
-/// The complete provider identifier grammar seat-record v5 admits:
-/// 1–80 ASCII characters, alphanumeric first, then alphanumerics,
-/// underscores and hyphens. Narrower than any bound a caller might
-/// invent and wider than every provider's own spelling, so an id that
-/// does not fit is REFUSED rather than truncated into a different
-/// valid-looking identifier.
-fn recordable_session_id(id: &str) -> bool {
-    crate::adapter_data::plain_dsh_session_id(id)
-}
-
+use crate::adapter_data::plain_dsh_session_id;
 pub(super) use crate::adapter_data::{parse_observed_version, recordable_version};
 
 /// One invocation's launch plan, settled before the child spawns: the
@@ -1073,7 +1064,7 @@ impl LaunchHold {
         // this invocation actually observed. A missing or unrecordable
         // version leaves the root absent — the launch is still reported,
         // and the next retry simply gets no offer.
-        self.confirmed = match (&self.plan.harness_version, recordable_session_id(display)) {
+        self.confirmed = match (&self.plan.harness_version, plain_dsh_session_id(display)) {
             (Some(version), true) if recordable_version(version) => Some(RootSession {
                 kind: self.plan.kind,
                 id: display.to_string(),
@@ -2414,10 +2405,6 @@ pub(crate) fn serving_command(
 /// A DSH session id in the grammar the pinned plugin mints
 /// (`session-<uuid>`) and seat-record v5 admits. Anything else is refused
 /// rather than passed as a `--session` value that could read as a flag.
-fn plain_dsh_session_id(id: &str) -> bool {
-    recordable_session_id(id)
-}
-
 struct DshStoredId {
     ident: Ident,
     #[cfg(test)]
@@ -2656,66 +2643,9 @@ fn dsh_session_last_seq(path: &std::path::Path) -> Option<u64> {
 /// event row is reachable from a test without a 64 MiB file.
 #[cfg(test)]
 fn dsh_session_last_seq_with(path: &std::path::Path, event_budget: u64) -> Option<u64> {
-    dsh_session_last_seq_reading(std::fs::File::open(path).ok()?, event_budget)
+    dsh_native::read_sequence(std::fs::File::open(path).ok()?, event_budget)?.complete()
 }
 
-fn dsh_session_last_seq_reading(file: std::fs::File, event_budget: u64) -> Option<u64> {
-    if file.metadata().ok()?.len() > DSH_SESSION_FILE_LIMIT {
-        return None;
-    }
-    let mut reader = std::io::BufReader::new(file);
-    let mut last = 0u64;
-    let mut line = Vec::new();
-    // The header is the first row and stays inside the header budget;
-    // every row after it is a whole event bounded by the file budget.
-    let mut budget = DSH_HEADER_LIMIT;
-    let mut first = true;
-    loop {
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take(budget)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if read == 0 {
-            break;
-        }
-        // Complete, newline-terminated rows only: a row cut at the budget
-        // or a half-written final row is truncated evidence, not a row to
-        // skip past while reporting a lower maximum.
-        if line.last() != Some(&b'\n') {
-            return None;
-        }
-        let event = serde_json::from_slice::<Value>(&line).ok()?;
-        let row = Row::new(&event, &[]);
-        if first {
-            // The header names the session and carries no `seq`; it is not
-            // part of the current-work boundary.
-            if !row.is("/type", "session") {
-                return None;
-            }
-            first = false;
-            budget = event_budget;
-            continue;
-        }
-        if let Some(seq) = dsh_row_seq(&row).ok()? {
-            last = last.max(seq);
-        }
-    }
-    Some(last)
-}
-
-/// Resolve one owned DSH persistence locator beneath the admitted home.
-/// The locator is a bounded relative path; an absolute path, a `..`
-/// component, a symlink escape or a locator over the 80-character bound is
-/// refused, and the resolved directory must hold exactly one depth-zero
-/// session header naming the offered id (task 8.8(d)).
-///
-/// The returned root keeps the caller's admitted-home spelling (rather
-/// than the canonical target) so the planned locator can be recomputed
-/// from the same address without a lossy conversion: a symlinked spelling
-/// of the same canonical home is equivalent, and the canonical containment
-/// check is what rejects an escape.
 /// The address this launch will RECORD, bounded before anything is
 /// staged (task 8.8(d); design D6).
 ///
@@ -3192,8 +3122,9 @@ fn fold_dsh_stream_event(
             }),
     };
     if let Some(identity) = captured {
-        session_meta.insert("session_id".into(), Value::String(identity.display.clone()));
-        watch.named(&identity.ident, &identity.display, hold, emit);
+        if watch.named(&identity.ident, &identity.display, hold, emit) {
+            session_meta.insert("session_id".into(), Value::String(identity.display));
+        }
     }
 }
 

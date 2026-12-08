@@ -802,16 +802,18 @@ without modifying earlier rulings or removing legacy history:
   warm native launch requires exactly one depth-zero root, naming the offered
   session. An additional depth-zero root at admission declines the offer to
   the cold route. The pre-spawn retained file must match the admitted
-  canonical path, device, inode and `first_seq`. After live confirmation the
-  full census runs at process exit
-  so a partly written row can finish. A sibling depth-zero root or final
-  store drift retracts the warm root with a newer non-persistent checkpoint
-  and ends the attempt as a mismatch. A cold native visit binds its fold to
-  the session named on stdout and requires exactly that depth-zero root at
-  exit. A complete object with no `seq` contributes neither to the warm
-  sequence boundary nor to the warm fold. A malformed sequence or an
-  incomplete row still invalidates a settled-store reading. Native
-  confirmation accepts only the native session event.
+  canonical path, device, inode and `first_seq`. Live observations can wait
+  for an unfinished append or for the native session event to arrive after
+  sequence activity. The final census checks for a sibling depth-zero root
+  or store drift and retracts the warm root as a mismatch when either is
+  found. A normal exit still requires complete rows. When the driver stops
+  a confirmed probe at its first answer, the final recheck can use complete
+  rows preceding one unfinished append. A complete object with no `seq`
+  contributes neither to the warm sequence boundary nor to the warm fold.
+  A cold native visit binds its fold to the session named on stdout and
+  requires exactly that depth-zero root at exit. Contradictory session
+  events make it a mismatch. An unsuccessful exit without a readable root
+  follows the ordinary exit handling and records no persistent root.
 - **Cross-visit fresh empty `DSH_HOME` ownership validation.** Every
   `DshIsolation::Engine` visit stages a brand-new empty `engine-home-<rand>`
   (zero profile or ambient MCP carryover). On a `NativeJson` warm rejoin, the
