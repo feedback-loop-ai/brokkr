@@ -146,7 +146,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.17.0
+brokkr 0.18.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -164,7 +164,7 @@ brokkr 0.17.0
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.17.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.18.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …

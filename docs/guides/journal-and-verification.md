@@ -400,10 +400,10 @@ supported:
 A non-empty local split destination directory is refused with
 `migration destination '<dir>' is not empty` (`TargetNotEmpty`; symlinks
 and non-directories are also refused). A PostgreSQL destination that
-already has rows in any of Brokkr's seven tables (`brokkr_runs`,
+already has rows in any of Brokkr's eight tables (`brokkr_runs`,
 `brokkr_events`, `brokkr_projected_runs`, `brokkr_projected_events`,
 `brokkr_queue_entries`, `brokkr_queue_waits`,
-`brokkr_provider_cooldowns`) is refused with `migration destination
+`brokkr_provider_cooldowns`, `brokkr_worktrees`) is refused with `migration destination
 PostgreSQL database '<target>' is not empty` (`PgTargetNotEmpty`);
 populated unrelated tables in the same database are not checked. Migrating `fs:<dir>` to `<dir>` or `fs:<dir>` is
 refused (`migrating from fs:<dir> requires a postgres:// destination`),
