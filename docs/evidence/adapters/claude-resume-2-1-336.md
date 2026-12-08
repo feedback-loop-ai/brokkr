@@ -120,9 +120,9 @@ Exact `notes/second.txt` written by Visit 2 through `mcp__brokkr__workspace`:
 
 | Source / Visit | `num_turns` | `input_tokens` | `output_tokens` | `cache_read` | `cache_write` (5m / 1h) | `thinking` | `total_cost_usd` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Visit 1 raw `result.usage` (per-invocation) | 3 | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | — |
+| Visit 1 raw `result.num_turns` (sibling `/num_turns`) & `result.usage` (per-invocation) | 3 | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | — |
 | Visit 1 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (first cumulative session total) | — | 6 | 477 | 13218 | 6880 (0 / 6880) | 0 | `0.0336238` |
-| Visit 2 raw `result.usage` (per-invocation) | 2 | 6 | 1067 | 17067 | 4135 (0 / 4135) | 17 | — |
+| Visit 2 raw `result.num_turns` (sibling `/num_turns`) & `result.usage` (per-invocation) | 2 | 6 | 1067 | 17067 | 4135 (0 / 4135) | 17 | — |
 | Visit 2 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (session-cumulative) | — | 12 | 1544 | 30285 | 11015 (0 / 11015) | 17 | `0.06255250000000001` |
 | Journal `claude-code-session-finished` Visit 1 | 3 | 13224 (`6 + 13218`) | 477 | 13218 | 6880 | — | `0.0336238` |
 | Journal `claude-code-session-finished` Visit 2 | 2 | 17073 (`6 + 17067`) | 1067 | 17067 | 4135 | — | `0.02892870000000001` |
@@ -222,9 +222,9 @@ No filesystem, store, or process confinement is claimed on an unboxed seat.
 
 | Source / Visit | `num_turns` | `input_tokens` | `output_tokens` | `cache_read` | `cache_write` (5m / 1h) | `thinking` | `total_cost_usd` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Visit 1 raw `result.usage` (per-invocation) | 3 | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | — |
+| Visit 1 raw `result.num_turns` (sibling `/num_turns`) & `result.usage` (per-invocation) | 3 | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | — |
 | Visit 1 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (first cumulative session total) | — | 6 | 452 | 55345 | 11632 (0 / 11632) | 0 | `0.056594500000000006` |
-| Visit 2 raw `result.usage` (per-invocation) | 3 | 8 | 632 | 76046 | 3201 (0 / 3201) | 95 | — |
+| Visit 2 raw `result.num_turns` (sibling `/num_turns`) & `result.usage` (per-invocation) | 3 | 8 | 632 | 76046 | 3201 (0 / 3201) | 95 | — |
 | Visit 2 raw `result.total_cost_usd` & `modelUsage["claude-sonnet-5-5"]` (session-cumulative) | — | 14 | 1084 | 131391 | 14833 (0 / 14833) | 95 | `0.0833391` |
 | Journal `claude-code-session-finished` Visit 1 | 3 | 55351 (`6 + 55345`) | 452 | 55345 | 11632 | — | `0.056594500000000006` |
 | Journal `claude-code-session-finished` Visit 2 | 3 | 76054 (`8 + 76046`) | 632 | 76046 | 3201 | — | `0.026744599999999993` |
@@ -267,16 +267,18 @@ Reconciliation checks:
 
 ## Unmeasured items
 
-- **macOS `seatbelt` and `container` boundaries**: not measured on this Linux
-  host. `resume.boxed-workspace.boundaries` is therefore restricted to
-  `["namespace"]`: today the engine refuses boxed runs on unbuilt `seatbelt` or
-  `container` boundaries with `EngineError::UnbuiltBoundary` (`engine.rs`,
-  `refuse_unbuilt`) before any launch row is written; for any invocation that
-  reaches the driver on an omitted boundary, a fresh visit retains no root and
+- **macOS `seatbelt` and `container` boundaries**: not measured on this host
+  (`container` is a built boundary per decision 0142, `BuiltBoundary::Container`
+  in `engine.rs`, while macOS `seatbelt` remains unbuilt).
+  `resume.boxed-workspace.boundaries` is therefore restricted to
+  `["namespace"]`: today the engine refuses boxed runs on unbuilt `seatbelt`
+  with `EngineError::UnbuiltBoundary` (`engine.rs`, `refuse_unbuilt`) before
+  any launch row is written, while any invocation that reaches the driver on an
+  omitted boundary (including fresh `container` visits) retains no root and
   launches cold with no offer and no refusal token (`drivers/adapters.rs`, "No
-  offer, no reason"), while `resume_refusal: "restrictions-unavailable"`
-  applies only when a previously kept root is offered to the driver on an
-  omitted boundary or unsupported standing, until measured on those hosts.
+  offer, no reason"); `resume_refusal: "restrictions-unavailable"` applies only
+  when a previously kept root is offered to the driver on an omitted boundary
+  or unsupported standing, until measured on those boundaries.
 - **Project `.mcp.json` positive control and plugin MCP servers**:
   `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config`,
   planting and proving only user-scope `ambient_user` (`status: "connected"`,

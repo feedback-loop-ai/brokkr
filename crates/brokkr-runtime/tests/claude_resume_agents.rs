@@ -4,6 +4,8 @@ use std::path::Path;
 
 use brokkr_runtime::agents::{Adapters, ResumeIdentity, ResumeStatus};
 
+use crate::citation_token::contains_token;
+
 const EVIDENCE: &str = "docs/evidence/adapters/claude-resume-2-1-336.md";
 
 #[test]
@@ -41,10 +43,32 @@ fn shipped_claude_adapter_declares_qualified_resume_shapes() {
             &entry.evidence.accounting,
         ] {
             assert!(
-                axis.as_deref().is_some_and(|text| text.contains(EVIDENCE)),
+                axis.as_deref()
+                    .is_some_and(|text| contains_token(text, EVIDENCE)),
                 "{name} evidence must cite {EVIDENCE}: {:?}",
                 entry.evidence
             );
         }
+    }
+}
+
+#[test]
+fn resume_evidence_citation_rejects_backup_and_prefix_paths() {
+    assert!(contains_token(
+        &format!("{EVIDENCE} (2026-12-08)"),
+        EVIDENCE
+    ));
+    assert!(contains_token(&format!("({EVIDENCE})"), EVIDENCE));
+    for rejected in [
+        format!("{EVIDENCE}.bak (2026-12-08)"),
+        format!("{EVIDENCE}~ (2026-12-08)"),
+        format!("({EVIDENCE}.bak)"),
+        format!("({EVIDENCE}~)"),
+        format!("old/{EVIDENCE} (2026-12-08)"),
+    ] {
+        assert!(
+            !contains_token(&rejected, EVIDENCE),
+            "non-exact evidence path must be rejected: {rejected}"
+        );
     }
 }

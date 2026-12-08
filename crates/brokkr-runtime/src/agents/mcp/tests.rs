@@ -666,19 +666,7 @@ fn lines(support: &McpSupport) -> Vec<&str> {
         .collect()
 }
 
-fn is_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')
-}
-
-fn contains_token(text: &str, needle: &str) -> bool {
-    let bytes = text.as_bytes();
-    text.match_indices(needle).any(|(start, _)| {
-        let end = start + needle.len();
-        let left_ok = start == 0 || !is_token_char(bytes[start - 1]);
-        let right_ok = end == bytes.len() || !is_token_char(bytes[end]);
-        left_ok && right_ok
-    })
-}
+use crate::citation_token::contains_token;
 
 fn claude_resume_cell_tokens(shape: &McpShape, axis: AxisKind) -> Option<&'static [&'static str]> {
     match (&shape.invocation, shape.hands) {
@@ -761,9 +749,9 @@ fn resume(name: &str) -> McpInvocation {
     McpInvocation::Resume(name.to_string())
 }
 
-/// U1d, U1d3, U1d4 and U1d5 (SI1, SI2): the shipped Claude, Codex and
+/// U1d, U1d3, U1d4, U1d5 (SI1, SI2) and #226: the shipped Claude, Codex and
 /// LaneTally declarations load through the real loader with exactly the
-/// shapes, versions and results observed in U0, U0b, and Claude's Linux
+/// shapes, versions and results recorded in U0, U0b, and Claude's Linux
 /// 2.1.336 resume qualification (`docs/evidence/adapters/claude-resume-2-1-336.md`),
 /// each line citing its own evidence cell. U0b re-measured Codex as U9c2
 /// launches it on 0.164.0, hands boxed, harness and none, so no Codex
@@ -776,7 +764,7 @@ fn resume(name: &str) -> McpInvocation {
 /// Linux 2.1.336 `boxed-workspace` (boxed) and `work-site` (`none`) resume
 /// rows cite `docs/evidence/adapters/claude-resume-2-1-336.md`.
 #[test]
-fn the_shipped_declarations_pin_only_what_u0_and_u0b_observed() {
+fn the_shipped_declarations_pin_only_recorded_observations() {
     let [claude, codex, lanetally] = shipped_support();
     let wrapper = |claude: &str| {
         format!(
@@ -876,11 +864,14 @@ fn claude_resume_citations_bind_each_shape_and_axis_exclusively() {
     for (src_shape, src_axis, text) in &cells {
         assert!(!citation_ok("claude", None, text));
         assert!(!citation_ok("codex", Some((src_shape, *src_axis)), text));
-        let suffixed_doc = text.replace(CLAUDE_RESUME_DOC, &format!("{CLAUDE_RESUME_DOC}.bak"));
-        assert!(
-            !citation_ok("claude", Some((src_shape, *src_axis)), &suffixed_doc),
-            "path suffix mutation must fail for {src_shape}.{src_axis:?}"
-        );
+        for suffix in [".bak", "~"] {
+            let suffixed_doc =
+                text.replace(CLAUDE_RESUME_DOC, &format!("{CLAUDE_RESUME_DOC}{suffix}"));
+            assert!(
+                !citation_ok("claude", Some((src_shape, *src_axis)), &suffixed_doc),
+                "path suffix mutation {suffix:?} must fail for {src_shape}.{src_axis:?}"
+            );
+        }
         let prefixed_doc = text.replace(CLAUDE_RESUME_DOC, &format!("old/{CLAUDE_RESUME_DOC}"));
         assert!(
             !citation_ok("claude", Some((src_shape, *src_axis)), &prefixed_doc),

@@ -58,12 +58,13 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 - **Claude Code `2.1.336` session resumption qualified on Linux** (#226):
   `adapters/claude.json` now declares both `resume.boxed-workspace` (Linux
-  `namespace` boundary only; macOS `seatbelt` and `container` stay omitted —
-  the engine currently refuses boxed runs on those unbuilt boundaries with
-  `EngineError::UnbuiltBoundary` before launch, and for any invocation reaching
-  the driver on an omitted boundary a fresh visit retains no root and launches
-  cold with no offer and no refusal token, while a previously kept root offered
-  to the driver declines cold with `resume_refusal: "restrictions-unavailable"`)
+  `namespace` boundary only; `container` — built per decision 0142 — and
+  unbuilt macOS `seatbelt` stay omitted: the engine refuses boxed `seatbelt`
+  runs with `EngineError::UnbuiltBoundary` before launch, while invocations
+  reaching the driver on an omitted boundary, including fresh `container`
+  visits, retain no root and launch cold with no offer and no refusal token,
+  and a previously kept root offered to the driver declines cold with
+  `resume_refusal: "restrictions-unavailable"`)
   and
   `resume.work-site` (`not applicable`, `hands: "none"`) at
   `status: "supported"` for Claude Code `2.1.336`, with matching `mcp.shapes`

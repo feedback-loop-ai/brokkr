@@ -235,10 +235,12 @@ seat at launch.
   ([#1000](https://github.com/feedback-loop-ai/brokkr/issues/1000)).
 - **Resume is live for five shapes.** Claude Code work seats rejoin on
   2.1.336 exactly on Linux under both `boxed-workspace` (`namespace`,
-  `hands: "boxed"`; macOS `seatbelt` and `container` remain unmeasured,
-  are refused at the engine entry fence as unbuilt boundaries for boxed
-  runs, and are omitted from `boundaries` so offered roots reaching the
-  driver decline cold) and `work-site` (`not applicable`, `hands: "none"`;
+  `hands: "boxed"`; built `container` per decision 0142 and unbuilt
+  macOS `seatbelt` remain unmeasured and omitted from `boundaries`, so
+  boxed `seatbelt` is refused at the engine entry fence, fresh
+  `container` visits retain no root and launch cold with no offer or
+  refusal, and offered roots reaching the driver on an omitted boundary
+  decline cold) and `work-site` (`not applicable`, `hands: "none"`;
   [evidence](evidence/adapters/claude-resume-2-1-336.md),
   [#226](https://github.com/feedback-loop-ai/brokkr/issues/226)).
   Codex's harness work seat rejoins its session on a retry, and, under
