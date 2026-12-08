@@ -699,3 +699,50 @@ Alternatives weighed, each rejected on evidence rather than taste:
   another model's entry. One overlay file still names one model, and the
   driver's closed reader and measured routes do not change. This note is
   appended; earlier notes are preserved rather than rewritten.
+
+## Proposed Addendum — 2026-12-05: Claude Multi-Standing Work Resumption (`#226`)
+
+Plain Claude Code (`brokkr driver claude`) supports two distinct work-seat
+execution shapes rather than a single hardcoded boxed shape, held in one
+authoritative table (`CLAUDE_REJOIN_STANDINGS` in
+`brokkr_protocol::adapter_data`):
+
+- **`boxed-workspace`** (`hands: "boxed"`): pairs `("namespace", "boxed")`,
+  `("seatbelt", "boxed")`, and `("container", "boxed")`.
+- **`work-site`** (`hands: "none"`): pairs `("not applicable", "none")`.
+
+**Standing-to-hands binding (fail-closed, mirroring decision 0075 rule R6):**
+
+1. An absent or empty `resume_context.assessment` declines with
+   `unsupported-resume`.
+2. A non-empty assessment whose `(boundary, hands)` standing is missing or not
+   listed in `CLAUDE_REJOIN_STANDINGS` declines cold before any version probe
+   with `restrictions-unavailable`.
+3. A listed standing asks `resume_gate` and sealed MCP isolation
+   (`isolated.resumes_sealed`) about its paired shape alone; neither shape can
+   borrow the other's assessment or MCP resume row.
+4. `boxed-workspace` rejoins only when the launch actually runs sealed boxed
+   hands for that exact boxing boundary (`spec.is_some()` and
+   `stands == Some(boundary)` with `boundary.boxes()`) and
+   `isolated.resumes_sealed("claude", "boxed-workspace")` is true. `work-site`
+   rejoins only when the launch runs unboxed with sealed serving inputs
+   carrying strict empty MCP isolation (`--strict-mcp-config`) and a measured
+   `"work-site"` MCP resume row (`isolated.resumes_sealed("claude", "work-site")`).
+   An unsealed hand-invoked driver input (missing `serving_inputs`) or any
+   standing/hands/isolation mismatch declines cold with
+   `restrictions-unavailable` and never emits `--resume`.
+5. `ClaudeFlavor::Lanetally` stays on `wrapper-work-site` unchanged.
+
+**Host qualification gate:** Both `boxed-workspace` and `work-site` remain
+`status: "unmeasured"` in `adapters/claude.json` and the `brokkr init`
+scaffold. Although the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks,
+Claude Code 2.1.280) demonstrated live warm `--resume` root continuity and
+turn/latency/USD savings (and surfaced
+cumulative `modelUsage`/`total_cost_usd` reporting in `#1557`), flipping either
+shape to `supported` requires live 4-axis host qualification measurement on the
+installed `claude` CLI capturing: (1) exact root continuity with no sibling
+root, (2) restriction/flag re-imposition and MCP isolation against a planted
+ambient sentinel, (3) store, outside-worktree, and `/proc` confinement for
+`boxed-workspace`, and (4) reconciled incremental accounting across cold and
+warm turns. Once captured, enabling either shape is a pure adapter-data and
+evidence update with no Rust code changes.

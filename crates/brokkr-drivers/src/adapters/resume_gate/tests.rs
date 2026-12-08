@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::{resume_gate, ResumeGate};
+use super::{resume_gate, standing_markers, ResumeGate};
 
 fn boxed_work_input() -> Value {
     json!({
@@ -75,5 +75,25 @@ fn resume_gate_refuses_each_covering_member_alone() {
             }
             ResumeGate::Enabled { .. } => panic!("{label}: must decline"),
         }
+    }
+}
+
+#[test]
+fn standing_markers_extracts_string_pair_and_rejects_missing_or_non_string() {
+    assert_eq!(
+        standing_markers(&json!({"boundary": "namespace", "hands": "boxed"})),
+        Some(("namespace", "boxed"))
+    );
+    assert_eq!(
+        standing_markers(&json!({"boundary": "not applicable", "hands": "none"})),
+        Some(("not applicable", "none"))
+    );
+    for malformed in [
+        json!({"boundary": "namespace"}),
+        json!({"hands": "boxed"}),
+        json!({"boundary": 1, "hands": "boxed"}),
+        json!({"boundary": "namespace", "hands": false}),
+    ] {
+        assert_eq!(standing_markers(&malformed), None, "{malformed}");
     }
 }

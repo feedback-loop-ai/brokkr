@@ -58,6 +58,7 @@ mod capability_broker;
 mod capability_verbs;
 mod chains;
 mod choke_point;
+mod claude_resume;
 mod cli_aliases;
 mod composed_view;
 mod container_boundary;

@@ -331,6 +331,14 @@ const CLAUDE: &str = r#"{
       "boundaries": ["namespace", "seatbelt", "container"],
       "hands": "boxed",
       "reason": "scaffolded, never measured: whether a resumed session enforces this seat's permission mode, tool list and MCP config is exactly what has to be observed before a retry may rejoin one"
+    },
+    "work-site": {
+      "status": "unmeasured",
+      "identity": {"unknown": "this workspace has measured no resumed invocation"},
+      "classes": ["work"],
+      "boundaries": ["not applicable"],
+      "hands": "none",
+      "reason": "scaffolded, never measured: complete 4-axis host qualification on the installed Claude CLI is required before an unboxed work seat may rejoin a session"
     }
   }
 }"#;
