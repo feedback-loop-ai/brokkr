@@ -1,7 +1,7 @@
 //! Native `web-search` grant on the agy gate and plan-widening refusals
 //! (#1269, S1/S2/S3).
 
-use super::boxed::boxed_input;
+use super::boxed::{boxed_input, recorded_box};
 use super::*;
 
 fn agy_plan(on: &[&str], off: &[&str], admits: Value) -> Value {
@@ -204,22 +204,6 @@ fn plan_turn_refuses_invalid_native_controls_before_preparing() {
 }
 
 const HYDROGEN_LOW: &str = "gemini-4-hydrogen-low";
-const WEB25_SEARCH_ON: &str = include_str!(
-    "../../../../../../docs/evidence/adapters/agy-cli-1-5/web25-03-on-prior-search.ndjson"
-);
-const WEB25_SEARCH_OFF: &str =
-    include_str!("../../../../../../docs/evidence/adapters/agy-cli-1-5/web25-01-off-search.ndjson");
-const WEB25_BOX_SEARCH: &str = include_str!(
-    "../../../../../../docs/evidence/adapters/agy-cli-1-5/web25-10-box-search-and-hands.ndjson"
-);
-const L2C_PERM_COLD: &str =
-    include_str!("../../../../../../docs/evidence/adapters/agy-cli-1-5/l2c-19-perm-cold.ndjson");
-const L2C_PERM_REJOIN: &str = include_str!(
-    "../../../../../../docs/evidence/adapters/agy-cli-1-5/l2c-22-perm-rejoin-allowed.ndjson"
-);
-const L2C_PERM_REJOIN_GATED: &str = include_str!(
-    "../../../../../../docs/evidence/adapters/agy-cli-1-5/l2c-20-perm-rejoin-gated.ndjson"
-);
 
 const NATIVE_WITH_SEARCH: &[&str] = &[
     "read_file",
@@ -257,16 +241,20 @@ fn seat_turn_checkpoints(messages: &[crate::Body]) -> Vec<Value> {
 /// reaches any emitted row.
 #[test]
 fn recorded_web25_turns_emit_exact_tool_observations_and_leak_no_arguments() {
+    let web25_search_on = recorded_box("web25-03-on-prior-search.ndjson");
+    let web25_search_off = recorded_box("web25-01-off-search.ndjson");
+    let web25_box_search = recorded_box("web25-10-box-search-and-hands.ndjson");
+
     // Confirm the query and arguments are present in the recorded streams.
-    assert!(WEB25_SEARCH_ON.contains("IANA example.com reserved domain"));
-    assert!(WEB25_SEARCH_OFF.contains("IANA example.com reserved domain"));
-    assert!(WEB25_SEARCH_OFF.contains("tool call denied by pre-tool hook"));
-    assert!(WEB25_BOX_SEARCH.contains("IANA example.com reserved domain"));
-    assert!(WEB25_BOX_SEARCH.contains("workspace.json"));
-    assert!(WEB25_BOX_SEARCH.contains("cat seed.txt"));
+    assert!(web25_search_on.contains("IANA example.com reserved domain"));
+    assert!(web25_search_off.contains("IANA example.com reserved domain"));
+    assert!(web25_search_off.contains("tool call denied by pre-tool hook"));
+    assert!(web25_box_search.contains("IANA example.com reserved domain"));
+    assert!(web25_box_search.contains("workspace.json"));
+    assert!(web25_box_search.contains("cat seed.txt"));
 
     // web25-03: search_web ran -> one tool row carrying its (cid, step_index).
-    let on = read_admitted(WEB25_SEARCH_ON, HYDROGEN_LOW, NATIVE_WITH_SEARCH);
+    let on = read_admitted(&web25_search_on, HYDROGEN_LOW, NATIVE_WITH_SEARCH);
     assert_eq!(
         on.rows,
         [
@@ -282,7 +270,7 @@ fn recorded_web25_turns_emit_exact_tool_observations_and_leak_no_arguments() {
     );
 
     // web25-01: search_web denied by gate -> ERROR of unadmitted tool emits no row.
-    let off = read_admitted(WEB25_SEARCH_OFF, HYDROGEN_LOW, NATIVE_WITHOUT_SEARCH);
+    let off = read_admitted(&web25_search_off, HYDROGEN_LOW, NATIVE_WITHOUT_SEARCH);
     assert_eq!(
         off.rows,
         [turn_row(1, HYDROGEN_LOW), turn_row(2, HYDROGEN_LOW)]
@@ -290,7 +278,7 @@ fn recorded_web25_turns_emit_exact_tool_observations_and_leak_no_arguments() {
 
     // web25-10: boxed with search_web admitted -> denied read_file emits no row,
     // search_web DONE emits one row, call_mcp_tool DONE is excluded.
-    let boxed = read_admitted(WEB25_BOX_SEARCH, HYDROGEN_LOW, BOXED_WITH_SEARCH);
+    let boxed = read_admitted(&web25_box_search, HYDROGEN_LOW, BOXED_WITH_SEARCH);
     assert_eq!(
         boxed.rows,
         [
@@ -342,14 +330,14 @@ fn recorded_web25_turns_emit_exact_tool_observations_and_leak_no_arguments() {
         seat_turn_checkpoints(&messages)
     };
     assert_eq!(
-        drive(WEB25_SEARCH_ON, |w| w.input(None), held_plan.clone()),
+        drive(&web25_search_on, |w| w.input(None), held_plan.clone()),
         on.rows
     );
     assert_eq!(
-        drive(WEB25_SEARCH_OFF, |w| w.input(None), denied_plan),
+        drive(&web25_search_off, |w| w.input(None), denied_plan),
         off.rows
     );
-    assert_eq!(drive(WEB25_BOX_SEARCH, boxed_input, held_plan), boxed.rows);
+    assert_eq!(drive(&web25_box_search, boxed_input, held_plan), boxed.rows);
 }
 
 fn agy_tool_step(
@@ -456,7 +444,10 @@ fn every_j2_tool_step_arm_and_call_id_edge_case_binds() {
 #[test]
 fn rejoined_recording_continues_step_index_without_replaying_prior_calls() {
     const CID: &str = "0c4e0aed-f160-4a2c-8bcd-988719249840";
-    let cold = read_admitted(L2C_PERM_COLD, FLASH, NATIVE_WITHOUT_SEARCH);
+    let l2c_perm_cold = recorded_box("l2c-19-perm-cold.ndjson");
+    let l2c_perm_rejoin = recorded_box("l2c-22-perm-rejoin-allowed.ndjson");
+    let l2c_perm_rejoin_gated = recorded_box("l2c-20-perm-rejoin-gated.ndjson");
+    let cold = read_admitted(&l2c_perm_cold, FLASH, NATIVE_WITHOUT_SEARCH);
     assert_eq!(
         cold.rows,
         [
@@ -489,14 +480,14 @@ fn rejoined_recording_continues_step_index_without_replaying_prior_calls() {
     ];
     // Rejoin emits only step 7 (never replays step 2 from l2c-19).
     assert_eq!(
-        fold_rejoin(L2C_PERM_REJOIN, NATIVE_WITHOUT_SEARCH),
+        fold_rejoin(&l2c_perm_rejoin, NATIVE_WITHOUT_SEARCH),
         expected_step_7
     );
     // Rejoin with ERROR on run_command: observed when admitted, absent when not.
     assert_eq!(
-        fold_rejoin(L2C_PERM_REJOIN_GATED, NATIVE_WITHOUT_SEARCH),
+        fold_rejoin(&l2c_perm_rejoin_gated, NATIVE_WITHOUT_SEARCH),
         expected_step_7
     );
-    let gated_unadmitted = fold_rejoin(L2C_PERM_REJOIN_GATED, BOXED_WITH_SEARCH);
+    let gated_unadmitted = fold_rejoin(&l2c_perm_rejoin_gated, BOXED_WITH_SEARCH);
     assert_eq!(gated_unadmitted, [turn_row(1, FLASH), turn_row(2, FLASH)]);
 }
