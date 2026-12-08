@@ -1046,6 +1046,7 @@ pub struct SiteCapabilities {
     pub asks: SiteAsks,
     pub outcomes: Vec<Outcome>,
     pub strict: Vec<Vec<(crate::agents::McpShape, crate::agents::McpAxis)>>,
+    pub(crate) measured_versions: Vec<Vec<String>>,
 }
 
 impl SiteCapabilities {

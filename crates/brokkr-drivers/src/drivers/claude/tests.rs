@@ -166,6 +166,7 @@ fn lifted_isolation(
         replacement: SealedAssessment::Measured,
         resume,
         fence: SealedFence::Lifted,
+        measured_versions: Vec::new(),
     }
 }
 

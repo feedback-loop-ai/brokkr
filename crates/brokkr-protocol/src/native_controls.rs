@@ -1265,6 +1265,11 @@ pub struct SealedIsolation {
     pub replacement: SealedAssessment,
     pub resume: BTreeMap<String, SealedAssessment>,
     pub fence: SealedFence,
+    /// Distinct `measured_on.version` values from the serving adapter's
+    /// declared MCP shapes, sealed by the runtime for the driver's
+    /// major-version check (#1240). Empty when the adapter declares no shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measured_versions: Vec<String>,
 }
 
 /// One shape's ambient MCP exclusion: measured, measured unsupported with

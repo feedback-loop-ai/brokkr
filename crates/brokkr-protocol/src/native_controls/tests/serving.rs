@@ -19,6 +19,7 @@ fn full_serving() -> SealedServing {
                 ("work-site".into(), SealedAssessment::Measured),
             ]),
             fence: SealedFence::Lifted,
+            measured_versions: Vec::new(),
         },
         dialect: SealedDialect {
             permissions: Some(ListFlag {
@@ -413,4 +414,25 @@ fn a_sealed_isolation_intent_is_read_closed_and_never_defaulted() {
     for (case, change) in cases {
         assert_eq!(edit(change), unread, "{case}");
     }
+}
+
+#[test]
+fn sealed_isolation_measured_versions_round_trip_and_reject_bad_shape() {
+    let mut serving = full_serving();
+    serving.isolation.measured_versions = vec!["2.1.287".into(), "2.1.308".into()];
+    let written = serving.value();
+    assert_eq!(
+        written["isolation"]["measured_versions"],
+        json!(["2.1.287", "2.1.308"])
+    );
+    let decoded = SealedServing::decode(Some(&written)).unwrap();
+    assert_eq!(decoded, serving);
+
+    let mut bad = written;
+    bad["isolation"]["measured_versions"] = json!("2.1.287");
+    let err = SealedServing::decode(Some(&bad)).unwrap_err();
+    assert!(
+        err.to_string().contains("serving.isolation"),
+        "expected serving.isolation fault, got: {err}"
+    );
 }

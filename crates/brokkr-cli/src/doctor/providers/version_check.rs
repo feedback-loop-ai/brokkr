@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use brokkr_protocol::adapter_data::{compare_harness_version, VersionCompatibility};
+use brokkr_protocol::adapter_data::{
+    assess_harness_versions, compare_harness_version, VersionCompatibility,
+};
 use brokkr_runtime::agents::{Adapter, McpSupport};
 
 use crate::doctor::safe;
@@ -34,7 +36,8 @@ pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) ->
     let Some(token) = token else {
         return VersionRow::Warn("no version could be read from the binary's answer".to_string());
     };
-    assess_versions(token, &measured)
+    let (worst, entries) = assess_harness_versions(token, measured);
+    format_verdict(worst, &safe(token), &entries)
 }
 
 /// Whether `adapter` declares at least one measured MCP shape whose version
@@ -60,36 +63,6 @@ fn measured_versions(adapter: &Adapter) -> BTreeSet<&str> {
 /// the single protocol rule.
 fn is_version_number(version: &str) -> bool {
     compare_harness_version("0.0.0", version) != VersionCompatibility::CannotCompare
-}
-
-/// Classify `token` against the non-empty set `measured`, taking the worst
-/// [`VersionCompatibility`]. When that worst outcome is compatible (same major)
-/// and `token` equals at least one measured version, the answer lowers to
-/// [`VersionCompatibility::Same`]. A different major or an incomparable entry
-/// anywhere in `measured` is never lowered.
-fn assess_versions(token: &str, measured: &BTreeSet<&str>) -> VersionRow {
-    let mut worst = VersionCompatibility::Same;
-    let mut any_same = false;
-    let mut compared = Vec::with_capacity(measured.len());
-    for &version in measured {
-        let outcome = compare_harness_version(token, version);
-        if outcome == VersionCompatibility::Same {
-            any_same = true;
-        }
-        if outcome > worst {
-            worst = outcome;
-        }
-        compared.push((version, outcome));
-    }
-    if worst == VersionCompatibility::Compatible && any_same {
-        return VersionRow::Unchanged;
-    }
-    let worst_entries: Vec<&str> = compared
-        .into_iter()
-        .filter(|&(_, outcome)| outcome == worst)
-        .map(|(version, _)| version)
-        .collect();
-    format_verdict(worst, &safe(token), &worst_entries)
 }
 
 /// Format the row clause for `worst` naming the observed `token` and the

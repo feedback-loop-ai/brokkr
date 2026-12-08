@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
+use super::{
+    ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv, VersionProbeTarget,
+};
 use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 use crate::adapters::dsh_stderr::name_the_pin_model;
@@ -100,6 +102,10 @@ impl HarnessDriver for DshDriver {
         )
         .map_err(DriverError::ServingCheck)?;
         Ok(DshPlan { launch, command })
+    }
+
+    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::bare(&plan.command[0]))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {

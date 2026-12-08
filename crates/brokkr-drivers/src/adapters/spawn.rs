@@ -1,6 +1,8 @@
 //! The one door every harness spawns through. It lives here so
 //! `adapters.rs` stays inside its measured ceiling.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{PipeWriter, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::process::{Command, ExitStatus, Stdio};
@@ -222,18 +224,70 @@ pub(super) fn harness_command_in(
 /// handling (`process::spawned::output` through [`budgeted_output_with`]) as
 /// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
 /// 0056 ruling 5, #1227, #1572).
-pub(super) fn observed_version_in(
+type VersionCacheKey = (Vec<String>, String, Vec<(String, String)>);
+type VersionCache = BTreeMap<VersionCacheKey, Option<String>>;
+
+thread_local! {
+    /// Per-launch cache for [`observed_version_in`] (#1240). Active only while
+    /// a [`VersionCacheGuard`] is held on this thread, so a launch that probes
+    /// its harness binary both for a driver-specific check (resume
+    /// qualification, `dsh` hands selection, `agy` root/rejoin) and for the
+    /// shared major-version guard runs `--version` once, never twice.
+    static VERSION_CACHE: RefCell<Option<VersionCache>> = const { RefCell::new(None) };
+}
+
+/// Scoped per-launch cache guard for [`observed_version_in`] (#1240). Restores
+/// the prior thread-local slot on drop (including unwind).
+pub(crate) struct VersionCacheGuard {
+    prior: Option<VersionCache>,
+}
+
+impl VersionCacheGuard {
+    pub(crate) fn enter() -> Self {
+        let prior = VERSION_CACHE.with(|slot| slot.borrow_mut().replace(BTreeMap::new()));
+        Self { prior }
+    }
+}
+
+impl Drop for VersionCacheGuard {
+    fn drop(&mut self) {
+        VERSION_CACHE.with(|slot| *slot.borrow_mut() = self.prior.take());
+    }
+}
+
+pub(crate) fn observed_version_in(
     command: &[String],
     workdir: &str,
     env: &[(&str, &str)],
 ) -> Option<String> {
-    observed_version_with(
+    let key: VersionCacheKey = (
+        command.to_vec(),
+        workdir.to_string(),
+        env.iter()
+            .map(|&(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    );
+    let cached = VERSION_CACHE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|map| map.get(&key).cloned())
+    });
+    if let Some(answer) = cached {
+        return answer;
+    }
+    let answer = observed_version_with(
         command,
         workdir,
         env,
         CpuBudget::detect,
         budget_with_affinity,
-    )
+    );
+    VERSION_CACHE.with(|slot| {
+        if let Some(map) = slot.borrow_mut().as_mut() {
+            map.insert(key, answer.clone());
+        }
+    });
+    answer
 }
 
 /// Closure seam for [`observed_version_in`] accepting CPU-budget detection and

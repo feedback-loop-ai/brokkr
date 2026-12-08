@@ -45,6 +45,7 @@ mod junctions;
 mod landing_shape;
 mod library_data;
 mod loopback_boundary;
+mod measured_versions;
 mod node_recipe_gates;
 mod portable_fast;
 mod preflight_shape;

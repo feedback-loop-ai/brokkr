@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use super::{
     run_held, ArgvBuilder, DriverError, DriverRun, HarnessDriver, HeldFold, HeldLaunch,
-    LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
+    LaunchContext, RefusalClassifier, RowOutcome, SeatArgv, VersionProbeTarget,
 };
 use crate::adapter_data::{
     sealed_servers, AdapterKind, ClaudeRejoinStanding, TranscriptKind, CLAUDE_SELECTORS_BARE,
@@ -307,6 +307,10 @@ impl HarnessDriver for ClaudeDriver {
         _probe: bool,
     ) -> Result<Self::Plan, DriverError> {
         self.launch(ctx.bin, ctx.seat, ctx.session, ctx.input, None)
+    }
+
+    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::bare(&plan.command[0]))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
