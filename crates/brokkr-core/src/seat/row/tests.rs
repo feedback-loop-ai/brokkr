@@ -74,9 +74,10 @@ fn tokens(input: u64, output: u64) -> TokenUsage {
 }
 
 /// A retried seat's cost is every attempt's, summed in journal order, and
-/// its last attempt's beside it; its tokens count the message its retry
-/// repeated once, and its Claude session settles their output; what it
-/// last stated stands, and its boundary is its last attempt's.
+/// its last attempt's beside it; each attempt deduplicates its own repeated
+/// turns (`meter::once`), so the retry's own first turn counts beside the
+/// first attempt's and each attempt's Claude session settles its output;
+/// what it last stated stands, and its boundary is its last attempt's.
 #[test]
 fn a_retried_seat_sums_its_attempts_and_reads_its_last() {
     assert_eq!(
@@ -86,7 +87,7 @@ fn a_retried_seat_sums_its_attempts_and_reads_its_last() {
             effort: words("max"),
             boundary: words("harness"),
             provider: provider("openai"),
-            usage: Some(tokens(150, 30)),
+            usage: Some(tokens(250, 70)),
             cost: Some(0.30000000000000004),
             last_attempt_cost: Some(0.2),
             turns: Some(2),
@@ -106,16 +107,16 @@ fn a_retried_seat_sums_its_attempts_and_reads_its_last() {
     );
 }
 
-/// A first attempt recording after its retry started reads in journal
-/// order: the retry's repeat of its message counts once, its late turn
-/// after it counts, and its cost sums the three as they were journaled,
-/// not attempt by attempt, which reads `0.6`.
+/// A first attempt recording after its retry started sums its cost in
+/// journal order (`0.6000000000000001`, not attempt by attempt `0.6`),
+/// while each attempt deduplicates its own turns (`meter::once`), matching
+/// sites and `seat_costs`.
 #[test]
 fn an_attempt_recording_after_its_retry_started_reads_in_journal_order() {
     assert_eq!(
         facts_of(&journals::interleaved()),
         [SeatFacts {
-            usage: Some(tokens(300, 30)),
+            usage: Some(tokens(400, 40)),
             cost: Some(0.6000000000000001),
             turns: Some(2),
             outcome: Outcome::Succeeded,
@@ -244,7 +245,7 @@ fn a_seat_retrying_is_at_work() {
             model: words("opus"),
             effort: words("high"),
             provider: provider("openai"),
-            usage: Some(tokens(100, 40)),
+            usage: Some(tokens(200, 50)),
             cost: Some(0.1),
             last_attempt_cost: Some(0.1),
             turns: Some(1),
@@ -1406,4 +1407,574 @@ fn a_transcript_kind_no_reader_knows_is_kept_as_recorded_and_the_rest_reads() {
     for row in Account::whole("run", &events).seats() {
         assert_eq!(SeatRow::of_data(row.data()).as_ref(), Some(row));
     }
+}
+
+/// One `implement` effect journal from a list of `(attempt_id, checkpoints)`
+/// attempts, failing between earlier attempts so later attempts start fresh.
+fn implement_attempts(attempts: &[(&str, Vec<serde_json::Value>)]) -> Vec<EventEnvelope> {
+    let mut raw = vec![(
+        EventType::EffectRequested,
+        json!({"effect_id": "fx", "seat": "implement"}),
+    )];
+    for (idx, (attempt, checkpoints)) in attempts.iter().enumerate() {
+        if idx > 0 {
+            raw.push((
+                EventType::EffectFailed,
+                json!({"effect_id": "fx", "attempt_id": attempts[idx - 1].0, "error": "retry"}),
+            ));
+        }
+        raw.push((
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": attempt,
+                   "provenance": [{"member": null, "provider": "anthropic"}]}),
+        ));
+        for record in checkpoints {
+            raw.push((
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": attempt, "checkpoint": record}),
+            ));
+        }
+    }
+    journals::journal(raw)
+}
+
+/// Across multiple rows and after `SeatRow` persistence round-trip, a saturated
+/// `cache_write_tokens` sum never repopulates cache-write tiers from a later row
+/// and matches one-shot `sum_usage`.
+#[test]
+fn cache_write_tier_overflow_does_not_repopulate_across_rows_or_persistence() {
+    let half = i64::MAX as u64;
+    let events = implement_attempts(&[
+        (
+            "a1",
+            vec![
+                json!({"step": "seat-turn", "turn": 1, "cache_write_tokens": half, "cache_write_5m_tokens": half}),
+                json!({"step": "seat-turn", "turn": 2, "cache_write_tokens": half - 1, "cache_write_5m_tokens": half - 1}),
+                json!({"step": "seat-turn", "turn": 3, "cache_write_tokens": 3, "cache_write_1h_tokens": 3}),
+            ],
+        ),
+        (
+            "a2",
+            vec![
+                json!({"step": "seat-turn", "turn": 1, "cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
+            ],
+        ),
+    ]);
+    let account = Account::whole("run", &events);
+    let rows = account.seats();
+    let reloaded: Vec<SeatRow> = rows
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+        .collect();
+    for projected in [facts(rows), facts(&reloaded)] {
+        let usage = projected[0].usage.as_ref().expect("usage present");
+        assert_eq!(usage.cache_write_tokens, Some(u64::MAX));
+        assert_eq!(usage.cache_write_5m_tokens, None);
+        assert_eq!(usage.cache_write_1h_tokens, None);
+    }
+}
+
+/// Assert participant facts, per-site `counted` folds, and `seat_costs` all
+/// report the same `(cache_write, 5m, 1h)` tuple for `"implement"`.
+fn assert_implement_cache_tiers(
+    events: &[EventEnvelope],
+    expected_write: u64,
+    expected_5m: Option<u64>,
+    expected_1h: Option<u64>,
+) {
+    let account = Account::whole("run", events);
+    let reloaded: Vec<SeatRow> = account
+        .seats()
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+        .collect();
+    let part = facts(account.seats())[0].usage.clone().unwrap();
+    assert_eq!(facts(&reloaded)[0].usage.as_ref(), Some(&part));
+    let sites = crate::summary::sites(events);
+    let by_sites = crate::seat::meter::sum_usage(sites.iter().flat_map(|site| {
+        site.metered
+            .iter()
+            .filter_map(|cp| cp.meter.counted(site.metering, cp.session))
+    }))
+    .unwrap();
+    let (cost_map, _) = crate::seat::seat_costs(events);
+    let (row_costs, _) = crate::seat::row::costs(&reloaded);
+    assert_eq!(cost_map, row_costs);
+    assert_eq!(part, by_sites, "participant usage vs site usage");
+    let seat_json = serde_json::to_value(&cost_map["implement"]).unwrap();
+    let field_u64 = |k: &str| seat_json.get(k).and_then(serde_json::Value::as_u64);
+    assert_eq!(
+        (
+            field_u64("input_tokens"),
+            field_u64("output_tokens"),
+            field_u64("cache_read_tokens"),
+            field_u64("cache_write_tokens"),
+            field_u64("cache_write_5m_tokens"),
+            field_u64("cache_write_1h_tokens"),
+            field_u64("reasoning_output_tokens"),
+        ),
+        (
+            part.input_tokens,
+            part.output_tokens,
+            part.cache_read_tokens,
+            part.cache_write_tokens,
+            part.cache_write_5m_tokens,
+            part.cache_write_1h_tokens,
+            part.reasoning_output_tokens,
+        ),
+        "seat_costs usage vs participant usage"
+    );
+    assert_eq!(
+        (
+            part.cache_write_tokens,
+            part.cache_write_5m_tokens,
+            part.cache_write_1h_tokens,
+        ),
+        (Some(expected_write), expected_5m, expected_1h)
+    );
+}
+
+fn turn_cp(input: u64, write: u64, tier: Option<(&str, u64)>) -> serde_json::Value {
+    let mut cp = json!({
+        "step": "seat-turn",
+        "turn": 1,
+        "input_tokens": input,
+        "output_tokens": 1,
+        "cache_write_tokens": write
+    });
+    if let Some((key, value)) = tier {
+        cp[key] = json!(value);
+    }
+    cp
+}
+
+fn finish_cp(input: u64, output: u64, extra: &[(&str, u64)]) -> serde_json::Value {
+    let mut cp = json!({
+        "step": "claude-code-session-finished",
+        "input_tokens": input,
+        "output_tokens": output
+    });
+    for (key, value) in extra {
+        cp[*key] = json!(value);
+    }
+    cp
+}
+
+/// Multi-attempt settled Claude participants preserve measured cache-write tiers
+/// from every attempt's turns rather than dropping earlier attempts behind the
+/// last session record, agreeing with `seat_costs` and per-site folds.
+#[test]
+fn multi_attempt_settled_claude_participant_preserves_all_attempts_cache_tiers() {
+    let events = implement_attempts(&[
+        (
+            "a1",
+            vec![
+                turn_cp(100, 40, Some(("cache_write_5m_tokens", 40))),
+                finish_cp(
+                    100,
+                    10,
+                    &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+                ),
+            ],
+        ),
+        (
+            "a2",
+            vec![
+                turn_cp(120, 5, Some(("cache_write_1h_tokens", 5))),
+                finish_cp(
+                    120,
+                    20,
+                    &[("cache_write_tokens", 5), ("cache_write_1h_tokens", 5)],
+                ),
+            ],
+        ),
+    ]);
+    assert_implement_cache_tiers(&events, 45, Some(40), Some(5));
+}
+
+/// A `session-started` checkpoint carrying token counters still records
+/// `session_id` for a working seat, but never meters tokens on either the
+/// participant projection or `seat_costs`.
+#[test]
+fn session_started_checkpoint_never_meters_tokens_across_surfaces() {
+    let events = implement_attempts(&[(
+        "a1",
+        vec![json!({"step": "session-started", "session_id": "s-1", "input_tokens": 10})],
+    )]);
+    let account = Account::whole("run", &events);
+    let projected = facts(account.seats());
+    assert_eq!(projected[0].session_id.as_deref(), Some("s-1"));
+    assert_eq!(projected[0].usage, None);
+
+    let (from_journal, _) = crate::seat::seat_costs(&events);
+    let (from_rows, _) = crate::seat::row::costs(account.seats());
+    assert_eq!(from_journal, from_rows);
+    let seat_json = serde_json::to_value(&from_journal["implement"]).unwrap();
+    assert!(seat_json.get("input_tokens").is_none());
+}
+
+/// On a mixed-source retry where attempt 1 turns omit cache-write tiers and
+/// its finishing checkpoint measures them while attempt 2 turns report 1h
+/// tiers, participant facts, per-site `counted` folds, and `seat_costs` all
+/// preserve both measured tiers (`40` 5m + `15` 1h = `55`).
+fn finish_5m_40() -> serde_json::Value {
+    finish_cp(
+        100,
+        10,
+        &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+    )
+}
+
+fn assert_retry_with_attempt_one(a1: Vec<serde_json::Value>) {
+    let events = implement_attempts(&[
+        ("a1", a1),
+        (
+            "a2",
+            vec![
+                turn_cp(120, 15, Some(("cache_write_1h_tokens", 15))),
+                finish_cp(120, 20, &[]),
+            ],
+        ),
+    ]);
+    assert_implement_cache_tiers(&events, 55, Some(40), Some(15));
+}
+
+#[test]
+fn mixed_source_retry_cache_tiers_match_across_participant_site_and_costs() {
+    assert_retry_with_attempt_one(vec![turn_cp(100, 40, None), finish_5m_40()]);
+}
+
+/// Single-attempt settled Claude seats select `Metering::SettledTiers` iff no
+/// deduplicated turn carried tiers and the finishing checkpoint's tier-backed
+/// `cache_write_tokens` either supplies missing turn writes or matches them
+/// exactly (including across repeated assistant rows and `SeatRow` persistence).
+#[test]
+fn single_attempt_settled_tiers_rules_and_mismatches_hold_across_surfaces() {
+    let finish_5m = finish_cp(
+        100,
+        10,
+        &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+    );
+    let cases = [
+        (
+            // Untiered turn (40) + finish (40, 5m: 40) -> SettledTiers.
+            vec![turn_cp(100, 40, None), finish_5m.clone()],
+            Metering::SettledTiers,
+            (40, Some(40), None),
+        ),
+        (
+            // Mismatched finish (turn 100 vs finish 40) -> stays Settled, keeps 100.
+            vec![turn_cp(100, 100, None), finish_5m.clone()],
+            Metering::Settled,
+            (100, None, None),
+        ),
+        (
+            // Turn with no cache writes + finish (40, 5m: 40) -> SettledTiers.
+            vec![
+                json!({"step": "seat-turn", "turn": 1, "input_tokens": 100, "output_tokens": 1}),
+                finish_5m.clone(),
+            ],
+            Metering::SettledTiers,
+            (40, Some(40), None),
+        ),
+        (
+            // Turn already has 1h tier -> stays Settled, keeps turn's 1h tier.
+            vec![
+                turn_cp(100, 40, Some(("cache_write_1h_tokens", 40))),
+                finish_5m,
+            ],
+            Metering::Settled,
+            (40, None, Some(40)),
+        ),
+    ];
+    for (checkpoints, expected_rule, (write, w5m, w1h)) in cases {
+        let events = implement_attempts(&[("a1", checkpoints)]);
+        let account = Account::whole("run", &events);
+        assert_eq!(account.sites()[0].metering, expected_rule);
+        assert_eq!(crate::summary::sites(&events)[0].metering, expected_rule);
+        let reloaded: Vec<SeatRow> = account
+            .seats()
+            .iter()
+            .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+            .collect();
+        assert_eq!(facts(&reloaded)[0].usage, facts(account.seats())[0].usage);
+        assert_implement_cache_tiers(&events, write, w5m, w1h);
+    }
+    // Repeated Claude assistant row does not break incremental vs settled `SettledTiers`.
+    let repeated = implement_attempts(&[(
+        "a1",
+        vec![
+            turn_cp(100, 40, None),
+            turn_cp(100, 40, None),
+            finish_cp(
+                100,
+                10,
+                &[("cache_write_tokens", 40), ("cache_write_5m_tokens", 40)],
+            ),
+        ],
+    )]);
+    let account = Account::whole("run", &repeated);
+    assert_eq!(account.sites()[0].metering, Metering::SettledTiers);
+    assert_eq!(
+        crate::summary::sites(&repeated)[0].metering,
+        Metering::SettledTiers
+    );
+    assert_implement_cache_tiers(&repeated, 40, Some(40), None);
+}
+
+/// On a retry where attempt 1 is finish-only (`40` writes in 5m) and attempt 2
+/// has a turn (`15` writes in 1h) plus a finish with output, participant facts,
+/// per-site folds, and `seat_costs` all report `(55, Some(40), Some(15))`.
+#[test]
+fn finish_only_attempt_plus_turn_retry_agrees_across_participant_site_and_costs() {
+    assert_retry_with_attempt_one(vec![finish_5m_40()]);
+}
+
+/// A valid 0.16.1 journal with no metered turn, a custom `usage-reported`
+/// checkpoint carrying `input_tokens: 100`, and a result without usage keeps
+/// `100` across `Meter::of`, journal-fold `seat_costs`, and persisted
+/// `seat_summary` rows, while `session-started` remains excluded.
+#[test]
+fn legacy_usage_reported_checkpoint_preserved_while_session_started_excluded() {
+    let custom = json!({"step": "usage-reported", "input_tokens": 100});
+    assert_eq!(
+        Meter::of(&custom).usage().and_then(|u| u.input_tokens),
+        Some(100)
+    );
+    let events = journals::journal(vec![
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1",
+                   "provenance": [{"member": null, "provider": "anthropic"}]}),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1",
+                   "checkpoint": {"step": "session-started", "session_id": "s-1", "input_tokens": 10}}),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": custom}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id": "fx", "attempt_id": "a1",
+                   "result": {"result": "complete", "input_tokens": 120}}),
+        ),
+    ]);
+    let account = Account::whole("run", &events);
+    let reloaded: Vec<SeatRow> = account
+        .seats()
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+        .collect();
+    let (from_journal, _) = crate::seat::seat_costs(&events);
+    let (from_rows, _) = crate::seat::row::costs(&reloaded);
+    assert_eq!(from_journal, from_rows);
+    let seat_json = serde_json::to_value(&from_journal["implement"]).unwrap();
+    assert_eq!(seat_json["input_tokens"], 100);
+}
+
+/// An interleaved late finish for `a1` arriving after `a2` starts stays
+/// attributed to `a1` across participant facts, sites, journal `seat_costs`,
+/// and reloaded `seat_summary` costs (`(55, Some(40), Some(15))`).
+#[test]
+fn interleaved_late_finish_agrees_across_participant_site_and_costs() {
+    let prov = json!([{"member": null, "provider": "anthropic"}]);
+    let start = |a: &str| {
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": a, "provenance": prov}),
+        )
+    };
+    let cp = |a: &str, c| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": a, "checkpoint": c}),
+        )
+    };
+    let events = journals::journal(vec![
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        ),
+        start("a1"),
+        cp("a1", turn_cp(100, 40, None)),
+        start("a2"),
+        cp("a2", turn_cp(120, 15, Some(("cache_write_1h_tokens", 15)))),
+        cp("a1", finish_5m_40()),
+        cp("a2", finish_cp(120, 20, &[])),
+    ]);
+    assert_implement_cache_tiers(&events, 55, Some(40), Some(15));
+}
+
+/// When a retry (`a2`) repeats the exact same turn counts as `a1`, per-attempt
+/// deduplication preserves `a2`'s writes so participant facts, sites, journal
+/// `seat_costs`, and reloaded `seat_summary` costs all report `(80, Some(40), None)`.
+#[test]
+fn retry_repeating_first_attempt_turn_agrees_across_participant_site_and_costs() {
+    let events = implement_attempts(&[
+        ("a1", vec![turn_cp(100, 40, None), finish_5m_40()]),
+        ("a2", vec![turn_cp(100, 40, None), finish_cp(100, 20, &[])]),
+    ]);
+    assert_implement_cache_tiers(&events, 80, Some(40), None);
+}
+
+fn round_trip_rows(events: &[EventEnvelope]) -> Vec<SeatRow> {
+    Account::whole("run", events)
+        .seats()
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).expect("row round-trips"))
+        .collect()
+}
+
+fn assert_unsited(events: &[EventEnvelope], want: (u64, u64, Option<u64>, Option<u64>)) {
+    let reloaded = round_trip_rows(events);
+    let seat = facts(&reloaded);
+    let u = seat[0].usage.as_ref().unwrap();
+    let expected = (Some(want.0), Some(want.1), want.2, want.3);
+    assert_eq!(
+        (
+            u.output_tokens,
+            u.cache_write_tokens,
+            u.cache_write_5m_tokens,
+            u.cache_write_1h_tokens
+        ),
+        expected
+    );
+    let (journal_costs, _) = crate::seat::seat_costs(events);
+    let (row_costs, _) = crate::seat::row::costs(&reloaded);
+    assert_eq!(journal_costs, row_costs);
+    let j = serde_json::to_value(&journal_costs["implement"]).unwrap();
+    let u64_of = |k: &str| j.get(k).and_then(serde_json::Value::as_u64);
+    assert_eq!(
+        (
+            u64_of("output_tokens"),
+            u64_of("cache_write_tokens"),
+            u64_of("cache_write_5m_tokens"),
+            u64_of("cache_write_1h_tokens")
+        ),
+        expected
+    );
+}
+
+/// Reopening the same `attempt_id` opens a fresh generation across participant
+/// facts, sites, journal `seat_costs`, and reloaded `seat_summary` rows so
+/// identical turns across openings sum instead of deduplicating together.
+#[test]
+fn reopened_same_attempt_id_agrees_across_participant_site_and_costs() {
+    let prov = json!([{"member": null, "provider": "anthropic"}]);
+    let start_ev = |with_prov: bool| {
+        let p = if with_prov {
+            json!({"effect_id": "fx", "attempt_id": "a1", "provenance": prov})
+        } else {
+            json!({"effect_id": "fx", "attempt_id": "a1"})
+        };
+        (EventType::EffectStarted, p)
+    };
+    let req = || {
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "implement"}),
+        )
+    };
+    let fail = || {
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+        )
+    };
+    let cp = |c| {
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx", "attempt_id": "a1", "checkpoint": c}),
+        )
+    };
+    let build = |with_prov: bool, tail: Option<serde_json::Value>| {
+        let mut steps = vec![
+            req(),
+            start_ev(with_prov),
+            cp(turn_cp(100, 40, None)),
+            fail(),
+            start_ev(with_prov),
+            cp(turn_cp(100, 40, None)),
+        ];
+        if let Some(finish) = tail {
+            steps.push(cp(finish));
+        }
+        journals::journal(steps)
+    };
+    assert_implement_cache_tiers(&build(true, Some(finish_cp(100, 10, &[]))), 80, None, None);
+    assert_implement_cache_tiers(&build(true, Some(finish_5m_40())), 80, Some(40), None);
+    assert_unsited(&build(false, None), (2, 80, None, None));
+    assert_unsited(
+        &build(false, Some(finish_5m_40())),
+        (11, 80, Some(40), None),
+    );
+
+    // Reopened attempt with two finishing records moves the finishing session flag off opening 1.
+    for with_prov in [true, false] {
+        let two_fin = journals::journal(vec![
+            req(),
+            start_ev(with_prov),
+            cp(finish_5m_40()),
+            fail(),
+            start_ev(with_prov),
+            cp(turn_cp(120, 15, Some(("cache_write_1h_tokens", 15)))),
+            cp(finish_cp(120, 20, &[("reasoning_output_tokens", 3)])),
+        ]);
+        if with_prov {
+            assert_implement_cache_tiers(&two_fin, 15, None, Some(15));
+        } else {
+            assert_unsited(&two_fin, (20, 15, None, Some(15)));
+        }
+    }
+
+    // Pre-start turn before first sited start sums 80; before providerless start dedups to 40.
+    for (with_prov, want_out, want_w) in [(true, 2, 80), (false, 1, 40)] {
+        let pre = journals::journal(vec![
+            req(),
+            cp(turn_cp(100, 40, None)),
+            start_ev(with_prov),
+            cp(turn_cp(100, 40, None)),
+        ]);
+        assert_unsited(&pre, (want_out, want_w, None, None));
+    }
+
+    // Invalid per-turn tier split (5m > cache_write) is dropped per record across all surfaces.
+    let bad_split = implement_attempts(&[(
+        "a1",
+        vec![
+            turn_cp(100, 10, Some(("cache_write_5m_tokens", 20))),
+            turn_cp(120, 20, None),
+        ],
+    )]);
+    assert_implement_cache_tiers(&bad_split, 30, None, None);
+}
+
+/// A late `session-started` arriving after `claude-code-session-finished` on
+/// the same opening updates `session_id` without dropping the finishing
+/// record's `SettledTiers` meter or `last_attempt_cost`.
+#[test]
+fn late_session_started_after_finish_preserves_settled_tiers_and_cost() {
+    let mut finish = finish_5m_40();
+    finish["total_cost_usd"] = json!(0.5);
+    finish["session_id"] = json!("s-1");
+    let events = implement_attempts(&[(
+        "a1",
+        vec![
+            turn_cp(100, 40, None),
+            finish,
+            json!({"step": "session-started", "session_id": "s-2"}),
+        ],
+    )]);
+    assert_implement_cache_tiers(&events, 40, Some(40), None);
+    let reloaded = round_trip_rows(&events);
+    let seat = &facts(&reloaded)[0];
+    assert_eq!(seat.last_attempt_cost, Some(0.5));
+    assert_eq!(seat.session_id.as_deref(), Some("s-2"));
 }

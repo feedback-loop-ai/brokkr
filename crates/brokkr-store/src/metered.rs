@@ -45,7 +45,7 @@
 use std::sync::LazyLock;
 
 use brokkr_core::page::Lane;
-use brokkr_core::seat::meter::{counted, sum_usage, Metering};
+use brokkr_core::seat::meter::{add_usage, counted, Metering};
 use brokkr_core::seat::{finish_usage, TokenUsage};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Row, StatementStatus};
@@ -203,7 +203,6 @@ impl Store {
         let bounds = bounds(from, to, realm);
         let mut rows = statement.query(params_from_iter(bounds))?;
         let mut folded = Folding::default();
-        let mut metering = Metering::Session;
         while let Some(row) = rows.next()? {
             let key = (
                 required_text(row, 0)?.to_string(),
@@ -213,9 +212,14 @@ impl Store {
                 if let Some(held) = folded.held.take() {
                     folded.emit(&held, &mut visit);
                 }
-                metering = folded.begin(key, row)?;
+                folded.begin(key, row)?;
             }
             if row.get::<_, i64>(11)? == 0 {
+                let metering = folded
+                    .held
+                    .as_ref()
+                    .expect("begin sets the site it folds")
+                    .metering;
                 folded.checkpoint(metering, row)?;
             }
         }
@@ -417,6 +421,8 @@ fn sites_statement(order: &str, intact: bool) -> String {
                    e.input_tokens AS input_tokens, e.output_tokens AS output_tokens,
                    e.cache_read_tokens AS cache_read_tokens,
                    e.cache_write_tokens AS cache_write_tokens,
+                   e.cache_write_5m_tokens AS cache_write_5m_tokens,
+                   e.cache_write_1h_tokens AS cache_write_1h_tokens,
                    e.reasoning_output_tokens AS reasoning_output_tokens,
                    ({}) AS opened
               FROM event_index AS e INDEXED BY event_index_checkpoint
@@ -436,6 +442,8 @@ fn sites_statement(order: &str, intact: bool) -> String {
                w.output_tokens AS output_tokens,
                w.cache_read_tokens AS cache_read_tokens,
                w.cache_write_tokens AS cache_write_tokens,
+               w.cache_write_5m_tokens AS cache_write_5m_tokens,
+               w.cache_write_1h_tokens AS cache_write_1h_tokens,
                w.reasoning_output_tokens AS reasoning_output_tokens
           FROM metered AS w
           JOIN run_summary AS r ON r.run_id = w.run_id
@@ -446,7 +454,7 @@ fn sites_statement(order: &str, intact: bool) -> String {
         SELECT s.run_id, s.opened, r.realm, r.recipe,
                (r.lane IN ({open})), r.finished_ms,
                s.phase_key, s.provider_key, s.model_key, s.started_ms, s.metering,
-               1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+               1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
           FROM seat_summary AS s INDEXED BY seat_summary_started
           JOIN run_summary AS r ON r.run_id = s.run_id
          WHERE s.site IS NOT NULL AND s.started_ms >= ?1 AND s.started_ms < ?2
@@ -482,7 +490,7 @@ struct Held {
 #[derive(Default)]
 struct Facts {
     reported: bool,
-    usage: Option<TokenUsage>,
+    usage: TokenUsage,
 }
 
 /// The site the stream is folding, its held columns and its in-window
@@ -496,9 +504,8 @@ struct Folding {
 }
 
 impl Folding {
-    /// Start folding the site `key`, whose columns are on `row`, and give
-    /// back the rule its in-window checkpoints count by.
-    fn begin(&mut self, key: (String, u64), row: &Row<'_>) -> Result<Metering, StoreError> {
+    /// Start folding the site `key`, whose columns are on `row`.
+    fn begin(&mut self, key: (String, u64), row: &Row<'_>) -> Result<(), StoreError> {
         self.key = Some(key);
         self.facts = Facts::default();
         self.held = Some(Held {
@@ -514,11 +521,7 @@ impl Folding {
             started_ms: row.get(9)?,
             metering: metering(row, 10)?,
         });
-        Ok(self
-            .held
-            .as_ref()
-            .expect("begin sets the site it folds")
-            .metering)
+        Ok(())
     }
 
     /// Fold one in-window checkpoint of the current site: whether it
@@ -531,8 +534,9 @@ impl Folding {
         let session = row.get::<_, Option<i64>>(16)?.is_some_and(|set| set != 0);
         let repeat = row.get::<_, Option<i64>>(17)?.is_some_and(|set| set != 0);
         let usage = usage(row, 18)?;
-        let counted = counted(metering, turn, session, usage.filter(|_| !repeat));
-        self.facts.usage = sum_usage(self.facts.usage.take().into_iter().chain(counted));
+        if let Some(counted) = counted(metering, turn, session, usage.filter(|_| !repeat)) {
+            add_usage(&mut self.facts.usage, &counted);
+        }
         Ok(())
     }
 
@@ -551,7 +555,7 @@ impl Folding {
             started_ms: held.started_ms,
             metering: held.metering,
             reported: self.facts.reported,
-            usage: self.facts.usage.clone(),
+            usage: finish_usage(self.facts.usage.clone()),
         });
     }
 }
@@ -564,14 +568,16 @@ fn metering(row: &Row<'_>, at: usize) -> Result<Metering, StoreError> {
 }
 
 /// The tokens a checkpoint row carries, read as brokkr-core reads them: the
-/// five parts and the total it makes again, none where it states none.
+/// seven parts and the total it makes again, none where it states none.
 fn usage(row: &Row<'_>, at: usize) -> Result<Option<TokenUsage>, StoreError> {
     Ok(finish_usage(TokenUsage {
         input_tokens: row.get(at)?,
         output_tokens: row.get(at + 1)?,
         cache_read_tokens: row.get(at + 2)?,
         cache_write_tokens: row.get(at + 3)?,
-        reasoning_output_tokens: row.get(at + 4)?,
+        cache_write_5m_tokens: row.get(at + 4)?,
+        cache_write_1h_tokens: row.get(at + 5)?,
+        reasoning_output_tokens: row.get(at + 6)?,
         total_tokens: None,
     }))
 }

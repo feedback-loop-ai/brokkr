@@ -1616,7 +1616,7 @@ fn the_crates_link_each_contract_they_embed_and_copy_none() {
             }
         }
     }
-    let seat_records = (1..=8).map(|v| ("brokkr-store", format!("seat-record.v{v}.schema.json")));
+    let seat_records = (1..=9).map(|v| ("brokkr-store", format!("seat-record.v{v}.schema.json")));
     let tool_dialect = ("brokkr-runtime", "tool-dialect.v1.schema.json".to_string());
     let expected: BTreeMap<_, _> = seat_records
         .chain([tool_dialect])

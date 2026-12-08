@@ -804,6 +804,111 @@ fn memory_journal_validates_seat_record_checkpoints() {
 }
 
 #[test]
+fn journal_append_fence_enforces_version_intersection_when_manifest_and_started_differ() {
+    use crate::SeatRecordVersion;
+
+    let manifest_for = |engine: &str| {
+        json!({
+            "schema_version": 1,
+            "engine": engine,
+            "feature": "dual-fence",
+            "bundle_name": "self",
+        })
+    };
+    let checkpoint = |fields: Value| {
+        plain_event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "eff-1",
+                "attempt_id": "att-1",
+                "checkpoint": fields,
+            }),
+            None,
+            "2026-11-25T10:00:01Z",
+        )
+    };
+    let float_count = || json!({"step": "seat-turn", "turn": 1, "output_tokens": 5.0});
+    let v9_only = || {
+        json!({
+            "step": "seat-turn",
+            "turn": 1,
+            "cache_write_tokens": 10,
+            "cache_write_5m_tokens": 10,
+        })
+    };
+    let int_count = || json!({"step": "seat-turn", "turn": 1, "output_tokens": 5});
+
+    let open = |run_id: &str, manifest_engine: &str, started_engine: &str| {
+        let journal = Journal::new(
+            MemEventLog::default(),
+            MemProjectionStore::default(),
+            MemCoordinationStore::default(),
+        );
+        journal
+            .create_run(run_id, &manifest_for(manifest_engine))
+            .unwrap();
+        journal
+            .append_event(
+                run_id,
+                plain_event(
+                    EventType::RunStarted,
+                    json!({"feature": "dual-fence", "manifest": manifest_for(started_engine)}),
+                    None,
+                    "2026-11-25T10:00:00Z",
+                ),
+            )
+            .unwrap();
+        journal
+    };
+
+    for (run_id, manifest_engine, started_engine) in [
+        ("run-v8-v9", "0.16.0", "0.17.0"),
+        ("run-v9-v8", "0.17.0", "0.16.0"),
+    ] {
+        let journal = open(run_id, manifest_engine, started_engine);
+        let refused_float = journal.append_event(run_id, checkpoint(float_count()));
+        assert!(
+            matches!(
+                refused_float,
+                Err(StoreError::SeatRecord(ref err))
+                    if err.seq == 2
+                        && err.path == "/output_tokens"
+                        && err.contract == SeatRecordVersion::V9.contract()
+            ),
+            "{run_id}: expected V9 float refusal, got {refused_float:?}"
+        );
+        let refused_v9 = journal.append_event(run_id, checkpoint(v9_only()));
+        assert!(
+            matches!(
+                refused_v9,
+                Err(StoreError::SeatRecord(ref err))
+                    if err.seq == 2
+                        && err.path == "/"
+                        && err.contract == SeatRecordVersion::V8.contract()
+            ),
+            "{run_id}: expected V8 additive refusal, got {refused_v9:?}"
+        );
+        let admitted = journal
+            .append_event(run_id, checkpoint(int_count()))
+            .unwrap();
+        assert_eq!(admitted.seq, 2);
+        let exported = journal.export_ndjson(run_id).unwrap();
+        assert_eq!(exported.lines().count(), 2);
+    }
+
+    // Legacy V8 + V8 continues to admit float-encoded counts.
+    let legacy = open("run-v8-v8", "0.16.0", "0.16.0");
+    let admitted = legacy
+        .append_event("run-v8-v8", checkpoint(float_count()))
+        .unwrap();
+    assert_eq!(admitted.seq, 2);
+    assert_eq!(
+        legacy.export_ndjson("run-v8-v8").unwrap().lines().count(),
+        2
+    );
+}
+
+#[test]
 fn memory_journal_export_import_round_trip_and_refusals() {
     let source = Journal::new(
         MemEventLog::default(),
