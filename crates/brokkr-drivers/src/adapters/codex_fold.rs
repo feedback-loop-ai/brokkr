@@ -12,6 +12,10 @@ use super::{
 };
 use crate::drivers::{RefusalClassifier, RowOutcome};
 
+pub(crate) mod usage;
+pub(crate) use usage::CodexUsageBaseline;
+use usage::CODEX_USAGE_KEYS;
+
 #[derive(Clone, Copy)]
 enum Event {
     Thread,
@@ -30,6 +34,58 @@ const EVENT_KINDS: &[(&str, Event)] = &[
     ("result", Event::Result),
 ];
 
+/// Thread-identity confirmation state for Codex usage delta accounting,
+/// latching on the exact same first non-empty `thread.started` event as
+/// [`super::LaunchHold::observe`] (decision 0071 rulings 2, 3, and 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResumedThread {
+    /// Cold launch with no offered root to confirm.
+    Cold,
+    /// Resumed launch awaiting the first non-empty `thread.started`.
+    Pending(String),
+    /// First non-empty `thread.started` confirmed the offered root.
+    Confirmed,
+    /// First non-empty `thread.started` named a different thread.
+    Mismatched,
+}
+
+impl ResumedThread {
+    pub(crate) fn from_offered(offered: Option<String>) -> Self {
+        match offered {
+            Some(thread) => Self::Pending(thread),
+            None => Self::Cold,
+        }
+    }
+
+    fn observe(&mut self, identity: &CapturedId, usage: &mut CodexUsageBaseline) {
+        if !identity.is_non_empty() {
+            return;
+        }
+        let Self::Pending(offered) = self else {
+            return;
+        };
+        if identity.ident.is_offered(offered) {
+            *self = Self::Confirmed;
+        } else {
+            // On `Confirmation::Mismatch` the harness named another thread than
+            // the offered root, so fail closed on the prior cumulative baseline.
+            *self = Self::Mismatched;
+            usage.fail_closed();
+        }
+    }
+}
+
+/// Mutable fold state for one Codex invocation attempt (decision 0071
+/// ruling 10: parameter object keeping `fold_codex_row_with` within the
+/// parameter ceiling).
+pub(crate) struct CodexFoldState<'a> {
+    pub(crate) turn: u64,
+    pub(crate) transcript: Transcript,
+    pub(crate) echo: CodexThreadEcho<'a>,
+    pub(crate) usage: CodexUsageBaseline,
+    pub(crate) resumed_thread: ResumedThread,
+}
+
 /// Classify a refusal only before the first counted turn (0053). Keep
 /// folding later rows so a recovered invocation retains its work.
 #[cfg(test)]
@@ -41,37 +97,37 @@ pub(super) fn fold_codex_row(
     echo: &mut CodexThreadEcho<'_>,
     emit: &mut impl FnMut(&Emitted),
 ) -> RowOutcome {
-    fold_codex_row_with(
-        row,
-        turn,
-        session_meta,
-        transcript,
-        echo,
-        emit,
-        &codex_refusal,
-    )
+    let mut state = CodexFoldState {
+        turn: *turn,
+        transcript: std::mem::replace(transcript, Transcript::none()),
+        echo: std::mem::take(echo),
+        usage: CodexUsageBaseline::Cold,
+        resumed_thread: ResumedThread::Cold,
+    };
+    let outcome = fold_codex_row_with(row, &mut state, session_meta, emit, &codex_refusal);
+    *turn = state.turn;
+    *transcript = state.transcript;
+    *echo = state.echo;
+    outcome
 }
 
 /// [`fold_codex_row`] with an explicit refusal classifier supplied by
 /// [`crate::drivers::run_held_on`] from `HarnessDriver::classify_refusal`.
 pub(crate) fn fold_codex_row_with(
     row: &Row<'_>,
-    turn: &mut u64,
+    state: &mut CodexFoldState<'_>,
     session_meta: &mut Map<String, Value>,
-    transcript: &mut Transcript,
-    echo: &mut CodexThreadEcho<'_>,
     emit: &mut impl FnMut(&Emitted),
     classify: RefusalClassifier<'_>,
 ) -> RowOutcome {
     let mut produced_result = false;
     let refusal = FoldInput {
         row,
-        refusal: (*turn == 0).then(|| classify(row)).flatten(),
+        refusal: (state.turn == 0).then(|| classify(row)).flatten(),
         identity: CapturedId::codex(row),
     }
     .fold(|row, identity| {
-        produced_result =
-            fold_codex_event(row, identity, turn, session_meta, transcript, echo, emit);
+        produced_result = fold_codex_event(row, identity, state, session_meta, emit);
         None
     });
     RowOutcome {
@@ -87,39 +143,46 @@ pub(crate) fn fold_codex_row_with(
 fn fold_codex_event(
     row: &Row<'_>,
     identity: Option<CapturedId>,
-    turn: &mut u64,
+    state: &mut CodexFoldState<'_>,
     session_meta: &mut Map<String, Value>,
-    transcript: &mut Transcript,
-    echo: &mut CodexThreadEcho<'_>,
     emit: &mut impl FnMut(&Emitted),
 ) -> bool {
     let kind = row.kind("/type", EVENT_KINDS);
     match kind {
         Some(Event::Thread) => {
             if let Some(identity) = identity {
-                echo.locate(transcript.home(), identity.ident.clone());
+                state.resumed_thread.observe(&identity, &mut state.usage);
+                state
+                    .echo
+                    .locate(state.transcript.home(), identity.ident.clone());
                 // Publish the locator before work so a deadline after
                 // the first turn still leaves a resume handle (0053 ruling 8).
-                transcript.record(Locator::Session(identity), session_meta, emit);
+                state
+                    .transcript
+                    .record(Locator::Session(identity), session_meta, emit);
             }
         }
         Some(Event::Start) => {
-            *turn += 1;
+            state.turn += 1;
             emit(&Emitted::new(
                 Step::TurnStarted,
-                json!({"turn": *turn, "harness":"codex"}),
+                json!({"turn": state.turn, "harness":"codex"}),
             ));
         }
         Some(Event::Item(step)) => {
-            let checkpoint = json!({"turn": *turn, "harness":"codex"});
+            let checkpoint = json!({"turn": state.turn, "harness":"codex"});
             let checkpoint = onto_codex_row(read_codex(row), row, checkpoint);
             emit(&Emitted::new(step, checkpoint));
         }
         Some(Event::Complete) => {
-            let mut checkpoint = turn_checkpoint(row, *turn, session_meta, echo);
-            if let Some(usage) = row.at("/usage") {
-                fold_usage(&usage, session_meta, &mut checkpoint);
+            let mut checkpoint = turn_checkpoint(row, state.turn, session_meta, &mut state.echo);
+            if matches!(state.resumed_thread, ResumedThread::Pending(_)) {
+                // On a resumed attempt, a `turn.completed` before a non-empty
+                // `thread.started` confirms the offered root cannot subtract
+                // the offered root's baseline; fail closed.
+                state.usage.fail_closed();
             }
+            fold_turn_usage(row, &mut state.usage, session_meta, &mut checkpoint);
             // The turn count is journaled HERE, not only from `result`.
             // Verified against codex-cli 0.148.0: a real `codex exec
             // --json` run ends at `turn.completed` and emits no `result`
@@ -128,7 +191,7 @@ fn fold_codex_event(
             // does not sum and nothing else. Cost in USD is reported
             // nowhere in that stream (`usage` is token counts only), so
             // total_cost_usd stays absent rather than invented.
-            session_meta.insert("num_turns".into(), Value::from(*turn));
+            session_meta.insert("num_turns".into(), Value::from(state.turn));
             emit(&Emitted::new(
                 Step::TurnCompleted,
                 Value::Object(checkpoint),
@@ -141,7 +204,7 @@ fn fold_codex_event(
                 model_in_json(row),
                 identity,
                 session_meta,
-                transcript,
+                &mut state.transcript,
                 emit,
             );
             if let Some(value) = row.unsigned_count("/num_turns").filter(|value| *value > 0) {
@@ -186,18 +249,38 @@ fn turn_checkpoint(
     ])
 }
 
+fn fold_turn_usage(
+    row: &Row<'_>,
+    baseline: &mut CodexUsageBaseline,
+    meta: &mut Map<String, Value>,
+    checkpoint: &mut Map<String, Value>,
+) {
+    match baseline {
+        CodexUsageBaseline::Cold => {
+            if let Some(usage) = row.at("/usage") {
+                fold_usage(&usage, meta, checkpoint);
+            }
+        }
+        CodexUsageBaseline::Ready(_) => {
+            let Some(delta) = baseline.advance(row.raw_line()) else {
+                return;
+            };
+            for (target, value) in delta.entries() {
+                if value > 0 {
+                    checkpoint.insert(target.into(), Value::from(value));
+                    add_usage(meta, target, value);
+                }
+            }
+        }
+        CodexUsageBaseline::Unusable => {}
+    }
+}
+
 fn fold_usage(usage: &Row<'_>, meta: &mut Map<String, Value>, checkpoint: &mut Map<String, Value>) {
-    for (source, target) in [
-        ("/input_tokens", "input_tokens"),
-        ("/cached_input_tokens", "cache_read_tokens"),
-        ("/output_tokens", "output_tokens"),
-        ("/cache_write_input_tokens", "cache_write_tokens"),
-        // Reasoning is part of output_tokens and keeps its own counter.
-        ("/reasoning_output_tokens", "reasoning_output_tokens"),
-    ] {
-        if let Some(value) = usage.unsigned_count(source).filter(|value| *value > 0) {
-            checkpoint.insert(target.into(), Value::from(value));
-            add_usage(meta, target, value);
+    for key in &CODEX_USAGE_KEYS {
+        if let Some(value) = usage.unsigned_count(key.pointer).filter(|value| *value > 0) {
+            checkpoint.insert(key.journal.into(), Value::from(value));
+            add_usage(meta, key.journal, value);
         }
     }
 }

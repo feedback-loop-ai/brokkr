@@ -19,6 +19,7 @@ use crate::doctor::version::{invocation_version, tool_probed, VersionAnswer};
 use crate::doctor::{dsh_provider_line_with, no_composite};
 
 const CLAUDE_MEASURED_VERSIONS: &str = "2.1.287, 2.1.308, 2.1.316, 2.1.336";
+const CODEX_MEASURED_VERSIONS: &str = "0.164.0, 0.166.0";
 
 /// Fake version probe for tests about other doctor behaviour: answers a
 /// version each shipped adapter actually measured so incompatible-major rows
@@ -203,7 +204,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
             raw: b"codex-cli\t9.0.0\n",
             shown: "codex-cli9.0.0",
             serves_text: codex_serves,
-            measured: "0.164.0",
+            measured: CODEX_MEASURED_VERSIONS,
         },
         // F1 case 2: blank first line with another major on the second (`\n9.0.0\n`)
         MissingCase {
@@ -351,24 +352,24 @@ fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
 }
 
 #[test]
-fn all_measured_versions_equal_keeps_row_unchanged_even_with_leading_banner() {
+fn the_shipped_codex_resume_version_keeps_the_row_unchanged_with_a_leading_banner() {
     let codex = shipped_adapter("codex");
     let (row, healthy, presence) = run_provider(
         &codex,
-        |_| Probed::Answered("codex-cli 0.164.0".into()).into(),
+        |_| Probed::Answered("codex-cli 0.166.0".into()).into(),
         no_composite,
     );
     assert!(healthy);
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "ok       codex: codex-cli 0.164.0 · serves astra (gpt-6.2-astra), \
+        "ok       codex: codex-cli 0.166.0 · serves astra (gpt-6.2-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
     );
 }
 
 #[test]
-fn compatible_against_one_measured_version_warns_and_names_both() {
+fn an_unmeasured_codex_version_warns_and_names_both_measured_versions() {
     let codex = shipped_adapter("codex");
     let (row, healthy, presence) = run_provider(
         &codex,
@@ -379,9 +380,11 @@ fn compatible_against_one_measured_version_warns_and_names_both() {
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
+        format!(
+            "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
- observed 0.159.0 differs from measured 0.164.0 (same major, compatible)"
+ observed 0.159.0 differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)"
+        )
     );
 }
 
@@ -853,7 +856,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "MISSING  codex: {} · {codex_serves} · observed 9.0.0 differs from measured 0.164.0 (different major version is not compatible)",
+            "MISSING  codex: {} · {codex_serves} · observed 9.0.0 differs from measured {CODEX_MEASURED_VERSIONS} (different major version is not compatible)",
             "a".repeat(4096)
         )
     );
@@ -882,7 +885,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured 0.164.0 (same major, compatible)",
+            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)",
             "a".repeat(4088)
         )
     );

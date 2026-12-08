@@ -254,7 +254,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
         "workspace-write",
     ]);
     let seat = SeatArgv::parse_for(AdapterKind::Codex, &extra);
-    let res_input = resume_input(CODEX_SHAPE, "0.162.1", workdir);
+    let res_input = resume_input_standing(CODEX_SHAPE, "0.162.1", "harness", "none", workdir);
     let res_ctx = LaunchContext {
         session: Some("thread-resume-1"),
         ..launch_ctx(&resume_rec, &seat, workdir, &res_input)

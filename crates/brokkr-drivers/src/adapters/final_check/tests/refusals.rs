@@ -579,3 +579,47 @@ fn every_composition_conflict_is_refused_in_bounded_identities() {
         );
     }
 }
+
+#[test]
+fn codex_final_check_refuses_dsh_only_serving_inputs() {
+    let sealed = codex_final(false, true);
+    let composed = sealed.composed().unwrap();
+    let command = crate::drivers::codex::codex_cold(
+        program("codex"),
+        &composed.extra,
+        "/w",
+        None,
+        &composed.managed,
+    );
+    assert!(sealed.check(command.clone(), Serving::default()).is_ok());
+    let expected = Err(final_refusal(
+        "codex",
+        &format!(
+            "rebuilds no serving command from its sealed inputs and the engine's serving \
+             choices: {}",
+            RebuildRefusal::DshOnlyOnStdinHarness
+        ),
+    ));
+    for serving in [
+        Serving {
+            program: "codex",
+            workdir: "/w",
+            stream: true,
+            ..Serving::default()
+        },
+        Serving {
+            program: "codex",
+            workdir: "/w",
+            overlay: Some(DSH_OVERLAY),
+            ..Serving::default()
+        },
+        Serving {
+            program: "codex",
+            workdir: "/w",
+            prompt: Some(DSH_PROMPT),
+            ..Serving::default()
+        },
+    ] {
+        assert_eq!(sealed.check(command.clone(), serving), expected);
+    }
+}

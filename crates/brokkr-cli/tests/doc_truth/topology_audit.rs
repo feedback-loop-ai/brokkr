@@ -1058,7 +1058,7 @@ fn codex_resume_pin_checker_rejects_drifted_version() {
     assert_eq!(
         findings,
         vec![format!(
-            "{GUIDE}: warm-resume section does not cite live codex work-site pin `identity.applies_to: \"0.154.0\"`"
+            "{GUIDE}: warm-resume section does not cite live codex work-site pin `identity.applies_to: \"0.166.0\"`"
         )]
     );
 }

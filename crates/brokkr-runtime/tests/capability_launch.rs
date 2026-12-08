@@ -6,8 +6,8 @@
 //! The adapters are the SHIPPED ones, so the OFF pair asserted here is the
 //! one `adapters/codex.json` declares from the controller's measurement.
 //! Everything here is composition evidence: what the argv says. Whether a
-//! provider then honours it — cold beyond codex-cli 0.154.0, resumed at
-//! all, or on Claude — is the controller's to measure and is not claimed.
+//! provider then honours it — cold beyond codex-cli 0.154.0, resumed on
+//! 0.166.0/0.174.0, or on Claude — is the controller's to measure and is not claimed.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +26,8 @@ mod dsh_tests;
 #[path = "capability_launch/sealing.rs"]
 mod sealing;
 use codex_store::{
-    codex_served, cold_served, harnessed_rejoin, owned, profile, profiled_cold, profiled_rejoin,
-    ASTRA, ISOLATING, STORE,
+    boxed_rejoin, codex_served, cold_served, harnessed_rejoin, owned, profile, profiled_cold,
+    profiled_rejoin, ASTRA, ISOLATING, STORE,
 };
 #[path = "capability_launch/legacy_journal.rs"]
 mod legacy_journal;
@@ -4280,13 +4280,13 @@ fn typed_allow(operator: &Operator, allow: Value) {
 /// served its isolated cold replacement, with the OFF just the same, and
 /// on macOS still rejoins ([`harnessed_rejoin`]).
 ///
-/// Composition evidence only: whether a RESUMED codex session honours the
-/// switch is unmeasured and owed to the controller.
+/// Composition evidence only: live measurement is the controller's
+/// (`docs/evidence/adapters/codex-resume-0-166.md`).
 #[cfg(unix)]
 #[test]
 fn an_eligible_rejoin_of_a_compiled_codex_seat_carries_the_control_either_way_round() {
     let operator = Operator::new();
-    let shim = codex_reporting(operator.root(), "0.154.0");
+    let shim = codex_reporting(operator.root(), "0.166.0");
     let shim_path = shim.to_str().unwrap().to_string();
     for (case, context, denied) in [
         (
@@ -4404,8 +4404,8 @@ fn sealed_rejoin(
 /// its cold command (unboxed, the measured empty set on Linux) then
 /// `--resume <id>`, the prompt
 /// staying on stdin. The selected fallback, a
-/// boxed Codex lane its shipped assessment does not admit, is declined and
-/// served its checked cold command with its OFF, which is no resume. A
+/// boxed Codex lane under `namespace` with `boxed` hands, rejoins under
+/// `boxed-workspace` with its verified hands and OFF. A
 /// dropped OFF, an unreadable sealed input, a record missing beside its
 /// serving inputs, and a record that counterfeits an origin (the engine's
 /// segment as the recipe's, or the recipe's words as the engine's) each
@@ -4424,7 +4424,7 @@ fn sealed_rejoin(
 )]
 fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
     let operator = Operator::new();
-    let codex = codex_reporting(operator.root(), "0.154.0");
+    let codex = codex_reporting(operator.root(), "0.166.0");
     let claude = claude_reporting(operator.root(), "2.1.266");
     let denied_context = CapabilityContext::no_grants("private", operator.root());
     let wants = Some(json!({"web-search": "wants"}));
@@ -4484,11 +4484,10 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
         Some(link) => link.resume.value(),
         None => bundle.sites[label].inline_resume.clone().unwrap(),
     };
-    // The selected fallback's cold command, its hands expanded for the box
-    // as independent literals ([`codex_hands`]), never production's own
-    // expansion (NC6), and written out by [`checked_codex`], on the shim.
-    let mut fallback = checked_codex(&codex_hands());
-    fallback[0] = codex.to_str().unwrap().to_string();
+    // The selected fallback's boxed rejoin command, its hands expanded for
+    // the box as independent literals ([`codex_hands`]), never production's
+    // own expansion (NC6), and written out by [`boxed_rejoin`], on the shim.
+    let fallback = boxed_rejoin(codex.to_str().unwrap(), &codex_hands());
 
     // The Claude rejoin: the cold command, then the session it rejoins.
     let enabled = |boundary: &str, hands: &str| {
@@ -4650,7 +4649,7 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
             ),
         ),
         (
-            "the selected fallback, declined and served cold",
+            "the selected fallback, rejoined",
             &boxed,
             "chain",
             1,
@@ -5250,13 +5249,14 @@ fn a_native_control_declaration_moves_the_manifest_digest() {
     // re-serialised file would move the digest by its whitespace alone.
     let codex = copied.path().join("codex.json");
     let written = std::fs::read_to_string(&codex).unwrap();
-    let measured = "codex-cli versions other than 0.154.0 were not measured";
+    let measured =
+        "codex-cli versions other than 0.154.0 (cold), 0.166.0, and 0.174.0 were not measured";
     assert_eq!(written.matches(measured).count(), 1, "{measured}");
     std::fs::write(
         &codex,
         written.replace(
             measured,
-            "codex-cli versions other than 0.154.0 were never measured",
+            "codex-cli versions other than 0.154.0 (cold), 0.166.0, and 0.174.0 were never measured",
         ),
     )
     .unwrap();
@@ -8944,7 +8944,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
         ))
     );
     let bundle = every_shape(&operator);
-    let codex = codex_reporting(operator.root(), "0.154.0");
+    let codex = codex_reporting(operator.root(), "0.166.0");
     let claude = claude_reporting(operator.root(), "2.1.266");
     let session = "019c4b7e-0000-7000-8000-000000000002";
     let root = operator.root();
@@ -10064,11 +10064,11 @@ fn hosts_dialect(operator: &Operator) {
     write(root, "dialects/tools/codex-search-hosts.json", &hosts);
 }
 
-/// The operator both CQ1 matrices compile under, and its Codex 0.154.0 stand-in.
+/// The operator both CQ1 matrices compile under, and its Codex 0.166.0 stand-in.
 #[cfg(unix)]
 fn cq1_codex() -> (Operator, PathBuf) {
     let operator = Operator::new();
-    let codex = codex_reporting(operator.root(), "0.154.0");
+    let codex = codex_reporting(operator.root(), "0.166.0");
     (operator, codex)
 }
 
@@ -10118,7 +10118,7 @@ fn hosts_grant(operator: &Operator, offices: &[String]) -> (Value, CapabilityCon
 )]
 fn a_restricted_grant_reaches_only_cq1s_outcomes_cold_and_on_an_actual_eligible_resume() {
     let operator = Operator::new();
-    let shim = codex_reporting(operator.root(), "0.154.0");
+    let shim = codex_reporting(operator.root(), "0.166.0");
     let (grant, restricted) = hosts_grant(&operator, &[]);
     let unrestricted = operator.context(json!({"web-search": {"dialect": "codex-search-hosts"}}));
     let shipped = workspace().join("adapters");
@@ -10985,12 +10985,11 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_compiled_codex_site_sh
 /// - a grant no site asks for is unused: the same rows with the unused
 ///   reason and no notice.
 ///
-/// The shipped Codex rejoin names only the `harness` and `not applicable`
-/// boundaries with no hands, so every boxed offer is declined and served
-/// its cold command: the replacement is the applicable offered-session row,
-/// and no actual boxed Codex rejoin exists to serve. A gate is offered no
-/// session. The grant is pinned as written and no site's record or prompt
-/// carries its host.
+/// The shipped Codex rejoin admits `boxed-workspace` under `namespace`
+/// with `boxed` hands on `codex-cli 0.166.0`, so every boxed Codex work
+/// site rejoins with `exec resume`, carrying its verified hands and
+/// measured OFF. A gate is offered no session. The grant is pinned as
+/// written and no site's record or prompt carries its host.
 #[cfg(unix)]
 #[test]
 #[expect(
@@ -11185,7 +11184,7 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_boxed_codex_site_shape
                         "host": false,
                         "cold": format!("{:?}", Ok::<_, String>(cold("codex"))),
                         "offered": (class == Work)
-                            .then(|| format!("{:?}", Ok::<_, String>(cold(shim)))),
+                            .then(|| format!("{:?}", Ok::<_, String>(boxed_rejoin(shim, &codex_hands())))),
                     });
                     if observed != expected {
                         failures.push(format!(
