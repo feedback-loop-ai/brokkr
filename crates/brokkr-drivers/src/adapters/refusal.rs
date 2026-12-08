@@ -14,6 +14,7 @@ mod codex_thread;
 
 pub(super) use codex_thread::{
     codex_thread_refusal, codex_thread_refusal_since, find_codex_thread, thread_header,
+    walk_codex_threads, WalkOutcome, CODEX_WALK_MAX_DIRS,
 };
 
 /// One line of wire text, whitespace-collapsed and clamped: every field a

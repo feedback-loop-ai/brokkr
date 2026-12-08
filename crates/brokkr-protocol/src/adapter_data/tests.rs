@@ -5,6 +5,7 @@ use crate::native_controls::SealedBoundary;
 use super::{
     resume_shape_covers, ClaudeRejoinStanding, CLAUDE_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
 };
+use super::{resume_shape_covers, CodexRejoinStanding, CODEX_REJOIN_STANDINGS, REJOIN_SEAT_CLASS};
 
 #[test]
 fn resume_shape_covers_requires_class_boundary_and_hands() {
@@ -144,4 +145,50 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     );
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Harness), None);
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Open), None);
+fn codex_rejoin_standings_bind_each_coordinate_to_its_exact_shape() {
+    assert_eq!(
+        CODEX_REJOIN_STANDINGS.map(|s| (s, s.boundary(), s.hands(), s.shape())),
+        [
+            (
+                CodexRejoinStanding::WorkSiteHarness,
+                "harness",
+                "none",
+                "work-site",
+            ),
+            (
+                CodexRejoinStanding::WorkSiteInline,
+                "not applicable",
+                "none",
+                "work-site",
+            ),
+            (
+                CodexRejoinStanding::BoxedNamespace,
+                "namespace",
+                "boxed",
+                "boxed-workspace",
+            ),
+        ]
+    );
+    for standing in CODEX_REJOIN_STANDINGS {
+        assert_eq!(
+            CodexRejoinStanding::lookup(standing.boundary(), standing.hands()),
+            Some(standing)
+        );
+    }
+    for (boundary, hands) in [
+        ("open", "none"),
+        ("open", "boxed"),
+        ("harness", "boxed"),
+        ("not applicable", "boxed"),
+        ("namespace", "none"),
+        ("seatbelt", "boxed"),
+        ("container", "boxed"),
+        ("", "none"),
+    ] {
+        assert_eq!(
+            CodexRejoinStanding::lookup(boundary, hands),
+            None,
+            "{boundary} / {hands}"
+        );
+    }
 }

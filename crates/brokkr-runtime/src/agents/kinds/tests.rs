@@ -55,7 +55,11 @@ fn loaded() -> DeclaredKinds {
             .as_ref()
             .and_then(|kinds| kinds.root_session.as_ref())
             .map(|root| (root.kind.clone(), ResumeAssessment::default()));
-        AdapterKinds { declared, rejoin }
+        AdapterKinds {
+            declared,
+            rejoin,
+            resume: ResumeAssessment::default(),
+        }
     };
     let fixture = |transcript: &str, root: &str| {
         let root = RootKind {
@@ -689,7 +693,7 @@ fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape()
     for (label, kind, standing, expected) in shipped_cases {
         assert_eq!(agy.rejoins(kind, standing), expected, "{label}");
     }
-    assert!(!agy.rejoins_by_legacy());
+    assert!(!agy.rejoins_by_legacy(unboxed));
     for builtin in BUILT_IN {
         assert!(
             !agy.rejoins(builtin, unboxed),
@@ -698,7 +702,10 @@ fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape()
     }
     for (label, seat, kind) in agy_and_qoder_rejoin_controls() {
         assert!(!seat.rejoins(kind, unboxed), "{label}");
-        assert!(!seat.rejoins_by_legacy(), "{label}: never legacy flat id");
+        assert!(
+            !seat.rejoins_by_legacy(unboxed),
+            "{label}: never legacy flat id"
+        );
         for builtin in BUILT_IN {
             assert!(!seat.rejoins(builtin, unboxed), "{label}: never {builtin}");
         }
@@ -1310,4 +1317,97 @@ fn l14_builtin_driver_declaring_resume_shape_without_own_shape_fails_closed() {
             "{provider}: driver gate fails closed on omitted own shape"
         );
     }
+}
+
+/// Proposed decision 0056 addendum (2026-12-08): a Codex seat's `codex-thread`
+/// offer is bound strictly to `CODEX_REJOIN_STANDINGS` and each standing's
+/// paired `supported` covering shape (`work-site` vs `boxed-workspace`).
+#[test]
+fn codex_rejoin_standings_bind_engine_offers_strictly() {
+    let shipped = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../adapters");
+    let adapters = Adapters::load(&shipped).expect("shipped adapters load");
+    let codex_argv = argv(&["{brokkr}", "driver", "codex", "--"]);
+    let seat = DeclaredKinds::of(Some(&adapters)).seat(Some("codex"), &codex_argv);
+    let stand = |boundary, hands| Some(Standing { boundary, hands });
+
+    // All three listed standings admit `codex-thread` on shipped adapters/codex.json.
+    let work_harness = stand("harness", "none");
+    let work_inline = stand("not applicable", "none");
+    let boxed_ns = stand("namespace", "boxed");
+    assert!(seat.rejoins("codex-thread", work_harness));
+    assert!(seat.rejoins("codex-thread", work_inline));
+    assert!(seat.rejoins("codex-thread", boxed_ns));
+    // Legacy flat offers are open only on work-site standings, never boxed-workspace.
+    assert!(seat.rejoins_by_legacy(work_harness));
+    assert!(seat.rejoins_by_legacy(work_inline));
+    assert!(!seat.rejoins_by_legacy(boxed_ns));
+    // Never a foreign built-in root kind.
+    assert!(!seat.rejoins("claude-session", boxed_ns));
+    assert!(!seat.rejoins("dsh-session", work_harness));
+
+    // Unlisted or unknown standings never receive a Codex offer.
+    for unlisted in [
+        None,
+        stand("open", "none"),
+        stand("seatbelt", "boxed"),
+        stand("container", "boxed"),
+        stand("harness", "boxed"),
+        stand("namespace", "none"),
+    ] {
+        assert!(
+            !seat.rejoins("codex-thread", unlisted),
+            "unlisted standing must decline: {unlisted:?}"
+        );
+    }
+
+    // Narrowing an adapter to only `work-site` closes `boxed-workspace`, and
+    // narrowing to only `boxed-workspace` closes `work-site`.
+    let load_mutated = |mutate: &dyn Fn(&mut serde_json::Value)| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(shipped.join("codex.json")).unwrap()).unwrap();
+        mutate(&mut raw);
+        std::fs::write(
+            dir.path().join("codex.json"),
+            serde_json::to_vec_pretty(&raw).unwrap(),
+        )
+        .unwrap();
+        let loaded = Adapters::load(dir.path()).unwrap();
+        DeclaredKinds::of(Some(&loaded)).seat(Some("codex"), &codex_argv)
+    };
+    let only = |keep: &str| {
+        load_mutated(&|raw| {
+            raw["resume"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|k, _| k == keep);
+            raw["mcp"]["shapes"].as_array_mut().unwrap().retain(|s| {
+                s["invocation"]
+                    .as_object()
+                    .is_none_or(|o| o.get("resume") == Some(&json!(keep)))
+            });
+        })
+    };
+    let work_only = only("work-site");
+    assert!(work_only.rejoins("codex-thread", work_harness));
+    assert!(work_only.rejoins("codex-thread", work_inline));
+    assert!(!work_only.rejoins("codex-thread", boxed_ns));
+
+    let boxed_only = only("boxed-workspace");
+    assert!(boxed_only.rejoins("codex-thread", boxed_ns));
+    assert!(!boxed_only.rejoins("codex-thread", work_harness));
+    assert!(!boxed_only.rejoins("codex-thread", work_inline));
+    // A boxed-only Codex adapter must not emit a legacy work-site offer either.
+    assert!(!boxed_only.rejoins_by_legacy(work_harness));
+    assert!(!boxed_only.rejoins_by_legacy(work_inline));
+    assert!(!boxed_only.rejoins_by_legacy(boxed_ns));
+
+    // A work-site shape that is unmeasured (not `supported`) also declines legacy offers.
+    let unmeasured_work = load_mutated(&|raw| {
+        raw["resume"]["work-site"]["status"] = json!("unmeasured");
+        raw["resume"]["work-site"]["reason"] = json!("pending measurement");
+    });
+    assert!(!unmeasured_work.rejoins("codex-thread", work_harness));
+    assert!(!unmeasured_work.rejoins_by_legacy(work_harness));
+    assert!(!unmeasured_work.rejoins_by_legacy(work_inline));
 }

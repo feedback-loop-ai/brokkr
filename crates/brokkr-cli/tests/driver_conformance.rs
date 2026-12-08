@@ -2029,11 +2029,11 @@ fn a_resumed_mismatch_is_never_an_accepted_success() {
             "workdir": workdir,
             "result_path": result,
             "allowed_results": ["complete"], "context": {},
-            "boundary": "namespace", "hands": "boxed",
+            "boundary": "harness", "hands": "none",
             "resume_context": {"assessment": {"work-site": {
                 "status": "supported",
                 "identity": {"version": "0.153.4", "applies_to": "0.153.4"},
-                "classes": ["work"], "boundaries": ["namespace"], "hands": "boxed",
+                "classes": ["work"], "boundaries": ["harness"], "hands": "none",
                 "evidence": {"interface": "i", "restrictions": "r",
                              "root": "o", "accounting": "a"},
                 "limitations": [], "reason": null
@@ -2104,7 +2104,6 @@ fn a_resumed_mismatch_is_never_an_accepted_success() {
 /// first gate decline with `unsupported-resume` and this test fails, so
 /// it proves behavior rather than reading a declaration back.
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn the_shipped_codex_harness_work_seat_rejoins_its_retry() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2165,70 +2164,21 @@ fn the_shipped_codex_harness_work_seat_rejoins_its_retry() {
 
     let offered = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let argv_log = workdir.path().join("argv.log");
-    let shim = make_shim(
-        workdir.path(),
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in --version|-V|-v) printf 'codex-cli 0.154.0\\n'; exit 0 ;; esac\n\
-             {record}\
-             cat > /dev/null\n\
-             printf '{{\"result\":\"resolved\",\"notes\":\"shim\",\"model\":\"seat-claim\"}}' > {result}\n\
-             printf '{{\"type\":\"thread.started\",\"thread_id\":\"{offered}\"}}\\n'\n\
-             printf '{{\"type\":\"turn.started\"}}\\n'\n\
-             printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":1}}}}\\n'\n",
-            record = record_argv_snippet(workdir.path()),
-            result = result,
-            offered = offered,
-        ),
-    );
+    let shim = codex_resume_shim(workdir.path(), result, offered);
     let assessment = adapters
         .adapter("codex")
         .expect("the shipped codex adapter")
         .resume
         .value();
-    let input = json!({
-        "feature": "conformance", "phase": "work", "seat": "work",
-        "role_path": charter(workdir.path()),
-        "workdir": workdir.path(),
-        "result_path": result_path,
-        "allowed_results": ["resolved"], "context": {},
-        // The engine's own facts for the harness work seat (composition
-        // bridge): the word and the affirmative no-hands marker.
-        "boundary": "harness",
-        "hands": "none",
-        "resume_context": {"assessment": assessment},
-    });
+    // The engine's own facts for the harness work seat (composition bridge):
+    // the word and the affirmative no-hands marker.
+    let input = codex_resume_input(workdir.path(), &result_path, "harness", assessment);
 
-    // Cold: the production driver establishes the root.
-    let cold = drive_codex(
-        &driver,
-        &shim,
-        &[
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello",
-                   "engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"start",
-                   "effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"shutdown"}),
-        ],
-    );
+    // Cold establishes the root, then a fresh driver process retries offered
+    // that root. Under a disabled shipped shape the gate declines with
+    // `unsupported-resume` and the retry row is `cold`, not `resumed`.
+    let (cold, resumed) = drive_codex_cold_and_resumed(&driver, &shim, &input, offered);
     let cold_launch = launch_row(&cold, "cold");
-
-    // Retry in a fresh driver process, offered the root the cold one
-    // established. This is the assertion that names the regression:
-    // under a disabled shipped shape the gate declines with
-    // `unsupported-resume` and this row is `cold`, not `resumed`.
-    let resumed = drive_codex(
-        &driver,
-        &shim,
-        &[
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello",
-                   "engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume",
-                   "effect_id":"fx","attempt_id":"a1","session_ref":offered}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start",
-                   "effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
-            json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
-        ],
-    );
     let resumed_launch = launch_row(&resumed, "resumed");
     assert_eq!(resumed_launch["root_session"]["id"], offered, "{resumed:?}");
     assert_eq!(resumed_launch["sandbox"], "workspace-write", "{resumed:?}");
@@ -2289,7 +2239,6 @@ fn the_shipped_codex_harness_work_seat_rejoins_its_retry() {
 /// status to `unmeasured` — or dropping `not applicable` from the declared
 /// boundaries — makes the retry cold and fails this test.
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn the_shipped_inline_codex_work_seat_rejoins_its_retry() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2327,64 +2276,17 @@ fn the_shipped_inline_codex_work_seat_rejoins_its_retry() {
     let result = result_path.to_str().unwrap();
     let offered = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let argv_log = workdir.path().join("argv.log");
-    let shim = make_shim(
-        workdir.path(),
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in --version|-V|-v) printf 'codex-cli 0.154.0\\n'; exit 0 ;; esac\n\
-             {record}\
-             cat > /dev/null\n\
-             printf '{{\"result\":\"resolved\",\"notes\":\"shim\",\"model\":\"seat-claim\"}}' > {result}\n\
-             printf '{{\"type\":\"thread.started\",\"thread_id\":\"{offered}\"}}\\n'\n\
-             printf '{{\"type\":\"turn.started\"}}\\n'\n\
-             printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":1}}}}\\n'\n",
-            record = record_argv_snippet(workdir.path()),
-            result = result,
-            offered = offered,
-        ),
-    );
+    let shim = codex_resume_shim(workdir.path(), result, offered);
     // The engine's own words for an inline no-hands site are affirmative
     // now: `not applicable` and `none`, present on the input the adapter
     // gate requires (design D10 F1).
-    let input = json!({
-        "feature": "conformance", "phase": "work", "seat": "work",
-        "role_path": charter(workdir.path()),
-        "workdir": workdir.path(),
-        "result_path": result_path,
-        "allowed_results": ["resolved"], "context": {},
-        "boundary": "not applicable",
-        "hands": "none",
-        "resume_context": {"assessment": assessment},
-    });
+    let input = codex_resume_input(workdir.path(), &result_path, "not applicable", assessment);
 
-    let cold = drive_codex(
-        &driver,
-        &shim,
-        &[
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello",
-                   "engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"start",
-                   "effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"shutdown"}),
-        ],
-    );
+    let (cold, resumed) = drive_codex_cold_and_resumed(&driver, &shim, &input, offered);
     let cold_launch = launch_row(&cold, "cold");
     assert_eq!(
         cold_launch["root_session"]["id"], offered,
         "the enabled inline shape records the qualified root the retry offers: {cold:?}"
-    );
-
-    let resumed = drive_codex(
-        &driver,
-        &shim,
-        &[
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello",
-                   "engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume",
-                   "effect_id":"fx","attempt_id":"a1","session_ref":offered}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start",
-                   "effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
-            json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
-        ],
     );
     let resumed_launch = launch_row(&resumed, "resumed");
     assert_eq!(resumed_launch["root_session"]["id"], offered, "{resumed:?}");
@@ -2425,6 +2327,62 @@ fn the_shipped_inline_codex_work_seat_rejoins_its_retry() {
 /// The directory the codex shims here record their argv parts under, one
 /// file per invocation, beside the space-joined `$*` line they append to
 /// `argv.log`.
+fn codex_resume_shim(workdir: &Path, result: &str, offered: &str) -> PathBuf {
+    let mut body = proof_shim_body(workdir, offered);
+    body.push_str(&format!(
+        "printf '{{\"result\":\"resolved\",\"notes\":\"shim\",\"model\":\"seat-claim\"}}' > {result}\n\
+         printf '{{\"type\":\"turn.started\"}}\\n'\n\
+         printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":1}}}}\\n'\n",
+    ));
+    make_shim(workdir, &body)
+}
+
+fn codex_resume_input(
+    workdir: &Path,
+    result_path: &Path,
+    boundary: &str,
+    assessment: Value,
+) -> Value {
+    json!({
+        "feature": "conformance", "phase": "work", "seat": "work",
+        "role_path": charter(workdir),
+        "workdir": workdir,
+        "result_path": result_path,
+        "allowed_results": ["resolved"], "context": {},
+        "boundary": boundary,
+        "hands": "none",
+        "resume_context": {"assessment": assessment},
+    })
+}
+
+fn drive_codex_cold_and_resumed(
+    driver: &[String],
+    shim: &Path,
+    input: &Value,
+    offered: &str,
+) -> (Vec<Value>, Vec<Value>) {
+    let cold = drive_codex(
+        driver,
+        shim,
+        &[
+            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello","engine_version":"test"}),
+            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"start","effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
+            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"shutdown"}),
+        ],
+    );
+    let resumed = drive_codex(
+        driver,
+        shim,
+        &[
+            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello","engine_version":"test"}),
+            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume","effect_id":"fx","attempt_id":"a1","session_ref":offered}),
+            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start","effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
+            json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
+        ],
+    );
+    (cold, resumed)
+}
+
 fn parts_dir(dir: &Path) -> PathBuf {
     dir.join("argv.parts.d")
 }
@@ -2962,7 +2920,7 @@ fn shell_quote(value: &str) -> String {
 /// after the launch row is journaled and the engine parks the effect.
 fn proof_shim_body(dir: &Path, offered: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in --version|-V|-v) printf 'codex-cli 0.154.0\\n'; exit 0 ;; esac\n\
+        "#!/bin/sh\ncase \"$1\" in --version|-V|-v) printf 'codex-cli 0.166.0\\n'; exit 0 ;; esac\n\
          {record}\
          cat > /dev/null\n\
          printf '{{\"type\":\"thread.started\",\"thread_id\":\"{offered}\"}}\\n'\n\
@@ -3251,33 +3209,26 @@ fn the_compiled_hands_inline_codex_shapes_refuse_unavailable_confinement() {
             "{shape:?} wrapped={wrapped}: no offer invents no refusal: {cold:?}"
         );
 
-        // An offer: the production gate names its refusal. This is the
-        // decision assertion, taken ahead of any marker fixture, so the
-        // hands->no-hands removal mutation fails HERE.
-        let refused = drive_codex(
-            &driver,
-            &shim,
-            &[
-                hello,
-                json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume",
-                       "effect_id":"fx","attempt_id":"a1","session_ref":PROOF_OFFER}),
-                json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start",
-                       "effect_id":"fx","attempt_id":"a1","seat":"verify","input":input.clone()}),
+        let offer = |payload: Value| {
+            let msgs = [
+                hello.clone(),
+                json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume","effect_id":"fx","attempt_id":"a1","session_ref":PROOF_OFFER}),
+                json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start","effect_id":"fx","attempt_id":"a1","seat":"verify","input":payload}),
                 json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
-            ],
-        );
-        let refused_row = refused
-            .iter()
-            .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
-            .unwrap_or_else(|| panic!("{shape:?} wrapped={wrapped}: one launch row: {refused:?}"));
+            ];
+            drive_codex(&driver, &shim, &msgs)
+        };
+        let mut boxed_offer = input.clone();
+        boxed_offer["resume_context"]["originating_harness_version"] = json!("0.166.0");
         assert_eq!(
-            refused_row["data"]["resume_refusal"], "restrictions-unavailable",
-            "{shape:?} wrapped={wrapped}: the gate's own token: {refused:?}"
+            launch_row(&offer(boxed_offer), "resumed")["sandbox"],
+            "read-only"
         );
-        // The refusal declines to rejoin; the provider still runs cold.
+        let mut unlisted = input.clone();
+        unlisted["boundary"] = json!("seatbelt");
         assert_eq!(
-            refused_row["data"]["launch"], "cold",
-            "{shape:?} wrapped={wrapped}: the declined offer falls back cold: {refused:?}"
+            launch_row(&offer(unlisted), "cold")["resume_refusal"],
+            "restrictions-unavailable"
         );
 
         // Supplemental: the same captured Start still carries the real

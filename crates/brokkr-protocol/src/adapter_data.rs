@@ -153,6 +153,63 @@ pub const CLAUDE_REJOIN_STANDINGS: [ClaudeRejoinStanding; 4] = [
     ClaudeRejoinStanding::BoxedSeatbelt,
     ClaudeRejoinStanding::BoxedContainer,
     ClaudeRejoinStanding::Unboxed,
+/// The site standings measured for a `codex` rejoin through the driver:
+/// the harnessed work site (`harness`, `none`) and inline work site
+/// (`not applicable`, `none`) paired with `work-site`, and the boxed
+/// namespace work site (`namespace`, `boxed`) paired with `boxed-workspace`
+/// (proposed decision 0056 addendum of 2026-12-08). Owned here in pure data
+/// (decision 0132 ruling 8) as the one home of both the standings and their
+/// shape names: `brokkr-runtime` offers a Codex work seat its root only for
+/// a standing listed here, and `brokkr-drivers` rejoins only an input stating
+/// a listed standing against its paired shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodexRejoinStanding {
+    WorkSiteHarness,
+    WorkSiteInline,
+    BoxedNamespace,
+}
+
+impl CodexRejoinStanding {
+    /// The `boundary` marker word this standing requires.
+    const fn boundary(self) -> &'static str {
+        match self {
+            Self::WorkSiteHarness => brokkr_core::realms::Boundary::Harness.word(),
+            Self::WorkSiteInline => brokkr_core::realms::NOT_APPLICABLE,
+            Self::BoxedNamespace => brokkr_core::realms::Boundary::Namespace.word(),
+        }
+    }
+
+    /// The `hands` marker word this standing requires.
+    const fn hands(self) -> &'static str {
+        match self {
+            Self::WorkSiteHarness | Self::WorkSiteInline => "none",
+            Self::BoxedNamespace => "boxed",
+        }
+    }
+
+    /// The resume shape name paired with this standing.
+    pub const fn shape(self) -> &'static str {
+        match self {
+            Self::WorkSiteHarness | Self::WorkSiteInline => "work-site",
+            Self::BoxedNamespace => "boxed-workspace",
+        }
+    }
+
+    /// Look up the listed standing for `(boundary, hands)`, or `None` when
+    /// unlisted.
+    pub fn lookup(boundary: &str, hands: &str) -> Option<Self> {
+        CODEX_REJOIN_STANDINGS
+            .iter()
+            .copied()
+            .find(|standing| standing.boundary() == boundary && standing.hands() == hands)
+    }
+}
+
+/// Every listed [`CodexRejoinStanding`], in one authoritative table.
+const CODEX_REJOIN_STANDINGS: [CodexRejoinStanding; 3] = [
+    CodexRejoinStanding::WorkSiteHarness,
+    CodexRejoinStanding::WorkSiteInline,
+    CodexRejoinStanding::BoxedNamespace,
 ];
 
 /// Claude's session selectors that stand alone, taking no value. The Claude

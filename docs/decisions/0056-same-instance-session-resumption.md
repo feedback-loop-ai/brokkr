@@ -746,3 +746,51 @@ ambient sentinel, (3) store, outside-worktree, and `/proc` confinement for
 `boxed-workspace`, and (4) reconciled incremental accounting across cold and
 warm turns. Once captured, enabling either shape is a pure adapter-data and
 evidence update with no Rust code changes.
+- **2026-12-08 — proposed addendum: multi-standing Codex resume (`boxed-workspace`), strict engine-origin hands provenance, and fail-closed cumulative `turn.completed.usage` delta accounting (`Status: proposed`, awaiting operator acceptance).**
+  Controller qualification of `codex-cli 0.166.0` (with `0.174.0`
+  recorded beside it, `docs/evidence/adapters/codex-resume-0-166.md`)
+  established three facts on Linux (bubblewrap `0.11.1`): (1) unlike
+  `0.154.0`, `codex exec resume --json` emits session-cumulative
+  `total_token_usage` in `turn.completed.usage` across invocations;
+  (2) boxed Codex resume (`boxed-workspace`, `boundary: "namespace"`,
+  `hands: "boxed"`) passes all four confinement and accounting axes live;
+  and (3) `-c web_search="disabled"` holds on resume. This proposed
+  addendum records three corresponding rules without marking operator
+  acceptance:
+  1. **One standing table (`CodexRejoinStanding` / `CODEX_REJOIN_STANDINGS`).**
+     `brokkr_protocol::adapter_data` owns the closed standing table
+     binding `("harness", "none")` and `("not applicable", "none")` to
+     `work-site` and `("namespace", "boxed")` to `boxed-workspace`.
+     `brokkr-runtime` offers a Codex work seat its `codex-thread` root
+     only at a listed standing whose paired shape is `supported` and
+     covers the site, and `InstanceKey` keeps cross-standing roots
+     disjoint; `brokkr-drivers` declines absent/empty assessments with
+     `unsupported-resume` and missing or unlisted standings with
+     `restrictions-unavailable` before any version probe.
+  2. **Engine-origin hands provenance on `boxed-workspace`.**
+     `codex_resume_blocker` is NOT relaxed to admit arbitrary `-c`
+     options. A `BoxedNamespace` rejoin proceeds only when the launch
+     carries sealed serving inputs, sealed `namespace` boxed hands,
+     strictly the `"read-only"` sandbox class, and a verified contiguous
+     `Origin::Hands` segment inside the engine's `launch_arguments`
+     managed tail carrying strictly `--sandbox read-only` plus the three
+     `mcp_servers.brokkr.{command,args,default_tools_approval_mode}`
+     `-c` pairs. Every non-hands token still passes through the
+     unchanged `codex_resume_blocker` (so any seat-authored `-c`, even
+     spelling `mcp_servers.brokkr.*`, still declines as
+     `incompatible-argv`), and `check_final` / `serving_command` rebuilds
+     the exact same boxed `exec resume` command token for token.
+  3. **Fail-closed pre-resume rollout baseline delta (`CodexUsageBaseline`).**
+     Before spawning `codex exec resume`, the Codex driver snapshots the
+     unique rollout's last `event_msg` `token_count`
+     `payload.info.total_token_usage` via a bounded, non-symlink-following
+     walk under `CODEX_HOME/sessions`. On each resumed `turn.completed`,
+     every counter is decoded as a strict JSON `u64` and subtracted with
+     `checked_sub`; any missing, duplicate, symlinked, oversize,
+     malformed, or regressing counter (including an omitted optional
+     counter whose prior baseline is non-zero) marks the baseline
+     `Unusable` and emits zero token usage fields while preserving
+     `num_turns`, `model`, and `effort`. Each accepted resumed turn
+     advances the baseline so multi-turn resumed invocations stay
+     strictly incremental, and a rejected rejoin's cold replacement
+     resets the baseline to `Cold`.

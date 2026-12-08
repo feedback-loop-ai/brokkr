@@ -1273,7 +1273,7 @@ fn every_shipped_adapter_declares_the_shape_its_gate_and_doctor_read() {
     };
     for (adapter, expected) in [
         ("claude", claude_shapes.as_slice()),
-        ("codex", &["work-site"][..]),
+        ("codex", &["boxed-workspace", "work-site"][..]),
         ("dsh", &["headless-work"][..]),
         ("lanetally", &["wrapper-work-site"][..]),
     ] {
