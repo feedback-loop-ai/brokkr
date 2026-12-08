@@ -626,17 +626,21 @@ fn a_reported_failure_on_a_seat_beyond_its_worktree_parks() {
         run_custom_bundle(dir.path(), Some(beside.path()), implement, realms).1
     };
 
+    let has_bwrap = crate::engine::require_bwrap_or_skip();
+
     // 1. Boxed (`namespace`) + network: false + no writes -> RETRIES and completes!
-    let wt_events = run_case(Some(json!({"kind": "workspace", "network": false})), None);
-    assert_eq!(count(&wt_events, "run/completed"), 1, "{wt_events:?}");
-    let failed = wt_events
-        .iter()
-        .find(|e| e["type"] == "effect/failed")
-        .unwrap();
-    assert_eq!(
-        failed["payload"]["replay"]["basis"],
-        "worktree_only_failure"
-    );
+    if has_bwrap {
+        let wt_events = run_case(Some(json!({"kind": "workspace", "network": false})), None);
+        assert_eq!(count(&wt_events, "run/completed"), 1, "{wt_events:?}");
+        let failed = wt_events
+            .iter()
+            .find(|e| e["type"] == "effect/failed")
+            .unwrap();
+        assert_eq!(
+            failed["payload"]["replay"]["basis"],
+            "worktree_only_failure"
+        );
+    }
 
     // 2. Unboxed (no hands) -> PARKS after 1 attempt!
     let unboxed_events = run_case(None, None);
@@ -653,14 +657,16 @@ fn a_reported_failure_on_a_seat_beyond_its_worktree_parks() {
     assert_eq!(indet["payload"]["replay"]["gap"]["kind"], "unboxed");
 
     // 3. Network enabled -> PARKS after 1 attempt!
-    let net_events = run_case(Some(json!({"kind": "workspace", "network": true})), None);
-    assert_eq!(count(&net_events, "effect/started"), 1);
-    assert_eq!(count(&net_events, "run/parked"), 1);
-    let indet = net_events
-        .iter()
-        .find(|e| e["type"] == "effect/indeterminate")
-        .unwrap();
-    assert_eq!(indet["payload"]["replay"]["gap"]["kind"], "network_on");
+    if has_bwrap {
+        let net_events = run_case(Some(json!({"kind": "workspace", "network": true})), None);
+        assert_eq!(count(&net_events, "effect/started"), 1);
+        assert_eq!(count(&net_events, "run/parked"), 1);
+        let indet = net_events
+            .iter()
+            .find(|e| e["type"] == "effect/indeterminate")
+            .unwrap();
+        assert_eq!(indet["payload"]["replay"]["gap"]["kind"], "network_on");
+    }
 
     // 4. Open boundary -> PARKS after 1 attempt!
     let realms = json!({
@@ -694,6 +700,9 @@ fn a_reported_failure_on_a_seat_beyond_its_worktree_parks() {
 /// on that same worktree so the retry reads the marker and succeeds.
 #[test]
 fn a_reported_failure_retries_on_the_tree_the_attempt_left() {
+    if !crate::engine::require_bwrap_or_skip() {
+        return;
+    }
     let (dir, beside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let shim = dir.path().join("worktree-driver.sh");
     write_shim(

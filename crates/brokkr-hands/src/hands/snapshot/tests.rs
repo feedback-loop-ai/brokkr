@@ -885,6 +885,8 @@ fn snapshot_follows_symlinked_checkout_root_mode() {
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+// APFS on macOS rejects raw non-UTF-8 ref/path bytes with EILSEQ.
+#[cfg(target_os = "linux")]
 #[test]
 fn snapshot_preserves_non_utf8_branch_and_gitdir_bytes() {
     use std::ffi::OsStr;
@@ -1025,6 +1027,8 @@ fn snapshot_follows_symlinked_gitfile_and_handles_dangling_or_fifo_dot_git() {
         .contains_key(&SnapshotKey::Workspace(PathBuf::from(".git"))));
 }
 
+// APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ.
+#[cfg(target_os = "linux")]
 #[test]
 fn snapshot_records_commondir_identity_and_unborn_branch_and_disambiguates_display_paths() {
     use std::ffi::OsStr;

@@ -223,6 +223,8 @@ fn run_test_in_subprocess(test_name: &str, dir: &Path, envs: &[(&str, &OsStr)]) 
     );
 }
 
+// APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ (#1586).
+#[cfg(target_os = "linux")]
 #[test]
 fn verify_preserves_non_utf8_tmpdir_and_unrelated_non_utf8_env_losslessly() {
     if std::env::var_os(CHILD_ENV_FLAG).is_none() {

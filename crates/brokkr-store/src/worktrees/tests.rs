@@ -984,17 +984,26 @@ fn worktree_by_path_matches_non_utf8_canonical_target_and_refuses_cyclic_active_
     );
 
     // Replace the UTF-8 directory with a symlink to a non-UTF-8 basename dir.
-    let non_utf8_target = base_dir.join(OsStr::from_bytes(b"target-\xff"));
-    std::fs::rename(&utf8_tree, &non_utf8_target).unwrap();
-    symlink(&non_utf8_target, &utf8_tree).unwrap();
+    // APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ.
+    #[cfg(target_os = "linux")]
+    {
+        let non_utf8_target = base_dir.join(OsStr::from_bytes(b"target-\xff"));
+        std::fs::rename(&utf8_tree, &non_utf8_target).unwrap();
+        symlink(&non_utf8_target, &utf8_tree).unwrap();
 
-    for probe in [non_utf8_target.as_path(), utf8_tree.as_path()] {
-        assert_eq!(store.worktree_by_path(probe).unwrap(), Some(rec.clone()));
+        for probe in [non_utf8_target.as_path(), utf8_tree.as_path()] {
+            assert_eq!(store.worktree_by_path(probe).unwrap(), Some(rec.clone()));
+        }
+        std::fs::remove_file(&utf8_tree).unwrap();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = &rec;
+        std::fs::remove_dir(&utf8_tree).unwrap();
     }
 
     // Replacing the stored active row with a symlink cycle fails closed during fallback scan.
     let other_loop = base_dir.join("other-loop");
-    std::fs::remove_file(&utf8_tree).unwrap();
     symlink(&other_loop, &utf8_tree).unwrap();
     symlink(&utf8_tree, &other_loop).unwrap();
     assert!(matches!(

@@ -178,8 +178,9 @@ fn validates_and_refuses_tmp_symlink_tmpfs_and_git_worktrees() {
         Err(WorktreeRootRefusal::UnderTmp { .. })
     ));
 
-    // Symlink outside /tmp pointing into /tmp refused as UnderTmp.
-    let tmp_target = tempdir().unwrap();
+    // Symlink outside /tmp pointing into /tmp refused as UnderTmp
+    // (explicitly under /tmp so macOS does not use $TMPDIR under /var/folders).
+    let tmp_target = tempfile::tempdir_in("/tmp").unwrap();
     let link_to_tmp = base.path().join("link-into-tmp");
     symlink(tmp_target.path(), &link_to_tmp).unwrap();
     assert!(matches!(

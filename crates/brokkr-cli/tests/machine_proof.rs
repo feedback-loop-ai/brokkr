@@ -911,24 +911,7 @@ fn dialect_validate_expands_the_chiefs_change_and_records_tool_evidence() {
     // The marker catches a Brokkr box; a harness-owned sandbox (a dsh seat,
     // for one) refuses the namespace without setting it, so the probe
     // decides the same way the hands tests do.
-    let required = brokkr_hands::hands::boundary_evidence_required();
-    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
-        brokkr_hands::hands::skip_boundary_proof(required, "this environment is already a box");
-        return;
-    }
-    let Ok(bwrap) = brokkr_hands::hands::require_bwrap() else {
-        brokkr_hands::hands::skip_boundary_proof(required, "no bubblewrap on PATH");
-        return;
-    };
-    let can_open_a_box = std::process::Command::new(bwrap)
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !can_open_a_box {
-        brokkr_hands::hands::skip_boundary_proof(
-            required,
-            "this environment cannot create a bubblewrap namespace",
-        );
+    if !crate::engine::require_bwrap_or_skip() {
         return;
     }
     let script = json!({"seats": {
@@ -1688,19 +1671,23 @@ fn protocol_garbage_fails_closed_and_parks() {
     );
 }
 
-fn run_implement_with_limit(entries: Value, max_attempts: u64) -> (Option<i32>, Value) {
-    let mut script = happy_script();
-    script["seats"]["implement"] = entries;
-    let ws = Workspace::new(script);
-    ws.set_seat_limits("implement", max_attempts, 3600);
-    let (code, summary, _) = ws.run_beside(tempfile::tempdir().unwrap().path());
-    (code, summary)
+fn run_implement_with_limit(entries: Value, max_attempts: u64) -> Option<(Option<i32>, Value)> {
+    crate::engine::require_bwrap_or_skip().then(|| {
+        let mut script = happy_script();
+        script["seats"]["implement"] = entries;
+        let ws = Workspace::new(script);
+        ws.set_seat_limits("implement", max_attempts, 3600);
+        let (code, summary, _) = ws.run_beside(tempfile::tempdir().unwrap().path());
+        (code, summary)
+    })
 }
 
 #[test]
 fn transient_driver_failure_retries_within_limit_and_completes() {
     let entries = json!([{"behavior": "fail", "error": "transient boom"}, {"behavior": "succeed", "result": {"result": "complete"}}]);
-    let (code, summary) = run_implement_with_limit(entries, 2);
+    let Some((code, summary)) = run_implement_with_limit(entries, 2) else {
+        return;
+    };
     assert_eq!(code, Some(0), "one automated retry within limit");
     assert_eq!(summary["status"], "completed");
 }
@@ -1708,7 +1695,9 @@ fn transient_driver_failure_retries_within_limit_and_completes() {
 #[test]
 fn exhausted_attempt_limit_parks_with_last_error() {
     let entries = json!([{"behavior": "fail", "error": "boom one"}, {"behavior": "fail", "error": "boom two"}]);
-    let (code, summary) = run_implement_with_limit(entries, 2);
+    let Some((code, summary)) = run_implement_with_limit(entries, 2) else {
+        return;
+    };
     assert_eq!(code, Some(2));
     let reason = summary["park_reason"].as_str().unwrap();
     assert!(
@@ -1732,14 +1721,11 @@ fn hung_driver_is_killed_at_its_deadline() {
 
 #[test]
 fn indeterminate_is_never_auto_retried_even_with_attempts_left() {
-    let mut script = happy_script();
-    script["seats"]["implement"] = json!([
-        {"behavior": "vanish"},
-        {"behavior": "succeed", "result": {"result": "complete"}},
-    ]);
-    let ws = Workspace::new(script);
-    ws.set_seat_limits("implement", 3, 3600);
-    let (code, summary, _) = ws.run_beside(tempfile::tempdir().unwrap().path());
+    let entries =
+        json!([{"behavior": "vanish"}, {"behavior": "succeed", "result": {"result": "complete"}}]);
+    let Some((code, summary)) = run_implement_with_limit(entries, 3) else {
+        return;
+    };
     assert_eq!(
         code,
         Some(2),
@@ -2003,6 +1989,9 @@ fn sequence_final_step_decides_and_steps_checkpoint_in_order() {
 
 #[test]
 fn sequence_step_failure_fails_attempt_and_retry_restarts_from_step_one() {
+    if !crate::engine::require_bwrap_or_skip() {
+        return;
+    }
     // Step 2 fails on the first attempt: the WHOLE attempt fails
     // (0006-retryable), and with max_attempts 2 the retry restarts from
     // step 1. The fake driver counts attempts per seat name, so step 1

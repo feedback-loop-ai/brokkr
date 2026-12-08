@@ -1524,7 +1524,8 @@ fn chain_flatten_covers_capability_maps_and_walk_error() {
     assert_eq!(merged_caps["definitions"]["def-a"], "sha-a");
     assert_eq!(merged_caps["dialects"]["dia-a"], "sha-d");
 
-    #[cfg(unix)]
+    // APFS on macOS rejects raw non-UTF-8 filename bytes with EILSEQ.
+    #[cfg(target_os = "linux")]
     {
         let library = Library::new();
         let mut s_doc = base_bundle();

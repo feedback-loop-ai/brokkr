@@ -204,6 +204,10 @@ fn adapters(root: &Path) {
         "evidence": {"interface": "fixture", "restrictions": "fixture",
                      "root": "fixture", "accounting": "fixture"}}});
     let shapes = claude["mcp"]["shapes"].as_array_mut().unwrap();
+    #[cfg(target_os = "macos")]
+    for shape in shapes.iter_mut() {
+        shape["measured_on"]["host"] = json!("macos");
+    }
     let replacement =
         |shape: &&Value| shape["invocation"] == "replacement" && shape["hands"] == "none";
     let mut rejoin = shapes.iter().find(replacement).unwrap().clone();
@@ -565,8 +569,13 @@ fn wanted_launches() -> BTreeMap<String, Vec<String>> {
     };
     // U1g2: every cold launch is served the measured empty set, and since
     // U1d3 the actual rejoin too, its replacement and the fixture's resume
-    // shape measured ([`adapters`]).
-    let cold = |line: String| [&[line.as_str()][..], crate::ISOLATED].concat().join(" ");
+    // shape measured for this host ([`adapters`]).
+    const EMPTY_SET: &[&str] = &[
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+    ];
+    let cold = |line: String| [&[line.as_str()][..], EMPTY_SET].concat().join(" ");
     let agent = cold(line("--permission-mode acceptEdits ", OPUS, ""));
     let inline = line("", OPUS, "");
     let unpersisted = cold(line("", OPUS, "--no-session-persistence "));

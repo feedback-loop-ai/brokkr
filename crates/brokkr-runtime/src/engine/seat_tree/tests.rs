@@ -935,9 +935,7 @@ fn home_and_engine_env_handle_non_utf8_without_panicking() {
 
     let dir = tempfile::tempdir().unwrap();
     let utf8_home = dir.path().join("home-utf8");
-    let raw_home = dir.path().join(OsStr::from_bytes(b"home-\xff-raw"));
     std::fs::create_dir_all(&utf8_home).unwrap();
-    std::fs::create_dir_all(&raw_home).unwrap();
 
     assert_eq!(home_from_os(None), None);
     assert_eq!(home_from_os(Some(OsString::from("relative/home"))), None);
@@ -950,16 +948,22 @@ fn home_and_engine_env_handle_non_utf8_without_panicking() {
         Some(std::fs::canonicalize(&utf8_home).unwrap())
     );
     // Existing absolute non-UTF-8 HOME is preserved losslessly (not dropped as Homeless).
-    let canonical_raw_home = std::fs::canonicalize(&raw_home).unwrap();
-    assert_eq!(
-        home_from_os(Some(raw_home.clone().into_os_string())),
-        Some(canonical_raw_home.clone())
-    );
-    assert!(canonical_raw_home
-        .as_os_str()
-        .as_bytes()
-        .windows(4)
-        .any(|w| w == b"\xff-ra"));
+    // APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ.
+    #[cfg(target_os = "linux")]
+    {
+        let raw_home = dir.path().join(OsStr::from_bytes(b"home-\xff-raw"));
+        std::fs::create_dir_all(&raw_home).unwrap();
+        let canonical_raw_home = std::fs::canonicalize(&raw_home).unwrap();
+        assert_eq!(
+            home_from_os(Some(raw_home.clone().into_os_string())),
+            Some(canonical_raw_home.clone())
+        );
+        assert!(canonical_raw_home
+            .as_os_str()
+            .as_bytes()
+            .windows(4)
+            .any(|w| w == b"\xff-ra"));
+    }
 
     let vars = vec![
         (OsString::from("HOME"), utf8_home.clone().into_os_string()),

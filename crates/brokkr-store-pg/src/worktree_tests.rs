@@ -512,29 +512,33 @@ fn pg_worktree_by_path_finds_legacy_non_canonical_alias_row_and_preserves_remove
     assert_eq!(removed.state, TreeState::Removed);
 
     // Non-UTF-8 canonical target via replaced UTF-8 active row still matches in PostgreSQL.
-    let utf8_tree = base_dir.join("pg-utf8-tree");
-    std::fs::create_dir_all(&utf8_tree).unwrap();
-    let key_utf8 = TreeKey::entry(304).unwrap();
-    let base_oid = oid("a");
-    let rec_utf8 = store
-        .record_worktree_at(
-            &new_active(
-                "ns-realm",
-                &key_utf8,
-                &utf8_tree,
-                "brokkr/entry-304",
-                &base_oid,
-            ),
-            "2026-12-06T00:03:00Z",
-        )
-        .unwrap();
-    let non_utf8_target = base_dir.join(OsStr::from_bytes(b"pg-target-\xff"));
-    std::fs::create_dir_all(&non_utf8_target).unwrap();
-    std::fs::remove_dir(&utf8_tree).unwrap();
-    symlink(&non_utf8_target, &utf8_tree).unwrap();
-    assert_eq!(
-        store.worktree_by_path(&non_utf8_target).unwrap(),
-        Some(rec_utf8.clone())
-    );
-    assert_eq!(store.worktree_by_path(&utf8_tree).unwrap(), Some(rec_utf8));
+    // APFS on macOS rejects raw non-UTF-8 directory bytes with EILSEQ.
+    #[cfg(target_os = "linux")]
+    {
+        let utf8_tree = base_dir.join("pg-utf8-tree");
+        std::fs::create_dir_all(&utf8_tree).unwrap();
+        let key_utf8 = TreeKey::entry(304).unwrap();
+        let base_oid = oid("a");
+        let rec_utf8 = store
+            .record_worktree_at(
+                &new_active(
+                    "ns-realm",
+                    &key_utf8,
+                    &utf8_tree,
+                    "brokkr/entry-304",
+                    &base_oid,
+                ),
+                "2026-12-06T00:03:00Z",
+            )
+            .unwrap();
+        let non_utf8_target = base_dir.join(OsStr::from_bytes(b"pg-target-\xff"));
+        std::fs::create_dir_all(&non_utf8_target).unwrap();
+        std::fs::remove_dir(&utf8_tree).unwrap();
+        symlink(&non_utf8_target, &utf8_tree).unwrap();
+        assert_eq!(
+            store.worktree_by_path(&non_utf8_target).unwrap(),
+            Some(rec_utf8.clone())
+        );
+        assert_eq!(store.worktree_by_path(&utf8_tree).unwrap(), Some(rec_utf8));
+    }
 }
