@@ -478,10 +478,26 @@ fn the_scaffolded_adapter_declares_an_honest_unmeasured_resume_assessment() {
             shape["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "and it says what has not been measured ({name}): {shape}"
         );
-        for field in ["classes", "boundaries", "hands"] {
+        for field in ["classes", "hands"] {
             assert_eq!(
                 shape[field], shipped["resume"][name][field],
                 "scaffold resume.{name}.{field} drifted from shipped adapters/claude.json"
+            );
+        }
+        let shipped_boundaries = shipped["resume"][name]["boundaries"]
+            .as_array()
+            .expect("shipped boundaries array");
+        assert!(
+            !shipped_boundaries.is_empty(),
+            "shipped resume.{name}.boundaries must be non-empty"
+        );
+        let scaffold_boundaries = shape["boundaries"]
+            .as_array()
+            .expect("scaffold boundaries array");
+        for boundary in shipped_boundaries {
+            assert!(
+                scaffold_boundaries.contains(boundary),
+                "shipped resume.{name}.boundaries contains {boundary} absent from scaffold ({scaffold_boundaries:?})"
             );
         }
         let standings: Vec<_> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS

@@ -57,6 +57,9 @@ pub use run_lock::{Holder, RunLockError};
 #[path = "../../../tests/support/child.rs"]
 mod child;
 #[cfg(test)]
+#[path = "../../../tests/support/citation_token.rs"]
+mod citation_token;
+#[cfg(test)]
 #[path = "../../../tests/support/contract_lifecycle.rs"]
 mod contract_lifecycle;
 #[cfg(test)]
