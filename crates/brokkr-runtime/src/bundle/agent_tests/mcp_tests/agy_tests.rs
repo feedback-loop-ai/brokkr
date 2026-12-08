@@ -817,3 +817,88 @@ fn the_guide_table_names_every_agy_model_and_its_measured_efforts() {
         "unexpected row count in agy model table"
     );
 }
+
+/// The `Fifteenth measurement` limitations on both resume shapes in
+/// `docs/examples/adapters/agy.json` bind as whole tokens to records under the
+/// `## Fifteenth measurement, ...` heading in `agy-cli-1-5.md`. (The `1.5.20`
+/// `ResumeIdentity` pin itself is enforced once by
+/// `the_agy_examples_resume_shape_cites_the_version_it_names`.)
+#[test]
+fn the_agy_examples_fifteenth_measurement_limitations_bind_to_its_section() {
+    let (_dir, adapters) = agy_example();
+    let agy = adapters.adapter("agy").unwrap();
+    let record_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/evidence/adapters/agy-cli-1-5.md");
+    let record = std::fs::read_to_string(record_path).unwrap();
+    let heading = "## Fifteenth measurement, boxed rejoin and 1.5.25 hook changes (2026-12-08)";
+    assert_eq!(
+        record.lines().filter(|line| *line == heading).count(),
+        1,
+        "expected exactly one Fifteenth measurement heading"
+    );
+    let section: String = record
+        .lines()
+        .skip_while(|line| *line != heading)
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let expectations: [(&str, usize, &[&str]); 2] = [
+        (
+            "stream-work-site",
+            1,
+            &[
+                "1.5.20",
+                "1.5.25",
+                "l5-unboxed-cache",
+                "l5-unboxed-tmp",
+                "l5-diag-hook-dup-accept-edits",
+                "l5-diag-no-hook-accept-edits",
+            ],
+        ),
+        (
+            "stream-work-site-boxed",
+            2,
+            &[
+                "1.5.20",
+                "1.5.25",
+                "d0f6b5dcc6",
+                "35f405d7-d871-45d7-8178-72a936626f34",
+                "l5-box-01-cold",
+                "l5-box-02-rejoin",
+                "l5-diag-hook-crash-exit1",
+                "l5-box-mismatch-1-5-20",
+            ],
+        ),
+    ];
+    for (shape_name, expected_count, tokens) in expectations {
+        let shape = agy.resume.shape(shape_name).unwrap();
+        let matching: Vec<&str> = (shape.limitations.iter())
+            .map(String::as_str)
+            .filter(|limit| whole(limit, "Fifteenth measurement"))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            expected_count,
+            "{shape_name}: {:?}",
+            shape.limitations
+        );
+        let joined = matching.join("\n");
+        for token in tokens {
+            assert!(
+                whole(&joined, token),
+                "{shape_name} Fifteenth measurement limitations missing whole token {token}"
+            );
+            assert!(
+                whole(&section, token),
+                "Fifteenth measurement section missing whole token {token}"
+            );
+        }
+    }
+    let extended = section.replace("l5-diag-hook-crash-exit1", "l5-diag-hook-crash-exit10");
+    assert!(
+        !whole(&extended, "l5-diag-hook-crash-exit1"),
+        "whole-token matcher must reject extended token l5-diag-hook-crash-exit10"
+    );
+}
