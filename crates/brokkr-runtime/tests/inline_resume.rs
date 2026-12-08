@@ -74,10 +74,20 @@ fn the_shipped_inline_codex_work_seats_carry_the_preserved_assessment() {
 /// arm hire library offices (#360).
 #[test]
 fn the_other_shipped_shapes_stay_unmeasured_at_inline_sites() {
-    for (relative, seat, shape) in [
-        ("recipes/preflight", "review", "boxed-workspace"),
-        ("recipes/preflight", "review", "work-site"),
-        ("recipes/research-dsh", "researcher", "headless-work"),
+    for (relative, seat, shape, expected) in [
+        (
+            "recipes/preflight",
+            "review",
+            "boxed-workspace",
+            "unmeasured",
+        ),
+        ("recipes/preflight", "review", "work-site", "unmeasured"),
+        (
+            "recipes/research-dsh",
+            "researcher",
+            "headless-work",
+            "supported",
+        ),
     ] {
         let bundle = compile(relative);
         let assessment = bundle
@@ -85,8 +95,8 @@ fn the_other_shipped_shapes_stay_unmeasured_at_inline_sites() {
             .get(seat)
             .unwrap_or_else(|| panic!("{relative}: seat '{seat}' is inline"));
         assert_eq!(
-            assessment[shape]["status"], "unmeasured",
-            "{relative} must stay disabled: {assessment}"
+            assessment[shape]["status"], expected,
+            "{relative} must match adapter assessment: {assessment}"
         );
     }
 }

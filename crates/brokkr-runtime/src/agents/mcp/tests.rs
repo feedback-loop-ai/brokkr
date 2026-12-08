@@ -1074,7 +1074,7 @@ fn replacement_quotes_d06_pass_8_and_d07(isolation: McpIsolation) {
 /// Whether a measured line opens by citing its cells: U0's, U0b's or
 /// #896's.
 fn cited(line: &str) -> bool {
-    ["U0 ", "U0b ", "#896 "]
+    ["U0 ", "U0b ", "#896 ", "2026-12-08 "]
         .iter()
         .any(|cell| line.starts_with(cell))
 }
@@ -1108,6 +1108,8 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
     let replacement = shape(McpInvocation::Replacement, McpHands::NoHands);
     let boxed = shape(McpInvocation::Cold, McpHands::Boxed);
     let boxed_replacement = shape(McpInvocation::Replacement, McpHands::Boxed);
+    let resume_boxed = shape(resume("headless-boxed"), McpHands::Boxed);
+    let resume_work = shape(resume("headless-work"), McpHands::NoHands);
     assert_eq!(
         declaration(&dsh.mcp),
         (
@@ -1117,6 +1119,8 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
                 (cold.clone(), "0.1.5-rc.1".into(), [m, d, u, m]),
                 (boxed_replacement.clone(), "0.2.1-rc.2".into(), [m, d, d, d]),
                 (replacement.clone(), "0.2.1-rc.2".into(), [m, d, d, d]),
+                (resume_boxed.clone(), "0.2.2-rc.5".into(), [m, m, m, m]),
+                (resume_work.clone(), "0.2.2-rc.5".into(), [m, m, u, m]),
             ]
         )
     );
@@ -1145,18 +1149,28 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
     let absent = [
         macos(&boxed),
         macos(&boxed_replacement),
+        macos(&resume_boxed),
+        macos(&resume_work),
         shape(McpInvocation::Cold, McpHands::Harness),
-        shape(resume("headless-work"), McpHands::NoHands),
         macos(&cold),
         macos(&replacement),
     ]
     .map(|shape| dsh.mcp.isolation(&shape));
     let none = every(&McpAxis::Unmeasured(McpUnmeasured::Absent));
-    assert_eq!(absent, [(); 6].map(|()| none.clone()));
-    let headless = dsh.resume.shape("headless-work").unwrap();
+    assert_eq!(absent, [(); 7].map(|()| none.clone()));
+    let headless_work = dsh.resume.shape("headless-work").unwrap();
+    let headless_boxed = dsh.resume.shape("headless-boxed").unwrap();
     assert_eq!(
-        (dsh.hands.as_deref(), headless.status),
-        (Some(&[][..]), crate::agents::ResumeStatus::Unmeasured)
+        (
+            dsh.hands.as_deref(),
+            headless_work.status,
+            headless_boxed.status
+        ),
+        (
+            Some(&[][..]),
+            crate::agents::ResumeStatus::Supported,
+            crate::agents::ResumeStatus::Supported,
+        )
     );
 
     // Claude's cell, a hands mode dsh lacks, the boxed shape without the

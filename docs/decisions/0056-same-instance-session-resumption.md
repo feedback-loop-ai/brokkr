@@ -746,3 +746,90 @@ ambient sentinel, (3) store, outside-worktree, and `/proc` confinement for
 `boxed-workspace`, and (4) reconciled incremental accounting across cold and
 warm turns. Once captured, enabling either shape is a pure adapter-data and
 evidence update with no Rust code changes.
+## Addendum — 2026-12-08, native `dsh 0.2.2-rc.5` `--json --session-id` resume (`headless-boxed` and `headless-work`)
+
+Addendum status: proposed
+
+Live 4-axis qualification of `@deepseek-ai/dsh` `0.2.2-rc.5` (pinned `latest`,
+alongside prior host `0.2.2-rc.1`) on Linux (`bubblewrap 0.11.1`,
+`docs/evidence/adapters/dsh-resume-0-2-2.md`) established that the `0.1.5-rc.1`
+`extensions/dsh/plugin-cli-session/` route (`--output-format stream-json
+--new/--session`) is obsolete and broken on `0.2.2-rc.5` (unpatched `dsh` exits
+1 with `unknown option '--output-format'`; applying `cordis.patch.yml` hits a
+module-resolution failure in `@deepseek-ai/dsh-app-boot`), while `0.2.2-rc.5`
+ships native headless session resume via `--json`, `--session-id <id>`, and
+`--approval-policy never` over `session.v4.jsonl`.
+
+This proposed addendum records the native `0.2.2-rc.5` DSH resume shape
+without modifying earlier rulings or removing legacy history:
+
+- **Typed multi-standing DSH table (`DshRejoinStanding` /
+  `DSH_REJOIN_STANDINGS` in `brokkr_protocol::adapter_data`).** A DSH rejoin
+  binds fail-closed to exactly one listed `(boundary, hands)` standing:
+  `HeadlessBoxedNamespace` (`("namespace", "boxed")` -> `"headless-boxed"`,
+  requiring sealed boxed hands on `namespace`, `--dump-config` 102-row
+  composition gating with `tool-agent-team` and `tool-executor-ptc` disabled,
+  post-run `startup_gate`, and `headless-boxed` MCP isolation admission on both
+  cold and warm launches) or `HeadlessWork` (`("not applicable", "none")` ->
+  `"headless-work"`, requiring unboxed `Selection::Runner`, a fresh empty
+  `DshIsolation::Engine` home, and `headless-work` MCP isolation admission).
+  Absent or empty `resume_context.assessment` declines `unsupported-resume`;
+  missing, unlisted, or contradictory `(boundary, hands)` declines
+  `restrictions-unavailable` before any resume version probe (zero probes on
+  unboxed seats; a boxed seat falling back to a cold boxed launch still runs
+  the single `dsh_hands` release probe needed to select `Release::pinned_rows`).
+- **Two non-overlapping stream modes (`DshStreamMode`) and permission-mode
+  preservation.** `LegacyPlugin` is selected when `identity.wrapper_digest` is
+  declared (preserving the `0.1.5-rc.1` `--output-format stream-json`,
+  composite-digest, `init` event, and `session.v3.jsonl` path unchanged).
+  `NativeJson(standing)` is selected only when `identity.wrapper_digest` is
+  absent, the launch uses `DshIsolation::Engine` (never operator `~/.dsh`),
+  the route is within the live-measured scope (built-in `deepseek-official`
+  for both standings, and `dashscope/qwen4-max` for `headless-work` with the
+  byte-identical [measured overlay](../../crates/brokkr-drivers/src/adapters/route_overlay/dashscope.yml)).
+  An unlisted provider declines `restrictions-unavailable` and an unverified
+  route overlay declines `unverified-harness`. The observed
+  `dsh --version` matches `applies_to`, and on rejoin both
+  typed `originating_boundary` (matching the standing, preventing cross-standing
+  rejoin) and `originating_harness_version`
+  match with `originating_wrapper_digest` absent. `NativeJson` never injects
+  `--permission-mode workspace-write`, preserving inherited
+  `DSH_PERMISSION_MODE` consistently with `dsh_git_runner_scope` (decision 0054
+  ruling 2). `NativeJson` confirms root identity strictly from
+  `{"type":"session","sessionId":"<id>"}` (passing the shared
+  `plain_dsh_session_id` grammar), censuses `session.v4.jsonl` before spawn
+  (before boxed `--dump-config` and again after that probe). Admission to a
+  warm native launch requires exactly one depth-zero root, naming the offered
+  session. An additional depth-zero root at admission declines the offer to
+  the cold route. The pre-spawn retained file must match the admitted
+  canonical path, device, inode and `first_seq`. Live observations can wait
+  for an unfinished append or for the native session event to arrive after
+  sequence activity. The final census checks for a sibling depth-zero root
+  or store drift and retracts the warm root as a mismatch when either is
+  found. A normal exit still requires complete rows. When the driver stops
+  a confirmed probe at its first answer, the final recheck can use complete
+  rows preceding one unfinished append. A complete object with no `seq`
+  contributes neither to the warm sequence boundary nor to the warm fold.
+  A cold native visit binds its fold to the session named on stdout and
+  requires exactly that depth-zero root at exit. Contradictory session
+  events make it a mismatch. An unsuccessful exit without a readable root
+  follows the ordinary exit handling and records no persistent root.
+- **Cross-visit fresh empty `DSH_HOME` ownership validation.** Every
+  `DshIsolation::Engine` visit stages a brand-new empty `engine-home-<rand>`
+  (zero profile or ambient MCP carryover). On a `NativeJson` warm rejoin, the
+  driver validates the offered `persistence_home` fail-closed under the current
+  host's `ENGINE_HOMES` directory (no trailing slash, no dot components, real non-symlink
+  directory, direct child matching `engine-home-*`, owned by current `euid`,
+  `mode & 0o022 == 0`), resolves `persistence_locator` strictly inside it
+  (rejecting intra-home symlink segments and comparing canonical path plus
+  `(dev, ino)` across both admission selections), pins
+  `session-persistence-jsonl.config.root` to that retained canonical root in
+  `--patch`, records the retained `persistence_home` on Visit 2+ checkpoints
+  for multi-visit continuity, and cleans up the warm visit's empty scratch
+  `DSH_HOME` on drop without touching Visit 1's retained home.
+- **Honest limitations.** Unboxed `headless-work` keeps `store_read:
+  unsupported` (its `workspace-write` sandbox reads `0600`
+  `.forge/secrets.env`). macOS, unmeasured routes (`meta`, `meta-contributor`,
+  `spark-glm`, `spark`; plus `dashscope` on `headless-boxed`), and post-build
+  live `brokkr run` corroboration remain outside the measured scope until
+  observed.

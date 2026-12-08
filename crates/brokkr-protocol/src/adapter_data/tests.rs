@@ -145,3 +145,51 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Harness), None);
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Open), None);
 }
+
+#[test]
+fn dsh_rejoin_standings_pair_exact_boundary_hands_and_shape() {
+    use super::{DshRejoinStanding, DSH_REJOIN_STANDINGS};
+
+    assert_eq!(
+        DSH_REJOIN_STANDINGS,
+        [
+            DshRejoinStanding::HeadlessBoxedNamespace,
+            DshRejoinStanding::HeadlessWork,
+        ]
+    );
+    assert_eq!(
+        DshRejoinStanding::HeadlessBoxedNamespace.boundary(),
+        "namespace"
+    );
+    assert_eq!(DshRejoinStanding::HeadlessBoxedNamespace.hands(), "boxed");
+    assert_eq!(
+        DshRejoinStanding::HeadlessBoxedNamespace.shape(),
+        "headless-boxed"
+    );
+    assert_eq!(DshRejoinStanding::HeadlessWork.boundary(), "not applicable");
+    assert_eq!(DshRejoinStanding::HeadlessWork.hands(), "none");
+    assert_eq!(DshRejoinStanding::HeadlessWork.shape(), "headless-work");
+
+    assert_eq!(
+        DshRejoinStanding::parse("namespace", "boxed"),
+        Some(DshRejoinStanding::HeadlessBoxedNamespace)
+    );
+    assert_eq!(
+        DshRejoinStanding::parse("not applicable", "none"),
+        Some(DshRejoinStanding::HeadlessWork)
+    );
+    for (boundary, hands) in [
+        ("namespace", "none"),
+        ("not applicable", "boxed"),
+        ("seatbelt", "boxed"),
+        ("container", "boxed"),
+        ("harness", "none"),
+        ("", "none"),
+    ] {
+        assert_eq!(
+            DshRejoinStanding::parse(boundary, hands),
+            None,
+            "unlisted ({boundary:?}, {hands:?}) must decline"
+        );
+    }
+}

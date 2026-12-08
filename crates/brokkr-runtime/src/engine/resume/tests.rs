@@ -132,6 +132,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     let originating = OriginatingRoot {
         harness_version: Some("0.1.5-rc.1".into()),
         wrapper_digest: Some("a".repeat(64)),
+        boundary: Some(ResumeBoundary::Bounded(Boundary::Namespace)),
     };
     let target = ResumeTarget {
         provider_id: "session-1".into(),
@@ -149,6 +150,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     );
     assert_eq!(context["originating_harness_version"], "0.1.5-rc.1");
     assert_eq!(context["originating_wrapper_digest"], "a".repeat(64));
+    assert_eq!(context["originating_boundary"], "namespace");
     assert_eq!(context["owned_target"]["provider_id"], "session-1");
     assert_eq!(
         context["owned_target"]["persistence_locator"],
@@ -175,6 +177,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     assert!(cold.get("owned_target").is_none());
     assert!(cold.get("originating_harness_version").is_none());
     assert!(cold.get("originating_wrapper_digest").is_none());
+    assert!(cold.get("originating_boundary").is_none());
     assert!(cold.get("route_overlay").is_none());
 
     // An offered root whose harness version was not recorded still
@@ -183,6 +186,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     let versionless = OriginatingRoot {
         harness_version: None,
         wrapper_digest: Some("b".repeat(64)),
+        boundary: None,
     };
     let context = start_context(
         json!({"headless-work": {"status": "supported"}}),
@@ -194,6 +198,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     );
     assert!(context.get("originating_harness_version").is_none());
     assert_eq!(context["originating_wrapper_digest"], "b".repeat(64));
+    assert!(context.get("originating_boundary").is_none());
 }
 
 /// The route-overlay binding rides the private context as exactly the

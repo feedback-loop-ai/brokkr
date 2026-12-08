@@ -2881,7 +2881,6 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     }
     for (provider, shape) in [
         ("claude", "boxed-workspace"),
-        ("dsh", "headless-work"),
         ("lanetally", "wrapper-work-site"),
     ] {
         let entry = adapters
@@ -2903,16 +2902,18 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
             "{provider} names its non-shipping disposition"
         );
     }
-    match &adapters
-        .adapter("dsh")
-        .unwrap()
-        .resume
-        .shape("headless-work")
-        .unwrap()
-        .identity
-    {
-        ResumeIdentity::Measured { wrapper_digest, .. } => assert!(wrapper_digest.is_none()),
-        other => panic!("dsh stays a measured identity: {other:?}"),
+    let dsh = adapters.adapter("dsh").unwrap();
+    for shape in ["headless-boxed", "headless-work"] {
+        let entry = dsh.resume.shape(shape).unwrap();
+        assert_eq!(entry.status, ResumeStatus::Supported);
+        assert_eq!(
+            entry.identity,
+            ResumeIdentity::Measured {
+                version: "0.2.2-rc.5".into(),
+                applies_to: "0.2.2-rc.5".into(),
+                wrapper_digest: None,
+            }
+        );
     }
 
     let library = Library::load(&root.join("agents")).expect("the shipped library loads");
