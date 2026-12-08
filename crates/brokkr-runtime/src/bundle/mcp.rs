@@ -774,6 +774,7 @@ fn sealed(
         |cause: &dyn std::fmt::Display| CompileError::Capability(format!("{who}: {cause}"));
     let mut outcomes = Vec::with_capacity(servings.len());
     let mut records = Vec::with_capacity(sites.len());
+    let mut measured_versions = Vec::with_capacity(sites.len());
     for ((serving, site), verdict) in servings.iter().zip(sites).zip(strict) {
         let mut outcome = resolve(&asks, serving)?;
         (site.contribute(who, &asks.asks, &mut outcome)).map_err(|cause| refused(&cause))?;
@@ -782,11 +783,16 @@ fn sealed(
         (authority.fence.admit(brokers)).map_err(|cause| refused(&cause))?;
         outcomes.push(outcome);
         (authority.fence.admit(verdict.clone())).map_err(|cause| refused(&cause))?;
+        measured_versions.push(
+            site.adapter
+                .map_or_else(Vec::new, |adapter| adapter.mcp.measured_versions()),
+        );
         records.push(site.strict);
     }
     Ok(SiteCapabilities {
         asks,
         outcomes,
         strict: records,
+        measured_versions,
     })
 }

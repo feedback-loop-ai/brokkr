@@ -14,7 +14,9 @@ use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::mcp::McpRefusal;
 use crate::adapters::probe::{self, ProbeAnswer};
 use crate::adapters::row::Row;
-use crate::adapters::spawn::{spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted};
+use crate::adapters::spawn::{
+    spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted, VersionCacheGuard,
+};
 use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::Unconcluded;
 use crate::adapters::{lost, Invocation, LaunchHold, LaunchPlan};
@@ -31,8 +33,10 @@ pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
 mod tests;
+pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
+pub(crate) use version_check::VersionProbeTarget;
 
 /// Failure while staging a prompt file for an `exec` command template
 /// (decision 0071 ruling 8, #353).
@@ -99,6 +103,16 @@ pub(crate) enum DriverError {
     MaskedAgy(String),
     #[error("{0}")]
     MaskedQoder(String),
+    #[error(
+        "refusing to invoke the agent CLI: installed {harness} version {observed} differs from \
+         measured {measured} (different major version is not compatible); re-measure the harness \
+         and update the adapter before launching"
+    )]
+    IncompatibleHarnessVersion {
+        harness: &'static str,
+        observed: String,
+        measured: String,
+    },
 }
 
 impl From<ConcludeError> for DriverError {
@@ -233,6 +247,13 @@ pub(crate) trait HarnessDriver {
     /// Validate seat inputs and construct the outgoing launch plan before
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
+
+    /// The executable, working directory and environment for the pre-launch
+    /// major-version `--version` check (#1240), or `None` for harnesses that
+    /// run no versioned agent CLI (`exec`).
+    fn version_probe_target<'a>(&self, _plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+        None
+    }
 
     /// Classify a pre-session provider refusal on one stream row (decisions
     /// 0053 and 0103).
@@ -390,7 +411,16 @@ fn invoke_driver<D: HarnessDriver>(
     ctx: &LaunchContext<'_>,
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
-    let plan = driver.plan_launch(ctx, run.probe.requested())?;
+    let _version_cache = VersionCacheGuard::enter();
+    let probe = run.probe.requested();
+    let plan = driver.plan_launch(ctx, probe)?;
+    version_check::check_launch_version(
+        driver.provider_name(),
+        driver.version_probe_target(&plan),
+        ctx.input,
+        probe,
+        ctx.bindings,
+    )?;
     driver.execute(plan, ctx, run)
 }
 

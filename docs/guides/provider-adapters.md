@@ -1334,12 +1334,20 @@ be read from a binary's answer or when either side cannot be compared as
 `<major>.<minor>.<patch>` (naming any measured version numbers and noting
 non-version measured entries without printing their text), and reports a
 `MISSING` row (making doctor unhealthy) when any measured shape has a
-different major version, whatever else matches. On a cold launch Brokkr still
-checks nothing about the installed version today: a seat launches whatever `agy` the path names, and a version
-the adapter was not measured on is neither warned about nor refused at launch
-until the next slice of #1240 builds that. A rejoin is the exception: the
-driver probes `agy --version` and declines the rejoin cold with
-`unverified-harness` on any version but the declared one.
+different major version, whatever else matches. Before spawning a seat whose adapter declares MCP shapes, the driver reads the
+installed binary's version token once through the same bounded `--version`
+probe and runs the shared rule
+(`brokkr_protocol::adapter_data::assess_harness_versions`) against the record's
+distinct `measured_on.version` values. A different major version against any
+measured shape refuses the launch before any session spawns (naming the
+harness, installed version and incompatible measured versions, masked through
+the seat's secret bindings); a same-major unmeasured version or an unreadable
+`--version` answer lets the launch proceed without recording anything new
+(`brokkr doctor` is where it is reported today), and a probe start
+(`EngineMessage::Start` with `probe` set) is never refused so re-measuring a
+new major stays possible. On a rejoin, the driver reuses that single
+`--version` probe and still declines cold with `unverified-harness` on any
+version other than the declared one.
 
 ## Hands
 
@@ -1891,10 +1899,18 @@ answer from which no version token can be read, or a comparison involving a
 non-`<major>.<minor>.<patch>` string (such as free-text wrapper notes),
 produces a `warn` row without printing non-version measured text; and a
 different major version anywhere in the record produces a `MISSING` row that
-makes doctor unhealthy. A cold launch does not yet check `measured_on.version`,
-so a measurement still stays applied at launch after the binary changes. After
-upgrading a harness, measure it again with `brokkr system probe harness` and
-update its adapter's shapes before relying on them.
+makes doctor unhealthy. At seat launch, the runtime seals the adapter's
+distinct `measured_on.version` values into the serving plan and the driver runs
+the same shared rule once on the executable it is about to spawn: a different
+major version anywhere in the record refuses the launch before any session
+process starts (except on a probe start, so re-measuring a new major stays
+possible), while an unmeasured same-major version or an unreadable `--version`
+answer still launches without recording anything new. An adapter with no
+declared shapes (`legacy`, `inapplicable`, or none) seals none and spawns no
+`--version` probe, and `dsh`'s own exact-version refusal for hands seats stays
+as it is. After upgrading a harness, measure it again with
+`brokkr system probe harness` and update its adapter's shapes before relying on
+them.
 
 The probe runs the CLI under a scratch HOME and binds credentials by
 name from the secrets store (`--credential`). A CLI that keeps its login

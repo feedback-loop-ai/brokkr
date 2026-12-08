@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use super::{
     run_held_on, ArgvBuilder, DriverError, DriverRun, HarnessDriver, HeldFold, LaunchContext,
-    RefusalClassifier, RowOutcome, SeatArgv,
+    RefusalClassifier, RowOutcome, SeatArgv, VersionProbeTarget,
 };
 use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::capability_calls::codex_item_is;
@@ -117,6 +117,10 @@ impl HarnessDriver for CodexDriver {
             plan,
             validated_cold,
         })
+    }
+
+    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::bare(&plan.plan.command[0]))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {

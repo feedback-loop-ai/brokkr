@@ -1,7 +1,7 @@
 //! The `agy` (Antigravity CLI) harness driver implementing [`HarnessDriver`]
 //! (decision 0133; `#1200`, `#1224`, `#1227`).
 
-use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
+use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
 use crate::adapters::agy::{self, Prepared, StartMode};
 use crate::adapters::Invocation;
 use crate::overrides::Override;
@@ -50,6 +50,14 @@ impl HarnessDriver for AgyDriver {
         )
         .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))?;
         Ok(AgyPlan { prepared, probe })
+    }
+
+    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget {
+            bin: &plan.prepared.launch.command[0],
+            workdir: plan.prepared.workdir(),
+            env: plan.prepared.owned_env().to_vec(),
+        })
     }
 
     fn execute(
