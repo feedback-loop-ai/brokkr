@@ -1819,8 +1819,10 @@ fn retained_pipe_poll_eof_reprobes_fifo_when_new_writer_reopens() {
     reader
         .wait_for_marker("retained-pipe-open", Duration::from_secs(1))
         .expect("marker delivered");
+    // A concurrent process spawn can carry the write fd until exec closes it.
+    let eof_timeout = Duration::from_secs(3);
     assert!(
-        reader.poll_eof().expect("poll eof after writer 1 closes"),
+        wait_for_pipe_eof(&mut reader, eof_timeout).expect("wait for EOF after writer 1 closes"),
         "FIFO must report EOF once writer 1 closes"
     );
 
@@ -1847,7 +1849,7 @@ fn retained_pipe_poll_eof_reprobes_fifo_when_new_writer_reopens() {
     // Once writer 2 closes, poll_eof() returns true again.
     drop(second);
     assert!(
-        reader.poll_eof().expect("poll eof after writer 2 closes"),
+        wait_for_pipe_eof(&mut reader, eof_timeout).expect("wait for EOF after writer 2 closes"),
         "FIFO must report EOF again once writer 2 closes"
     );
 
