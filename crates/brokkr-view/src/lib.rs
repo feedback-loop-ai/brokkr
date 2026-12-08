@@ -60,9 +60,7 @@ pub use analytics::{
 pub use analytics::{recipe_usage, Ledger, PhaseUsage, Range, Spread};
 pub use brokkr_core::policy::RuleSeverity;
 use brokkr_core::seat::meter;
-use brokkr_core::seat::{
-    add_token, boundary_entries, count_item, finish_usage, stamp_of, transcript_of,
-};
+use brokkr_core::seat::{boundary_entries, count_item, finish_usage, stamp_of, transcript_of};
 pub use brokkr_core::seat::{reported_cost, seat_costs, SeatCost, TokenUsage, Transcript};
 pub use clarify::Clarify;
 use clarify::{clarify, worktree};
@@ -186,7 +184,9 @@ use serde_json::Value;
 /// tail an operator's repair named, kept and never applied.
 /// Bumped to 31 by 0103 slice 4f (a row and the run view carry `waits`), 32 by 0106 (park cause).
 /// Bumped to 33 by 0106b2 (a waiting standing, each wait's kind).
-pub const VIEW_VERSION: u32 = 33;
+/// Bumped to 34 by #1557 (`TokenUsage` gained optional `cache_write_5m_tokens`
+/// and `cache_write_1h_tokens`).
+pub const VIEW_VERSION: u32 = 34;
 
 /// The note every absent boundary cell carries (decision 0046 ruling 3;
 /// design DD13): a journal written before the boundary was named, a
@@ -989,11 +989,10 @@ struct Build {
     /// inside its one turn; `None` while none has arrived.
     items: Option<u64>,
     last_turn: Option<Value>,
-    session: Option<Value>,
     transcript: Option<Transcript>,
     member_outcome: Option<Value>,
     member_finished_at: Option<String>,
-    checkpoints: Vec<(Value, String, Option<String>, u64)>,
+    checkpoints: Vec<told::Recorded>,
     /// What its records told, typed once the scan has read them all.
     told: Told,
     status: &'static str,
@@ -1027,7 +1026,6 @@ fn ensure(scan: &mut Scan, slot: usize, effect_id: &str, member: Option<&str>) -
         turns: None,
         items: None,
         last_turn: None,
-        session: None,
         transcript: None,
         member_outcome: None,
         member_finished_at: None,
@@ -1050,6 +1048,7 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         boundaries: boundaries_of(events),
     };
     let mut by_effect_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut openings: BTreeMap<usize, brokkr_core::seat::meter::OpeningTracker> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
         let payload = &event.payload;
         if event.event_type == EventType::EffectRequested {
@@ -1076,10 +1075,14 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
         };
         match event.event_type {
             EventType::EffectStarted => {
+                let attempt_id = field(payload, "attempt_id").map(str::to_string);
+                if let Some(id) = attempt_id.as_deref() {
+                    openings.entry(slot).or_default().start(id, event);
+                }
                 {
                     let effect = &mut scan.effects[slot];
                     effect.attempts += 1;
-                    effect.open = field(payload, "attempt_id").map(str::to_string);
+                    effect.open = attempt_id;
                     if effect.started_at.is_none() {
                         effect.started_at = Some(event.recorded_at.clone());
                     }
@@ -1128,11 +1131,21 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                     scan.parts[part].transcript = Some(transcript);
                 }
                 let boundary = row_boundary(event, &scan);
-                scan.parts[part].checkpoints.push((
+                let attempt_id = field(payload, "attempt_id").map(str::to_string);
+                let opening = attempt_id
+                    .as_deref()
+                    .and_then(|id| {
+                        openings
+                            .get(&slot)
+                            .map(|tracker| tracker.generation(id, member.as_deref()))
+                    })
+                    .unwrap_or((0, false));
+                let attempt_key = (slot, attempt_id, opening);
+                scan.parts[part].checkpoints.push(told::Recorded::new(
                     checkpoint.clone(),
-                    event.recorded_at.clone(),
+                    event,
                     boundary,
-                    event.seq,
+                    attempt_key.clone(),
                 ));
                 let step = checkpoint.get("step").and_then(Value::as_str);
                 // A turn is a turn whoever counts it. Claude numbers a
@@ -1153,19 +1166,6 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
                 count_item(&mut scan.parts[part].items, step);
                 if step == Some("seat-turn") {
                     scan.parts[part].last_turn = Some(checkpoint);
-                } else if step.is_some_and(|step| step.ends_with("-session-finished")) {
-                    scan.parts[part].session = Some(checkpoint);
-                } else if step == Some("session-started") {
-                    // The id arrives at init so a WORKING seat's
-                    // transcript is locatable and streamable. It
-                    // ALWAYS replaces: on a retry, attempt two's
-                    // started arrives after attempt one's finished,
-                    // and the live session is the one to stream — a
-                    // kept guard here would pin the drill to the dead
-                    // attempt's transcript. Each finished checkpoint
-                    // replaces in turn, bringing that attempt's cost;
-                    // the seat's spend sums them all (`spent`).
-                    scan.parts[part].session = Some(checkpoint);
                 } else if step == Some("panel-member-finished") && member.is_some() {
                     scan.parts[part].member_outcome = checkpoint.get("outcome").cloned();
                     scan.parts[part].member_finished_at = Some(event.recorded_at.clone());
@@ -1448,11 +1448,10 @@ fn activity_for(
 }
 
 fn checkpoint_rows(part: &Build) -> Vec<CheckpointRow> {
-    let rows = part.checkpoints.iter();
-    let row = |(checkpoint, at, boundary, seq): &(Value, String, Option<String>, u64)| {
-        row_of(checkpoint, at, boundary.clone(), *seq)
-    };
-    rows.map(row).collect()
+    part.checkpoints
+        .iter()
+        .map(|rec| row_of(&rec.checkpoint, &rec.at, rec.boundary.clone(), rec.seq))
+        .collect()
 }
 
 /// Members conclude on their own `panel-member-finished` outcome; the
@@ -1512,6 +1511,8 @@ fn usage_text(usage: &TokenUsage, prefix: &str) -> String {
         ("out", usage.output_tokens),
         ("cache read", usage.cache_read_tokens),
         ("cache write", usage.cache_write_tokens),
+        ("cache write 5m", usage.cache_write_5m_tokens),
+        ("cache write 1h", usage.cache_write_1h_tokens),
         // Last, and outside the total above it, so the cell reads as
         // what it is: a part of `out`, shown rather than summed.
         ("reasoning", usage.reasoning_output_tokens),
@@ -1594,18 +1595,7 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
                 .collect();
             let member_turns: Vec<u64> = members.iter().filter_map(|other| other.turns).collect();
             if usage.is_none() && !member_usage.is_empty() {
-                let mut total = TokenUsage::default();
-                for member in &member_usage {
-                    add_token(&mut total.input_tokens, member.input_tokens);
-                    add_token(&mut total.output_tokens, member.output_tokens);
-                    add_token(&mut total.cache_read_tokens, member.cache_read_tokens);
-                    add_token(&mut total.cache_write_tokens, member.cache_write_tokens);
-                    add_token(
-                        &mut total.reasoning_output_tokens,
-                        member.reasoning_output_tokens,
-                    );
-                }
-                usage = finish_usage(total);
+                usage = brokkr_core::seat::meter::sum_usage(member_usage.into_iter());
                 usage_aggregated = true;
             }
             if turns.is_none() && !member_turns.is_empty() {

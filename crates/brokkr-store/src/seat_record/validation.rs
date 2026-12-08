@@ -24,7 +24,7 @@ fn validator(version: SeatRecordVersion) -> &'static jsonschema::Validator {
 }
 
 /// Each contract's result branch alone, compiled once, by version.
-static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 8] = [const { OnceLock::new() }; 8];
+static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 9] = [const { OnceLock::new() }; 9];
 
 /// `version`'s contract with its top-level `oneOf` narrowed to the result
 /// branch (fix round 0109a1r7, X3): every published seat-record contract
@@ -90,16 +90,112 @@ fn validated_by(
         return Err(refuse("/"));
     }
     for (at, result) in results_of(record, version) {
-        for (subset, total) in SUBSETS {
-            if let (Some(part), Some(whole)) = (
-                result.get(subset).and_then(Value::as_u64),
-                result.get(total).and_then(Value::as_u64),
-            ) {
-                if part > whole {
-                    return Err(refuse(&format!("{at}/{subset}")));
-                }
+        // Under v9 (`0.17`+), enforce strict `u64` integer decoding on every
+        // integer count field (admitting built-in 0.17.0 `u64` records while
+        // deliberately refusing JSON float-encoded counts such as `5.0`,
+        // including hypothetical tagged 0.17.0 custom `exec`-script floats,
+        // per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
+        // addendum), along with tier subset and `model_usage` invariants;
+        // pre-0.17 lines stay on non-strict v1..v8.
+        let strict = version.carries_v9_accounting();
+        check_subsets(result, at, strict, &refuse)?;
+        if strict {
+            for key in ["turn", "num_turns", "inner_checkpoints"] {
+                u64_count(result, key, at, true, &refuse)?;
+            }
+            check_cache_write_tiers(result, at, &refuse)?;
+            check_model_usage_subsets(result, at, &refuse)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read an integer count field as `u64`. Under `strict` (`SeatRecordVersion::V9`),
+/// any present
+/// value that `as_u64()` rejects — such as a JSON float-encoded integer `1.0`
+/// or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
+/// is explicitly refused rather than treated as absent.
+fn u64_count(
+    object: &Value,
+    key: &str,
+    at: &str,
+    strict: bool,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<Option<u64>, SeatRecordError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    match value.as_u64() {
+        Some(count) => Ok(Some(count)),
+        None if strict => Err(refuse(&format!("{at}/{key}"))),
+        None => Ok(None),
+    }
+}
+
+/// Enforce [`SUBSETS`] on one accounting object (`cache_read_tokens <= input_tokens`,
+/// `reasoning_output_tokens <= output_tokens`).
+fn check_subsets(
+    object: &Value,
+    at: &str,
+    strict: bool,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    for (subset, total) in SUBSETS {
+        let part = u64_count(object, subset, at, strict, refuse)?;
+        let whole = u64_count(object, total, at, strict, refuse)?;
+        if let (Some(part), Some(whole)) = (part, whole) {
+            if part > whole {
+                return Err(refuse(&format!("{at}/{subset}")));
             }
         }
+    }
+    Ok(())
+}
+
+/// Enforce the v9 cache-write tier subset invariant: neither
+/// `cache_write_5m_tokens` nor `cache_write_1h_tokens` may appear without
+/// `cache_write_tokens`, and their sum may never exceed `cache_write_tokens`.
+fn check_cache_write_tiers(
+    object: &Value,
+    at: &str,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    let write_5m = u64_count(object, "cache_write_5m_tokens", at, true, refuse)?;
+    let write_1h = u64_count(object, "cache_write_1h_tokens", at, true, refuse)?;
+    let total = u64_count(object, "cache_write_tokens", at, true, refuse)?;
+    if write_5m.is_none() && write_1h.is_none() {
+        return Ok(());
+    }
+    let Some(total) = total else {
+        let missing = if write_5m.is_some() {
+            "cache_write_5m_tokens"
+        } else {
+            "cache_write_1h_tokens"
+        };
+        return Err(refuse(&format!("{at}/{missing}")));
+    };
+    let sum = write_5m.unwrap_or(0).checked_add(write_1h.unwrap_or(0));
+    if !sum.is_some_and(|sum| sum <= total) {
+        return Err(refuse(&format!("{at}/cache_write_tokens")));
+    }
+    Ok(())
+}
+
+/// Enforce [`SUBSETS`] and strict `u64` count decoding within each entry of a
+/// v9 `model_usage` map. The offending model key is not echoed in the refusal
+/// path.
+fn check_model_usage_subsets(
+    object: &Value,
+    at: &str,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    let Some(models) = object.get("model_usage").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let prefix = format!("{at}/model_usage");
+    for entry in models.values() {
+        check_subsets(entry, &prefix, true, refuse)?;
+        u64_count(entry, "cache_write_tokens", &prefix, true, refuse)?;
     }
     Ok(())
 }

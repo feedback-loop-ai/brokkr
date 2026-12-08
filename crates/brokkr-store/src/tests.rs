@@ -516,18 +516,19 @@ fn append_refuses_a_nonconforming_seat_record_and_writes_nothing() {
     store.export_ndjson("r1").unwrap();
 }
 
-/// The fence judges a record by the engine its run's manifest names,
-/// extracted by SQLite rather than parsed whole under the lock (#354). A
-/// manifest naming an older engine, none, a non-string, or not JSON at
-/// all reads as v1, which admits strictly less. Of two `engine` keys the
-/// fence reads the one serde reads, the last, so fence and export cannot
-/// read one run two ways.
+/// The fence judges a record by the intersection of its `runs.manifest` engine
+/// (extracted by SQLite rather than parsed whole under the lock, #354) and its
+/// first `run/started` event's manifest engine. With `run/started` naming
+/// `0.8.0` (v3), a `runs.manifest` naming an older engine, none, a non-string,
+/// or not JSON at all reads as v1, which admits strictly less. Of two `engine`
+/// keys the fence reads the last one, matching `Store::manifest` (serde).
 #[test]
 fn the_append_fence_reads_the_engine_its_runs_manifest_names() {
     let (_dir, mut store) = store();
     let checkpoint = json!({"effect_id":"fx", "checkpoint":{
         "step":"seat-turn", "turn":1, "model":"claude-opus-5", "effort":"high"
     }});
+    let started = json!({"feature": "feat", "manifest": {"engine": "0.8.0"}});
     for (run_id, manifest) in [
         ("new", json!({"engine": "0.8.0"})),
         ("old", json!({"engine": "0.4.0"})),
@@ -560,6 +561,20 @@ fn the_append_fence_reads_the_engine_its_runs_manifest_names() {
     ] {
         assert_eq!(store.manifest(run_id).unwrap()["engine"], serde_reads);
     }
+    let admitted = ["new", "new-last", "escaped", "text-last"];
+    let refused = [
+        "old",
+        "none",
+        "number",
+        "malformed",
+        "old-last",
+        "number-last",
+    ];
+    for run_id in admitted.into_iter().chain(refused) {
+        store
+            .append_next(run_id, EventType::RunStarted, started.clone(), None, None)
+            .unwrap();
+    }
     let append = |store: &mut Store, run_id: &str| {
         store.append_next(
             run_id,
@@ -569,35 +584,22 @@ fn the_append_fence_reads_the_engine_its_runs_manifest_names() {
             None,
         )
     };
-    for run_id in ["new", "new-last", "escaped", "text-last"] {
-        assert_eq!(append(&mut store, run_id).unwrap().seq, 1, "{run_id}");
+    for run_id in admitted {
+        assert_eq!(append(&mut store, run_id).unwrap().seq, 2, "{run_id}");
     }
-    for run_id in [
-        "old",
-        "none",
-        "number",
-        "malformed",
-        "old-last",
-        "number-last",
-    ] {
-        let error = append(&mut store, run_id).unwrap_err();
-        let StoreError::SeatRecord(refusal) = error else {
-            panic!("{run_id}: {error}");
+    for run_id in refused {
+        let StoreError::SeatRecord(refusal) = append(&mut store, run_id).unwrap_err() else {
+            panic!("{run_id}: expected SeatRecord");
         };
-        let judged = (refusal.seq, refusal.contract);
-        assert_eq!(judged, (1, SeatRecordVersion::V1.contract()), "{run_id}");
+        assert_eq!(
+            (refusal.seq, refusal.contract),
+            (2, SeatRecordVersion::V1.contract()),
+            "{run_id}"
+        );
     }
     // Planted, or appended to by a store carrying another run's account.
-    let lagging = [
-        "new",
-        "new-last",
-        "escaped",
-        "text-last",
-        "malformed",
-        "old-last",
-        "number-last",
-    ];
-    lags(&mut store, &lagging);
+    lags(&mut store, &admitted);
+    lags(&mut store, &refused);
 }
 
 #[test]

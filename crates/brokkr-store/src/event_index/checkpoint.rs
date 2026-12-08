@@ -1,6 +1,6 @@
 //! The checkpoints' dated facts (decision 0089 ruling 7): each
 //! `effect/checkpointed` row keeps its time, the run's phase, the cost the
-//! record reported or none, the five token counts, whether it is one of its
+//! record reported or none, the seven token counts, whether it is one of its
 //! seat's turns, whether it is its participant's last finishing session
 //! record, and whether its turn repeats its site's last message, with the
 //! mark that says they were written. The facts are
@@ -57,13 +57,13 @@ pub(super) const RETIRED: [&str; 2] = [
 ];
 
 /// The checkpoint facts' columns, in the order [`facts`] gives them: the
-/// time, the run's phase, the cost and whether it was reported, the five
+/// time, the run's phase, the cost and whether it was reported, the seven
 /// token counts, whether it is one of its seat's turns, whether it is its
 /// site's session record, and the mark that the row's facts were written at
 /// all. Each is NULL on a row that is not a checkpoint; `turn` is NULL on a
 /// row a writer from before it left, and a lag until the next writable open
 /// writes it (decision 0089 rulings 4 and 7).
-pub(super) const COLUMNS: [&str; 13] = [
+pub(super) const COLUMNS: [&str; 15] = [
     "at_ms",
     "phase",
     "usd",
@@ -72,6 +72,8 @@ pub(super) const COLUMNS: [&str; 13] = [
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
     "session",
     "turn",
@@ -116,7 +118,8 @@ pub(super) fn declared() -> String {
 /// `ALTER` each as SQLite has no `ADD COLUMN IF NOT EXISTS`, presence asked
 /// rather than an error swallowed. The two shared with a park's are already
 /// there.
-pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn add_columns(conn: &Connection) -> Result<bool, StoreError> {
+    let mut added = false;
     for column in COLUMNS.iter().filter(|column| !EXISTING.contains(column)) {
         let present = crate::schema::holds(conn, "event_index", [*column])?;
         if !present {
@@ -127,9 +130,10 @@ pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
                 ),
                 [],
             )?;
+            added = true;
         }
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Does every index of the event index stand, the checkpoint-stale one
@@ -154,7 +158,7 @@ pub(super) fn indexes_intact(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 /// The checkpoint facts in [`COLUMNS`]' order: the phase cut where it is
-/// stored, the cost and its word, the five token counts, whether it is one
+/// stored, the cost and its word, the seven token counts, whether it is one
 /// of its seat's turns, the session flag, and the mark that says they were
 /// written. `None` is a checkpoint row core read no facts for, whose stamp
 /// did not parse or which named no attempt: it keeps no facts, but it is
@@ -199,6 +203,14 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         count(
             "cache_write_tokens",
             usage.and_then(|usage| usage.cache_write_tokens),
+        )?,
+        count(
+            "cache_write_5m_tokens",
+            usage.and_then(|usage| usage.cache_write_5m_tokens),
+        )?,
+        count(
+            "cache_write_1h_tokens",
+            usage.and_then(|usage| usage.cache_write_1h_tokens),
         )?,
         count(
             "reasoning_output_tokens",
