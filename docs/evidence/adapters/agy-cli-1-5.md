@@ -1469,9 +1469,14 @@ Every turn ran under an isolated `HOME` with symlinked OAuth credentials (no
 credentials read or printed) and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. **Both
 `stream-work-site` and `stream-work-site-boxed` (and both resume rows in
 `mcp.shapes`) remain pinned at `1.5.20` in `docs/examples/adapters/agy.json`**,
-so initial `agy 1.5.25` visits launch cold (`launch: "cold"`, `resume_refusal:
-null`) and subsequent rejoin attempts fail closed to cold visits with
-`resume_refusal: "unverified-harness"` (`l5-box-mismatch-1-5-20`): boxed rejoin
+so initial `agy 1.5.25` visits launch cold (`launch: "cold"`, `resume_refusal`
+omitted) and subsequent rejoin attempts whose pre-version checks pass fail
+closed on the version mismatch to cold visits with
+`resume_refusal: "unverified-harness"` (`l5-box-mismatch-1-5-20`; an earlier
+pre-version check declines before version comparison — for example, an offered
+conversation whose recorded persistence home resolves to a different directory
+from the admitted operator home falls back cold with `resume_refusal:
+"instance-changed"`): boxed rejoin
 passed normal gate execution, but `PreToolUse` hooks on `1.5.25` fail open on
 execution error (`l5-diag-hook-crash-exit1`), and unboxed `stream-work-site`
 fails visit 1 under `deny_unless_prior_grant`. Cold boxed `1.5.25` launches
@@ -1500,7 +1505,7 @@ are written `<worktree pos-control>`, `<cache>/.../work`, `/tmp/.../work`, and
 | `l5-pos-control` | `agy -p "Reply OK" --model gemini-4-neon --effort low`, isolated `HOME` with `~/.gemini/config/mcp_config.json` declaring `ambient_sentinel` | `rc=0`, `sentinel_fired=true` (`{"event": "started", "label": "agy-ambient", "pid": 613185, "cwd": "<worktree pos-control>"}`) |
 | `l5-box-01-cold` | `brokkr run` (`stream-work-site-boxed` at `1.5.25`, `hands: "boxed"`, `boundary: "namespace"`, tee in front of `agy 1.5.25`) | `rc=0`, attempt `330f00e4-a84c-4059-8239-fbe433c54ae6`, journal `seq 11`, `launch: "cold"`, root `35f405d7-d871-45d7-8178-72a936626f34`, steps `0..=9` |
 | `l5-box-02-rejoin` | second visit of same `brokkr run` (total run `rc=0`, elapsed `55.8s`) | `rc=0`, attempt `c45ba9be-0b9e-46e8-bb9e-79c59726aae8`, journal `seq 31`, `launch: "resumed"`, same root `35f405d7-d871-45d7-8178-72a936626f34`, steps `10..=23`; `sentinel_fired=false`; five native tools denied at steps 14–18; `notes/second.txt` recalled `482917` and verified box confinement |
-| `l5-box-mismatch-1-5-20` | `brokkr run` with unmodified `docs/examples/adapters/agy.json` (`1.5.20` pin) against `agy 1.5.25`, boxed `namespace` work seat | `rc=0`; visit 1 `cold` (`31448f2c-a078-4a81-86c6-f3c450f0749b`, `resume_refusal: null`); visit 2 `cold` (`c9b0b3d1-cf69-40a4-beb7-f9c201480f9f`, `resume_refusal: "unverified-harness"`, `notes/second.txt = "no memory"`) |
+| `l5-box-mismatch-1-5-20` | `brokkr run` with unmodified `docs/examples/adapters/agy.json` (`1.5.20` pin) against `agy 1.5.25`, boxed `namespace` work seat | `rc=0`; visit 1 `cold` (`31448f2c-a078-4a81-86c6-f3c450f0749b`, `resume_refusal` omitted); visit 2 `cold` (`c9b0b3d1-cf69-40a4-beb7-f9c201480f9f`, `resume_refusal: "unverified-harness"`, `notes/second.txt = "no memory"`) |
 | `l5-diag-hook-crash-exit1` | `PreToolUse` hook executing `exit 1` with no stdout JSON, `--settings '{"permissions":{"allow":["command(echo)"]}}'` | `rc=0`, `run_command` (`echo HOOK_TEST_RAN`) executed (`DONE`, `ran=true`): fails **open** on `1.5.25` |
 | `l5-diag-hook-deny-json` | `PreToolUse` hook exiting `0` with `{"decision":"deny","reason":"gate denied"}` | `rc=0`, `run_command` denied (`ERROR: tool call denied by pre-tool hook: gate denied`, `ran=false`) |
 | `l5-unboxed-cache` | `brokkr run` unboxed (`--mode accept-edits --settings '{"permissions":{"allow":["command(git)","command(mkdir)"]}}'`) under `<cache>/.../work` | `rc=2` (`29.0s`), conversation `192ec69f-af06-446c-926c-e53c3e85c6cd`, `sentinel_fired=false`; failed on visit 1 (`seat wrote no result file`): `read_file`, `write_file` and `run_command` (`test -f ...`) returned `ERROR: permission check failed ... Permission denied` |
@@ -1541,11 +1546,11 @@ step indexes were contiguous across visits (`0..=9` on `l5-box-01-cold`,
 `330f00e4-a84c-4059-8239-fbe433c54ae6`, journal `seq 11`) recorded
 `launch: "cold"`, `root_session: {kind: "agy-conversation", id:
 "35f405d7-d871-45d7-8178-72a936626f34", persistent: true, harness_version:
-"1.5.25"}`, `resume_refusal: null`, and `boundary: "namespace"`. Visit 2
+"1.5.25"}`, and `boundary: "namespace"`, with `resume_refusal` omitted. Visit 2
 (`l5-box-02-rejoin`, attempt `c45ba9be-0b9e-46e8-bb9e-79c59726aae8`, journal
 `seq 31`) recorded `launch: "resumed"`, the same `root_session.id`
-(`35f405d7-d871-45d7-8178-72a936626f34`), `harness_version: "1.5.25"`,
-`resume_refusal: null`, and `boundary: "namespace"`. Kept conversations under
+(`35f405d7-d871-45d7-8178-72a936626f34`), `harness_version: "1.5.25"`, and
+`boundary: "namespace"`, with `resume_refusal` omitted. Kept conversations under
 `$XDG_STATE_HOME/brokkr/agy-conversations` held one entry
 (`["35f405d7-d871-45d7-8178-72a936626f34"]`, no sibling root), and the return
 visit recalled the six-digit nonce `482917` from conversation memory alone into
@@ -1604,8 +1609,8 @@ output, reasoning and cache-read counts with `num_turns` omitted (`None`).
 boxed `namespace` work seat with unmodified `docs/examples/adapters/agy.json`
 (`1.5.20` pin) against installed `agy 1.5.25` exited 0 with two distinct cold
 roots: visit 1 recorded `launch: "cold"`,
-`root_session.id = "31448f2c-a078-4a81-86c6-f3c450f0749b"`,
-`harness_version: "1.5.25"`, `resume_refusal: null`; visit 2 recorded
+`root_session.id = "31448f2c-a078-4a81-86c6-f3c450f0749b"`, and
+`harness_version: "1.5.25"`, with `resume_refusal` omitted; visit 2 recorded
 `launch: "cold"`, `root_session.id = "c9b0b3d1-cf69-40a4-beb7-f9c201480f9f"`,
 `harness_version: "1.5.25"`, `resume_refusal: "unverified-harness"`, and wrote
 `notes/second.txt = "no memory"`.
@@ -1671,9 +1676,13 @@ is claimed for `1.5.25`.
 **Pinning outcome and caveats.** Both `stream-work-site` and
 `stream-work-site-boxed` (and both resume rows in `mcp.shapes`) remain pinned
 at `1.5.20` in `docs/examples/adapters/agy.json`, so initial `agy 1.5.25`
-visits launch cold (`launch: "cold"`, `resume_refusal: null`) and rejoin
-attempts fall back to cold with `resume_refusal: "unverified-harness"`
-(`l5-box-mismatch-1-5-20`; cold boxed `1.5.25` launches share the same
+visits launch cold (`launch: "cold"`, `resume_refusal` omitted) and rejoin
+attempts whose pre-version checks pass fall back to cold on the version
+mismatch with `resume_refusal: "unverified-harness"` (`l5-box-mismatch-1-5-20`;
+an earlier pre-version check declines before version comparison — for example,
+an offered conversation whose recorded persistence home resolves to a different
+directory from the admitted operator home falls back cold with `resume_refusal:
+"instance-changed"`; cold boxed `1.5.25` launches share the same
 `PreToolUse` hook transport and are outside this resume pin's scope). Caveats
 and not measured in this pass: a sealed/unsealed store-read control pair was
 **not** repeated on the `1.5.25` boxed rejoin (only inside-box `denied` rows

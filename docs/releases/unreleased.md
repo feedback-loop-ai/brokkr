@@ -47,9 +47,13 @@ Changes merged since v0.17.0 that the next release's notes carry.
   held at `1.5.20`** (`docs/evidence/adapters/agy-cli-1-5.md`, Fifteenth
   measurement, 2026-12-08; `docs/examples/adapters/agy.json`): both
   `stream-work-site` and `stream-work-site-boxed` remain pinned at `1.5.20`, so
-  initial `agy 1.5.25` visits start cold (`launch: "cold"`, `resume_refusal:
-  null`) and rejoin attempts fall back to cold with `resume_refusal:
-  "unverified-harness"`. Although boxed rejoin passed normal four-axis checks,
+  initial `agy 1.5.25` visits start cold (`launch: "cold"`, `resume_refusal`
+  omitted) and rejoin attempts whose pre-version checks pass fall back to cold
+  on the version mismatch with `resume_refusal: "unverified-harness"` (an
+  earlier pre-version check declines before version comparison — for example, a
+  recorded persistence home resolving to a different directory from the
+  admitted operator home falls back cold with `resume_refusal:
+  "instance-changed"`). Although boxed rejoin passed normal four-axis checks,
   `PreToolUse` hooks on `1.5.25` now fail open on execution error
   (`l5-diag-hook-crash-exit1`), preventing unconditional `measured` confinement
   claims without an upstream fix or explicit operator ruling, and unboxed
