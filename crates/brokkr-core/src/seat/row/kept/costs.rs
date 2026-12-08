@@ -58,6 +58,8 @@ impl KeptModelUsage {
             cache_write_tokens: self.cache_write_tokens,
             reasoning_output_tokens: self.reasoning_output_tokens,
             cost_usd,
+            #[cfg(test)]
+            clones: Default::default(),
         };
         (!usage.is_empty()).then_some(usage)
     }

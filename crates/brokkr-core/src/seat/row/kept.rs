@@ -423,6 +423,8 @@ impl<I: Iterator<Item = Datum>> Take<I> {
             cache_write_5m: self.int()?,
             cache_write_1h: self.int()?,
             reasoning: self.int()?,
+            #[cfg(test)]
+            merges: Default::default(),
         })
     }
 

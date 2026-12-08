@@ -61,6 +61,9 @@ pub(crate) struct Usage {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) reasoning: Option<u64>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) merges: TestCounter,
 }
 
 impl Usage {
@@ -119,6 +122,8 @@ impl Usage {
     }
 
     fn merge(&mut self, other: &Self) {
+        #[cfg(test)]
+        self.merges.inc();
         for (total, value) in [
             (&mut self.input, other.input),
             (&mut self.output, other.output),
@@ -135,6 +140,40 @@ impl Usage {
     }
 }
 
+/// Pure per-instance test counter (no globals or thread-locals; decision 0071 ruling 1)
+/// ignored by equality and serialization.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(super) struct TestCounter(std::cell::Cell<usize>);
+
+#[cfg(test)]
+impl TestCounter {
+    pub(super) fn inc(&self) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    pub(super) fn get(&self) -> usize {
+        self.0.get()
+    }
+}
+
+#[cfg(test)]
+impl Clone for TestCounter {
+    fn clone(&self) -> Self {
+        Self(std::cell::Cell::new(self.0.get()))
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for TestCounter {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+impl Eq for TestCounter {}
+
 /// A cost, the same by its bits alone: a result reporting -0.0 where an
 /// effect's records priced nothing replaces the 0.0 it equals as a float,
 /// so the row that keeps it is not the row it was.
@@ -149,7 +188,8 @@ impl PartialEq for Cost {
 }
 
 /// Per-model token and cost breakdown reported on a finishing checkpoint or result.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(not(test), derive(Clone))]
 pub(crate) struct ModelUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<u64>,
@@ -163,6 +203,25 @@ pub(crate) struct ModelUsage {
     pub(crate) reasoning_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cost_usd: Option<Cost>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) clones: TestCounter,
+}
+
+#[cfg(test)]
+impl Clone for ModelUsage {
+    fn clone(&self) -> Self {
+        self.clones.inc();
+        Self {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            reasoning_output_tokens: self.reasoning_output_tokens,
+            cost_usd: self.cost_usd,
+            clones: TestCounter::default(),
+        }
+    }
 }
 
 impl ModelUsage {
@@ -217,6 +276,8 @@ fn read_model_usage(record: &Value) -> BTreeMap<String, ModelUsage> {
                 .and_then(Value::as_f64)
                 .filter(|c| *c >= 0.0)
                 .map(Cost),
+            #[cfg(test)]
+            clones: TestCounter::default(),
         };
         if !usage.is_empty() {
             out.insert(model.clone(), usage);

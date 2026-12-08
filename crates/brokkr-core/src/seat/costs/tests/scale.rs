@@ -307,7 +307,16 @@ fn finish_with_model(att: &str, output: u64, model: &str, cost: f64) -> EventEnv
         json!({
             "step": "claude-code-session-finished",
             "output_tokens": output,
-            "model_usage": {model: {"output_tokens": output, "cost_usd": cost}}
+            "model_usage": {
+                model: {
+                    "input_tokens": output * 11,
+                    "output_tokens": output,
+                    "cache_read_tokens": output * 7,
+                    "cache_write_tokens": output * 5,
+                    "reasoning_output_tokens": output * 3,
+                    "cost_usd": cost
+                }
+            }
         }),
     )
 }
@@ -378,12 +387,66 @@ fn lagged_checkpoints_keep_model_bucket_visits_linear_and_bit_exact() {
         evs.push(att_start(&format!("att-{i}")));
         evs.push(finish_with_model(&format!("att-{}", i - 2), 3, "m-a", 0.1));
     }
-    let (att, _, v) = fold_and_check(&numbered(evs));
+    let (att, acct, v) = fold_and_check(&numbered(evs));
     assert_eq!(v["output_tokens"], 498 * 3);
+    let mu = &acct.model_usage["m-a"];
+    assert_eq!(mu.input_tokens, Some(498 * 3 * 11));
+    assert_eq!(mu.output_tokens, Some(498 * 3));
+    assert_eq!(mu.cache_read_tokens, Some(498 * 3 * 7));
+    assert_eq!(mu.cache_write_tokens, Some(498 * 3 * 5));
+    assert_eq!(mu.reasoning_output_tokens, Some(498 * 3 * 3));
     assert!(
         att.model_bucket_visits() < 5_000,
         "expected O(N) model bucket visits for lagged checkpoints, got {}",
         att.model_bucket_visits()
+    );
+    assert!(
+        att.model_entry_writes() > 0 && att.model_entry_writes() < 5_000,
+        "expected O(N) model entry writes for lagged checkpoints, got {}",
+        att.model_entry_writes()
+    );
+}
+
+/// 500 lagged attempts each reporting a distinct model avoid `O(N*K)` full-map
+/// clones and retained snapshots while keeping all 5 per-model token counters
+/// and `cost_usd` bit-exact against the independent reference fold.
+#[test]
+fn distinct_models_lagged_checkpoints_avoid_quadratic_clones() {
+    let mut evs = vec![implement_req(), att_start("att-0"), att_start("att-1")];
+    for i in 2..500usize {
+        let model = format!("m-{:03}", i - 2);
+        evs.push(att_start(&format!("att-{i}")));
+        evs.push(finish_with_model(&format!("att-{}", i - 2), 3, &model, 0.1));
+    }
+    let (att, acct, _) = fold_and_check(&numbered(evs));
+    assert_eq!(acct.model_usage.len(), 498);
+    for key in ["m-000", "m-497"] {
+        let mu = &acct.model_usage[key];
+        assert_eq!(mu.input_tokens, Some(33));
+        assert_eq!(mu.output_tokens, Some(3));
+        assert_eq!(mu.cache_read_tokens, Some(21));
+        assert_eq!(mu.cache_write_tokens, Some(15));
+        assert_eq!(mu.reasoning_output_tokens, Some(9));
+    }
+    assert!(
+        att.model_bucket_visits() < 5_000,
+        "expected O(N) model bucket visits for distinct models, got {}",
+        att.model_bucket_visits()
+    );
+    assert!(
+        att.model_entry_writes() > 0 && att.model_entry_writes() < 5_000,
+        "expected O(N) model entry writes without full-map clones, got {}",
+        att.model_entry_writes()
+    );
+    assert!(
+        att.frozen_model_undo_len() <= 500,
+        "expected O(N) retained undo entries, got {}",
+        att.frozen_model_undo_len()
+    );
+    let clones = att.frozen_model_clones(&acct);
+    assert!(
+        (497..5_000).contains(&clones),
+        "expected O(N) ModelUsage clones without full-map snapshots, got {clones}"
     );
 }
 
@@ -462,8 +525,19 @@ fn wide_single_opening_keeps_member_tree_updates_m_log_m() {
     let (att, _, v) = fold_and_check(&numbered(evs));
     assert_eq!(v["input_tokens"], 250 * 10);
     assert!(
-        att.member_tree_updates() < 10_000,
-        "expected O(M log M) member tree updates for wide opening, got {}",
+        att.member_tree_updates() >= 500 && att.member_tree_updates() < 10_000,
+        "expected non-zero O(M log M) member tree updates for wide opening, got {}",
         att.member_tree_updates()
+    );
+    assert_eq!(
+        att.member_effective_evals(),
+        750,
+        "expected 1 effective_usage evaluation per member update (250 turns + 500 finishes), got {}",
+        att.member_effective_evals()
+    );
+    assert!(
+        att.bucket_summary_merges() >= 500 && att.bucket_summary_merges() < 12_000,
+        "expected O(M log M) summary merges for wide opening, got {}",
+        att.bucket_summary_merges()
     );
 }

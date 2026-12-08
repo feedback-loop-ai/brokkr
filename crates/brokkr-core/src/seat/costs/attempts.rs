@@ -5,17 +5,21 @@
 //! every point mutation updates in `O(log M + log N)` and `sync` reads the
 //! combined usage in `O(1)` regardless of how many distinct attempts,
 //! legacy-usage openings, or finishing members exist. Per-model `model_usage`
-//! stays folded in strict insertion order over finalized buckets using a
-//! rollbackable prefix snapshot stack (`frozen_models`) so floating-point
-//! `cost_usd` summation order is preserved, lagged updates roll back only to the
-//! mutated bucket, identical replays do not roll back at all, and
+//! stays folded in strict insertion order over finalized buckets using an
+//! incremental `frozen_models` map backed by a per-entry rollback undo log
+//! (`frozen_model_undo`) so floating-point `cost_usd` summation order is
+//! preserved, lagged updates roll back only the mutated buckets without cloning
+//! the cumulative map, identical replays do not roll back at all, and
 //! `clear_member_finishing` never resets the model prefix.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{merge_model_usage, read_model_usage, EffectAccounting, ModelUsage, Usage};
+#[cfg(test)]
+use super::TestCounter;
+use super::{read_model_usage, EffectAccounting, ModelUsage, Usage};
 use crate::envelope::EventEnvelope;
 use crate::seat::meter::{
     is_finishing_step, is_session_started, is_settling_finishing_step, is_turn_step,
@@ -77,10 +81,14 @@ pub(super) struct MemberAttempt {
     pub(super) model_usage: BTreeMap<String, ModelUsage>,
     pub(super) seen_turns: bool,
     pub(super) seen_cost: bool,
+    #[cfg(test)]
+    effective_evals: TestCounter,
 }
 
 impl MemberAttempt {
     fn effective_usage(&self) -> Usage {
+        #[cfg(test)]
+        self.effective_evals.inc();
         if !self.turns_usage.has_any() {
             return self.finishing_usage.clone();
         }
@@ -269,10 +277,10 @@ pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
     index: BTreeMap<AttemptKey, usize>,
     usage_tree: UsageTree,
-    frozen_models: Vec<(usize, BTreeMap<String, ModelUsage>)>,
+    frozen_models: BTreeMap<String, ModelUsage>,
+    frozen_model_undo: Vec<(usize, String, Option<ModelUsage>)>,
     frozen_models_len: usize,
     active_model_keys: BTreeSet<String>,
-    models_dirty: bool,
     models_need_sync: bool,
     openings: OpeningTracker,
     finishing_sites: BTreeMap<FinishingOwner, BTreeSet<FinishingSite>>,
@@ -282,6 +290,10 @@ pub(crate) struct AttemptState {
     frozen_model_resets: usize,
     #[cfg(test)]
     model_bucket_visits: usize,
+    #[cfg(test)]
+    model_entry_writes: usize,
+    #[cfg(test)]
+    bucket_summary_merges: usize,
 }
 
 impl AttemptState {
@@ -397,17 +409,36 @@ impl AttemptState {
         let summary = self.buckets[idx]
             .1
             .set_member_usage(member_key, member_usage);
+        #[cfg(test)]
+        {
+            self.bucket_summary_merges += summary.usage.merges.get();
+        }
         self.usage_tree.set(idx, summary);
     }
 
     pub(super) fn note_models_mutated(&mut self, idx: usize) {
         self.models_need_sync = true;
         if idx < self.frozen_models_len {
-            while self.frozen_models.last().is_some_and(|(b, _)| *b >= idx) {
-                self.frozen_models.pop();
+            while let Some((bucket_idx, model, previous)) = self.frozen_model_undo.pop() {
+                if bucket_idx < idx {
+                    self.frozen_model_undo.push((bucket_idx, model, previous));
+                    break;
+                }
+                self.active_model_keys.insert(model.clone());
+                match previous {
+                    Some(usage) => {
+                        self.frozen_models.insert(model, usage);
+                    }
+                    None => {
+                        self.frozen_models.remove(&model);
+                    }
+                }
+                #[cfg(test)]
+                {
+                    self.model_entry_writes += 1;
+                }
             }
             self.frozen_models_len = idx;
-            self.models_dirty = true;
             #[cfg(test)]
             {
                 self.frozen_model_resets += 1;
@@ -523,64 +554,78 @@ impl AttemptState {
         usage_changed || models_changed
     }
 
+    fn freeze_model_bucket(&mut self, idx: usize, accounting: &mut EffectAccounting) {
+        #[cfg(test)]
+        {
+            self.model_bucket_visits += 1;
+        }
+        for member in self.buckets[idx].1.members.values() {
+            for (model, mu) in &member.model_usage {
+                #[cfg(test)]
+                {
+                    self.model_entry_writes += 1;
+                }
+                let updated = match self.frozen_models.entry(model.clone()) {
+                    Entry::Occupied(mut occ) => {
+                        self.frozen_model_undo
+                            .push((idx, model.clone(), Some(occ.get().clone())));
+                        occ.get_mut().merge(mu);
+                        occ.get().clone()
+                    }
+                    Entry::Vacant(vac) => {
+                        self.frozen_model_undo.push((idx, model.clone(), None));
+                        vac.insert(mu.clone()).clone()
+                    }
+                };
+                accounting.model_usage.insert(model.clone(), updated);
+            }
+        }
+    }
+
     fn sync_models(&mut self, accounting: &mut EffectAccounting) {
         self.models_need_sync = false;
         let target = self.buckets.len().saturating_sub(1);
-        if self.models_dirty {
-            accounting.model_usage = self
-                .frozen_models
-                .last()
-                .map(|(_, m)| m.clone())
-                .unwrap_or_default();
-            self.active_model_keys.clear();
-            self.models_dirty = false;
-        } else {
-            let base = self.frozen_models.last().map(|(_, m)| m);
-            for key in std::mem::take(&mut self.active_model_keys) {
-                match base.and_then(|m| m.get(&key)) {
-                    Some(frozen) => {
-                        accounting.model_usage.insert(key, frozen.clone());
-                    }
-                    None => {
-                        accounting.model_usage.remove(&key);
-                    }
+        for key in std::mem::take(&mut self.active_model_keys) {
+            #[cfg(test)]
+            {
+                self.model_entry_writes += 1;
+            }
+            match self.frozen_models.get(&key) {
+                Some(frozen) => {
+                    accounting.model_usage.insert(key, frozen.clone());
+                }
+                None => {
+                    accounting.model_usage.remove(&key);
                 }
             }
         }
         while self.frozen_models_len < target {
             let idx = self.frozen_models_len;
-            let bucket = &self.buckets[idx].1;
-            #[cfg(test)]
-            {
-                self.model_bucket_visits += 1;
-            }
-            let mut has_models = false;
-            for member in bucket.members.values() {
-                if !member.model_usage.is_empty() {
-                    has_models = true;
-                    merge_model_usage(&mut accounting.model_usage, &member.model_usage);
-                }
-            }
-            if has_models {
-                self.frozen_models
-                    .push((idx, accounting.model_usage.clone()));
-            }
+            self.freeze_model_bucket(idx, accounting);
             self.frozen_models_len += 1;
         }
-        for (_, bucket) in &self.buckets[self.frozen_models_len..] {
-            #[cfg(test)]
-            {
-                self.model_bucket_visits += 1;
-            }
-            for member in bucket.members.values() {
-                for (model, mu) in &member.model_usage {
-                    self.active_model_keys.insert(model.clone());
-                    accounting
-                        .model_usage
-                        .entry(model.clone())
-                        .and_modify(|existing| existing.merge(mu))
-                        .or_insert_with(|| mu.clone());
+        for idx in self.frozen_models_len..self.buckets.len() {
+            self.fold_active_bucket(idx, accounting);
+        }
+    }
+
+    fn fold_active_bucket(&mut self, idx: usize, accounting: &mut EffectAccounting) {
+        #[cfg(test)]
+        {
+            self.model_bucket_visits += 1;
+        }
+        for member in self.buckets[idx].1.members.values() {
+            for (model, mu) in &member.model_usage {
+                self.active_model_keys.insert(model.clone());
+                #[cfg(test)]
+                {
+                    self.model_entry_writes += 1;
                 }
+                accounting
+                    .model_usage
+                    .entry(model.clone())
+                    .and_modify(|existing| existing.merge(mu))
+                    .or_insert_with(|| mu.clone());
             }
         }
     }
@@ -628,5 +673,38 @@ impl AttemptState {
     #[cfg(test)]
     pub(super) fn model_bucket_visits(&self) -> usize {
         self.model_bucket_visits
+    }
+
+    #[cfg(test)]
+    pub(super) fn model_entry_writes(&self) -> usize {
+        self.model_entry_writes
+    }
+
+    #[cfg(test)]
+    pub(super) fn frozen_model_undo_len(&self) -> usize {
+        self.frozen_model_undo.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn member_effective_evals(&self) -> usize {
+        self.buckets
+            .iter()
+            .flat_map(|(_, bucket)| bucket.members.values())
+            .map(|member| member.effective_evals.get())
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn bucket_summary_merges(&self) -> usize {
+        self.bucket_summary_merges
+    }
+
+    #[cfg(test)]
+    pub(super) fn frozen_model_clones(&self, accounting: &EffectAccounting) -> usize {
+        self.frozen_models
+            .values()
+            .chain(accounting.model_usage.values())
+            .map(|mu| mu.clones.get())
+            .sum()
     }
 }

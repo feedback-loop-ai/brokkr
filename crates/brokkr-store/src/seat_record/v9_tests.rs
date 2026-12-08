@@ -817,9 +817,10 @@ fn sqlite_append_fence_handles_late_run_started_and_batch_appends() {
 }
 
 /// When a run has no `run/started` event yet, `chain::fence` judges incoming
-/// records against the intersection of `runs.manifest` and `V1` — identically
-/// to `export_ndjson` (`version_of_events`) and `ports::validate_seat_records`
-/// — so a post-v1 record cannot be sealed at append only to poison export.
+/// records against the intersection of `runs.manifest` and `V1` — matching
+/// `ports::validate_seat_records` and never looser than `export_ndjson`
+/// (`version_of_events`, which uses `V1` alone) — so a post-v1 record cannot
+/// be sealed at append only to poison export.
 #[test]
 fn sqlite_append_fence_absent_run_started_matches_export_and_ports() {
     use crate::ports::{EventLog, SqlitePorts};
@@ -893,9 +894,65 @@ fn sqlite_append_fence_absent_run_started_matches_export_and_ports() {
 /// `payload.attempt_id` to `""` exactly like `serde_json::Value::as_str().unwrap_or_default()`
 /// in `marked_members` and `export_ndjson`, refusing float-encoded settled
 /// results under v9 regardless of how empty/non-string `attempt_id` is encoded.
+fn with_optional_attempt(mut base: Value, attempt: &Option<Value>) -> Value {
+    if let Some(val) = attempt {
+        base["attempt_id"] = val.clone();
+    }
+    base
+}
+
+fn seed_settled_v9_run(store: &mut crate::Store, run_id: &str, marker_attempt: &Option<Value>) {
+    use brokkr_core::envelope::EventType;
+
+    let marker = json!({
+        "effect_id": "fx",
+        "checkpoint": {
+            "step": "panel-member-finished",
+            "member": "a",
+            "outcome": "succeeded",
+            "model": "m",
+            "authored": "engine"
+        }
+    });
+    store
+        .create_run(run_id, "feat", "self", &json!({"engine": "0.16.0"}))
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::RunStarted,
+            json!({"feature": "feat", "manifest": {"engine": "0.17.0"}}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::EffectCheckpointed,
+            with_optional_attempt(marker, marker_attempt),
+            None,
+            None,
+        )
+        .unwrap();
+}
+
+fn assert_settled_v9_refusal(label: &str, site: &str, err: crate::StoreError) {
+    assert!(
+        matches!(
+            err,
+            crate::StoreError::SeatRecord(ref e)
+                if e.seq == 3
+                    && e.path == "/settled_members/a/output_tokens"
+                    && e.contract == CONTRACT_V9
+                    && e.settled_member.as_deref().map(String::as_str) == Some("a")
+        ),
+        "{label} ({site}): {err:?}"
+    );
+}
+
 #[test]
 fn sqlite_append_fence_settled_members_matches_empty_and_non_string_attempt_id() {
-    use crate::StoreError;
     use brokkr_core::envelope::EventType;
 
     let cases: [(&str, Option<Value>, Option<Value>); 5] = [
@@ -905,24 +962,6 @@ fn sqlite_append_fence_settled_members_matches_empty_and_non_string_attempt_id()
         ("empty-both", Some(json!("")), Some(json!(""))),
         ("absent-vs-empty", None, Some(json!(""))),
     ];
-    let with_attempt = |mut base: Value, attempt: &Option<Value>| -> Value {
-        if let Some(val) = attempt {
-            base["attempt_id"] = val.clone();
-        }
-        base
-    };
-    let marker_body = || {
-        json!({
-            "effect_id": "fx",
-            "checkpoint": {
-                "step": "panel-member-finished",
-                "member": "a",
-                "outcome": "succeeded",
-                "model": "m",
-                "authored": "engine"
-            }
-        })
-    };
     let failed_body = |tokens: Value| {
         json!({
             "effect_id": "fx",
@@ -937,53 +976,39 @@ fn sqlite_append_fence_settled_members_matches_empty_and_non_string_attempt_id()
     for (label, marker_attempt, failed_attempt) in cases {
         let (_dir, mut store) = crate::tests::store();
         let run_id = format!("settled-{label}");
-        store
-            .create_run(&run_id, "feat", "self", &json!({"engine": "0.16.0"}))
-            .unwrap();
-        store
-            .append_next(
-                &run_id,
-                EventType::RunStarted,
-                json!({"feature": "feat", "manifest": {"engine": "0.17.0"}}),
-                None,
-                None,
-            )
-            .unwrap();
-        store
-            .append_next(
-                &run_id,
-                EventType::EffectCheckpointed,
-                with_attempt(marker_body(), &marker_attempt),
-                None,
-                None,
-            )
-            .unwrap();
+        seed_settled_v9_run(&mut store, &run_id, &marker_attempt);
+        let float_payload = with_optional_attempt(failed_body(json!(5.0)), &failed_attempt);
         let bad_err = store
             .append_next(
                 &run_id,
                 EventType::EffectFailed,
-                with_attempt(failed_body(json!(5.0)), &failed_attempt),
+                float_payload.clone(),
                 None,
                 None,
             )
             .unwrap_err();
-        assert!(
-            matches!(
-                bad_err,
-                StoreError::SeatRecord(ref e)
-                    if e.seq == 3
-                        && e.path == "/settled_members/a/output_tokens"
-                        && e.contract == CONTRACT_V9
-                        && e.settled_member.as_deref().map(String::as_str) == Some("a")
-            ),
-            "{label}: {bad_err:?}"
+        assert_settled_v9_refusal(label, "append", bad_err);
+
+        // Plant the same float record unfenced into a twin run and confirm
+        // `export_ndjson` refuses it identically under v9.
+        let (_export_dir, mut export_store) = crate::tests::store();
+        let export_run_id = format!("settled-export-{label}");
+        seed_settled_v9_run(&mut export_store, &export_run_id, &marker_attempt);
+        crate::tests::plant_unfenced(
+            &mut export_store,
+            &export_run_id,
+            EventType::EffectFailed,
+            float_payload,
         );
+        let export_err = export_store.export_ndjson(&export_run_id).unwrap_err();
+        assert_settled_v9_refusal(label, "export", export_err);
+
         // Integer count lands and exports cleanly, confirming append and export agree.
         store
             .append_next(
                 &run_id,
                 EventType::EffectFailed,
-                with_attempt(failed_body(json!(5)), &failed_attempt),
+                with_optional_attempt(failed_body(json!(5)), &failed_attempt),
                 None,
                 None,
             )

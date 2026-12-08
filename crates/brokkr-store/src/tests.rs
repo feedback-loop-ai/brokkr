@@ -521,8 +521,7 @@ fn append_refuses_a_nonconforming_seat_record_and_writes_nothing() {
 /// first `run/started` event's manifest engine. With `run/started` naming
 /// `0.8.0` (v3), a `runs.manifest` naming an older engine, none, a non-string,
 /// or not JSON at all reads as v1, which admits strictly less. Of two `engine`
-/// keys the fence reads the one serde reads, the last, so fence and export
-/// cannot read one run two ways.
+/// keys the fence reads the last one, matching `Store::manifest` (serde).
 #[test]
 fn the_append_fence_reads_the_engine_its_runs_manifest_names() {
     let (_dir, mut store) = store();
