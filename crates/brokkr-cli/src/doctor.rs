@@ -21,7 +21,7 @@ use brokkr_runtime::{resolve_agent, Adapters, Availability, Library};
 use crate::boundary;
 use crate::render::Safe;
 use paths::Paths;
-use version::{invocation_version, tool_probed, tool_version, Probe};
+use version::{invocation_version, tool_probed, tool_version, Probe, VersionAnswer};
 
 mod capabilities;
 mod floors;
@@ -196,7 +196,7 @@ struct Observed {
     /// declared `adapter.binary`; for DSH it is what the adapter's own
     /// seam selected, which is the whole of the 8.8(c) correction.
     binary: String,
-    version: Option<String>,
+    version: Option<VersionAnswer>,
     warning: bool,
     suffix: String,
     /// Why no executable was selected, when selection itself failed:
@@ -205,6 +205,13 @@ struct Observed {
     /// `PATH` rather than as a binary nobody looked for (security hold
     /// 2026-09-20, S1). `None` for every probe that had an executable.
     cause: Option<String>,
+}
+
+#[cfg(test)]
+impl Observed {
+    fn display_version(&self) -> Option<&str> {
+        self.version.as_ref().map(|answer| answer.display.as_str())
+    }
 }
 
 /// How doctor reads the DSH provider line: one seam resolution, the
@@ -246,7 +253,7 @@ fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
 /// `dsh_provider_line` over an injected version probe and the real seams.
 fn dsh_provider_line_probing(
     adapter: &Adapter,
-    probe: fn(&DshInvocation) -> Option<String>,
+    probe: fn(&DshInvocation) -> Option<VersionAnswer>,
 ) -> Observed {
     dsh_provider_line_with(adapter, probe, DshSeams::selected, |prepared| {
         dsh_composite_prepared(prepared)
@@ -261,7 +268,7 @@ fn dsh_provider_line_probing(
 /// real seams.
 fn dsh_provider_line_with(
     adapter: &Adapter,
-    probe: impl Fn(&DshInvocation) -> Option<String>,
+    probe: impl Fn(&DshInvocation) -> Option<VersionAnswer>,
     selected: impl FnOnce() -> Result<DshSelection, DshUnselected>,
     composite: impl FnOnce(&DshPrepared) -> Result<(String, String), String>,
 ) -> Observed {
@@ -810,7 +817,7 @@ fn report_realm_dialects(
 fn no_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
     Observed {
         binary: adapter.binary.clone(),
-        version: probe(&adapter.binary).version(),
+        version: probe(&adapter.binary).probed.answer(),
         warning: false,
         suffix: String::new(),
         cause: None,

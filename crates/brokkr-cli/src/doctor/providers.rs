@@ -5,9 +5,12 @@
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
-use super::version::{Ended, Probe, Probed, VERSION_BOUND};
+use super::version::{Ended, Probe, Probed, VersionAnswer, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
+
+mod version_check;
+use version_check::{check_measured_versions, has_measured_versions, VersionRow};
 
 /// Probe one provider and report its line: its version where the probe
 /// answered, why it was not probed where selection refused, what its
@@ -27,16 +30,7 @@ pub(super) fn probe_provider(
     let (observed, seen) = match adapter.provider.as_str() {
         "dsh" => (composite(adapter, probe), None),
         _ => {
-            let seen = probe(&adapter.binary);
-            let observed = Observed {
-                binary: adapter.binary.clone(),
-                // Only an answer with a line is a version here, so a
-                // binary that printed none is reported as such.
-                version: seen.probed.clone().answer(),
-                warning: false,
-                suffix: String::new(),
-                cause: None,
-            };
+            let (observed, seen) = observe_binary(adapter, probe);
             (observed, Some(seen))
         }
     };
@@ -51,15 +45,7 @@ pub(super) fn probe_provider(
     match (&observed.version, found) {
         (Some(version), _) => {
             availability.record(&adapter.provider, Presence::Available);
-            let detail = match observed.suffix.is_empty() {
-                true => format!("{version} · {serves}"),
-                false => format!("{version} · {serves} · {}", observed.suffix),
-            };
-            if observed.warning {
-                report.warn(&adapter.provider, detail);
-            } else {
-                report.ok(&adapter.provider, detail);
-            }
+            emit_answered(report, adapter, version, &serves, &observed);
         }
         // Selected, and deliberately NOT probed: the refusal that
         // stopped the probe rides in the suffix. It is not a missing
@@ -91,6 +77,65 @@ pub(super) fn probe_provider(
         (None, None) => {
             availability.record(&adapter.provider, Presence::Unavailable);
             report_not_found(report, adapter, observed, &serves);
+        }
+    }
+}
+
+/// Probe a non-dsh provider binary. A provider whose adapter declares no
+/// measured shapes keeps its pre-#1240 classification byte for byte: a blank
+/// first line stays [`Probed::Silent`].
+fn observe_binary(adapter: &Adapter, probe: fn(&str) -> Probe) -> (Observed, Probe) {
+    let mut seen = probe(&adapter.binary);
+    if !has_measured_versions(adapter)
+        && matches!(&seen.probed, Probed::Answered(answer) if answer.display.is_empty())
+    {
+        seen.probed = Probed::Silent;
+    }
+    let observed = Observed {
+        binary: adapter.binary.clone(),
+        version: seen.probed.clone().answer(),
+        warning: false,
+        suffix: String::new(),
+        cause: None,
+    };
+    (observed, seen)
+}
+
+/// Format the pre-version-clause body of an answered provider row:
+/// `[<shown> · ]<serves>[ · <suffix>]`. When the first line is blank, fall back
+/// to the parsed token; when neither exists, omit the empty display slot so no
+/// row prints a leading ` · `.
+fn row_base(version: &VersionAnswer, serves: &str, suffix: &str) -> String {
+    let shown = match version.display.is_empty() {
+        false => Some(version.display.as_str()),
+        true => version.token.as_deref(),
+    };
+    let head = match shown {
+        Some(shown) => format!("{shown} · {serves}"),
+        None => serves.to_string(),
+    };
+    match suffix.is_empty() {
+        true => head,
+        false => format!("{head} · {suffix}"),
+    }
+}
+
+/// Emit one answered provider row, comparing its observed version token
+/// against any `measured_on.version` shapes the adapter declares (#1240).
+fn emit_answered(
+    report: &mut Report,
+    adapter: &Adapter,
+    version: &VersionAnswer,
+    serves: &str,
+    observed: &Observed,
+) {
+    let base = row_base(version, serves, &observed.suffix);
+    match check_measured_versions(adapter, version.token.as_deref()) {
+        VersionRow::Unchanged if observed.warning => report.warn(&adapter.provider, base),
+        VersionRow::Unchanged => report.ok(&adapter.provider, base),
+        VersionRow::Warn(clause) => report.warn(&adapter.provider, format!("{base} · {clause}")),
+        VersionRow::Missing(clause) => {
+            report.missing(&adapter.provider, format!("{base} · {clause}"))
         }
     }
 }
@@ -208,3 +253,5 @@ fn report_not_found(report: &mut Report, adapter: &Adapter, observed: Observed, 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) mod version_tests;
