@@ -21,7 +21,7 @@ use crate::drivers::tests::helpers::{executable, launch_ctx, resume_input, strin
 use crate::drivers::{run_held_on, DriverError, HarnessDriver, LaunchContext, SeatArgv};
 use std::collections::BTreeMap;
 
-use crate::hands::HandsSpec;
+use crate::hands::{HandsBoundary, HandsSpec, ServeOptions};
 use crate::native_controls::{
     AllowIntent, Application, Expected, HandsIntent, Identity, LaunchRecord, LocalExpectation,
     NativeExpectation, Origin, SandboxIntent, SealedAssessment, SealedBoundary, SealedDialect,
@@ -93,7 +93,14 @@ pub(crate) fn seal_claude_boxed_launch(
         sealed: &reach,
         spec: &spec,
     };
-    let expanded_hands = transport.expand(&fragment).expect("hands fragment expands");
+    let hands_boundary = match boundary {
+        SealedBoundary::Container => HandsBoundary::Container,
+        _ => HandsBoundary::Namespace,
+    };
+    let options = ServeOptions::for_container(hands_boundary, None);
+    let expanded_hands = transport
+        .expand_beside_with(&fragment, &[], options)
+        .expect("hands fragment expands");
     let extra = [prefix.to_vec(), expanded_hands.clone()].concat();
     let mut sealed = seal_claude_engine_input(input.clone(), "claude", prefix, pins.clone());
     sealed["native_controls"]["hands"] = json!(expanded_hands.len());

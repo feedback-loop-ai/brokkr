@@ -40,7 +40,7 @@ fn assert_declined(bin: &str, extra: &[String], input: &Value, refusal: &str, la
     );
 }
 
-fn with_harness_boundary(mut input: Value, with_spec: bool) -> Value {
+fn with_sealed_boundary(mut input: Value, boundary: SealedBoundary, with_spec: bool) -> Value {
     let mut serving = crate::native_controls::SealedServing::decode(Some(
         &input[crate::native_controls::SERVING_INPUTS],
     ))
@@ -48,7 +48,7 @@ fn with_harness_boundary(mut input: Value, with_spec: bool) -> Value {
     if with_spec {
         serving.spec = Some(crate::hands::HandsSpec::default());
     }
-    serving.dialect.stands = Some(SealedBoundary::Harness);
+    serving.dialect.stands = Some(boundary);
     input[crate::native_controls::SERVING_INPUTS] = serving.value();
     input
 }
@@ -147,6 +147,26 @@ fn every_listed_claude_standing_rejoins_its_paired_shape_and_probes_version_cold
             Some(&["--resume".to_string(), SESSION.to_string()][..]),
             "{boundary}/{hands}"
         );
+        if boxed.is_some() {
+            let mcp_json = warm
+                .command
+                .windows(2)
+                .find(|w| w[0] == "--mcp-config")
+                .map(|w| &w[1])
+                .expect("boxed launch carries --mcp-config");
+            let doc: Value = serde_json::from_str(mcp_json).expect("valid MCP JSON");
+            let args = doc["mcpServers"]["brokkr"]["args"]
+                .as_array()
+                .expect("brokkr server args");
+            let has_container_flag = args
+                .windows(2)
+                .any(|w| w == [json!("--boundary"), json!("container")]);
+            assert_eq!(
+                has_container_flag,
+                standing == ClaudeRejoinStanding::BoxedContainer,
+                "{boundary}/{hands}: --boundary container must match BoxedContainer"
+            );
+        }
     }
 }
 
@@ -488,7 +508,7 @@ fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
             Vec::new(),
             &[(shape, SealedAssessment::Measured)],
         );
-        with_harness_boundary(sealed, with_spec)
+        with_sealed_boundary(sealed, SealedBoundary::Harness, with_spec)
     };
 
     let harness_work_site = seal(work_site_raw.clone(), CLAUDE_WORK_SITE_SHAPE, false);
@@ -543,5 +563,39 @@ fn non_boxing_harness_boundary_classifies_unboxed_and_never_rejoins_boxed() {
     assert!(
         matches!(err, DriverError::ServingCheck(_)),
         "expected ServingCheck for unrequired hands spec, got {err:?}"
+    );
+}
+
+#[test]
+fn boxed_container_launch_with_namespace_hands_refuses_at_serving_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let prefix = strings(&["--permission-mode", "acceptEdits"]);
+    let (ns_extra, input) = seal_claude_boxed_launch(
+        standing_input(ClaudeRejoinStanding::BoxedContainer),
+        "/work/repo",
+        SealedBoundary::Namespace,
+        &prefix,
+        Vec::new(),
+        &[(CLAUDE_SHAPE, SealedAssessment::Measured)],
+    );
+    let input = with_sealed_boundary(input, SealedBoundary::Container, false);
+    let err = plan_via_driver(
+        ClaudeDriver::plain(),
+        AdapterKind::Claude,
+        &bin,
+        &ns_extra,
+        Some(SESSION),
+        &input,
+    )
+    .err()
+    .expect("namespace-expanded hands under container boundary must fail closed");
+    let DriverError::ServingCheck(msg) = err else {
+        panic!("expected ServingCheck for namespace hands under container boundary, got {err:?}");
+    };
+    assert_eq!(
+        msg,
+        "refusing to invoke the agent CLI: provider 'claude' final MCP configuration is not \
+         the engine's sealed server set"
     );
 }
