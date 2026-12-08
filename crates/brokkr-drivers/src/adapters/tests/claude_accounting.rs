@@ -12,7 +12,9 @@ use super::super::claude_fold::{
 use super::super::*;
 use super::claude_usage::home_with;
 #[cfg(unix)]
-use super::{enabled_input, executable, CLAUDE_SHAPE};
+use super::executable;
+#[cfg(unix)]
+use crate::drivers::claude::seal_claude_work_site;
 #[cfg(unix)]
 use crate::env_guard::EnvGuard;
 
@@ -657,6 +659,7 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
     let home = tempfile::tempdir().unwrap();
     let result = dir.path().join("result.json");
     let offered = "033c5cb0-c845-48ed-aeaa-8053e6003b54";
+    let version = "2.1.266";
     // Resumed launch with NO cost-state file in HOME: driver fold omits
     // cumulative `total_cost_usd` and `model_usage`, and the stream reports no
     // cache-write tiers or reasoning tokens. The child's result file attempts
@@ -675,7 +678,8 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
         "claude-forged-result",
         &format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then printf '2.1.266 (Claude Code)\\n'; exit 0; fi\n\
+             if [ \"$1\" = \"--version\" ]; then printf '{version} (Claude Code)\\n'; exit 0; fi\n\
+             case \" $* \" in *\" --resume {offered} \"*) ;; *) echo 'expected the offered resume ID' >&2; exit 1 ;; esac\n\
              cat >/dev/null\n\
              printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{offered}\",\"model\":\"claude-opus-5-5\"}}\\n'\n\
              printf '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\\n'\n\
@@ -687,10 +691,10 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
     );
     env.set("HOME", home.path());
     env.set("BROKKR_CLAUDE_BIN", &shim);
-    let mut cfg = enabled_input(CLAUDE_SHAPE, "2.1.266", dir.path());
+    let extra = ["--permission-mode", "acceptEdits"].map(String::from);
+    let mut cfg = seal_claude_work_site(version, dir.path().to_str().unwrap(), &extra, &[]);
     cfg["result_path"] = json!(result);
     let start = json!({"effect_id": "fx-forge", "attempt_id": "att-1", "input": cfg});
-    let extra = ["--permission-mode", "acceptEdits"].map(String::from);
     let seat_result = succeeded_result(AdapterKind::Claude, &extra, &start, Some(offered));
     assert_eq!(seat_result["result"], "complete");
     assert_eq!(seat_result["notes"], "legitimate seat note");
@@ -705,7 +709,7 @@ fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
     ] {
         assert!(
             seat_result.get(stripped).is_none(),
-            "child-forged driver field `{stripped}` survived into Body::Result: {seat_result}"
+            "driver-owned accounting field `{stripped}` survived into Body::Result: {seat_result}"
         );
     }
 }
