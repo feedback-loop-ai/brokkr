@@ -194,7 +194,8 @@ ruling 3).
 | `seat-record/v5` | `contracts/seat-record.v5.schema.json` | journal | 0056, enacted, pending acceptance | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.11 | 0.19 (decision 0143) |
 | `seat-record/v6` | `contracts/seat-record.v6.schema.json` | journal | 0065 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.13 | 0.19 (decision 0143) |
 | `seat-record/v7` | `contracts/seat-record.v7.schema.json` | journal | 0109 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.19 (decision 0143) |
-| `seat-record/v8` | `contracts/seat-record.v8.schema.json` | journal | 0075 | drivers | dispatch brokkr_store::SeatRecordVersion | current | | |
+| `seat-record/v8` | `contracts/seat-record.v8.schema.json` | journal | 0075 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.16 | 0.19 |
+| `seat-record/v9` | `contracts/seat-record.v9.schema.json` | journal | 0035 (2026-12-05 addendum) | drivers | dispatch brokkr_store::SeatRecordVersion | current | | |
 | `forge.realms/v1` | `contracts/realms.v1.schema.json` | input | 0023 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
 | `forge.realms/v2` | `contracts/realms.v2.schema.json` | input | 0026 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
 | `forge.realms/v3` | `contracts/realms.v3.schema.json` | input | 0041 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
@@ -238,6 +239,18 @@ ruling 3).
 | `effect-usage/v1` | `contracts/effect-usage.v1.schema.json` | journal | 0112 | engine crates/brokkr-runtime/src/engine/usage.rs | load brokkr_view::recipe_usage | current | | |
 | `brokkr.evidence-archive/v1` | `contracts/evidence-archive.v1.schema.json` | input | 0105 | operator | load brokkr_runtime::engine::evidence::read_archive | current | | decision |
 | `work-order/v1` | `contracts/work-order.v1.schema.json` | input | 0116 | engine crates/brokkr-core/src/work_order.rs | load brokkr_core::work_order::Header::read | current | | decision |
+
+Tagged `v0.17.0` and `v0.18.0` both wrote `seat-record/v8` records. Under
+the operator's `2026-12-06` ruling, the engine-line dispatch table lists
+`0.16` as `seat-record/v8`'s last whole writer line (`Last written: 0.16`),
+keeps its reader through `0.19`, and dispatches `0.17`+ to `seat-record/v9`.
+Integer-encoded `v8` records from the tagged built-in drivers remain valid.
+Strict `u64` decoding on `0.17`+ refuses JSON float-encoded integer counts,
+such as `output_tokens: 5.0` from a custom `exec` script. Pre-`0.17` lines
+use non-strict `v1..v8`.
+Its cache-write tier, per-model `model_usage`, and strict `u64` decoding rules
+are recorded in [Decision 0035](../decisions/0035-effort-is-part-of-the-hire.md)'s
+`2026-12-05` addendum (`Addendum status: accepted (operator, 2026-12-06)`).
 
 Journal backups write `brokkr.journal-backup.v2`. Its closed inventory
 adds `schemas.orders`, the work-order schema recorded in the snapshot or

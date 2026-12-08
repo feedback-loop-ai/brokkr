@@ -202,7 +202,7 @@ fn the_version_is_the_one_the_runs_engine_wrote() {
     // argument, so a release-candidate of 1.0.0 reads v8.
     assert_eq!(
         SeatRecordVersion::of_engine("1.0.0-rc.1"),
-        SeatRecordVersion::V8
+        SeatRecordVersion::V9
     );
     assert_eq!(
         SeatRecordVersion::of_engine("0.10.0"),

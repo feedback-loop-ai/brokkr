@@ -51,6 +51,7 @@ pub(crate) mod qoder;
 mod reaper_tests;
 pub(crate) mod refusal;
 use refusal::masked_refusal;
+mod result_record;
 pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
@@ -164,26 +165,6 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 /// does not exist (`not applicable`).
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
-
-const USAGE_FIELDS: [&str; 5] = [
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "reasoning_output_tokens",
-];
-
-const RESULT_RECORD_FIELDS: [&str; 9] = [
-    "num_turns",
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "reasoning_output_tokens",
-    "total_cost_usd",
-    "session_id",
-    "transcript",
-];
 
 /// What an adapter of `kind` honours of the protocol's OPTIONAL vocabulary.
 ///
@@ -4573,11 +4554,7 @@ fn run_seat_with(
     if let Some(result) = seat_result.as_object_mut() {
         result.insert("model".into(), Value::String(served_model));
         result.insert("effort".into(), Value::String(applied_effort));
-        for key in RESULT_RECORD_FIELDS {
-            if let Some(value) = result_record.get(key) {
-                result.insert(key.into(), value.clone());
-            }
-        }
+        result_record::apply(kind, result, &result_record);
     }
     send(Body::Result {
         refusal: None,

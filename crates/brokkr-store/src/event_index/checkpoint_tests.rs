@@ -73,13 +73,13 @@ fn finishing_after(first: &EventEnvelope, event_id: &str, at: &str) -> EventEnve
 
 /// `seq`'s session on `store`'s run `r`.
 fn session(store: &Store, seq: u64) -> Value {
-    kept(store, "r", seq)[9].clone()
+    kept(store, "r", seq)[11].clone()
 }
 
 /// The journal before its next open: `seq`'s session, the run left behind
 /// on purpose, and the doctor naming no disagreement.
 fn before_open(store: &mut Store, seq: u64, session: Value) {
-    assert_eq!(kept(store, "r", seq)[9], session);
+    assert_eq!(kept(store, "r", seq)[11], session);
     assert_eq!(disagreements(store), Vec::<String>::new());
     lags(store, &["r"]);
 }
@@ -145,7 +145,7 @@ fn retired_checkpoint_triggers() -> String {
 /// as its fold with no disagreement.
 fn reopened(store: Store, seq: u64, session: Value) -> Store {
     let store = refolded(store);
-    assert_eq!(kept(&store, "r", seq)[9], session);
+    assert_eq!(kept(&store, "r", seq)[11], session);
     assert_eq!(every_run_reads_as_its_fold(&store), Vec::<String>::new());
     assert_eq!(disagreements(&store), Vec::<String>::new());
     store
@@ -364,6 +364,8 @@ fn each_append_keeps_the_checkpoint_its_record_states() {
             Value::Integer(3),
             Value::Integer(2),
             Value::Null,
+            Value::Null,
+            Value::Null,
             Value::Integer(0),
             Value::Integer(1),
             Value::Integer(0),
@@ -376,8 +378,10 @@ fn each_append_keeps_the_checkpoint_its_record_states() {
     let bare = checkpointed_row(&mut store, json!({"step": "tool-use"}));
     assert_eq!(bare[2..4], [Value::Null, Value::Integer(0)]);
     assert_eq!(
-        bare[4..11],
+        bare[4..13],
         [
+            Value::Null,
+            Value::Null,
             Value::Null,
             Value::Null,
             Value::Null,
@@ -517,23 +521,22 @@ fn a_fixture_checkpoint_keeps_the_facts_its_record_states() {
     let (_dir, mut store) = store();
     crate::test_support::planted_fixtures(&store);
     store.checkpoint_behind_with(|_| {}).unwrap();
+    let mut expected = vec![
+        Value::Integer(1_788_127_917_000),
+        text("intake"),
+        Value::Real(0.8165567999999999),
+        Value::Integer(1),
+    ];
+    expected.extend(std::iter::repeat_n(Value::Null, 7));
+    expected.extend([
+        Value::Integer(1),
+        Value::Integer(0),
+        Value::Integer(0),
+        Value::Integer(1),
+    ]);
     assert_eq!(
         kept(&store, "tui-graph-the-selection-box-gets-80f98deb", 25),
-        [
-            Value::Integer(1_788_127_917_000),
-            text("intake"),
-            Value::Real(0.8165567999999999),
-            Value::Integer(1),
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Integer(1),
-            Value::Integer(0),
-            Value::Integer(0),
-            Value::Integer(1),
-        ]
+        expected
     );
 }
 
@@ -545,8 +548,8 @@ fn a_site_s_second_session_record_flips_the_first_to_zero() {
     let (_dir, mut store) = store();
     let first = one_checkpoint(&mut store, json!({"step": "claude-session-finished"}));
     let second = append_checkpoint(&mut store, json!({"step": "claude-session-finished"}));
-    assert_eq!(kept(&store, "r", first.seq)[9], Value::Integer(0));
-    assert_eq!(kept(&store, "r", second.seq)[9], Value::Integer(1));
+    assert_eq!(kept(&store, "r", first.seq)[11], Value::Integer(0));
+    assert_eq!(kept(&store, "r", second.seq)[11], Value::Integer(1));
     // Another site's finishing record leaves this site's last one alone.
     let other = append(
         &mut store,
@@ -555,8 +558,8 @@ fn a_site_s_second_session_record_flips_the_first_to_zero() {
         json!({"effect_id": "fx", "attempt_id": "b", "checkpoint": {"member": "m",
             "step": "claude-session-finished"}}),
     );
-    assert_eq!(kept(&store, "r", second.seq)[9], Value::Integer(1));
-    assert_eq!(kept(&store, "r", other.seq)[9], Value::Integer(1));
+    assert_eq!(kept(&store, "r", second.seq)[11], Value::Integer(1));
+    assert_eq!(kept(&store, "r", other.seq)[11], Value::Integer(1));
     assert_eq!(every_run_reads_as_its_fold(&store), Vec::<String>::new());
 }
 
@@ -750,7 +753,7 @@ fn an_older_writer_s_second_session_record_moves_the_first_flag() {
     let second = finishing_after(&first, "r-older", "2026-01-01T00:00:09Z");
     plant_envelope(&store.conn, &second).unwrap();
     assert_eq!(session(&store, first.seq), Value::Integer(1));
-    assert_eq!(kept(&store, "r", second.seq)[12], Value::Null);
+    assert_eq!(kept(&store, "r", second.seq)[14], Value::Null);
     assert_eq!(stamped(&store, "r", first.seq), Value::Null);
     assert_eq!(stamped(&store, "r", second.seq), Value::Null);
     before_open(&mut store, second.seq, Value::Null);
@@ -807,7 +810,7 @@ fn a_writer_from_before_the_stamp_leaves_the_site_behind() {
 fn a_checkpoint_with_no_attempt_is_stamped_without_a_site() {
     let (_dir, mut store) = store();
     let event = one_attemptless(&mut store);
-    assert_eq!(kept(&store, "r", event.seq)[9], Value::Null);
+    assert_eq!(kept(&store, "r", event.seq)[11], Value::Null);
     assert_eq!(
         stamped(&store, "r", event.seq),
         Value::Integer(event.seq as i64)
@@ -835,7 +838,7 @@ fn a_checkpoint_with_no_attempt_is_stamped_without_a_site() {
 #[test]
 fn the_session_and_row_sends_search_their_indexes() {
     let (_dir, store) = store();
-    let bound = rusqlite::params_from_iter(std::iter::repeat_n(Value::Null, 16));
+    let bound = rusqlite::params_from_iter(std::iter::repeat_n(Value::Null, COLUMNS.len() + 3));
     assert_eq!(
         crate::test_support::plan(&store, &WRITE, bound).unwrap(),
         ["SEARCH event_index USING PRIMARY KEY (run_id=? AND seq=?)"]
@@ -1080,8 +1083,8 @@ fn restoring_the_checkpoint_trigger_sends_the_facts_it_missed_behind() {
     // An older writer appends with the trigger gone: neither row is sent
     // behind, and the open's repair finds the trigger missing.
     plant_envelope(&store.conn, &second).unwrap();
-    assert_eq!(kept(&store, "r", first.seq)[9], Value::Integer(1));
-    assert_eq!(kept(&store, "r", second.seq)[12], Value::Null);
+    assert_eq!(kept(&store, "r", first.seq)[11], Value::Integer(1));
+    assert_eq!(kept(&store, "r", second.seq)[14], Value::Null);
     lags(&mut store, &["r"]);
     let store = refolded(store);
     assert_eq!(every_run_reads_as_its_fold(&store), Vec::<String>::new());
@@ -1155,7 +1158,7 @@ fn an_append_with_no_carried_account_keeps_its_facts_and_moves_the_session() {
             }),
         ),
     );
-    assert_eq!(kept(&store, "r", first.seq)[9], Value::Integer(0));
+    assert_eq!(kept(&store, "r", first.seq)[11], Value::Integer(0));
     assert_eq!(
         kept(&store, "r", second.seq),
         [
@@ -1164,6 +1167,8 @@ fn an_append_with_no_carried_account_keeps_its_facts_and_moves_the_session() {
             Value::Real(0.5),
             Value::Integer(1),
             Value::Integer(10),
+            Value::Null,
+            Value::Null,
             Value::Null,
             Value::Null,
             Value::Null,
@@ -1462,7 +1467,7 @@ fn an_oversized_legacy_checkpoint_does_not_block_the_journal() {
     drop(store);
     let store = Store::open(&path).unwrap();
     assert!(!backfilled(&store.conn).unwrap());
-    assert_eq!(kept(&store, "healthy", healthy.seq)[12], Value::Integer(1));
+    assert_eq!(kept(&store, "healthy", healthy.seq)[14], Value::Integer(1));
 }
 
 /// A run a peer moves while the checkpoint backfill reads it is left for
@@ -1502,7 +1507,7 @@ fn a_backfill_whose_head_moved_stays_unfinished() {
         })
         .unwrap();
     let store = unfinished_then_backfilled(store, moved);
-    assert_eq!(kept(&store, "r", first.seq)[12], Value::Integer(1));
+    assert_eq!(kept(&store, "r", first.seq)[14], Value::Integer(1));
     assert_eq!(every_run_reads_as_its_fold(&store), Vec::<String>::new());
 }
 
@@ -1624,10 +1629,10 @@ fn a_run_that_does_not_load_keeps_its_checkpoints_for_the_doctor() {
         ),
         "{refused:?}"
     );
-    assert_eq!(kept(&store, "broken", 3)[12], Value::Null);
+    assert_eq!(kept(&store, "broken", 3)[14], Value::Null);
     store.checkpoint_behind_with(|_| {}).unwrap();
     assert!(!backfilled(&store.conn).unwrap());
-    assert_eq!(kept(&store, "broken", 3)[12], Value::Null);
+    assert_eq!(kept(&store, "broken", 3)[14], Value::Null);
 }
 
 /// A checkpoint write the journal refuses fails the checkpoint backfill by
@@ -1653,11 +1658,11 @@ fn a_refused_checkpoint_backfill_errors() {
         "sqlite: the index refuses the backfill"
     );
     assert!(!backfilled(&store.conn).unwrap());
-    assert_eq!(kept(&store, "r", 3)[12], Value::Null);
+    assert_eq!(kept(&store, "r", 3)[14], Value::Null);
     store.conn.execute_batch("DROP TRIGGER refusing").unwrap();
     store.checkpoint_behind_with(|_| {}).unwrap();
     assert!(backfilled(&store.conn).unwrap());
-    assert_eq!(kept(&store, "r", 3)[12], Value::Integer(1));
+    assert_eq!(kept(&store, "r", 3)[14], Value::Integer(1));
 }
 
 /// A checkpoint row's `repeat` flag, as its writer wrote it.

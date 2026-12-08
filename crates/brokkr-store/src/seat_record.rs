@@ -42,6 +42,7 @@ const SCHEMA_V5: &str = include_str!("seat-record.v5.schema.json");
 const SCHEMA_V6: &str = include_str!("seat-record.v6.schema.json");
 const SCHEMA_V7: &str = include_str!("seat-record.v7.schema.json");
 const SCHEMA_V8: &str = include_str!("seat-record.v8.schema.json");
+const SCHEMA_V9: &str = include_str!("seat-record.v9.schema.json");
 
 const CONTRACT_V1: &str = "contracts/seat-record.v1.schema.json";
 const CONTRACT_V2: &str = "contracts/seat-record.v2.schema.json";
@@ -51,6 +52,7 @@ const CONTRACT_V5: &str = "contracts/seat-record.v5.schema.json";
 const CONTRACT_V6: &str = "contracts/seat-record.v6.schema.json";
 const CONTRACT_V7: &str = "contracts/seat-record.v7.schema.json";
 const CONTRACT_V8: &str = "contracts/seat-record.v8.schema.json";
+const CONTRACT_V9: &str = "contracts/seat-record.v9.schema.json";
 
 /// The engine line in which seat-record v2 landed. A run whose
 /// `run/started` manifest names an older engine is read under v1.
@@ -140,6 +142,19 @@ const V7_ENGINE: (u64, u64, u64) = (0, 14, 0);
 /// engine string selects v7: the newest contract in a line wins.
 const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 
+/// The engine line in which seat-record v9 landed: cache-write tier
+/// breakdown (`cache_write_5m_tokens`, `cache_write_1h_tokens`) and bounded
+/// per-model `model_usage`. Drawn at the 0.17 line on the same argument as
+/// `V5_ENGINE` and `V7_ENGINE`: `engine` carries no position within a line,
+/// and the tagged 0.17.0 engine wrote v8 records. Built-in 0.17.0 drivers
+/// serialize Rust `u64` integers and validate under v9, while strict `u64`
+/// count decoding on 0.17+ deliberately refuses hypothetical tagged 0.17.0
+/// custom `exec`-script float-encoded counts such as `output_tokens: 5.0`
+/// (per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
+/// addendum); engines before 0.17 dispatch to non-strict v1..v8 and refuse
+/// v9-only fields.
+const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
+
 /// Which seat-record contract a record is judged against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeatRecordVersion {
@@ -151,6 +166,7 @@ pub enum SeatRecordVersion {
     V6,
     V7,
     V8,
+    V9,
 }
 
 impl SeatRecordVersion {
@@ -171,6 +187,7 @@ impl SeatRecordVersion {
         // draws v6's (decision 0109 ruling 1). v7 is v2's case again: v8
         // shares its line (see `V8_ENGINE`), so dispatch never chooses v7.
         match semver_triple(engine) {
+            Some(version) if version >= V9_ENGINE => SeatRecordVersion::V9,
             Some(version) if version >= V8_ENGINE => SeatRecordVersion::V8,
             Some(version) if version >= V6_ENGINE => SeatRecordVersion::V6,
             Some(version) if version >= V5_ENGINE => SeatRecordVersion::V5,
@@ -183,19 +200,33 @@ impl SeatRecordVersion {
     /// The contract a run writes under, from the `engine` its manifest
     /// names. The append fence and the export and verify sweeps all ask
     /// this, so they cannot read one run two ways. A manifest that names
-    /// no engine is read under v1: the older contract is the safe
-    /// reading, because it admits strictly less.
+    /// no engine is read under v1: the older contract refuses fields newer
+    /// contracts added (while `v9` additionally tightens count decoding on
+    /// `0.17`+ records by refusing JSON float-encoded integers like `5.0`).
     pub(crate) fn of_manifest(engine: Option<&str>) -> SeatRecordVersion {
         engine.map_or(SeatRecordVersion::V1, SeatRecordVersion::of_engine)
     }
 
-    /// The stricter (older) of two seat-record contract versions.
-    pub(crate) fn stricter(self, other: Self) -> Self {
+    /// The older of two seat-record contract versions, capping admitted
+    /// fields at the older contract (while `v9` additionally tightens
+    /// integer count decoding on `0.17`+ records over `v1..v8`).
+    fn stricter(self, other: Self) -> Self {
         if (self as u8) <= (other as u8) {
             self
         } else {
             other
         }
+    }
+
+    /// Every distinct contract version in the intersection of `self` and
+    /// `other` (`older` first, then `newer` when they differ), so both
+    /// [`crate::chain::fence`] and [`crate::ports::validate_seat_records`]
+    /// enforce older-contract additive refusals first and then any
+    /// non-monotonic newer rules (such as v9 strict-integer count decoding).
+    pub(crate) fn intersection(self, other: Self) -> impl Iterator<Item = SeatRecordVersion> {
+        let older = self.stricter(other);
+        let newer = (self != other).then_some(if older == self { other } else { self });
+        std::iter::once(older).chain(newer)
     }
 
     /// The published file this version validates against, named in the
@@ -210,6 +241,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => CONTRACT_V6,
             SeatRecordVersion::V7 => CONTRACT_V7,
             SeatRecordVersion::V8 => CONTRACT_V8,
+            SeatRecordVersion::V9 => CONTRACT_V9,
         }
     }
 
@@ -223,6 +255,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => SCHEMA_V6,
             SeatRecordVersion::V7 => SCHEMA_V7,
             SeatRecordVersion::V8 => SCHEMA_V8,
+            SeatRecordVersion::V9 => SCHEMA_V9,
         }
     }
 
@@ -237,7 +270,24 @@ impl SeatRecordVersion {
             | SeatRecordVersion::V4
             | SeatRecordVersion::V5
             | SeatRecordVersion::V6 => false,
-            SeatRecordVersion::V7 | SeatRecordVersion::V8 => true,
+            SeatRecordVersion::V7 | SeatRecordVersion::V8 | SeatRecordVersion::V9 => true,
+        }
+    }
+
+    /// Whether this version enforces v9 accounting invariants (cache-write
+    /// tiers, per-model `model_usage`, and strict `u64` integer decoding on
+    /// accounting count fields).
+    pub(crate) fn carries_v9_accounting(self) -> bool {
+        match self {
+            SeatRecordVersion::V1
+            | SeatRecordVersion::V2
+            | SeatRecordVersion::V3
+            | SeatRecordVersion::V4
+            | SeatRecordVersion::V5
+            | SeatRecordVersion::V6
+            | SeatRecordVersion::V7
+            | SeatRecordVersion::V8 => false,
+            SeatRecordVersion::V9 => true,
         }
     }
 
@@ -254,6 +304,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => &VALIDATOR_V6,
             SeatRecordVersion::V7 => &VALIDATOR_V7,
             SeatRecordVersion::V8 => &VALIDATOR_V8,
+            SeatRecordVersion::V9 => &VALIDATOR_V9,
         }
     }
 }
@@ -297,6 +348,7 @@ static VALIDATOR_V5: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V6: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V7: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V8: OnceLock<jsonschema::Validator> = OnceLock::new();
+static VALIDATOR_V9: OnceLock<jsonschema::Validator> = OnceLock::new();
 
 #[cfg(test)]
 mod tests;
@@ -304,3 +356,5 @@ mod tests;
 mod v7_tests;
 #[cfg(test)]
 mod v8_tests;
+#[cfg(test)]
+mod v9_tests;

@@ -120,7 +120,11 @@ fn exec_event_selects(db: &MockDb, norm: &str, params: &[Option<String>]) -> Opt
         let rows = db
             .events
             .iter()
-            .filter(|((r, _), _)| r == run_id)
+            .filter(|((r, seq), (etype, _, _, _, _))| {
+                r == run_id
+                    && (!norm.contains("event_type IN (")
+                        || matches_candidate_type(db, norm, run_id, *seq, etype))
+            })
             .map(|((_, seq), (_, hash, _, _, env))| {
                 vec![Some(seq.to_string()), Some(hash.clone()), Some(env.clone())]
             })
@@ -149,6 +153,16 @@ fn select_run_event_envelopes(
     Ok((rows, "SELECT".into()))
 }
 
+fn matches_candidate_type(db: &MockDb, norm: &str, run_id: &str, seq: i64, etype: &str) -> bool {
+    match jsonb_event_type(db, run_id, seq) {
+        None => norm.contains("envelope IS NULL"),
+        Some(jtype) => {
+            jtype.is_some_and(|t| norm.contains(&format!("'{t}'")))
+                || norm.contains(&format!("'{etype}'"))
+        }
+    }
+}
+
 fn exec_event_canonical_probes(
     db: &MockDb,
     norm: &str,
@@ -159,13 +173,7 @@ fn exec_event_canonical_probes(
     ) {
         let run_id = pstr(params, 0);
         return Some(select_run_event_envelopes(db, run_id, true, |seq, etype| {
-            match jsonb_event_type(db, run_id, seq) {
-                None => true,
-                Some(jtype) => {
-                    jtype.is_some_and(|t| norm.contains(&format!("'{t}'")))
-                        || norm.contains(&format!("'{etype}'"))
-                }
-            }
+            matches_candidate_type(db, norm, run_id, seq, etype)
         }));
     }
     if norm == "SELECT envelope_json FROM brokkr_events WHERE run_id = $1 AND seq = 1" {
