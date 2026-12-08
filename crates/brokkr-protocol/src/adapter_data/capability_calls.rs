@@ -22,6 +22,7 @@ pub const OBSERVATION_KEY: &str = "observation";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
+    Agy,
     Claude,
     Codex,
     Dsh,
@@ -52,9 +53,9 @@ pub enum Tool {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     pub format: Format,
-    /// The harness's own id for the call: Claude's `toolu_*`, Codex's
-    /// `item_N`, dsh's `callId`. `None` (encoded `null`) when the event
-    /// carries none.
+    /// The harness's own id for the call: agy's `<conversation_id>:<step_index>`,
+    /// Claude's `toolu_*`, Codex's `item_N`, dsh's `callId`. `None` (encoded
+    /// `null`) when the event carries none.
     pub call: Option<String>,
     pub tool: Tool,
 }

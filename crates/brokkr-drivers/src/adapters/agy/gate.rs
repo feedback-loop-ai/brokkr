@@ -42,7 +42,7 @@ const LISTED: [&str; 5] = [
 /// tool a boxed seat's gate lists (`box-engine-workspace-tool`): the
 /// engine HOME's document names one server, the box's hands, so it reaches
 /// no other, and the gate reads its name alone.
-const MCP_TOOL: &str = "call_mcp_tool";
+pub(super) const MCP_TOOL: &str = "call_mcp_tool";
 
 /// The abstract capability whose grant adds [`WEB_SEARCH_TOOL`] to the gate's
 /// list (#1269).
@@ -101,7 +101,7 @@ pub(super) fn web_search(controls: Option<&Controls>) -> Result<WebSearch, Launc
 /// the level-1 list where they are native, [`MCP_TOOL`] alone where they are
 /// boxed (`box-other-natives`), and [`WEB_SEARCH_TOOL`] appended when the
 /// capability plan holds `web-search` (#1269).
-fn listed(hands: Hands<'_>, web_search: WebSearch) -> Vec<&'static str> {
+pub(super) fn listed(hands: Hands<'_>, web_search: WebSearch) -> Vec<&'static str> {
     let mut names = match hands {
         Hands::Native => LISTED.to_vec(),
         Hands::Boxed(_, _) => vec![MCP_TOOL],
@@ -208,18 +208,14 @@ struct Hook {
 }
 
 /// The engine HOME's `hooks.json` for a launch run by `brokkr`: one
-/// `PreToolUse` hook on every tool, its command the gate mode handed the
-/// list of `hands` ([`listed`]). agy runs the command with a shell (the
-/// record), so every word of it is quoted for one. A `brokkr` whose path
-/// is not UTF-8 names no command.
-pub(super) fn hooks(
-    brokkr: &Path,
-    hands: Hands<'_>,
-    web_search: WebSearch,
-) -> Result<String, LaunchError> {
+/// `PreToolUse` hook on every tool, its command the gate mode handed
+/// `admitted` (computed once by [`listed`]). agy runs the command with a
+/// shell (the record), so every word of it is quoted for one. A `brokkr`
+/// whose path is not UTF-8 names no command.
+pub(super) fn hooks(brokkr: &Path, admitted: &[&str]) -> Result<String, LaunchError> {
     let program = brokkr.to_str().ok_or(LaunchError::Unnamed)?;
     let mut words = vec![program, "driver", "agy", "--", GATE];
-    words.extend(listed(hands, web_search));
+    words.extend_from_slice(admitted);
     let quoted: Vec<String> = words.into_iter().map(quoted).collect();
     let hook = Hook {
         kind: "command",

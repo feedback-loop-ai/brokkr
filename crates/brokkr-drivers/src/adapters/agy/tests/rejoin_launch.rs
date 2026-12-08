@@ -1614,7 +1614,7 @@ fn f7_cold_ignores_malformed_step_usage_and_rejoin_fails_unread() {
     let ok_res = r#"{"event":"result","result":{"status":"SUCCESS","response":"COLD_OK","usage":{"input_tokens":100,"output_tokens":5},"num_turns":1}}"#;
 
     let run = |mut hold: LaunchHold, step: &str, tag: &str| {
-        let mut fold = AgyFold::new(FLASH, &[]);
+        let mut fold = AgyFold::new(FLASH, &[], &[]);
         let mut meta = Map::new();
         let mut turns = 0usize;
         for line in [init.as_str(), step, ok_res] {

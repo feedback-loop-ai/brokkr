@@ -29,6 +29,7 @@ pub brokkr_protocol::adapter_data::DriverDispatch::Raw
 impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub enum brokkr_protocol::adapter_data::Format
+pub brokkr_protocol::adapter_data::Format::Agy
 pub brokkr_protocol::adapter_data::Format::Claude
 pub brokkr_protocol::adapter_data::Format::Codex
 pub brokkr_protocol::adapter_data::Format::Dsh

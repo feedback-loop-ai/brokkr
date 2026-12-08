@@ -66,6 +66,27 @@ pub(super) fn onto_codex_row(call: Observation, event: &Row<'_>, row: Value) -> 
     with_tool(call, row, Some(shown.chars().take(SHOWN_CHARS).collect()))
 }
 
+/// One agy `step_update` tool call: its whole tool name and its measured
+/// `(conversation_id, step_index)` pair, or `None` when either side is absent
+/// or not of the measured shape (CC1).
+pub(super) fn read_agy(
+    conversation_id: Option<&str>,
+    step_index: Option<u64>,
+    tool_name: &str,
+) -> Observation {
+    let call = conversation_id
+        .filter(|id| brokkr_core::seat::is_agy_uuid(id))
+        .zip(step_index)
+        .map(|(id, index)| format!("{id}:{index}"));
+    Observation {
+        format: Format::Agy,
+        call,
+        tool: Tool::Named {
+            name: tool_name.to_string(),
+        },
+    }
+}
+
 /// One dsh transcript `tool/call` event.
 pub(super) fn read_dsh(event: &Row<'_>) -> Observation {
     Observation {

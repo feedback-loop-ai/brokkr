@@ -266,19 +266,48 @@ fn replayed_session_history_is_no_new_use_and_a_restarted_codex_item_is_fresh() 
         };
         observed("web_search", serde_json::to_value(observation).unwrap())
     };
+    let agy = |call: Option<&str>| {
+        let observation = Observation {
+            format: Format::Agy,
+            call: call.map(str::to_string),
+            tool: Tool::Named {
+                name: "web_search".into(),
+            },
+        };
+        observed("web_search", serde_json::to_value(observation).unwrap())
+    };
+    let agy_pair = "748dd25c-0bb4-4139-8382-5ca1f2c1991c:2";
     let earlier = |call: &str| native_in("earlier", (SITE, INSTANCE), "codex", call);
     let mut plan = planned(SITE, INSTANCE);
     plan.context.history = resume::RootHistory {
         attempts: ["earlier".to_string()].into(),
-        calls: [earlier("toolu_01"), earlier("item_1")].into(),
+        calls: [earlier("toolu_01"), earlier("item_1"), earlier(agy_pair)].into(),
     };
-    let rows = [claude("toolu_01"), claude("toolu_02"), search()];
+    let rows = [
+        claude("toolu_01"),
+        claude("toolu_02"),
+        search(),
+        agy(Some(agy_pair)),
+    ];
     let at = ("codex", "astra");
     let (journaled, report) = served_at(searching("work"), at, &rows, Some(&plan));
     let new = attributed(&native(SITE, INSTANCE, "codex", "toolu_02"));
     let fresh = attributed(&native(SITE, INSTANCE, "codex", "item_1"));
-    assert_eq!(journaled, [row("web_search"), new, fresh]);
+    let agy_fresh = attributed(&native(SITE, INSTANCE, "codex", agy_pair));
+    assert_ne!(earlier(agy_pair), native(SITE, INSTANCE, "codex", agy_pair));
+    assert_eq!(journaled, [row("web_search"), new, fresh, agy_fresh]);
     assert_eq!(report.refused, None);
+
+    // Format::Agy with missing identifier (`call: None`) refuses attribution.
+    let (missing_rows, missing_report) =
+        served_at(searching("work"), at, &[agy(None)], Some(&plan));
+    assert!(missing_rows.is_empty(), "{missing_rows:?}");
+    assert_eq!(
+        missing_report.refused,
+        Some(AttemptOutcome::Failed {
+            error: "capability telemetry cannot be attributed".into(),
+        })
+    );
 }
 
 /// The DSH fallback denies search. The primary's holding cannot admit
