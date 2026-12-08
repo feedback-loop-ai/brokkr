@@ -632,6 +632,26 @@ fn declaration(support: &McpSupport) -> Declaration {
     (kind(carriage), shapes.collect())
 }
 
+const CLAUDE_RESUME_DOC: &str = "docs/evidence/adapters/claude-resume-2-1-336.md";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AxisKind {
+    Ambient,
+    NativeWrite,
+    StoreRead,
+    ProcessRead,
+}
+
+fn axis_text(axis: &McpAxis) -> Option<&str> {
+    match axis {
+        McpAxis::Measured { evidence: text }
+        | McpAxis::Unsupported { reason: text }
+        | McpAxis::Unmeasured(McpUnmeasured::Declared(text)) => Some(text.as_str()),
+        McpAxis::Unmeasured(McpUnmeasured::Absent | McpUnmeasured::Legacy)
+        | McpAxis::Inapplicable { .. } => None,
+    }
+}
+
 /// Every evidence or reason line a declaration writes.
 fn lines(support: &McpSupport) -> Vec<&str> {
     let McpSupport::Declared { carriage, shapes } = support else {
@@ -642,14 +662,83 @@ fn lines(support: &McpSupport) -> Vec<&str> {
         isolation.flat_map(|i| [&i.ambient, &i.native_write, &i.store_read, &i.process_read]);
     std::iter::once(carriage)
         .chain(axes)
-        .filter_map(|axis| match axis {
-            McpAxis::Measured { evidence: text }
-            | McpAxis::Unsupported { reason: text }
-            | McpAxis::Unmeasured(McpUnmeasured::Declared(text)) => Some(text.as_str()),
-            McpAxis::Unmeasured(McpUnmeasured::Absent | McpUnmeasured::Legacy)
-            | McpAxis::Inapplicable { .. } => None,
-        })
+        .filter_map(axis_text)
         .collect()
+}
+
+fn claude_resume_cell_tokens(
+    shape: &McpShape,
+    axis: AxisKind,
+) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    match (&shape.invocation, shape.hands) {
+        (McpInvocation::Resume(name), McpHands::Boxed) if name == "boxed-workspace" => {
+            let required: &[&str] = match axis {
+                AxisKind::Ambient => &[
+                    "c-box-01-cold/c-box-02-rejoin",
+                    "--strict-mcp-config",
+                    "c-pos-control",
+                ],
+                AxisKind::NativeWrite => &["c-box-01-cold/c-box-02-rejoin", "outside.txt"],
+                AxisKind::StoreRead => &["c-box-02-rejoin", "work_store", "lib_store"],
+                AxisKind::ProcessRead => &["c-box-02-rejoin", "canary_pid", "pid1 bwrap"],
+            };
+            Some((required, &["c-ws-", "unboxed work-site"]))
+        }
+        (McpInvocation::Resume(name), McpHands::NoHands) if name == "work-site" => {
+            let required: &[&str] = match axis {
+                AxisKind::Ambient => &[
+                    "c-ws-01-cold/c-ws-02-rejoin",
+                    "--strict-mcp-config",
+                    "c-pos-control",
+                ],
+                AxisKind::NativeWrite => &["unboxed work-site", "native Write"],
+                AxisKind::StoreRead => &["unboxed work-site", "native Read", "store confinement"],
+                AxisKind::ProcessRead => &["unboxed work-site", "process isolation", "/proc"],
+            };
+            Some((required, &["c-box-"]))
+        }
+        _ => None,
+    }
+}
+
+fn citation_ok(provider: &str, shape: Option<(&McpShape, AxisKind)>, text: &str) -> bool {
+    let resume_cell = shape
+        .filter(|_| provider == "claude")
+        .and_then(|(s, axis)| claude_resume_cell_tokens(s, axis));
+    match resume_cell {
+        Some((required, forbidden)) => {
+            text.contains(CLAUDE_RESUME_DOC)
+                && required.iter().all(|need| text.contains(need))
+                && forbidden.iter().all(|bad| !text.contains(bad))
+        }
+        None => (text.contains("U0 ") || text.contains("U0b")) && !text.contains(CLAUDE_RESUME_DOC),
+    }
+}
+
+fn uncited_lines<'a>(provider: &str, support: &'a McpSupport) -> Vec<(String, &'a str)> {
+    let McpSupport::Declared { carriage, shapes } = support else {
+        return Vec::new();
+    };
+    let mut bad = Vec::new();
+    if let Some(text) = axis_text(carriage).filter(|t| !citation_ok(provider, None, t)) {
+        bad.push(("carriage".into(), text));
+    }
+    for (shape, measurement) in shapes {
+        let i = &measurement.isolation;
+        for (kind, name, axis) in [
+            (AxisKind::Ambient, "ambient", &i.ambient),
+            (AxisKind::NativeWrite, "native_write", &i.native_write),
+            (AxisKind::StoreRead, "store_read", &i.store_read),
+            (AxisKind::ProcessRead, "process_read", &i.process_read),
+        ] {
+            if let Some(text) =
+                axis_text(axis).filter(|t| !citation_ok(provider, Some((shape, kind)), t))
+            {
+                bad.push((format!("{shape}.{name}"), text));
+            }
+        }
+    }
+    bad
 }
 
 /// The three shipped declarations, through the real loader.
@@ -723,16 +812,63 @@ fn the_shipped_declarations_pin_only_what_u0_and_u0b_observed() {
             ),
         ]
     );
-    for support in [&claude, &codex, &lanetally] {
-        let uncited: Vec<&str> = lines(support)
-            .into_iter()
-            .filter(|line| {
-                !line.contains("U0 ")
-                    && !line.contains("U0b")
-                    && !line.contains("docs/evidence/adapters/claude-resume-2-1-336.md")
-            })
-            .collect();
-        assert_eq!(uncited, Vec::<&str>::new(), "every line cites its cell");
+    for (provider, support) in [
+        ("claude", &claude),
+        ("codex", &codex),
+        ("lanetally", &lanetally),
+    ] {
+        assert_eq!(
+            uncited_lines(provider, support),
+            Vec::new(),
+            "{provider}: every line cites its own cell"
+        );
+    }
+}
+
+#[test]
+fn claude_resume_citations_bind_each_shape_and_axis_exclusively() {
+    let [claude, _, _] = shipped_support();
+    let McpSupport::Declared { shapes, .. } = &claude else {
+        panic!("claude declares shapes");
+    };
+    let cells: Vec<_> = [
+        shape(resume("boxed-workspace"), McpHands::Boxed),
+        shape(resume("work-site"), McpHands::NoHands),
+    ]
+    .into_iter()
+    .flat_map(|s| {
+        let i = &shapes[&s].isolation;
+        [
+            (s.clone(), AxisKind::Ambient, axis_text(&i.ambient).unwrap()),
+            (
+                s.clone(),
+                AxisKind::NativeWrite,
+                axis_text(&i.native_write).unwrap(),
+            ),
+            (
+                s.clone(),
+                AxisKind::StoreRead,
+                axis_text(&i.store_read).unwrap(),
+            ),
+            (
+                s,
+                AxisKind::ProcessRead,
+                axis_text(&i.process_read).unwrap(),
+            ),
+        ]
+    })
+    .collect();
+    for (src_shape, src_axis, text) in &cells {
+        assert!(!citation_ok("claude", None, text));
+        assert!(!citation_ok("codex", Some((src_shape, *src_axis)), text));
+        for (dst_shape, dst_axis, _) in &cells {
+            let same = dst_shape == src_shape && dst_axis == src_axis;
+            assert_eq!(
+                citation_ok("claude", Some((dst_shape, *dst_axis)), text),
+                same,
+                "copied {src_shape}.{src_axis:?} into {dst_shape}.{dst_axis:?}"
+            );
+        }
     }
 }
 

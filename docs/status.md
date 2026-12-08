@@ -124,8 +124,9 @@ launch proves it. A seat whose OFF is `unsupported` or `unmeasured` is
 refused (decision 0066 ruling 1). An `unmeasured` inventory switches
 nothing off and claims no denial for LaneTally or an `exec` command.
 Codex's OFF was measured on a cold `codex exec`. DSH's key-only web
-controls were measured on dsh 0.2.1-rc.2. Claude's evidence covers
-composition.
+controls were measured on dsh 0.2.1-rc.2. Claude's 2.1.336 Linux evidence
+covers live tool-catalog exclusion on cold and resumed seats; ON beside the
+hands tool and runtime tool-execution denial remain unmeasured.
 
 <!-- native-powers:start -->
 | Harness | Native power | Tools | Off, in every seat the realm does not grant it | On, where the realm grants it | Shipped dialect a realm grants it through | Restriction transport |
@@ -143,9 +144,9 @@ composition.
 
 <!-- native-notes:start -->
 - `claude` `web-fetch` restrictions: no native transport for a restriction on Claude Code's WebFetch has been established; a WebFetch(domain:…) permission pattern was not measured as a host allowlist
-- `claude` `web-fetch` evidence: adapter data and argv composition only; no live denial or enablement of WebFetch has been measured
+- `claude` `web-fetch` evidence: claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — WebFetch absent from system/init.tools on both unboxed work-site visits under --disallowedTools (c-ws-01-cold/c-ws-02-rejoin) and on both boxed boxed-workspace visits under --tools '' (c-box-01-cold/c-box-02-rejoin), while bare --resume control c-restrict-control (90cd0f72-0089-4820-83c1-e99e848a80ae) restored ["WebFetch","WebSearch"] and re-imposed --disallowedTools stripped both again; WebFetch ON beside the hands tool and runtime tool-execution denial remain unmeasured live
 - `claude` `web-search` restrictions: no native transport for a restriction on Claude Code's WebSearch has been established
-- `claude` `web-search` evidence: adapter data and argv composition only; no live denial or enablement of WebSearch has been measured
+- `claude` `web-search` evidence: claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — WebSearch absent from system/init.tools on both unboxed work-site visits under --disallowedTools (c-ws-01-cold/c-ws-02-rejoin) and on both boxed boxed-workspace visits under --tools '' (c-box-01-cold/c-box-02-rejoin), while bare --resume control c-restrict-control (90cd0f72-0089-4820-83c1-e99e848a80ae) restored ["WebFetch","WebSearch"] and re-imposed --disallowedTools stripped both again; WebSearch ON beside the hands tool and runtime tool-execution denial remain unmeasured live
 - `codex` `web-search` restrictions: no native transport for a restriction on codex's server-side search has been established; the measurement covers only the key's "disabled" value
 - `codex` `web-search` ON: codex-cli 0.154.0 cold `codex exec` has server-side web search ON with no flag: the default run of the 2026-09-21 controller measurement issued a web_search item and answered with a cited version. No explicit ON value is declared because none was measured.
 - `codex` `web-search` evidence: codex-cli 0.154.0, cold `codex exec` only: with `-c web_search="disabled"` the model answered NO SEARCH TOOL; without it the tool ran
@@ -173,7 +174,7 @@ web cell from the adapter and the agent library.
 <!-- harness-behaviour:start -->
 | Harness | Transcript | Turns and tokens | Cost in USD | Git commits in the seat | Secrets delivered | Web search and fetch |
 |---|---|---|---|---|---|---|
-| `claude` | The Claude Code session under `~/.claude/projects` | Turns and input, output, cache-read and cache-write tokens per turn; reasoning tokens only in the final result | Yes, as the harness reports it | Unsigned in the box, which sets `commit.gpgsign=false`. Unboxed, the seat's `git` reads the host's own configuration, signing included | Yes, through the environment, where the route meets the egress minimum. Never to a boxed seat, which compilation refuses | Off unless the realm grants it: each of `web-fetch`, `web-search` that a seat does not hold is denied by name in its command ([native powers](#native-powers)), which is composition, not a live measurement. An agent asks for one under `capabilities`, as `researcher` (`web-fetch` wants, `web-search` wants) does. An agent that lists no tools and declares no hands, as `fast-implementer`, `fast-reviewer`, `implementer`, `intake`, `muninn`, `node-implementer`, `node-reviewer`, `position-robustness`, `position-simplicity`, `reviewer`, `triage` do, runs unboxed with no tool list, so Claude Code's other default tools and the operator's MCP servers reach it ([#467](https://github.com/feedback-loop-ai/brokkr/issues/467)) |
+| `claude` | The Claude Code session under `~/.claude/projects` | Turns and input, output, cache-read and cache-write tokens per turn; reasoning tokens only in the final result | Yes, as the harness reports it | Unsigned in the box, which sets `commit.gpgsign=false`. Unboxed, the seat's `git` reads the host's own configuration, signing included | Yes, through the environment, where the route meets the egress minimum. Never to a boxed seat, which compilation refuses | Off unless the realm grants it: each of `web-fetch`, `web-search` that a seat does not hold is denied by name in its command ([native powers](#native-powers)); live tool-catalog exclusion is recorded for `web-fetch`, `web-search` ([notes on native powers](#notes-on-native-powers)). An agent asks for one under `capabilities`, as `researcher` (`web-fetch` wants, `web-search` wants) does. An agent that lists no tools and declares no hands, as `fast-implementer`, `fast-reviewer`, `implementer`, `intake`, `muninn`, `node-implementer`, `node-reviewer`, `position-robustness`, `position-simplicity`, `reviewer`, `triage` do, runs unboxed with no tool list, so Claude Code's other default tools and the operator's MCP servers reach it ([#467](https://github.com/feedback-loop-ai/brokkr/issues/467)) |
 | `codex` | The Codex thread under `$CODEX_HOME` or `~/.codex` | Turns and input, cached-input, output and reasoning tokens per turn; no cache-write figure | No: Codex reports none, and the field stays absent | As `claude` | No at the default minimum: the adapter is `uncontracted`, so compilation refuses a binding | Off unless the realm grants `web-search`: a seat that does not hold it is launched with `-c web_search="disabled"`, boxed or not. That switch was measured on codex-cli 0.154.0's cold `codex exec`; on a resumed session it is composed but unmeasured ([native powers](#native-powers)) |
 | `dsh` | The dsh session under the seat's own `sessions/brokkr/seat-*` root: `session.v4.jsonl` from a 0.2 core, which the reader also reads as `session.v4.jsonl.zstd`, and `session.v3.jsonl` from 0.1.5 ([decision 0086](decisions/0086-admit-dsh-session-version-four.md)) | Turns and input, output, cache-read and reasoning tokens, folded from the session file the driver tails; whether they arrive per turn on a live seat is unverified | No | The driver sets `commit.gpgsign=false` and the host's identity; commits from a dsh seat fail today | Seat `secrets` only on the `local` routes `spark` and `spark-glm` at the default minimum; route credentials declared in `adapters/dsh.json` are delivered from the run's kept store to `dsh` seats with Brokkr's sealed boxed hands alone, without the egress bar ([decision 0012](decisions/0012-sealed-secret-bindings.md)) | **Composed**: the staged patch switches native web fetch and search independently. Both are OFF without native holdings and both are granted to the `researcher` office on dsh. The shell can reach the web without a grant (decision 0126). |
 | `exec` | None | None; model and effort are recorded as `not applicable` | No | Unsigned: boxed or not, the driver sets `commit.gpgsign=false` | Yes, through the environment; `{{secret:NAME}}` in a command resolves to `$NAME`, never the value. Never to a boxed seat | No model. Its inventory is unmeasured, so nothing is claimed about what its command reaches |
@@ -234,8 +235,10 @@ seat at launch.
   ([#1000](https://github.com/feedback-loop-ai/brokkr/issues/1000)).
 - **Resume is live for five shapes.** Claude Code work seats rejoin on
   2.1.336 exactly on Linux under both `boxed-workspace` (`namespace`,
-  `hands: "boxed"`; macOS `seatbelt` and `container` remain unmeasured
-  and decline cold) and `work-site` (`not applicable`, `hands: "none"`;
+  `hands: "boxed"`; macOS `seatbelt` and `container` remain unmeasured,
+  are refused at the engine entry fence as unbuilt boundaries for boxed
+  runs, and are omitted from `boundaries` so offered roots reaching the
+  driver decline cold) and `work-site` (`not applicable`, `hands: "none"`;
   [evidence](evidence/adapters/claude-resume-2-1-336.md),
   [#226](https://github.com/feedback-loop-ai/brokkr/issues/226)).
   Codex's harness work seat rejoins its session on a retry, and, under

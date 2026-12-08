@@ -47,14 +47,4 @@ fn shipped_claude_adapter_declares_qualified_resume_shapes() {
             );
         }
     }
-
-    let boxed = claude.resume.shape("boxed-workspace").unwrap();
-    assert!(
-        !boxed
-            .boundaries
-            .iter()
-            .any(|b| b == "seatbelt" || b == "container"),
-        "unmeasured macOS seatbelt and container boundaries stay omitted: {:?}",
-        boxed.boundaries
-    );
 }

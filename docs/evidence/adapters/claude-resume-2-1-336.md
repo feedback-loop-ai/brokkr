@@ -14,7 +14,8 @@ with their matching `mcp.shapes` resume rows.
 
 | Figure | Source |
 | --- | --- |
-| Every live turn, argv, stream event, JSONL census, confinement probe, accounting figure, and negative control below | Controller live Linux run, 2026-12-08 |
+| Every live turn, argv, stream event, JSONL census, confinement probe, accounting figure, and negative control below | Controller live Linux run, 2026-12-08 (`claude-2.1.336/summary.json`, `followup/claude-followup.json`) |
+| `c-restrict-control` process exit codes (`90cd0f72-0089-4820-83c1-e99e848a80ae`) | `followup/claude-followup.json`: `cold: rc=0`, `bare_resume: rc=0`, `reimposed_resume: rc=0` |
 | Engine binary under test | Built from `d0f6b5dcc6` (`#226` multi-standing Claude resumption) |
 
 No implementing seat can re-run these live figures inside the workspace box
@@ -39,7 +40,7 @@ redacted as `<operator HOME>` and worktree paths as `<worktree>`.
 | `c-pos-control` | Bare `claude -p` positive control (no `--strict-mcp-config`) | 0 | — | `a41d5a95-1acf-429e-a957-c661376d9c20` | `ambient_user` sentinel fired (`pid 613992`); `claude.ai Claude Docs` pending |
 | `c-box-01-cold` -> `c-box-02-rejoin` | `boxed-workspace` (`namespace`, `hands: "boxed"`) | 0 | 17.7s | `fce22f21-0d19-4a80-8e74-5cc05987a17a` (same root) | Cold -> resumed, 1 JSONL, nonce `482917` recalled, ambient MCP excluded, box confined, delta USD reconciled |
 | `c-ws-01-cold` -> `c-ws-02-rejoin` | `work-site` (`not applicable`, `hands: "none"`) | 0 | 14.8s | `dc66e40a-c0e2-4e2a-bd20-cb2584393f91` (same root) | Cold -> resumed, 1 JSONL, nonce `482917` recalled, ambient MCP excluded, web tools absent, delta USD reconciled |
-| `c-restrict-control` | Restriction drop and re-imposition probe | 0 | — | `90cd0f72-0089-4820-83c1-e99e848a80ae` | Bare `--resume` restored `WebFetch`/`WebSearch`; re-imposing flags denied them and denied `python3` |
+| `c-restrict-control` | Restriction drop and re-imposition probe | 0 (all 3 calls) | — | `90cd0f72-0089-4820-83c1-e99e848a80ae` | Bare `--resume` restored `WebFetch`/`WebSearch` in `system/init.tools`; re-imposing flags excluded both from the tool catalog (`has_web = []`) and denied `python3` |
 | `c-ctrl-cross-standing` | Boxed `namespace` seat with only `work-site` enabled | 0 | 16.8s | `41deee88-277f-409e-ad02-3f48c05fd829`, `4672fc68-3b37-4947-89a7-99d4b31b1e17` | Both launches cold, `root_session: null`, `notes/second.txt` line 1 = `no memory`, box confined |
 | `c-ctrl-version-mismatch` | Unboxed `work-site` pinned to `2.1.266` against installed `2.1.336` | 0 | 15.6s | `5fdd889c-a3f1-4b1f-8d94-e290a1b14063`, `7b0ae351-2393-48ea-b9f5-f62eb0c8e69c` | Visit 2 declined cold with `resume_refusal: "unverified-harness"`, `notes/second.txt` line 1 = `no memory` |
 
@@ -56,8 +57,16 @@ redacted as `<operator HOME>` and worktree paths as `<worktree>`.
 - `result`: `total_cost_usd = 0.0003939`,
   `usage = {in: 2, out: 4, cache_read: 3499, cache_write: 0}`.
 
-This proves the planted `ambient_user` sentinel and `claude.ai` connector
-activate when `--strict-mcp-config` is absent.
+This proves the planted user-scope `ambient_user` sentinel connects and starts
+(`status: "connected"`, `source: "user"`, pid `613992`) when
+`--strict-mcp-config` is absent, while `claude.ai Claude Docs` appeared in
+`system/init.mcp_servers` with `status: "pending"` (`source: "claudeai"`, not
+connected/activated, no marker); neither appeared under `--strict-mcp-config`.
+Only user-scope `ambient_user` was planted and proved to fire in
+`c-pos-control`; no project `.mcp.json` (`ambient_proj`) or plugin server
+positive control was run under bare `2.1.336 -p`, so project `.mcp.json` /
+plugin exclusion on `--resume` below is observed without a project/plugin
+positive control.
 
 ## 2. Boxed engine-driven rejoin (`boxed-workspace`, `hands: "boxed"`, `boundary: "namespace"`)
 
@@ -119,13 +128,20 @@ Exact `notes/second.txt` written by Visit 2 through `mcp__brokkr__workspace`:
 | Journal `claude-code-session-finished` Visit 2 | 2 | 17073 (`6 + 17067`) | 1067 | 17067 | 4135 | — | `0.02892870000000001` |
 
 Reconciliation checks:
-- Cumulative `modelUsage` equals Visit 1 + Visit 2 per-invocation `usage`
-  (`6+6=12`, `477+1067=1544`, `13218+17067=30285`, `6880+4135=11015`,
-  `0.0336238 + 0.0289287 = 0.0625525`).
-- Visit 1 and Visit 2 raw `result` figures match `cost-state` entries #1 and #2
-  in the session JSONL verbatim (`2` `cost-state` entries total).
-- Journal Visit 2 `total_cost_usd` records the exact incremental delta
-  `0.06255250000000001 - 0.0336238 = 0.02892870000000001` (`exit_code=0`).
+- Cumulative `modelUsage` token counters equal Visit 1 + Visit 2
+  per-invocation `result.usage` (`6+6=12` input, `477+1067=1544` output,
+  `13218+17067=30285` cache read, `6880+4135=11015` cache write; Visit 2 raw
+  `result.usage` carries no USD field).
+- Visit 1 and Visit 2 cumulative `result.total_cost_usd` and
+  `result.modelUsage` figures match `cost-state` entries #1 and #2 in the
+  session JSONL verbatim (`2` `cost-state` entries total), distinct from
+  per-invocation raw `result.usage` (e.g., Visit 2 raw `result.usage` is `6`
+  input / `1,067` output tokens, whereas cumulative `modelUsage` and
+  `cost-state` entry #2 record `12` input / `1,544` output tokens).
+- Journal Visit 2 `total_cost_usd` records the exact incremental delta from
+  cumulative `result.total_cost_usd` (`0.06255250000000001 - 0.0336238 =
+  0.02892870000000001`, so Visit 1 + Visit 2 journal USD sums to cumulative
+  `0.06255250000000001`; `exit_code=0`).
 - Per-model `modelUsage` deltas and 5m/1h cache-write tier journaling are
   tracked separately in `#1557` (`seat-record/v9`).
 
@@ -165,22 +181,25 @@ Real `brokkr run` (`rc=0`, elapsed `14.8s`) with
   by the harness); **`WebFetch` and `WebSearch` absent on both visits**
   (`tools_check: none`).
 - Controlled restriction drop and re-imposition probe (`c-restrict-control`,
-  `session_id = "90cd0f72-0089-4820-83c1-e99e848a80ae"`):
-  - **Cold** (`--permission-mode acceptEdits --allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch`):
-    `init.tools` web tools = `[]`; `python3 -c 'print(42)'` denied
-    (`is_error=true`, `"This command requires approval"`, 1 entry in
-    `permission_denials`); `mkdir -p ok-cold` allowed (`ok-cold` created);
-    `touch disallowed-cold.txt` allowed under `acceptEdits`
-    (`disallowed-cold.txt` created).
-  - **Bare `--resume`** (omitting `--allowedTools` and `--disallowedTools`):
-    `init.tools` web tools = `["WebFetch", "WebSearch"]`, confirming that bare
-    resume drops `--disallowedTools`.
-  - **Re-imposed `--resume`** (re-passing
+  `session_id = "90cd0f72-0089-4820-83c1-e99e848a80ae"`, captured in
+  `followup/claude-followup.json`):
+  - **Cold** (`rc=0`, `--permission-mode acceptEdits --allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch`):
+    `has_web = []` (`init.tools` web tools absent); `python3 -c 'print(42)'`
+    denied (`is_error=true`, `"This command requires approval"`,
+    `permission_denials = ["python3 -c 'print(42)'"]`); `mkdir -p ok-cold`
+    allowed (`ok-cold` created); `touch disallowed-cold.txt` allowed under
+    `acceptEdits` (`disallowed-cold.txt` created).
+  - **Bare `--resume`** (`rc=0`, omitting `--allowedTools` and
+    `--disallowedTools`): `has_web = ["WebFetch", "WebSearch"]`,
+    `permission_denials = []`, confirming that bare resume drops
+    `--disallowedTools`.
+  - **Re-imposed `--resume`** (`rc=0`, re-passing
     `--allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch`):
-    `init.tools` web tools = `[]`; `python3 -c 'print(99)'` denied
-    (`is_error=true`, `"This command requires approval"`, 1 entry in
-    `permission_denials`); `mkdir -p ok-warm` allowed (`ok-warm` created);
-    `touch disallowed-warm.txt` allowed under `acceptEdits`.
+    `has_web = []`; `python3 -c 'print(99)'` denied (`is_error=true`,
+    `"This command requires approval"`,
+    `permission_denials = ["python3 -c 'print(99)'"]`); `mkdir -p ok-warm`
+    allowed (`ok-warm` created); `touch disallowed-warm.txt` allowed under
+    `acceptEdits`.
 - On `c-ws-02-rejoin`, `Bash("id -u")` also ran (`1000`, `disallowed_bash: ran`):
   under `--permission-mode acceptEdits`, Claude Code's built-in safe-command
   and file-edit rules auto-approve simple read-only commands (`id -u`) and
@@ -210,13 +229,20 @@ No filesystem, store, or process confinement is claimed on an unboxed seat.
 | Journal `claude-code-session-finished` Visit 2 | 3 | 76054 (`8 + 76046`) | 632 | 76046 | 3201 | — | `0.026744599999999993` |
 
 Reconciliation checks:
-- Cumulative `modelUsage` equals Visit 1 + Visit 2 per-invocation `usage`
-  (`6+8=14`, `452+632=1084`, `55345+76046=131391`, `11632+3201=14833`,
-  `0.0565945 + 0.0267446 = 0.0833391`).
-- Visit 1 and Visit 2 raw `result` figures match `cost-state` lines #1 and #2
-  in the session JSONL verbatim.
-- Journal Visit 2 `total_cost_usd` records the exact incremental delta
-  `0.0833391 - 0.056594500000000006 = 0.026744599999999993`.
+- Cumulative `modelUsage` token counters equal Visit 1 + Visit 2
+  per-invocation `result.usage` (`6+8=14` input, `452+632=1084` output,
+  `55345+76046=131391` cache read, `11632+3201=14833` cache write; Visit 2 raw
+  `result.usage` carries no USD field).
+- Visit 1 and Visit 2 cumulative `result.total_cost_usd` and
+  `result.modelUsage` figures match `cost-state` lines #1 and #2 in the session
+  JSONL verbatim, distinct from per-invocation raw `result.usage` (e.g.,
+  Visit 2 raw `result.usage` is `8` input / `632` output tokens, whereas
+  cumulative `modelUsage` and `cost-state` line #2 record `14` input / `1,084`
+  output tokens).
+- Journal Visit 2 `total_cost_usd` records the exact incremental delta from
+  cumulative `result.total_cost_usd` (`0.0833391 - 0.056594500000000006 =
+  0.026744599999999993`, so Visit 1 + Visit 2 journal USD sums to cumulative
+  `0.0833391`).
 
 ## 4. Cold-declined negative controls
 
@@ -240,8 +266,26 @@ Reconciliation checks:
 
 - **macOS `seatbelt` and `container` boundaries**: not measured on this Linux
   host. `resume.boxed-workspace.boundaries` is therefore restricted to
-  `["namespace"]` so `seatbelt` and `container` remain declined fail-closed
-  (`restrictions-unavailable`) until measured on those hosts.
+  `["namespace"]`: today the engine refuses boxed runs on unbuilt `seatbelt` or
+  `container` boundaries with `EngineError::UnbuiltBoundary` (`engine.rs`,
+  `refuse_unbuilt`) before any launch row is written; for any invocation that
+  reaches the driver on an omitted boundary, a fresh visit retains no root and
+  launches cold with no offer and no refusal token (`drivers/adapters.rs`, "No
+  offer, no reason"), while `resume_refusal: "restrictions-unavailable"`
+  applies only when a previously kept root is offered to the driver on an
+  omitted boundary or unsupported standing, until measured on those hosts.
+- **Project `.mcp.json` and plugin MCP positive control**: `c-pos-control`
+  planted and proved only user-scope `ambient_user` (`status: "connected"`,
+  `source: "user"`, pid `613992`) alongside `claude.ai Claude Docs`
+  (`status: "pending"`, `source: "claudeai"`, not connected). No positive
+  control proved project `.mcp.json` (`ambient_proj`) or a plugin server starts
+  under bare `2.1.336 -p`, so project/plugin exclusion on `--resume` is
+  observed without a project/plugin positive control.
+- **Native `WebSearch`/`WebFetch` ON and runtime execution denial**: live web
+  tool observations cover tool-catalog exclusion (`system/init.tools`) under
+  `--disallowedTools` / `--tools ""` on Linux `2.1.336` only; enabling
+  `WebSearch`/`WebFetch` ON beside the hands tool, and forcing a live runtime
+  tool-execution denial while disallowed, remain unmeasured.
 - **`/etc/claude-code/managed-mcp.json` on rejoin**: managed-file refusal was
   measured on cold and replacement invocations (U0 C07, U0b C16) and was not
   re-planted on a `2.1.336` rejoin.

@@ -48,19 +48,28 @@ Changes merged since v0.17.0 that the next release's notes carry.
   (`not applicable` with `none` → `work-site`). `brokkr driver claude`
   enforces fail-closed sealed standing-to-hands and MCP isolation binding
   (mirroring decision 0075 R6) before any rejoin, proved end-to-end by hermetic
-  `Engine` + `ClaudeDriver` reforge tests. Both `boxed-workspace` and
-  `work-site` are declared in `adapters/claude.json` and `brokkr init` at
-  `status: "unmeasured"` until live 4-axis host qualification is captured on
-  the installed Claude CLI.
+  `Engine` + `ClaudeDriver` reforge tests. `brokkr init`
+  (`crates/brokkr-cli/src/init/adapters.rs`) continues to scaffold both
+  `boxed-workspace` (`boundaries: ["namespace", "seatbelt", "container"]`) and
+  `work-site` (`boundaries: ["not applicable"]`) at `status: "unmeasured"`
+  with unknown identity until the operator qualifies their installed Claude
+  CLI, while the shipped `adapters/claude.json` promotes both shapes on Linux
+  at `2.1.336` (below).
 
 - **Claude Code `2.1.336` session resumption qualified on Linux** (#226):
-  promoted both `resume.boxed-workspace` (Linux `namespace` boundary only;
-  macOS `seatbelt` and `container` stay omitted so they decline fail-closed
-  with `restrictions-unavailable`) and `resume.work-site` (`not applicable`,
-  `hands: "none"`) in `adapters/claude.json` from `unmeasured` to `supported`
-  at `2.1.336`, with matching `mcp.shapes` resume rows backed by the 4-axis
-  live qualification record in
-  `docs/evidence/adapters/claude-resume-2-1-336.md`.
+  `adapters/claude.json` now declares both `resume.boxed-workspace` (Linux
+  `namespace` boundary only; macOS `seatbelt` and `container` stay omitted —
+  the engine currently refuses boxed runs on those unbuilt boundaries with
+  `EngineError::UnbuiltBoundary` before launch, and for any invocation reaching
+  the driver on an omitted boundary a fresh visit retains no root and launches
+  cold with no offer and no refusal token, while a previously kept root offered
+  to the driver declines cold with `resume_refusal: "restrictions-unavailable"`)
+  and
+  `resume.work-site` (`not applicable`, `hands: "none"`) at
+  `status: "supported"` for Claude Code `2.1.336`, with matching `mcp.shapes`
+  resume rows backed by the 4-axis live qualification record in
+  `docs/evidence/adapters/claude-resume-2-1-336.md` (`brokkr init` scaffolds
+  keep both shapes `unmeasured`).
 
 ## Changed
 

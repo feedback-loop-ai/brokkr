@@ -1616,8 +1616,9 @@ fn doctor_reads_the_scaffold_as_granting_nothing_and_names_claudes_native_tools(
     let lines = doctor_lines(&alone, dir.path(), &path);
     let expected = scaffolded_claude_denials(&dir.path().join(".brokkr"));
     assert!(
-        expected[1].contains("no live denial or enablement of WebSearch has been measured")
-            && expected[1].contains("are both unmeasured live"),
+        expected[1].contains("live tool-catalog exclusion measured")
+            && expected[1].contains("WebSearch ON beside the hands tool is unmeasured live")
+            && expected[1].contains("runtime tool-execution denial"),
         "the scaffold carries the evidence limits: {}",
         expected[1]
     );
