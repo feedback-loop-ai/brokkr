@@ -8,7 +8,7 @@
   <a href="https://github.com/feedback-loop-ai/brokkr/releases/latest"><img src="https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20macOS-64748b" alt="Runs on Linux and macOS"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-64748b" alt="License: MIT or Apache-2.0"></a>
 </p>
-<p align="center"><a href="#install">Install</a> · <a href="#quickstart">Quickstart</a> · <a href="docs/guides/README.md">Guides</a> · <a href="docs/status.md">What works today</a> · <a href="docs/releases/v0.17.0.md">New in v0.17.0</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#quickstart">Quickstart</a> · <a href="docs/guides/README.md">Guides</a> · <a href="docs/status.md">What works today</a> · <a href="docs/releases/v0.18.0.md">New in v0.18.0</a></p>
 
 Stop letting AI agents grade their own homework. Brokkr compiles your software delivery lifecycle, from accepted spec to production, into a checked state machine where agents and deterministic tools each own a step, and nothing verifies its own work.
 
@@ -120,7 +120,7 @@ ledger 12 of 69 shipped (17%) · 19 excluded: 4 blocked, 3 delivered-elsewhere, 
 |---|---|---|
 | **[Guides](docs/guides/README.md)**<br>First run, recipes, agents, adapters, secrets and journals. | **[What works today](docs/status.md)**<br>Per harness, with every known limit linked to its issue. | **[Architecture](ARCHITECTURE.md)**<br>The crates, the journal and the verification layers. |
 | **[CLI reference](docs/reference/cli.md)**<br>Every verb, every flag, every exit code. | **[Security model](docs/security-model.md)**<br>What the box contains, how secrets flow, how agent output is treated. | **[Decision record](docs/decisions/README.md)**<br>Every semantic rule, its status and what enforces it. |
-| **[Release notes](docs/releases/v0.17.0.md)**<br>v0.17.0 “Mjölnir”: storage you choose, a lower glibc floor. | **[Evidence shelf](docs/evidence/README.md)**<br>Redacted journal exports that let the claims be inspected. | **[Essays](docs/essays/README.md)**, **[research](docs/research/README.md)** and **[lore](docs/lore/README.md)**<br>The argument, the sources and the story. |
+| **[Release notes](docs/releases/v0.18.0.md)**<br>v0.18.0 “Svalinn”: container boundaries, replay safety, recovery bundles. | **[Evidence shelf](docs/evidence/README.md)**<br>Redacted journal exports that let the claims be inspected. | **[Essays](docs/essays/README.md)**, **[research](docs/research/README.md)** and **[lore](docs/lore/README.md)**<br>The argument, the sources and the story. |
 
 Want to change Brokkr itself? [Contributing](CONTRIBUTING.md) is the path from a fork to a pull request backed by a completed Brokkr run.
 

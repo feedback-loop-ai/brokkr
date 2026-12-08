@@ -99,6 +99,16 @@ relocates one run; journals never merge (decision 0027). The anchor is
 evidence, not proof: the ref is unsigned, and decision 0008 defers the
 signing service.
 
+`journal backup` takes one consistent snapshot of the whole journal
+(decision 0100). With `--bundle`, a `brokkr.recovery-bundle.v1` adds
+each run's pinned manifest and, where `--artifacts-root` or `--repo`
+names their source, the cited artifacts within a size bound and the
+referenced Git objects and `refs/forge/*` anchors, sealed by a
+`bundle.json` written last; `journal restore` verifies every byte before it
+publishes anything, `journal prune` applies retention, and `journal
+restore-drill` rehearses a restore offline (decision 0141). Credentials
+and harness transcripts are never copied.
+
 `brokkr-store` reaches its three concerns — the run event log, the
 rebuildable projections and the queue's coordination — through three
 synchronous ports, with one `Journal` facade holding the domain rules
@@ -111,9 +121,10 @@ decision 0131), and `queue add`, `list` and `cooldowns` (decision 0131
 R5); `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for `fs:`
 and `postgres://` (refusing `sqlite:`), and `journal migrate` copies via
 `--from` and `--to` without reading `BROKKR_STORE_URL` (SQLite to an
-absent or empty `fs:` directory or a PostgreSQL database whose seven
-Brokkr tables are empty, or `fs:` to a PostgreSQL database whose seven
-Brokkr tables are empty; decision 0130). `queue
+absent or empty `fs:` directory or a PostgreSQL database whose eight
+Brokkr tables are empty, or `fs:` to a PostgreSQL database whose eight
+Brokkr tables are empty; decision 0130, with `brokkr_worktrees` the
+eighth since decision 0138 slice 1). `queue
 judge|move|hold|release|repin|drop|merged` accept `--store` (conflicting
 with `--db`, with the same precedence over `BROKKR_STORE_URL` as `queue
 list`) and act on the SQLite journal only (decision 0131 R5,
@@ -127,6 +138,16 @@ named a backend, and acts on the workspace SQLite journal), while
 `BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
 `forge.db` (Slice 2B of
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+
+Decision 0138's first slice
+([#1445](https://github.com/feedback-loop-ai/brokkr/issues/1445),
+rulings 1 to 4) adds the store's side of dispatcher worktrees: an
+additive `worktrees` record in SQLite and PostgreSQL, `queue add`
+fixing each entry's base commit (`--base <rev>`, else the head of the
+realm's default branch), per-realm worktree roots in `forge.host/v6`
+that `doctor` checks, and a dispatched run's state resolved outside its
+checkout. The dispatcher does not yet make, hand out or remove a tree;
+that is the decision's later slices.
 
 ## Every effect, in order
 
@@ -155,10 +176,18 @@ pure function of the journal and the pinned bundle; recovery rebuilds
 it and refuses to execute anything whose digest differs from what was
 requested.
 
-Autonomy is bounded (decision 0006). Determinate failures retry up to
-`max_attempts`, deadline kills by the watchdog included. `indeterminate`
-never retries, because a retry could duplicate or re-pay for finished
-work. Exhaustion, schema violations, unmatched results and unknown
+Autonomy is bounded (decision 0006). A failure known to come before
+the executor began work retries up to `max_attempts`. Once a driver has
+accepted the work, a failure it reports retries only
+where the pinned manifest proves every executed site could reach the
+worktree alone (under `namespace`, `seatbelt` or `container`, with
+`network: false`, no writable bind and no `writes` capability); anywhere else it is `indeterminate` and parks. A timeout,
+deadline kill or lost result is `indeterminate` and never retries,
+because a retry could duplicate or re-pay for finished work, except on
+a single `exec` site the operator pinned `replay: deduplicates`, whose
+driver echoed the effect's `idempotency_key` and whose cleanup settled
+(decision 0140). Every such ruling is journaled with its `replay`
+basis, and no general exactly-once promise is made. Exhaustion, schema violations, unmatched results and unknown
 anything park the run with the raw evidence attached — never repaired,
 coerced, or handed to a model to fix (decision 0001). Operator commands
 are journal events, not prose. `runs operator supersede` records the named
@@ -264,6 +293,13 @@ resolves the chain into one flat bundle before anything is parsed: no
 inheritance at run time, no dynamic lookup. Named things merge by name,
 redefining needs the marker, removal fails if its target is absent, and
 the constitutional lint runs on the resolved table.
+Two later forms resolve the same way, at compile (decision 0136,
+[#1336](https://github.com/feedback-loop-ai/brokkr/issues/1336), slices
+1 and 2): a crew (`--crew`, `--seat`) swaps agents or overlays models,
+efforts and limits onto a recipe's seats at launch, and a chain recipe's
+ordered `stages`, each checked against the previous stage's typed
+`outline`, flatten into one bundle with stage-namespaced phases. Both
+are pinned in the manifest, and `resume` refuses drift.
 
 Agents and adapters are data (decision 0016). Unsupported capabilities are
 explicit refusals. Each driver-bearing site declares `work` or `gate`; gates
