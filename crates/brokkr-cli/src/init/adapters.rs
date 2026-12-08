@@ -175,19 +175,22 @@ pub(super) const EXEC: &str = r#"{
 
 /// Claude Code's native network tools, as `adapters/claude.json` declares
 /// them (decision 0065 ruling 4): each switched ON by admitting it to the
-/// seat's own tool lists and OFF by denying it by name. Adapter data and
-/// argv composition only — no live denial or enablement was measured, and
-/// the limitations say so. `init_stacks` holds this equal to the shipped
+/// seat's own tool lists and OFF by denying it by name. Live evidence on
+/// Claude Code 2.1.336 (Linux) covers tool-catalog exclusion only; ON beside
+/// hands and runtime tool-execution denial remain unmeasured live, and the
+/// limitations say so. `init_stacks` holds this equal to the shipped
 /// declaration, so a scaffold cannot drift into a weaker one.
 fn claude_native_capabilities() -> Value {
     let native = |capability: &str, tool: &str, restriction: &str, extra: &[&str]| {
         let mut limitations = vec![
-            "that a boxed seat's empty --tools list under --strict-mcp-config leaves no native \
-             tool is adapter data, not a live measurement"
-                .to_string(),
             format!(
-                "{tool} ON beside the hands tool, and {tool} OFF by --disallowedTools on an \
-                 unboxed seat, are both unmeasured live; the checks are owed to the controller"
+                "{tool} ON beside the hands tool is unmeasured live; the check is owed to the \
+                 controller"
+            ),
+            format!(
+                "live OFF evidence covers tool-catalog exclusion (system/init.tools) on Linux \
+                 2.1.336 only; runtime tool-execution denial (forcing an attempted {tool} call \
+                 while disallowed) and other versions or hosts remain unmeasured live"
             ),
         ];
         limitations.extend(extra.iter().map(|gap| gap.to_string()));
@@ -198,11 +201,17 @@ fn claude_native_capabilities() -> Value {
             "off": {"selection": {"include": [], "allow": [], "deny": [tool]}},
             "restrictions": {"unsupported": restriction},
             "evidence": {
-                "source": "adapters/claude.json and the installed 2.1.266 help: --tools, \
-                           --allowedTools and --disallowedTools each take tool names",
+                "source": "adapters/claude.json, 2.1.266 help (--tools, --allowedTools and \
+                           --disallowedTools each take tool names), and \
+                           docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, \
+                           claude 2.1.336)",
                 "scope": format!(
-                    "adapter data and argv composition only; no live denial or enablement of \
-                     {tool} has been measured"
+                    "claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — \
+                     {tool} absent from system/init.tools on c-ws-01-cold/c-ws-02-rejoin \
+                     (--disallowedTools) and c-box-01-cold/c-box-02-rejoin (--tools ''); bare \
+                     --resume in c-restrict-control restored WebFetch/WebSearch, then \
+                     --disallowedTools excluded both again. ON beside hands and runtime execution \
+                     denial remain unmeasured live"
                 ),
                 "limitations": limitations,
             },
