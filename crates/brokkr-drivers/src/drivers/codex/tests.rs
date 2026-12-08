@@ -9,7 +9,9 @@ use serde_json::json;
 use super::*;
 use crate::adapters::codex::{Unlaunchable, Unlaunched};
 use crate::adapters::step::Step;
-use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, resume_input, strings};
+use crate::drivers::tests::helpers::{
+    executable, invoke_kind, launch_ctx, resume_input_standing, strings,
+};
 use crate::drivers::{DriverRun, PromptStageError};
 use crate::RefusalClass;
 
@@ -26,7 +28,7 @@ fn codex_shipped_recipe_launch_argv_is_byte_identical_cold_and_resumed() {
     let dir = tempfile::tempdir().unwrap();
     let bin = versioned_codex(dir.path(), "0.162.1");
     let workdir = dir.path().to_str().unwrap();
-    let input = resume_input(CODEX_SHAPE, "0.162.1", workdir);
+    let input = resume_input_standing(CODEX_SHAPE, "0.162.1", "harness", "none", workdir);
     let extra = strings(&[
         "--model",
         "gpt-5.4",

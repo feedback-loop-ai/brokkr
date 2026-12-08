@@ -2039,15 +2039,7 @@ fn a_resumed_mismatch_is_never_an_accepted_success() {
                 "limitations": [], "reason": null
             }}}
         });
-        let messages = [
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello",
-                   "engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume",
-                   "effect_id":"fx","attempt_id":"a1","session_ref":offered}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start",
-                   "effect_id":"fx","attempt_id":"a1","seat":"work","input":input}),
-            json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
-        ];
+        let messages = codex_resume_messages(&input, offered);
         let operator_home = tempfile::tempdir().unwrap();
         let codex_home = tempfile::tempdir().unwrap();
         let mut child = crate::built::brokkr(["driver", "codex", "--", "--sandbox", "read-only"])
@@ -2370,17 +2362,17 @@ fn drive_codex_cold_and_resumed(
             json!({"proto":"forge-driver/v1","msg_id":"m3","type":"shutdown"}),
         ],
     );
-    let resumed = drive_codex(
-        driver,
-        shim,
-        &[
-            json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello","engine_version":"test"}),
-            json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume","effect_id":"fx","attempt_id":"a1","session_ref":offered}),
-            json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start","effect_id":"fx","attempt_id":"a1","seat":"work","input":input.clone()}),
-            json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
-        ],
-    );
+    let resumed = drive_codex(driver, shim, &codex_resume_messages(input, offered));
     (cold, resumed)
+}
+
+fn codex_resume_messages(input: &Value, offered: &str) -> [Value; 4] {
+    [
+        json!({"proto":"forge-driver/v1","msg_id":"m1","type":"hello","engine_version":"test"}),
+        json!({"proto":"forge-driver/v1","msg_id":"m2","type":"resume","effect_id":"fx","attempt_id":"a1","session_ref":offered}),
+        json!({"proto":"forge-driver/v1","msg_id":"m3","type":"start","effect_id":"fx","attempt_id":"a1","seat":"work","input":input}),
+        json!({"proto":"forge-driver/v1","msg_id":"m4","type":"shutdown"}),
+    ]
 }
 
 fn parts_dir(dir: &Path) -> PathBuf {

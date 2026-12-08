@@ -4755,9 +4755,12 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
     for (case, rejected, spawns, usage) in [
         (
             "a rejoin that turned is not re-run, whatever it exits with",
-            "printf '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1000,\
-             \"cached_input_tokens\":20,\"output_tokens\":100}}\\n'\n"
-                .to_string(),
+            format!(
+                "printf '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\\n'\n\
+                 printf '{{\"type\":\"turn.started\"}}\\n'\n\
+                 printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1000,\
+                 \"cached_input_tokens\":20,\"output_tokens\":100}}}}\\n'\n"
+            ),
             1,
             900,
         ),
@@ -4799,7 +4802,8 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
         });
         assert_eq!(recorded(&argv).len(), spawns, "{case}");
         assert_eq!(
-            invocation.session_meta["input_tokens"], usage,
+            invocation.session_meta.get("input_tokens"),
+            Some(&json!(usage)),
             "{case}: the reported totals are one invocation's, never two summed"
         );
         assert!(

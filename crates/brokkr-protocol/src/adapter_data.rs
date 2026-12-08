@@ -153,6 +153,8 @@ pub const CLAUDE_REJOIN_STANDINGS: [ClaudeRejoinStanding; 4] = [
     ClaudeRejoinStanding::BoxedSeatbelt,
     ClaudeRejoinStanding::BoxedContainer,
     ClaudeRejoinStanding::Unboxed,
+];
+
 /// The site standings measured for a `codex` rejoin through the driver:
 /// the harnessed work site (`harness`, `none`) and inline work site
 /// (`not applicable`, `none`) paired with `work-site`, and the boxed

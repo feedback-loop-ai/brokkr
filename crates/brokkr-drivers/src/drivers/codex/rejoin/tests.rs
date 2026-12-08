@@ -6,7 +6,7 @@ use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::adapters::check_final;
 use crate::adapters::codex::{self, Sandboxing};
-use crate::drivers::tests::helpers::{executable, strings};
+use crate::drivers::tests::helpers::{executable, strings, supported_resume_shape};
 use crate::drivers::SeatArgv;
 use crate::hands::{HandsSpec, Sealed};
 use crate::native_controls::{
@@ -62,19 +62,6 @@ fn expanded_hands(workdir: &str) -> Vec<String> {
         spec: &spec,
     };
     transport.expand(&codex_hands_template()).unwrap()
-}
-
-fn shape_entry(boundaries: &[&str], hands: &str) -> Value {
-    json!({
-        "status": "supported",
-        "identity": { "version": VERSION, "applies_to": VERSION },
-        "classes": ["work"],
-        "boundaries": boundaries,
-        "hands": hands,
-        "evidence": {"interface": "i", "restrictions": "r", "root": "o", "accounting": "a"},
-        "limitations": [],
-        "reason": null
-    })
 }
 
 fn sealed_boxed_input(
@@ -153,7 +140,7 @@ fn sealed_boxed_input(
         SERVING_INPUTS: serving.value(),
         "resume_context": {
             "originating_harness_version": VERSION,
-            "assessment": { "boxed-workspace": shape_entry(&["namespace"], "boxed") }
+            "assessment": { "boxed-workspace": supported_resume_shape(VERSION, &["namespace"], "boxed") }
         }
     });
     (extra, input)
@@ -332,8 +319,8 @@ fn absent_assessment_and_unlisted_standings_decline_before_version_probe() {
             "resume_context": {
                 "originating_harness_version": VERSION,
                 "assessment": {
-                    "work-site": shape_entry(&["harness", "not applicable", "open", "namespace"], "none"),
-                    "boxed-workspace": shape_entry(&["namespace", "seatbelt", "container", "harness"], "boxed")
+                    "work-site": supported_resume_shape(VERSION, &["harness", "not applicable", "open", "namespace"], "none"),
+                    "boxed-workspace": supported_resume_shape(VERSION, &["namespace", "seatbelt", "container", "harness"], "boxed")
                 }
             }
         });
@@ -390,7 +377,7 @@ fn boxed_namespace_enforces_sealed_provenance_readonly_and_strict_blocker() {
         "hands": "boxed",
         "resume_context": {
             "originating_harness_version": VERSION,
-            "assessment": { "boxed-workspace": shape_entry(&["namespace"], "boxed") }
+            "assessment": { "boxed-workspace": supported_resume_shape(VERSION, &["namespace"], "boxed") }
         }
     });
     let seat = SeatArgv::parse_for(AdapterKind::Codex, &hands);

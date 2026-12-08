@@ -14,24 +14,24 @@ pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'stati
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
-impl brokkr_protocol::adapter_data::ClaudeRejoinStanding
-impl brokkr_protocol::adapter_data::CodexRejoinStanding
+pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::BoxedContainer
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::BoxedNamespace
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::BoxedSeatbelt
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::Unboxed
-pub brokkr_protocol::adapter_data::CodexRejoinStanding::BoxedNamespace
-pub brokkr_protocol::adapter_data::CodexRejoinStanding::WorkSiteHarness
-pub brokkr_protocol::adapter_data::CodexRejoinStanding::WorkSiteInline
+impl brokkr_protocol::adapter_data::ClaudeRejoinStanding
 pub const fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::boundary_word(self) -> &'static str
 pub const fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::boxed(brokkr_protocol::native_controls::SealedBoundary) -> core::option::Option<Self>
 pub const fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::hands_word(self) -> &'static str
-pub const fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::resume_shape(self) -> &'static str
-pub const fn brokkr_protocol::adapter_data::CodexRejoinStanding::shape(self) -> &'static str
-pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding
-pub enum brokkr_protocol::adapter_data::CodexRejoinStanding
 pub fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::parse(&str, &str) -> core::option::Option<Self>
-pub fn brokkr_protocol::adapter_data::CodexRejoinStanding::lookup(&str, &str) -> core::option::Option<brokkr_protocol::adapter_data::CodexRejoinStanding>
+pub const fn brokkr_protocol::adapter_data::ClaudeRejoinStanding::resume_shape(self) -> &'static str
+pub enum brokkr_protocol::adapter_data::CodexRejoinStanding
+pub brokkr_protocol::adapter_data::CodexRejoinStanding::BoxedNamespace
+pub brokkr_protocol::adapter_data::CodexRejoinStanding::WorkSiteHarness
+pub brokkr_protocol::adapter_data::CodexRejoinStanding::WorkSiteInline
+impl brokkr_protocol::adapter_data::CodexRejoinStanding
+pub fn brokkr_protocol::adapter_data::CodexRejoinStanding::lookup(&str, &str) -> core::option::Option<Self>
+pub const fn brokkr_protocol::adapter_data::CodexRejoinStanding::shape(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::ColdCommand
 pub brokkr_protocol::adapter_data::ColdCommand::Claude
 pub brokkr_protocol::adapter_data::ColdCommand::Codex
