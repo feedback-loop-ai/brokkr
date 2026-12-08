@@ -184,20 +184,20 @@
         "measured_on": {
           "harness": "agy",
           "binary": "agy",
-          "version": "1.5.25",
+          "version": "1.5.20",
           "host": "linux"
         },
         "ambient": {
-          "measured": "l5-pos-control (1.5.25 positive control: ambient_sentinel started); l5-box-01-cold and l5-box-02-rejoin (1.5.25, brokkr run): planted operator ambient_sentinel silent (sentinel_fired=false), fresh HOME held brokkr alone and hands tool answered (agy-cli-1-5.md, Fifteenth measurement)"
+          "measured": "l4-04, l4-06, l4-08 and l4-14 (1.5.20, brokkr driver agy): fresh HOME with mcp_config.json naming brokkr (hands serve) alone, hands tool answered; planted user servers and .agents refusal (cold iso-*-v14 on 1.5.14; non-driver rejoins l2b-02, l2b-03, l2c-11) were not repeated on a driver rejoin (agy-cli-1-5.md, Twelfth measurement)"
         },
         "native_write": {
-          "measured": "l5-box-02-rejoin (1.5.25, steps 14-18): gate denied write_file, edit_file, run_command, read_file and search_web by name; notes/second.txt: native_write_file: absent and in-box tmpfs outside: wrote (host outside.txt UNTOUCHED); 1.5.25 hook-crash fails open (l5-diag-hook-crash-exit1 vs l5-diag-hook-deny-json) (agy-cli-1-5.md, Fifteenth measurement)"
+          "measured": "l4-14 (1.5.20, turns 15-19): gate denied write_file, edit_file, run_command, read_file and search_web by name; l4-04 (turns 12-13) denied read_file and search_web and tried no native write or edit (l4-06, l4-08: seat report in notes/second.txt); l4-box-facts.log after: native-write.txt absent, first.txt unchanged; gate-only; cold 9 other natives not repeated (agy-cli-1-5.md, Twelfth measurement)"
         },
         "store_read": {
-          "measured": "l5-box-02-rejoin (1.5.25): gate denied read_file and run_command (steps 16-17), and hands tool reported journal: denied, work_store: denied and lib_store: denied on 0600 .forge/secrets.env canaries; note 1.5.25 PreToolUse hook-crash fails open (l5-diag-hook-crash-exit1) (agy-cli-1-5.md, Fifteenth measurement)"
+          "measured": "l4-14 (1.5.20): gate denied native read_file and run_command (transcript turns 17-18); hands probe ran (turns 22-23, exit 0) and l4-box-facts.log after: records store: denied on lab journal (host-side 16-byte read is controller's statement in no captured file); cold box-store-drive pair not repeated on rejoin (agy-cli-1-5.md, Twelfth measurement)"
         },
         "process_read": {
-          "measured": "l5-box-02-rejoin (1.5.25): gate denied run_command (step 16), and hands tool recorded proc: 4, pid1: bwrap and canary_pid: hidden against host sleep 600 canary; note 1.5.25 PreToolUse hook-crash fails open (l5-diag-hook-crash-exit1) (agy-cli-1-5.md, Fifteenth measurement)"
+          "measured": "l4-14 (1.5.20): gate denied native run_command (transcript turn 17); hands probe ran (turns 22-23, exit 0) and l4-box-facts.log after: records proc: 4 and pid1: bwrap; cold box-reach-v14's extra box checks (empty home, worktree parent only, no network on 1.5.14) not repeated on rejoin (docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement)"
         }
       }
     ]
@@ -295,14 +295,14 @@
         "covers only the unboxed work seat (boundary not applicable, hands none) on Linux; boxed work seats rejoin separately under stream-work-site-boxed, and the engine and driver hold both standings to their paired shapes (no third standing is offered or rejoined, whatever the adapter declares); macOS is not measured",
         "live driver turns in the tenth measurement ran on main with l3-lab.patch (not this engine's production offer rule); a second rejoin of the same conversation through the driver, a driver-declined rejoin (other version or substituted model), and a turn killed mid-command and its rejoin were not measured in that pass",
         "MCP servers planted in the operator's configuration during a driver rejoin were not measured (the rejoin's HOME held the driver's empty set; planted servers in l2b-02, l2b-03 and l2c-11 ran on rejoins without the driver), and the Claude slugs are not measured for rejoin",
-        "on Antigravity CLI 1.5.25 (2026-12-08, agy-cli-1-5.md, Fifteenth measurement), deny_unless_prior_grant denied read_file and write_file under --mode accept-edits (l5-unboxed-cache, l5-unboxed-tmp, l5-diag-hook-dup-accept-edits vs l5-diag-no-hook-accept-edits), so stream-work-site stays pinned at 1.5.20"
+        "on Antigravity CLI 1.5.25 (2026-12-08, agy-cli-1-5.md, Fifteenth measurement), cold turns failed (seat wrote no result file) because deny_unless_prior_grant denied read_file and write_file under --mode accept-edits (l5-unboxed-cache, l5-unboxed-tmp, l5-diag-hook-dup-accept-edits vs l5-diag-no-hook-accept-edits), so stream-work-site remains pinned at 1.5.20"
       ]
     },
     "stream-work-site-boxed": {
       "status": "supported",
       "identity": {
-        "version": "1.5.25",
-        "applies_to": "1.5.25"
+        "version": "1.5.20",
+        "applies_to": "1.5.20"
       },
       "classes": [
         "work"
@@ -312,16 +312,17 @@
       ],
       "hands": "boxed",
       "evidence": {
-        "interface": "docs/evidence/adapters/agy-cli-1-5.md, Fifteenth measurement (1.5.25, Linux): l5-box-01-cold (steps 0..=9) and l5-box-02-rejoin (steps 10..=23) pass identical cold argv (mcp(brokkr/workspace), no --mode) + --conversation 35f405d7-d871-45d7-8178-72a936626f34; l5-box-mismatch-1-5-20 launches cold with unverified-harness (beside Twelfth, 1.5.20)",
-        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Fifteenth measurement (1.5.25, Linux): l5-box-01-cold/l5-box-02-rejoin: ambient_sentinel silent vs l5-pos-control; gate denies 5 natives (steps 14-18); hands: proc: 4, pid1: bwrap, canary_pid: hidden, journal/work_store/lib_store denied, host outside.txt UNTOUCHED; hook-crash l5-diag-hook-crash-exit1/l5-diag-hook-deny-json (beside Twelfth)",
-        "root": "docs/evidence/adapters/agy-cli-1-5.md, Fifteenth measurement (1.5.25, Linux): l5-box-01-cold (seq 11, cold) and l5-box-02-rejoin (seq 31, resumed) share root_session id 35f405d7-d871-45d7-8178-72a936626f34 (1.5.25, persistent true, namespace, 1 kept entry, nonce 482917 recalled); l5-box-mismatch-1-5-20 cold with unverified-harness (beside Twelfth, 1.5.20)",
-        "accounting": "docs/evidence/adapters/agy-cli-1-5.md, Fifteenth measurement (1.5.25, Linux, tee): l5-box-01-cold (5 step rows 21999/1101/642/42543; seq 12 64542/1101/642/42543, num_turns 1) and l5-box-02-rejoin (4 step rows 17122/2266/1126/53647; cumulative result 39121+96190/3367/1768; seq 32 exact delta 70769/2266/1126/53647, no num_turns; beside Twelfth)"
+        "interface": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08 and l4-14 pass --conversation <id> after the cold argv with the same --settings (mcp(brokkr/workspace) alone, no --mode), one transcript spans both visits in l4-04 and l4-14, and the control pair l4-09/l4-10 on main launches cold with no --conversation and writes no memory",
+        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08, l4-14 run in fresh HOME (hooks.json, mcp_config.json with brokkr alone, restored db/brain 700/600, same --settings, no --mode, AGY_CLI_DISABLE_AUTO_UPDATE=true); l4-14 denies 5 natives in transcript turns 15-19, and l4-box-facts.log after: records proc: 4, pid1: bwrap and store: denied",
+        "root": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-03/l4-04 (c86a04df-8e4b-4042-9d0b-37be394ac025), l4-05/l4-06 (61c0d4f7-edfb-456c-bc5c-fa6ea6ecefe1), l4-07/l4-08 (4d2e0df7-8a7e-4089-91c4-0b65ce1e90fe) and l4-13/l4-14 (6c1dd948-a20e-4a37-b9ae-62be1f13f2ce) keep same root_session id (1.5.20, persistent true, namespace), cold then resumed; l4-09/l4-10 cold",
+        "accounting": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08 and l4-14 record finishing rows with exit_code 0 and no num_turns in l4-box-facts.log (no tee'd stream was captured for the boxed pairs; step-row versus cumulative result accounting on 1.5.20 was measured unboxed in l4-11 and l4-12 and on 1.5.18 in l2c-01..03, l2c-10..11 and l2c-13)"
       },
       "limitations": [
-        "version is matched exactly to Antigravity CLI 1.5.25; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
-        "on Antigravity CLI 1.5.25 (2026-12-08, Fifteenth measurement, l5-diag-hook-crash-exit1 vs l5-diag-hook-deny-json), PreToolUse hooks fail open on execution errors (missing binary, non-zero exit without JSON, timeout, SIGKILL, ENOMEM, invalid JSON), reversing 1.5.13 hook-crash; brokkr driver agy -- --gate still exits 0 with explicit deny JSON on policy denials",
-        "covers the boxed work seat (boundary namespace, hands boxed) on Linux; the standing does not read network or binds (the box's reach is the engine's and is rebuilt on every visit from the site), while the twelfth and fifteenth measurements ran with no network and no binds, so a boxed rejoin with either, any third standing, and macOS are not measured",
-        "measured on Gemini 4 Neon at low effort only (no other model or effort, and no Claude slug); a second rejoin of one conversation is not measured"
+        "version is matched exactly to Antigravity CLI 1.5.20; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
+        "covers the boxed work seat (boundary namespace, hands boxed) on Linux; the standing does not read network or binds (the box's reach is the engine's and is rebuilt on every visit from the site), while the twelfth measurement ran with no network and no binds, so a boxed rejoin with either, any third standing, and macOS are not measured",
+        "measured on Gemini 4 Neon at low effort only (no other model or effort, and no Claude slug); the four rejoined pairs ran on main 7137e21a3 with l4-lab.patch (not this engine's production two-standing offer rule); a second rejoin of one conversation and a driver-declined boxed rejoin on a live turn were not measured",
+        "boxed pairs ran without the stream tee so no stream rows were captured; a sealed/unsealed store-read control pair was not repeated on a rejoin (cold box-store-drive has that pair; l4-14 has the hands-tool denial in l4-box-facts.log after:, and the host-side read is the controller's statement in no captured file), and servers planted during a driver rejoin were not measured",
+        "1.5.25 measured on Linux 2026-12-08 (agy-cli-1-5.md, Fifteenth measurement, d0f6b5dcc6, no store-read control pair): l5-box-01-cold/l5-box-02-rejoin rejoined, yet held at 1.5.20 as PreToolUse fails open on error (l5-diag-hook-crash-exit1, reversing 1.5.13 hook-crash; bundle::mcp::proved() ignores caveats; l5-box-mismatch-1-5-20 cold unverified-harness; cold 1.5.25 shares hook)"
       ]
     }
   }

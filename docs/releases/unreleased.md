@@ -43,19 +43,17 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Changed
 
-- **Antigravity CLI (`agy`) example adapter qualifies boxed rejoin on `1.5.25`
-  and records `1.5.25` hook findings** (`docs/examples/adapters/agy.json`,
-  `docs/evidence/adapters/agy-cli-1-5.md`, Fifteenth measurement, 2026-12-08):
-  `stream-work-site-boxed` and its boxed resume MCP shape advance from `1.5.20`
-  to `1.5.25` on Linux following live engine-driven boxed rejoin, ambient MCP
-  isolation, five native-tool gate denials, namespace confinement, single-token
-  tee'd accounting reconciliation, and the `1.5.20` version-mismatch cold
-  control. Two `1.5.25` empirical findings are recorded beside it: user and
-  workspace `PreToolUse` hooks now fail open on execution errors (reversing
-  `1.5.13`'s `hook-crash` finding, while `brokkr driver agy -- --gate`'s
-  explicit exit-0 deny JSON still holds), and unboxed `stream-work-site`
-  remains pinned at `1.5.20` because `deny_unless_prior_grant` denies
-  `read_file` and `write_file` even under `--mode accept-edits` on `1.5.25`.
+- **Antigravity CLI (`agy`) `1.5.25` qualification recorded; example adapter
+  held at `1.5.20`** (`docs/evidence/adapters/agy-cli-1-5.md`, Fifteenth
+  measurement, 2026-12-08; `docs/examples/adapters/agy.json`): both
+  `stream-work-site` and `stream-work-site-boxed` remain pinned at `1.5.20` so
+  `agy 1.5.25` starts cold with `unverified-harness`. Although boxed rejoin
+  passed normal four-axis checks, `PreToolUse` hooks on `1.5.25` now fail open
+  on execution error (`l5-diag-hook-crash-exit1`), preventing unconditional
+  `measured` confinement claims without an upstream fix or explicit operator
+  ruling, and unboxed `stream-work-site` fails visit 1 because
+  `deny_unless_prior_grant` denies `read_file` and `write_file` under
+  `--mode accept-edits`.
 - **Plaintext `postgres://` is restricted to local and private hosts** (#1516,
   decision 0137): `brokkr-store-pg` now refuses non-private/non-local IP
   literals, non-canonical `inet_aton` IPv4 spellings (integer, shorthand, octal,

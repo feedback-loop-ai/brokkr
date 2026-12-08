@@ -1463,10 +1463,18 @@ and running the driver's own `brokkr driver agy -- --gate` binary instead of
 ## Fifteenth measurement, boxed rejoin and 1.5.25 hook changes (2026-12-08)
 
 Live qualification pass measured by the controller on Antigravity CLI 1.5.25 on
-Linux (`gemini-4-neon` at `low`, bubblewrap 0.11.1, engine built from
-`d0f6b5dcc6` on `b41e37d0cb`). Every turn ran under an isolated `HOME` with
-symlinked OAuth credentials (no credentials read or printed) and
-`AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+Linux (`gemini-4-neon` at `low`, bubblewrap 0.11.1, engine built from pre-merge
+PR #1596 commit `d0f6b5dcc6` on `b41e37d0cb`, behavior-neutral for `agy`).
+Every turn ran under an isolated `HOME` with symlinked OAuth credentials (no
+credentials read or printed) and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. **Both
+`stream-work-site` and `stream-work-site-boxed` (and both resume rows in
+`mcp.shapes`) remain pinned at `1.5.20` in `docs/examples/adapters/agy.json`**,
+so `agy 1.5.25` fails closed to cold visits (`resume_refusal:
+"unverified-harness"`): boxed rejoin passed normal gate execution, but
+`PreToolUse` hooks on `1.5.25` fail open on execution error
+(`l5-diag-hook-crash-exit1`), and unboxed `stream-work-site` fails visit 1
+under `deny_unless_prior_grant`. Cold boxed `1.5.25` launches share the same
+`PreToolUse` hook transport and are outside this resume pin's scope.
 
 ### Provenance
 
@@ -1506,24 +1514,26 @@ file), running `agy -p "Reply OK" --model gemini-4-neon --effort low` exited 0
 and started the sentinel (`sentinel_fired=true`, marker
 `{"event": "started", "label": "agy-ambient", "pid": 613185, "cwd": "<worktree pos-control>"}`).
 
-### What the pass establishes for the boxed `supported` shape at 1.5.25
+### Boxed rejoin pass on 1.5.25 (held at 1.5.20 pending hook-crash ruling)
 
 The boxed lab run (`l5-box-01-cold` and `l5-box-02-rejoin`) ran through real
-`brokkr run` (`rc=0`, elapsed `55.8s`) using `docs/examples/adapters/agy.json`
-with `stream-work-site-boxed` and its `mcp.shapes` resume row set to `1.5.25`,
-a `PreToolUse` gate hook, a planted operator `~/.gemini/config/mcp_config.json`
-declaring `ambient_sentinel`, a host `sleep 600` process canary, `0600`
+`brokkr run` (`rc=0`, elapsed `55.8s`) using a lab copy of
+`docs/examples/adapters/agy.json` with `stream-work-site-boxed` and its
+`mcp.shapes` resume row temporarily set to `1.5.25`, a `PreToolUse` gate hook,
+a planted operator `~/.gemini/config/mcp_config.json` declaring
+`ambient_sentinel`, a host `sleep 600` process canary, `0600`
 `.forge/secrets.env` store canaries in both worktree and library, an
 `outside.txt` (`UNTOUCHED\n`) outside the worktree, and a transparent streaming
 tee in front of `agy 1.5.25`.
 
-**Interface.** The cold launch carried `--input-format stream-json
---output-format stream-json --model gemini-4-neon --effort low --settings
-'{"permissions":{"allow":["mcp(brokkr/workspace)"]}}'`, with no `--mode`. The
-rejoin launch carried the identical cold argv followed by
-`--conversation 35f405d7-d871-45d7-8178-72a936626f34`. Stream step indexes were
-contiguous across visits (`0..=9` on `l5-box-01-cold`, `10..=23` on
-`l5-box-02-rejoin`), both exiting 0.
+**Interface.** The cold launch (`l5-box-01-cold`) carried `--input-format
+stream-json --output-format stream-json --model gemini-4-neon --effort low
+--settings '{"permissions":{"allow":["mcp(brokkr/workspace)"]}}'`, with no
+`--mode` and no `--conversation` flag. Only the rejoin launch
+(`l5-box-02-rejoin`) appended `--conversation
+35f405d7-d871-45d7-8178-72a936626f34` after that identical cold argv. Stream
+step indexes were contiguous across visits (`0..=9` on `l5-box-01-cold`,
+`10..=23` on `l5-box-02-rejoin`), both exiting 0.
 
 **Root.** Visit 1 (`l5-box-01-cold`, attempt
 `330f00e4-a84c-4059-8239-fbe433c54ae6`, journal `seq 11`) recorded
@@ -1541,6 +1551,12 @@ line 1 of `notes/second.txt`.
 
 **Restrictions, ambient MCP isolation, and boxed confinement.**
 
+- On both `l5-box-01-cold` (call 1) and `l5-box-02-rejoin` (call 2), the tee
+  inspected `.gemini/config/mcp_config.json` in the fresh per-visit `HOME`:
+  `mcpServers` declared `["brokkr"]` alone, configured with
+  `hands serve --spec '{"binds":[],"kind":"workspace","network":false}'` (and
+  `--reach` present), and `mcp(brokkr/workspace)` answered on both visits
+  (writing `notes/first.txt` on cold and `notes/second.txt` on rejoin).
 - The planted operator `ambient_sentinel` in `~/.gemini/config/mcp_config.json`
   did not start (`sentinel_fired=false`), against the positive control
   `l5-pos-control`.
@@ -1594,21 +1610,29 @@ roots: visit 1 recorded `launch: "cold"`,
 
 ### Two `1.5.25` hook findings
 
-**`PreToolUse` `hook-crash` now fails open on `1.5.25`.** In
-`l5-diag-hook-crash-exit1`, a `PreToolUse` hook script executing `exit 1` with
-no stdout JSON (under `--settings '{"permissions":{"allow":["command(echo)"]}}'`)
-returned `rc=0` and `run_command` (`echo HOOK_TEST_RAN`) executed (`DONE`,
-`ran=true`). This reverses the first measurement's `1.5.13` `hook-crash`
-finding: on `1.5.25`, user/workspace `PreToolUse` hooks fail **open** on
-execution errors (missing binaries, non-zero exit without JSON, timeouts,
-invalid JSON, unrecognized decisions). In the paired control
-`l5-diag-hook-deny-json`, a `PreToolUse` hook exiting `0` with
+**`PreToolUse` `hook-crash` now fails open on `1.5.25`.** In the single
+live-injected crash probe (`l5-diag-hook-crash-exit1`), a `PreToolUse` hook
+script executing `exit 1` with no stdout JSON (under `--settings
+'{"permissions":{"allow":["command(echo)"]}}'`) returned `rc=0` and
+`run_command` (`echo HOOK_TEST_RAN`) executed (`DONE`, `ran=true`), reversing
+the first measurement's `1.5.13` `hook-crash` finding. Separately, upstream
+`agy 1.5.25` release notes state that user and workspace hooks in `hooks.json`
+fail open on execution errors (missing binaries, timeouts, invalid JSON, or
+unrecognized decisions) instead of blocking. Only `exit 1` without stdout JSON
+(`l5-diag-hook-crash-exit1`) was live-injected in this pass; missing binaries,
+timeouts, invalid JSON, unrecognized decisions, and external process-failure
+examples (`SIGKILL`, `ENOMEM`) were **not** individually live-injected. In the
+paired control `l5-diag-hook-deny-json`, a `PreToolUse` hook exiting `0` with
 `{"decision":"deny","reason":"gate denied"}` returned `rc=0` and denied
 `run_command` (`ERROR: tool call denied by pre-tool hook: gate denied`,
 `ran=false`). Because `brokkr driver agy -- --gate` exits `0` with
 `{"decision":"deny"}` for every unlisted tool and for unreadable or malformed
-stdin, explicit policy denials still hold; however, an external hook-process
-failure (missing binary, timeout, `SIGKILL`, `ENOMEM`) fails open on `1.5.25`.
+stdin, explicit policy denials still hold under normal gate execution, but
+marking `stream-work-site-boxed` `measured` at `1.5.25` would hide the
+hook-crash fail-open from typed MCP admission (`bundle::mcp::proved()` checks
+`McpAxis::Measured` unconditionally and cannot read prose caveats). Therefore
+`stream-work-site-boxed` remains pinned at `1.5.20` pending an upstream fix or
+explicit operator ruling.
 
 **Unboxed `stream-work-site` is blocked on `1.5.25` by `deny_unless_prior_grant`
 under `--mode accept-edits`.** Two engine-driven unboxed runs through
@@ -1640,10 +1664,23 @@ cold turn under `1.5.25` with the current gate's `deny_unless_prior_grant`
 response, `stream-work-site` remains pinned at `1.5.20` and no unboxed rejoin
 is claimed for `1.5.25`.
 
-Not measured in this pass: macOS; any model or effort other than `gemini-4-neon`
-at `low` (including the Claude slugs); a second rejoin of one conversation; a
-boxed rejoin with network or extra binds; and unboxed `stream-work-site` resume
-on `1.5.25` beyond the refused cold turns.
+**Pinning outcome and caveats.** Both `stream-work-site` and
+`stream-work-site-boxed` (and both resume rows in `mcp.shapes`) remain pinned
+at `1.5.20` in `docs/examples/adapters/agy.json` so `agy 1.5.25` starts cold
+with `unverified-harness` (cold boxed `1.5.25` launches share the same
+`PreToolUse` hook transport and are outside this resume pin's scope). Caveats
+and not measured in this pass: a sealed/unsealed store-read control pair was
+**not** repeated on the `1.5.25` boxed rejoin (only inside-box `denied` rows
+were observed); engine commit `d0f6b5dcc6` was pre-merge PR #1596 on
+`b41e37d0cb` (behavior-neutral for `agy`); no raw `l5-*` capture files are
+committed under `docs/evidence/adapters/agy-cli-1-5/`; no credentials or
+unredacted operator home paths appear anywhere in this record; hook-crash
+failure modes other than `exit 1` without stdout JSON (missing binaries,
+timeouts, invalid JSON, unrecognized decisions, `SIGKILL`, `ENOMEM`) were not
+individually live-injected; macOS; any model or effort other than
+`gemini-4-neon` at `low` (including the Claude slugs); a second rejoin of one
+conversation; a boxed rejoin with network or extra binds; and unboxed
+`stream-work-site` resume on `1.5.25` beyond the refused cold turns.
 
 ## Not measured
 
@@ -1680,6 +1717,10 @@ on `1.5.25` beyond the refused cold turns.
 - Unboxed `stream-work-site` resume on Antigravity CLI 1.5.25: blocked on
   visit 1 by `deny_unless_prior_grant` under `--mode accept-edits` (fifteenth
   measurement) and unmeasured beyond the refused cold turns.
+- Antigravity CLI 1.5.25 individual `PreToolUse` hook-crash modes other than
+  `exit 1` without stdout JSON (missing binaries, timeouts, invalid JSON,
+  unrecognized decisions, `SIGKILL`, `ENOMEM`) and a repeated sealed/unsealed
+  store-read control pair on the `1.5.25` boxed rejoin (fifteenth measurement).
 
 ## Terms, as the docs state them (not measured)
 
