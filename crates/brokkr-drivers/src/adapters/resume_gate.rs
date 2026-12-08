@@ -24,6 +24,16 @@ pub(crate) fn resume_assessment(input: &Value) -> Option<&Map<String, Value>> {
         .filter(|map| !map.is_empty())
 }
 
+/// The `(boundary, hands)` wire markers carried on a driver input, or `None`
+/// when either marker is absent or not a string (decision 0075 addendum of
+/// 2026-12-01, rule R6).
+pub(crate) fn standing_markers(input: &Value) -> Option<(&str, &str)> {
+    Some((
+        input.get("boundary").and_then(Value::as_str)?,
+        input.get("hands").and_then(Value::as_str)?,
+    ))
+}
+
 /// Read the selected adapter's assessment out of the private start
 /// context and decide whether THIS invocation may rejoin (proposed
 /// decision 0056 ruling 5).
@@ -84,10 +94,7 @@ pub(crate) fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
     // site — so a missing or non-string marker is not the engine's
     // statement of `none`: it means this site's confinement is UNKNOWN,
     // and unknown declines (design D10 F1). Absence must never enable.
-    let Some(boundary) = input.get("boundary").and_then(Value::as_str) else {
-        return ResumeGate::Disabled("restrictions-unavailable");
-    };
-    let Some(hands) = input.get("hands").and_then(Value::as_str) else {
+    let Some((boundary, hands)) = standing_markers(input) else {
         return ResumeGate::Disabled("restrictions-unavailable");
     };
     if !crate::adapter_data::resume_shape_covers(
