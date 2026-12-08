@@ -66,27 +66,47 @@ fn the_shipped_inline_codex_work_seats_carry_the_preserved_assessment() {
     }
 }
 
-/// The other three shipped shapes are not enabled by this ruling: an inline
-/// site of each still carries its provider's own assessment, whose shape is
-/// `unmeasured`, so the driver declines as `unsupported-resume`. The
-/// claude shape is read at preflight's inline judge and the dsh shape at
-/// research-dsh's inline researcher since `fast`, `node` and the dsh wager
-/// arm hire library offices (#360).
+/// Unqualified shipped shapes stay `unmeasured` at inline sites (so the
+/// driver declines as `unsupported-resume`), while Claude's qualified
+/// 2.1.336 shapes are carried truthfully on preflight's inline site (where
+/// `classes: ["work"]` never covers a gate-class seat).
 #[test]
-fn the_other_shipped_shapes_stay_unmeasured_at_inline_sites() {
-    for (relative, seat, shape) in [
-        ("recipes/preflight", "review", "boxed-workspace"),
-        ("recipes/preflight", "review", "work-site"),
-        ("recipes/research-dsh", "researcher", "headless-work"),
+fn the_other_shipped_shapes_carry_their_measured_status_at_inline_sites() {
+    let preflight = compile("recipes/preflight");
+    let claude_assessment = preflight
+        .inline_resume
+        .get("review")
+        .expect("recipes/preflight: seat 'review' is inline");
+    for (shape, boundary, hands) in [
+        ("boxed-workspace", "namespace", "boxed"),
+        ("work-site", "not applicable", "none"),
     ] {
-        let bundle = compile(relative);
-        let assessment = bundle
-            .inline_resume
-            .get(seat)
-            .unwrap_or_else(|| panic!("{relative}: seat '{seat}' is inline"));
         assert_eq!(
-            assessment[shape]["status"], "unmeasured",
-            "{relative} must stay disabled: {assessment}"
+            claude_assessment[shape]["status"], "supported",
+            "recipes/preflight claude {shape}: {claude_assessment}"
+        );
+        assert_eq!(
+            claude_assessment[shape]["identity"]["applies_to"], "2.1.336",
+            "recipes/preflight claude {shape}: {claude_assessment}"
+        );
+        assert_eq!(
+            claude_assessment[shape]["boundaries"],
+            serde_json::json!([boundary]),
+            "recipes/preflight claude {shape}: {claude_assessment}"
+        );
+        assert_eq!(
+            claude_assessment[shape]["hands"], hands,
+            "recipes/preflight claude {shape}: {claude_assessment}"
         );
     }
+
+    let dsh = compile("recipes/research-dsh");
+    let dsh_assessment = dsh
+        .inline_resume
+        .get("researcher")
+        .expect("recipes/research-dsh: seat 'researcher' is inline");
+    assert_eq!(
+        dsh_assessment["headless-work"]["status"], "unmeasured",
+        "recipes/research-dsh must stay disabled: {dsh_assessment}"
+    );
 }

@@ -53,6 +53,15 @@ Changes merged since v0.17.0 that the next release's notes carry.
   `status: "unmeasured"` until live 4-axis host qualification is captured on
   the installed Claude CLI.
 
+- **Claude Code `2.1.336` session resumption qualified on Linux** (#226):
+  promoted both `resume.boxed-workspace` (Linux `namespace` boundary only;
+  macOS `seatbelt` and `container` stay omitted so they decline fail-closed
+  with `restrictions-unavailable`) and `resume.work-site` (`not applicable`,
+  `hands: "none"`) in `adapters/claude.json` from `unmeasured` to `supported`
+  at `2.1.336`, with matching `mcp.shapes` resume rows backed by the 4-axis
+  live qualification record in
+  `docs/evidence/adapters/claude-resume-2-1-336.md`.
+
 ## Changed
 
 - **Plaintext `postgres://` is restricted to local and private hosts** (#1516,

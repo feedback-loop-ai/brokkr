@@ -35,8 +35,6 @@ printf '{"type":"result","subtype":"success","result":"PROBE-OK","total_cost_usd
 
 /// The OFF controls the engine composes from the shipped claude adapter's
 /// `native_capabilities`, as a row names them.
-const WORK_SITE_UNKNOWN: &str =
-    "unknown: full 4-axis host qualification has not yet been captured for this shape";
 const SWITCHED: &str = "switched off by --disallowedTools WebFetch,WebSearch";
 
 fn repo_adapters() -> PathBuf {
@@ -124,13 +122,13 @@ fn expected_shipped_claude_fields() -> Value {
         ["hands", "supported", "supported", "agrees"],
         [
             "resume.boxed-workspace.identity.version",
-            "2.1.266",
+            "2.1.336",
             "1.0.0 (Fake)",
             "differs",
         ],
         [
             "resume.work-site.identity.version",
-            WORK_SITE_UNKNOWN,
+            "2.1.336",
             "1.0.0 (Fake)",
             "differs",
         ],
@@ -252,6 +250,7 @@ fn custom_adapters(host: &Host) -> PathBuf {
     let mut claude = read("claude.json");
     claude["binary"] = json!(host.cli);
     claude["mcp"] = json!("unsupported");
+    claude["resume"]["boxed-workspace"]["status"] = json!("unmeasured");
     claude["resume"]["boxed-workspace"]["identity"] = json!({"unknown": "never measured"});
     let mut custom = read("exec.json");
     custom["provider"] = json!("custom");

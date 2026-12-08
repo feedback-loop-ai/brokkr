@@ -698,6 +698,8 @@ fn the_shipped_declarations_pin_only_what_u0_and_u0b_observed() {
                     row(Cold, NoHands, "2.1.287", [m, u, u, d]),
                     row(Replacement, Boxed, "2.1.316", [m, m, m, m]),
                     row(Replacement, NoHands, "2.1.308", [m, d, u, d]),
+                    row(resume("boxed-workspace"), Boxed, "2.1.336", [m, m, m, m]),
+                    row(resume("work-site"), NoHands, "2.1.336", [m, d, u, d]),
                 ]
             ),
             (
@@ -724,7 +726,11 @@ fn the_shipped_declarations_pin_only_what_u0_and_u0b_observed() {
     for support in [&claude, &codex, &lanetally] {
         let uncited: Vec<&str> = lines(support)
             .into_iter()
-            .filter(|line| !line.contains("U0 ") && !line.contains("U0b"))
+            .filter(|line| {
+                !line.contains("U0 ")
+                    && !line.contains("U0b")
+                    && !line.contains("docs/evidence/adapters/claude-resume-2-1-336.md")
+            })
             .collect();
         assert_eq!(uncited, Vec::<&str>::new(), "every line cites its cell");
     }
@@ -883,7 +889,8 @@ fn an_unmeasured_shape_stays_absent_and_cannot_be_claimed() {
         ..shape(invocation, hands)
     };
     let unmeasured = [
-        claude.isolation(&shape(resume("boxed-workspace"), McpHands::Boxed)),
+        claude.isolation(&macos(resume("boxed-workspace"), McpHands::Boxed)),
+        claude.isolation(&macos(resume("work-site"), McpHands::NoHands)),
         claude.isolation(&macos(McpInvocation::Cold, McpHands::Boxed)),
         claude.isolation(&macos(McpInvocation::Replacement, McpHands::Boxed)),
         codex.isolation(&macos(McpInvocation::Cold, McpHands::NoHands)),
@@ -894,7 +901,7 @@ fn an_unmeasured_shape_stays_absent_and_cannot_be_claimed() {
         lanetally.isolation(&shape(McpInvocation::Replacement, McpHands::Boxed)),
         lanetally.isolation(&shape(resume("wrapper-work-site"), McpHands::NoHands)),
     ];
-    assert_eq!(unmeasured, [(); 10].map(|()| absent.clone()));
+    assert_eq!(unmeasured, [(); 11].map(|()| absent.clone()));
 
     // LT10/LT12's and LT16/LT17's boxed cells are the wrapper's, but its
     // adapter declares no hands; C08 resumed without hands, but Claude's

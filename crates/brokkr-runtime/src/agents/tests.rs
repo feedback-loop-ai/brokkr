@@ -2879,11 +2879,9 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     ] {
         assert!(reference.is_some(), "a supported shape names all four");
     }
-    for (provider, shape) in [
-        ("claude", "boxed-workspace"),
-        ("dsh", "headless-work"),
-        ("lanetally", "wrapper-work-site"),
-    ] {
+    // Claude's qualified 2.1.336 resume shapes (`boxed-workspace`, `work-site`)
+    // are pinned in `crates/brokkr-runtime/tests/claude_resume_agents.rs`.
+    for (provider, shape) in [("dsh", "headless-work"), ("lanetally", "wrapper-work-site")] {
         let entry = adapters
             .adapter(provider)
             .unwrap()
