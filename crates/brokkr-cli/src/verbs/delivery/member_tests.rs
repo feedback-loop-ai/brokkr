@@ -71,6 +71,7 @@ fn member_arguments_are_refused_before_the_existing_command_checks() {
             by_realm: None,
             cause: None,
             by_ref: None,
+            approval: Default::default(),
             journal: JournalArgs {
                 realms: None,
                 db: None,

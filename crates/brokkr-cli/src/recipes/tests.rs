@@ -3,7 +3,6 @@ use super::*;
 /// process's directory (decision 0023, and since 0021 a compile reads
 /// the adapter data even for a recipe that names no agent).
 use crate::tests::workspace;
-use brokkr_core::policy::Machine;
 use brokkr_runtime::bundle::Limits;
 use brokkr_runtime::launch::LaunchError;
 use brokkr_runtime::{Invocation, Seat, SequenceStep, StepBody};
@@ -59,39 +58,16 @@ fn bundle_with_sequence() -> Bundle {
             },
         },
     );
-    Bundle {
-        dialect_prompts: Default::default(),
-        declared_kinds: Default::default(),
-        name: "test".into(),
-        description: String::new(),
-        cost: String::new(),
-        dir: PathBuf::new(),
-        roots: vec![PathBuf::new()],
-        origins: Vec::new(),
-        boundary: brokkr_core::realms::Boundary::Namespace,
-        executable: brokkr_runtime::argv::Executable::current(),
-        chain: Vec::new(),
-        folder: None,
-        machine: Machine {
-            phases: vec!["review".into()],
-            initial: "review".into(),
-            terminal: Vec::new(),
-            shippable_from: Vec::new(),
-            rules: Vec::new(),
-        },
-        seats,
-        manifest: serde_json::json!({}),
-        container_profile: None,
-        protected_phase: "review".into(),
-        protected_phases: vec!["review".into()],
-        outline: brokkr_core::chain::RecipeOutline::default(),
-        chain_state: Default::default(),
-        crew_record: None,
-        hands: std::collections::BTreeMap::new(),
-        inline_resume: std::collections::BTreeMap::new(),
-        sites: Default::default(),
-        charters: Default::default(),
-    }
+    let root = workspace();
+    let mut bundle = Bundle::compile_with(
+        &root.join("recipes/verify"),
+        &root.join("agents"),
+        &root.join("adapters"),
+    )
+    .unwrap();
+    bundle.seats = seats;
+    bundle.machine.phases = vec!["review".into()];
+    bundle
 }
 #[test]
 fn resolver_and_sequence_summary_cover_every_shape() {

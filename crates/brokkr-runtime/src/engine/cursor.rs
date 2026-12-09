@@ -88,7 +88,7 @@ impl Engine {
         let (wait_effect, waits) = match recorded {
             Recorded::Wait { effect_id, waits } => (effect_id, waits),
             Recorded::Attempt => {
-                return self.run_attempt(events, state, effect_id, seat, Vec::new())
+                return self.run_gated_attempt(events, state, effect_id, seat, Vec::new())
             }
             Recorded::Parked => return Ok(()),
         };
@@ -119,7 +119,7 @@ impl Engine {
                 self.cooldown.refused = (waits.iter())
                     .map(|wait| (wait.provider.clone(), wait.route.clone()))
                     .collect();
-                self.run_attempt(events, state, effect_id, seat, answers)
+                self.run_gated_attempt(events, state, effect_id, seat, answers)
             }
             // A probe's held round ended the drive with the run `running`
             // (decision 0106 ruling 2); no attempt is spent.
@@ -128,6 +128,25 @@ impl Engine {
             Waited::Stopped => Ok(()),
             Waited::Parked(park) => self.park(&park),
         }
+    }
+
+    /// Enforce any opt-in approval gate configured for `seat` and, when
+    /// satisfied, launch the seat attempt.
+    fn run_gated_attempt(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        effect_id: &str,
+        seat: &str,
+        answers: Vec<ProbeAnswer>,
+    ) -> Result<(), EngineError> {
+        match self.enforce_approval_gate(events, state, seat)? {
+            super::approval::ApprovalGateOutcome::Parked => return Ok(()),
+            super::approval::ApprovalGateOutcome::Proceed(target) => {
+                self.approvals.target = target;
+            }
+        }
+        self.run_attempt(events, state, effect_id, seat, answers)
     }
 
     /// Derive an effect cursor's park before any wait or attempt using its seat's cap.
@@ -391,6 +410,7 @@ impl Engine {
         // NEXT effect's terminal event, which could then read a park no
         // gate earned.
         let dispatched = self.execute(events, state, effect_id, seat);
+        self.approvals.target = None;
         self.cooldown.answers.clear();
         self.cooldown.refused.clear();
         self.stderr.active = None;
@@ -432,10 +452,16 @@ impl Engine {
         state: &RunState,
         reason: ParkReason,
     ) -> Result<(), EngineError> {
+        let handoff_problem = matches!(reason, ParkReason::Stated(_))
+            .then(|| closed_indeterminate(events).and_then(super::approval::handoff_problem_of))
+            .flatten();
         let evidence = match reason {
             ParkReason::GateMovedHead => gate_evidence(events, gate_moved_head::decode),
             ParkReason::GateChangedTree => gate_evidence(events, gate_moved_head::decode_tree),
-            ParkReason::Stated(_) => json!({}),
+            ParkReason::Stated(_) => match &handoff_problem {
+                Some(problem) => json!({ "approval_gate_problem": problem }),
+                None => json!({}),
+            },
         };
         let cause = match reason {
             // A gate defect arrives through `effect/indeterminate`, so no
@@ -444,11 +470,10 @@ impl Engine {
             ParkReason::GateMovedHead | ParkReason::GateChangedTree => {
                 ParkCause::ruled(None, reason.as_str())
             }
-            // An unwritten wait's settlement carries its own typed cause,
-            // the live path's, so a park its append never wrote is replayed
-            // with it (fix round 0106b1r10, H4); any other close is
-            // `infrastructure`.
+            // An unwritten wait's settlement or approval-handoff drift carries
+            // its own typed cause; any other close is `infrastructure`.
             ParkReason::Stated(_) => match closed_indeterminate(events) {
+                Some(_) if handoff_problem.is_some() => ParkCause::ruled(None, reason.as_str()),
                 Some(close) => unwritten_cause(close)
                     .unwrap_or_else(|| ParkCause::infrastructure(false, reason.as_str())),
                 None => ParkCause::ruled(rule_id(state), reason.as_str()),

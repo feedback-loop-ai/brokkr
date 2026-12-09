@@ -165,8 +165,8 @@ enum RunsCmd {
     // The fenced write is decision 0029's.
     Conclude(ConcludeArgs),
     /// Record an operator command (retry | stop | release | supersede |
-    /// classify | repair) as journal events, or acknowledge a quarantined
-    /// run beside its journal.
+    /// classify | repair | settle | approve | reject) as journal events, or
+    /// acknowledge a quarantined run beside its journal.
     Operator(Box<OperatorArgs>),
     /// The standing overseer: read the fleet, propose to
     /// the operator, execute nothing. It opens the journal read-only,
@@ -388,7 +388,7 @@ impl From<RunsCmd> for Cmd {
             RunsCmd::Replay(args) => Cmd::Replay(args),
             RunsCmd::Rerun(args) => Cmd::Rerun(args),
             RunsCmd::Conclude(args) => Cmd::Conclude(args),
-            RunsCmd::Operator(args) => Cmd::Operator(*args),
+            RunsCmd::Operator(args) => Cmd::Operator(args),
             RunsCmd::Muninn { command } => Cmd::Grouped(GroupedCmd::Muninn { command }),
         }
     }

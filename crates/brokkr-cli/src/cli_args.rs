@@ -4,6 +4,8 @@
 //! stack before parsing or walking any bundle. Args delegates the finite
 //! command tree one verb at a time, without increasing the process stack.
 
+mod approval;
+pub(crate) use approval::ApprovalOperatorArgs;
 mod compile;
 pub(super) use compile::CompileArgs;
 mod dispatch;
@@ -352,7 +354,9 @@ pub(super) struct OperatorArgs {
     /// the run folds again as it ended, the tail kept and never applied;
     /// "settle" records that a quarantined run's writers are proven ended,
     /// so its worktree is released; "acknowledge" lists a quarantined run
-    /// under older until its journal moves.
+    /// under older until its journal moves; "approve" records a digest-bound,
+    /// single-use operator approval for the current candidate; "reject"
+    /// records a rejection of the current candidate or revokes --approval-id.
     // Decisions 0047, 0064 and 0108 and #511 rule these commands.
     pub(super) command: String,
     /// Why the operator issued the command, recorded with it.
@@ -389,6 +393,8 @@ pub(super) struct OperatorArgs {
     /// The journal the command is written to — and, for supersede, stop
     /// and classify, the map a citation into another hearth is read
     /// through.
+    #[command(flatten)]
+    pub(super) approval: ApprovalOperatorArgs,
     #[command(flatten)]
     pub(super) journal: JournalArgs,
 }

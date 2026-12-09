@@ -378,6 +378,7 @@ fn a_frame_that_does_not_compose_covers_no_detail_row() {
         head: at,
         asked: Console::Detail,
         read: Held::Paged(frame, Checkpoints::new()),
+        now: String::new(),
     };
     assert!(!shown.covers(&Console::Detail, 0, 0));
     assert!(!shown.covers(&Console::Participant("eff".to_string()), 0, 0));
@@ -397,6 +398,7 @@ fn a_page_for_a_participant_the_frame_lost_covers_nothing() {
         head: at,
         asked: Console::Participant("gone".to_string()),
         read: Held::Paged(frame, Checkpoints::new()),
+        now: String::new(),
     };
     assert!(!shown.covers(&Console::Participant("gone".to_string()), 0, 0));
 }
@@ -465,4 +467,31 @@ fn a_complete_carried_detail_keeps_its_prefix() {
         panic!("the detail is a paged read");
     };
     assert!(held.pages.len() >= 2, "every participant's page is held");
+}
+
+/// `brokkr-cli`'s wall clock formats fixed-width 9-digit fractional UTC
+/// RFC 3339 (30 bytes) rather than stripping trailing fractional zeros, so
+/// `Shown.now` holds a constant heap size across consecutive console reads
+/// while preserving nanosecond monotonicity for analytics/graph windows.
+#[test]
+fn cli_clock_has_fixed_rfc3339_nanosecond_width() {
+    let base = time::OffsetDateTime::parse(
+        "2026-12-08T10:30:50Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .expect("base timestamp");
+    for (nanos, expected) in [
+        (0, "2026-12-08T10:30:50.000000000Z"),
+        (123_456_780, "2026-12-08T10:30:50.123456780Z"),
+        (123_456_789, "2026-12-08T10:30:50.123456789Z"),
+    ] {
+        let stamp = crate::format_rfc3339_fixed(base.replace_nanosecond(nanos).unwrap());
+        assert_eq!(stamp, expected);
+        assert_eq!(stamp.len(), 30);
+    }
+    let live = crate::now_rfc3339();
+    assert_eq!(live.len(), 30, "live clock must stay 30 bytes: {live}");
+    assert!(live.ends_with('Z'), "expected UTC Z suffix: {live}");
+    time::OffsetDateTime::parse(&live, &time::format_description::well_known::Rfc3339)
+        .expect("valid RFC 3339");
 }

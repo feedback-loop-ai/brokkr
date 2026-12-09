@@ -383,6 +383,33 @@ pub brokkr_view::AnalyticsHearth::runs: &'a [brokkr_view::AnalyticsRun<'a>]
 pub struct brokkr_view::AnalyticsRun<'a>
 pub brokkr_view::AnalyticsRun::events: &'a [brokkr_core::envelope::EventEnvelope]
 pub brokkr_view::AnalyticsRun::state: core::option::Option<&'a brokkr_core::fold::RunState>
+pub struct brokkr_view::ApprovalLedgerErrorView
+pub brokkr_view::ApprovalLedgerErrorView::line: alloc::string::String
+pub brokkr_view::ApprovalLedgerErrorView::message: alloc::string::String
+pub brokkr_view::ApprovalLedgerErrorView::seq: u64
+pub struct brokkr_view::ApprovalView
+pub brokkr_view::ApprovalView::action: alloc::string::String
+pub brokkr_view::ApprovalView::approval_id: alloc::string::String
+pub brokkr_view::ApprovalView::approver_id: alloc::string::String
+pub brokkr_view::ApprovalView::bundle_digest: alloc::string::String
+pub brokkr_view::ApprovalView::candidate_commit: alloc::string::String
+pub brokkr_view::ApprovalView::candidate_tree: alloc::string::String
+pub brokkr_view::ApprovalView::consumed_at: core::option::Option<alloc::string::String>
+pub brokkr_view::ApprovalView::consumed_phase: core::option::Option<alloc::string::String>
+pub brokkr_view::ApprovalView::detail: core::option::Option<alloc::string::String>
+pub brokkr_view::ApprovalView::expires_at: core::option::Option<alloc::string::String>
+pub brokkr_view::ApprovalView::kind: alloc::string::String
+pub brokkr_view::ApprovalView::line: alloc::string::String
+pub brokkr_view::ApprovalView::policy_digest: alloc::string::String
+pub brokkr_view::ApprovalView::risk_tier: alloc::string::String
+pub brokkr_view::ApprovalView::seq: u64
+pub brokkr_view::ApprovalView::source: core::option::Option<alloc::string::String>
+pub brokkr_view::ApprovalView::status: alloc::string::String
+pub struct brokkr_view::ApprovalsView
+pub brokkr_view::ApprovalsView::entries: alloc::vec::Vec<brokkr_view::ApprovalView>
+pub brokkr_view::ApprovalsView::error: core::option::Option<brokkr_view::ApprovalLedgerErrorView>
+impl brokkr_view::ApprovalsView
+pub fn brokkr_view::ApprovalsView::is_empty(&self) -> bool
 pub struct brokkr_view::CarriedFrom
 pub brokkr_view::CarriedFrom::attempt_id: alloc::string::String
 pub brokkr_view::CarriedFrom::ordinal: usize
@@ -770,6 +797,7 @@ pub fn brokkr_view::RunRow::status_word(&self) -> &str
 impl brokkr_view::RunRow
 pub fn brokkr_view::RunRow::with_waits(self, brokkr_view::Waits) -> Self
 pub struct brokkr_view::RunView
+pub brokkr_view::RunView::approvals: brokkr_view::ApprovalsView
 pub brokkr_view::RunView::boundary: brokkr_view::RunBoundary
 pub brokkr_view::RunView::chain: core::option::Option<brokkr_view::ChainView>
 pub brokkr_view::RunView::clarify: core::option::Option<brokkr_view::Clarify>
@@ -793,6 +821,7 @@ pub brokkr_view::RunView::waits: brokkr_view::Waits
 pub brokkr_view::RunView::worktree: core::option::Option<alloc::string::String>
 impl brokkr_view::RunView
 pub fn brokkr_view::RunView::from_events(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>, brokkr_view::Waits) -> Self
+pub fn brokkr_view::RunView::with_approvals_at(self, &[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>, &str) -> Self
 impl brokkr_view::RunView
 pub fn brokkr_view::RunView::with_scopes(self) -> brokkr_view::RunView
 pub struct brokkr_view::RunsView

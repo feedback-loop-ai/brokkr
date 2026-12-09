@@ -663,7 +663,11 @@ pub(crate) fn inspect_load(
     let state = fold(&events)?;
     let cooling = backend.cooling(now)?;
     let waits = Waits::of(&WaitFact::applied(&events, Some(&state)), &cooling);
-    let view = RunView::from_events(&events, Some(&state), waits);
+    let view = RunView::from_events(&events, Some(&state), waits).with_approvals_at(
+        &events,
+        Some(&state),
+        now,
+    );
     Ok((view, run_id, state, events))
 }
 

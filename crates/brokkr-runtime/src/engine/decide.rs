@@ -30,7 +30,7 @@ use crate::phase_name;
 /// The engine-owned record a passing verification writes into its
 /// decision's inputs, which the protected phase and ship are held to
 /// (decision 0122 ruling 1): the name core's input table owns.
-const VERIFIED_CANDIDATE: &str = "verified_candidate";
+pub(super) const VERIFIED_CANDIDATE: &str = "verified_candidate";
 
 /// The refusal wording when an existing repository's `HEAD` or root tree
 /// cannot be read while binding or holding a verified candidate (#1570).
@@ -38,11 +38,11 @@ const CANDIDATE_TREE_UNREADABLE: &str = "verification candidate HEAD tree is unr
 
 /// The immutable Git candidate a verification passed: HEAD and the tree
 /// it identifies, read from a worktree with nothing uncommitted.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VerifiedCandidate {
-    head: String,
-    tree: String,
+pub(super) struct VerifiedCandidate {
+    pub(super) head: String,
+    pub(super) tree: String,
 }
 
 /// What a ruling owes the verified candidate: a passing verification
@@ -55,6 +55,16 @@ enum CandidateDuty {
     None,
 }
 
+/// Outcome of checking the live worktree candidate against the sibling
+/// `verify` phase's journaled witness (decision 0122).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum VerifiedWitnessCheck {
+    Satisfied,
+    MissingWitness,
+    Unreadable,
+    Drift { expected: VerifiedCandidate },
+}
+
 /// What the worktree answers for a candidate: [`CandidateReading::Verified`]
 /// (a clean commit and tree a verification can bind), [`CandidateReading::Unclean`]
 /// (a tree with something uncommitted), [`CandidateReading::Unreadable`] (an
@@ -63,7 +73,7 @@ enum CandidateDuty {
 /// one, or no git), which binds nothing and is held to nothing, as
 /// `reviewed_heads` is recorded only where a repository answers.
 #[derive(Debug)]
-enum CandidateReading {
+pub(super) enum CandidateReading {
     Verified(VerifiedCandidate),
     Unclean,
     Unreadable,
@@ -206,10 +216,19 @@ impl Engine {
             phase_name::VERIFY if next_is_protected => CandidateDuty::Bind,
             phase_name::VERIFY if phase_is_protected && !ends => CandidateDuty::Bind,
             phase_name::VERIFY => CandidateDuty::None,
-            phase_name::SHIP => CandidateDuty::Hold,
-            _ if phase_is_protected => CandidateDuty::Hold,
+            _ if self.phase_holds_verified_witness(phase) => CandidateDuty::Hold,
             _ => CandidateDuty::None,
         }
+    }
+
+    /// Whether `phase` is a post-verify protected or ship phase held to the
+    /// sibling `verify` seat's journaled candidate witness (decision 0122).
+    /// `verify` itself binds the next witness rather than being held to a prior
+    /// visit's witness.
+    pub(super) fn phase_holds_verified_witness(&self, phase: &str) -> bool {
+        let local = self.bundle.chain_state.index.local_phase(phase);
+        local != phase_name::VERIFY
+            && (local == phase_name::SHIP || self.bundle.is_protected_phase(phase))
     }
 
     /// Resolve the verification result whose witness holds the current phase: prefer its
@@ -245,6 +264,38 @@ impl Engine {
         None
     }
 
+    /// Shared decision 0122 verified-candidate witness check, reused by both
+    /// `hold_to_verified_candidate` and the opt-in approval gate
+    /// (`engine::approval`, proposed decision 0147).
+    pub(super) fn check_verified_witness(
+        &self,
+        phase: &str,
+        state: &RunState,
+        read_live: impl FnOnce() -> CandidateReading,
+    ) -> VerifiedWitnessCheck {
+        let Some(verified) = self.verified_result_for(phase, state) else {
+            return VerifiedWitnessCheck::Satisfied;
+        };
+        let live = read_live();
+        let expected = (verified.inputs.as_ref())
+            .and_then(|inputs| inputs.get(VERIFIED_CANDIDATE))
+            .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
+        let boundary = self.hands_boundary();
+        match (expected, live) {
+            (None, CandidateReading::NoCommit) => VerifiedWitnessCheck::Satisfied,
+            (None, CandidateReading::Unreadable) => VerifiedWitnessCheck::Unreadable,
+            (None, _) => VerifiedWitnessCheck::MissingWitness,
+            (Some(expected), CandidateReading::Verified(found))
+                if found == expected
+                    || docs_only_between(&self.repo, &expected.head, &found.head, boundary)
+                        == Some(true) =>
+            {
+                VerifiedWitnessCheck::Satisfied
+            }
+            (Some(expected), _) => VerifiedWitnessCheck::Drift { expected },
+        }
+    }
+
     /// What is judged or shipped is what verification passed, byte for
     /// byte, or that candidate under a delta the engine itself classifies
     /// as the repository's docs class at the verified head: the smith's
@@ -254,26 +305,18 @@ impl Engine {
     /// names no commit; one verify ruled on in a repository carries a
     /// readable witness, or it parks.
     fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
-        let Some(verified) = self.verified_result_for(phase, state) else {
-            return;
-        };
-        let expected = (verified.inputs.as_ref())
-            .and_then(|inputs| inputs.get(VERIFIED_CANDIDATE))
-            .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
-        let excludes = self.verified_scratch_excludes();
-        let boundary = self.hands_boundary();
-        match (expected, candidate_reading(&self.repo, excludes, boundary)) {
-            (None, CandidateReading::NoCommit) => {}
-            (None, CandidateReading::Unreadable) => park(payload, CANDIDATE_TREE_UNREADABLE),
-            (None, _) => park(
+        let check = self.check_verified_witness(phase, state, || {
+            let excludes = self.verified_scratch_excludes();
+            candidate_reading(&self.repo, excludes, self.hands_boundary())
+        });
+        match check {
+            VerifiedWitnessCheck::Satisfied => {}
+            VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+            VerifiedWitnessCheck::MissingWitness => park(
                 payload,
                 "verified candidate witness is missing or unreadable",
             ),
-            (Some(expected), CandidateReading::Verified(found))
-                if found == expected
-                    || docs_only_between(&self.repo, &expected.head, &found.head, boundary)
-                        == Some(true) => {}
-            (Some(_), _) => park(
+            VerifiedWitnessCheck::Drift { .. } => park(
                 payload,
                 "candidate differs from the journaled verified HEAD/tree or is dirty",
             ),
@@ -393,7 +436,7 @@ impl Engine {
     /// Configured scratch exclusions when the `verify` seat explicitly opts into
     /// deterministic snapshotting; empty otherwise, preserving decision 0122's
     /// strict untracked-file check unchanged.
-    fn verified_scratch_excludes(&self) -> &[String] {
+    pub(super) fn verified_scratch_excludes(&self) -> &[String] {
         crate::snapshot::verify_snapshot(&self.bundle).map_or(&[], |cfg| cfg.ignore.as_slice())
     }
 
@@ -609,23 +652,39 @@ pub(super) fn docs_only_between(
 /// The candidate the worktree holds: HEAD and its tree where a commit
 /// answers, verified only if git reads the tree clean counting every
 /// untracked file, whatever the repository's own status setting hides. A
-/// status git refuses or cannot run is unclean. The two reads are one
-/// pass; a writer racing them produces a pair no later clean pass
-/// reproduces, which parks, never admits.
-fn candidate_reading(
+/// status git refuses or cannot run is unclean. Check the commit and tree
+/// again after status so that a checkout during the read refuses admission.
+pub(super) fn candidate_reading(
     repo: &Path,
     excludes: &[String],
     boundary: HandsBoundary,
 ) -> CandidateReading {
     let safe_directory = !excludes.is_empty() || boundary == HandsBoundary::Container;
-    let (head, tree) = match git_candidate_scoped(repo, safe_directory) {
+    candidate_reading_with(
+        || git_candidate_scoped(repo, safe_directory),
+        || read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary),
+    )
+}
+
+fn candidate_reading_with(
+    mut candidate: impl FnMut() -> GitCandidate,
+    status: impl FnOnce() -> TreeReading,
+) -> CandidateReading {
+    let before = match candidate() {
         GitCandidate::Present { head, tree } => (head, tree),
         GitCandidate::NoCommit => return CandidateReading::NoCommit,
         GitCandidate::UnreadableTree => return CandidateReading::Unreadable,
     };
-    if read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary) == TreeReading::Clean
+    if status() == TreeReading::Clean
+        && matches!(
+            candidate(),
+            GitCandidate::Present { head, tree } if head == before.0 && tree == before.1
+        )
     {
-        CandidateReading::Verified(VerifiedCandidate { head, tree })
+        CandidateReading::Verified(VerifiedCandidate {
+            head: before.0,
+            tree: before.1,
+        })
     } else {
         CandidateReading::Unclean
     }

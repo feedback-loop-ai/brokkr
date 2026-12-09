@@ -385,6 +385,9 @@ impl Engine {
         if !provision(self, ids, &mut selection, (began, &mut remaining), observed)? {
             return Ok(());
         }
+        if !self.verify_approved_target_before_launch(at)? {
+            return Ok(());
+        }
         let hands = self.runtime_hands(at.site_name);
         // Sealed once its plans are provisioned, as members and steps are
         // (U7d2): the brokers it is served with are their pins. The probe

@@ -304,7 +304,8 @@ pub(crate) fn dossier_of(
                     continue;
                 }
             };
-            let view = RunView::from_events(&events, Some(&state), Waits::of(&waits, &[]));
+            let view = RunView::from_events(&events, Some(&state), Waits::of(&waits, &[]))
+                .with_approvals_at(&events, Some(&state), now);
             let summary = view.summary.as_ref().expect("a folded state summarizes");
             let admits = brokkr_view::operator_commands(&state);
             // The fleet counts a finished run by the fold's word; its row says its ending.

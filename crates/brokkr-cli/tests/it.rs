@@ -47,6 +47,7 @@ mod agent_fallback;
 mod agent_readouts;
 mod agy_driver;
 mod analytics;
+mod approvals;
 mod binary_names;
 mod bootstrap_bench;
 mod boundary_readouts;

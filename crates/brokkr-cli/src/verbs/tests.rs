@@ -142,6 +142,7 @@ fn operator(command: &str, journal: JournalArgs) -> OperatorArgs {
         cause: (command == "stop").then(|| "withdrawn".into()),
         by_ref: None,
         journal,
+        approval: Default::default(),
     }
 }
 
@@ -151,7 +152,7 @@ fn operator_resolves_latest_for_every_command() {
     let db = dir.path().join("forge.db");
     running_store(&db, "running-run");
     assert_eq!(
-        run(cli(Cmd::Operator(operator("stop", at(&db))))).unwrap(),
+        run(cli(Cmd::Operator(Box::new(operator("stop", at(&db)))))).unwrap(),
         ExitCode::from(Exit::Completed)
     );
     let events = Store::open(&db).unwrap().load("running-run").unwrap();
@@ -167,7 +168,10 @@ fn operator_resolves_latest_for_every_command() {
         by_seq: Some(9),
         ..operator("supersede", at(&empty_journal(empty.path())))
     };
-    assert_eq!(refusal(Cmd::Operator(supersede)), Some(Refusal::Empty));
+    assert_eq!(
+        refusal(Cmd::Operator(Box::new(supersede))),
+        Some(Refusal::Empty)
+    );
 }
 
 /// As at 5ca1e335, bridge reads its credential before it asks for the
@@ -220,13 +224,13 @@ fn supersede_opens_the_cited_journal_then_resolves_latest() {
         db: None,
     };
     let supersede = |by_realm: &str| {
-        Cmd::Operator(OperatorArgs {
+        Cmd::Operator(Box::new(OperatorArgs {
             findings: vec![6],
             by_run: Some("later".into()),
             by_seq: Some(6),
             by_realm: Some(by_realm.into()),
             ..operator("supersede", mapped())
-        })
+        }))
     };
     let unopened = run(cli(supersede("next-door"))).unwrap_err();
     assert!(

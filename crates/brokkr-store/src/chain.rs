@@ -205,6 +205,39 @@ fn chain_once<T>(
     Ok((chain, settled))
 }
 
+fn chain_fenced_once(
+    (conn, carried): (&mut Connection, Option<&summary::Carried>),
+    run_id: &str,
+    expected_head: Option<(u64, &str)>,
+    event_type: EventType,
+    payloads: &[Value],
+    causation_id: Option<String>,
+) -> Result<(Vec<EventEnvelope>, summary::Settled), StoreError> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let found = head_of(&tx, run_id)?;
+    if let Some((expected_seq, expected_hash)) = expected_head {
+        if found.0 != expected_seq || found.1 != expected_hash {
+            return Err(StoreError::HeadMoved {
+                expected_seq,
+                found_seq: found.0,
+            });
+        }
+    }
+    let mut head = found.clone();
+    let mut cause = causation_id;
+    let mut appended = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        fence(&tx, run_id, event_type, payload, head.0 + 1)??;
+        let event = seal_and_insert(&tx, run_id, head, event_type, payload.clone(), cause, None)?;
+        head = (event.seq, event.event_hash.clone());
+        cause = Some(event.event_id.clone());
+        appended.push(event);
+    }
+    let settled = summary::judge(&tx, carried, (found.0, &found.1), &appended)?;
+    tx.commit()?;
+    Ok((appended, settled))
+}
+
 impl Store {
     /// Append one event of `event_type` per row, in order, in one
     /// transaction: the first caused by `causation_id`, each next one by
@@ -232,6 +265,33 @@ impl Store {
         })?;
         self.settle((run_id, chain.appended.len()), settled);
         Ok(chain)
+    }
+
+    /// Atomically append every payload of `event_type` in one `Immediate`
+    /// transaction fenced on `expected_head` (decision 0029, proposed decision
+    /// 0147). If the head moved or any row is refused, the entire transaction
+    /// rolls back and zero events are written.
+    pub fn append_envelopes_if_head(
+        &mut self,
+        run_id: &str,
+        expected_head: Option<(u64, &str)>,
+        event_type: EventType,
+        payloads: &[Value],
+        causation_id: Option<String>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (appended, settled) = patiently("append", self.patience, &self.path, || {
+            chain_fenced_once(
+                (conn, carried),
+                run_id,
+                expected_head,
+                event_type,
+                payloads,
+                causation_id.clone(),
+            )
+        })?;
+        self.settle((run_id, appended.len()), settled);
+        Ok(appended)
     }
 
     /// [`Store::append_chain`], spending none of this store's patience: a

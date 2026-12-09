@@ -214,16 +214,6 @@ impl Engine {
                 self.stderr.keep_contended(attempt_id);
                 return Err(contended.into());
             }
-            Err(StoreError::HeadMoved {
-                expected_seq,
-                found_seq,
-            }) => {
-                return Err(EngineError::JournalMoved {
-                    run_id: self.run_id.clone(),
-                    expected_seq,
-                    found_seq,
-                })
-            }
             // The run was concluded beneath this driver: its report cannot
             // be journaled, and the conclusion already closed the attempt
             // indeterminate. End here, without retrying or folding again.
@@ -238,7 +228,7 @@ impl Engine {
                 let effect = Settled::of(&payload)?;
                 return self.unwritten_wait(&effect.effect_id, attempt_id, refusal);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(self.journal_append_error(error)),
         };
         let envelope = landed.envelope;
         if terminal {
@@ -259,6 +249,62 @@ impl Engine {
             .filter(|_| event_type != EventType::EffectStarted)
             .map(|_| (envelope.seq, envelope.event_hash.clone()));
         Ok(envelope)
+    }
+
+    fn journal_append_error(&self, error: StoreError) -> EngineError {
+        match error {
+            StoreError::HeadMoved {
+                expected_seq,
+                found_seq,
+            } => EngineError::JournalMoved {
+                run_id: self.run_id.clone(),
+                expected_seq,
+                found_seq,
+            },
+            error => error.into(),
+        }
+    }
+
+    /// Atomically append a batch of events of `event_type` in one fenced
+    /// transaction (decision 0029, proposed decision 0147). On head movement
+    /// or any refusal, zero events land and the fence is left unchanged.
+    pub(super) fn append_fenced_batch(
+        &mut self,
+        event_type: EventType,
+        payloads: &[Value],
+    ) -> Result<Vec<EventEnvelope>, EngineError> {
+        let fence = self.fence.clone();
+        if let Some(hook) = self.approvals.seams.before_consume.take() {
+            hook();
+        }
+        let appended = checkpoints::within_patiences(1, || {
+            let expected = fence.as_ref().map(|(seq, hash)| (*seq, hash.as_str()));
+            self.store.append_envelopes_if_head(
+                &self.run_id,
+                expected,
+                event_type,
+                payloads,
+                self.current_cause.clone(),
+            )
+        });
+        // Invariant: `append_fenced_batch` only writes `OperatorCommanded`
+        // (lawful after terminal per
+        // `fold::tests::lawful_after_terminal_is_the_relations_terminal_column`),
+        // so `StoreError::AfterTerminal` is unreachable here and any concurrent
+        // stop surfaces as `StoreError::HeadMoved`.
+        let landed = appended.map_err(|error| {
+            if error.is_contention() {
+                self.stderr.keep_contended(None);
+            }
+            self.journal_append_error(error)
+        })?;
+        // Invariant: `enforce_approval_gate` only calls this with
+        // `consume_quorum`'s output. See `approver_and_gate_rule_validation`
+        // and `distinct_approver_quorum_deduplicates_and_consumes_exact_required_count`.
+        let last = landed.last().expect("fenced batch is non-empty");
+        self.current_cause = Some(last.event_id.clone());
+        self.fence = fence.map(|_| (last.seq, last.event_hash.clone()));
+        Ok(landed)
     }
 
     /// Settle the attempt whose terminal the store refused for a wait row
