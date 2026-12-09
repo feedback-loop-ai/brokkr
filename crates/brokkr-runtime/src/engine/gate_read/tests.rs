@@ -520,7 +520,7 @@ fn attach_input_renders_prompt_end_to_end_and_existing_effect_fails_closed_on_ma
         "role_text": "# Correctness reviewer"
     });
     let patch_path = Path::new("/tmp/e1.patch");
-    attach_input(&mut full_input, &plan, patch_path);
+    attach_input(&mut full_input, &plan, patch_path).unwrap();
     let full_prompt = brokkr_drivers::adapters::render_prompt(
         &full_input,
         brokkr_drivers::adapters::AdapterKind::Claude,
@@ -555,7 +555,7 @@ fn attach_input_renders_prompt_end_to_end_and_existing_effect_fails_closed_on_ma
         standing_findings: vec![finding],
     };
     let mut delta_input = full_input.clone();
-    attach_input(&mut delta_input, &delta_plan, patch_path);
+    attach_input(&mut delta_input, &delta_plan, patch_path).unwrap();
     let delta_prompt = brokkr_drivers::adapters::render_prompt(
         &delta_input,
         brokkr_drivers::adapters::AdapterKind::Claude,
@@ -580,6 +580,32 @@ fn attach_input_renders_prompt_end_to_end_and_existing_effect_fails_closed_on_ma
     assert!(child.get("gate_read").is_none());
     forward_input(&mut child, &full_input);
     assert_eq!(child["gate_read"], full_input["gate_read"]);
+}
+
+#[test]
+fn a_delta_patch_path_no_text_can_name_is_refused_and_a_full_read_names_none() {
+    use std::os::unix::ffi::OsStrExt;
+    let unnameable = Path::new(std::ffi::OsStr::from_bytes(
+        b"/run-\xff/gate-reads/e1.patch",
+    ));
+    let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut input = json!({});
+    let refusal = attach_input(&mut input, &delta_plan(head, head, &["a"]), unnameable);
+    let expected = Unspelled {
+        which: RunPath::GateReadPatch,
+        path: unnameable.to_path_buf(),
+    };
+    assert_eq!(refusal, Err(expected.clone()));
+    assert_eq!(input, json!({}));
+    assert_eq!(
+        expected.to_string(),
+        "the gate-read patch summary path '/run-\u{fffd}/gate-reads/e1.patch' is not valid \
+         UTF-8, so a seat's input could only name another path; the seat is refused before it \
+         is requested (decision 0065 slice two, U9c2)"
+    );
+    attach_input(&mut input, &first_visit_plan(head), unnameable).unwrap();
+    assert_eq!(input["gate_read"]["mode"], "full");
+    assert_eq!(input["gate_read"].get("patch_summary_path"), None);
 }
 
 #[test]

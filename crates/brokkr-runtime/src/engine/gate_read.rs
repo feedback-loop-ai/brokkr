@@ -19,13 +19,15 @@ use std::process::{Command, Output, Stdio};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::gate_read::{
-    is_commit_id, plan_gate_read, prior_verdict, GateReadPlan, GateReadPolicy, GateReadRecord,
-    GateReadRecordError, GitDiffObservation, PatchObservation,
+    is_commit_id, plan_gate_read, prior_verdict, GateReadMode, GateReadPlan, GateReadPolicy,
+    GateReadRecord, GateReadRecordError, GitDiffObservation, PatchObservation,
 };
 use serde_json::Value;
 use thiserror::Error;
 
 mod patch_file;
+
+use super::input::{spelled, RunPath, Unspelled};
 
 use crate::snapshot::{
     apply_git_hardening, git_in_worktree, refuse_active_content_filters, verify_repository,
@@ -210,11 +212,22 @@ pub(super) fn plan_for_existing_effect(
 
 /// Project `plan` into structured `input["gate_read"]` metadata using the
 /// single shared typed [`brokkr_core::gate_read::GateReadInput`] struct
-/// (decision 0071 rulings 3 and 5).
-pub(super) fn attach_input(input: &mut Value, plan: &GateReadPlan, patch_path: &Path) {
-    let typed = plan.to_input(patch_path.to_string_lossy().into_owned());
+/// (decision 0071 rulings 3 and 5). A delta names its patch, and a patch path
+/// no text can name is refused, never spelled lossily as another file; a full
+/// read names no patch.
+pub(super) fn attach_input(
+    input: &mut Value,
+    plan: &GateReadPlan,
+    patch_path: &Path,
+) -> Result<(), Unspelled> {
+    let patch_path = match plan.mode() {
+        GateReadMode::Full => String::new(),
+        GateReadMode::Delta => spelled(patch_path, RunPath::GateReadPatch)?.to_owned(),
+    };
+    let typed = plan.to_input(patch_path);
     input["gate_read"] =
         serde_json::to_value(typed).expect("GateReadInput serialization is infallible");
+    Ok(())
 }
 
 /// Forward `gate_read` metadata from a seat input to a panel member or

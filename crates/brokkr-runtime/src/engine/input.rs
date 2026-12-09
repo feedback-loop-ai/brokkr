@@ -123,7 +123,7 @@ impl Engine {
         self.marks().seat_dialect(phase, has_change, &mut input);
         if let Some(request) = gate_read {
             let patch_path = request.patch_path(&self.run_local(), effect_id);
-            super::gate_read::attach_input(&mut input, &request.plan, &patch_path);
+            super::gate_read::attach_input(&mut input, &request.plan, &patch_path)?;
         }
         Ok(input)
     }
@@ -274,6 +274,7 @@ pub struct Unspelled {
 pub(super) enum RunPath {
     Workdir,
     Store,
+    GateReadPatch,
 }
 
 impl RunPath {
@@ -281,12 +282,13 @@ impl RunPath {
         match self {
             Self::Workdir => "seat's workdir",
             Self::Store => "secrets store's path",
+            Self::GateReadPatch => "gate-read patch summary path",
         }
     }
 }
 
 /// `path` as the text a seat's input carries, or refused as `which`.
-fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
+pub(super) fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     path.to_str().ok_or_else(|| Unspelled {
         which,
         path: path.to_path_buf(),
