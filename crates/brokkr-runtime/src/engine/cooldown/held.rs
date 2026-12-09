@@ -25,7 +25,13 @@ use crate::engine::DriveEnd;
 pub(crate) enum HeldDrive {
     #[default]
     Unheld,
+    /// This drive journaled the held terminal and inserted at least one new
+    /// held cool-down row into the store.
     Written,
+    /// This drive journaled the held terminal, while its active held cool-down
+    /// row(s) were already materialized in the store (e.g. atomically by
+    /// PostgreSQL's `append_envelopes` or by a peer's pending-cooldown sync).
+    AlreadyMaterialized,
     Ended,
 }
 
@@ -226,7 +232,10 @@ impl Engine {
         let Some(end) = held_ends.iter().max_by_key(|end| end.until).cloned() else {
             return Ok(false);
         };
-        if std::mem::take(&mut self.cooldown.held) == HeldDrive::Written {
+        if matches!(
+            std::mem::take(&mut self.cooldown.held),
+            HeldDrive::Written | HeldDrive::AlreadyMaterialized
+        ) {
             self.cooldown.held = HeldDrive::Ended;
             return Ok(true);
         }

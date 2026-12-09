@@ -463,9 +463,30 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
             .insert((pi64(params, 0), pi64(params, 1)), pstr(params, 2).into());
         return Ok((vec![], "INSERT 0 1".into()));
     }
-    if norm.starts_with(
-        "SELECT id, status, priority, payload, added_at, run_id FROM brokkr_queue_entries",
-    ) {
+    if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
+        && norm.ends_with("WHERE e.id = $1::bigint")
+    {
+        let id = pi64(params, 0);
+        let rows = db
+            .queue_entries
+            .get(&id)
+            .map(|e| vec![queue_entry_snapshot_cols(db, id, e)])
+            .unwrap_or_default();
+        return Ok((rows, "SELECT".into()));
+    }
+    if norm == "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC" {
+        let id = pi64(params, 0);
+        let rows = db
+            .queue_waits
+            .iter()
+            .filter(|((entry_id, _), _)| *entry_id == id)
+            .map(|((_, awaits), cond)| vec![Some(awaits.to_string()), Some(cond.clone())])
+            .collect();
+        return Ok((rows, "SELECT".into()));
+    }
+    if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
+        && norm.contains("WHERE e.status <> 'dropped'")
+    {
         let mut items: Vec<_> = db
             .queue_entries
             .iter()
@@ -484,20 +505,36 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
         items.sort_by_key(|(r, p, id, _)| (*r, *p, *id));
         let rows = items
             .into_iter()
-            .map(|(_, _, id, e)| {
-                vec![
-                    Some(id.to_string()),
-                    Some(e.2),
-                    Some(e.1.to_string()),
-                    Some(e.0),
-                    Some(e.6),
-                    e.5,
-                ]
-            })
+            .map(|(_, _, id, e)| queue_entry_snapshot_cols(db, id, &e))
             .collect();
         return Ok((rows, "SELECT".into()));
     }
     exec_coord_claims(db, norm, params)
+}
+
+fn queue_entry_snapshot_cols(db: &MockDb, id: i64, e: &super::QueueRow) -> Vec<Option<String>> {
+    let pin = db
+        .queue_repins
+        .iter()
+        .rev()
+        .find(|(_, r)| r.0 == id)
+        .map(|(seq, _)| seq.to_string());
+    let latch = db
+        .queue_latches
+        .iter()
+        .rev()
+        .find(|(_, l)| l.0 == id && l.7.is_none());
+    vec![
+        Some(id.to_string()),
+        Some(e.2.clone()),
+        Some(e.1.to_string()),
+        Some(e.0.clone()),
+        Some(e.6.clone()),
+        e.5.clone(),
+        pin,
+        latch.map(|(seq, _)| seq.to_string()),
+        latch.map(|(_, l)| l.1.clone()),
+    ]
 }
 
 fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
@@ -552,21 +589,39 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
         let rows = db
             .queue_entries
             .iter()
-            .filter(|(id, e)| e.2 == "pending" && !db.locked_queue_ids.contains(id))
+            .filter(|(id, e)| {
+                e.2 == "pending"
+                    && !db.locked_queue_ids.contains(id)
+                    && !db
+                        .queue_latches
+                        .values()
+                        .any(|l| l.0 == **id && l.7.is_none())
+            })
             .filter(|(&id, e)| after.is_none_or(|(p, i)| e.1 < p || (e.1 == p && id > i)))
             .min_by_key(|(&id, e)| (std::cmp::Reverse(e.1), id))
             .map(|(&id, e)| (std::cmp::Reverse(e.1), id, e.clone()))
             .map(|(_, id, e)| {
+                let pin = db
+                    .queue_repins
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| r.0 == id)
+                    .map(|(seq, _)| seq.to_string());
                 vec![vec![
                     Some(id.to_string()),
                     Some(e.0),
                     Some(e.1.to_string()),
                     Some(e.6),
+                    pin,
                 ]]
             })
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
+    exec_coord_claim_updates(db, norm, params)
+}
+
+fn exec_coord_claim_updates(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
     if norm.starts_with("UPDATE brokkr_queue_entries SET status = 'launching'") {
         let e = db
             .queue_entries
@@ -577,10 +632,42 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
         e.4 = Some(pstr(params, 2).into());
         return Ok((vec![], "UPDATE 1".into()));
     }
+    if norm.starts_with("UPDATE brokkr_queue_entries SET status = 'claimed'")
+        && norm.contains("AND claimed_by = $3")
+    {
+        let run_id = pstr(params, 0);
+        let id = pi64(params, 1);
+        let lease = pstr(params, 2);
+        let updated = match db.queue_entries.get_mut(&id) {
+            Some(e) if e.2 == "launching" && e.5.is_none() && e.3.as_deref() == Some(lease) => {
+                e.2 = "claimed".into();
+                e.5 = Some(run_id.into());
+                1
+            }
+            _ => 0,
+        };
+        return Ok((vec![], format!("UPDATE {updated}")));
+    }
+    if norm.starts_with("UPDATE brokkr_queue_entries SET status = 'pending'")
+        && norm.contains("claimed_by = $2")
+    {
+        let id = pi64(params, 0);
+        let lease = pstr(params, 1);
+        let updated = match db.queue_entries.get_mut(&id) {
+            Some(e) if e.2 == "launching" && e.5.is_none() && e.3.as_deref() == Some(lease) => {
+                e.2 = "pending".into();
+                e.3 = None;
+                e.4 = None;
+                1
+            }
+            _ => 0,
+        };
+        return Ok((vec![], format!("UPDATE {updated}")));
+    }
     exec_cooldowns(db, norm, params)
 }
 
-fn cooldown_core_cols(c: &CooldownDbRow) -> [Option<String>; 5] {
+pub(super) fn cooldown_core_cols(c: &CooldownDbRow) -> [Option<String>; 5] {
     [
         Some(c.3.clone()),
         Some(c.4.clone()),
@@ -591,7 +678,9 @@ fn cooldown_core_cols(c: &CooldownDbRow) -> [Option<String>; 5] {
 }
 
 fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
-    if norm.starts_with("SELECT seq, site, provider, route, until_at, reason") {
+    if norm.starts_with("SELECT seq, site, provider, route, until_at, reason")
+        && norm.contains("WHERE until_at >")
+    {
         let now = pi64(params, 0);
         let rows = db
             .cooldowns
@@ -640,12 +729,20 @@ fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> Sql
                 params[7].as_deref().map(|s| s.parse().unwrap()),
                 pi64(params, 8),
                 pi64(params, 9),
+                params
+                    .get(10)
+                    .and_then(|v| v.as_deref())
+                    .map(|s| s.parse().unwrap()),
+                params
+                    .get(11)
+                    .and_then(|v| v.as_deref())
+                    .map(|s| s.parse().unwrap()),
             ),
         );
         return Ok((vec![], "INSERT 0 1".into()));
     }
     if norm.starts_with(
-        "SELECT provider, route, until_at, reason, retry_after_seconds, recorded_at FROM brokkr_provider_cooldowns",
+        "SELECT provider, route, until_at, reason, retry_after_seconds, recorded_at, held, max_seconds FROM brokkr_provider_cooldowns",
     ) {
         let rows = db
             .cooldowns
@@ -657,6 +754,8 @@ fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> Sql
             .map(|c| {
                 let mut row = cooldown_core_cols(c).to_vec();
                 row.push(Some(c.9.to_string()));
+                row.push(c.10.map(|v| v.to_string()));
+                row.push(c.11.map(|v| v.to_string()));
                 vec![row]
             })
             .unwrap_or_default();
@@ -665,7 +764,7 @@ fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> Sql
     if let Some(res) = super::worktree_sql::exec_worktrees(db, norm, params) {
         return res;
     }
-    Err(("42601".into(), format!("unhandled mock sql: {norm}")))
+    super::dispatch_sql::exec_dispatch_and_reconcile(db, norm, params)
 }
 
 fn exec_insert_run(db: &mut MockDb, params: &[Option<String>]) -> SqlRes {

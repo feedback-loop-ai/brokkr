@@ -30,6 +30,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
+use brokkr_store::ports::{DynJournal, PortLock, PortLockOutcome};
 use brokkr_store::Store;
 use rustix::fs::{fstat, ftruncate, mkdirat, openat, FileType, Mode, OFlags, CWD};
 use rustix::io::{write, Errno};
@@ -39,6 +40,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::bundle::ENGINE_VERSION;
+use crate::engine::EngineError;
 use crate::lock_file;
 
 /// The directory the run locks stand in, named after the journal.
@@ -106,18 +108,34 @@ pub(crate) fn named(run_id: &str, holder: &Option<Holder>) -> String {
     }
 }
 
-/// A run's lock held by its descriptor through the shared lock-file
-/// home, until this is dropped or the process ends.
+/// A run's lock held either by a local `flock` descriptor (`sqlite:` / `fs:`)
+/// or a remote backend session advisory lock (`postgres://`), released on drop
+/// or process exit.
 #[derive(Debug)]
-pub(crate) struct RunLock {
-    _held: lock_file::Held,
+pub(crate) enum RunLock {
+    File { _held: lock_file::Held },
+    Remote { _held: PortLock },
+}
+
+/// Canonicalize a local store/journal path so `fs:<dir>` and `fs:<dir>/` (or
+/// paths through symlinks/`.`/`..`) always contend on the exact same lock file.
+pub(crate) fn canonical_lock_root(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        normalized.push(comp.as_os_str());
+    }
+    normalized
 }
 
 /// Take the run's lock as this process's driver: at once or not at all,
 /// recording the holder's facts where it is taken.
 pub(crate) fn take(store: &Store, run_id: &str) -> Result<RunLock, RunLockError> {
+    let root = canonical_lock_root(store.path());
     take_at(
-        store.path(),
+        &root,
         run_id,
         &Facts {
             host: store.host_fingerprint(),
@@ -127,6 +145,71 @@ pub(crate) fn take(store: &Store, run_id: &str) -> Result<RunLock, RunLockError>
     )
 }
 
+/// Take a real per-run lock for `store`: canonical local `flock` for
+/// `sqlite:<path>` and `fs:<dir>`, or a dedicated-connection PostgreSQL session
+/// advisory lock via `CoordinationStore::try_lock_run` for remote backends.
+pub(crate) fn take_for_store(
+    store: &crate::engine::EngineStore,
+    run_id: &str,
+) -> Result<RunLock, EngineError> {
+    if let Some(path) = store.local_path() {
+        let root = canonical_lock_root(path);
+        return Ok(take_at(
+            &root,
+            run_id,
+            &Facts {
+                host: store.host_fingerprint(),
+                since: now(),
+                engine: ENGINE_VERSION.to_string(),
+            },
+        )?);
+    }
+    take_remote_lock(
+        store.ports_journal().expect("non-local store is Ports"),
+        run_id,
+    )
+}
+
+/// Take a real per-run lock for a [`DynJournal`] (used by `conclude_in_journal`
+/// and port-backed operator verbs): canonical `flock` when `local_path` is
+/// `Some` (`fs:<dir>`), or backend advisory lock when `None` (`postgres://`).
+pub(crate) fn take_for_journal(
+    journal: &DynJournal,
+    local_path: Option<&Path>,
+    run_id: &str,
+) -> Result<RunLock, EngineError> {
+    if let Some(path) = local_path {
+        let root = canonical_lock_root(path);
+        return Ok(take_at(
+            &root,
+            run_id,
+            &Facts {
+                host: None,
+                since: now(),
+                engine: ENGINE_VERSION.to_string(),
+            },
+        )?);
+    }
+    take_remote_lock(journal, run_id)
+}
+
+fn take_remote_lock(journal: &DynJournal, run_id: &str) -> Result<RunLock, EngineError> {
+    if !safe(run_id) {
+        return Err(RunLockError::UnsafeId(run_id.to_string()).into());
+    }
+    match journal.coordination().try_lock_run(run_id)? {
+        PortLockOutcome::Acquired(lock) => Ok(RunLock::Remote { _held: lock }),
+        PortLockOutcome::Contended => Err(RunLockError::Driven {
+            run_id: run_id.to_string(),
+            holder: None,
+        }
+        .into()),
+        PortLockOutcome::LocalFilesystem => {
+            Err(RunLockError::Directory(PathBuf::from("missing local store root")).into())
+        }
+    }
+}
+
 /// The run `run_id`'s lock taken by this process without recording a
 /// holder: the broker's admission holds a quarantined run's lock across
 /// the claim that releases its worktree, and `operator settle` holds it
@@ -134,8 +217,9 @@ pub(crate) fn take(store: &Store, run_id: &str) -> Result<RunLock, RunLockError>
 /// holder's facts stand as the last driver wrote them (decision 0108
 /// ruling 3).
 pub(crate) fn held_at(journal: &Path, run_id: &str) -> Result<RunLock, RunLockError> {
-    let held = locked_at(journal, run_id)?;
-    Ok(RunLock { _held: held })
+    let root = canonical_lock_root(journal);
+    let held = locked_at(&root, run_id)?;
+    Ok(RunLock::File { _held: held })
 }
 
 /// What the lock records of its holder.
@@ -149,7 +233,7 @@ struct Facts {
 fn take_at(journal: &Path, run_id: &str, facts: &Facts) -> Result<RunLock, RunLockError> {
     let held = locked_at(journal, run_id)?;
     record(&held, facts);
-    Ok(RunLock { _held: held })
+    Ok(RunLock::File { _held: held })
 }
 
 /// The opened run lock `run_id` of `journal`, taken at once or not at all.
@@ -176,7 +260,15 @@ fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockErr
 /// without following a link, and this user's own directory of mode 0700
 /// as it stands. A driver's log stands in it too (decision 0110 ruling 3).
 pub(crate) fn directory(journal: &Path) -> Result<OwnedFd, RunLockError> {
-    let at = directory_path(journal);
+    own_directory(&directory_path(journal))
+}
+
+/// The directory at `at`, held as [`directory`] holds the run locks': made
+/// owner-only where it is missing, opened without following a link, and
+/// this user's own directory of mode 0700 as it stands. A storage port's
+/// driver logs stand in one too (decision 0148 ruling 3.5).
+pub(crate) fn own_directory(at: &Path) -> Result<OwnedFd, RunLockError> {
+    let at = at.to_path_buf();
     match mkdirat(CWD, &at, Mode::RWXU) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(_) => return Err(RunLockError::Directory(at)),
@@ -225,8 +317,9 @@ pub(crate) fn recorded_at(journal: &Path, run_id: &str) -> Option<Holder> {
     if !safe(run_id) {
         return None;
     }
+    let root = canonical_lock_root(journal);
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = openat(CWD, beside(journal, run_id), flags, Mode::empty()).ok()?;
+    let file = openat(CWD, beside(&root, run_id), flags, Mode::empty()).ok()?;
     let kind = fstat(&file).ok()?;
     let regular = FileType::from_raw_mode(kind.st_mode) == FileType::RegularFile;
     regular.then(|| recorded(file)).flatten()

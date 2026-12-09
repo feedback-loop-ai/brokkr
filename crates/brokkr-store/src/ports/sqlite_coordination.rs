@@ -13,18 +13,17 @@ use std::sync::LazyLock;
 use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::{
-    damage, patiently, queue, Attribution, Cooldown, Damage, EntryId, NewEntry, QueueEntry,
-    StoreError, BUSY_TIMEOUT,
-};
+use crate::{damage, patiently, queue, Cooldown, Damage, QueueEntry, StoreError, BUSY_TIMEOUT};
 
 use crate::schema::DATABASE_SCHEMA_KEY;
 
+use super::sqlite_coord_ops::{
+    apply_derived, delegate_sqlite_coordination_common, SqliteCoordOps, SqliteCoordTarget,
+};
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
     extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock, read_only_store,
-    read_verified_log, validate_cooldown_envelopes, ClaimOutcome, ClaimRequest, CooldownBatch,
-    CoordinationStore, EventLog, Judge,
+    read_verified_log, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge,
 };
 
 const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
@@ -147,15 +146,7 @@ impl SqliteCoordinationStore {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<u64, StoreError> {
-        crate::import::recordable(run_id)?;
-        validate_cooldown_envelopes(run_id, envelopes)?;
-        let derived = extract_cooldowns(envelopes)?;
-        patiently("apply_cooldowns", self.patience, &self.path, || {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            let inserted = apply_derived(&tx, run_id, &derived)?;
-            tx.commit()?;
-            Ok(inserted)
-        })
+        self.ops().apply_cooldowns(run_id, envelopes)
     }
 
     /// Scan every verified run in `log` and idempotently catch up provider
@@ -174,18 +165,6 @@ impl SqliteCoordinationStore {
             Ok(inserted)
         })
     }
-}
-
-fn apply_derived(
-    tx: &Connection,
-    run_id: &str,
-    derived: &[CooldownBatch<'_>],
-) -> Result<u64, StoreError> {
-    let mut inserted = 0u64;
-    for (seq, recorded_at, rows) in derived {
-        inserted += queue::insert_cooldowns_idempotent(tx, run_id, *seq, recorded_at, rows)?;
-    }
-    Ok(inserted)
 }
 
 pub(super) fn read_only_coordination<T>(
@@ -248,18 +227,17 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-impl CoordinationStore for SqliteCoordinationStore {
-    fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
-        let _ = parse_clock(now)?;
-        let by = Attribution {
-            operator: "port",
-            reason: "enqueue",
-        };
-        patiently("queue_add", self.patience, &self.path, || {
-            queue::add_at(&self.conn, *entry, by, now)
-        })
+impl SqliteCoordinationStore {
+    fn ops(&self) -> SqliteCoordOps<'_> {
+        SqliteCoordOps {
+            target: SqliteCoordTarget::Coordination(self),
+            patience: self.patience,
+            path: &self.path,
+        }
     }
+}
 
+impl CoordinationStore for SqliteCoordinationStore {
     fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
         patiently("queue_list", self.patience, &self.path, || {
             queue::list_once(&self.conn, &mut || {})
@@ -273,10 +251,6 @@ impl CoordinationStore for SqliteCoordinationStore {
         })
     }
 
-    /// Fenced by the latest `dispatch_holders` row in this database, which
-    /// nothing outside a test writes to a split store yet: every claim here
-    /// is refused as [`crate::QueueRefusal::Superseded`] until Slice 2B
-    /// (decision 0130 ruling 3).
     fn claim_next(
         &self,
         ask: &ClaimRequest<'_>,
@@ -286,4 +260,6 @@ impl CoordinationStore for SqliteCoordinationStore {
             queue::claim_next_at_coordination(self, ask, &mut *judge)
         })
     }
+
+    delegate_sqlite_coordination_common!(ops);
 }

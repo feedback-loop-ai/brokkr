@@ -236,8 +236,15 @@ fn coverage_edges_coordination_and_cooldowns() {
             .is_empty()
     );
     assert_eq!(
-        crate::queue::insert_cooldowns_idempotent(&v1_conn, "r1", 1, "2026-11-26T00:00:00Z", &[])
-            .unwrap(),
+        crate::queue::insert_cooldowns_idempotent_counted(
+            &v1_conn,
+            "r1",
+            1,
+            "2026-11-26T00:00:00Z",
+            &[]
+        )
+        .unwrap()
+        .inserted,
         0
     );
     let sample_cooling = crate::Cooling {
@@ -251,14 +258,15 @@ fn coverage_edges_coordination_and_cooldowns() {
         held: None,
     };
     assert_eq!(
-        crate::queue::insert_cooldowns_idempotent(
+        crate::queue::insert_cooldowns_idempotent_counted(
             &v1_conn,
             "r1",
             1,
             "2026-11-26T00:00:00Z",
             std::slice::from_ref(&sample_cooling),
         )
-        .unwrap(),
+        .unwrap()
+        .inserted,
         0
     );
     let valid_q = Connection::open_in_memory().unwrap();
@@ -267,7 +275,7 @@ fn coverage_edges_coordination_and_cooldowns() {
         .unwrap();
     crate::queue::migrate_queue(&valid_q).unwrap();
     assert!(matches!(
-        crate::queue::insert_cooldowns_idempotent(
+        crate::queue::insert_cooldowns_idempotent_counted(
             &valid_q,
             "r1",
             1,

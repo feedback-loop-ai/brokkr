@@ -101,6 +101,7 @@ const DISPATCH: &str = "dispatch";
 /// the dispatcher's `hold` of a refused start is the operator's word.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Step {
+    Adopt,
     Claim,
     Hold,
     Link,
@@ -111,6 +112,7 @@ pub(super) enum Step {
 impl Step {
     pub(super) fn word(self) -> &'static str {
         match self {
+            Step::Adopt => "adopt",
             Step::Claim => "claim",
             Step::Hold => super::QueueCommand::Hold.word(),
             Step::Link => "link",
@@ -579,19 +581,33 @@ fn reclaim_in(
         let entry = claim.entry;
         return Err(QueueRefusal::RunTaken { run, entry }.into());
     }
-    let count = counted(tx, claim.entry)?.len() as u32 + u32::from(refused.is_some());
+    let prior = counted(tx, claim.entry)?.len() as u32;
+    dispose_refusal(tx, claim.entry, prior, refused, bound, |tx, step| {
+        journal(tx, claim.entry, step, generation, reason)
+    })
+}
+
+pub(super) fn dispose_refusal(
+    tx: &Transaction<'_>,
+    entry: EntryId,
+    prior: u32,
+    refused: Option<StartRefusal>,
+    bound: NonZeroU32,
+    record_step: impl FnOnce(&Transaction<'_>, Step) -> Result<i64, StoreError>,
+) -> Result<Disposal, StoreError> {
+    let count = prior + u32::from(refused.is_some());
     let (disposal, standing, step) = match refused {
         Some(refusal) if count >= bound.get() => {
             (Disposal::Held(refusal, count), Standing::Held, Step::Hold)
         }
         _ => (Disposal::Reclaimed(count), Standing::Queued, Step::Reclaim),
     };
-    set_standing(tx, claim.entry, standing)?;
-    let seq = journal(tx, claim.entry, step, generation, reason)?;
-    if let Some(refused) = refused {
+    set_standing(tx, entry, standing)?;
+    let seq = record_step(tx, step)?;
+    if let Some(refusal) = refused {
         tx.execute(
             "INSERT INTO queue_refusals (seq, entry_id, refusal) VALUES (?1, ?2, ?3)",
-            params![seq, claim.entry.0, refused.word()],
+            params![seq, entry.0, refusal.word()],
         )?;
     }
     Ok(disposal)

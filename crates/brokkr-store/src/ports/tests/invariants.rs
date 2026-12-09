@@ -878,6 +878,14 @@ impl EventLog for FailingImportLog {
     fn create_run(&self, _: &str, _: &Value) -> Result<(), StoreError> {
         unreachable!()
     }
+    fn create_run_with_events(
+        &self,
+        _: &str,
+        _: &Value,
+        _: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        unreachable!()
+    }
     fn append_envelopes(
         &self,
         _: &str,

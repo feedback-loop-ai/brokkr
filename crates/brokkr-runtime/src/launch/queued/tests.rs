@@ -294,7 +294,7 @@ fn a_queued_launch_is_admitted_in_its_own_workspace_wherever_it_is_rebuilt() {
     assert_eq!(request.secrets, Some(workspace.join("secrets.env")));
     let world = new.map.world().unwrap();
     assert_eq!(world.source, workspace.join("map.json"));
-    let bundle = crate::launch::admit_new(&request, Some(world)).unwrap();
+    let bundle = crate::launch::admit_new(&request, Some(world), Some(&request.journal)).unwrap();
     assert_eq!(bundle.dir, workspace.join("bundle"));
     assert_eq!(bundle.boundary, brokkr_core::realms::Boundary::Open);
     assert_eq!(bundle.manifest["capabilities"]["realm"], "here");

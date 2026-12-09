@@ -57,7 +57,8 @@ fn reject_without_id_refuses_mismatched_parked_scope() {
             risk_tier: tier,
             ..reject_ask("bob", "do not ship", None, None, None)
         };
-        let err = operator_reject(&mut engine.store, &engine.run_id, &ask).unwrap_err();
+        let err = operator_reject(engine.store.as_sqlite_mut().unwrap(), &engine.run_id, &ask)
+            .unwrap_err();
         assert!(
             matches!(
                 err, EngineError::ApprovalRefused(ApprovalOpRefusal::AssertedDigestMismatch {
@@ -155,7 +156,7 @@ fn bad_manifest_unknown_revoke_id_and_multi_gate_override_disambiguation() {
 
     // Unknown --approval-id revocation fails closed with UnknownApprovalId.
     let unknown_rev = operator_reject(
-        &mut engine.store,
+        engine.store.as_sqlite_mut().unwrap(),
         &engine.run_id,
         &reject_ask("bob", "unknown id", Some("appr-does-not-exist"), None, None),
     )
@@ -183,7 +184,13 @@ fn bad_manifest_unknown_revoke_id_and_multi_gate_override_disambiguation() {
         None,
     );
     ask.action = Some(ApprovalAction::Ship);
-    let err_same = operator_approve(&mut engine.store, &engine.run_id, &ask, now).unwrap_err();
+    let err_same = operator_approve(
+        engine.store.as_sqlite_mut().unwrap(),
+        &engine.run_id,
+        &ask,
+        now,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             err_same,
@@ -194,7 +201,13 @@ fn bad_manifest_unknown_revoke_id_and_multi_gate_override_disambiguation() {
 
     // Explicit action matching no gate falls back to all gates' tiers -> AmbiguousGate.
     ask.action = Some(ApprovalAction::CapabilityActivation);
-    let err_none = operator_approve(&mut engine.store, &engine.run_id, &ask, now).unwrap_err();
+    let err_none = operator_approve(
+        engine.store.as_sqlite_mut().unwrap(),
+        &engine.run_id,
+        &ask,
+        now,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             err_none,
@@ -206,6 +219,12 @@ fn bad_manifest_unknown_revoke_id_and_multi_gate_override_disambiguation() {
     // Explicit action AND explicit risk_tier disambiguates cleanly and records the grant.
     ask.action = Some(ApprovalAction::Ship);
     ask.risk_tier = Some(RiskTier::High);
-    let landed = operator_approve(&mut engine.store, &engine.run_id, &ask, now).unwrap();
+    let landed = operator_approve(
+        engine.store.as_sqlite_mut().unwrap(),
+        &engine.run_id,
+        &ask,
+        now,
+    )
+    .unwrap();
     assert_eq!(landed.event_type, EventType::OperatorCommanded);
 }

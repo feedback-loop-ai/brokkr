@@ -116,8 +116,7 @@ fn add(
                 build_payload,
             )?;
             eprintln!(
-                "{}: --reason is not journaled, and no dispatcher reads this queue yet: `queue \
-                 dispatch` and `queue judge` read the SQLite journal only (decision 0131 R5)",
+                "{}: --reason is not journaled on this store backend (decision 0131 R5)",
                 coordination.label()
             );
             id
@@ -219,6 +218,14 @@ fn change(
     Ok(Exit::Completed.into())
 }
 
+fn release_journal(
+    store: &mut brokkr_store::Store,
+    entry: brokkr_store::EntryId,
+    reason: &str,
+) -> Result<brokkr_runtime::admission::Released> {
+    attributed(reason, |by| Ok(admission::release(store, entry, by)?))
+}
+
 /// `brokkr queue repin`: the operator's release of an entry's latched
 /// realm-drift hold ([`admission::release`]): its launch under the map
 /// that would govern it now, written beside the one it was queued with
@@ -227,10 +234,25 @@ fn change(
 /// on. The differences are the latch's, read from the journal, so the
 /// line `stderr` is told passes through [`Safe`] as the table's cells do.
 fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Result<ExitCode> {
-    let (entry, reason, mut store) = open_entry_journal(workspace, args)?;
-    let accepted = attributed(&reason, |by| {
-        admission::release(&mut store, entry, by).map_err(anyhow::Error::from)
-    })?;
+    let QueueEntryArgs {
+        entry,
+        reason,
+        journal,
+        backend,
+    } = args;
+    let (realms, store, db) = (
+        journal.realms.as_deref(),
+        backend.store.as_deref(),
+        journal.db.clone(),
+    );
+    let accepted = match route(workspace, realms, store, db)? {
+        Route::Journal(db) => {
+            let journal = JournalArgs { db, ..journal }.journal(workspace)?;
+            let mut store = open_journal(&journal, Access::Append)?;
+            release_journal(&mut store, entry, &reason)?
+        }
+        Route::Port(coordination) => attributed(&reason, |by| coordination.repin(entry, by))?,
+    };
     let said =
         format!("re-pinned queue entry {entry} to the realms map on disk, accepting: {accepted}");
     writeln!(stderr, "{}", Safe::new(&said).as_str())?;

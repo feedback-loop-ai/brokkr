@@ -350,7 +350,7 @@ fn an_account_at_another_head_writes_nothing_folded_and_is_dropped() {
     );
     assert_eq!(lane(&store, "r2"), text("behind"));
     assert!(
-        store.carried.is_none(),
+        store.carried.borrow().is_none(),
         "an account at another head is dropped"
     );
 
@@ -428,7 +428,7 @@ fn a_chain_carries_the_account_over_the_rows_that_land() {
         )
         .unwrap();
     assert_eq!(refused.appended.len(), 0);
-    assert_eq!(store.carried.as_ref().unwrap().account.head().0, 6);
+    assert_eq!(store.carried.borrow().as_ref().unwrap().account.head().0, 6);
 }
 
 #[test]
@@ -908,7 +908,7 @@ fn a_writer_store_that_lost_its_account_is_still_checked_when_it_is_dropped() {
         EventType::PhaseEntered,
         json!({"phase": "b"}),
     );
-    assert!(store.carried.is_none(), "the account was lost");
+    assert!(store.carried.borrow().is_none(), "the account was lost");
 }
 
 /// `r1` started, a store that reopened it carrying its account, a peer's
@@ -943,7 +943,7 @@ fn chained_past_a_peer(rows: &[Json]) -> (tempfile::TempDir, Store, usize) {
 fn a_writer_store_that_lost_its_account_in_a_chain_is_checked_when_it_is_dropped() {
     let (_dir, store, landed) = chained_past_a_peer(&[json!({"phase": "b"})]);
     assert_eq!(landed, 1);
-    assert!(store.carried.is_none(), "the account was lost");
+    assert!(store.carried.borrow().is_none(), "the account was lost");
 }
 
 /// A chain that lands nothing leaves its run as it found it, and the

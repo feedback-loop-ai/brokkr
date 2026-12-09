@@ -41,6 +41,7 @@ mod fenced_commands;
 mod frozen_contracts;
 mod gpt_flash_shape;
 mod inline_resume;
+mod journal_ports_parity;
 mod junctions;
 mod landing_shape;
 mod library_data;

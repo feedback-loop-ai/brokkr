@@ -54,14 +54,10 @@ impl Engine {
         wait: &ProviderWait,
         probe: Probe,
     ) -> Probe {
-        let ended = match (self.cooldown.hold.take(), &probe) {
-            (Some(held), Probe::Answered(_)) => {
-                self.store.answer_probe_hold(held, self.now()).map(|_| ())
-            }
-            (held, _) => self
-                .store
-                .end_probe_hold(held.map(|h| h.hold()), self.now()),
-        };
+        let now = self.now();
+        let held = self.cooldown.hold.take();
+        let answered = matches!(probe, Probe::Answered(_));
+        let ended = self.store.end_probe(held, answered, now);
         park_unended(&wait.provider, &wait.route, ended).map_or(probe, Probe::Parked)
     }
 
@@ -74,8 +70,9 @@ impl Engine {
         provider: &str,
         route: &str,
     ) -> Option<Park> {
-        let hold = self.cooldown.hold.take().map(|held| held.hold());
-        let ended = self.store.end_probe_hold(hold, self.now());
+        let held = self.cooldown.hold.take();
+        let now = self.now();
+        let ended = self.store.end_probe(held, false, now);
         park_unended(provider, route, ended)
     }
 
