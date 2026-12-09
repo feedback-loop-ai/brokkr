@@ -233,6 +233,9 @@ pub enum RebuildRefusal {
     /// A Codex rejoin carries an argument a rejoin cannot carry.
     #[error("a rejoin its driver declines, an argument a rejoin cannot carry")]
     CodexRejoinUncarriableArgument,
+    /// A boxed Codex rejoin lacks a valid verified engine-origin hands range.
+    #[error("a rejoin its driver declines, restrictions unavailable")]
+    CodexRejoinRestrictionsUnavailable,
     /// A DSH serving request lacks a staged overlay or prompt.
     #[error("no staged overlay or no prompt, which every dsh command carries")]
     DshMissingOverlayOrPrompt,

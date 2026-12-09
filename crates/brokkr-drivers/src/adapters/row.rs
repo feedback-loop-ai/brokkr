@@ -16,6 +16,7 @@ use crate::PreSessionRefusal;
 
 pub(crate) struct Row<'a> {
     raw: &'a Value,
+    raw_line: Option<&'a str>,
     bindings: &'a [BoundSecret],
     fallback: Option<&'a Value>,
 }
@@ -31,9 +32,27 @@ impl<'a> Row<'a> {
     pub(crate) fn new(raw: &'a Value, bindings: &'a [BoundSecret]) -> Self {
         Self {
             raw,
+            raw_line: None,
             bindings,
             fallback: None,
         }
+    }
+
+    pub(crate) fn with_raw_line(
+        raw: &'a Value,
+        raw_line: &'a str,
+        bindings: &'a [BoundSecret],
+    ) -> Self {
+        Self {
+            raw,
+            raw_line: Some(raw_line),
+            bindings,
+            fallback: None,
+        }
+    }
+
+    pub(super) fn raw_line(&self) -> Option<&'a str> {
+        self.raw_line
     }
 
     /// A Codex machine field falls back to the nested error only when
@@ -244,6 +263,13 @@ pub(crate) struct CapturedId {
 }
 
 impl CapturedId {
+    /// Whether this announced session identity is non-empty, shared by
+    /// [`crate::adapters::LaunchHold::observe`] and Codex usage confirmation
+    /// so both latch on the exact same event (decision 0071 ruling 5).
+    pub(super) fn is_non_empty(&self) -> bool {
+        !self.ident.is_offered("")
+    }
+
     fn read(row: &Row<'_>, path: &str) -> Option<Self> {
         Some(Self {
             ident: row.ident(path)?,

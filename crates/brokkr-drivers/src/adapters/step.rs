@@ -87,7 +87,7 @@ impl super::LaunchHold {
         {
             return;
         }
-        if let Some(identity) = data.identity.as_ref().filter(|id| !id.ident.is_offered("")) {
+        if let Some(identity) = data.identity.as_ref().filter(|id| id.is_non_empty()) {
             self.confirm(&identity.ident, &identity.display, emit);
         }
     }

@@ -98,7 +98,9 @@ use crate::drivers::claude::{
 };
 use crate::drivers::claude::{claude_serving, plain_claude_session};
 pub use crate::drivers::codex::codex_command;
-use crate::drivers::codex::{codex_cold, codex_rejoin, plain_thread_id};
+use crate::drivers::codex::plain_thread_id;
+#[cfg(test)]
+use crate::drivers::codex::{codex_cold, codex_rejoin};
 #[cfg(test)]
 use crate::drivers::codex::{
     codex_launch, codex_launch_and_cold, codex_resume_blocker, codex_selector_conflict,
@@ -2275,6 +2277,7 @@ pub(crate) fn serving_command(
     shape: ServingShape,
     serving: &crate::native_controls::Serving<'_>,
     composed: &crate::native_controls::Composed,
+    boxed_hands: Option<std::ops::Range<usize>>,
 ) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
     use crate::native_controls::RebuildRefusal;
     let program = serving.program;
@@ -2288,29 +2291,9 @@ pub(crate) fn serving_command(
             &[composed.extra.as_slice(), &composed.managed].concat(),
             serving.session,
         )),
-        ServingShape::Codex => match serving.session {
-            None => Ok(codex_cold(
-                program,
-                &composed.extra,
-                serving.workdir,
-                serving.store,
-                &composed.managed,
-            )),
-            Some(session) => codex_rejoin(
-                program,
-                &composed.extra,
-                serving.workdir,
-                serving.store,
-                &composed.managed,
-                session,
-            )
-            .map(|(command, _)| command)
-            .map_err(|token| match token {
-                "sandbox-unavailable" => RebuildRefusal::CodexRejoinSandboxUnavailable,
-                "unsupported-sandbox" => RebuildRefusal::CodexRejoinUnsupportedSandbox,
-                _ => RebuildRefusal::CodexRejoinUncarriableArgument,
-            }),
-        },
+        ServingShape::Codex => {
+            crate::drivers::codex::rejoin::codex_serving_command(serving, composed, boxed_hands)
+        }
         ServingShape::Dsh => {
             let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
                 return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
