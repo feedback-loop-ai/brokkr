@@ -188,6 +188,42 @@ fn a_store_whose_refs_is_a_file_refuses_reclaim() {
     );
 }
 
+/// A FIFO the box planted as `packed-refs` or as a loose ref under `refs`
+/// is gone after reclaim, so the trusted `git` that reads the store next
+/// never blocks opening it; a regular loose ref stays.
+#[test]
+fn reclaim_removes_fifos_the_box_planted_among_the_refs() {
+    let stage = Staging::new();
+    fs::create_dir_all(stage.store.join("refs/heads")).unwrap();
+    let oid = "a".repeat(40);
+    fs::write(stage.store.join("refs/heads/kept"), &oid).unwrap();
+    for planted in ["packed-refs", "refs/heads/fifo"] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(stage.store.join(planted))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo {planted}");
+    }
+
+    reclaim_store_dir(
+        &stage.store,
+        identity(&stage.store),
+        &stage.common,
+        "alternates\n",
+        "ref: refs/heads/kept\n",
+    )
+    .unwrap();
+
+    for planted in ["packed-refs", "refs/heads/fifo"] {
+        let gone = fs::symlink_metadata(stage.store.join(planted)).unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound, "{planted}");
+    }
+    assert_eq!(
+        fs::read_to_string(stage.store.join("refs/heads/kept")).unwrap(),
+        oid
+    );
+}
+
 #[test]
 fn each_step_reports_the_permission_the_kernel_refused() {
     let stage = Staging::new();

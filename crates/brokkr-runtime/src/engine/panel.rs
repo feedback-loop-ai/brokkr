@@ -61,6 +61,13 @@ impl<'a> PanelAt<'a> {
     }
 }
 
+/// Whether every member's processes are proven settled.
+fn all_settled(reports: &[(String, AttemptReport)]) -> bool {
+    reports
+        .iter()
+        .all(|(_, report)| super::private_git::settled(&report.cleanup))
+}
+
 impl Engine {
     fn check_panel_gate_private_head(
         &mut self,
@@ -68,34 +75,17 @@ impl Engine {
         attempt_id: &str,
         reports: &[(String, AttemptReport)],
     ) -> Result<bool, EngineError> {
-        let all_settled = reports
-            .iter()
-            .all(|(_, r)| matches!(r.cleanup, brokkr_protocol::Cleanup::Settled));
-        if !all_settled || self.private_git.is_none() || !self.spans.is_effect_armed() {
+        if !self.judges_private_head(all_settled(reports)) {
             return Ok(false);
         }
-        if self
-            .finish_gate_head_check(
-                super::heads::Span::Effect,
-                effect_id,
-                Some(attempt_id.to_string()),
-            )?
-            .is_some()
-        {
-            let _ = self.private_git.take();
-            return Ok(true);
-        }
-        Ok(false)
+        self.private_head_defect(effect_id, attempt_id)
     }
 
     pub(super) fn promote_panel_private_git(
         &mut self,
         reports: &[(String, AttemptReport)],
     ) -> Option<Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>> {
-        let settled = reports
-            .iter()
-            .all(|(_, r)| matches!(r.cleanup, brokkr_protocol::Cleanup::Settled));
-        super::private_git::promote_after_run(self.private_git.take(), settled).err()
+        super::private_git::promote_after_run(self.private_git.take(), all_settled(reports)).err()
     }
 
     /// Run a parallel panel INSIDE one effect (decision 0002): members

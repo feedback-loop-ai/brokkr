@@ -1,5 +1,5 @@
 //! The store's own refusals and filters, read without a full promotion:
-//! the packed-refs filter, the HEAD readers, the symbolic-ref walk, the
+//! the packed-refs filter, the default branch's read copies, the HEAD readers, the symbolic-ref walk, the
 //! worktree inventory, and an in-place resync after a host commit.
 
 use std::fs;
@@ -7,7 +7,10 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 
 use super::*;
 use crate::hands::private_common::errors::CleanupReason;
-use crate::hands::private_common::slice2_tests::{git_ok, LinkedPair};
+use crate::hands::private_common::promote_seat_commits;
+use crate::hands::private_common::slice2_tests::{
+    commit_in_private_wt, git_ok, run_in_private_wt, LinkedPair,
+};
 
 fn not_found() -> String {
     std::io::Error::from(rustix::io::Errno::NOENT).to_string()
@@ -22,7 +25,7 @@ fn scope_at(git_dir: &Path) -> GitScope {
 }
 
 #[test]
-fn packed_refs_keep_headers_owned_refs_and_only_their_peeled_lines() {
+fn packed_refs_keep_headers_staged_refs_and_only_their_peeled_lines() {
     let dir = tempfile::tempdir().unwrap();
     let (common, store) = (dir.path().join("common"), dir.path().join("store"));
     fs::create_dir_all(&common).unwrap();
@@ -35,19 +38,68 @@ fn packed_refs_keep_headers_owned_refs_and_only_their_peeled_lines() {
         format!("{} refs/heads/other", oid('3')),
         format!("^{}", oid('4')),
         format!("{} refs/forge/run-1", oid('5')),
+        format!("{} refs/remotes/origin/main", oid('7')),
         "malformed".to_string(),
         format!("^{}", oid('6')),
     ];
     fs::write(common.join("packed-refs"), lines.join("\n") + "\n").unwrap();
+    let staged = StagedRefs {
+        owned_branch: Some("refs/heads/mine"),
+        run_id: Some("run-1"),
+        default_branch: Some("main".into()),
+    };
 
-    stage_filtered_packed_refs(&common, &store, Some("refs/heads/mine"), Some("run-1")).unwrap();
+    stage_filtered_packed_refs(&common, &store, &staged).unwrap();
 
-    let kept = [&lines[0], &lines[1], &lines[2], &lines[5]];
+    let kept = [&lines[0], &lines[1], &lines[2], &lines[5], &lines[6]];
     let expected: String = kept.iter().map(|line| format!("{line}\n")).collect();
     assert_eq!(
         fs::read_to_string(store.join("packed-refs")).unwrap(),
         expected
     );
+    // A shared `HEAD` that names no branch names no default to copy.
+    let headless = StagedRefs {
+        default_branch: None,
+        ..staged
+    };
+    assert!(!headless.holds("refs/remotes/origin/main"));
+}
+
+/// The default branch and one remote's copy of it, loose, and another
+/// remote's, packed, read back inside the box; another remote branch and a
+/// sibling's stay absent, and the seat's move of the default branch is
+/// discarded while its own branch promotes.
+#[test]
+fn the_default_branch_and_its_remote_copies_read_back_but_never_promote() {
+    let pair = LinkedPair::new();
+    let base = pair.host_rev("refs/heads/main");
+    for reference in ["refs/remotes/upstream/main", "refs/remotes/origin/topic"] {
+        git_ok(&pair.main, &["update-ref", reference, &base]);
+    }
+    git_ok(&pair.main, &["pack-refs", "--all"]);
+    fs::write(pair.main.join("main.txt"), "main\n").unwrap();
+    git_ok(&pair.main, &["add", "main.txt"]);
+    git_ok(&pair.main, &["commit", "-q", "-m", "main moves on"]);
+    let tip = pair.host_rev("refs/heads/main");
+    git_ok(
+        &pair.main,
+        &["update-ref", "refs/remotes/origin/main", &tip],
+    );
+
+    let staged = pair.stage(None);
+    let wt_store = staged.store_path().join("worktrees/wt-a");
+    let seat = |args: &[&str]| run_in_private_wt(&pair.wt_a, &wt_store, args);
+    assert_eq!(seat(&["rev-parse", "main"]), tip);
+    assert_eq!(seat(&["rev-parse", "origin/main"]), tip);
+    assert_eq!(seat(&["rev-parse", "upstream/main"]), base);
+    assert_eq!(seat(&["merge-base", "HEAD", "origin/main"]), base);
+    assert_eq!(seat(&["for-each-ref", "--format=%(refname)"]), "refs/heads/branch-a\nrefs/heads/main\nrefs/remotes/origin/main\nrefs/remotes/upstream/main");
+
+    seat(&["update-ref", "refs/heads/main", &base]);
+    commit_in_private_wt(&pair.wt_a, &wt_store, "work.txt", "seat work");
+    let promoted = promote_seat_commits(staged, &pair.scope).unwrap().unwrap();
+    assert_eq!(promoted.reference, "refs/heads/branch-a");
+    assert_eq!(pair.host_rev("refs/heads/main"), tip);
 }
 
 #[test]

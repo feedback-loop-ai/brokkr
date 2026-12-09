@@ -300,28 +300,17 @@ impl Engine {
         at: &Dispatch<'_>,
         run: &super::DriverRun,
     ) -> Result<bool, EngineError> {
-        if self.private_git.is_none() || !self.spans.is_effect_armed() {
-            return Ok(false);
-        }
         let super::DriverRun::Ran(report) = run else {
             return Ok(false);
         };
-        if !matches!(report.cleanup, brokkr_protocol::Cleanup::Settled) {
+        if !self.judges_private_head(super::private_git::settled(&report.cleanup)) {
             return Ok(false);
         }
         self.usage.seat(at.attempt_id, run);
         self.stderr.active = Some(report.stderr.clone());
-        let moved = self.finish_gate_head_check(
-            super::heads::Span::Effect,
-            at.effect_id,
-            Some(at.attempt_id.to_string()),
-        )?;
+        let defect = self.private_head_defect(at.effect_id, at.attempt_id)?;
         self.stderr.active = None;
-        if moved.is_some() {
-            let _ = self.private_git.take();
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(defect)
     }
 
     fn record_attempt_setup_failure(

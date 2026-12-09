@@ -21,7 +21,7 @@ use brokkr_hands::hands::{
 use brokkr_protocol::Cleanup;
 use thiserror::Error;
 
-use super::{AttemptOutcome, DriverRun, Engine};
+use super::{AttemptOutcome, DriverRun, Engine, EngineError};
 
 /// Why a boxed attempt's private Git common directory could not be staged.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -85,6 +85,13 @@ pub(super) fn prepare_for_attempt(
     Ok(Some((scope, store)))
 }
 
+/// Whether `cleanup` proves every process of the attempt gone: the one
+/// settled predicate a private store's promotion and a gate's private `HEAD`
+/// check both read.
+pub(super) fn settled(cleanup: &Cleanup) -> bool {
+    matches!(cleanup, Cleanup::Settled)
+}
+
 /// Promote commits and scoped run anchors after a boxed seat has finished.
 /// When `settled` is false, refuses promotion and preserves the staged
 /// store intact WITHOUT running `reclaim` so a live child process's
@@ -114,8 +121,7 @@ pub(super) fn apply_to_single(private_git: Option<(GitScope, SeatGitStore)>, run
         drop(private_git);
         return;
     };
-    let settled = matches!(report.cleanup, Cleanup::Settled);
-    match promote_after_run(private_git, settled) {
+    match promote_after_run(private_git, settled(&report.cleanup)) {
         Ok(Some(promotion)) => {
             report.stderr.push_str(&promotion.summary());
             report.stderr.push('\n');
@@ -125,21 +131,48 @@ pub(super) fn apply_to_single(private_git: Option<(GitScope, SeatGitStore)>, run
             let reason = kept.to_string();
             report.stderr.push_str(&reason);
             report.stderr.push('\n');
-            match report.refused.as_ref().unwrap_or(&report.outcome) {
+            let refused = match report.refused.as_ref().unwrap_or(&report.outcome) {
                 AttemptOutcome::Indeterminate { reason: existing } => {
-                    report.refused = Some(AttemptOutcome::Indeterminate {
+                    AttemptOutcome::Indeterminate {
                         reason: format!("{existing}; {reason}"),
-                    });
+                    }
                 }
-                _ => {
-                    report.refused = Some(AttemptOutcome::Failed { error: reason });
+                AttemptOutcome::Succeeded { .. } | AttemptOutcome::Failed { .. } => {
+                    AttemptOutcome::Failed { error: reason }
                 }
-            }
+            };
+            report.refused = Some(refused);
         }
     }
 }
 
 impl Engine {
+    /// Whether a gate's private `HEAD` check judges an attempt whose
+    /// processes `settled`: only a settled one, over a staged private store,
+    /// under an armed effect span.
+    pub(super) fn judges_private_head(&self, settled: bool) -> bool {
+        settled && self.private_git.is_some() && self.spans.is_effect_armed()
+    }
+
+    /// Close the armed effect span over a gate's private store. When it found
+    /// a moved `HEAD` or a changed tree, which it journaled, the store is
+    /// dropped unpromoted and the attempt ends there.
+    pub(super) fn private_head_defect(
+        &mut self,
+        effect_id: &str,
+        attempt_id: &str,
+    ) -> Result<bool, EngineError> {
+        let defect = self.finish_gate_head_check(
+            super::heads::Span::Effect,
+            effect_id,
+            Some(attempt_id.to_string()),
+        )?;
+        if defect.is_some() {
+            let _ = self.private_git.take();
+        }
+        Ok(defect.is_some())
+    }
+
     /// Promote or refuse a sequence's private Git store at normal sequence
     /// completion (`finish_sequence_with`). Checks `gate_only` against the
     /// private store BEFORE promoting so a gate commit can never land on the

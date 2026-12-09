@@ -255,11 +255,14 @@ receives a private Git common directory rather than a writable mount of the
 shared `.git` directory:
 
 - **Branch `HEAD` and ref isolation.** Only this worktree's own checked-out
-  branch ref and this run's `refs/forge/<run_id>` /
-  `refs/forge/keep/<run_id>/*` anchors are staged into the private store.
-  Sibling branches, sibling worktree metadata, the default branch (unless it
-  is this worktree's own branch), remote-tracking refs, tags, and
-  `info/refs` are absent inside the box, and `<git_dir>/HEAD` is mounted
+  branch ref, this run's `refs/forge/<run_id>` /
+  `refs/forge/keep/<run_id>/*` anchors, and read copies of the default
+  branch (the one the main checkout's `HEAD` names) and of that branch name
+  under every remote are staged into the private store. A seat can name its
+  base (`git log main..HEAD`, `git merge-base HEAD origin/main`); a change it
+  makes to a default copy is never promoted. Sibling branches, sibling
+  worktree metadata, other remote-tracking refs, tags, and `info/refs` are
+  absent inside the box, and `<git_dir>/HEAD` is mounted
   read-only (so `git commit` works normally, while branch-switching or
   rebasing `HEAD` inside the box fails closed). Read-only gate seats may run
   on a detached `HEAD`; work seats require an owned branch.
