@@ -205,7 +205,7 @@ fn observed_version_bounded_kills_and_reaps_hung_and_over_cap_probes() {
     assert_probe_aborts_and_reaps(
         dir.path(),
         "hung-probe",
-        "sleep 30",
+        "exec sleep 30",
         short_deadline,
         Duration::from_secs(3),
     );
@@ -222,8 +222,44 @@ fn observed_version_bounded_kills_and_reaps_hung_and_over_cap_probes() {
     assert_probe_aborts_and_reaps(
         dir.path(),
         "eof-hang-probe",
-        "printf '1.2.3\\n'\nexec >&-\nsleep 30",
+        "printf '1.2.3\\n'\nexec >&-\nexec sleep 30",
         short_deadline,
         Duration::from_secs(3),
+    );
+}
+
+#[test]
+fn observed_version_stays_in_callers_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_str().unwrap();
+    let pgid_file = dir.path().join("probe.pgid");
+    let script = executable(
+        dir.path(),
+        "pgid-probe",
+        &format!(
+            "#!/bin/sh\nps -o pgid= -p \"$$\" > {}\nprintf '2.1.266 (Claude Code)\\n'\n",
+            shell_quote(&pgid_file.to_string_lossy())
+        ),
+    );
+    let observed = observed_version_bounded(
+        VersionProbeCommand {
+            command: &[script, "--version".into()],
+            workdir,
+            env: &[],
+            bindings: &[],
+        },
+        VersionProbeLimits::DEFAULT,
+    );
+    assert_eq!(observed.as_deref(), Some("2.1.266"));
+    // SAFETY: `getpgid(0)` reads the current process's process group id.
+    let own_pgid = unsafe { libc::getpgid(0) };
+    let probe_pgid: i32 = std::fs::read_to_string(&pgid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        probe_pgid, own_pgid,
+        "version probe must inherit the caller's process group so process::attempts does not reap it as a stray"
     );
 }
