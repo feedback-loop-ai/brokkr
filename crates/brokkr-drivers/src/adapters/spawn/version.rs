@@ -8,9 +8,9 @@
 //! - it enforces the active CPU budget and Linux CPU affinity mask fail-closed
 //!   through [`run_with_cpu_budget`];
 //! - it enforces a wall-clock deadline ([`VERSION_PROBE_DEADLINE`]) and stdout
-//!   output cap ([`VERSION_PROBE_OUTPUT_CAP`]), killing the probe's process
-//!   group and reaping the direct child on any breach so a hung or runaway
-//!   `--version` never hangs a launch;
+//!   output cap ([`VERSION_PROBE_OUTPUT_CAP`]), closing stdout and killing and
+//!   reaping the probe child via [`crate::adapters::stop_harness`] on any breach
+//!   so a hung or runaway `--version` never hangs a launch;
 //! - within one [`VersionCacheGuard`] scope, repeated probes for the same
 //!   launch context reuse the single observed answer without spawning twice.
 
@@ -19,15 +19,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::process::{kill_process_group, Signal};
-
 use super::cpu::{budget_with_affinity, run_with_cpu_budget};
-use super::{child_pid, harness_command_in, set_nonblocking, Spawned};
+use super::{harness_command_in, set_nonblocking, Spawned};
 use crate::adapters::lost;
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 use crate::secret;
@@ -194,11 +191,17 @@ pub(crate) fn observed_version_with(
     lost::observing(|| {
         let mut builder =
             harness_command_in(target.command, target.workdir, target.env, target.bindings).ok()?;
+        // Stay in the caller's process group, matching `spawn_harness` and
+        // `budgeted_output`: an engine-side `process::attempts` tracker treats
+        // any direct child outside the engine's process group as an adopted
+        // orphan/stray and reaps its zombie out from under `child.try_wait()`.
+        // On breach, `collect_bounded_version` drops stdout and kills and reaps
+        // the direct child via `stop_harness` without waiting for descendants
+        // (which, in a real driver, remain inside the driver's own tree).
         builder
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .stderr(Stdio::null());
         let mut child = run_with_cpu_budget(
             builder,
             detect,
@@ -222,22 +225,17 @@ fn collect_bounded_version(child: &mut Spawned, limits: VersionProbeLimits) -> O
     let bytes = read_bounded_stdout_with(&mut stdout, wait_readable, deadline, limits.output_cap);
     drop(stdout);
     let Some(bytes) = bytes else {
-        kill_probe_group(child);
+        let _ = crate::adapters::stop_harness(child);
         return None;
     };
     let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
-        kill_probe_group(child);
+        let _ = crate::adapters::stop_harness(child);
         return None;
     };
     if !status.success() {
         return None;
     }
     crate::adapters::parse_observed_version(&bytes)
-}
-
-fn kill_probe_group(child: &mut Spawned) {
-    let _ = kill_process_group(child_pid(child), Signal::KILL);
-    let _ = crate::adapters::stop_harness(child);
 }
 
 fn poll_stdout_readable(fd: i32, timeout_ms: i32) -> bool {

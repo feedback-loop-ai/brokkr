@@ -92,8 +92,8 @@ The operator settled the rule in two rulings on #1240:
    per launch even when `dsh` hands selection, `agy` cold roots, or live resume
    qualification also read the version. The probe enforces both a wall-clock
    deadline (5 seconds) and a stdout byte cap (8 KiB) under the active CPU
-   budget and process group, killing the group and reaping the child on breach
-   and treating the answer as unreadable.
+   budget, closing stdout and killing and reaping the probe child via
+   `stop_harness` on breach and treating the answer as unreadable.
    *Enforcement binding:* `crates/brokkr-drivers/src/adapters/spawn/version.rs`,
    `HarnessDriver::pre_spawn_check`, `HarnessDriver::version_probe_target`, and
    tests in `crates/brokkr-drivers/src/adapters/spawn/version_tests.rs` and
