@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::{parse_strict, sha256_bytes};
-use brokkr_core::chain::{ChainManifestRecord, RecipeOutline, StageIndex};
+use brokkr_core::chain::{ChainManifestRecord, JunctionSelection, RecipeOutline, StageIndex};
 use brokkr_core::policy::STAGE_SEPARATOR;
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,6 +27,7 @@ use crate::places::{Origin, Shelves};
 pub(in crate::bundle) mod diff;
 mod error;
 pub(in crate::bundle) mod flatten;
+pub(in crate::bundle) mod junction;
 pub(in crate::bundle) mod outline;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -60,6 +61,21 @@ pub struct ChainState {
     pub(crate) layers: Vec<super::compose::Ancestor>,
     /// Constituent leaf-stage protected-phase guards for nested flattening.
     pub(crate) leaf_guards: Vec<LeafStageGuard>,
+    /// Map from flattened `rule_id` to its closed junction arm metadata in
+    /// inner-to-outer firing order, populated only for rules crossing one or
+    /// more declared stage junctions.
+    pub(crate) junction_rules: BTreeMap<String, Vec<JunctionSelection>>,
+}
+
+/// Reject explicit JSON `null` on optional authoring fields while still
+/// permitting the key to be omitted via `#[serde(default)]` (decision 0071
+/// ruling 3; decision 0136 ruling 11).
+pub(super) fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// One stage entry inside a chain `bundle.json`'s `stages` array.
@@ -70,8 +86,10 @@ pub(in crate::bundle) struct StageSpec {
     pub(in crate::bundle) recipe: String,
     #[serde(default)]
     pub(in crate::bundle) crew: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub(in crate::bundle) continue_on: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub(in crate::bundle) junction: Option<junction::StageJunctionSpec>,
 }
 
 /// Closed top-level schema of a chain recipe's `bundle.json`.
@@ -186,9 +204,19 @@ fn compile_chain(
         .map(|input| input.into_resolved(&crews_dir, ctx.workdir))
         .transpose()?
         .flatten();
-    let (stage_overlays, unmatched_top) = partition_top_crew(&doc.stages, top_crew.as_ref());
-
     let origin = ctx.shelves.origin(dir)?;
+    if doc.stages.iter().any(|stage| stage.junction.is_some()) {
+        return junction::compile_junction_chain(
+            ctx,
+            dir,
+            origin,
+            doc,
+            bound_doc,
+            top_crew.as_ref(),
+            &stack,
+        );
+    }
+    let (stage_overlays, unmatched_top) = partition_top_crew(&doc.stages, top_crew.as_ref());
     let mut compiled = Vec::with_capacity(doc.stages.len());
     for (idx, stage) in doc.stages.iter().enumerate() {
         let stage_dir = resolve_stage_dir(dir, origin, ctx.shelves, &doc.name, stage)?;
@@ -274,6 +302,7 @@ fn parse_chain_doc(
     let file = dir.join("bundle.json");
     let digest = sha256_bytes(&bound.bytes);
     let bytes = bound.bytes.len() as u64;
+    junction::validate_raw_junction_objects(&parsed, &file)?;
     let doc: ChainRecipeDoc =
         serde_json::from_value(parsed).map_err(|error| ChainError::ParseChainDoc {
             path: file,
@@ -376,7 +405,7 @@ fn validate_recipe_name(chain: &str, stage: &str, recipe: &str) -> Result<(), Co
     Ok(())
 }
 
-fn resolve_stage_dir(
+pub(super) fn resolve_stage_dir(
     chain_dir: &Path,
     origin: Origin,
     shelves: &Shelves,
@@ -416,7 +445,7 @@ fn resolve_stage_dir(
 
 type StageOverlays = BTreeMap<String, BTreeMap<String, ResolvedSeatBinding>>;
 
-fn partition_top_crew(
+pub(super) fn partition_top_crew(
     stages: &[StageSpec],
     top_crew: Option<&ResolvedCrew>,
 ) -> (StageOverlays, Vec<String>) {
@@ -440,26 +469,26 @@ fn partition_top_crew(
     (overlays, unmatched)
 }
 
-fn build_stage_crew(
-    stage: &StageSpec,
-    overlay: Option<&BTreeMap<String, ResolvedSeatBinding>>,
+pub(super) fn load_crew_source(
+    raw: &str,
     crews_dir: &Path,
     workdir: &Path,
-) -> Result<Option<ResolvedCrew>, CompileError> {
-    let base = match &stage.crew {
-        Some(raw) => {
-            let source = CrewSource::parse(raw)?;
-            let req = CrewRequest {
-                crew: Some(source),
-                seats: BTreeMap::new(),
-            };
-            Some(ResolvedCrew::load(&req, crews_dir, workdir)?)
-        }
-        None => None,
+) -> Result<ResolvedCrew, CompileError> {
+    let source = CrewSource::parse(raw)?;
+    let req = CrewRequest {
+        crew: Some(source),
+        seats: BTreeMap::new(),
     };
+    Ok(ResolvedCrew::load(&req, crews_dir, workdir)?)
+}
+
+pub(super) fn merge_crew_overlay(
+    base: Option<ResolvedCrew>,
+    overlay: Option<&BTreeMap<String, ResolvedSeatBinding>>,
+) -> Option<ResolvedCrew> {
     let overlay_empty = overlay.is_none_or(BTreeMap::is_empty);
     if base.is_none() && overlay_empty {
-        return Ok(None);
+        return None;
     }
     let mut merged = base
         .as_ref()
@@ -472,7 +501,21 @@ fn build_stage_crew(
     }
     let name = base.as_ref().and_then(|b| b.name().map(str::to_string));
     let source = base.as_ref().and_then(|b| b.source().cloned());
-    Ok(Some(ResolvedCrew::from_parts(name, source, merged)))
+    Some(ResolvedCrew::from_parts(name, source, merged))
+}
+
+pub(super) fn build_stage_crew(
+    stage: &StageSpec,
+    overlay: Option<&BTreeMap<String, ResolvedSeatBinding>>,
+    crews_dir: &Path,
+    workdir: &Path,
+) -> Result<Option<ResolvedCrew>, CompileError> {
+    let base = stage
+        .crew
+        .as_deref()
+        .map(|raw| load_crew_source(raw, crews_dir, workdir))
+        .transpose()?;
+    Ok(merge_crew_overlay(base, overlay))
 }
 
 fn refuse_unmatched_top_crew(

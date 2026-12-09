@@ -10,31 +10,10 @@ use brokkr_runtime::engine::{Engine, EngineError};
 use brokkr_store::Store;
 use serde_json::{json, Value};
 
-fn write_json(path: &Path, value: &Value) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
-}
+use crate::chain_library::{self, write_json};
 
 fn init_git_repo(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    let run_git = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git {args:?} failed");
-    };
-    run_git(&["init", "-q"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test"]);
-    run_git(&["config", "commit.gpgsign", "false"]);
-    std::fs::write(dir.join("README.md"), "chain fixture\n").unwrap();
-    run_git(&["add", "README.md"]);
-    run_git(&["commit", "-q", "-m", "init"]);
+    chain_library::init_repository(dir, "Test", "test@example.com", "chain fixture\n");
 }
 
 struct ChainFixture {
@@ -43,38 +22,12 @@ struct ChainFixture {
 
 impl ChainFixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let r = root.path();
-        for sub in ["agents/charters", "adapters", "crews", "recipes"] {
-            std::fs::create_dir_all(r.join(sub)).unwrap();
-        }
-        let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let raw_claude = std::fs::read_to_string(ws.join("adapters/claude.json")).unwrap();
-        let mut claude: Value = serde_json::from_str(&raw_claude).unwrap();
+        let root = chain_library::seed_library("Chain worker agent.", "Chain review gate agent.");
+        let claude_path = root.path().join("adapters/claude.json");
+        let mut claude: Value =
+            serde_json::from_slice(&std::fs::read(&claude_path).unwrap()).unwrap();
         claude["models"]["flash"] = json!({"id": "claude-flash-test", "tier": "provisional"});
-        write_json(&r.join("adapters/claude.json"), &claude);
-        std::fs::copy(ws.join("adapters/exec.json"), r.join("adapters/exec.json")).unwrap();
-
-        std::fs::write(r.join("agents/charters/work.md"), "# Work\n").unwrap();
-        std::fs::write(r.join("agents/charters/review.md"), "# Review\n").unwrap();
-        write_json(
-            &r.join("agents/worker.json"),
-            &json!({
-                "description": "Chain worker agent.",
-                "charter": "charters/work.md",
-                "models": ["opus"],
-                "efforts": {"opus": "high"}
-            }),
-        );
-        write_json(
-            &r.join("agents/reviewer.json"),
-            &json!({
-                "description": "Chain review gate agent.",
-                "charter": "charters/review.md",
-                "models": ["fable"],
-                "efforts": {"fable": "xhigh"}
-            }),
-        );
+        write_json(&claude_path, &claude);
         Self { root }
     }
 
@@ -83,18 +36,16 @@ impl ChainFixture {
     }
 
     fn stage_policy(work_phase: &str) -> Value {
-        json!({
-            "schema": "forge.phase-machine/v2",
-            "phases": [work_phase, "review", "done", "stop"],
-            "initial": work_phase,
-            "terminal": ["done", "stop"],
-            "rules": [
+        chain_library::review_policy(
+            work_phase,
+            &["done", "stop"],
+            json!([
                 {"id": "W-OK", "from": work_phase, "result": "complete", "next": "review", "reason": "to review"},
                 {"id": "W-FAIL", "from": work_phase, "result": "broken", "next": "stop", "severity": "hard", "reason": "broken"},
                 {"id": "R-CLEAN", "from": "review", "result": "clean", "next": "done", "reason": "clean"},
                 {"id": "R-HOLD", "from": "review", "result": "security-hold", "next": "stop", "severity": "hard", "reason": "hold"}
-            ]
-        })
+            ]),
+        )
     }
 
     fn add_exec_stage(
@@ -105,22 +56,23 @@ impl ChainFixture {
         review_result: &str,
         outline: Option<Value>,
     ) {
-        let dir = self.path(&format!("recipes/{name}"));
-        std::fs::create_dir_all(&dir).unwrap();
         let work_agent = format!("{name}-work");
         let rev_agent = format!("{name}-rev");
-        let work_cmd = crate::office::answering(":", work_result);
-        let rev_cmd = crate::office::answering(":", review_result);
-        let work_refs: Vec<&str> = work_cmd.iter().map(String::as_str).collect();
-        let rev_refs: Vec<&str> = rev_cmd.iter().map(String::as_str).collect();
-        crate::office::hire(self.root.path(), &work_agent, &work_refs, None);
-        crate::office::hire(self.root.path(), &rev_agent, &rev_refs, None);
-        let rev_adapter_path = self.path(&format!("adapters/{rev_agent}.json"));
-        let mut rev_adapter: Value =
-            serde_json::from_str(&std::fs::read_to_string(&rev_adapter_path).unwrap()).unwrap();
-        rev_adapter["trust_tier"] = json!("trusted");
-        rev_adapter["judges"] = json!([rev_agent]);
-        write_json(&rev_adapter_path, &rev_adapter);
+        hire_scripted(
+            self,
+            &[
+                (
+                    &work_agent,
+                    &crate::office::answering(":", work_result),
+                    false,
+                ),
+                (
+                    &rev_agent,
+                    &crate::office::answering(":", review_result),
+                    true,
+                ),
+            ],
+        );
         self.write_stage_bundle(name, work_phase, (&work_agent, &rev_agent), outline);
     }
 
@@ -154,18 +106,11 @@ impl ChainFixture {
     }
 
     fn add_chain(&self, name: &str, body: Value) {
-        let dir = self.path(&format!("recipes/{name}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        write_json(&dir.join("bundle.json"), &body);
+        chain_library::write_chain(self.root.path(), name, &body);
     }
 
     fn compile(&self, recipe: &str, crew: Option<&CrewRequest>) -> Result<Bundle, CompileError> {
-        Bundle::compile_with_crew(
-            &self.path(&format!("recipes/{recipe}")),
-            &self.path("agents"),
-            &self.path("adapters"),
-            crew,
-        )
+        chain_library::compile(self.root.path(), &format!("recipes/{recipe}"), crew)
     }
 }
 
@@ -965,15 +910,7 @@ fn toggle_review_cmd(flag: &Path) -> Vec<String> {
 
 fn hire_scripted(fx: &ChainFixture, offices: &[(&str, &Vec<String>, bool)]) {
     for (name, cmd, trusted) in offices {
-        let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
-        crate::office::hire(fx.root.path(), name, &refs, None);
-        if *trusted {
-            let p = fx.path(&format!("adapters/{name}.json"));
-            let mut a: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-            a["trust_tier"] = json!("trusted");
-            a["judges"] = json!([name]);
-            write_json(&p, &a);
-        }
+        chain_library::hire_office(fx.root.path(), name, cmd, *trusted);
     }
 }
 

@@ -133,6 +133,13 @@ pub(crate) const REVIEWED_HEADS: &str = "reviewed_heads";
 /// realm name -> observed HEAD, dirty worktree, drift.
 pub const REALM_FACTS: &str = "realm_facts";
 
+/// The closed junction arm(s) selected on an advancing non-`stop`
+/// `transition/decided` event when a chained stage routes through one or more
+/// declared junctions (decision 0136, Slice 3): serialized as a single
+/// `JunctionSelection` object when one junction fires, or an ordered
+/// inner-to-outer array when nested junctions share one flattened rule id.
+pub const JUNCTION_SELECTION: &str = "junction";
+
 /// The same law over the phase-visit family (decision 0022): every
 /// `visits_<phase>` is counted by the fold from `phase/entered` events,
 /// so no seat may declare one and no seat may claim one. Presence
@@ -540,7 +547,10 @@ fn severity_of(name: &str, value: Option<&Value>) -> Result<Option<usize>, Unrea
 }
 pub mod audit;
 mod chain;
-pub use chain::{stage_prefixed, ChainStageMachine, STAGE_SEPARATOR};
+pub use chain::{
+    dag_topo_order, stage_prefixed, ChainStageMachine, JunctionStageMachine, StageEndingRoute,
+    STAGE_SEPARATOR,
+};
 mod conditions;
 mod direction;
 pub use direction::Direction;

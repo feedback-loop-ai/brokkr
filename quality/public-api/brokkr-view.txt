@@ -393,6 +393,7 @@ pub brokkr_view::Cell::text: alloc::string::String
 pub struct brokkr_view::ChainView
 pub brokkr_view::ChainView::label: alloc::string::String
 pub brokkr_view::ChainView::record: brokkr_core::chain::ChainManifestRecord
+pub brokkr_view::ChainView::taken_junctions: alloc::vec::Vec<brokkr_core::chain::TakenJunction>
 pub struct brokkr_view::CheckpointRow
 pub brokkr_view::CheckpointRow::capability_call: brokkr_view::capability_calls::CallEvidence
 pub brokkr_view::CheckpointRow::effort: brokkr_view::Cell

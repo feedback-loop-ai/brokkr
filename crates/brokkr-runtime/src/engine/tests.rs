@@ -3329,11 +3329,13 @@ fn chained_ship_receives_journal_bind_while_standalone_custom_ship_does_not() {
             base_recipe_digest: "a".repeat(64),
             stage_digest: "b".repeat(64),
             continue_on: None,
+            junction: None,
             crew_name: None,
             crew_digest: None,
             phases: vec!["deliver__ship".into()],
             protected_phases: vec!["deliver__ship".into()],
             stages: Vec::new(),
+            instances: Vec::new(),
         }],
         outline: RecipeOutline::default(),
     };

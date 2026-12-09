@@ -2,6 +2,7 @@
 //! [`SiteCompiler`], `resolve_reference`, `compile_seat`, and `Bundle::assemble`
 //! (decision 0136 rulings 4-7, `#349` alignment).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use brokkr_core::canonical::sha256_hex;
@@ -255,12 +256,16 @@ pub(in crate::bundle) fn base_recipe_digest_of(
             .stages
             .iter()
             .map(|stage| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": stage.id,
                     "recipe": stage.recipe,
                     "base_recipe_digest": stage.base_recipe_digest,
                     "continue_on": stage.continue_on,
-                })
+                });
+                if let Some(junction) = &stage.junction {
+                    entry["junction"] = junction_base_structure(junction);
+                }
+                entry
             })
             .collect();
         base["chain_base"] = serde_json::json!({
@@ -269,6 +274,26 @@ pub(in crate::bundle) fn base_recipe_digest_of(
         });
     }
     sha256_hex(&base)
+}
+
+fn junction_base_structure(junction: &brokkr_core::chain::StageJunctionRecord) -> Value {
+    let arms: BTreeMap<&str, Value> = junction
+        .on_ending
+        .iter()
+        .map(|(ending, target)| (ending.as_str(), junction_target_base(target)))
+        .collect();
+    serde_json::json!({ "on_ending": arms })
+}
+
+fn junction_target_base(target: &brokkr_core::chain::JunctionTarget) -> Value {
+    match target {
+        brokkr_core::chain::JunctionTarget::Stage { stage, .. } => {
+            serde_json::json!({"kind": "stage", "stage": stage})
+        }
+        brokkr_core::chain::JunctionTarget::End { terminal } => {
+            serde_json::json!({"kind": "end", "terminal": terminal})
+        }
+    }
 }
 
 pub(in crate::bundle) fn pin_crew_manifest(

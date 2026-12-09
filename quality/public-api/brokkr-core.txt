@@ -8,6 +8,17 @@ pub fn brokkr_core::canonical::sha256_bytes(&[u8]) -> alloc::string::String
 pub fn brokkr_core::canonical::sha256_hex(&serde_json::value::Value) -> alloc::string::String
 pub fn brokkr_core::canonical::to_bytes(&serde_json::value::Value) -> alloc::vec::Vec<u8>
 pub mod brokkr_core::chain
+pub enum brokkr_core::chain::JunctionTarget
+pub brokkr_core::chain::JunctionTarget::End
+pub brokkr_core::chain::JunctionTarget::End::terminal: alloc::string::String
+pub brokkr_core::chain::JunctionTarget::Stage
+pub brokkr_core::chain::JunctionTarget::Stage::crew_digest: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::JunctionTarget::Stage::crew_name: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::JunctionTarget::Stage::instance: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::JunctionTarget::Stage::stage: alloc::string::String
+pub brokkr_core::chain::JunctionTarget::Stage::stage_digest: core::option::Option<alloc::string::String>
+impl brokkr_core::chain::JunctionTarget
+pub fn brokkr_core::chain::JunctionTarget::label(&self) -> alloc::string::String
 pub struct brokkr_core::chain::ChainManifestRecord
 pub brokkr_core::chain::ChainManifestRecord::outline: brokkr_core::chain::RecipeOutline
 pub brokkr_core::chain::ChainManifestRecord::stages: alloc::vec::Vec<brokkr_core::chain::ChainStageRecord>
@@ -15,12 +26,22 @@ impl brokkr_core::chain::ChainManifestRecord
 pub fn brokkr_core::chain::ChainManifestRecord::label(&self) -> alloc::string::String
 pub fn brokkr_core::chain::ChainManifestRecord::of_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<Self>
 pub fn brokkr_core::chain::ChainManifestRecord::stage_index(&self) -> brokkr_core::chain::StageIndex
+pub struct brokkr_core::chain::ChainStageInstanceRecord
+pub brokkr_core::chain::ChainStageInstanceRecord::crew_digest: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::ChainStageInstanceRecord::crew_name: core::option::Option<alloc::string::String>
+pub brokkr_core::chain::ChainStageInstanceRecord::instance: alloc::string::String
+pub brokkr_core::chain::ChainStageInstanceRecord::phases: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::chain::ChainStageInstanceRecord::protected_phases: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::chain::ChainStageInstanceRecord::stage_digest: alloc::string::String
+pub brokkr_core::chain::ChainStageInstanceRecord::stages: alloc::vec::Vec<brokkr_core::chain::ChainStageRecord>
 pub struct brokkr_core::chain::ChainStageRecord
 pub brokkr_core::chain::ChainStageRecord::base_recipe_digest: alloc::string::String
 pub brokkr_core::chain::ChainStageRecord::continue_on: core::option::Option<alloc::string::String>
 pub brokkr_core::chain::ChainStageRecord::crew_digest: core::option::Option<alloc::string::String>
 pub brokkr_core::chain::ChainStageRecord::crew_name: core::option::Option<alloc::string::String>
 pub brokkr_core::chain::ChainStageRecord::id: alloc::string::String
+pub brokkr_core::chain::ChainStageRecord::instances: alloc::vec::Vec<brokkr_core::chain::ChainStageInstanceRecord>
+pub brokkr_core::chain::ChainStageRecord::junction: core::option::Option<brokkr_core::chain::StageJunctionRecord>
 pub brokkr_core::chain::ChainStageRecord::phases: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::chain::ChainStageRecord::protected_phases: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::chain::ChainStageRecord::recipe: alloc::string::String
@@ -28,6 +49,10 @@ pub brokkr_core::chain::ChainStageRecord::stage_digest: alloc::string::String
 pub brokkr_core::chain::ChainStageRecord::stages: alloc::vec::Vec<brokkr_core::chain::ChainStageRecord>
 pub struct brokkr_core::chain::EndingSpec
 pub brokkr_core::chain::EndingSpec::outputs: alloc::vec::Vec<alloc::string::String>
+pub struct brokkr_core::chain::JunctionSelection
+pub brokkr_core::chain::JunctionSelection::ending: alloc::string::String
+pub brokkr_core::chain::JunctionSelection::from_stage: alloc::string::String
+pub brokkr_core::chain::JunctionSelection::target: brokkr_core::chain::JunctionTarget
 pub struct brokkr_core::chain::RecipeOutline
 pub brokkr_core::chain::RecipeOutline::endings: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::chain::EndingSpec>
 pub brokkr_core::chain::RecipeOutline::needs: alloc::vec::Vec<alloc::string::String>
@@ -44,12 +69,25 @@ pub fn brokkr_core::chain::StageIndex::local_phase<'a>(&'a self, &'a str) -> &'a
 pub fn brokkr_core::chain::StageIndex::of_events(&[brokkr_core::envelope::EventEnvelope]) -> Self
 pub fn brokkr_core::chain::StageIndex::phases_for_office(&self, &str) -> alloc::vec::Vec<&str>
 pub fn brokkr_core::chain::StageIndex::sibling_phase(&self, &str, &str) -> alloc::string::String
+pub struct brokkr_core::chain::StageJunctionRecord
+pub brokkr_core::chain::StageJunctionRecord::on_ending: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::chain::JunctionTarget>
 pub struct brokkr_core::chain::StagePhase
 pub brokkr_core::chain::StagePhase::local_phase: alloc::string::String
 pub brokkr_core::chain::StagePhase::protected_phases: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::chain::StagePhase::stage_id: alloc::string::String
+pub struct brokkr_core::chain::TakenJunction
+pub brokkr_core::chain::TakenJunction::from_phase: alloc::string::String
+pub brokkr_core::chain::TakenJunction::rule_id: alloc::string::String
+pub brokkr_core::chain::TakenJunction::selection: brokkr_core::chain::JunctionSelection
+pub brokkr_core::chain::TakenJunction::seq: u64
+pub brokkr_core::chain::TakenJunction::to_phase: alloc::string::String
+impl brokkr_core::chain::TakenJunction
+pub fn brokkr_core::chain::TakenJunction::label(&self) -> alloc::string::String
+pub const brokkr_core::chain::JUNCTION_TERMINAL_GRAMMAR: &str
 pub const brokkr_core::chain::OUTLINE_ITEM_GRAMMAR: &str
 pub const brokkr_core::chain::OUTLINE_ITEM_MAX_BYTES: usize
+pub fn brokkr_core::chain::taken_junctions(&[brokkr_core::envelope::EventEnvelope]) -> alloc::vec::Vec<brokkr_core::chain::TakenJunction>
+pub fn brokkr_core::chain::valid_junction_terminal(&str) -> bool
 pub fn brokkr_core::chain::valid_outline_item(&str) -> bool
 pub mod brokkr_core::crew
 pub enum brokkr_core::crew::CrewBindingOrigin
@@ -914,10 +952,30 @@ pub brokkr_core::policy::Direction::Return
 impl brokkr_core::policy::Direction
 pub fn brokkr_core::policy::Direction::of(&[alloc::string::String], &str, &str) -> core::option::Option<Self>
 pub enum brokkr_core::policy::Malformed
+pub brokkr_core::policy::Malformed::ChainDuplicateStageId
+pub brokkr_core::policy::Malformed::ChainDuplicateStageId::stage: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainMissingEndingRoute
+pub brokkr_core::policy::Malformed::ChainMissingEndingRoute::ending: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainMissingEndingRoute::stage: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainRouteCycle
+pub brokkr_core::policy::Malformed::ChainRouteCycle::cycle: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainRouteSelfLoop
+pub brokkr_core::policy::Malformed::ChainRouteSelfLoop::ending: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainRouteSelfLoop::stage: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainRouteToStop
+pub brokkr_core::policy::Malformed::ChainRouteToStop::ending: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainRouteToStop::stage: alloc::string::String
 pub brokkr_core::policy::Malformed::ChainTerminalCollision
 pub brokkr_core::policy::Malformed::ChainTerminalCollision::terminal: alloc::string::String
 pub brokkr_core::policy::Malformed::ChainTooFewStages
 pub brokkr_core::policy::Malformed::ChainTooFewStages::count: usize
+pub brokkr_core::policy::Malformed::ChainUnknownEndingRoute
+pub brokkr_core::policy::Malformed::ChainUnknownEndingRoute::ending: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainUnknownEndingRoute::stage: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainUnknownRouteTarget
+pub brokkr_core::policy::Malformed::ChainUnknownRouteTarget::ending: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainUnknownRouteTarget::stage: alloc::string::String
+pub brokkr_core::policy::Malformed::ChainUnknownRouteTarget::target: alloc::string::String
 pub brokkr_core::policy::Malformed::DuplicateId(alloc::string::String)
 pub brokkr_core::policy::Malformed::IdentifierCondition
 pub brokkr_core::policy::Malformed::IdentifierCondition::key: alloc::string::String
@@ -1053,6 +1111,9 @@ pub brokkr_core::policy::Severity::None
 impl brokkr_core::policy::Severity
 pub fn brokkr_core::policy::Severity::name(self) -> &'static str
 pub fn brokkr_core::policy::Severity::named(&str) -> core::option::Option<brokkr_core::policy::Severity>
+pub enum brokkr_core::policy::StageEndingRoute<'a>
+pub brokkr_core::policy::StageEndingRoute::Stage(&'a str)
+pub brokkr_core::policy::StageEndingRoute::Terminal(&'a str)
 pub enum brokkr_core::policy::TableKey
 pub brokkr_core::policy::TableKey::Initial
 pub brokkr_core::policy::TableKey::Phases
@@ -1084,6 +1145,10 @@ pub struct brokkr_core::policy::ChainStageMachine<'a>
 pub brokkr_core::policy::ChainStageMachine::continue_on: core::option::Option<&'a str>
 pub brokkr_core::policy::ChainStageMachine::machine: &'a brokkr_core::policy::Machine
 pub brokkr_core::policy::ChainStageMachine::stage_id: &'a str
+pub struct brokkr_core::policy::JunctionStageMachine<'a>
+pub brokkr_core::policy::JunctionStageMachine::machine: &'a brokkr_core::policy::Machine
+pub brokkr_core::policy::JunctionStageMachine::routes: alloc::collections::btree::map::BTreeMap<&'a str, brokkr_core::policy::StageEndingRoute<'a>>
+pub brokkr_core::policy::JunctionStageMachine::stage_id: &'a str
 pub struct brokkr_core::policy::Machine
 pub brokkr_core::policy::Machine::initial: alloc::string::String
 pub brokkr_core::policy::Machine::phases: alloc::vec::Vec<alloc::string::String>
@@ -1098,6 +1163,7 @@ pub fn brokkr_core::policy::Machine::reach_avoiding<'a>(&'a self, &'a str, &[&st
 pub fn brokkr_core::policy::Machine::refuse_unruled(&self) -> core::result::Result<(), brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::compose_chain(&[brokkr_core::policy::ChainStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
+pub fn brokkr_core::policy::Machine::compose_junction_chain(&[brokkr_core::policy::JunctionStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
@@ -1121,8 +1187,9 @@ pub const brokkr_core::policy::CHANGE: &str
 pub const brokkr_core::policy::CONSECUTIVE_FAILURES: &str
 pub const brokkr_core::policy::COUNTER_INPUTS: [&str; 1]
 pub const brokkr_core::policy::DRIFT_PHASES: [&str; 3]
-pub const brokkr_core::policy::ENGINE_OWNED_INPUTS: [&str; 8]
+pub const brokkr_core::policy::ENGINE_OWNED_INPUTS: [&str; 9]
 pub const brokkr_core::policy::IDENTIFIER_INPUTS: [&str; 1]
+pub const brokkr_core::policy::JUNCTION_SELECTION: &str
 pub const brokkr_core::policy::REALM_FACTS: &str
 pub const brokkr_core::policy::RULING_SEVERITIES: [&str; 3]
 pub const brokkr_core::policy::SEVERITY_INPUTS: [&str; 1]
@@ -1132,6 +1199,7 @@ pub const brokkr_core::policy::STRATEGIES: [&str; 5]
 pub const brokkr_core::policy::TABLE_SCHEMA_V1: &str
 pub const brokkr_core::policy::TABLE_SCHEMA_V2: &str
 pub const brokkr_core::policy::VISIT_PREFIX: &str
+pub fn brokkr_core::policy::dag_topo_order(&[&str], &alloc::collections::btree::map::BTreeMap<&str, alloc::vec::Vec<&str>>) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<alloc::string::String>>
 pub fn brokkr_core::policy::is_declarable(&str) -> bool
 pub fn brokkr_core::policy::is_engine_owned(&str) -> bool
 pub fn brokkr_core::policy::is_identifier(&str) -> bool
@@ -2053,6 +2121,7 @@ pub fn brokkr_core::policy::Machine::reach_avoiding<'a>(&'a self, &'a str, &[&st
 pub fn brokkr_core::policy::Machine::refuse_unruled(&self) -> core::result::Result<(), brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::compose_chain(&[brokkr_core::policy::ChainStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
+pub fn brokkr_core::policy::Machine::compose_junction_chain(&[brokkr_core::policy::JunctionStageMachine<'_>]) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>

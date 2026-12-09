@@ -3,7 +3,7 @@
 //! supplies it. The lists the loader, the compiler and the engine read
 //! are projections of [`INPUTS`], so an input is added by one row.
 
-use super::{DRIFT_PHASES, REALM_FACTS, REVIEWED_HEADS, STRATEGIES};
+use super::{DRIFT_PHASES, JUNCTION_SELECTION, REALM_FACTS, REVIEWED_HEADS, STRATEGIES};
 
 /// The consecutive-failure counter (decision 0006): journal-computed,
 /// and the one counter the table's `_gte` conditions name by itself.
@@ -72,7 +72,7 @@ const fn input(name: &'static str, kind: InputKind, owner: Owner) -> Input {
 /// 0022) closes over each table's own phases, so it is a prefix, not a
 /// row. A projection keeps table order, which the loader's refusals
 /// print.
-pub(crate) const INPUTS: [Input; 17] = [
+pub(crate) const INPUTS: [Input; 18] = [
     input(CONSECUTIVE_FAILURES, InputKind::Counter, Owner::Engine),
     input("skip_verify", InputKind::Flag, Owner::Seat),
     input("fixes_applied", InputKind::Flag, Owner::Seat),
@@ -124,6 +124,8 @@ pub(crate) const INPUTS: [Input; 17] = [
     input("verified_candidate", InputKind::Record, Owner::Engine),
     // The same repository facts, keyed by realm (decision 0023).
     input(REALM_FACTS, InputKind::Record, Owner::Engine),
+    // Decision 0136 Slice 3: the closed junction arm selected on this transition.
+    input(JUNCTION_SELECTION, InputKind::Record, Owner::Engine),
 ];
 
 impl Input {

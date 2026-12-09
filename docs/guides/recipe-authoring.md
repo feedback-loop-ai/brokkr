@@ -197,7 +197,30 @@ Two worked shapes are in the tree:
 | `extends` | no | The name of a recipe in the library this one builds on. See [composition](#composition-extends-and-override). |
 | `override`, `remove` | no | Resolver markers, only meaningful with `extends`; `override.cases` replaces selected cases and `override.limits` replaces only named seats' limits. |
 | `outline` | no | Typed input/output contract (`needs` and `endings` with produced `outputs`) verified against the recipe's terminal phases and across chain stage joints (proposed decision [0136](../decisions/0136-composable-recipes-and-crews.md) ruling 8). |
-| `stages` | chain recipes only | Ordered list of 2+ stage objects (`{ id, recipe, crew?, continue_on? }`) compiled and flattened eagerly into one pinned bundle instead of declaring `policy`/`seats`/`extends` (proposed decision [0136](../decisions/0136-composable-recipes-and-crews.md) ruling 9). |
+| `stages` | chain recipes only | Ordered list of 2+ stage objects (`{ id, recipe, crew?, continue_on?, junction? }`) compiled and flattened eagerly into one pinned bundle instead of declaring `policy`/`seats`/`extends` (proposed decision [0136](../decisions/0136-composable-recipes-and-crews.md) rulings 9 and 11). A stage declaring `junction` (`{ on_ending: { <ending>: { stage, crew? } | { end } } }`) maps every non-`stop` ending of its verified `outline` to a target stage (optionally overriding that stage's crew) or a non-`stop` chain terminal in a strict acyclic DAG rooted at `stages[0]`; `brokkr runs inspect` renders both the chain graph and each taken `junction` branch recorded under `transition/decided` `inputs["junction"]`. |
+
+A minimal chain recipe with a closed-table `junction` (mutually exclusive with
+`continue_on`, covering every non-`stop` ending of `triage`'s `outline`):
+
+```json
+{
+  "name": "routed-delivery",
+  "stages": [
+    {
+      "id": "triage",
+      "recipe": "router",
+      "junction": {
+        "on_ending": {
+          "fast":    { "stage": "build", "crew": "fast-crew" },
+          "deep":    { "stage": "build", "crew": "deep-crew" },
+          "blocked": { "end": "blocked" }
+        }
+      }
+    },
+    { "id": "build", "recipe": "implement-and-review" }
+  ]
+}
+```
 
 `protected_phase` is enforced structurally at compile time, not by
 convention. The compiler walks the rule graph from `initial`, refusing

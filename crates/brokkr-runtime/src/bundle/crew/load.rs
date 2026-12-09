@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::canonical::sha256_bytes;
+use brokkr_core::canonical::{sha256_bytes, sha256_hex};
 use brokkr_core::crew::{
     CrewBindingOrigin, CrewBindingRecord, CrewFileKind, CrewFileOrigin, CrewManifestRecord,
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use super::parse;
@@ -15,7 +16,7 @@ use crate::agents::crew::CrewAgentOverlay;
 use crate::agents::{valid_name, NAME_GRAMMAR};
 
 /// One merged binding ready for `SiteCompiler`, carrying its origin.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResolvedSeatBinding {
     pub(crate) origin: CrewBindingOrigin,
     pub(crate) spec: CrewSeatSpec,
@@ -183,6 +184,25 @@ impl ResolvedCrew {
 
     pub(in crate::bundle) fn bindings(&self) -> &BTreeMap<String, ResolvedSeatBinding> {
         &self.bindings
+    }
+
+    /// Canonical SHA-256 key over this crew's resolved name, file origin, and
+    /// effective seat bindings (used to deduplicate junction arm crews against
+    /// target defaults after precedence resolution).
+    pub(in crate::bundle) fn canonical_key(&self) -> String {
+        #[derive(Serialize)]
+        struct CanonicalCrewKey<'a> {
+            name: Option<&'a str>,
+            source: Option<&'a CrewFileOrigin>,
+            bindings: &'a BTreeMap<String, ResolvedSeatBinding>,
+        }
+        let val = serde_json::to_value(CanonicalCrewKey {
+            name: self.name.as_deref(),
+            source: self.source.as_ref(),
+            bindings: &self.bindings,
+        })
+        .expect("canonical crew key serializes");
+        sha256_hex(&val)
     }
 }
 

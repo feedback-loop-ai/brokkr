@@ -711,6 +711,9 @@ pub brokkr_runtime::bundle::chain::ChainError::ChangedDuringCompile::chain: allo
 pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop
 pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop::chain: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::ContinueOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnWithJunction
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnWithJunction::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ContinueOnWithJunction::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::bundle::chain::ChainError::Cycle
 pub brokkr_runtime::bundle::chain::ChainError::Cycle::cycle: alloc::string::String
@@ -724,6 +727,9 @@ pub brokkr_runtime::bundle::chain::ChainError::DuplicateOutlineItem::recipe: all
 pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId
 pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId::chain: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::DuplicateStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::EmptyJunction
+pub brokkr_runtime::bundle::chain::ChainError::EmptyJunction::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::EmptyJunction::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::EmptyName
 pub brokkr_runtime::bundle::chain::ChainError::EmptyName::path: std::path::PathBuf
 pub brokkr_runtime::bundle::chain::ChainError::EmptyOutline
@@ -732,6 +738,15 @@ pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn
 pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::chain: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::ending: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::FinalStageContinueOn::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ImplicitFallthroughInJunctionChain
+pub brokkr_runtime::bundle::chain::ChainError::ImplicitFallthroughInJunctionChain::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ImplicitFallthroughInJunctionChain::next_stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::ImplicitFallthroughInJunctionChain::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidJunctionTerminal
+pub brokkr_runtime::bundle::chain::ChainError::InvalidJunctionTerminal::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidJunctionTerminal::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidJunctionTerminal::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::InvalidJunctionTerminal::terminal: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline
 pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline::reason: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::InvalidOutline::recipe: alloc::string::String
@@ -748,9 +763,37 @@ pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::chain: alloc:
 pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::reason: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::recipe: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::InvalidStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmAmbiguous
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmAmbiguous::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmAmbiguous::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmAmbiguous::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmMissingTarget
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmMissingTarget::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmMissingTarget::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionArmMissingTarget::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndStop
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndStop::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndWithCrew
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndWithCrew::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndWithCrew::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionEndWithCrew::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionOnStop
+pub brokkr_runtime::bundle::chain::ChainError::JunctionOnStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionSelfLoop
+pub brokkr_runtime::bundle::chain::ChainError::JunctionSelfLoop::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionSelfLoop::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::JunctionSelfLoop::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::MaxDepth
 pub brokkr_runtime::bundle::chain::ChainError::MaxDepth::max: usize
 pub brokkr_runtime::bundle::chain::ChainError::MaxDepth::path: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingJunctionEnding
+pub brokkr_runtime::bundle::chain::ChainError::MissingJunctionEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingJunctionEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingJunctionEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::MissingJunctionEnding::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding
 pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding::recipe: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::MissingOutlineEnding::terminal: alloc::string::String
@@ -774,6 +817,9 @@ pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::chain: al
 pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::protected: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::ProtectedPhaseBypassed::terminal: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::StageGraphCycle
+pub brokkr_runtime::bundle::chain::ChainError::StageGraphCycle::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::StageGraphCycle::cycle: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary
 pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::chain: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::StageRecipeOutsideLibrary::library: std::path::PathBuf
@@ -788,6 +834,17 @@ pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::chain: all
 pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::ending: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::output: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UndeclaredChainOutput::produced: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding::available: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionEnding::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionTarget
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionTarget::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionTarget::ending: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionTarget::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnknownJunctionTarget::target: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding
 pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding::ending: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UnknownOutlineEnding::recipe: alloc::string::String
@@ -803,6 +860,9 @@ pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::chain: alloc:
 pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::library: std::path::PathBuf
 pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::recipe: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UnknownStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnreachableStage
+pub brokkr_runtime::bundle::chain::ChainError::UnreachableStage::chain: alloc::string::String
+pub brokkr_runtime::bundle::chain::ChainError::UnreachableStage::stage: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds
 pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds::chain: alloc::string::String
 pub brokkr_runtime::bundle::chain::ChainError::UnsatisfiedChainNeeds::first_stage: alloc::string::String
@@ -989,6 +1049,9 @@ pub brokkr_runtime::bundle::ChainError::ChangedDuringCompile::chain: alloc::stri
 pub brokkr_runtime::bundle::ChainError::ContinueOnStop
 pub brokkr_runtime::bundle::ChainError::ContinueOnStop::chain: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::ContinueOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ContinueOnWithJunction
+pub brokkr_runtime::bundle::ChainError::ContinueOnWithJunction::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ContinueOnWithJunction::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::bundle::ChainError::Cycle
 pub brokkr_runtime::bundle::ChainError::Cycle::cycle: alloc::string::String
@@ -1002,6 +1065,9 @@ pub brokkr_runtime::bundle::ChainError::DuplicateOutlineItem::recipe: alloc::str
 pub brokkr_runtime::bundle::ChainError::DuplicateStageId
 pub brokkr_runtime::bundle::ChainError::DuplicateStageId::chain: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::DuplicateStageId::id: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::EmptyJunction
+pub brokkr_runtime::bundle::ChainError::EmptyJunction::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::EmptyJunction::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::EmptyName
 pub brokkr_runtime::bundle::ChainError::EmptyName::path: std::path::PathBuf
 pub brokkr_runtime::bundle::ChainError::EmptyOutline
@@ -1010,6 +1076,15 @@ pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn
 pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::chain: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::ending: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::FinalStageContinueOn::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ImplicitFallthroughInJunctionChain
+pub brokkr_runtime::bundle::ChainError::ImplicitFallthroughInJunctionChain::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ImplicitFallthroughInJunctionChain::next_stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::ImplicitFallthroughInJunctionChain::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidJunctionTerminal
+pub brokkr_runtime::bundle::ChainError::InvalidJunctionTerminal::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidJunctionTerminal::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidJunctionTerminal::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::InvalidJunctionTerminal::terminal: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::InvalidOutline
 pub brokkr_runtime::bundle::ChainError::InvalidOutline::reason: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::InvalidOutline::recipe: alloc::string::String
@@ -1026,9 +1101,37 @@ pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::chain: alloc::string
 pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::reason: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::recipe: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::InvalidStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmAmbiguous
+pub brokkr_runtime::bundle::ChainError::JunctionArmAmbiguous::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmAmbiguous::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmAmbiguous::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmMissingTarget
+pub brokkr_runtime::bundle::ChainError::JunctionArmMissingTarget::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmMissingTarget::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionArmMissingTarget::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndStop
+pub brokkr_runtime::bundle::ChainError::JunctionEndStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndStop::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndWithCrew
+pub brokkr_runtime::bundle::ChainError::JunctionEndWithCrew::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndWithCrew::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionEndWithCrew::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionOnStop
+pub brokkr_runtime::bundle::ChainError::JunctionOnStop::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionOnStop::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionSelfLoop
+pub brokkr_runtime::bundle::ChainError::JunctionSelfLoop::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionSelfLoop::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::JunctionSelfLoop::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::MaxDepth
 pub brokkr_runtime::bundle::ChainError::MaxDepth::max: usize
 pub brokkr_runtime::bundle::ChainError::MaxDepth::path: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingJunctionEnding
+pub brokkr_runtime::bundle::ChainError::MissingJunctionEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingJunctionEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingJunctionEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::MissingJunctionEnding::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding
 pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding::recipe: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::MissingOutlineEnding::terminal: alloc::string::String
@@ -1052,6 +1155,9 @@ pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::chain: alloc::st
 pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::protected: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::ProtectedPhaseBypassed::terminal: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::StageGraphCycle
+pub brokkr_runtime::bundle::ChainError::StageGraphCycle::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::StageGraphCycle::cycle: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary
 pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::chain: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::StageRecipeOutsideLibrary::library: std::path::PathBuf
@@ -1066,6 +1172,17 @@ pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::chain: alloc::str
 pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::ending: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::output: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UndeclaredChainOutput::produced: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding::available: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding::recipe: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionEnding::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionTarget
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionTarget::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionTarget::ending: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionTarget::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnknownJunctionTarget::target: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding
 pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding::ending: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UnknownOutlineEnding::recipe: alloc::string::String
@@ -1081,6 +1198,9 @@ pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::chain: alloc::string
 pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::library: std::path::PathBuf
 pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::recipe: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UnknownStageRecipe::stage: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnreachableStage
+pub brokkr_runtime::bundle::ChainError::UnreachableStage::chain: alloc::string::String
+pub brokkr_runtime::bundle::ChainError::UnreachableStage::stage: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds
 pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds::chain: alloc::string::String
 pub brokkr_runtime::bundle::ChainError::UnsatisfiedChainNeeds::first_stage: alloc::string::String

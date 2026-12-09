@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use brokkr_core::decision::PhaseResult;
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::{bind_journaled, CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
@@ -120,8 +121,34 @@ impl Engine {
         let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
         let mut payload = self.ruling(&phase, &result, &inputs, object);
         self.bind_verified_candidate(state, &phase, &mut payload);
+        self.record_junction_selection(&mut payload);
         self.append(EventType::TransitionDecided, payload, None)?;
         Ok(())
+    }
+
+    /// Record the closed junction arm(s) selected by an advancing non-`stop`
+    /// transition (decision 0136, Slice 3). Parked decisions record nothing;
+    /// `stop` rules never enter `junction_rules` because `parse_stage_junction`
+    /// refuses both `on_ending["stop"]` (`ChainError::JunctionOnStop`) and
+    /// `end: "stop"` (`ChainError::JunctionEndStop`), proved by
+    /// `bundle::chain::junction::tests::parse_chain_junctions_refuses_every_schema_and_target_violation`
+    /// and `junctions::hard_non_stop_junction_rule_records_selection_while_stop_does_not`.
+    fn record_junction_selection(&self, payload: &mut Value) {
+        if payload["next"].is_null() {
+            return;
+        }
+        let rule_id = payload["rule_id"]
+            .as_str()
+            .expect("advancing ruling carries a rule_id");
+        let Some(selections) = self.bundle.chain_state.junction_rules.get(rule_id) else {
+            return;
+        };
+        let encoded = match selections.as_slice() {
+            [single] => serde_json::to_value(single),
+            many => serde_json::to_value(many),
+        }
+        .expect("junction selection serializes");
+        payload["inputs"][brokkr_core::policy::JUNCTION_SELECTION] = encoded;
     }
 
     /// A passing verification binds the immutable Git candidate in the
@@ -146,30 +173,35 @@ impl Engine {
         }
     }
 
-    /// A ruling that takes no transition, or a hard one, admits nothing,
-    /// so it binds and is held to nothing. Verify binds when it hands the
-    /// candidate to the protected phase, or, where it is itself the
-    /// protected phase, to any phase that does not end the run: a ruling
-    /// that ends it leaves no judge or ship to hold. A bundle with no
-    /// verify seat has no verification to bind.
+    /// A ruling that takes no transition, or a hard stop (`stops_run`: terminal
+    /// `"stop"`), admits nothing, so it binds and is held to nothing. A
+    /// `severity: "hard"` rule that advances to any non-stop-terminal target
+    /// (including a working seat named `"stop"` or a junction arm into a
+    /// recovery stage) still owes its candidate duty (decision 0122 ruling 1 as
+    /// narrowed by decision 0136 ruling 11). Verify binds when it hands the
+    /// candidate to the protected phase, or, where it is itself the protected
+    /// phase, to any phase that does not end the run: a ruling that ends it
+    /// leaves no judge or ship to hold. A bundle with no verify seat in any
+    /// stage has no verification to bind.
     fn candidate_duty(&self, phase: &str, payload: &Value) -> CandidateDuty {
         let local = self.bundle.chain_state.index.local_phase(phase);
-        let verify_phase = self
+        let has_verify = self
             .bundle
-            .chain_state
-            .index
-            .sibling_phase(phase, phase_name::VERIFY);
-        if !self.bundle.seats.contains_key(&verify_phase)
-            || payload["next"].is_null()
-            || payload["severity"] == "hard"
+            .seats
+            .keys()
+            .any(|seat| self.bundle.chain_state.index.local_phase(seat) == phase_name::VERIFY);
+        let Some(next) = payload["next"].as_str() else {
+            return CandidateDuty::None;
+        };
+        if !has_verify
+            || (payload["severity"] == "hard"
+                && crate::bundle::sequence::stops_run(&self.bundle.machine, next))
         {
             return CandidateDuty::None;
         }
-        let next = payload["next"].as_str();
-        let next_is_protected = next.is_some_and(|n| self.bundle.is_protected_phase(n));
+        let next_is_protected = self.bundle.is_protected_phase(next);
         let phase_is_protected = self.bundle.is_protected_phase(phase);
-        let ends =
-            (self.bundle.machine.terminal.iter()).any(|terminal| Some(terminal.as_str()) == next);
+        let ends = self.bundle.machine.terminal.iter().any(|t| t == next);
         match local {
             phase_name::VERIFY if next_is_protected => CandidateDuty::Bind,
             phase_name::VERIFY if phase_is_protected && !ends => CandidateDuty::Bind,
@@ -178,6 +210,39 @@ impl Engine {
             _ if phase_is_protected => CandidateDuty::Hold,
             _ => CandidateDuty::None,
         }
+    }
+
+    /// Resolve the verification result whose witness holds the current phase: prefer its
+    /// own stage sibling `verify` (preserving intra-stage docs-return under
+    /// decision 0041 ruling 5e), and otherwise walk back across protected/ship
+    /// decisions to find a cross-stage `verify` that admitted `phase` via a
+    /// junction (decision 0136 ruling 11).
+    fn verified_result_for<'a>(&self, phase: &str, state: &'a RunState) -> Option<&'a PhaseResult> {
+        let sibling = self
+            .bundle
+            .chain_state
+            .index
+            .sibling_phase(phase, phase_name::VERIFY);
+        if let Some(result) = state.phase_results.get(&sibling) {
+            return Some(result);
+        }
+        let events = self.store.load(&self.run_id).ok()?;
+        for event in events.iter().rev() {
+            let Some(from) = (event.event_type == EventType::TransitionDecided)
+                .then(|| event.payload.get("from").and_then(Value::as_str))
+                .flatten()
+            else {
+                continue;
+            };
+            let local = self.bundle.chain_state.index.local_phase(from);
+            if local == phase_name::VERIFY {
+                return state.phase_results.get(from);
+            }
+            if !self.bundle.is_protected_phase(from) && local != phase_name::SHIP {
+                break;
+            }
+        }
+        None
     }
 
     /// What is judged or shipped is what verification passed, byte for
@@ -189,12 +254,7 @@ impl Engine {
     /// names no commit; one verify ruled on in a repository carries a
     /// readable witness, or it parks.
     fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
-        let verify_phase = self
-            .bundle
-            .chain_state
-            .index
-            .sibling_phase(phase, phase_name::VERIFY);
-        let Some(verified) = state.phase_results.get(&verify_phase) else {
+        let Some(verified) = self.verified_result_for(phase, state) else {
             return;
         };
         let expected = (verified.inputs.as_ref())
