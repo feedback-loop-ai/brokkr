@@ -7,6 +7,7 @@
 //! both.
 
 pub mod broker;
+pub mod egress;
 pub mod hands;
 pub mod protected;
 pub mod secret;

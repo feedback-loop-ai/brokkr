@@ -52,7 +52,7 @@ const PROTOCOL: [&str; 12] = [
 
 /// The modules `brokkr-hands` holds, by their path under its `src/`, none of
 /// which comes back here.
-const HANDS: [&str; 5] = ["hands", "protected", "secret", "broker", "tree"];
+const HANDS: [&str; 6] = ["hands", "protected", "secret", "broker", "tree", "egress"];
 
 /// The modules `brokkr-drivers` holds, none of which comes back here.
 const DRIVERS: [&str; 8] = [
@@ -79,7 +79,7 @@ const SHADOWED: &str = "tree";
 
 /// The modules the scan finds a use of: the drivers, the grammar and the
 /// hands.
-const NAMED: [&str; 14] = [
+const NAMED: [&str; 15] = [
     "adapters",
     "dsh_sandbox",
     "transcript",
@@ -94,6 +94,7 @@ const NAMED: [&str; 14] = [
     "secret",
     "broker",
     SHADOWED,
+    "egress",
 ];
 
 /// The one use of [`GRAMMAR`] a hands module is allowed: the deprecated

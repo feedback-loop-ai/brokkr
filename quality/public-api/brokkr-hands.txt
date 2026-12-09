@@ -202,6 +202,75 @@ pub brokkr_hands::broker::Writers::privilege: brokkr_hands::broker::Privilege
 pub brokkr_hands::broker::Writers::uids: alloc::vec::Vec<u32>
 impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Writers
 pub fn brokkr_hands::broker::Writers::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub mod brokkr_hands::egress
+pub use brokkr_hands::egress::CredentialBinding
+pub use brokkr_hands::egress::EgressDecision
+pub use brokkr_hands::egress::EgressDenyReason
+pub use brokkr_hands::egress::EgressPolicy
+pub use brokkr_hands::egress::EgressPolicyError
+pub use brokkr_hands::egress::EgressRequest
+pub use brokkr_hands::egress::EgressTarget
+pub use brokkr_hands::egress::HttpMethod
+pub use brokkr_hands::egress::RuleMatch
+pub enum brokkr_hands::egress::EgressProxyError
+pub brokkr_hands::egress::EgressProxyError::ConflictingPlaceholders
+pub brokkr_hands::egress::EgressProxyError::ConflictingPlaceholders::secret_name: alloc::string::String
+pub brokkr_hands::egress::EgressProxyError::DirectNetworkEnabled
+pub brokkr_hands::egress::EgressProxyError::InvalidConfig
+pub brokkr_hands::egress::EgressProxyError::InvalidConfig::detail: &'static str
+pub brokkr_hands::egress::EgressProxyError::InvalidSecretValue
+pub brokkr_hands::egress::EgressProxyError::InvalidSecretValue::secret_name: alloc::string::String
+pub brokkr_hands::egress::EgressProxyError::Io(core::io::error::Error)
+pub brokkr_hands::egress::EgressProxyError::MissingSecret
+pub brokkr_hands::egress::EgressProxyError::MissingSecret::secret_name: alloc::string::String
+pub brokkr_hands::egress::EgressProxyError::NotUnixEndpoint
+pub brokkr_hands::egress::EgressProxyError::Policy(brokkr_core::egress::EgressPolicyError)
+pub brokkr_hands::egress::EgressProxyError::UnsafePlaceholder
+pub brokkr_hands::egress::EgressProxyError::UnsafePlaceholder::secret_name: alloc::string::String
+pub enum brokkr_hands::egress::ProxyEndpoint
+pub brokkr_hands::egress::ProxyEndpoint::LoopbackTcp(core::net::socket_addr::SocketAddr)
+pub brokkr_hands::egress::ProxyEndpoint::UnixSocket(std::path::PathBuf)
+pub enum brokkr_hands::egress::ProxyListen
+pub brokkr_hands::egress::ProxyListen::Loopback
+pub brokkr_hands::egress::ProxyListen::Unix
+pub struct brokkr_hands::egress::EgressProxy
+impl brokkr_hands::egress::EgressProxy
+pub fn brokkr_hands::egress::EgressProxy::decisions(&self) -> brokkr_hands::egress::ProxySummary
+pub fn brokkr_hands::egress::EgressProxy::endpoint(&self) -> &brokkr_hands::egress::ProxyEndpoint
+pub fn brokkr_hands::egress::EgressProxy::seat_config(&self) -> brokkr_hands::egress::SeatEgressConfig
+pub fn brokkr_hands::egress::EgressProxy::shutdown(self) -> brokkr_hands::egress::ProxySummary
+pub fn brokkr_hands::egress::EgressProxy::start(brokkr_core::egress::EgressPolicy, alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, brokkr_hands::egress::ProxyListen, brokkr_hands::egress::ProxyConfig) -> core::result::Result<Self, brokkr_hands::egress::EgressProxyError>
+impl core::fmt::Debug for brokkr_hands::egress::EgressProxy
+pub fn brokkr_hands::egress::EgressProxy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for brokkr_hands::egress::EgressProxy
+pub fn brokkr_hands::egress::EgressProxy::drop(&mut self)
+pub struct brokkr_hands::egress::ProxyConfig
+pub brokkr_hands::egress::ProxyConfig::connect_timeout: core::time::Duration
+pub brokkr_hands::egress::ProxyConfig::io_timeout: core::time::Duration
+pub brokkr_hands::egress::ProxyConfig::max_concurrent_connections: usize
+pub brokkr_hands::egress::ProxyConfig::max_connection_duration: core::time::Duration
+pub brokkr_hands::egress::ProxyConfig::max_decision_records: usize
+pub brokkr_hands::egress::ProxyConfig::max_header_bytes: usize
+pub brokkr_hands::egress::ProxyConfig::max_header_count: usize
+pub brokkr_hands::egress::ProxyConfig::max_request_body_bytes: u64
+pub brokkr_hands::egress::ProxyConfig::max_response_body_bytes: u64
+pub brokkr_hands::egress::ProxyConfig::max_response_header_bytes: usize
+impl core::default::Default for brokkr_hands::egress::ProxyConfig
+pub fn brokkr_hands::egress::ProxyConfig::default() -> Self
+pub struct brokkr_hands::egress::ProxySummary
+pub brokkr_hands::egress::ProxySummary::decisions: alloc::vec::Vec<brokkr_core::egress::EgressDecision>
+pub brokkr_hands::egress::ProxySummary::dropped_decisions: usize
+pub struct brokkr_hands::egress::SeatEgressConfig
+pub brokkr_hands::egress::SeatEgressConfig::endpoint: brokkr_hands::egress::ProxyEndpoint
+pub brokkr_hands::egress::SeatEgressConfig::env: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+impl brokkr_hands::egress::SeatEgressConfig
+pub fn brokkr_hands::egress::SeatEgressConfig::apply_to_env(&self, &mut alloc::vec::Vec<(alloc::string::String, alloc::string::String)>)
+pub fn brokkr_hands::egress::SeatEgressConfig::bwrap_mount_args(&self, &brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_hands::egress::EgressProxyError>
+pub fn brokkr_hands::egress::SeatEgressConfig::placeholder_for(&self, &str) -> core::option::Option<&str>
+pub fn brokkr_hands::egress::SeatEgressConfig::substitute_placeholders(&self, &str) -> alloc::string::String
+impl core::fmt::Debug for brokkr_hands::egress::SeatEgressConfig
+pub fn brokkr_hands::egress::SeatEgressConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub const brokkr_hands::egress::SANDBOX_EGRESS_SOCKET: &str
 pub mod brokkr_hands::hands
 pub use brokkr_hands::hands::ALLOW_ENV_OPTION
 pub use brokkr_hands::hands::ALLOW_SHARED_STORE_OPTION

@@ -5,8 +5,12 @@
 //! access goes through `https://` `HttpStore` (`#1463`).
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
+
+use brokkr_core::egress::{
+    is_numeric_ipv4_spelling, is_private_or_local_ipv4_octets, is_private_or_local_ipv6_segments,
+};
 
 use crate::PgError;
 
@@ -259,61 +263,13 @@ fn parse_userinfo(userinfo: &str) -> Result<(String, Option<String>), PgError> {
     Ok((user, password))
 }
 
-/// Whether `ip` falls inside an admitted local or private range for plaintext
-/// `postgres://` connections (decision 0137):
-///
-/// - IPv4 loopback (`127.0.0.0/8`), RFC 1918 private (`10/8`, `172.16/12`,
-///   `192.168/16`), RFC 3927 link-local (`169.254/16`), and RFC 6598 shared
-///   address space (`100.64/10`, CGNAT and private overlays such as Tailscale).
-/// - IPv6 loopback (`::1`), RFC 4193 unique-local (`fc00::/7`), and RFC 4291
-///   unicast link-local (`fe80::/10`).
-/// - IPv4-mapped IPv6 (`::ffff:0:0/96`) is unwrapped and checked against the
-///   IPv4 allowlist so public or unspecified IPv4 addresses cannot bypass via
-///   an IPv6 literal.
-///
-/// Unspecified (`0.0.0.0`, `::`), broadcast, multicast, documentation, and
-/// globally routable public addresses are refused.
+/// Whether `ip` falls inside an admitted local or private range (decision 0137),
+/// delegating to `brokkr-core`'s shared pure IP classifier.
 pub(crate) fn is_private_or_local_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => is_private_or_local_ipv4(v4),
-            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
-        },
+        IpAddr::V4(v4) => is_private_or_local_ipv4_octets(v4.octets()),
+        IpAddr::V6(v6) => is_private_or_local_ipv6_segments(v6.segments()),
     }
-}
-
-fn is_private_or_local_ipv4(v4: Ipv4Addr) -> bool {
-    let [first, second, ..] = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || (first == 100 && (64..=127).contains(&second))
-}
-
-// Callers (`validate_plaintext_host`) reject any empty dot-separated label
-// first (pinned by `config_and_wire_refuse_numeric_ipv4_and_trailing_dot_hosts`),
-// so `part` is non-empty here.
-fn is_inet_aton_part(part: &str) -> bool {
-    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
-        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-    } else {
-        part.bytes().all(|b| b.is_ascii_digit())
-    }
-}
-
-/// Detect non-canonical `inet_aton` numeric IPv4 spellings (1 to 4 dot-separated
-/// decimal, octal, or `0x`/`0X` hex parts) after canonical `IpAddr` parsing
-/// has already been attempted.
-fn is_numeric_ipv4_spelling(host: &str) -> bool {
-    let mut count = 0usize;
-    for part in host.split('.') {
-        count += 1;
-        if count > 4 || !is_inet_aton_part(part) {
-            return false;
-        }
-    }
-    true
 }
 
 fn is_rfc3986_unreserved(b: u8) -> bool {

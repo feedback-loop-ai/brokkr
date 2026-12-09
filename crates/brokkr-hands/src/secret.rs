@@ -1,16 +1,21 @@
-//! Sealed secret bindings (decision 0012): the plaintext trust boundary.
+//! Sealed secret bindings (decision 0012, amended by proposed decision 0146):
+//! the plaintext trust boundary.
 //!
 //! Everything that touches a secret VALUE lives in this module — the
 //! `Secret` type, the operator-side store, the `{{secret:NAME}}`
 //! reference scanner, the known-plaintext masker, and the broker's final
-//! guard, which reads a bound value by what a number is worth. Outside this
-//! module plaintext is reachable through exactly one method
-//! (`Secret::expose_for_spawn`) with exactly one production call site,
-//! this module included: the spawn injector [`bind_environment`] every
-//! harness spawn shares. A CI grep test pins that count. Zero new
-//! dependencies: base64/hex/percent encoders and the env-format parser
-//! are hand-rolled against fixed vectors — a `regex` or `dotenv` edge
-//! fails the decision-0009 posture for no gain.
+//! guard, which reads a bound value by what a number is worth. Plaintext
+//! leaves this module through exactly two controlled egresses, each CI-pinned
+//! to one production call site:
+//! 1. `Secret::expose_for_spawn` — called once, inside [`bind_environment`],
+//!    for the child-process spawn environment every harness spawn shares.
+//! 2. `append_egress_header` (`pub(crate)`) — called once, inside
+//!    `egress::http::build_outbound_head`, writing only into a
+//!    `Zeroizing<Vec<u8>>` owned by the host-side egress request serializer
+//!    and dropped immediately after socket write.
+//!
+//! Base64/hex/percent encoders and the env-format parser remain hand-rolled
+//! against fixed vectors — a `regex` or `dotenv` edge fails decision 0009.
 
 use std::fmt;
 use std::io::Write;
@@ -61,7 +66,9 @@ impl Secret {
         Secret { bytes }
     }
 
-    /// The SOLE plaintext egress. Its one production call site is the
+    /// Spawn-side plaintext egress (decision 0012, amended by proposed
+    /// decision 0146 to add crate-internal `append_egress_header` as the
+    /// second controlled egress). Its one production call site is the
     /// child-environment injection in [`bind_environment`] — never argv,
     /// never a template substitution, never a log. A CI grep test asserts
     /// exactly one call site across every production module, this one too.
@@ -773,6 +780,118 @@ mod store;
 use mask::mask_needles;
 pub use mask::{mask_intersects, mask_split, MaskedSplit, SecretMatcher};
 use refusal::{NameRefusal, ReferenceRefusal, ValueRefusal};
+
+/// Why a bound secret cannot be bound to an egress credential-injection rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EgressSecretError {
+    Missing,
+    InvalidHeaderValue,
+}
+
+/// Resolve `secret_name` inside `bindings` for host-side egress header
+/// injection (proposed decision 0146), refusing missing secrets and any
+/// value containing CR, LF, or NUL (header-injection defense).
+pub(crate) fn resolve_egress_secret_index(
+    secret_name: &str,
+    bindings: &[BoundSecret],
+) -> Result<usize, EgressSecretError> {
+    let Some(idx) = bindings.iter().position(|b| b.name == secret_name) else {
+        return Err(EgressSecretError::Missing);
+    };
+    let bytes = &bindings[idx].secret.bytes;
+    if bytes.is_empty() || bytes.iter().any(|b| matches!(*b, b'\r' | b'\n' | 0)) {
+        return Err(EgressSecretError::InvalidHeaderValue);
+    }
+    Ok(idx)
+}
+
+/// Constant-time byte-slice equality using `std::hint::black_box` to prevent
+/// short-circuit timing leaks during placeholder and secret scanning.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | (x ^ y))) == 0
+}
+
+/// Minimum shared contiguous byte length that disqualifies an explicit
+/// placeholder token for overlapping a bound secret value (proposed decision
+/// 0146 R3).
+const MIN_PLACEHOLDER_OVERLAP_BYTES: usize = 6;
+
+/// Exact byte length written by [`append_egress_header`] so the serializer can
+/// reserve exact capacity before copying secret bytes (preventing unwiped heap
+/// reallocation).
+pub(crate) fn egress_header_encoded_len(
+    header_name: &str,
+    scheme: Option<&str>,
+    binding: &BoundSecret,
+) -> usize {
+    let scheme_len = scheme.map_or(0, |prefix| prefix.len() + 1);
+    header_name.len() + 2 + scheme_len + binding.secret.bytes.len() + 2
+}
+
+/// Second controlled plaintext egress (proposed decision 0146, amending
+/// decision 0012): append `<header_name>: [<scheme> ]<secret_bytes>\r\n`
+/// directly into a `zeroize::Zeroizing<Vec<u8>>` owned by the egress request
+/// serializer (`egress/http.rs::build_outbound_head`). CI pins this function
+/// to a single production call site; dropping `out` wipes the buffer
+/// immediately after the upstream socket write.
+pub(crate) fn append_egress_header(
+    out: &mut zeroize::Zeroizing<Vec<u8>>,
+    header_name: &str,
+    scheme: Option<&str>,
+    binding: &BoundSecret,
+) {
+    out.extend_from_slice(header_name.as_bytes());
+    out.extend_from_slice(b": ");
+    if let Some(prefix) = scheme {
+        out.extend_from_slice(prefix.as_bytes());
+        out.push(b' ');
+    }
+    out.extend_from_slice(&binding.secret.bytes);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// Whether `haystack` contains the raw bytes of any non-empty bound secret.
+pub(crate) fn contains_bound_secret(haystack: &[u8], bindings: &[BoundSecret]) -> bool {
+    bindings.iter().any(|binding| {
+        let needle = binding.secret.bytes.as_slice();
+        !needle.is_empty()
+            && haystack
+                .windows(needle.len())
+                .any(|window| constant_time_eq(window, needle))
+    })
+}
+
+/// Whether a non-empty explicit `placeholder` shares any contiguous byte
+/// substring of length `>= min(6, placeholder.len(), secret.len())` with any
+/// non-empty bound secret value (using constant-time byte comparison).
+///
+/// Covers exact equality, full containment, prefix/suffix overlap, and
+/// internal substring overlap so an operator-supplied placeholder can never
+/// echo or leak significant bytes of a bound secret into a seat environment.
+pub(crate) fn placeholder_overlaps_bound_secret(
+    placeholder: &[u8],
+    bindings: &[BoundSecret],
+) -> bool {
+    bindings.iter().any(|binding| {
+        let secret = binding.secret.bytes.as_slice();
+        !secret.is_empty() && bytes_share_substring(placeholder, secret)
+    })
+}
+
+fn bytes_share_substring(a: &[u8], b: &[u8]) -> bool {
+    let window = MIN_PLACEHOLDER_OVERLAP_BYTES.min(a.len()).min(b.len());
+    a.windows(window)
+        .any(|wa| b.windows(window).any(|wb| constant_time_eq(wa, wb)))
+}
+
+#[cfg(test)]
+pub(crate) fn bound_for_test(name: &str, value: &[u8]) -> BoundSecret {
+    BoundSecret {
+        name: name.to_string(),
+        secret: Secret::new(value.to_vec()),
+    }
+}
 
 #[cfg(test)]
 mod tests;
