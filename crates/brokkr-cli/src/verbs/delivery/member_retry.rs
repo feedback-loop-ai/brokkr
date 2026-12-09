@@ -31,6 +31,9 @@ pub(super) fn accepted_arguments(command: &str) -> &'static str {
         "stop" | brokkr_core::ending::CLASSIFY => {
             "--run, --cause, --reason, --by-run, --by-realm, --by-ref, --realms and --db"
         }
+        crate::verbs::approval::APPROVE | crate::verbs::approval::REJECT => {
+            "--run, --reason, --action, --risk-tier, --commit, --tree, --bundle-digest, --policy-digest, --expires-at, --approval-id, --approver, --realms and --db"
+        }
         _ => "--run, --reason, --realms and --db",
     }
 }

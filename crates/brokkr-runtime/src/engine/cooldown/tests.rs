@@ -2,6 +2,9 @@
 //! Each test plants the fake driver's reports and the host file, drives the
 //! run, and reads the events, the park reason or the attempt count.
 
+#[path = "../../../tests/support/cooldown_host.rs"]
+mod cooldown_host;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -194,15 +197,7 @@ fn v1_host(dir: &Path) -> PathBuf {
     let path = dir.join("host-v1.json");
     std::fs::write(
         &path,
-        json!({
-            "schema": "forge.host/v1",
-            "providers": {
-                "claude": {"ceiling": 4, "routes": {"first": {"ceiling": 4, "class": "cloud"}}}
-            },
-            "floors": [{"floor_bytes": 1, "path": "/"}],
-            "boxed_builds": {"ceiling": 1}
-        })
-        .to_string(),
+        cooldown_host::claude_first_host("forge.host/v1").to_string(),
     )
     .unwrap();
     path

@@ -1775,7 +1775,7 @@ fn a_documented_command_that_clap_refuses_is_named() {
     assert_eq!(refusal("brokkr --version"), None);
     assert_eq!(
         refusal("brokkr runs operator --action supersede --run r --reason why"),
-        Some("error: unexpected argument '--action' found".to_string())
+        Some("error: the following required arguments were not provided:".to_string())
     );
     assert_eq!(
         refusal("brokkr runs inspect --run $(x)"),

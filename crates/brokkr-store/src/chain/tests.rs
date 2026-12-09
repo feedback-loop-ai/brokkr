@@ -5,7 +5,7 @@ use brokkr_core::envelope::{EventEnvelope, EventType};
 use serde_json::{json, Value};
 
 use crate::tests::{contended_journal, write_lock_on};
-use crate::{Rows, StoreError};
+use crate::{Rows, Store, StoreError};
 
 fn checkpoint(record: Value) -> Value {
     json!({"effect_id": "fx", "checkpoint": record})
@@ -168,4 +168,109 @@ fn a_chain_the_lock_refuses_builds_no_payload() {
         .unwrap();
     assert_eq!(chain.appended.len(), 2);
     assert_eq!(built.get(), 2);
+}
+
+fn journal_and_tip() -> (tempfile::TempDir, Store, EventEnvelope) {
+    let (dir, _, store) = contended_journal();
+    let tip = store.load("r1").unwrap().pop().unwrap();
+    (dir, store, tip)
+}
+
+#[test]
+fn append_envelopes_if_head_commits_atomically_and_rolls_back_on_head_conflict() {
+    let (_dir, mut store, tip) = journal_and_tip();
+    let head = (tip.seq, tip.event_hash.as_str());
+    let rows = vec![
+        json!({"command_id": "c1", "command": "approval", "operator": "engine", "args": {}}),
+        json!({"command_id": "c2", "command": "approval", "operator": "engine", "args": {}}),
+    ];
+    let stale = store
+        .append_envelopes_if_head(
+            "r1",
+            Some((tip.seq + 1, tip.event_hash.as_str())),
+            EventType::OperatorCommanded,
+            &rows,
+            Some(tip.event_id.clone()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        stale,
+        StoreError::HeadMoved {
+            expected_seq: 2,
+            found_seq: 1
+        }
+    ));
+    let wrong_hash = store
+        .append_envelopes_if_head(
+            "r1",
+            Some((tip.seq, "wrong-hash")),
+            EventType::OperatorCommanded,
+            &rows,
+            Some(tip.event_id.clone()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        wrong_hash,
+        StoreError::HeadMoved {
+            expected_seq: 1,
+            found_seq: 1
+        }
+    ));
+    assert_eq!(store.load("r1").unwrap().len(), 1);
+
+    let landed = store
+        .append_envelopes_if_head(
+            "r1",
+            Some(head),
+            EventType::OperatorCommanded,
+            &rows,
+            Some(tip.event_id.clone()),
+        )
+        .unwrap();
+    assert_eq!(landed.len(), 2);
+    assert_eq!(landed[0].seq, 2);
+    assert_eq!(landed[1].seq, 3);
+    assert_eq!(
+        landed[1].causation_id.as_deref(),
+        Some(landed[0].event_id.as_str())
+    );
+    let unfenced = store
+        .append_envelopes_if_head(
+            "r1",
+            None,
+            EventType::OperatorCommanded,
+            &rows[..1],
+            Some(landed[1].event_id.clone()),
+        )
+        .unwrap();
+    assert_eq!(unfenced.len(), 1);
+    assert_eq!(unfenced[0].seq, 4);
+    assert_eq!(store.load("r1").unwrap().len(), 4);
+}
+
+#[test]
+fn append_envelopes_if_head_rolls_back_first_row_when_second_row_is_refused() {
+    let (_dir, mut store, tip) = journal_and_tip();
+    let head = (tip.seq, tip.event_hash.as_str());
+    let prose = json!({"step": "seat-turn", "turn": 1, "content": "private prose"});
+    let rows = [json!({"step": "a"}), prose].map(checkpoint);
+
+    let err = store
+        .append_envelopes_if_head(
+            "r1",
+            Some(head),
+            EventType::EffectCheckpointed,
+            &rows,
+            Some(tip.event_id.clone()),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::SeatRecord(_)),
+        "expected seat-record refusal on row 2, got {err:?}"
+    );
+    assert_eq!(
+        store.load("r1").unwrap().len(),
+        1,
+        "row 1 must be rolled back when row 2 is refused"
+    );
 }

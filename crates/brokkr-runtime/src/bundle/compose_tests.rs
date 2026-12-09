@@ -3963,7 +3963,7 @@ fn a_bundle_root_is_a_closed_vocabulary_at_every_layer() {
         format!(
             "bundle: recipe {recipe} declares {key} at the bundle root, which admits only name, \
              description, cost, forced_crew, policy, protected_phase, egress_minimum, seats, \
-             extends, override, remove and outline. A capability or confinement is written on each seat it \
+             extends, override, remove, outline and approvals. A capability or confinement is written on each seat it \
              governs (a sandbox as 'tools.sandbox'), and a boundary is the realm's, declared in \
              realms.json. A key the compiler does not read would compile, deliver nothing and \
              leave every seat at its harness default, so it is refused rather than ignored \

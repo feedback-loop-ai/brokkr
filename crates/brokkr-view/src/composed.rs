@@ -36,6 +36,20 @@ use crate::{
 };
 
 impl RunView {
+    /// Re-evaluate approval expiry against explicit timestamp `now`,
+    /// withholding any late tail already excluded by an `operator/repair`
+    /// recorded in this view's summary (decision 0108 ruling 4).
+    pub fn with_approvals_at(
+        mut self,
+        events: &[EventEnvelope],
+        state: Option<&RunState>,
+        now: &str,
+    ) -> Self {
+        let applied = derived(events, state);
+        self.approvals = crate::approvals::approvals_of(applied.as_slice(), Some(now));
+        self
+    }
+
     /// The whole run view with the reader's resolved waits.
     pub fn from_events(events: &[EventEnvelope], state: Option<&RunState>, waits: Waits) -> Self {
         let applied = derived(events, state);

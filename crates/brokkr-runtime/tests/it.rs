@@ -27,6 +27,7 @@ mod witnesses;
 
 mod adoption;
 mod anchor_test;
+mod approval_gate;
 mod budgets;
 mod capability_broker_launch;
 mod capability_ledger;

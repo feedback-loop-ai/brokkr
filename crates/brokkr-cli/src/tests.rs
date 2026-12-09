@@ -397,7 +397,7 @@ fn run_in(workspace: &std::path::Path, cli: Cli) -> Result<ExitCode> {
 /// one word, one reason and one journal. The supersede-only arguments
 /// are absent, which is what any `retry` or `stop` invocation carries.
 fn operator(run: &str, command: &str, reason: &str, db: &std::path::Path) -> Cmd {
-    Cmd::Operator(operator_args(run, command, reason, db))
+    Cmd::Operator(Box::new(operator_args(run, command, reason, db)))
 }
 
 fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -> OperatorArgs {
@@ -413,6 +413,7 @@ fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -
         cause: (command == "stop").then(|| "operator-stopped".into()),
         by_ref: None,
         journal: at(db),
+        approval: Default::default(),
     }
 }
 
@@ -4143,12 +4144,12 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     let db = dir.path().join("forge.db");
     held_and_shipped(&db);
     let cited = |findings: Vec<u64>, by_run: Option<&str>, by_seq: Option<u64>| {
-        Cmd::Operator(OperatorArgs {
+        Cmd::Operator(Box::new(OperatorArgs {
             findings,
             by_run: by_run.map(str::to_string),
             by_seq,
             ..operator_args("held", "supersede", "both residuals fixed and shipped", &db)
-        })
+        }))
     };
 
     // Ruling 2's refusals first, so the success below is proved to be
@@ -4178,7 +4179,8 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     // A realm the world does not name is refused before any journal is
     // opened: a citation nobody can follow back is not a citation.
     let mut elsewhere = cited(vec![6], Some("later"), Some(6));
-    if let Cmd::Operator(OperatorArgs { by_realm, .. }) = &mut elsewhere {
+    if let Cmd::Operator(args) = &mut elsewhere {
+        let OperatorArgs { by_realm, .. } = args.as_mut();
         *by_realm = Some("no-such-realm".into());
     }
     let refusal = run_in(unmapped(), cli(elsewhere)).unwrap_err().to_string();
@@ -4238,7 +4240,7 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     assert_eq!(
         run_in(
             workspace.path(),
-            cli(Cmd::Operator(OperatorArgs {
+            cli(Cmd::Operator(Box::new(OperatorArgs {
                 findings: vec![6],
                 by_run: Some("later".into()),
                 by_seq: Some(6),
@@ -4248,7 +4250,7 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
                     db: None,
                 },
                 ..operator_args("held", "supersede", "closed next door", &db)
-            })),
+            }))),
         )
         .unwrap(),
         ExitCode::SUCCESS,

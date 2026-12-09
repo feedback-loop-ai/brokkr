@@ -36,6 +36,8 @@ macro_rules! uncompiled_sequence_step {
 }
 
 mod aggregate;
+mod approval;
+pub use approval::ApprovalCompileError;
 mod assemble;
 mod capability_record;
 pub mod chain;
@@ -170,6 +172,9 @@ pub enum CompileError {
     /// A recipe outline or ordered chain refusal (decision 0136, Slice 2).
     #[error("bundle: {0}")]
     Chain(Box<chain::ChainError>),
+    /// An opt-in `approvals` gate declaration refusal (proposed decision 0147).
+    #[error("bundle: {0}")]
+    Approval(#[from] approval::ApprovalCompileError),
 }
 impl From<chain::ChainError> for CompileError {
     fn from(error: chain::ChainError) -> Self {
@@ -728,6 +733,7 @@ pub struct Bundle {
     /// phase whose office receives it. Review is supplied only to the
     /// spec-compliance member by the engine.
     pub dialect_prompts: BTreeMap<String, String>,
+    pub(crate) approvals: BTreeMap<String, brokkr_core::approval::ApprovalGateRule>,
     /// The kinds this compile's adapters let a seat write (decision 0075 ruling 2); never digested.
     pub declared_kinds: crate::agents::DeclaredKinds,
 }
@@ -1097,15 +1103,14 @@ impl Bundle {
             &resolved.leaf_digests(),
         )?;
         let folder = resolved.pin_folder(&mut manifest);
-        resolved.check_leaf(manifest["files"].as_object().expect("manifest files"))?;
-        let crew_record = assemble::pin_extensions(crew.as_ref(), &sites, &mut manifest);
-        let charters = assemble::charter_pins(&sites);
+        let ext =
+            assemble::pin_extensions(crew.as_ref(), &sites, &resolved, &machine, &mut manifest)?;
         Ok(Bundle {
             declared_kinds,
             hands: projections.hands,
             inline_resume: projections.inline_resume,
             sites,
-            charters,
+            charters: ext.charters,
             name,
             description,
             cost,
@@ -1124,8 +1129,9 @@ impl Bundle {
             protected_phase,
             outline,
             chain_state: chain::ChainState::default(),
-            crew_record,
+            crew_record: ext.crew_record,
             dialect_prompts,
+            approvals: ext.approvals,
         })
     }
 

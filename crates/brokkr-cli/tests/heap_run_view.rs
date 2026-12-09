@@ -673,3 +673,91 @@ fn the_detail_pane_holds_a_window_however_deep_the_scroll() {
         shallow
     );
 }
+
+/// Plant `run` alone into a fresh SQLite journal under `dir` and catch up its
+/// projections, without padding runs beside it.
+fn solo_journal(dir: &Path, name: &str, run: &[EventEnvelope]) -> PathBuf {
+    let db = dir.join(name);
+    drop(Store::open(&db).unwrap());
+    grown::planted(&db, run);
+    drop(Store::open(&db).unwrap());
+    db
+}
+
+/// The grown run parked at its head with an `operator-approval/v1` grant
+/// recorded right before the park, so `approvals_of` walks `GateContext`
+/// across both `run/started` and the stretched `run/parked` envelope.
+fn parked_with_approval(stretch: Stretch) -> Vec<EventEnvelope> {
+    let mut events = parked();
+    let park = events.pop().expect("parked run ends with run/parked");
+    let prev = events.last().expect("event before park").clone();
+    let record =
+        brokkr_core::approval::ApprovalRecord::Grant(brokkr_core::approval::ApprovalGrant {
+            approval_id: brokkr_core::approval::ApprovalId::new("appr-heap-1").unwrap(),
+            scope: brokkr_core::approval::ApprovalScope {
+                run_id: grown::RUN.to_string(),
+                action: brokkr_core::approval::ApprovalAction::Ship,
+                risk_tier: brokkr_core::approval::RiskTier::High,
+                candidate_commit: "1111111111111111111111111111111111111111".to_string(),
+                candidate_tree: "2222222222222222222222222222222222222222".to_string(),
+                bundle_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_string(),
+                policy_digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    .to_string(),
+            },
+            approver: brokkr_core::approval::ApproverIdentity::new(
+                "alice".to_string(),
+                Some("cli".to_string()),
+            )
+            .unwrap(),
+            expires_at: None,
+            note: None,
+        });
+    let grant = EventEnvelope {
+        seq: prev.seq + 1,
+        event_id: "approval-grant-before-park".to_string(),
+        event_type: EventType::OperatorCommanded,
+        payload: json!({
+            "command_id": "cmd-appr-1",
+            "command": brokkr_core::approval::APPROVAL_COMMAND,
+            "operator": "alice",
+            "args": serde_json::to_value(&record).unwrap(),
+        }),
+        causation_id: Some(prev.event_id.clone()),
+        attempt_id: None,
+        ..prev
+    };
+    let shifted_park = EventEnvelope {
+        seq: grant.seq + 1,
+        causation_id: Some(grant.event_id.clone()),
+        ..park
+    };
+    events.push(grant);
+    events.push(shifted_park);
+    let seq = events.len();
+    stretched::run_stretched(events, seq, "reason", stretch)
+}
+
+/// Approval view derivation never clones `run/parked` or `run/started`
+/// payloads, so a parked run carrying an approval grant and a mebibyte park
+/// reason stays within ruling 9's `run-view-stretched` budget even when
+/// approval entries force `GateContext` inspection.
+#[test]
+fn approval_derivation_does_not_clone_a_mebibyte_park_reason() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let granted_run = parked_with_approval(Stretch::Plain);
+    let granted_db = solo_journal(dir.path(), "solo-granted.db", &granted_run);
+
+    // Warm once unmeasured so process-wide allocations settle first.
+    measured(&granted_db, shows(&granted_run));
+    let granted = measured(&granted_db, shows(&granted_run));
+    eprintln!("solo parked with approval grant: {granted:?}");
+
+    let budget = budgets::budget_named("run-view-stretched");
+    assert!(
+        granted.brokkr <= budget,
+        "{} bytes with an approval grant and a mebibyte reason; the budget is {budget}",
+        granted.brokkr
+    );
+}

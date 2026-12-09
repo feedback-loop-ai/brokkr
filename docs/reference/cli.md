@@ -22,7 +22,7 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr runs replay`](#brokkr-runs-replay): Rebuild state from the journal twice and verify determinism
 - [`brokkr runs rerun`](#brokkr-runs-rerun): Re-run a past run's feature as a NEW run under another bundle or recipe, so outcomes can be compared by run id. No stored linkage
 - [`brokkr runs conclude`](#brokkr-runs-conclude): Close a stopped or parked run from its journal alone — no bundle, no recipe, no effect. `resume` compiles the exact pinned recipe and refuses on any drift, which is right for the branches that spend money but leaves a run from a moved engine with no lawful ending. This appends the operator stop conclusion and nothing else, so it needs no pinned recipe to be honest about what it wrote. It cannot retry: that re-enters the policy loop, and the policy loop needs the bundle by construction. For a run believed dead: every write is fenced, so a journal that moves beneath the conclusion — something still driving the run — refuses instead of being closed over. Check `brokkr runs` first
-- [`brokkr runs operator`](#brokkr-runs-operator): Record an operator command (retry \| stop \| release \| supersede \| classify \| repair) as journal events, or acknowledge a quarantined run beside its journal
+- [`brokkr runs operator`](#brokkr-runs-operator): Record an operator command (retry \| stop \| release \| supersede \| classify \| repair \| settle \| approve \| reject) as journal events, or acknowledge a quarantined run beside its journal
 - [`brokkr runs muninn`](#brokkr-runs-muninn): The standing overseer: read the fleet, propose to the operator, execute nothing. It opens the journal read-only, issues no operator command, starts no run, and records every proposal — with the run ids and sequence numbers it was derived from — in its own append-only file beside the journal
 - [`brokkr runs muninn run`](#brokkr-runs-muninn-run): Derive the fleet dossier, ask one bounded seat for proposals, and record them. Nothing is executed: a proposal becomes an action only when the operator issues the command themselves
 - [`brokkr runs muninn list`](#brokkr-runs-muninn-list): Read the record back: every proposal, with the run ids and sequence numbers it cited
@@ -379,7 +379,7 @@ Usage: brokkr runs conclude [OPTIONS] --run <RUN> --reason <REASON>
 
 ## brokkr runs operator
 
-Record an operator command (retry | stop | release | supersede | classify | repair) as journal events, or acknowledge a quarantined run beside its journal
+Record an operator command (retry | stop | release | supersede | classify | repair | settle | approve | reject) as journal events, or acknowledge a quarantined run beside its journal
 
 ```text
 Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
@@ -396,7 +396,7 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--crew <NAME_OR_PATH>` |  |  | Named crew (`<library>/crews/<name>.json`) or explicit crew file path bound onto the recipe at launch |
 | `--seat <SEAT=SPEC>...` |  |  | Per-seat crew override (`<SEAT>=<SPEC>`, repeatable): bare agent name, comma-separated `key=value` pairs, or JSON object |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
-| `<COMMAND>` |  |  | "retry" re-runs the current phase; "stop" ends the run, naming its cause; "release" attests that every process the run's ended attempts owned has ended, and frees the worktree their writer lease holds; "supersede" records that residual findings on a run that has already finished are closed by another run; "classify" names how a stopped run ended; "repair" names the late tail an event after a run's terminal one left, so the run folds again as it ended, the tail kept and never applied; "settle" records that a quarantined run's writers are proven ended, so its worktree is released; "acknowledge" lists a quarantined run under older until its journal moves |
+| `<COMMAND>` |  |  | "retry" re-runs the current phase; "stop" ends the run, naming its cause; "release" attests that every process the run's ended attempts owned has ended, and frees the worktree their writer lease holds; "supersede" records that residual findings on a run that has already finished are closed by another run; "classify" names how a stopped run ended; "repair" names the late tail an event after a run's terminal one left, so the run folds again as it ended, the tail kept and never applied; "settle" records that a quarantined run's writers are proven ended, so its worktree is released; "acknowledge" lists a quarantined run under older until its journal moves; "approve" records a digest-bound, single-use operator approval for the current candidate; "reject" records a rejection of the current candidate or revokes --approval-id |
 | `--reason <REASON>` |  |  | Why the operator issued the command, recorded with it |
 | `--cause <CAUSE>` |  |  | stop and classify, and required there: how the run ended, one of superseded, infrastructure, delivered-elsewhere, withdrawn, exhausted or operator-stopped |
 | `--findings <FINDINGS>...` |  |  | supersede only: the residual findings this closes, by the sequence number of the ruling each was read from. Repeatable, or one comma-separated list |
@@ -404,6 +404,15 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--by-seq <BY_SEQ>` |  |  | supersede only: the `transition/decided` in that run which closed them |
 | `--by-realm <BY_REALM>` |  |  | supersede, stop or classify only: the realm that run was read in. Omitted for the workspace journal, which is every one-hearth world |
 | `--by-ref <BY_REF>` |  |  | stop or classify only: with delivered-elsewhere, the commit or pull request the work landed by, recorded as written and not resolved |
+| `--action <ACTION>` |  |  | approve or reject only: action scope (ship, gate-clearance, or capability-activation). Defaults to the parked approval gate, the single pinned manifest gate action, or ship when no gates are pinned |
+| `--risk-tier <RISK_TIER>` |  |  | approve or reject only: risk tier (low, medium, or high). Defaults to the parked approval gate, the single pinned manifest gate risk tier for the action, or high when no gates are pinned |
+| `--commit <COMMIT>` |  |  | approve or reject only: assert the run's current candidate commit OID before writing |
+| `--tree <TREE>` |  |  | approve or reject only: assert the run's current candidate tree OID before writing |
+| `--bundle-digest <BUNDLE_DIGEST>` |  |  | approve or reject only: assert the run's pinned bundle manifest digest before writing |
+| `--policy-digest <POLICY_DIGEST>` |  |  | approve or reject only: assert the run's pinned policy digest before writing |
+| `--expires-at <EXPIRES_AT>` |  |  | approve only: RFC 3339 expiry timestamp; the approval is refused at or after this instant |
+| `--approval-id <APPROVAL_ID>` |  |  | approve or reject only: explicit approval id to record (approve) or revoke (reject) |
+| `--approver <APPROVER>` |  |  | approve or reject only: approver identity recorded on the approval (defaults to $USER) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 

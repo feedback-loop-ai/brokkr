@@ -660,6 +660,7 @@ pub(crate) fn inspect(
     for wait in view.waits.lines(now) {
         push_line(&mut out, Safe::new(&wait).as_str());
     }
+    inspect::approval_lines(&mut out, &view.approvals);
     for live in &view.live {
         push_line(
             &mut out,

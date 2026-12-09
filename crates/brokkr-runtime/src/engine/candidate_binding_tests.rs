@@ -465,3 +465,50 @@ fn assert_unreadable_candidate_parks_all_duties(
         )
     );
 }
+
+#[test]
+fn candidate_reading_refuses_checkout_during_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let previous = git_commit(repo, "previous");
+    git_commit(repo, "candidate");
+    let read = candidate_reading_with(
+        || git_candidate(repo),
+        || {
+            let out = std::process::Command::new("git")
+                .args(["checkout", "--detach", &previous])
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            read_tree_with_excludes_under(repo, Untracked::All, &[], HandsBoundary::Namespace)
+        },
+    );
+    assert_eq!(git_head(repo).as_deref(), Some(previous.as_str()));
+    assert!(matches!(read, CandidateReading::Unclean), "{read:?}");
+
+    // Same HEAD OID with a changed tree OID between reads also refuses admission.
+    let mut first = true;
+    let tree_drift = candidate_reading_with(
+        || {
+            let tree = if std::mem::take(&mut first) {
+                "tree-a"
+            } else {
+                "tree-b"
+            };
+            GitCandidate::Present {
+                head: previous.clone(),
+                tree: tree.to_string(),
+            }
+        },
+        || TreeReading::Clean,
+    );
+    assert!(
+        matches!(tree_drift, CandidateReading::Unclean),
+        "{tree_drift:?}"
+    );
+}

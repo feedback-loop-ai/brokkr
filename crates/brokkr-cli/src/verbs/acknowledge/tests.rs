@@ -31,6 +31,7 @@ fn acknowledging(run: &str, db: &Path) -> OperatorArgs {
         cause: None,
         by_ref: None,
         journal: at(db),
+        approval: Default::default(),
     }
 }
 
@@ -209,7 +210,7 @@ fn supersede_arguments_are_refused_on_acknowledge() {
     assert_eq!(
         failure_line(&operator(dir.path(), unknown).unwrap_err()),
         "error: operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
-         'settle' or 'acknowledge'"
+         'settle', 'approve', 'reject' or 'acknowledge'"
     );
     let store = Store::open_read_only(&db).unwrap();
     assert_eq!(store.acknowledgement("unfolded").unwrap(), None);

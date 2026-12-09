@@ -100,7 +100,7 @@ enum Cmd {
     Compare(CompareArgs),
     Grouped(GroupedCmd),
     Conclude(ConcludeArgs),
-    Operator(OperatorArgs),
+    Operator(Box<OperatorArgs>),
     Queue {
         command: QueueCmd,
     },
@@ -279,9 +279,24 @@ fn finish(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> ExitCode {
 /// The one clock read that keeps the derivation pure: `brokkr-view` has
 /// no clock, so `now` arrives as a parameter.
 fn now_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .expect("the clock formats as RFC 3339")
+    format_rfc3339_fixed(time::OffsetDateTime::now_utc())
+}
+
+/// Format an `OffsetDateTime` in UTC RFC 3339 with fixed 9-digit fractional
+/// seconds (30 bytes) so trailing zero nanoseconds do not vary `String`
+/// heap length across consecutive reads.
+fn format_rfc3339_fixed(at: time::OffsetDateTime) -> String {
+    let utc = at.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second(),
+        utc.nanosecond(),
+    )
 }
 
 /// One `watch` frame: clear-and-home on a tty, an appended timestamped
@@ -1245,7 +1260,7 @@ fn run_with(
         Cmd::Resume(args) => delivery::resume(workspace, args, &run_view::PRODUCTION),
         Cmd::Rerun(args) => delivery::rerun(workspace, args),
         Cmd::Conclude(args) => delivery::conclude(workspace, args),
-        Cmd::Operator(args) => delivery::operator(workspace, args),
+        Cmd::Operator(args) => delivery::operator(workspace, *args),
         Cmd::Queue { command } => queue::queue(workspace, command),
         Cmd::Inspect(args) => readouts::inspect(workspace, args, &mut std::io::stdout()),
         Cmd::Transcript(TranscriptArgs {

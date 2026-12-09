@@ -90,6 +90,9 @@ pub(crate) fn operator_what(
     };
     match kind {
         OperatorKind::Commanded => {
+            if let Some(text) = crate::approvals::approval_trail_text(event) {
+                return empty(text);
+            }
             let command = field(payload, "command").unwrap_or("?");
             empty(format!("{command} · commanded at seq {}", event.seq))
         }

@@ -281,11 +281,13 @@ pub(crate) fn operator(
         by_seq,
         by_realm,
         by_ref,
+        approval,
         journal,
         member,
     }: OperatorArgs,
 ) -> Result<ExitCode> {
     member_retry::validate(&command, &member)?;
+    super::approval::validate(&command, &approval)?;
     // Whether any argument that belongs to `supersede` alone
     // was typed. Asked HERE, before the branch below takes
     // those arguments, because on a `retry` or a `stop` one of
@@ -357,6 +359,9 @@ pub(crate) fn operator(
         "--cause and --by-ref belong to 'stop' and 'classify'; '{command}' takes {}",
         member_retry::accepted_arguments(&command)
     );
+    if super::approval::is_approval(&command) {
+        return super::approval::dispatch(&command, workspace, &run, &reason, approval, journal);
+    }
     if command == "acknowledge" {
         return super::acknowledge::acknowledge(workspace, &run, &reason, journal);
     }
@@ -364,7 +369,7 @@ pub(crate) fn operator(
     else {
         anyhow::bail!(
             "operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
-             'settle' or 'acknowledge'"
+             'settle', 'approve', 'reject' or 'acknowledge'"
         );
     };
     commanded(

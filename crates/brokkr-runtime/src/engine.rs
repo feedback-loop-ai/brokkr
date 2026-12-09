@@ -44,6 +44,7 @@ use brokkr_protocol::Cleanup;
 use brokkr_protocol::{AttemptReport, CleanupEvidence};
 use serde::Serialize;
 
+mod approval;
 pub mod artifacts;
 pub(crate) mod boxed;
 mod broker;
@@ -117,10 +118,11 @@ use brokkr_core::fold::{
 };
 pub use carry::CarryRefusal;
 pub use operator::{
-    apply_fenced_operator_command, conclude, named_cause, operator_classify, operator_command,
-    operator_repair, operator_settle, operator_stop, operator_supersede, Cause, CauseRefusal,
-    CommandWord, ConcludeRefusal, FencedCommand, FencedCommandOutcome, Flag, MemberRetryOutcome,
-    Named, Repair, Settle, Supersede, Verb,
+    apply_fenced_operator_command, conclude, named_cause, operator_approve, operator_classify,
+    operator_command, operator_reject, operator_repair, operator_settle, operator_stop,
+    operator_supersede, ApprovalOpRefusal, ApproveAsk, Cause, CauseRefusal, CommandWord,
+    ConcludeRefusal, FencedCommand, FencedCommandOutcome, Flag, MemberRetryOutcome, Named,
+    RejectAsk, Repair, Settle, Supersede, Verb,
 };
 #[cfg(test)]
 use operator::{
@@ -257,6 +259,12 @@ pub enum EngineError {
     /// (R4; decision 0071 rulings 6 and 8).
     #[error("settle refused, nothing was written: {0}")]
     SettleRefused(SettleRefusal),
+    /// `approve` or `reject` refused an approval record, and wrote nothing (proposed decision 0147).
+    #[error("approval refused, nothing was written: {0}")]
+    ApprovalRefused(ApprovalOpRefusal),
+    /// Dispatch refused an invalid approval policy in the opening event.
+    #[error("pinned approval policy refused: {0}")]
+    PinnedApprovalPolicy(brokkr_core::approval::ApprovalRefusal),
     /// `classify` refused the run, its cause or its citation, and wrote
     /// nothing (decision 0064 rule 5). The annotation has no acceptance
     /// to carry a rejection, so the typed text is the whole record and
@@ -517,6 +525,7 @@ pub struct Engine {
     /// sleep the wait reads (decision 0071 ruling 1), and the probe's
     /// answer the retry journals (decision 0103 rulings 3 and 5).
     pub(crate) cooldown: cooldown::Seam,
+    approvals: approval::ApprovalDispatch,
     /// The running effect's checked spans and their observations (`heads.rs`).
     /// Each armed span checks the head and tracked tree, keeps a match as an
     /// observation, or journals a mismatch as evidence on the resulting park.
@@ -636,6 +645,7 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         secrets_file: None,
         state: None,
         cooldown: Default::default(),
+        approvals: Default::default(),
         spans: Default::default(),
         covering: None,
         heads,
@@ -799,11 +809,45 @@ impl Engine {
         Ok(engine)
     }
 
+    /// Supply an explicit host file path for deterministic cooldown testing
+    /// without mutating process environment variables (decision 0071 ruling 9).
+    #[doc(hidden)]
+    pub fn with_cooldown_host(mut self, host: PathBuf) -> Self {
+        self.cooldown.host = Some(host);
+        self
+    }
+
+    /// Closure seam over [`Engine::drive`] (decision 0071 ruling 2, proposed
+    /// decision 0147) invoking optional one-shot hooks immediately before
+    /// atomic approval consumption and immediately before driver handoff
+    /// candidate re-verification.
+    #[doc(hidden)]
+    pub fn drive_with_before_consume(
+        &mut self,
+        hook: impl FnOnce() + Send + 'static,
+    ) -> Result<DriveEnd, EngineError> {
+        self.approvals.seams.before_consume = Some(Box::new(hook));
+        let outcome = self.drive();
+        self.approvals.seams = approval::ApprovalSeams::default();
+        outcome
+    }
+
+    #[doc(hidden)]
+    pub fn drive_with_before_handoff(
+        &mut self,
+        hook: impl FnOnce(&Path) + Send + 'static,
+    ) -> Result<DriveEnd, EngineError> {
+        self.approvals.seams.before_handoff = Some(Box::new(hook));
+        let outcome = self.drive();
+        self.approvals.seams = approval::ApprovalSeams::default();
+        outcome
+    }
+
     /// Drive the run until it parks, completes, or stops.
     ///
-    /// Or until a peer's lock on the shared journal outlasts the store's
-    /// whole patience — which is a fourth ending, and it is an ending,
-    /// not a death. See [`Engine::lawful_end_under_contention`].
+    /// A peer can also hold the shared journal lock beyond the store's
+    /// patience. The drive reports the contention when it cannot journal
+    /// a lawful park.
     pub fn drive(&mut self) -> Result<DriveEnd, EngineError> {
         self.drive_racing(|_| {})
     }

@@ -198,6 +198,7 @@ fn classifying(
         by_realm: by_realm.map(str::to_string),
         by_ref: by_ref.map(str::to_string),
         journal: at(db),
+        approval: Default::default(),
     }
 }
 
@@ -673,6 +674,7 @@ fn a_typed_lift_command_is_refused_with_the_word_list() {
                 realms: None,
                 db: Some(dir.path().join("never-created.db")),
             },
+            approval: Default::default(),
         },
     )
     .unwrap_err();
@@ -680,7 +682,7 @@ fn a_typed_lift_command_is_refused_with_the_word_list() {
     assert!(
         text.contains(
             "operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
-             'settle' or 'acknowledge'"
+             'settle', 'approve', 'reject' or 'acknowledge'"
         ),
         "{text}"
     );

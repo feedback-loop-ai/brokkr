@@ -8,15 +8,13 @@
 //! earlier one.
 
 use brokkr_core::ending::CLASSIFY;
-use brokkr_core::envelope::EventType;
 use brokkr_core::fold::Status;
 use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
-use uuid::Uuid;
 
 use super::ending::{checked, Named, Shaped, Verb};
-use super::{fenced_append, read_back, EngineError, Head};
+use super::{EngineError, Head};
 
 /// Record how a finished run ended (decision 0064 ruling 5): one
 /// `operator/commanded` event with `command: "classify"`, and nothing
@@ -101,32 +99,14 @@ pub(super) fn classified(
     shaped: &Shaped,
     ask: &Named,
 ) -> Result<EventEnvelope, EngineError> {
-    let command_id = Uuid::new_v4().to_string();
-    let payload =
-        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
-            command_id: &command_id,
-            command: CLASSIFY,
-            operator: ask.operator,
-            args: shaped.args_with_reason(ask.reason),
-        });
-    // A head that moved comes back in the store's own words — `head
-    // moved: expected seq N, found seq M` — rather than paraphrased into
-    // a refusal of this verb's own. Nothing was written either way, and
-    // the operator reads the journal again and asks again.
-    let cause = &head.event_id;
-    let written = fenced_append(
+    super::append_annotation(
         store,
         run_id,
         head,
-        cause,
-        EventType::OperatorCommanded,
-        payload,
-        None,
-    )?;
-    // The annotation must read back, and reading back must change nothing
-    // (ruling 5). Same proof the fenced command path takes.
-    read_back(store, run_id)?;
-    Ok(written)
+        CLASSIFY,
+        ask.operator,
+        shaped.args_with_reason(ask.reason),
+    )
 }
 
 /// The one voice of this verb's refusals of the run it names.

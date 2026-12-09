@@ -25,15 +25,17 @@ enum AnnotationWord {
     Classify,
     Supersede,
     Settle,
+    Approval,
 }
 
 impl AnnotationWord {
     /// Every word, in the order the bridge's list has always named them.
-    const ALL: [AnnotationWord; 4] = [
+    const ALL: [AnnotationWord; 5] = [
         AnnotationWord::Repair,
         AnnotationWord::Classify,
         AnnotationWord::Supersede,
         AnnotationWord::Settle,
+        AnnotationWord::Approval,
     ];
 
     /// The word `operator/commanded` carries.
@@ -43,6 +45,7 @@ impl AnnotationWord {
             AnnotationWord::Classify => crate::ending::CLASSIFY,
             AnnotationWord::Supersede => crate::residual::SUPERSEDE,
             AnnotationWord::Settle => SETTLE,
+            AnnotationWord::Approval => crate::approval::APPROVAL_COMMAND,
         }
     }
 
@@ -68,6 +71,7 @@ impl AnnotationWord {
                 .is_some(),
             AnnotationWord::Supersede => crate::residual::closing_of(event).is_some(),
             AnnotationWord::Settle => false,
+            AnnotationWord::Approval => matches!(crate::approval::read_event(event), Some(Ok(_))),
         }
     }
 }

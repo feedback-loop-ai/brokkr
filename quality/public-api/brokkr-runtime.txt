@@ -1030,6 +1030,18 @@ pub fn brokkr_runtime::bundle::entry::admitted(&brokkr_runtime::bundle::Bundle) 
 pub enum brokkr_runtime::bundle::Aggregate
 pub brokkr_runtime::bundle::Aggregate::ReviewPanel
 pub brokkr_runtime::bundle::Aggregate::UnanimousPass
+pub enum brokkr_runtime::bundle::ApprovalCompileError
+pub brokkr_runtime::bundle::ApprovalCompileError::InvalidRule
+pub brokkr_runtime::bundle::ApprovalCompileError::InvalidRule::detail: alloc::string::String
+pub brokkr_runtime::bundle::ApprovalCompileError::InvalidRule::phase: alloc::string::String
+pub brokkr_runtime::bundle::ApprovalCompileError::NotNonEmptyObject
+pub brokkr_runtime::bundle::ApprovalCompileError::PhaseNameTooLong
+pub brokkr_runtime::bundle::ApprovalCompileError::PhaseNameTooLong::max_bytes: usize
+pub brokkr_runtime::bundle::ApprovalCompileError::PhaseNameTooLong::phase: alloc::string::String
+pub brokkr_runtime::bundle::ApprovalCompileError::TerminalPhase
+pub brokkr_runtime::bundle::ApprovalCompileError::TerminalPhase::phase: alloc::string::String
+pub brokkr_runtime::bundle::ApprovalCompileError::UnknownPhase
+pub brokkr_runtime::bundle::ApprovalCompileError::UnknownPhase::phase: alloc::string::String
 pub enum brokkr_runtime::bundle::BodyRefusal
 pub brokkr_runtime::bundle::BodyRefusal::PreGateEnding
 pub brokkr_runtime::bundle::BodyRefusal::PreGateEnding::case: brokkr_runtime::bundle::SelectCase
@@ -1218,6 +1230,7 @@ pub brokkr_runtime::bundle::CharterOwner::Library::root: std::path::PathBuf
 impl brokkr_runtime::bundle::CharterOwner
 pub fn brokkr_runtime::bundle::CharterOwner::root(&self) -> &std::path::PathBuf
 pub enum brokkr_runtime::bundle::CompileError
+pub brokkr_runtime::bundle::CompileError::Approval(brokkr_runtime::ApprovalCompileError)
 pub brokkr_runtime::bundle::CompileError::Body(brokkr_runtime::bundle::BodyRefusal)
 pub brokkr_runtime::bundle::CompileError::Capability(alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Chain(alloc::boxed::Box<brokkr_runtime::bundle::ChainError>)
@@ -2128,6 +2141,26 @@ pub fn brokkr_runtime::engine::evidence::list(&std::path::Path, std::time::Insta
 pub fn brokkr_runtime::engine::evidence::read_archive(&[u8]) -> core::result::Result<brokkr_runtime::engine::evidence::EvidenceArchive, brokkr_runtime::engine::evidence::EvidenceError>
 pub fn brokkr_runtime::engine::evidence::retire(&std::path::Path, brokkr_runtime::engine::evidence::RetireOptions<'_>, std::time::Instant) -> core::result::Result<brokkr_runtime::engine::evidence::Retirement, brokkr_runtime::engine::evidence::EvidenceError>
 pub fn brokkr_runtime::engine::evidence::retirements(&std::path::Path, &std::path::Path, std::time::Instant) -> core::result::Result<brokkr_runtime::engine::evidence::RetirementHistory, brokkr_runtime::engine::evidence::EvidenceError>
+pub enum brokkr_runtime::engine::ApprovalOpRefusal
+pub brokkr_runtime::engine::ApprovalOpRefusal::AlreadyExpired
+pub brokkr_runtime::engine::ApprovalOpRefusal::AlreadyExpired::expires_at: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::AlreadyExpired::now: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::AmbiguousGate
+pub brokkr_runtime::engine::ApprovalOpRefusal::AmbiguousGate::gates: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::engine::ApprovalOpRefusal::AmbiguousGate::run_id: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::AssertedDigestMismatch
+pub brokkr_runtime::engine::ApprovalOpRefusal::AssertedDigestMismatch::asserted: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::AssertedDigestMismatch::current: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::AssertedDigestMismatch::field: &'static str
+pub brokkr_runtime::engine::ApprovalOpRefusal::Ledger(brokkr_core::approval::error::ApprovalRefusal)
+pub brokkr_runtime::engine::ApprovalOpRefusal::MissingCandidate
+pub brokkr_runtime::engine::ApprovalOpRefusal::MissingCandidate::run_id: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::TerminalRun
+pub brokkr_runtime::engine::ApprovalOpRefusal::TerminalRun::run_id: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::TerminalRun::status: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::UnreadableManifest
+pub brokkr_runtime::engine::ApprovalOpRefusal::UnreadableManifest::detail: alloc::string::String
+pub brokkr_runtime::engine::ApprovalOpRefusal::UnreadableManifest::run_id: alloc::string::String
 pub enum brokkr_runtime::engine::BuiltBoundary
 pub brokkr_runtime::engine::BuiltBoundary::Container
 pub brokkr_runtime::engine::BuiltBoundary::Harness
@@ -2200,6 +2233,7 @@ pub brokkr_runtime::engine::EngineError::AlreadyConcluded
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded::run_id: alloc::string::String
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded::status: brokkr_core::fold::Status
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded::verb: brokkr_core::fold::operator::OperatorCommand
+pub brokkr_runtime::engine::EngineError::ApprovalRefused(brokkr_runtime::ApprovalOpRefusal)
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch::compiled: brokkr_core::realms::Boundary
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch::world: brokkr_core::realms::Boundary
@@ -2237,6 +2271,7 @@ pub brokkr_runtime::engine::EngineError::JournalMoved::run_id: alloc::string::St
 pub brokkr_runtime::engine::EngineError::ManifestMismatch
 pub brokkr_runtime::engine::EngineError::ManifestMismatch::detail: alloc::string::String
 pub brokkr_runtime::engine::EngineError::ManifestMismatch::run_id: alloc::string::String
+pub brokkr_runtime::engine::EngineError::PinnedApprovalPolicy(brokkr_core::approval::error::ApprovalRefusal)
 pub brokkr_runtime::engine::EngineError::RepairRefused(alloc::string::String)
 pub brokkr_runtime::engine::EngineError::RunLock(brokkr_runtime::RunLockError)
 pub brokkr_runtime::engine::EngineError::SettleRefused(brokkr_runtime::SettleRefusal)
@@ -2381,6 +2416,18 @@ pub enum brokkr_runtime::engine::VerifyServingRefusal
 pub brokkr_runtime::engine::VerifyServingRefusal::Decode(brokkr_protocol::native_controls::refusal::ServingRefusal)
 pub brokkr_runtime::engine::VerifyServingRefusal::Mismatch
 pub brokkr_runtime::engine::VerifyServingRefusal::UnexpectedInputs
+pub struct brokkr_runtime::engine::ApproveAsk<'a>
+pub brokkr_runtime::engine::ApproveAsk::action: core::option::Option<brokkr_core::approval::types::ApprovalAction>
+pub brokkr_runtime::engine::ApproveAsk::approval_id: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::approver_id: &'a str
+pub brokkr_runtime::engine::ApproveAsk::expected_bundle_digest: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::expected_commit: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::expected_policy_digest: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::expected_tree: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::expires_at: core::option::Option<&'a str>
+pub brokkr_runtime::engine::ApproveAsk::note: &'a str
+pub brokkr_runtime::engine::ApproveAsk::risk_tier: core::option::Option<brokkr_core::approval::types::RiskTier>
+pub brokkr_runtime::engine::ApproveAsk::source: core::option::Option<&'a str>
 pub struct brokkr_runtime::engine::CarryRefusal(_)
 pub struct brokkr_runtime::engine::Cause<'a>
 pub brokkr_runtime::engine::Cause::by_realm: core::option::Option<&'a str>
@@ -2423,6 +2470,17 @@ pub struct brokkr_runtime::engine::Named<'a>
 pub brokkr_runtime::engine::Named::cause: brokkr_runtime::Cause<'a>
 pub brokkr_runtime::engine::Named::operator: &'a str
 pub brokkr_runtime::engine::Named::reason: &'a str
+pub struct brokkr_runtime::engine::RejectAsk<'a>
+pub brokkr_runtime::engine::RejectAsk::action: core::option::Option<brokkr_core::approval::types::ApprovalAction>
+pub brokkr_runtime::engine::RejectAsk::approval_id: core::option::Option<&'a str>
+pub brokkr_runtime::engine::RejectAsk::approver_id: &'a str
+pub brokkr_runtime::engine::RejectAsk::expected_bundle_digest: core::option::Option<&'a str>
+pub brokkr_runtime::engine::RejectAsk::expected_commit: core::option::Option<&'a str>
+pub brokkr_runtime::engine::RejectAsk::expected_policy_digest: core::option::Option<&'a str>
+pub brokkr_runtime::engine::RejectAsk::expected_tree: core::option::Option<&'a str>
+pub brokkr_runtime::engine::RejectAsk::reason: &'a str
+pub brokkr_runtime::engine::RejectAsk::risk_tier: core::option::Option<brokkr_core::approval::types::RiskTier>
+pub brokkr_runtime::engine::RejectAsk::source: core::option::Option<&'a str>
 pub struct brokkr_runtime::engine::Repair<'a>
 pub brokkr_runtime::engine::Repair::operator: &'a str
 pub brokkr_runtime::engine::Repair::reason: &'a str
@@ -2464,8 +2522,10 @@ pub fn brokkr_runtime::engine::conclude(&mut brokkr_store::Store, &brokkr_store:
 pub fn brokkr_runtime::engine::expected_state(&brokkr_runtime::capabilities::Outcome, core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&brokkr_runtime::bundle::SiteFacts>) -> core::result::Result<brokkr_protocol::native_controls::Expected, brokkr_runtime::engine::ExpectedStateRefusal>
 pub fn brokkr_runtime::engine::git_head(&std::path::Path) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::engine::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
+pub fn brokkr_runtime::engine::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
@@ -2978,6 +3038,38 @@ pub brokkr_runtime::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::AnchorError::NoAnchor(alloc::string::String)
 pub brokkr_runtime::AnchorError::Store(brokkr_store::error::StoreError)
+pub enum brokkr_runtime::ApprovalCompileError
+pub brokkr_runtime::ApprovalCompileError::InvalidRule
+pub brokkr_runtime::ApprovalCompileError::InvalidRule::detail: alloc::string::String
+pub brokkr_runtime::ApprovalCompileError::InvalidRule::phase: alloc::string::String
+pub brokkr_runtime::ApprovalCompileError::NotNonEmptyObject
+pub brokkr_runtime::ApprovalCompileError::PhaseNameTooLong
+pub brokkr_runtime::ApprovalCompileError::PhaseNameTooLong::max_bytes: usize
+pub brokkr_runtime::ApprovalCompileError::PhaseNameTooLong::phase: alloc::string::String
+pub brokkr_runtime::ApprovalCompileError::TerminalPhase
+pub brokkr_runtime::ApprovalCompileError::TerminalPhase::phase: alloc::string::String
+pub brokkr_runtime::ApprovalCompileError::UnknownPhase
+pub brokkr_runtime::ApprovalCompileError::UnknownPhase::phase: alloc::string::String
+pub enum brokkr_runtime::ApprovalOpRefusal
+pub brokkr_runtime::ApprovalOpRefusal::AlreadyExpired
+pub brokkr_runtime::ApprovalOpRefusal::AlreadyExpired::expires_at: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::AlreadyExpired::now: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::AmbiguousGate
+pub brokkr_runtime::ApprovalOpRefusal::AmbiguousGate::gates: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::ApprovalOpRefusal::AmbiguousGate::run_id: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::AssertedDigestMismatch
+pub brokkr_runtime::ApprovalOpRefusal::AssertedDigestMismatch::asserted: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::AssertedDigestMismatch::current: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::AssertedDigestMismatch::field: &'static str
+pub brokkr_runtime::ApprovalOpRefusal::Ledger(brokkr_core::approval::error::ApprovalRefusal)
+pub brokkr_runtime::ApprovalOpRefusal::MissingCandidate
+pub brokkr_runtime::ApprovalOpRefusal::MissingCandidate::run_id: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::TerminalRun
+pub brokkr_runtime::ApprovalOpRefusal::TerminalRun::run_id: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::TerminalRun::status: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::UnreadableManifest
+pub brokkr_runtime::ApprovalOpRefusal::UnreadableManifest::detail: alloc::string::String
+pub brokkr_runtime::ApprovalOpRefusal::UnreadableManifest::run_id: alloc::string::String
 pub enum brokkr_runtime::CauseRefusal
 pub brokkr_runtime::CauseRefusal::Absent
 pub brokkr_runtime::CauseRefusal::Absent::by_realm: core::option::Option<alloc::string::String>
@@ -3012,6 +3104,7 @@ pub brokkr_runtime::CommandWord::Unknown(&'a str)
 impl<'a> brokkr_runtime::CommandWord<'a>
 pub fn brokkr_runtime::CommandWord<'a>::parse(&'a str) -> brokkr_runtime::CommandWord<'a>
 pub enum brokkr_runtime::CompileError
+pub brokkr_runtime::CompileError::Approval(brokkr_runtime::ApprovalCompileError)
 pub brokkr_runtime::CompileError::Body(brokkr_runtime::bundle::BodyRefusal)
 pub brokkr_runtime::CompileError::Capability(alloc::string::String)
 pub brokkr_runtime::CompileError::Chain(alloc::boxed::Box<brokkr_runtime::bundle::ChainError>)
@@ -3048,6 +3141,7 @@ pub brokkr_runtime::EngineError::AlreadyConcluded
 pub brokkr_runtime::EngineError::AlreadyConcluded::run_id: alloc::string::String
 pub brokkr_runtime::EngineError::AlreadyConcluded::status: brokkr_core::fold::Status
 pub brokkr_runtime::EngineError::AlreadyConcluded::verb: brokkr_core::fold::operator::OperatorCommand
+pub brokkr_runtime::EngineError::ApprovalRefused(brokkr_runtime::ApprovalOpRefusal)
 pub brokkr_runtime::EngineError::BoundaryMismatch
 pub brokkr_runtime::EngineError::BoundaryMismatch::compiled: brokkr_core::realms::Boundary
 pub brokkr_runtime::EngineError::BoundaryMismatch::world: brokkr_core::realms::Boundary
@@ -3085,6 +3179,7 @@ pub brokkr_runtime::EngineError::JournalMoved::run_id: alloc::string::String
 pub brokkr_runtime::EngineError::ManifestMismatch
 pub brokkr_runtime::EngineError::ManifestMismatch::detail: alloc::string::String
 pub brokkr_runtime::EngineError::ManifestMismatch::run_id: alloc::string::String
+pub brokkr_runtime::EngineError::PinnedApprovalPolicy(brokkr_core::approval::error::ApprovalRefusal)
 pub brokkr_runtime::EngineError::RepairRefused(alloc::string::String)
 pub brokkr_runtime::EngineError::RunLock(brokkr_runtime::RunLockError)
 pub brokkr_runtime::EngineError::SettleRefused(brokkr_runtime::SettleRefusal)
@@ -3273,6 +3368,18 @@ pub brokkr_runtime::Ancestor::dir: std::path::PathBuf
 pub brokkr_runtime::Ancestor::files: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 pub brokkr_runtime::Ancestor::name: alloc::string::String
 pub brokkr_runtime::Ancestor::reached_as: core::option::Option<alloc::string::String>
+pub struct brokkr_runtime::ApproveAsk<'a>
+pub brokkr_runtime::ApproveAsk::action: core::option::Option<brokkr_core::approval::types::ApprovalAction>
+pub brokkr_runtime::ApproveAsk::approval_id: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::approver_id: &'a str
+pub brokkr_runtime::ApproveAsk::expected_bundle_digest: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::expected_commit: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::expected_policy_digest: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::expected_tree: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::expires_at: core::option::Option<&'a str>
+pub brokkr_runtime::ApproveAsk::note: &'a str
+pub brokkr_runtime::ApproveAsk::risk_tier: core::option::Option<brokkr_core::approval::types::RiskTier>
+pub brokkr_runtime::ApproveAsk::source: core::option::Option<&'a str>
 pub struct brokkr_runtime::Availability(_)
 impl brokkr_runtime::agents::Availability
 pub fn brokkr_runtime::agents::Availability::presence(&self, &str) -> brokkr_runtime::agents::Presence
@@ -3399,6 +3506,17 @@ pub struct brokkr_runtime::Planted
 pub brokkr_runtime::Planted::absent: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::Planted::kept: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::Planted::run_id: alloc::string::String
+pub struct brokkr_runtime::RejectAsk<'a>
+pub brokkr_runtime::RejectAsk::action: core::option::Option<brokkr_core::approval::types::ApprovalAction>
+pub brokkr_runtime::RejectAsk::approval_id: core::option::Option<&'a str>
+pub brokkr_runtime::RejectAsk::approver_id: &'a str
+pub brokkr_runtime::RejectAsk::expected_bundle_digest: core::option::Option<&'a str>
+pub brokkr_runtime::RejectAsk::expected_commit: core::option::Option<&'a str>
+pub brokkr_runtime::RejectAsk::expected_policy_digest: core::option::Option<&'a str>
+pub brokkr_runtime::RejectAsk::expected_tree: core::option::Option<&'a str>
+pub brokkr_runtime::RejectAsk::reason: &'a str
+pub brokkr_runtime::RejectAsk::risk_tier: core::option::Option<brokkr_core::approval::types::RiskTier>
+pub brokkr_runtime::RejectAsk::source: core::option::Option<&'a str>
 pub struct brokkr_runtime::Repair<'a>
 pub brokkr_runtime::Repair::operator: &'a str
 pub brokkr_runtime::Repair::reason: &'a str
@@ -3470,8 +3588,10 @@ pub fn brokkr_runtime::delete_keep_refs(&std::path::Path, &str) -> core::result:
 pub fn brokkr_runtime::git_head(&std::path::Path) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::list_keep_refs(&std::path::Path) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, brokkr_runtime::keep_refs::KeepRefsError>
 pub fn brokkr_runtime::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
+pub fn brokkr_runtime::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>

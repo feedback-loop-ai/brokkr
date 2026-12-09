@@ -35,14 +35,15 @@ pub use agents::{
 pub use anchor::{anchor, verify as verify_anchor, AnchorError};
 pub use bundle::compose::Ancestor;
 pub use bundle::{
-    Aggregate, Bundle, CompileError, Invocation, PanelMember, Seat, SeatBody, SeatClass,
-    SequenceStep, StepBody, ENGINE_VERSION,
+    Aggregate, ApprovalCompileError, Bundle, CompileError, Invocation, PanelMember, Seat, SeatBody,
+    SeatClass, SequenceStep, StepBody, ENGINE_VERSION,
 };
 pub use engine::{
-    apply_fenced_operator_command, conclude, git_head, named_cause, operator_classify,
-    operator_command, operator_repair, operator_settle, operator_stop, operator_supersede,
-    CarryRefusal, Cause, CauseRefusal, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError,
-    FencedCommand, FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named, Repair, Settle,
+    apply_fenced_operator_command, conclude, git_head, named_cause, operator_approve,
+    operator_classify, operator_command, operator_reject, operator_repair, operator_settle,
+    operator_stop, operator_supersede, ApprovalOpRefusal, ApproveAsk, CarryRefusal, Cause,
+    CauseRefusal, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError, FencedCommand,
+    FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named, RejectAsk, Repair, Settle,
     SettleRefusal, Supersede, UnprovenWhy, Verb,
 };
 pub use keep_refs::{

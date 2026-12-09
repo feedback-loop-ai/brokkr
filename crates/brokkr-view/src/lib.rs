@@ -32,6 +32,8 @@ use buckets::{bucket, Buckets};
 pub use entry::{entry_sentence, ContinuedView, EntryView};
 
 mod analytics;
+mod approvals;
+pub use approvals::{ApprovalLedgerErrorView, ApprovalView, ApprovalsView};
 mod attempts;
 pub mod capability_calls;
 mod clarify;
@@ -602,6 +604,9 @@ pub struct RunView {
     /// The ordered chain composition pinned at start, when present (decision 0136, Slice 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<ChainView>,
+    /// Digest-bound, single-use operator approvals recorded on this run (proposed decision 0147).
+    #[serde(default, skip_serializing_if = "ApprovalsView::is_empty")]
+    pub approvals: ApprovalsView,
     pub waits: Waits,
 }
 
@@ -2299,6 +2304,7 @@ fn viewed(
         crew: crew::of_events(events),
         chain: chain::of_events(events),
         entry: entry::of_events(events),
+        approvals: approvals::approvals_of(events, None),
         waits,
     }
 }

@@ -652,6 +652,8 @@ fn engine_class(error: EngineError) -> Class {
         | EngineError::SupersedeRefused(_)
         | EngineError::RepairRefused(_)
         | EngineError::SettleRefused(_)
+        | EngineError::ApprovalRefused(_)
+        | EngineError::PinnedApprovalPolicy(_)
         | EngineError::ClassifyRefused(_)
         | EngineError::CauseRefused(_)
         | EngineError::JournalMoved { .. }
