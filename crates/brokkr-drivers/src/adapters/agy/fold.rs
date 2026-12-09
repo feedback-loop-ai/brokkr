@@ -32,6 +32,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use super::super::capability_calls::{onto_row, read_agy};
 use super::super::refusal::refusal_reason;
 use super::super::row::Ident;
 use super::super::stream_turn::Line;
@@ -150,6 +151,9 @@ enum Fault {
 /// Agy's rows read for the model they served and the turn's end.
 pub(super) struct AgyFold<'a> {
     pin: String,
+    /// The tool names the turn's gate hook admitted, computed once at launch
+    /// preparation (`gate::listed`).
+    admitted: &'a [&'static str],
     /// What every word of agy's the driver names is masked through first.
     bindings: &'a [secret::BoundSecret],
     served: Served,
@@ -170,9 +174,14 @@ pub(super) struct AgyFold<'a> {
 }
 
 impl<'a> AgyFold<'a> {
-    pub(super) fn new(pin: &str, bindings: &'a [secret::BoundSecret]) -> AgyFold<'a> {
+    pub(super) fn new(
+        pin: &str,
+        admitted: &'a [&'static str],
+        bindings: &'a [secret::BoundSecret],
+    ) -> AgyFold<'a> {
         AgyFold {
             pin: pin.to_string(),
+            admitted,
             bindings,
             served: Served::Awaited,
             conversation: Conversation::None,
@@ -363,19 +372,59 @@ impl<'a> AgyFold<'a> {
         Line::Read
     }
 
-    /// A model response that is done is one turn, journaled on the pin; any
-    /// `usage` carried on a step row accumulates into this invocation's own sum.
+    /// A model response that is done is one turn, journaled on the pin; a tool
+    /// step that ran (or failed after the gate admitted it) is one tool row;
+    /// any `usage` carried on a step row accumulates into this invocation's own
+    /// sum.
     fn step(&mut self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
         self.step_usage.add(&step.usage);
-        if (&step.step_type, &step.state) != (&StepType::AgentResponse, &StepState::Done) {
+        match step.step_type {
+            StepType::AgentResponse if step.state == StepState::Done => {
+                self.turns += 1;
+                let mut row = Map::new();
+                row.insert("turn".into(), Value::from(self.turns));
+                row.insert("model".into(), Value::String(self.pin.clone()));
+                row.insert("effort".into(), Value::String(EFFORT_NOT_REPORTED.into()));
+                emit(&Emitted::new(DriverStep::SeatTurn, Value::Object(row)));
+            }
+            StepType::Tool => self.tool_step(step, emit),
+            StepType::AgentResponse | StepType::Other => {}
+        }
+    }
+
+    /// Emit one `seat-turn` row carrying an `Observation` for a native tool
+    /// call that ran (`DONE`) or failed after the turn's gate admitted it
+    /// (`ERROR`). `ACTIVE` emits no row of its own because agy emits `ACTIVE`
+    /// before the pre-tool gate hook's denial is applied (and emitting on
+    /// `ACTIVE` would either refuse denied calls or emit a second row beside
+    /// the terminal one). `call_mcp_tool` yields no observation because agy
+    /// routes every MCP server call through that single built-in with the
+    /// server and tool names only in its arguments, which this reader does not
+    /// read, and CC1 forbids treating a generic call type as a tool name.
+    fn tool_step(&self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
+        let Some(name) = step.tool_name.as_deref().filter(|name| !name.is_empty()) else {
+            return;
+        };
+        if name == super::gate::MCP_TOOL {
             return;
         }
-        self.turns += 1;
+        let ran = match step.state {
+            StepState::Done => true,
+            StepState::Error => self.admitted.contains(&name),
+            StepState::Other => false,
+        };
+        if !ran {
+            return;
+        }
+        let observation = read_agy(step.conversation_id.as_deref(), step.step_index, name);
         let mut row = Map::new();
-        row.insert("turn".into(), Value::from(self.turns));
+        row.insert("turn".into(), Value::from(self.turns.max(1)));
         row.insert("model".into(), Value::String(self.pin.clone()));
         row.insert("effort".into(), Value::String(EFFORT_NOT_REPORTED.into()));
-        emit(&Emitted::new(DriverStep::SeatTurn, Value::Object(row)));
+        emit(&Emitted::new(
+            DriverStep::SeatTurn,
+            onto_row(observation, Value::Object(row)),
+        ));
     }
 
     /// The one result: its usage folded on a cold turn (or this invocation's

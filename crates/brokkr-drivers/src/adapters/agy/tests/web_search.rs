@@ -1,7 +1,7 @@
 //! Native `web-search` grant on the agy gate and plan-widening refusals
 //! (#1269, S1/S2/S3).
 
-use super::boxed::boxed_input;
+use super::boxed::{boxed_input, recorded_box};
 use super::*;
 
 fn agy_plan(on: &[&str], off: &[&str], admits: Value) -> Value {
@@ -24,14 +24,28 @@ fn with_plan(mut input: Value, extra: &[&str], plan: Value) -> Value {
     input
 }
 
-fn run_with_plan(base: impl FnOnce(&World) -> Value, plan: Value) -> (Vec<String>, String) {
+fn run_plan_turn(
+    stdout: &str,
+    extra: &[&str],
+    base: impl FnOnce(&World) -> Value,
+    plan: Value,
+) -> (World, Vec<crate::Body>) {
     let mut world = World::new();
-    let bin = fake_agy(&world.seat(), TOOL_LESS, "", true, 0);
-    let extra = ["--model", FLASH, "--effort", "low"];
-    let input = with_plan(base(&world), &extra, plan);
-    let messages = world.run(&bin, &extra, input, None);
+    let bin = fake_agy(&world.seat(), stdout, "", true, 0);
+    let input = with_plan(base(&world), extra, plan);
+    let messages = world.run(&bin, extra, input, None);
     let (status, error, _) = ended(&messages).unwrap();
     assert_eq!(status, crate::ResultStatus::Succeeded, "{error:?}");
+    (world, messages)
+}
+
+fn run_with_plan(base: impl FnOnce(&World) -> Value, plan: Value) -> (Vec<String>, String) {
+    let (world, _) = run_plan_turn(
+        TOOL_LESS,
+        &["--model", FLASH, "--effort", "low"],
+        base,
+        plan,
+    );
     let argv = world.recorded("argv").lines().map(str::to_string).collect();
     (argv, world.recorded("hooks"))
 }
@@ -187,4 +201,293 @@ fn plan_turn_refuses_invalid_native_controls_before_preparing() {
          provider 'agy', which its launch does not consume; a control that cannot reach the \
          final command is refused rather than recorded and dropped (decision 0066 ruling 3)"
     );
+}
+
+const HYDROGEN_LOW: &str = "gemini-4-hydrogen-low";
+
+const NATIVE_WITH_SEARCH: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+];
+const NATIVE_WITHOUT_SEARCH: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+];
+const BOXED_WITH_SEARCH: &[&str] = &["call_mcp_tool", "search_web"];
+
+fn seat_turn_checkpoints(messages: &[crate::Body]) -> Vec<Value> {
+    messages
+        .iter()
+        .filter_map(|body| match body {
+            crate::Body::Checkpoint { data, .. } if data["step"] == "seat-turn" => {
+                Some(data.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// J2, J3, J4: the recorded `web25-03` (ran), `web25-01` (denied) and
+/// `web25-10` (boxed: denied `read_file`, ran `search_web`, ran
+/// `call_mcp_tool`) streams emit the exact whole rows through the fold and
+/// through the driver wire, and no search query, path, command or error text
+/// reaches any emitted row.
+#[test]
+fn recorded_web25_turns_emit_exact_tool_observations_and_leak_no_arguments() {
+    let web25_search_on = recorded_box("web25-03-on-prior-search.ndjson");
+    let web25_search_off = recorded_box("web25-01-off-search.ndjson");
+    let web25_box_search = recorded_box("web25-10-box-search-and-hands.ndjson");
+
+    // Confirm the query and arguments are present in the recorded streams.
+    assert!(web25_search_on.contains("IANA example.com reserved domain"));
+    assert!(web25_search_off.contains("IANA example.com reserved domain"));
+    assert!(web25_search_off.contains("tool call denied by pre-tool hook"));
+    assert!(web25_box_search.contains("IANA example.com reserved domain"));
+    assert!(web25_box_search.contains("workspace.json"));
+    assert!(web25_box_search.contains("cat seed.txt"));
+
+    // web25-03: search_web ran -> one tool row carrying its (cid, step_index).
+    let on = read_admitted(&web25_search_on, HYDROGEN_LOW, NATIVE_WITH_SEARCH);
+    assert_eq!(
+        on.rows,
+        [
+            turn_row(1, HYDROGEN_LOW),
+            tool_row(
+                1,
+                HYDROGEN_LOW,
+                "search_web",
+                Some("748dd25c-0bb4-4139-8382-5ca1f2c1991c:2"),
+            ),
+            turn_row(2, HYDROGEN_LOW),
+        ]
+    );
+
+    // web25-01: search_web denied by gate -> ERROR of unadmitted tool emits no row.
+    let off = read_admitted(&web25_search_off, HYDROGEN_LOW, NATIVE_WITHOUT_SEARCH);
+    assert_eq!(
+        off.rows,
+        [turn_row(1, HYDROGEN_LOW), turn_row(2, HYDROGEN_LOW)]
+    );
+
+    // web25-10: boxed with search_web admitted -> denied read_file emits no row,
+    // search_web DONE emits one row, call_mcp_tool DONE is excluded.
+    let boxed = read_admitted(&web25_box_search, HYDROGEN_LOW, BOXED_WITH_SEARCH);
+    assert_eq!(
+        boxed.rows,
+        [
+            turn_row(1, HYDROGEN_LOW),
+            tool_row(
+                1,
+                HYDROGEN_LOW,
+                "search_web",
+                Some("c4597826-ec42-426a-a787-7d8efc1c4471:3"),
+            ),
+            turn_row(2, HYDROGEN_LOW),
+            turn_row(3, HYDROGEN_LOW),
+        ]
+    );
+
+    // No query, file path, command, or hook error text reaches any emitted row.
+    let forbidden = [
+        "IANA",
+        "example.com",
+        "reserved domain",
+        "workspace.json",
+        "cat seed.txt",
+        "pre-tool hook",
+        "parameters",
+    ];
+    for (label, rows) in [
+        ("web25-03", &on.rows),
+        ("web25-01", &off.rows),
+        ("web25-10", &boxed.rows),
+    ] {
+        let serialized = serde_json::to_string(rows).unwrap();
+        for needle in forbidden {
+            assert!(
+                !serialized.contains(needle),
+                "{label} leaked {needle}: {serialized}"
+            );
+        }
+    }
+
+    // End-to-end through the driver wire (`prepared_with` -> `gate::listed` -> `AgyFold`).
+    let held_plan = agy_plan(
+        &["web-search"],
+        &["web-fetch"],
+        json!({"web-search": ["search_web"]}),
+    );
+    let denied_plan = agy_plan(&[], &["web-fetch", "web-search"], json!({}));
+    let drive = |stdout: &str, base: fn(&World) -> Value, plan: Value| -> Vec<Value> {
+        let (_, messages) = run_plan_turn(stdout, &["--model", HYDROGEN_LOW], base, plan);
+        seat_turn_checkpoints(&messages)
+    };
+    assert_eq!(
+        drive(&web25_search_on, |w| w.input(None), held_plan.clone()),
+        on.rows
+    );
+    assert_eq!(
+        drive(&web25_search_off, |w| w.input(None), denied_plan),
+        off.rows
+    );
+    assert_eq!(drive(&web25_box_search, boxed_input, held_plan), boxed.rows);
+}
+
+fn agy_tool_step(
+    state: &str,
+    name: Option<&str>,
+    id_part: &str,
+    idx_part: &str,
+    info: &str,
+) -> String {
+    let name_part = name
+        .map(|n| format!(r#","tool_name":"{n}""#))
+        .unwrap_or_default();
+    format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"{state}"{id_part}{idx_part}{name_part}{info}}}}}"#
+    )
+}
+
+/// J2 & J3: every arm of the tool-step rule and call-identifier edge cases.
+#[test]
+fn every_j2_tool_step_arm_and_call_id_edge_case_binds() {
+    let cid = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let init = format!(
+        r#"{{"event":"init","conversation_id":"{cid}","init":{{"model":"{HYDROGEN_LOW}"}}}}"#
+    );
+    let resp =
+        r#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE"}}"#;
+    let end = r#"{"event":"result","result":{"status":"SUCCESS","response":"OK"}}"#;
+    let long_tool = "t".repeat(95);
+
+    let c = format!(r#","conversation_id":"{cid}""#);
+    let q = r#","tool_info":{"parameters":{"query":"secret-q"}}"#;
+    let err_ok = r#","tool_info":{"error":{"message":"command exited 1"}}"#;
+    let err_no = r#","tool_info":{"error":{"message":"denied"}}"#;
+    let lines = [
+        init,
+        agy_tool_step("DONE", Some("search_web"), &c, r#","step_index":1"#, q),
+        resp.to_string(),
+        agy_tool_step("ACTIVE", Some("run_command"), &c, r#","step_index":2"#, ""),
+        agy_tool_step("ACTIVE", Some("search_web"), &c, r#","step_index":3"#, ""),
+        agy_tool_step(
+            "ERROR",
+            Some("run_command"),
+            &c,
+            r#","step_index":2"#,
+            err_ok,
+        ),
+        agy_tool_step(
+            "ERROR",
+            Some("search_web"),
+            &c,
+            r#","step_index":3"#,
+            err_no,
+        ),
+        agy_tool_step("DONE", Some("call_mcp_tool"), &c, r#","step_index":4"#, ""),
+        agy_tool_step("ERROR", Some("call_mcp_tool"), &c, r#","step_index":5"#, ""),
+        agy_tool_step("DONE", None, &c, r#","step_index":6"#, ""),
+        agy_tool_step("DONE", Some(""), &c, r#","step_index":7"#, ""),
+        agy_tool_step("DONE", Some("search_web"), "", r#","step_index":8"#, ""),
+        agy_tool_step(
+            "DONE",
+            Some("search_web"),
+            r#","conversation_id":"not-a-uuid""#,
+            r#","step_index":9"#,
+            "",
+        ),
+        agy_tool_step(
+            "DONE",
+            Some("search_web"),
+            r#","conversation_id":123"#,
+            r#","step_index":10"#,
+            "",
+        ),
+        agy_tool_step("DONE", Some("search_web"), &c, "", ""),
+        agy_tool_step("DONE", Some("search_web"), &c, r#","step_index":-1"#, ""),
+        agy_tool_step("DONE", Some(&long_tool), &c, r#","step_index":11"#, ""),
+        end.to_string(),
+    ];
+    let stdout = lines.join("\n") + "\n";
+    let read = read_admitted(&stdout, HYDROGEN_LOW, &["run_command", "call_mcp_tool"]);
+    assert_eq!(answer(read.fold.verdict(0, false)), "OK");
+    let mut expected = vec![
+        tool_row(1, HYDROGEN_LOW, "search_web", Some(&format!("{cid}:1"))),
+        turn_row(1, HYDROGEN_LOW),
+        tool_row(1, HYDROGEN_LOW, "run_command", Some(&format!("{cid}:2"))),
+    ];
+    expected.resize(8, tool_row(1, HYDROGEN_LOW, "search_web", None));
+    expected.push(tool_row(
+        1,
+        HYDROGEN_LOW,
+        &long_tool,
+        Some(&format!("{cid}:11")),
+    ));
+    assert_eq!(read.rows, expected);
+    let serialized = serde_json::to_string(&read.rows).unwrap();
+    assert!(!serialized.contains("secret-q"));
+    assert!(!serialized.contains("command exited 1"));
+    assert!(!serialized.contains("call_mcp_tool"));
+}
+
+/// J3: a rejoined turn's stream (`l2c-22-perm-rejoin-allowed.ndjson` following
+/// `l2c-19-perm-cold.ndjson`) starts at its new `step_index` without replaying
+/// the cold turn's steps, and `l2c-20-perm-rejoin-gated.ndjson` reflects
+/// admitted vs unadmitted `ERROR` handling on a rejoin.
+#[test]
+fn rejoined_recording_continues_step_index_without_replaying_prior_calls() {
+    const CID: &str = "0c4e0aed-f160-4a2c-8bcd-988719249840";
+    let l2c_perm_cold = recorded_box("l2c-19-perm-cold.ndjson");
+    let l2c_perm_rejoin = recorded_box("l2c-22-perm-rejoin-allowed.ndjson");
+    let l2c_perm_rejoin_gated = recorded_box("l2c-20-perm-rejoin-gated.ndjson");
+    let cold = read_admitted(&l2c_perm_cold, FLASH, NATIVE_WITHOUT_SEARCH);
+    assert_eq!(
+        cold.rows,
+        [
+            turn_row(1, FLASH),
+            tool_row(1, FLASH, "run_command", Some(&format!("{CID}:2"))),
+            turn_row(2, FLASH),
+        ]
+    );
+
+    // Fold the rejoined recording with a rejoin hold (offering CID).
+    let fold_rejoin = |stdout: &str, admitted: &'static [&'static str]| -> Vec<Value> {
+        let mut fold = AgyFold::new(FLASH, admitted, &[]);
+        let mut plan = crate::adapters::LaunchPlan::cold(Vec::new(), "agy-conversation", None);
+        plan.rejoining = Some(CID.to_string());
+        plan.harness_version = Some("1.5.18".to_string());
+        let mut hold = LaunchHold::new("agy", plan);
+        let (mut rows, mut record) = (Vec::new(), Map::new());
+        for line in stdout.lines() {
+            let mut emitted = |row: &crate::adapters::Emitted| rows.push(row.row.clone());
+            let step = fold.read(line.as_bytes(), &mut record, &mut hold, &mut emitted);
+            assert!(matches!(step, crate::adapters::stream_turn::Line::Read));
+        }
+        rows
+    };
+
+    let expected_step_7 = [
+        turn_row(1, FLASH),
+        tool_row(1, FLASH, "run_command", Some(&format!("{CID}:7"))),
+        turn_row(2, FLASH),
+    ];
+    // Rejoin emits only step 7 (never replays step 2 from l2c-19).
+    assert_eq!(
+        fold_rejoin(&l2c_perm_rejoin, NATIVE_WITHOUT_SEARCH),
+        expected_step_7
+    );
+    // Rejoin with ERROR on run_command: observed when admitted, absent when not.
+    assert_eq!(
+        fold_rejoin(&l2c_perm_rejoin_gated, NATIVE_WITHOUT_SEARCH),
+        expected_step_7
+    );
+    let gated_unadmitted = fold_rejoin(&l2c_perm_rejoin_gated, BOXED_WITH_SEARCH);
+    assert_eq!(gated_unadmitted, [turn_row(1, FLASH), turn_row(2, FLASH)]);
 }
