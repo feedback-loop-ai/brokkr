@@ -581,7 +581,7 @@ fn read_stream_rows<D: HarnessDriver, S, R: BufRead>(
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let row = Row::new(&event, sink.bindings);
+        let row = Row::with_raw_line(&event, line, sink.bindings);
         let answer = sink.probe.requested() && driver.is_probe_answer(&row);
         let mut forward = |data: &Emitted| watch(data);
         let folded = probe::fold_capturing(sink.probe, answer, &mut forward, |emit| {

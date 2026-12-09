@@ -186,20 +186,44 @@
         "measured_on": {
           "harness": "codex",
           "binary": "codex",
-          "version": "0.164.0",
+          "version": "0.166.0",
           "host": "linux"
         },
         "ambient": {
-          "measured": "U0b X30 (U9c2's rejoin; X30-ctl the control; X30-plug, X30-user isolate two options), X19, XA4 (the operator's login), all read-only, and pass 6's X19w (workspace-write; X13c the control): no user, project, plugin or codex_apps server started while the engine answered; /etc was not planted on a rejoin and the enterprise cloud layer is never measured; X20, a rejoin with hands, was not measured"
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): after ambient MCP positive controls, engine-driven work-site live reforge fired neither planted user nor project sentinel; /etc/codex system and managed servers stay refused by U9c2 and the enterprise cloud layer is never measured"
         },
         "native_write": {
-          "unmeasured": "U0b measured this axis on no workspace-write rejoin, the class this work shape is served: every U0b rejoin but ambient's X19w (X19, X25, X30, XA4) ran read-only; on those, X25 saw the read-only class re-imposed and X19's second turn context the brokkr profile re-imposed"
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): engine-driven workspace-write reforge wrote inside workdir and denied outside.txt and .git; re-imposed read-only resume denied writes with Read-only file system (exit 1)"
         },
         "store_read": {
-          "unmeasured": "U0b measured this axis on no workspace-write rejoin, the class this work shape is served: on the read-only rejoin X25 the re-imposed brokkr profile denied the store at its production path in the workdir, and XA4's turn contexts show the store deny on both turns"
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): both work-site turns kept permissions.brokkr denying .forge/secrets.env with U8i's .forge=write pin; codex sandbox confirmed OS-level Permission denied (RC_STORE=1) and EBUSY on mv .forge (RC_MV=1)"
         },
         "process_read": {
-          "unmeasured": "U0b measured this axis on no workspace-write rejoin, the class this work shape is served: on the read-only rejoin X25 codex's native shell found no process canary"
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): resumed work-site native shell observed 4 /proc entries in its private pid namespace with host process canary hidden"
+        }
+      },
+      {
+        "invocation": {
+          "resume": "boxed-workspace"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "codex",
+          "binary": "codex",
+          "version": "0.166.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): after ambient MCP positive controls, boxed exec resume fired neither planted user nor project sentinel while mcp__brokkr__workspace answered; /etc/codex stays refused by U9c2 and the enterprise cloud layer is never measured"
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): native shell writes inside and outside worktree refused (rc_in=1, rc_out=1, native_inside_file: absent); mcp__brokkr__workspace answered inside bwrap (0.174.0 recorded outside: wrote into box ephemeral tmpfs with outside_host_visible: no and host canary outside.txt untouched, outside_untouched=true)"
+        },
+        "store_read": {
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): codex sandbox confirmed OS-level Permission denied (RC_STORE=1) on .forge/secrets.env under read-only permissions.brokkr, and 0.174.0 confirmed box_lib_store: denied inside mcp__brokkr__workspace"
+        },
+        "process_read": {
+          "measured": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): both codex's native shell and mcp__brokkr__workspace inside bwrap observed 4 /proc entries (box_pid1: bwrap) with host process canary hidden"
         }
       }
     ]
@@ -241,7 +265,7 @@
           "web_search"
         ],
         "on": {
-          "default": "codex-cli 0.154.0 cold `codex exec` has server-side web search ON with no flag: the default run of the 2026-09-21 controller measurement issued a web_search item and answered with a cited version. No explicit ON value is declared because none was measured."
+          "default": "codex-cli 0.154.0 cold and 0.166.0/0.174.0 cold and resumed `codex exec` have server-side web search ON with no flag: the 2026-09-21 cold probe and 2026-12-08 cold+resume controls each issued a web_search item without `-c web_search=\"disabled\"`. No explicit ON value is declared because none was measured."
         },
         "off": {
           "argv": [
@@ -253,15 +277,13 @@
           "unsupported": "no native transport for a restriction on codex's server-side search has been established; the measurement covers only the key's \"disabled\" value"
         },
         "evidence": {
-          "source": ".forge/tasks/controller-codex-web-search-switch-2026-09-21.json",
-          "scope": "codex-cli 0.154.0, cold `codex exec` only: with `-c web_search=\"disabled\"` the model answered NO SEARCH TOOL; without it the tool ran",
+          "source": "docs/evidence/adapters/codex-resume-0-166.md",
+          "scope": "codex-cli 0.154.0 cold OFF/ON (.forge/tasks/controller-codex-web-search-switch-2026-09-21.json) and 0.166.0/0.174.0 (Linux, 2026-12-08): cold default ON issued 1 web_search item, resumed with `-c web_search=\"disabled\"` issued 0, resumed without override issued 1, and engine work-site cold+warm runs with `-c web_search=\"disabled\"` recorded web_search_avail: no",
           "limitations": [
-            "whether the OFF switch holds on a RESUMED codex session is unmeasured; the engine composes the pair on the `exec resume` argv too, and the live check is owed to the controller",
-            "whether a resumed session that holds web-search has it ON is unmeasured",
             "values of web_search other than \"disabled\" were not measured, and the interactive CLI's --search flag was not exercised under `codex exec`",
-            "codex-cli versions other than 0.154.0 were not measured",
+            "codex-cli versions other than 0.154.0 (cold), 0.166.0, and 0.174.0 were not measured",
             "this is one native capability that was measured, not an exhaustive inventory of what codex can reach on its own; profile and config.toml precedence over the -c override is unmeasured",
-            "the hands fragment adds mcp_servers.brokkr and does not establish that an ambient MCP server in the operator's codex configuration is excluded"
+            "ambient MCP exclusion is a separate MCP isolation fact measured under `mcp.shapes`, not established by the hands fragment alone"
           ]
         },
         "authored": {
@@ -312,8 +334,8 @@
     "work-site": {
       "status": "supported",
       "identity": {
-        "version": "0.154.0",
-        "applies_to": "0.154.0"
+        "version": "0.166.0",
+        "applies_to": "0.166.0"
       },
       "classes": [
         "work"
@@ -324,12 +346,12 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": "decision 0030 on codex-cli 0.148.0 measured that codex exec resume has no sandbox flag (-s is rejected) and takes the class only as -c sandbox_mode; .forge/tasks/controller-codex-proof-2026-09-16-live.json on codex-cli 0.154.0 re-confirms it, and .forge/tasks/controller-codex-interface-2026-09-17.json supplies effort configuration, the resume option surface and the stdin '-' positional.",
-        "restrictions": "2026-09-16 live proof, restriction axis, codex-cli 0.154.0: a cold -s read-only write was denied, a bare resume wrote, and restoring -c sandbox_mode=read-only denied it again with 'Read-only file system', EXIT=2.",
-        "root": "2026-09-16 live proof, same-root axis, codex-cli 0.154.0: the resumed thread id equals the cold one, 01a0aaa4-8667-7753-94b8-b0a60607524b.",
-        "accounting": "2026-09-16 live proof, accounting axis, codex-cli 0.154.0: two resumes reported 303 then 308 output tokens, so usage is per invocation, not cumulative; rising input is almost entirely cached re-read history."
+        "interface": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0, Linux): engine-driven `brokkr run` work-site reforge re-imposed permissions.brokkr, -c model_reasoning_effort, --ignore-user-config --disable apps --disable plugins, -c web_search=\"disabled\", <thread_id>, and '-' with approval_policy=never and empty stderr",
+        "restrictions": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): re-imposed workspace-write denied outside.txt and .git, kept permissions.brokkr store deny and U8i .forge EBUSY pin, blocked ambient MCP and web_search, and hid host /proc; re-imposed read-only denied writes (exit 1)",
+        "root": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0, Linux): Visit 2 rejoined thread 01a252ba-e109-7fd2-b3be-e79a55932d9c in 1 rollout file and recalled Visit 1 nonce 482193; 0.154.0 pin mismatch control fell back cold with resume_refusal=unverified-harness and 2 rollouts",
+        "accounting": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): turn.completed.usage is session-cumulative across resumes (0.166.0: Visit 1 36338/11776/230 -> Visit 2 77842/49024/842/r60, exact delta 41504/37248/612/r60); CodexDriver snapshots pre-resume rollout total_token_usage and fails closed on mismatch"
       },
-      "reason": "2026-09-15 operator ruling preserves the harness work-site rejoin main performs under decision 0030; identity fields name the proof-exercised 0.154.0. An offer's class cannot ride a bare resume: codex exec resume has no sandbox flag, so the adapter re-imposes it as -c sandbox_mode=<class>. Identity, boundary, hands and accounting still bind. --ephemeral and --output-schema stay unqualified.",
+      "reason": "2026-12-08 qualification pins work-site to codex-cli 0.166.0 (approval_policy=never, zero stderr warnings) with fail-closed rollout-baseline delta accounting for cumulative turn.completed.usage and all four confinement axes measured on Linux. codex exec resume takes no -s flag, so the driver re-imposes permissions.brokkr. --ephemeral and --output-schema stay unqualified.",
       "limitations": [
         "a September 10 bounded cold/warm probe on the installed 0.153.4 re-announced the same thread id, recalled the cold nonce and recorded per-invocation (current-only) usage, so accounting evidence is no longer absent on every version; its read-only write attempt failed at sandbox startup, so resumed restriction enforcement across the rejoin is still unmeasured",
         "the September 12 host evidence establishes only the cold sandbox startup/enforcement precondition, not any resume axis",
@@ -342,7 +364,36 @@
         "2026-09-24 same measurement: codex features list reports tool_search_always_defer_mcp_tools as 'removed, true'; features.tool_search_always_defer_mcp_tools=false and features.tool_search=false each changed nothing; no per-server loading switch was found. Observed 0.156.0 behaviour, not a prediction for later releases.",
         "2026-09-24 supplied six-arm wager on 0065 rebuild unit 3, every arm boxed with decision 0043 hands: gpt-5.6-sol called tool_search 4 times, used mcp__brokkr__workspace 225 times and delivered; gpt-5.6-luna briefly found it, then fell back to apply_patch.",
         "Same wager: gpt-6-sol and gpt-6-luna never called tool_search, met native-write refusals and stopped without result files. No other arm's outcome is claimed.",
-        "These 2026-09-24 hands-discovery observations motivate hands.notice (decision 0069) and qualify nothing: 0.156.0 resume stays unqualified, identity stays 0.154.0, and task 11.1 still awaits its operator ruling."
+        "These 2026-09-24 hands-discovery observations motivate hands.notice (decision 0069) and qualify nothing: 0.156.0 resume stays unqualified, identity stays 0.154.0, and task 11.1 still awaits its operator ruling.",
+        "2026-12-08 codex-cli 0.166.0 qualification (docs/evidence/adapters/codex-resume-0-166.md, Linux, bubblewrap 0.11.1): supersedes the 0.154.0 pin; 0.174.0 also passed all four axes live but runs approval_policy=on-request with a non-fatal stderr warning, so 0.166.0 is the pinned version",
+        "2026-12-08 accounting fix: codex-cli 0.166.0 and 0.174.0 emit cumulative total_token_usage on turn.completed.usage during exec resume; CodexDriver snapshots the unique pre-resume rollout under CODEX_HOME/sessions and emits no token counts if the baseline is missing, ambiguous, symlinked, malformed, or regresses"
+      ]
+    },
+    "boxed-workspace": {
+      "status": "supported",
+      "identity": {
+        "version": "0.166.0",
+        "applies_to": "0.166.0"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0, Linux): boxed exec resume carried permissions.brokkr (read-only + secrets.env deny), -c model_reasoning_effort=\"low\", --model gpt-6.2-sol, engine-origin mcp_servers.brokkr.* -c pairs, isolation flags, -c web_search=\"disabled\", <thread_id>, and '-' with empty stderr",
+        "restrictions": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): native shell refused writes inside and outside worktree (rc_in=1, rc_out=1), ambient sentinels did not fire, codex sandbox confirmed OS-level secrets.env deny, and mcp__brokkr__workspace ran in bwrap pid namespace (box_pid1: bwrap, 4 /proc entries)",
+        "root": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0, Linux): thread 01a252b1-0e41-7593-bef4-9dcf7fe5d2b3 continued in 1 rollout file with approval=never and sandbox=read-only, recalling nonce 584217 via mcp__brokkr__workspace (0.174.0 thread 01a252b1-cc40-72a1-8ff7-5f2c33f3e05e recalled 738492)",
+        "accounting": "docs/evidence/adapters/codex-resume-0-166.md (2026-12-08, codex-cli 0.166.0 and 0.174.0, Linux): turn.completed.usage is cumulative across boxed resumes (0.166.0: cold 57888/243 -> warm 105188/734, true delta 47300/491/cached 45440/r52; 0.174.0: 60037/242 -> 109564/1064, delta 49527/822); CodexDriver applies fail-closed rollout-baseline subtraction"
+      },
+      "reason": "2026-12-08 qualification enables boxed-workspace on codex-cli 0.166.0 under boundary=namespace and hands=boxed, strictly enforcing read-only sandbox class, sealed engine-origin Origin::Hands provenance for mcp_servers.brokkr.* -c pairs, unchanged codex_resume_blocker on all non-hands tokens, check_final parity, and fail-closed rollout-baseline usage deltas.",
+      "limitations": [
+        "Visit 2 of the 2026-12-08 controller probe executed `codex exec resume` directly using Brokkr's captured cold argv before the driver supported boxed resume; hermetic E2E tests verify Engine, CodexDriver, check_final, and bwrap wiring, and a post-merge live `brokkr run` re-check is owed to corroborate driver wiring",
+        "all boxed-workspace measurements ran on Linux (bubblewrap 0.11.1); macOS and non-namespace boundaries (seatbelt, container, harness, open) remain unqualified and decline with restrictions-unavailable",
+        "codex-cli 0.174.0 also passed all four axes live on boxed resume but runs approval_policy=on-request with a non-fatal stderr warning; 0.166.0 is the pinned version",
+        "--ephemeral and --output-schema stay unqualified on resume, and /etc/codex host configuration stays refused by U9c2"
       ]
     }
   }

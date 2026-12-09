@@ -76,7 +76,7 @@ they are read in the adapter file, not here.
 | Harness | Trust | Egress | Holds a model gate | Efforts | Tool allow-list | MCP flag Brokkr passes | Boxed hands | Own sandbox for | Resume shapes |
 |---|---|---|---|---|---|---|---|---|---|
 | `claude` | trusted | contracted | yes: `fable`, `opus` | low, medium, high, xhigh, max | `cargo`, `codex`, `dsh`, `gh-pr-view`, `gh-run-view`, `git`, `ls`, `mkdir`, `node`, `npm`, `npx`, `rg`, `specify`, `webfetch` (refused: native `web-fetch`), `websearch` (refused: native `web-search`) | `--strict-mcp-config`, `--mcp-config` | yes | — | `boxed-workspace`: supported (2.1.336); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `work-site`: supported (2.1.336); classes `work`; boundaries `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
-| `codex` | trusted | uncontracted | yes: `astra`, `sol` | none, minimal, low, medium, high, xhigh, max | no (measured) | `-c mcp_servers.brokkr.*` | yes | gate, work | `work-site`: supported (0.154.0); classes `work`; boundaries `harness`, `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
+| `codex` | trusted | uncontracted | yes: `astra`, `sol` | none, minimal, low, medium, high, xhigh, max | no (measured) | `-c mcp_servers.brokkr.*` | yes | gate, work | `boxed-workspace`: supported (0.166.0); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `work-site`: supported (0.166.0); classes `work`; boundaries `harness`, `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
 | `dsh` | untrusted | uncontracted; `spark`: local; `spark-glm`: local | no: untrusted | low, medium, high, xhigh; none on `spark`, `spark-glm` | no (measured) | none: its hands fragment passes none | yes | — | `headless-work`: unmeasured (0.1.5-rc.1); classes `work`; boundaries `not applicable`; hands `none`; evidence `interface` |
 | `exec` | untrusted | contracted | no: untrusted | — | no | none: no model MCP surface | yes | — | — |
 | `lanetally` | untrusted | uncontracted | no: untrusted | low, medium, high, xhigh, max | no: refused while the native inventory is unmeasured | none: no hands fragment | no (measured) | — | `wrapper-work-site`: unmeasured (version unknown); classes `work`; boundaries `harness`, `open`, `not applicable`; hands `none`; evidence — |
@@ -123,10 +123,12 @@ composed into the command, boxed or not, and the
 launch proves it. A seat whose OFF is `unsupported` or `unmeasured` is
 refused (decision 0066 ruling 1). An `unmeasured` inventory switches
 nothing off and claims no denial for LaneTally or an `exec` command.
-Codex's OFF was measured on a cold `codex exec`. DSH's key-only web
-controls were measured on dsh 0.2.1-rc.2. Claude's 2.1.336 Linux evidence
-covers live tool-catalog exclusion on cold and resumed seats; ON beside the
-hands tool and runtime tool-execution denial remain unmeasured.
+Codex's OFF was measured on cold `codex exec` (0.154.0) and resumed
+`codex exec resume` (0.166.0 and 0.174.0; engine `work-site` cold+warm runs
+also passed `-c web_search="disabled"` with `web_search_avail: no`). DSH's
+key-only web controls were measured on dsh 0.2.1-rc.2. Claude's 2.1.336 Linux
+evidence covers live tool-catalog exclusion on cold and resumed seats; ON
+beside the hands tool and runtime tool-execution denial remain unmeasured.
 
 <!-- native-powers:start -->
 | Harness | Native power | Tools | Off, in every seat the realm does not grant it | On, where the realm grants it | Shipped dialect a realm grants it through | Restriction transport |
@@ -148,8 +150,8 @@ hands tool and runtime tool-execution denial remain unmeasured.
 - `claude` `web-search` restrictions: no native transport for a restriction on Claude Code's WebSearch has been established
 - `claude` `web-search` evidence: claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — WebSearch absent from system/init.tools on c-ws-01-cold/c-ws-02-rejoin (--disallowedTools) and c-box-01-cold/c-box-02-rejoin (--tools ''); bare --resume in c-restrict-control restored WebFetch/WebSearch, then --disallowedTools excluded both again. ON beside hands and runtime execution denial remain unmeasured live
 - `codex` `web-search` restrictions: no native transport for a restriction on codex's server-side search has been established; the measurement covers only the key's "disabled" value
-- `codex` `web-search` ON: codex-cli 0.154.0 cold `codex exec` has server-side web search ON with no flag: the default run of the 2026-09-21 controller measurement issued a web_search item and answered with a cited version. No explicit ON value is declared because none was measured.
-- `codex` `web-search` evidence: codex-cli 0.154.0, cold `codex exec` only: with `-c web_search="disabled"` the model answered NO SEARCH TOOL; without it the tool ran
+- `codex` `web-search` ON: codex-cli 0.154.0 cold and 0.166.0/0.174.0 cold and resumed `codex exec` have server-side web search ON with no flag: the 2026-09-21 cold probe and 2026-12-08 cold+resume controls each issued a web_search item without `-c web_search="disabled"`. No explicit ON value is declared because none was measured.
+- `codex` `web-search` evidence: codex-cli 0.154.0 cold OFF/ON (.forge/tasks/controller-codex-web-search-switch-2026-09-21.json) and 0.166.0/0.174.0 (Linux, 2026-12-08): cold default ON issued 1 web_search item, resumed with `-c web_search="disabled"` issued 0, resumed without override issued 1, and engine work-site cold+warm runs with `-c web_search="disabled"` recorded web_search_avail: no
 - `dsh` `web-fetch` restrictions: The fetch key switches the whole tool and carries no URL restriction.
 - `dsh` `web-fetch` evidence: dsh 0.2.1-rc.2, Linux, headless profile on deepseek-official/deepseek-flash; tool catalog and tool calls measured with the shell disabled by no-shell.yml. Key-only compositions (2026-11-26), with every backend row enabled: keyoff-fetch and keyoff-search measure both OFF; keyfetch-search measures fetch ON and search OFF; keysearch-fetch measures search ON and fetch OFF. No key-only run called a tool.
 - `dsh` `web-search` restrictions: The search key switches the whole tool and carries no query restriction.
@@ -175,7 +177,7 @@ web cell from the adapter and the agent library.
 | Harness | Transcript | Turns and tokens | Cost in USD | Git commits in the seat | Secrets delivered | Web search and fetch |
 |---|---|---|---|---|---|---|
 | `claude` | The Claude Code session under `~/.claude/projects` | Turns and input, output, cache-read and cache-write tokens per turn; reasoning tokens only in the final result | Yes, as the harness reports it | Unsigned in the box, which sets `commit.gpgsign=false`. Unboxed, the seat's `git` reads the host's own configuration, signing included | Yes, through the environment, where the route meets the egress minimum. Never to a boxed seat, which compilation refuses | Off unless the realm grants it: each of `web-fetch`, `web-search` that a seat does not hold is denied by name in its command ([native powers](#native-powers); recorded evidence scope in [notes on native powers](#notes-on-native-powers)). An agent asks for one under `capabilities`, as `researcher` (`web-fetch` wants, `web-search` wants) does. An agent that lists no tools and declares no hands, as `fast-implementer`, `fast-reviewer`, `implementer`, `intake`, `muninn`, `node-implementer`, `node-reviewer`, `position-robustness`, `position-simplicity`, `reviewer`, `triage` do, runs unboxed with no tool list, so Claude Code's other default tools and the operator's MCP servers reach it ([#467](https://github.com/feedback-loop-ai/brokkr/issues/467)) |
-| `codex` | The Codex thread under `$CODEX_HOME` or `~/.codex` | Turns and input, cached-input, output and reasoning tokens per turn; no cache-write figure | No: Codex reports none, and the field stays absent | As `claude` | No at the default minimum: the adapter is `uncontracted`, so compilation refuses a binding | Off unless the realm grants `web-search`: a seat that does not hold it is launched with `-c web_search="disabled"`, boxed or not. That switch was measured on codex-cli 0.154.0's cold `codex exec`; on a resumed session it is composed but unmeasured ([native powers](#native-powers)) |
+| `codex` | The Codex thread under `$CODEX_HOME` or `~/.codex` | Turns and input, cached-input, output and reasoning tokens per turn; no cache-write figure | No: Codex reports none, and the field stays absent | As `claude` | No at the default minimum: the adapter is `uncontracted`, so compilation refuses a binding | Off unless the realm grants `web-search`: a seat that does not hold it is launched with `-c web_search="disabled"`, boxed or not. That switch was measured on cold `codex exec` (0.154.0, Linux) and resumed `codex exec resume` (0.166.0 and 0.174.0, Linux; engine `work-site` cold+warm runs also passed it with `web_search_avail: no`; [native powers](#native-powers)) |
 | `dsh` | The dsh session under the seat's own `sessions/brokkr/seat-*` root: `session.v4.jsonl` from a 0.2 core, which the reader also reads as `session.v4.jsonl.zstd`, and `session.v3.jsonl` from 0.1.5 ([decision 0086](decisions/0086-admit-dsh-session-version-four.md)) | Turns and input, output, cache-read and reasoning tokens, folded from the session file the driver tails; whether they arrive per turn on a live seat is unverified | No | The driver sets `commit.gpgsign=false` and the host's identity; commits from a dsh seat fail today | Seat `secrets` only on the `local` routes `spark` and `spark-glm` at the default minimum; route credentials declared in `adapters/dsh.json` are delivered from the run's kept store to `dsh` seats with Brokkr's sealed boxed hands alone, without the egress bar ([decision 0012](decisions/0012-sealed-secret-bindings.md)) | **Composed**: the staged patch switches native web fetch and search independently. Both are OFF without native holdings and both are granted to the `researcher` office on dsh. The shell can reach the web without a grant (decision 0126). |
 | `exec` | None | None; model and effort are recorded as `not applicable` | No | Unsigned: boxed or not, the driver sets `commit.gpgsign=false` | Yes, through the environment; `{{secret:NAME}}` in a command resolves to `$NAME`, never the value. Never to a boxed seat | No model. Its inventory is unmeasured, so nothing is claimed about what its command reaches |
 | `lanetally` | As `claude` | As `claude`, and the record carries `capture: lanetally` | Yes, the harness's list price | As `claude` | No at the default minimum: the adapter declares no egress, which reads `uncontracted` | Not switched off: LaneTally's native inventory is unmeasured, so no denial is composed, and whether Claude Code's controls hold through the wrapper is unmeasured |
@@ -233,7 +235,7 @@ seat at launch.
   reading its runs, events or listing, refuses it by name; see the guide's
   [A damaged journal](guides/journal-and-verification.md#a-damaged-journal)
   ([#1000](https://github.com/feedback-loop-ai/brokkr/issues/1000)).
-- **Resume is live for five shapes.** Claude Code `boxed-workspace` work
+- **Resume is live for six shapes.** Claude Code `boxed-workspace` work
   seats rejoin on Linux with 2.1.336 exactly, `namespace`, and `hands: "boxed"`.
   Built `container` (decision 0142) and unbuilt macOS `seatbelt` remain
   unmeasured and omitted from `boundaries`. The engine refuses boxed `seatbelt`
@@ -248,11 +250,13 @@ seat at launch.
   `resume_refusal: "restrictions-unavailable"` on an omitted boundary or when a
   restriction prerequisite is missing, such as the MCP isolation row on a
   supported `namespace` standing.
-  Codex's harness work seat rejoins its session on a retry, and, under
-  the example [`agy` adapter](examples/adapters/agy.json), both an
-  unboxed Antigravity CLI work seat with no hands (`stream-work-site`)
-  and a boxed Antigravity CLI work seat (`stream-work-site-boxed`)
-  rejoin the conversation they kept, on agy 1.5.20 exactly and on Linux
+  Codex's `work-site` (harness and inline work seats) and `boxed-workspace`
+  (boxed `namespace` work seats) shapes rejoin their session on a retry on
+  codex-cli 0.166.0 (Linux), and, under the example
+  [`agy` adapter](examples/adapters/agy.json), both an unboxed Antigravity CLI
+  work seat with no hands (`stream-work-site`) and a boxed Antigravity CLI work
+  seat (`stream-work-site-boxed`) rejoin the conversation they kept, on agy
+  1.5.20 exactly and on Linux
   ([#1227](https://github.com/feedback-loop-ai/brokkr/issues/1227),
   [#1492](https://github.com/feedback-loop-ai/brokkr/issues/1492)). The
   dsh and LaneTally shapes are unmeasured, so their retries start cold,

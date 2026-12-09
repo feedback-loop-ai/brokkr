@@ -709,7 +709,12 @@ fn citation_ok(provider: &str, shape: Option<(&McpShape, AxisKind)>, text: &str)
             contains_token(text, CLAUDE_RESUME_DOC)
                 && required.iter().all(|need| contains_token(text, need))
         }
-        None => (text.contains("U0 ") || text.contains("U0b")) && !text.contains(CLAUDE_RESUME_DOC),
+        None => {
+            (text.contains("U0 ")
+                || text.contains("U0b")
+                || (provider == "codex" && text.contains("codex-resume-0-166.md")))
+                && !text.contains(CLAUDE_RESUME_DOC)
+        }
     }
 }
 
@@ -803,7 +808,8 @@ fn the_shipped_declarations_pin_only_recorded_observations() {
                     row(Replacement, Boxed, "0.164.0", [m, m, m, m]),
                     row(Replacement, Harness, "0.164.0", [m, m, m, m]),
                     row(Replacement, NoHands, "0.164.0", [m, m, m, m]),
-                    row(resume("work-site"), NoHands, "0.164.0", [m, d, d, d]),
+                    row(resume("boxed-workspace"), Boxed, "0.166.0", [m, m, m, m]),
+                    row(resume("work-site"), NoHands, "0.166.0", [m, m, m, m]),
                 ]
             ),
             (
@@ -941,10 +947,9 @@ fn u0b_scopes_and_limitations_ride_in_the_verdicts_they_qualify() {
     let etc = "so U9c2 refuses such a host";
     let x29b = "without a model (ruling 5(a))";
     let pending = "the model-driven X29b is pending";
-    let read_only =
-        "U0b measured this axis on no workspace-write rejoin, the class this work shape is served";
-    let x19w = "pass 6's X19w (workspace-write; X13c the control)";
+    let doc = "docs/evidence/adapters/codex-resume-0-166.md";
     let rejoin = || shape(resume("work-site"), NoHands);
+    let boxed_rejoin = || shape(resume("boxed-workspace"), Boxed);
     let required = [
         (text(&codex, shape(Cold, Boxed), ambient), vec![etc]),
         (
@@ -966,27 +971,29 @@ fn u0b_scopes_and_limitations_ride_in_the_verdicts_they_qualify() {
                 "cross-run limits stand",
             ],
         ),
-        (
-            text(&codex, rejoin(), ambient),
-            vec![cloud, "X20, a rejoin with hands, was not measured", x19w],
-        ),
-        (
-            text(&codex, rejoin(), write),
-            vec![read_only, "X25 saw the read-only class re-imposed"],
-        ),
-        (
-            text(&codex, rejoin(), store),
-            vec![
-                read_only,
-                "X25 the re-imposed brokkr profile denied the store",
-            ],
-        ),
+        (text(&codex, rejoin(), ambient), vec![doc, cloud]),
+        (text(&codex, rejoin(), write), vec![doc, "workspace-write"]),
+        (text(&codex, rejoin(), store), vec![doc, "EBUSY"]),
         (
             text(&codex, rejoin(), process),
+            vec![doc, "4 /proc entries"],
+        ),
+        (text(&codex, boxed_rejoin(), ambient), vec![doc, cloud]),
+        (
+            text(&codex, boxed_rejoin(), write),
             vec![
-                read_only,
-                "X25 codex's native shell found no process canary",
+                doc,
+                "native_inside_file: absent",
+                "outside_host_visible: no",
             ],
+        ),
+        (
+            text(&codex, boxed_rejoin(), store),
+            vec![doc, "Permission denied"],
+        ),
+        (
+            text(&codex, boxed_rejoin(), process),
+            vec![doc, "box_pid1: bwrap"],
         ),
         (
             text(&codex, shape(Cold, Harness), store),

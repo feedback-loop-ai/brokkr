@@ -60,6 +60,7 @@ mod chains;
 mod choke_point;
 mod claude_resume;
 mod cli_aliases;
+mod codex_resume;
 mod composed_view;
 mod container_boundary;
 mod contract_lifecycle;
