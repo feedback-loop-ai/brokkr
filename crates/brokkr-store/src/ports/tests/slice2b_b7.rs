@@ -15,7 +15,7 @@ use crate::{NewEntry, QueueRefusal, StoreError};
 
 use super::slice2b_residuals::{open_cooldown_journal, run_started, seal};
 
-pub(super) fn wait_terminal_ev(
+fn wait_terminal_ev(
     run_id: &str,
     seq: u64,
     prev: &str,
@@ -634,22 +634,29 @@ fn abandoned_torn_wait_projects_the_verified_prefix_and_admits_other_routes() {
     ));
 }
 
+/// `run_id` started in `log`, and the wait-bearing failure that would follow.
+pub(super) fn started_before_a_wait(
+    log: &impl EventLog,
+    run_id: &str,
+) -> (EventEnvelope, EventEnvelope) {
+    let manifest = super::sample_manifest(run_id);
+    let first = run_started(run_id, run_id, &manifest);
+    log.create_run_with_events(run_id, &manifest, std::slice::from_ref(&first))
+        .unwrap();
+    let wait = wait_terminal_ev(run_id, 2, &first.event_hash, "openai", "responses");
+    (first, wait)
+}
+
 #[test]
 fn append_error_after_committing_wait_keeps_the_writer_marker() {
     let dir = tempfile::tempdir().unwrap();
     let run_id = "post-write";
-    let manifest = super::sample_manifest(run_id);
     let journal = Journal::new(
         super::MemEventLog::default(),
         super::MemProjectionStore::default(),
         SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
     );
-    let first = run_started(run_id, run_id, &manifest);
-    journal
-        .event_log()
-        .create_run_with_events(run_id, &manifest, std::slice::from_ref(&first))
-        .unwrap();
-    let wait = wait_terminal_ev(run_id, 2, &first.event_hash, "openai", "responses");
+    let (first, wait) = started_before_a_wait(journal.event_log(), run_id);
     journal
         .event_log()
         .after_append

@@ -827,17 +827,6 @@ fn replay_does_not_authorize_an_unrecorded_later_round_for_a_legacy_lift() {
         .unwrap());
 }
 
-fn fs_journal(root: &std::path::Path) -> brokkr_store::ports::DynJournal {
-    use brokkr_store::ports::{
-        FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
-    };
-    Journal::new(
-        Box::new(FsEventLog::open(root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-        Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
-    )
-}
-
 #[test]
 fn a_scoped_lift_admits_only_its_own_wait_and_round_and_its_rounds_need_their_wait() {
     use std::collections::BTreeMap;
@@ -852,7 +841,7 @@ fn a_scoped_lift_admits_only_its_own_wait_and_round_and_its_rounds_need_their_wa
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let journal = fs_journal(dir.path());
+    let journal = crate::engine::tests::fs_journal(dir.path());
     let lift = AcceptedLift {
         command_id: "lift-1".into(),
         operator: "alice".into(),
@@ -910,7 +899,7 @@ fn a_port_lift_sync_once_the_wait_has_ended_handles_no_earlier_lift() {
         .unwrap();
     let events = store.load(&run_id).unwrap();
     assert_eq!(fold(&events).unwrap().waiting, None);
-    let journal = fs_journal(&dir.path().join("fs"));
+    let journal = crate::engine::tests::fs_journal(&dir.path().join("fs"));
     let manifest = json!({
         "engine": env!("CARGO_PKG_VERSION"),
         "feature": "feat",

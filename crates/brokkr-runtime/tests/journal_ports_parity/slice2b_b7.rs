@@ -5,8 +5,8 @@ use brokkr_core::fold::OperatorCommand;
 use brokkr_runtime::dispatch::{port_pass_held, take_port_dispatch, PortPassRequest};
 use brokkr_runtime::{operator_command_in_journal, EngineError};
 use brokkr_store::ports::{
-    ClaimLease, ClaimOutcome, ClaimRequest, CoordinationStore, DynJournal, FsEventLog, Judgement,
-    NewEvent, OffsetDateTime, SqliteCoordinationStore, SqliteProjectionStore,
+    ClaimLease, ClaimOutcome, ClaimRequest, CoordinationStore, DynJournal, Judgement, NewEvent,
+    OffsetDateTime, SqliteCoordinationStore,
 };
 use brokkr_store::{CooldownRound, NewEntry, RoundAppend};
 use serde_json::json;
@@ -304,11 +304,7 @@ fn b7_item3_round_advancing_between_scope_and_planning_never_grants_round2() {
                     .unwrap();
                 assert_eq!(res, RoundAppend::Written);
             });
-    let wrapped = DynJournal::new(
-        Box::new(FsEventLog::open(root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-        Box::new(coord),
-    );
+    let wrapped = super::fs_journal_over(&root, Box::new(coord));
 
     let _ = operator_command_in_journal(
         &wrapped,

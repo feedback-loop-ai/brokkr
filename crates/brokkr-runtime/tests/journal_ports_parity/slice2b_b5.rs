@@ -1178,11 +1178,7 @@ fn b6_item8_held_drive_distinguishes_written_already_materialized_and_expired() 
     let coord =
         RemoteLockCoord::local(SqliteCoordinationStore::open(root.join("queue.db")).unwrap())
             .with_pre_materialize_cooldowns();
-    let journal: DynJournal = Journal::new(
-        Box::new(FsEventLog::open(root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-        Box::new(coord),
-    );
+    let journal = super::fs_journal_over(&root, Box::new(coord));
     let mut eng = launch::start_in_journal(
         launch_req(&ws, &bundle, root.join("runs")),
         new_run("b6-item8"),

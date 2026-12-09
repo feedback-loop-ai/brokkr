@@ -181,10 +181,15 @@ sys.stdin.readline()
 
 fn open_fs_journal(root: &Path) -> DynJournal {
     std::fs::create_dir_all(root).unwrap();
+    let coord = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
+    fs_journal_over(root, Box::new(coord))
+}
+
+/// An `fs:` journal's event log and projections under `root`, over `coord`.
+fn fs_journal_over(root: &Path, coord: Box<dyn CoordinationStore + Send>) -> DynJournal {
     let log = FsEventLog::open(root.join("runs")).unwrap();
     let proj = SqliteProjectionStore::open(root.join("index.db")).unwrap();
-    let coord = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
-    Journal::new(Box::new(log), Box::new(proj), Box::new(coord))
+    Journal::new(Box::new(log), Box::new(proj), coord)
 }
 
 fn write_parity_bundle(ws: &Path, root: &Path, agent: &str, fail_flag: Option<&Path>) -> PathBuf {

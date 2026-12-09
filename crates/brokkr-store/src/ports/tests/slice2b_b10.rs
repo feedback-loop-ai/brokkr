@@ -11,28 +11,33 @@ use crate::ports::{
 };
 use crate::{EntryId, Generation, NewEntry, QueueRefusal, StoreError};
 
-use super::slice2b_b7::wait_terminal_ev;
+use super::slice2b_b7::started_before_a_wait;
 use super::slice2b_residuals::run_started;
 
-fn linked_entry(coord: &SqliteCoordinationStore) -> (EntryId, Generation) {
+/// One queued entry and `D1`'s claim request under a fresh dispatch hold.
+fn queued_entry(coord: &SqliteCoordinationStore) -> (EntryId, ClaimRequest<'static>) {
     let new = NewEntry {
         payload: r#"{"v":1}"#,
         priority: 1,
         waits: &[],
     };
     let id = coord.enqueue(&new, "2026-12-09T00:00:00Z").unwrap();
-    let generation = coord.dispatch_hold(10).unwrap();
     let ask = ClaimRequest {
         worker: "D1",
-        generation,
+        generation: coord.dispatch_hold(10).unwrap(),
         now: "2026-12-09T00:00:01Z",
     };
+    (id, ask)
+}
+
+fn linked_entry(coord: &SqliteCoordinationStore) -> (EntryId, Generation) {
+    let (id, ask) = queued_entry(coord);
     let outcome = coord.claim_next(&ask, &mut |_| Judgement::Admit).unwrap();
     assert!(matches!(outcome, ClaimOutcome::Claimed(ref c) if c.id == id));
     coord
-        .queue_link_port(id, "D1", generation, "run-b10", "linked")
+        .queue_link_port(id, "D1", ask.generation, "run-b10", "linked")
         .unwrap();
-    (id, generation)
+    (id, ask.generation)
 }
 
 #[test]
@@ -69,18 +74,7 @@ fn append_clear_fenced_without_a_route_admits_past_an_unresolved_peer() {
 fn claim_next_never_rejudges_an_entry_latched_before_the_claim() {
     let tmp = tempfile::tempdir().unwrap();
     let coord = SqliteCoordinationStore::open(tmp.path().join("queue.db")).unwrap();
-    let new = NewEntry {
-        payload: r#"{"v":1}"#,
-        priority: 1,
-        waits: &[],
-    };
-    let id = coord.enqueue(&new, "2026-12-09T00:00:00Z").unwrap();
-    let generation = coord.dispatch_hold(10).unwrap();
-    let ask = ClaimRequest {
-        worker: "D1",
-        generation,
-        now: "2026-12-09T00:00:01Z",
-    };
+    let (id, ask) = queued_entry(&coord);
     let latch = |coord: &SqliteCoordinationStore| {
         let judged = Cell::new(0);
         let outcome = coord
@@ -169,7 +163,6 @@ fn a_failing_cooldown_append_lock_is_an_io_error_not_contention() {
 fn projection_lag_on_a_wait_append_keeps_the_marker_without_reading_the_head() {
     let tmp = tempfile::tempdir().unwrap();
     let run_id = "lagging";
-    let manifest = super::sample_manifest(run_id);
     let heads = Cell::new(0usize);
     let journal = Journal::new(
         super::InterceptingLog {
@@ -182,12 +175,7 @@ fn projection_lag_on_a_wait_append_keeps_the_marker_without_reading_the_head() {
         super::MemProjectionStore::default(),
         SqliteCoordinationStore::open(tmp.path().join("queue.db")).unwrap(),
     );
-    let first = run_started(run_id, run_id, &manifest);
-    journal
-        .event_log()
-        .create_run_with_events(run_id, &manifest, std::slice::from_ref(&first))
-        .unwrap();
-    let wait = wait_terminal_ev(run_id, 2, &first.event_hash, "openai", "responses");
+    let (first, wait) = started_before_a_wait(journal.event_log(), run_id);
     journal
         .event_log()
         .inner

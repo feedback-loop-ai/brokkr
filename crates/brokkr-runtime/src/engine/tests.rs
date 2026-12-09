@@ -3,7 +3,7 @@ pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
 mod fixture;
-pub(super) use fixture::{bundle, set_site_hands};
+pub(super) use fixture::{bundle, fs_journal, journal_over, set_site_hands};
 mod park_cause;
 mod supersede;
 use super::boundary_tests::sealed_tests::{boxed, boxed_a, REACH_ARG};
@@ -3823,7 +3823,7 @@ fn decision_and_operator_storage_failures_propagate() {
 }
 
 /// A map, written where a world's map lives, naming one realm at `repo`.
-fn world_over(dir: &Path, repo: &Path, name: &str) -> crate::realms::World {
+pub(super) fn world_over(dir: &Path, repo: &Path, name: &str) -> crate::realms::World {
     let path = dir.join("realms.json");
     std::fs::write(
         &path,
@@ -3879,36 +3879,6 @@ pub(super) fn engine_in(dir: &Path, world: Option<crate::realms::World>, repo: &
         None,
     )
     .unwrap()
-}
-
-#[test]
-fn every_seat_input_carries_the_realms_house_and_an_unhoused_realm_carries_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    let housed = world_with_house(dir.path(), &repo, "One realm rule.\n");
-    let engine = engine_in(dir.path(), Some(housed), &repo);
-    let input = engine
-        .seat_input(
-            &state(Some("work"), Cursor::RequestEffect),
-            "work",
-            "effect",
-        )
-        .unwrap();
-    assert_eq!(input["house_rules"], "One realm rule.\n");
-
-    let plain_dir = tempfile::tempdir().unwrap();
-    let plain_repo = plain_dir.path().join("repo");
-    std::fs::create_dir(&plain_repo).unwrap();
-    let plain_world = world_over(plain_dir.path(), &plain_repo, "brokkr");
-    let plain = engine_in(plain_dir.path(), Some(plain_world), &plain_repo)
-        .seat_input(
-            &state(Some("work"), Cursor::RequestEffect),
-            "work",
-            "effect",
-        )
-        .unwrap();
-    assert!(plain.get("house_rules").is_none());
 }
 
 /// `--repo .` is the common spelling, and every seat script reads its

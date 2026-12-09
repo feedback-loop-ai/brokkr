@@ -1201,26 +1201,20 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
         let mut fx = HeldLift::new(Probed::Answer, 60, false);
         let (events, waits) = fx.events_and_waits();
         let expected_water = prepare(&fx);
-        let (clock, slept) = super::held_charge::sleeping(&fx.now, Duration::seconds(1), |_, _| {});
-        fx.engine.cooldown.clock = clock;
-        let mut watch = super::super::lift::SliceWatch {
-            events: &events,
-            effect_id: &fx.effect_id,
-            waits: &waits,
+        let sliced = SlicedWait {
             known: &known,
-            seen_lifts: super::super::lift::LiftWater::Unknown,
-            seen_high: head_changed
-                .then(|| fx.engine.store.high_water(&fx.engine.run_id).unwrap() - 1),
+            slice: Duration::seconds(1),
+            head_changed,
         };
-        let woke = fx.engine.wait_in_slices(&mut watch, fx.until).unwrap();
+        let (woke, slept, seen_lifts) = sliced.wait(&mut fx, &events, &waits);
         assert_eq!(woke, super::super::wait::Slept::Lifted);
         assert_eq!(
-            *slept.lock().unwrap(),
+            slept,
             u32::from(!head_changed),
             "an updated journal head must check for the lift before sleeping"
         );
         if !head_changed {
-            assert_eq!(watch.seen_lifts, expected_water);
+            assert_eq!(seen_lifts, expected_water);
         }
         (fx, events, waits)
     };
@@ -1772,6 +1766,44 @@ fn a_grant_for_an_ordinary_site_sharing_a_held_sites_route_still_refuses_held_wa
     assert_panel_retried_once(dir.path());
 }
 
+/// One sliced wait over a [`HeldLift`]'s effect, every sleep taking
+/// `slice`, its journal head sampled one event behind when `head_changed`.
+struct SlicedWait<'a> {
+    known: &'a super::super::lift::ActiveLifts,
+    slice: Duration,
+    head_changed: bool,
+}
+
+impl SlicedWait<'_> {
+    /// How the wait woke, the slices it slept and the lift water it last saw.
+    fn wait(
+        &self,
+        fx: &mut HeldLift,
+        events: &[brokkr_core::EventEnvelope],
+        waits: &[brokkr_core::ProviderWait],
+    ) -> (
+        super::super::wait::Slept,
+        u32,
+        super::super::lift::LiftWater,
+    ) {
+        let (clock, slept) = super::held_charge::sleeping(&fx.now, self.slice, |_, _| {});
+        fx.engine.cooldown.clock = clock;
+        let mut watch = super::super::lift::SliceWatch {
+            events,
+            effect_id: &fx.effect_id,
+            waits,
+            known: self.known,
+            seen_lifts: super::super::lift::LiftWater::Unknown,
+            seen_high: self
+                .head_changed
+                .then(|| fx.engine.store.high_water(&fx.engine.run_id).unwrap() - 1),
+        };
+        let woke = fx.engine.wait_in_slices(&mut watch, fx.until).unwrap();
+        let slept = *slept.lock().unwrap();
+        (woke, slept, watch.seen_lifts)
+    }
+}
+
 /// A journal head that moved since the wait sampled it wakes the wait only
 /// for a new lift: with none standing, the wait sleeps out its remainder.
 #[test]
@@ -1780,18 +1812,11 @@ fn a_moved_head_without_a_new_lift_keeps_the_wait_sleeping() {
     let known = super::super::lift::ActiveLifts::empty();
     let mut fx = HeldLift::new(Probed::Answer, 60, false);
     let (events, waits) = fx.events_and_waits();
-    let (clock, slept) = super::held_charge::sleeping(&fx.now, Duration::seconds(30), |_, _| {});
-    fx.engine.cooldown.clock = clock;
-    let high = fx.engine.store.high_water(&fx.engine.run_id).unwrap();
-    let mut watch = super::super::lift::SliceWatch {
-        events: &events,
-        effect_id: &fx.effect_id,
-        waits: &waits,
+    let sliced = SlicedWait {
         known: &known,
-        seen_lifts: super::super::lift::LiftWater::Unknown,
-        seen_high: Some(high - 1),
+        slice: Duration::seconds(30),
+        head_changed: true,
     };
-    let woke = fx.engine.wait_in_slices(&mut watch, fx.until).unwrap();
-    assert_eq!(woke, super::super::wait::Slept::Ended);
-    assert_eq!(*slept.lock().unwrap(), 2);
+    let (woke, slept, _) = sliced.wait(&mut fx, &events, &waits);
+    assert_eq!((woke, slept), (super::super::wait::Slept::Ended, 2));
 }

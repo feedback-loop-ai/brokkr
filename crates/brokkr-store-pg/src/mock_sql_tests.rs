@@ -73,6 +73,18 @@ fn latch(entry: i64, released: bool) -> LatchDbRow {
     )
 }
 
+/// Two pending entries, 1 and 2, under `latches`.
+fn two_pending_latched(
+    latches: impl IntoIterator<Item = (i64, LatchDbRow)>,
+) -> (MockPgServer, PgClient) {
+    let (srv, client) = seeded(vec![
+        (1, entry("pending", None, None)),
+        (2, entry("pending", None, None)),
+    ]);
+    srv.db.lock().unwrap().queue_latches.extend(latches);
+    (srv, client)
+}
+
 #[test]
 fn mock_queue_position_counts_only_active_entries_ahead() {
     let (_srv, mut client) = seeded(vec![
@@ -193,11 +205,7 @@ fn mock_linked_claim_adopt_spawn_and_payload_updates_need_their_row() {
 
 #[test]
 fn mock_latch_reads_and_releases_skip_other_entries_and_released_latches() {
-    let (srv, mut client) = seeded(vec![
-        (1, entry("pending", None, None)),
-        (2, entry("pending", None, None)),
-    ]);
-    srv.db.lock().unwrap().queue_latches.extend([
+    let (_srv, mut client) = two_pending_latched([
         (1, latch(2, false)),
         (2, latch(1, true)),
         (3, latch(2, true)),
@@ -320,15 +328,7 @@ fn mock_schema_bump_and_alter_model_only_what_postgres_would_do() {
 
 #[test]
 fn mock_claim_walk_skips_only_the_entry_a_standing_latch_names() {
-    let (srv, mut client) = seeded(vec![
-        (1, entry("pending", None, None)),
-        (2, entry("pending", None, None)),
-    ]);
-    srv.db
-        .lock()
-        .unwrap()
-        .queue_latches
-        .insert(1, latch(1, false));
+    let (_srv, mut client) = two_pending_latched([(1, latch(1, false))]);
     let walk = "SELECT id, payload, priority, added_at,
             (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = brokkr_queue_entries.id)
      FROM brokkr_queue_entries

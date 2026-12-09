@@ -5,22 +5,15 @@
 //! spelled (`#1455` Slice 2B).
 
 use brokkr_hands::hands::HandsSpec;
-use brokkr_store::ports::{
-    DynJournal, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
-};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use crate::engine::tests::{engine, set_site_hands, single_body};
+use crate::engine::tests::{engine, fs_journal, set_site_hands, single_body};
 use crate::engine::{Engine, EngineStore};
 
 fn ported(engine: &mut Engine, root: &Path, local_path: Option<PathBuf>) {
-    let log = FsEventLog::open(root.join("runs")).unwrap();
-    let proj = SqliteProjectionStore::open(root.join("index.db")).unwrap();
-    let coord = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
-    let journal: DynJournal = Journal::new(Box::new(log), Box::new(proj), Box::new(coord));
     engine.release_run_lock();
-    engine.store = EngineStore::ports(journal, local_path);
+    engine.store = EngineStore::ports(fs_journal(root), local_path);
 }
 
 #[test]

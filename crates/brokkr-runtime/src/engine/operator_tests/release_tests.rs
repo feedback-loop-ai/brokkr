@@ -530,18 +530,9 @@ fn a_release_of_a_newer_builds_reservation_takes_the_format_advice() {
 
 #[test]
 fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
-    use brokkr_store::ports::{
-        DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
-    };
+    use brokkr_store::ports::EventLog;
 
-    let open_fs = |root: &std::path::Path| -> DynJournal {
-        std::fs::create_dir_all(root).unwrap();
-        Journal::new(
-            Box::new(FsEventLog::open(root.join("runs")).unwrap()),
-            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
-        )
-    };
+    let open_fs = crate::engine::tests::fs_journal;
 
     // 1. Live (non-concluded) indeterminate run: appends [OperatorCommanded, OperatorAccepted].
     let mut killed = Killed::new(false);
@@ -675,9 +666,7 @@ impl brokkr_store::ports::EventLog for FailsOnce {
 /// Release `Killed`'s restarted run through a fresh `fs:` journal whose
 /// first append fails with `failure`.
 fn released_through(failure: StoreError) -> Result<FencedCommandOutcome, EngineError> {
-    use brokkr_store::ports::{
-        DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
-    };
+    use brokkr_store::ports::{EventLog, FsEventLog};
 
     let mut killed = Killed::new(false);
     killed.restarted();
@@ -688,14 +677,11 @@ fn released_through(failure: StoreError) -> Result<FencedCommandOutcome, EngineE
     let log = FsEventLog::open(fs_root.join("runs")).unwrap();
     log.create_run_with_events(&run, &events[0].payload["manifest"], &events)
         .unwrap();
-    let journal: DynJournal = Journal::new(
-        Box::new(FailsOnce {
-            inner: log,
-            failure: std::sync::Mutex::new(Some(failure)),
-        }),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    );
+    let failing = FailsOnce {
+        inner: log,
+        failure: std::sync::Mutex::new(Some(failure)),
+    };
+    let journal = crate::engine::tests::journal_over(&fs_root, Box::new(failing));
     let reservation_path = killed.at.join("reservation.json");
     let mut reservation: Value =
         serde_json::from_slice(&std::fs::read(&reservation_path).unwrap()).unwrap();
