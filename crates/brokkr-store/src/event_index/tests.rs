@@ -989,3 +989,65 @@ fn a_checkpoint_column_the_journal_cannot_add_is_refused() {
         "sqlite: attempt to write a readonly database"
     );
 }
+
+/// Migrating an untouched pre-change journal whose `event_index` lacks the v9
+/// cache-write tier columns and holds a current `session-started` row with
+/// metered `input_tokens` (written by older `Meter::of`) sends checkpoint rows
+/// behind so `checkpoint_behind_with` refolds them and doctor sees zero parted
+/// columns.
+#[test]
+fn adding_checkpoint_columns_refolds_current_session_started_rows() {
+    let (_dir, mut store) = store();
+    run_of(
+        &store,
+        "r",
+        vec![
+            event(
+                EventType::RunStarted,
+                json!({"feature": "f", "manifest": {}}),
+            ),
+            event(
+                EventType::EffectRequested,
+                json!({"effect_id": "fx", "seat": "implement"}),
+            ),
+            event(
+                EventType::EffectStarted,
+                json!({"effect_id": "fx", "attempt_id": "a1",
+                       "provenance": [{"member": null, "provider": "anthropic"}]}),
+            ),
+            event(
+                EventType::EffectCheckpointed,
+                json!({"effect_id": "fx", "attempt_id": "a1",
+                       "checkpoint": {"step": "session-started", "session_id": "s-1", "input_tokens": 10}}),
+            ),
+        ],
+    );
+    store.catch_up().unwrap();
+
+    // Stage an untouched pre-v9 `event_index`: drop the two tier columns and
+    // leave the session-started row current (`facts = 1`, `facts_seq = seq`)
+    // with the `input_tokens` older `Meter::of` used to store.
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE event_index DROP COLUMN cache_write_5m_tokens;
+             ALTER TABLE event_index DROP COLUMN cache_write_1h_tokens;
+             UPDATE event_index
+                SET input_tokens = 10, facts = 1, turn = 0, repeat = 0, facts_seq = seq
+              WHERE run_id = 'r' AND seq = 4;",
+        )
+        .unwrap();
+
+    migrate_index(&store.conn).unwrap();
+    store.checkpoint_behind_with(|_| {}).unwrap();
+    assert_eq!(parted_at(&store, "r"), None);
+    let stored: Option<i64> = store
+        .conn
+        .query_row(
+            "SELECT input_tokens FROM event_index WHERE run_id = 'r' AND seq = 4",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+}

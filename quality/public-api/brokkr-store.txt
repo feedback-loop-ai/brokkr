@@ -289,6 +289,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProject
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub const brokkr_store::ports::SEAT_CANDIDATE_KINDS: [brokkr_core::envelope::EventType; 4]
 pub trait brokkr_store::ports::CoordinationStore
 pub fn brokkr_store::ports::CoordinationStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::claim_next(&self, &brokkr_store::ports::ClaimRequest<'_>, brokkr_store::ports::Judge<'_>) -> core::result::Result<brokkr_store::ports::ClaimOutcome, brokkr_store::StoreError>
@@ -686,6 +687,7 @@ pub brokkr_store::SeatRecordVersion::V5
 pub brokkr_store::SeatRecordVersion::V6
 pub brokkr_store::SeatRecordVersion::V7
 pub brokkr_store::SeatRecordVersion::V8
+pub brokkr_store::SeatRecordVersion::V9
 impl brokkr_store::SeatRecordVersion
 pub fn brokkr_store::SeatRecordVersion::contract(self) -> &'static str
 pub fn brokkr_store::SeatRecordVersion::of_engine(&str) -> brokkr_store::SeatRecordVersion

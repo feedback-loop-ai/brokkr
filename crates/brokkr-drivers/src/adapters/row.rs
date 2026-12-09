@@ -177,6 +177,24 @@ impl<'a> Row<'a> {
         )
     }
 
+    pub(super) fn entries(
+        &self,
+        path: &str,
+    ) -> Option<impl Iterator<Item = (String, Row<'a>)> + 'a> {
+        let bindings = self.bindings;
+        Some(
+            self.value(path)?
+                .as_object()?
+                .iter()
+                .map(move |(key, value)| {
+                    (
+                        secret::mask_text(key.as_bytes(), bindings),
+                        Row::new(value, bindings),
+                    )
+                }),
+        )
+    }
+
     fn string(&self, path: &str) -> Option<&'a str> {
         self.value(path)?.as_str()
     }

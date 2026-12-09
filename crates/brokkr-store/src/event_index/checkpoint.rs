@@ -1,6 +1,6 @@
 //! The checkpoints' dated facts (decision 0089 ruling 7): each
 //! `effect/checkpointed` row keeps its time, the run's phase, the cost the
-//! record reported or none, the five token counts, whether it is one of its
+//! record reported or none, the seven token counts, whether it is one of its
 //! seat's turns, whether it is its participant's last finishing session
 //! record, and whether its turn repeats its site's last message, with the
 //! mark that says they were written. The facts are
@@ -32,6 +32,7 @@ use std::sync::LazyLock;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::event_index::Indexed;
+use brokkr_core::seat::TokenUsage;
 use brokkr_core::summary::{checkpoints, Account, Bounded, Checkpoint, NAME_BYTES};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -57,13 +58,13 @@ pub(super) const RETIRED: [&str; 2] = [
 ];
 
 /// The checkpoint facts' columns, in the order [`facts`] gives them: the
-/// time, the run's phase, the cost and whether it was reported, the five
+/// time, the run's phase, the cost and whether it was reported, the seven
 /// token counts, whether it is one of its seat's turns, whether it is its
 /// site's session record, and the mark that the row's facts were written at
 /// all. Each is NULL on a row that is not a checkpoint; `turn` is NULL on a
 /// row a writer from before it left, and a lag until the next writable open
 /// writes it (decision 0089 rulings 4 and 7).
-pub(super) const COLUMNS: [&str; 13] = [
+pub(super) const COLUMNS: [&str; 15] = [
     "at_ms",
     "phase",
     "usd",
@@ -72,6 +73,8 @@ pub(super) const COLUMNS: [&str; 13] = [
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
     "session",
     "turn",
@@ -116,7 +119,8 @@ pub(super) fn declared() -> String {
 /// `ALTER` each as SQLite has no `ADD COLUMN IF NOT EXISTS`, presence asked
 /// rather than an error swallowed. The two shared with a park's are already
 /// there.
-pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn add_columns(conn: &Connection) -> Result<bool, StoreError> {
+    let mut added = false;
     for column in COLUMNS.iter().filter(|column| !EXISTING.contains(column)) {
         let present = crate::schema::holds(conn, "event_index", [*column])?;
         if !present {
@@ -127,9 +131,10 @@ pub(super) fn add_columns(conn: &Connection) -> Result<(), StoreError> {
                 ),
                 [],
             )?;
+            added = true;
         }
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Does every index of the event index stand, the checkpoint-stale one
@@ -154,7 +159,7 @@ pub(super) fn indexes_intact(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 /// The checkpoint facts in [`COLUMNS`]' order: the phase cut where it is
-/// stored, the cost and its word, the five token counts, whether it is one
+/// stored, the cost and its word, the seven token counts, whether it is one
 /// of its seat's turns, the session flag, and the mark that says they were
 /// written. `None` is a checkpoint row core read no facts for, whose stamp
 /// did not parse or which named no attempt: it keeps no facts, but it is
@@ -174,13 +179,8 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         values[COLUMNS.len() - 1] = Value::Integer(1);
         return Ok(values);
     };
-    let usage = checkpoint.meter.usage();
-    let count = |column: &'static str, count: Option<u64>| match count {
-        None => Ok(Value::Null),
-        Some(count) => i64::try_from(count)
-            .map(Value::Integer)
-            .map_err(|_| StoreError::TokenCountOutOfRange(checkpoint.seq, column, count)),
-    };
+    let [input, output, cache_read, cache_write, write_5m, write_1h, reasoning] =
+        token_facts(checkpoint.seq, checkpoint.meter.usage())?;
     let phase = checkpoint
         .phase
         .as_deref()
@@ -190,20 +190,13 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         phase.map_or(Value::Null, Value::Text),
         checkpoint.usd.map_or(Value::Null, Value::Real),
         Value::Integer(i64::from(checkpoint.reported)),
-        count("input_tokens", usage.and_then(|usage| usage.input_tokens))?,
-        count("output_tokens", usage.and_then(|usage| usage.output_tokens))?,
-        count(
-            "cache_read_tokens",
-            usage.and_then(|usage| usage.cache_read_tokens),
-        )?,
-        count(
-            "cache_write_tokens",
-            usage.and_then(|usage| usage.cache_write_tokens),
-        )?,
-        count(
-            "reasoning_output_tokens",
-            usage.and_then(|usage| usage.reasoning_output_tokens),
-        )?,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        write_5m,
+        write_1h,
+        reasoning,
         Value::Integer(i64::from(checkpoint.session)),
         Value::Integer(i64::from(checkpoint.meter.turn())),
         checkpoint
@@ -211,6 +204,32 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
             .map_or(Value::Null, |repeat| Value::Integer(i64::from(repeat))),
         Value::Integer(1),
     ])
+}
+
+/// Convert the counters in column order so the first out-of-range count names its column.
+pub(super) fn token_facts(seq: u64, usage: Option<&TokenUsage>) -> Result<[Value; 7], StoreError> {
+    let Some(usage) = usage else {
+        return Ok(std::array::from_fn(|_| Value::Null));
+    };
+    let counts = [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+        usage.cache_write_5m_tokens,
+        usage.cache_write_1h_tokens,
+        usage.reasoning_output_tokens,
+    ];
+    let mut facts = std::array::from_fn(|_| Value::Null);
+    for ((value, count), &column) in facts.iter_mut().zip(counts).zip(&COLUMNS[4..]) {
+        if let Some(count) = count {
+            *value = Value::Integer(
+                i64::try_from(count)
+                    .map_err(|_| StoreError::TokenCountOutOfRange(seq, column, count))?,
+            );
+        }
+    }
+    Ok(facts)
 }
 
 /// The statement that sends behind a site's earlier session rows when a

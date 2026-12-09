@@ -137,3 +137,177 @@ fn a_result_priced_at_negative_zero_moves_its_own_row() {
         [bits(0.0), bits(-0.0)]
     );
 }
+
+/// Assert that `events`'s `SeatRow` projection (both live and round-tripped
+/// through `SeatRow::data` / `SeatRow::of_data`) matches `seat_costs` identically
+/// and return the serialized seat map for field assertions.
+fn assert_projected_costs(events: &[EventEnvelope]) -> Value {
+    let rows = Account::whole("run", events).seats().to_vec();
+    let read: Vec<SeatRow> = rows
+        .iter()
+        .map(|row| SeatRow::of_data(row.data()).unwrap())
+        .collect();
+    let expected = seat_costs(events);
+    assert_eq!(costs(&rows), expected);
+    assert_eq!(costs(&read), expected);
+    serde_json::to_value(&expected.0).unwrap()
+}
+
+/// Across two attempts of one effect, a finishing checkpoint with `model_usage`
+/// on Attempt A must not suppress Attempt B's fallback `result.model_usage`,
+/// and the persisted `SeatRow` projection must match `seat_costs` identically.
+#[test]
+fn multi_attempt_model_usage_fallback_matches_between_seat_costs_and_seat_rows() {
+    let events = journal(vec![
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "e", "seat": "implement"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e", "attempt_id": "a1"}),
+        ),
+        journals::checkpoint(
+            "e",
+            "a1",
+            json!({
+                "step": "claude-code-session-finished",
+                "model": "claude-opus-5-5",
+                "num_turns": 2,
+                "total_cost_usd": 0.10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 40,
+                "model_usage": {"claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}}
+            }),
+        ),
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "e", "attempt_id": "a1"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e", "attempt_id": "a2"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "e",
+                "attempt_id": "a2",
+                "result": {
+                    "result": "complete",
+                    "model": "claude-opus-5-5",
+                    "num_turns": 1,
+                    "total_cost_usd": 0.05,
+                    "cache_write_tokens": 20,
+                    "cache_write_1h_tokens": 20,
+                    "model_usage": {"claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}}
+                }
+            }),
+        ),
+    ]);
+    let projected = assert_projected_costs(&events);
+    assert_eq!(
+        projected["implement"]["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        15
+    );
+}
+
+/// Panel members sharing one effect and attempt keep both members' `model_usage`
+/// and finishing tokens in `seat_costs` and in persisted `SeatRow` projections.
+#[test]
+fn panel_member_model_usage_matches_between_seat_costs_and_seat_rows() {
+    let events = journal(vec![
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "p", "seat": "review"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "p", "attempt_id": "p1"}),
+        ),
+        journals::checkpoint(
+            "p",
+            "p1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": "adversarial",
+                "output_tokens": 10,
+                "model_usage": {"claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}}
+            }),
+        ),
+        journals::checkpoint(
+            "p",
+            "p1",
+            json!({
+                "step": "claude-code-session-finished",
+                "member": "correctness",
+                "output_tokens": 20,
+                "model_usage": {"claude-sonnet-5": {"output_tokens": 20, "cost_usd": 0.05}}
+            }),
+        ),
+    ]);
+    let projected = assert_projected_costs(&events);
+    assert_eq!(
+        projected["review"]["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        10
+    );
+    assert_eq!(
+        projected["review"]["model_usage"]["claude-sonnet-5"]["output_tokens"],
+        20
+    );
+}
+
+/// Attempt A emitting turns and Attempt B succeeding via result fallback only
+/// sums both attempts identically in `seat_costs` and persisted `SeatRow`s.
+#[test]
+fn turns_attempt_plus_result_fallback_attempt_matches_between_seat_costs_and_seat_rows() {
+    let events = journal(vec![
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "m", "seat": "implement"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "m", "attempt_id": "m1"}),
+        ),
+        journals::checkpoint(
+            "m",
+            "m1",
+            json!({
+                "step": "seat-turn",
+                "turn": 1,
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 40
+            }),
+        ),
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "m", "attempt_id": "m1"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "m", "attempt_id": "m2"}),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "m",
+                "attempt_id": "m2",
+                "result": {
+                    "result": "complete",
+                    "input_tokens": 50,
+                    "output_tokens": 5,
+                    "cache_write_tokens": 20,
+                    "cache_write_1h_tokens": 20
+                }
+            }),
+        ),
+    ]);
+    let projected = assert_projected_costs(&events);
+    assert_eq!(projected["implement"]["input_tokens"], 150);
+    assert_eq!(projected["implement"]["output_tokens"], 15);
+    assert_eq!(projected["implement"]["cache_write_5m_tokens"], 40);
+    assert_eq!(projected["implement"]["cache_write_1h_tokens"], 20);
+}

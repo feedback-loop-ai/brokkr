@@ -32,7 +32,7 @@ use crate::{
 
 use super::sqlite_probes::{
     load_first_started, load_marked_members, load_verified_head, read_local_event,
-    read_verified_range, CarriedCache,
+    read_prior_seat_events, read_verified_range, CarriedCache,
 };
 use super::{
     checked_seq, divergent, manifest_meta, parse_clock, read_verified_log, started_feature,
@@ -417,6 +417,7 @@ impl EventLog for SqlitePorts<'_> {
                     existing_terminal: |c, id| terminal::any_terminal(c, id),
                     first_started: |c, id| load_first_started(c, id),
                     marked_members: |c, id, attempts| load_marked_members(c, id, attempts),
+                    existing_events: |c, id| read_prior_seat_events(c, id),
                 },
             )?;
             insert_events(&tx, run_id, envelopes)?;

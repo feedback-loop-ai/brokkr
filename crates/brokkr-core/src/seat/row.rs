@@ -14,15 +14,17 @@
 //! has started is that row alone. A member its effect's last start
 //! carries (decision 0093) is concluded as carried, by the verdict an
 //! earlier attempt settled, and names that attempt as the view does. What
-//! a participant takes from its last record is taken by seq. Its cost and
-//! its turns' tokens are read in journal order across its rows, however
-//! its attempts' records interleave: the writer keeps each participant's
-//! running cost and last metered turn beside its rows, so a row holds the
-//! cost summed through its last priced record and its turns' tokens, each
-//! message once. A request's own row also keeps its effect's accounting,
+//! a participant takes from its last record is taken by seq. Its cost is
+//! summed in journal order across its rows, however its attempts' records
+//! interleave, while each attempt deduplicates its own repeated turns
+//! (`meter::once`), matching sites and `seat_costs`: the writer keeps each
+//! participant's running cost and each row's last metered turn beside its
+//! rows, so a row holds the cost summed through its last priced record and
+//! its own attempt's turns' tokens, each message once. A request's own row
+//! also keeps its effect's accounting,
 //! what `brokkr stats costs` reads ([`costs`]; decision 0089 slice 3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::meter::{sum_usage, Meter, Metering};
 use super::{TokenUsage, Transcript};
@@ -213,34 +215,27 @@ pub struct SeatRow {
     /// Its participant's reported costs, every attempt's, summed in
     /// journal order through this row's last priced record.
     spent: Last<f64>,
-    /// Its turns' tokens summed, each message once by its participant's
-    /// turns in journal order.
-    metered: Option<Meter>,
-    session: Last<Session>,
+    /// Its turns' tokens summed, each message once within this attempt row.
+    metered: Option<Box<Meter>>,
+    session: Last<Box<Session>>,
     transcript: Last<Transcript>,
     /// Its finished steps, its member's tag, its models and its early tags (`listed`).
     listed: listed::Listed,
     /// On a request's own row, its effect's accounting so far (`costed`).
-    costs: Option<super::costs::EffectAccounting>,
+    costs: Option<Box<super::costs::EffectAccounting>>,
     /// The site whose start opened the row, where one did: what makes a
     /// seat row a site and keeps two sites of one attempt apart (decision
     /// 0089 ruling 7).
     site: Option<u64>,
+    /// Distinguishes a reopened or post-checkpoint unsited opening of a named
+    /// attempt from its earlier unsited row (`None` on normal and sited rows).
+    opening: Option<u64>,
     /// How its site's checkpoints meter it, from brokkr-core's reading of
     /// the run's sites (decision 0089 ruling 7).
     metering: Metering,
     /// Whether it is of the attempt the run's last start opened, while no
     /// terminal naming that start's effect and attempt has followed it.
     live: bool,
-}
-
-/// What a participant has stated so far, across its rows in journal
-/// order: its reported costs summed, and the tokens of its last metered
-/// turn, which a turn repeating its message carries again.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Running {
-    spent: Option<f64>,
-    last_turn: Option<Meter>,
 }
 
 /// A request occurrence: the effect it asked for, the seat it hired, the
@@ -275,11 +270,20 @@ pub(crate) struct Seats {
     /// The id the next site's row is opened under, so one attempt's two
     /// sites are two rows.
     sites: u64,
+    /// Monotonic id for reopened or post-checkpoint unsited rows of a named attempt.
+    openings: u64,
     /// Each site's row, by the start that opened it and its member: what a
     /// session record a later site moves the flag off names.
     site_starts: BTreeMap<(u64, Member), usize>,
-    /// Each participant's running state, by its effect and member.
-    running: BTreeMap<(String, Member), Running>,
+    /// Each participant's reported costs summed in journal order, by its effect and member.
+    spent: BTreeMap<(String, Member), f64>,
+    /// Each attempt row's last metered turn, by row index, so repeated turns
+    /// deduplicate per attempt (`meter::once`) rather than across attempts.
+    last_turn: BTreeMap<usize, Meter>,
+    /// Rows holding a `session` for each `(effect_id, attempt_id, member)`, so
+    /// a later finishing checkpoint clears earlier openings in `O(log n)`
+    /// instead of scanning every accumulated row.
+    session_rows: BTreeMap<(String, String, Member), BTreeSet<usize>>,
     /// Every start so far, by its effect and attempt: what a source's ordinal counts.
     begun: Vec<(Option<String>, Option<String>)>,
     /// Each record of an effect not yet asked, by the effect, in journal
@@ -291,6 +295,10 @@ pub(crate) struct Seats {
     /// asked its effect. No kept row represents that order exactly, so the
     /// head is not kept for the run (decision 0089 ruling 8).
     before_request: bool,
+    /// Per-effect attempt state for `EffectAccounting`, reset on each
+    /// `EffectStarted` so multi-attempt fallbacks and finishing checkpoints
+    /// match `seat_costs` identically.
+    attempt_states: BTreeMap<String, super::costs::AttemptState>,
     aside: listed::Aside,
 }
 
@@ -591,20 +599,23 @@ fn latest<'a, T>(
     since.max_by_key(|(seq, _)| *seq).map(|(_, value)| value)
 }
 
-/// The tokens `part`'s turns and session record metered, by the rule
-/// [`Metering`] states, each message once across its rows.
-fn usage(part: &[&SeatRow], session: Option<&Session>) -> Option<TokenUsage> {
-    let session = session.map(|session| &session.meter);
-    let turns = || part.iter().filter_map(|row| row.metered.as_ref());
-    let by = Metering::of(turns(), session);
-    let counted = turns().filter_map(|meter| meter.counted(by, false));
-    sum_usage(counted.chain(session.and_then(|session| session.counted(by, true))))
+/// The tokens `part`'s rows metered, each attempt by its own [`Metering`]
+/// rule (each message once across its rows), summed across attempts.
+fn usage(part: &[&SeatRow]) -> Option<TokenUsage> {
+    sum_usage(part.iter().flat_map(|row| {
+        let turn = row.metered.as_deref();
+        let session = row.session.as_ref().map(|(_, session)| &session.meter);
+        let by = Metering::of(turn, session);
+        turn.and_then(|meter| meter.counted(by, false))
+            .into_iter()
+            .chain(session.and_then(|session| session.counted(by, true)))
+    }))
 }
 
 /// A participant's own facts, from its rows and its request's effect.
 fn own(part: &[&SeatRow], effect: &Effect) -> SeatFacts {
     let row = part[0];
-    let session = latest(part, 0, |row| row.session.as_ref());
+    let session = latest(part, 0, |row| row.session.as_ref()).map(Box::as_ref);
     let carried = latest(part, effect.since, |row| row.carried.as_ref());
     let finish = latest(part, 0, |row| row.finish.as_ref());
     let outcome = match (carried, finish.map(|(pin, _)| pin)) {
@@ -628,7 +639,7 @@ fn own(part: &[&SeatRow], effect: &Effect) -> SeatFacts {
         effort: latest(part, 0, |row| row.effort.as_ref()).cloned(),
         boundary: boundary.or_else(stamp).cloned(),
         provider: latest(part, 0, |row| row.provider.as_ref()).cloned(),
-        usage: usage(part, session),
+        usage: usage(part),
         usage_aggregated: false,
         cost: latest(part, 0, |row| row.spent.as_ref()).copied(),
         cost_aggregated: false,
