@@ -513,46 +513,68 @@ impl<'de> Visitor<'de> for CountsVisitor {
         f.write_str("a usage object with unique u64 counters")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut input: Option<StrictU64> = None;
-        let mut cached: Option<StrictU64> = None;
-        let mut cache_write: Option<StrictU64> = None;
-        let mut output: Option<StrictU64> = None;
-        let mut reasoning: Option<StrictU64> = None;
+        let mut slots = CountSlots::default();
         while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-            match key.as_ref() {
-                "input_tokens" => take_unique_value(&mut map, &mut input, "input_tokens")?,
-                "cached_input_tokens" => {
-                    take_unique_value(&mut map, &mut cached, "cached_input_tokens")?;
-                }
-                "cache_write_input_tokens" => {
-                    take_unique_value(&mut map, &mut cache_write, "cache_write_input_tokens")?;
-                }
-                "output_tokens" => take_unique_value(&mut map, &mut output, "output_tokens")?,
-                "reasoning_output_tokens" => {
-                    take_unique_value(&mut map, &mut reasoning, "reasoning_output_tokens")?;
-                }
-                _ => {
+            match slots.slot(&key) {
+                Some((slot, field)) => take_unique_value(&mut map, slot, field)?,
+                None => {
                     let _: IgnoredAny = map.next_value()?;
                 }
             }
         }
-        let cached_input_tokens = if self.require_cached {
-            cached
+        slots.finish(self.require_cached)
+    }
+}
+
+/// The five counter slots `CountsVisitor` fills, each at most once: the
+/// counter key vocabulary and the required-or-defaulted rule for every
+/// counter live here, apart from the map walk itself.
+#[derive(Default)]
+struct CountSlots {
+    input: Option<StrictU64>,
+    cached: Option<StrictU64>,
+    cache_write: Option<StrictU64>,
+    output: Option<StrictU64>,
+    reasoning: Option<StrictU64>,
+}
+
+impl CountSlots {
+    /// The slot a counter key fills, with its field name for a duplicate
+    /// refusal, or `None` for a key that is not a counter.
+    fn slot(&mut self, key: &str) -> Option<(&mut Option<StrictU64>, &'static str)> {
+        match key {
+            "input_tokens" => Some((&mut self.input, "input_tokens")),
+            "cached_input_tokens" => Some((&mut self.cached, "cached_input_tokens")),
+            "cache_write_input_tokens" => Some((&mut self.cache_write, "cache_write_input_tokens")),
+            "output_tokens" => Some((&mut self.output, "output_tokens")),
+            "reasoning_output_tokens" => Some((&mut self.reasoning, "reasoning_output_tokens")),
+            _ => None,
+        }
+    }
+
+    /// Refuse a missing required counter; `cached_input_tokens` is required
+    /// only when `require_cached` holds, and the optional counters default to
+    /// zero.
+    fn finish<E: de::Error>(self, require_cached: bool) -> Result<CodexUsageCounts, E> {
+        let cached_input_tokens = if require_cached {
+            self.cached
                 .ok_or_else(|| de::Error::missing_field("cached_input_tokens"))?
                 .0
         } else {
-            cached.map_or(0, |v| v.0)
+            self.cached.map_or(0, |v| v.0)
         };
         Ok(CodexUsageCounts {
-            input_tokens: input
+            input_tokens: self
+                .input
                 .ok_or_else(|| de::Error::missing_field("input_tokens"))?
                 .0,
             cached_input_tokens,
-            cache_write_input_tokens: cache_write.map_or(0, |v| v.0),
-            output_tokens: output
+            cache_write_input_tokens: self.cache_write.map_or(0, |v| v.0),
+            output_tokens: self
+                .output
                 .ok_or_else(|| de::Error::missing_field("output_tokens"))?
                 .0,
-            reasoning_output_tokens: reasoning.map_or(0, |v| v.0),
+            reasoning_output_tokens: self.reasoning.map_or(0, |v| v.0),
         })
     }
 }
