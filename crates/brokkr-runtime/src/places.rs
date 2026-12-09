@@ -908,7 +908,7 @@ pub fn run_local(state: Option<&Path>, workdir: &Path) -> PathBuf {
 /// The run state a launch from `workspace` writes in: its layout's state
 /// ([`state_of`]), or the library's run-local directory ([`run_local`]).
 /// Where a box's session stands, whichever journal the workspace keeps:
-/// what doctor's probe places its session in and `brokkr sweep` reaps
+/// what doctor's probe places its session in and `brokkr queue sweep` reaps
 /// (#1091 ar12, M1).
 pub fn run_state(workspace: &Path) -> Result<PathBuf, PlacesError> {
     Ok(run_local(state_of(workspace)?.as_deref(), workspace))

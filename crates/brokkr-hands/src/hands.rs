@@ -33,11 +33,6 @@ use serde_json::{json, Value};
 
 pub use bwrap::MountOrder;
 use call_refusal::CallRefusal;
-#[expect(
-    deprecated,
-    reason = "the shim is re-exported, deprecated, until 0.17.0"
-)]
-pub use deprecated::mcp_config;
 // The pure data the capability grammar reads is `brokkr-protocol`'s
 // (decision 0132 ruling 9); each name keeps its path here.
 pub use crate::hands_data::{
@@ -56,7 +51,6 @@ mod call;
 mod call_refusal;
 mod container;
 pub mod cpu;
-mod deprecated;
 pub mod environment;
 mod evidence;
 mod git;

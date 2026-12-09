@@ -1,7 +1,7 @@
 //! The static scripts (decision 0119 ruling 1): every visible verb of the
-//! tree and every flag in each shell's script, no hidden verb and no 0.16
-//! alias. The paths are walked from `Cli::command()`, never listed by
-//! hand, and each shell is read in the form its generator offers a verb.
+//! tree and every flag in each shell's script, and no hidden verb. The
+//! paths are walked from `Cli::command()`, never listed by hand, and each
+//! shell is read in the form its generator offers a verb.
 
 use clap::{CommandFactory, Parser, ValueEnum};
 use clap_complete::Shell;
@@ -92,22 +92,18 @@ fn offers(shell: Shell, text: &str, path: &[String]) -> bool {
 }
 
 #[test]
-fn every_shell_offers_every_visible_verb_and_flag_and_no_hidden_verb_or_alias() {
+fn every_shell_offers_every_visible_verb_and_flag_and_no_hidden_verb() {
     let walked = walked();
     assert!(
         !walked.hidden.is_empty(),
         "the tree hides the engine's verbs"
     );
-    let aliases: Vec<Vec<String>> = crate::cli_args::old_spellings()
-        .map(|old| vec![old.to_string()])
-        .collect();
-    assert_eq!(aliases.len(), 30, "0.16 holds 30 flat spellings");
     for shell in Shell::value_variants() {
         let text = script_for(*shell);
         for path in &walked.visible {
             assert!(offers(*shell, &text, path), "{shell} lacks {path:?}");
         }
-        for path in walked.hidden.iter().chain(&aliases) {
+        for path in &walked.hidden {
             assert!(!offers(*shell, &text, path), "{shell} offers {path:?}");
         }
         // clap_complete's fish generator writes the flags of the verbs two

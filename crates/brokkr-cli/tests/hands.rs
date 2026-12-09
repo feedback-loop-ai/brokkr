@@ -448,7 +448,11 @@ fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
             .arg(&db);
         own_git_rules(command, &root).output().unwrap()
     };
-    for args in [&["sweep"][..], &["sweep", "--dry-run"], &["doctor"]] {
+    for args in [
+        &["queue", "sweep"][..],
+        &["queue", "sweep", "--dry-run"],
+        &["doctor"],
+    ] {
         let result = if args[0] == "doctor" {
             let Some(alone) = crate::isolated::alone() else {
                 continue;
@@ -460,7 +464,7 @@ fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
         let said = String::from_utf8(result.stdout).unwrap();
         let expected = match args[0] {
             "doctor" => format!("warn     tree: {}: kept: {reason}", link.display()),
-            "sweep" => format!("sweep: kept {}: {reason}", link.display()),
+            "queue" => format!("sweep: kept {}: {reason}", link.display()),
             _ => unreachable!(),
         };
         assert!(
@@ -684,8 +688,8 @@ fn never_reaped(tmp: &Path, sessions: &Path, aliases: &[&Path]) -> Vec<String> {
     ];
     let run = [&run[..], &journal, &["--repo", tmp.to_str().unwrap()]].concat();
     let (dry, pass) = (
-        ["sweep", "--dry-run", journal[0], journal[1]],
-        ["sweep", journal[0], journal[1]],
+        ["queue", "sweep", "--dry-run", journal[0], journal[1]],
+        ["queue", "sweep", journal[0], journal[1]],
     );
     // The journal the dry run opens, made by a pass whose `TMPDIR` is
     // the test's own, once the run state's chain is one it refuses.
