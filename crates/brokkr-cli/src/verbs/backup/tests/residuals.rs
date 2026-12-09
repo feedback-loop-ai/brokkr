@@ -19,7 +19,7 @@ use super::super::bundle::{
     MANIFEST_MAX_BYTES, SNAPSHOT_FILE,
 };
 use super::super::collect::{
-    parse_forge_ref_line, publish_bundle, take_bundle, take_bundle_with, BundleOptions,
+    parse_forge_ref_line, publish_bundle_signed, take_bundle, take_bundle_with, BundleOptions,
 };
 use super::super::drill::{
     check_restored_projections, run_restore_drill, run_restore_drill_with,
@@ -63,6 +63,7 @@ fn take_repo_bundle_err(store: &Store, to: &Path, repo: &Path) -> BundleError {
             artifacts_root: None,
             repo: Some(repo),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap_err()
@@ -412,6 +413,7 @@ fn restore_refuses_unlisted_git_refs_and_mismatched_ref_lists() {
         manifests_to: None,
         artifacts_to: None,
         repo_to: Some(&repo_out),
+        verify_key: None,
     })
     .unwrap_err();
     assert!(
@@ -523,13 +525,14 @@ fn zero_run_interrupted_bundle_and_legacy_recheck_refuse_partial_entries() {
         manifests_to: None,
         artifacts_to: None,
         repo_to: None,
+        verify_key: None,
     })
     .unwrap_err();
     assert!(matches!(
         r_err.downcast_ref::<BundleError>(),
         Some(BundleError::PartialBundleLayout { ref entry, .. }) if entry == "manifests"
     ));
-    let d_err = run_restore_drill(&interrupted, None).unwrap_err();
+    let d_err = run_restore_drill(&interrupted, None, None).unwrap_err();
     assert!(matches!(
         d_err,
         BundleError::PartialBundleLayout { ref entry, .. } if entry == "manifests"
@@ -602,28 +605,13 @@ fn restore_refuses_sqlite_sidecars_and_case_folded_aliases_upfront() {
         ("-shm", "repo"),
     ] {
         let sidecar = dir.path().join(format!("journal.db{suffix}"));
-        let opts = match which {
-            "artifacts" => BundleRestoreOptions {
-                from: &good,
-                to: &to,
-                manifests_to: None,
-                artifacts_to: Some(&sidecar),
-                repo_to: None,
-            },
-            "manifests" => BundleRestoreOptions {
-                from: &good,
-                to: &to,
-                manifests_to: Some(&sidecar),
-                artifacts_to: None,
-                repo_to: None,
-            },
-            _ => BundleRestoreOptions {
-                from: &good,
-                to: &to,
-                manifests_to: None,
-                artifacts_to: None,
-                repo_to: Some(&sidecar),
-            },
+        let opts = BundleRestoreOptions {
+            from: &good,
+            to: &to,
+            manifests_to: (which == "manifests").then_some(sidecar.as_path()),
+            artifacts_to: (which == "artifacts").then_some(sidecar.as_path()),
+            repo_to: (which == "repo").then_some(sidecar.as_path()),
+            verify_key: None,
         };
         let err = restore_bundle(opts).unwrap_err();
         assert!(
@@ -639,6 +627,7 @@ fn restore_refuses_sqlite_sidecars_and_case_folded_aliases_upfront() {
         manifests_to: Some(&dir.path().join("Out")),
         artifacts_to: Some(&dir.path().join("out")),
         repo_to: None,
+        verify_key: None,
     })
     .unwrap_err();
     assert!(matches!(err, BundleError::AliasedRestoreDestination { .. }));
@@ -650,6 +639,7 @@ fn restore_refuses_sqlite_sidecars_and_case_folded_aliases_upfront() {
         manifests_to: None,
         artifacts_to: Some(&dir.path().join("JOURNAL.DB-WAL")),
         repo_to: None,
+        verify_key: None,
     })
     .unwrap_err();
     assert!(matches!(err, BundleError::AliasedRestoreDestination { .. }));
@@ -666,6 +656,7 @@ fn restore_refuses_sqlite_sidecars_and_case_folded_aliases_upfront() {
         manifests_to: Some(&non_utf8_leaf),
         artifacts_to: Some(&non_utf8_same),
         repo_to: None,
+        verify_key: None,
     })
     .unwrap_err();
     assert!(matches!(err, BundleError::AliasedRestoreDestination { .. }));
@@ -676,7 +667,7 @@ fn restore_refuses_sqlite_sidecars_and_case_folded_aliases_upfront() {
         restore_expect_err(&good, &file_parent.join("journal.db")),
         BundleError::Io(_)
     ));
-    let full_drill = run_restore_drill(&good, None).unwrap();
+    let full_drill = run_restore_drill(&good, None, None).unwrap();
     assert_eq!(full_drill.artifacts_verified, 1);
     let staged = dir.path().join("staged-file");
     let existing = dir.path().join("existing-file");
@@ -1214,6 +1205,7 @@ fn restore_bundle_prevents_source_swap_toctou_via_seam() {
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         },
         &mut || {
             fs::copy(backup1.join(INVENTORY_FILE), bundle0.join(INVENTORY_FILE)).unwrap();
@@ -1246,6 +1238,7 @@ fn restore_bundle_prevents_source_swap_toctou_via_seam() {
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         },
         &mut || {
             fs::write(bundle_trunc.join(SNAPSHOT_FILE), b"short").unwrap();
@@ -1276,24 +1269,31 @@ fn legacy_restore_and_drill_recheck_layout_after_staging() {
     )
     .unwrap();
 
-    // 1. backup::restore_with call site — partial entry appears after staging
-    {
-        let work = dir.path().join("legacy-r1");
+    let restore_raced = |work: PathBuf, to: PathBuf, mut race: Box<dyn FnMut(&Path)>| {
         copy_tree(&clean, &work);
-        let to = dir.path().join("out-r1.db");
-        let err = restore_with(
+        let work_for_hook = work.clone();
+        restore_with(
             RestoreArgs {
-                from: work.clone(),
-                to: to.clone(),
+                from: work,
+                to,
                 manifests_to: None,
                 artifacts_to: None,
                 repo_to: None,
+                verify_key: None,
             },
-            &mut || {
-                fs::create_dir_all(work.join("manifests")).unwrap();
-            },
+            &mut || race(&work_for_hook),
         )
-        .unwrap_err();
+        .unwrap_err()
+    };
+
+    // 1. backup::restore_with call site — partial entry appears after staging
+    {
+        let to = dir.path().join("out-r1.db");
+        let err = restore_raced(
+            dir.path().join("legacy-r1"),
+            to.clone(),
+            Box::new(|w| fs::create_dir_all(w.join("manifests")).unwrap()),
+        );
         assert!(matches!(
             err.downcast_ref::<BundleError>(),
             Some(BundleError::PartialBundleLayout { ref entry, .. }) if entry == "manifests"
@@ -1303,22 +1303,12 @@ fn legacy_restore_and_drill_recheck_layout_after_staging() {
 
     // 2. backup::restore_with call site — bundle.json appears after staging
     {
-        let work = dir.path().join("legacy-r2");
-        copy_tree(&clean, &work);
         let to = dir.path().join("out-r2.db");
-        let err = restore_with(
-            RestoreArgs {
-                from: work.clone(),
-                to: to.clone(),
-                manifests_to: None,
-                artifacts_to: None,
-                repo_to: None,
-            },
-            &mut || {
-                fs::write(work.join(BUNDLE_MANIFEST_FILE), b"{}").unwrap();
-            },
-        )
-        .unwrap_err();
+        let err = restore_raced(
+            dir.path().join("legacy-r2"),
+            to.clone(),
+            Box::new(|w| fs::write(w.join(BUNDLE_MANIFEST_FILE), b"{}").unwrap()),
+        );
         assert!(matches!(
             err.downcast_ref::<BundleError>(),
             Some(BundleError::BundleManifestAppeared { .. })
@@ -1332,7 +1322,7 @@ fn legacy_restore_and_drill_recheck_layout_after_staging() {
         let work = dir.path().join("legacy-d1");
         copy_tree(&clean, &work);
         let drill_dir = dir.path().join("drill-d1");
-        let err = run_restore_drill_with(&work, Some(&drill_dir), &mut || {}, &mut || {
+        let err = run_restore_drill_with(&work, Some(&drill_dir), None, &mut || {}, &mut || {
             fs::create_dir_all(work.join("manifests")).unwrap();
         })
         .unwrap_err();
@@ -1348,7 +1338,7 @@ fn legacy_restore_and_drill_recheck_layout_after_staging() {
         let work = dir.path().join("legacy-d2");
         copy_tree(&clean, &work);
         let drill_dir = dir.path().join("drill-d2");
-        let err = run_restore_drill_with(&work, Some(&drill_dir), &mut || {}, &mut || {
+        let err = run_restore_drill_with(&work, Some(&drill_dir), None, &mut || {}, &mut || {
             fs::write(work.join(BUNDLE_MANIFEST_FILE), b"{}").unwrap();
         })
         .unwrap_err();
@@ -1473,6 +1463,7 @@ fn sync_failure_removes_published_destination_and_relative_to_returns_absolute()
         manifests_to: None,
         artifacts_to: None,
         repo_to: None,
+        verify_key: None,
     })
     .unwrap();
     assert!(
@@ -1501,6 +1492,7 @@ fn restore_probes_unicode_normalization_sensitivity_for_nfc_nfd_siblings() {
         manifests_to: Some(&nfc_dir),
         artifacts_to: Some(&nfd_dir),
         repo_to: None,
+        verify_key: None,
     };
     let err = check_distinct_destinations_with(&opts, &mut |_| true).unwrap_err();
     assert!(matches!(
@@ -1520,6 +1512,7 @@ fn restore_probes_unicode_normalization_sensitivity_for_nfc_nfd_siblings() {
         manifests_to: None,
         artifacts_to: None,
         repo_to: Some(&nfd_lower_repo),
+        verify_key: None,
     };
     let err2 = check_distinct_destinations_with(&opts2, &mut |_| true).unwrap_err();
     assert!(matches!(
@@ -1576,6 +1569,7 @@ fn backup_cli_flags_and_cited_digest_filters_cover_implication_edges() {
             artifacts_root: Some(dir.path().join("no-artifacts")),
             repo: None,
             max_artifact_bytes: None,
+            sign_key: None,
         },
     )
     .unwrap();
@@ -1591,6 +1585,7 @@ fn backup_cli_flags_and_cited_digest_filters_cover_implication_edges() {
             artifacts_root: None,
             repo: Some(dir.path().to_path_buf()),
             max_artifact_bytes: None,
+            sign_key: None,
         },
     )
     .is_err());
@@ -1613,6 +1608,7 @@ fn backup_cli_flags_and_cited_digest_filters_cover_implication_edges() {
         manifests_to: Some(dir.path().join("m1")),
         artifacts_to: None,
         repo_to: None,
+        verify_key: None,
     })
     .is_err());
     assert!(restore(RestoreArgs {
@@ -1621,6 +1617,7 @@ fn backup_cli_flags_and_cited_digest_filters_cover_implication_edges() {
         manifests_to: None,
         artifacts_to: Some(dir.path().join("a2")),
         repo_to: None,
+        verify_key: None,
     })
     .is_err());
 
@@ -1701,6 +1698,7 @@ fn collect_artifact_roots_publish_race_and_retention_tiebreak_edges() {
             artifacts_root: Some(&sym_root),
             repo: None,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap_err();
@@ -1711,7 +1709,8 @@ fn collect_artifact_roots_publish_race_and_retention_tiebreak_edges() {
     oversized.engine = "e".repeat(MANIFEST_MAX_BYTES as usize);
     let over_dir = dir.path().join("over-manifest");
     let over_err =
-        publish_bundle(dir.path(), &over_dir, &oversized, &mut |_, _| Ok(())).unwrap_err();
+        publish_bundle_signed(dir.path(), &over_dir, &oversized, None, &mut |_, _| Ok(()))
+            .unwrap_err();
     assert!(matches!(
         over_err,
         BundleError::FileTooLarge { bound, .. } if bound == MANIFEST_MAX_BYTES
@@ -1728,6 +1727,7 @@ fn collect_artifact_roots_publish_race_and_retention_tiebreak_edges() {
             artifacts_root: None,
             repo: None,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
         &mut |_, _| {
             Err(std::io::Error::new(
@@ -1790,6 +1790,7 @@ fn drill_verification_helpers_bind_stopped_runs_and_every_failure_arm() {
         manifests_to: Some(&mdir),
         artifacts_to: Some(&adir),
         repo_to: Some(&rdir),
+        verify_key: None,
     })
     .unwrap();
     let run_id = &manifest.boundary.heads[0].run_id;

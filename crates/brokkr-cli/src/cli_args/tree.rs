@@ -207,6 +207,9 @@ enum JournalCmd {
     /// verifying runs, manifests, retained artifacts, and bundled Git
     /// objects/anchors, and reporting duration, size, and recovery point.
     RestoreDrill(backup::RestoreDrillArgs),
+    /// Verify a recovery bundle (or journal-only backup) offline without
+    /// writing to any restore destination, optionally checking `bundle.json.sig`.
+    VerifyBackup(backup::VerifyBackupArgs),
     /// Rebuild read-model projections from the event log (`index.db` from a
     /// filesystem `runs` directory, or PostgreSQL projections via `--store`).
     Reindex(split::ReindexArgs),
@@ -401,6 +404,7 @@ impl From<JournalCmd> for Cmd {
             JournalCmd::Restore(args) => Cmd::Backup(backup::BackupCmd::Restore(args)),
             JournalCmd::Prune(args) => Cmd::Backup(backup::BackupCmd::Prune(args)),
             JournalCmd::RestoreDrill(args) => Cmd::Backup(backup::BackupCmd::RestoreDrill(args)),
+            JournalCmd::VerifyBackup(args) => Cmd::Backup(backup::BackupCmd::VerifyBackup(args)),
             JournalCmd::Reindex(args) => {
                 Cmd::Grouped(GroupedCmd::Split(split::SplitCmd::Reindex(args)))
             }

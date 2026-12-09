@@ -4,6 +4,7 @@ Status: accepted — operator ruled in chat 2026-12-06
 Date: 2026-12-05
 Built: built
 Supersedes in part: 0100
+Amended by: 0145
 
 ## Context
 

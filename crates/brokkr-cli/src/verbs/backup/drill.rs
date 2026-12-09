@@ -17,15 +17,16 @@ use tempfile::TempDir;
 
 use super::bundle::{
     detect_backup_layout, parse_journal_inventory, prepare_empty_dir, private_tempdir,
-    recheck_legacy_layout, BackupLayout, BundleBoundary, BundleError, BundleExclusion,
-    BundleManifest, GitBundleEntry, UnavailableReference, VerificationNotice, INVENTORY_FILE,
-    MANIFEST_MAX_BYTES, RECOVERY_BUNDLE_FORMAT,
+    recheck_legacy_layout, verification_for, BackupLayout, BundleBoundary, BundleError,
+    BundleExclusion, BundleManifest, GitBundleEntry, UnavailableReference, VerificationNotice,
+    INVENTORY_FILE, MANIFEST_MAX_BYTES, RECOVERY_BUNDLE_FORMAT,
 };
 use super::git::git_cmd;
 use super::restore::{
     publish_staged_legacy_journal, restore_bundle_with_manifest, stage_legacy_journal,
-    BundleRestoreOptions,
+    BundleRestoreOptions, RestoredBundleOutcome,
 };
+use super::signature::{refuse_verify_key_on_legacy_layout, SignatureStatus};
 
 /// Run status folded from the restored journal without starting any agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,6 +89,7 @@ pub(crate) struct DrillReport {
     pub(crate) unavailable_references: Vec<UnavailableReference>,
     pub(crate) excluded: Vec<BundleExclusion>,
     pub(crate) agents_started: bool,
+    pub(crate) authenticity_status: String,
     pub(crate) verification: VerificationNotice,
 }
 
@@ -124,6 +126,7 @@ struct RestoredDrillInputs {
     total_bundle_bytes: u64,
     boundary: BundleBoundary,
     bundle_manifest: Option<BundleManifest>,
+    signature: SignatureStatus,
     excluded: Vec<BundleExclusion>,
     unavailable: Vec<UnavailableReference>,
 }
@@ -172,6 +175,7 @@ fn restore_legacy_for_drill(
         total_bundle_bytes: inv.snapshot.bytes.saturating_add(inv_bytes_len),
         boundary: inv.boundary,
         bundle_manifest: None,
+        signature: SignatureStatus::Unsigned,
         excluded,
         unavailable: Vec::new(),
     })
@@ -182,8 +186,9 @@ fn restore_legacy_for_drill(
 pub(crate) fn run_restore_drill(
     from: &Path,
     work_dir: Option<&Path>,
+    verify_key: Option<&Path>,
 ) -> Result<DrillReport, BundleError> {
-    run_restore_drill_with(from, work_dir, &mut || {}, &mut || {})
+    run_restore_drill_with(from, work_dir, verify_key, &mut || {}, &mut || {})
 }
 
 /// [`run_restore_drill`] with seams before and after staging a legacy snapshot
@@ -192,11 +197,13 @@ pub(crate) fn run_restore_drill(
 pub(crate) fn run_restore_drill_with(
     from: &Path,
     work_dir: Option<&Path>,
+    verify_key: Option<&Path>,
     before_stage: &mut dyn FnMut(),
     after_stage: &mut dyn FnMut(),
 ) -> Result<DrillReport, BundleError> {
     let started = Instant::now();
     let layout = detect_backup_layout(from)?;
+    refuse_verify_key_on_legacy_layout(from, layout, verify_key)?;
     let target = DrillTarget::open(work_dir)?;
     let is_bundle = layout == BackupLayout::RecoveryBundle;
     let restored_db = target.root.join("journal.db");
@@ -206,23 +213,31 @@ pub(crate) fn run_restore_drill_with(
 
     let inputs = if is_bundle {
         before_stage();
-        let (_, manifest, manifest_bytes) = restore_bundle_with_manifest(
+        let RestoredBundleOutcome {
+            manifest,
+            manifest_bytes,
+            signature,
+            ..
+        } = restore_bundle_with_manifest(
             BundleRestoreOptions {
                 from,
                 to: &restored_db,
                 manifests_to: Some(&manifests_dir),
                 artifacts_to: Some(&artifacts_dir),
                 repo_to: Some(&repo_dir),
+                verify_key,
             },
             after_stage,
         )?;
-        let total_bundle_bytes = verified_bundle_bytes(&manifest, manifest_bytes);
+        let total_bundle_bytes = verified_bundle_bytes(&manifest, manifest_bytes)
+            .saturating_add(signature.sidecar_bytes());
         RestoredDrillInputs {
             format: RECOVERY_BUNDLE_FORMAT.to_owned(),
             snapshot_bytes: manifest.snapshot.bytes,
             total_bundle_bytes,
             boundary: manifest.boundary.clone(),
             bundle_manifest: Some(manifest.clone()),
+            signature,
             excluded: manifest.excluded,
             unavailable: manifest.unavailable_references,
         }
@@ -235,6 +250,7 @@ pub(crate) fn run_restore_drill_with(
         total_bundle_bytes,
         boundary,
         bundle_manifest,
+        signature,
         excluded,
         unavailable,
     } = inputs;
@@ -248,6 +264,7 @@ pub(crate) fn run_restore_drill_with(
     let (runs, recovery_point, manifests_verified) =
         verify_runs(&store, &boundary, manifests_root, &anchored_runs)?;
 
+    let (verification, authenticity_status) = verification_for(&signature);
     Ok(DrillReport {
         format,
         from: from.display().to_string(),
@@ -263,7 +280,8 @@ pub(crate) fn run_restore_drill_with(
         unavailable_references: unavailable,
         excluded,
         agents_started: false,
-        verification: VerificationNotice::integrity_only(),
+        authenticity_status,
+        verification,
     })
 }
 

@@ -76,6 +76,13 @@ ratatui = { workspace = true }
 # Unicode NFC/NFD path aliases on restore destinations (decision 0141, #431).
 # No registry version moves.
 icu_normalizer = { workspace = true }
+# Direct edges to versions already in Cargo.lock and already linked into
+# brokkr-cli's production graph (via brokkr-bridge -> ureq -> rustls):
+# detached Ed25519 signing, base64 encoding, and key-buffer zeroization
+# for recovery bundles (decision 0145, #1606). No registry version moves.
+ring = { workspace = true }
+base64 = { workspace = true }
+zeroize = { workspace = true }
 
 # Decision 0055's narrow, explicit exception to the no-new-dependencies
 # default: the local transcript reader opens descendants below the

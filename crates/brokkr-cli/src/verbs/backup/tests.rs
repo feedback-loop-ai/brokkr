@@ -120,6 +120,7 @@ fn a_backup_and_restore_keep_what_inspect_reads_and_start_nothing() {
             artifacts_root: None,
             repo: None,
             max_artifact_bytes: None,
+            sign_key: None,
         },
     )
     .unwrap();
@@ -148,6 +149,7 @@ fn a_backup_and_restore_keep_what_inspect_reads_and_start_nothing() {
         manifests_to: None,
         artifacts_to: None,
         repo_to: None,
+        verify_key: None,
     })
     .unwrap();
     // A completed run, a parked one and one still in flight, each read
@@ -221,7 +223,7 @@ mod bundle_tests {
         init_repo_with_format(dir, "repo", "sha1")
     }
 
-    fn write_artifact(root: &Path, bytes: &[u8]) -> String {
+    pub(super) fn write_artifact(root: &Path, bytes: &[u8]) -> String {
         let digest = sha256_bytes(bytes);
         let dir = root.join("artifacts").join("sha256");
         fs::create_dir_all(&dir).unwrap();
@@ -334,6 +336,7 @@ mod bundle_tests {
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -353,15 +356,16 @@ mod bundle_tests {
                 artifacts_root: None,
                 repo: None,
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
-            &mut |src, dst| {
+            &mut |_src, dst| {
                 if dst.file_name().and_then(|n| n.to_str()) == Some(BUNDLE_MANIFEST_FILE) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
                         "simulated power loss before bundle.json",
                     ));
                 }
-                super::super::bundle::publish_noclobber(src, dst)
+                Ok(())
             },
         )
         .unwrap_err();
@@ -416,6 +420,7 @@ mod bundle_tests {
                 artifacts_root: Some(&artifacts),
                 repo: Some(&repo),
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
         )
         .unwrap();
@@ -561,6 +566,7 @@ mod bundle_tests {
                 artifacts_root: Some(&artifacts),
                 repo: None,
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
         )
         .unwrap_err();
@@ -596,6 +602,7 @@ mod bundle_tests {
                 artifacts_root: Some(&artifacts),
                 repo: Some(&repo),
                 max_artifact_bytes: 128,
+                sign_key: None,
             },
         )
         .unwrap();
@@ -640,6 +647,7 @@ mod bundle_tests {
                 artifacts_root: None,
                 repo: None,
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
         )
         .unwrap();
@@ -694,13 +702,14 @@ mod bundle_tests {
                 artifacts_root: None,
                 repo: None,
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
         )
         .unwrap();
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
 
-        let drill = run_restore_drill(&out, None).unwrap();
+        let drill = run_restore_drill(&out, None, None).unwrap();
         assert_eq!(drill.recovery_point.events, manifest.boundary.events);
         assert_eq!(drill.manifests_verified, 1);
         assert!(!drill.agents_started);
@@ -725,6 +734,7 @@ mod bundle_tests {
                         artifacts_root: None,
                         repo: None,
                         max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                        sign_key: None,
                     },
                 )
                 .unwrap();
@@ -756,7 +766,7 @@ mod bundle_tests {
         let dir = tempfile::tempdir().unwrap();
         let (root, incomplete, external) = populate_retention_fixture(dir.path());
 
-        let v2_drill = run_restore_drill(&root.join("b2-old"), None).unwrap();
+        let v2_drill = run_restore_drill(&root.join("b2-old"), None, None).unwrap();
         assert_eq!(v2_drill.format, brokkr_store::backup::JOURNAL_BACKUP_FORMAT);
         assert_eq!(v2_drill.recovery_point.runs, 1);
         assert_eq!(v2_drill.manifests_verified, 0);
@@ -845,6 +855,7 @@ mod bundle_tests {
                 artifacts_root,
                 repo,
                 max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
             },
         )
         .unwrap()
@@ -888,6 +899,7 @@ mod bundle_tests {
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -904,6 +916,7 @@ mod bundle_tests {
         let drill_err = restore_drill(RestoreDrillArgs {
             from: interrupted.clone(),
             work_dir: Some(work.clone()),
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -1018,7 +1031,7 @@ mod bundle_tests {
             .iter()
             .all(|s| s.reason == SkippedReason::IncompleteBackup));
         assert!(restorable.join(SNAPSHOT_FILE).is_file());
-        run_restore_drill(&restorable, None).unwrap();
+        run_restore_drill(&restorable, None, None).unwrap();
     }
 
     #[test]
@@ -1088,7 +1101,7 @@ mod bundle_tests {
             ),
             "expected UndeclaredCitedArtifact, got {err:?}"
         );
-        let drill_err = run_restore_drill(&stripped, None).unwrap_err();
+        let drill_err = run_restore_drill(&stripped, None, None).unwrap_err();
         assert!(
             matches!(
                 drill_err,
@@ -1109,7 +1122,7 @@ mod bundle_tests {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
-        let ok_report = run_restore_drill(&stripped, None).unwrap();
+        let ok_report = run_restore_drill(&stripped, None, None).unwrap();
         assert_eq!(ok_report.artifacts_verified, 0);
         assert_eq!(ok_report.unavailable_references.len(), 1);
     }
@@ -1127,6 +1140,7 @@ mod bundle_tests {
             manifests_to: Some(&shared),
             artifacts_to: Some(&shared),
             repo_to: None,
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -1153,6 +1167,7 @@ mod bundle_tests {
             manifests_to: Some(&link_parent.join("sub")),
             artifacts_to: Some(&real_parent.join("sub")),
             repo_to: None,
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -1169,6 +1184,7 @@ mod bundle_tests {
             manifests_to: Some(&nested_root),
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         })
         .unwrap_err();
         assert!(
@@ -1224,7 +1240,7 @@ mod bundle_tests {
 
         fs::remove_dir_all(&wt).unwrap();
         fs::remove_dir_all(&main_repo).unwrap();
-        let drill = run_restore_drill(&out, None).unwrap();
+        let drill = run_restore_drill(&out, None, None).unwrap();
         assert_eq!(drill.git_anchors_verified, 1);
         assert_eq!(drill.git_refs_verified, 2);
 
@@ -1291,7 +1307,7 @@ mod bundle_tests {
             .find(|r| r.name == "refs/forge/alpha")
             .expect("pinned alpha anchor ref");
         assert_eq!(alpha_ref.oid, anchor_n, "must pin seq N anchor, not N+1");
-        let drill_a = run_restore_drill(&out_a, None).unwrap();
+        let drill_a = run_restore_drill(&out_a, None, None).unwrap();
         assert_eq!(drill_a.git_anchors_verified, 1);
 
         let store_beta_n = Store::open_read_only(&db_beta_n).unwrap();
@@ -1317,7 +1333,7 @@ mod bundle_tests {
                 && u.reference == "refs/forge/beta"
                 && u.reason == UnavailableReason::AheadOfSnapshotBoundary
         }));
-        let drill_b = run_restore_drill(&out_b, None).unwrap();
+        let drill_b = run_restore_drill(&out_b, None, None).unwrap();
         assert_eq!(drill_b.git_anchors_verified, 0);
 
         // Tampered bundle: swap git/objects.bundle from an N+1 bundle into the seq-N bundle.
@@ -1381,6 +1397,7 @@ mod bundle_tests {
             manifests_to: None,
             artifacts_to: None,
             repo_to: Some(&restored_repo),
+            verify_key: None,
         })
         .unwrap();
         assert_eq!(restored.git_refs_restored, 2);
@@ -1395,7 +1412,7 @@ mod bundle_tests {
             .to_owned();
         assert_eq!(kind, "commit");
 
-        let drill = run_restore_drill(&out, None).unwrap();
+        let drill = run_restore_drill(&out, None, None).unwrap();
         assert_eq!(drill.git_anchors_verified, 1);
         assert_eq!(drill.git_refs_verified, 2);
     }
@@ -1403,3 +1420,5 @@ mod bundle_tests {
 
 mod hardening;
 mod residuals;
+mod seal_rollback;
+mod signing;

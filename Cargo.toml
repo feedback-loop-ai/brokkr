@@ -87,6 +87,12 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 # Already in the lockfile through url -> idna; folds Unicode NFC/NFD path
 # aliases when probing normalization-insensitive restore destinations (#431).
 icu_normalizer = { version = "2.0.1", default-features = false, features = ["compiled_data"] }
+# Already in the lockfile and linked into brokkr-cli's production graph via
+# brokkr-bridge -> ureq -> rustls: detached Ed25519 signing, standard base64
+# signature encoding, and zeroization of private key buffers (decision 0145, #1606).
+ring = { version = "0.17.14", default-features = false, features = ["alloc", "dev_urandom_fallback"] }
+base64 = { version = "0.23.1", default-features = false, features = ["alloc", "std"] }
+zeroize = { version = "1.9.0", default-features = false, features = ["alloc"] }
 
 # Debug builds keep file-and-line tables for backtraces and nothing more:
 # full DWARF made every test binary 150-270 MB and each worktree's target

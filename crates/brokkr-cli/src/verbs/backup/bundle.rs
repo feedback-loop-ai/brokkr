@@ -12,8 +12,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::is_sha256_hex;
-
 use brokkr_core::envelope::{EventEnvelope, EventType};
+use brokkr_core::shape::Object;
 use brokkr_store::backup::BackupError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -143,21 +143,99 @@ pub(crate) struct RetentionScope {
     pub(crate) git_included: bool,
 }
 
-/// Explicit distinction between integrity verification and authenticated provenance.
+const INTEGRITY_ONLY_NOTE: &str =
+    "Integrity verification only: SHA-256 digests, SQLite integrity_check, \
+     journal hash chains, pinned manifests, retained artifacts, and bundled Git \
+     objects are verified for internal consistency. This format does not provide \
+     cryptographically authenticated provenance against an adversary who can \
+     rewrite the bundle and its inventory together.";
+
+/// Closed v1 `bundle.json` verification kind: `bundle.json` always carries
+/// `"integrity-only"` so signed and unsigned v1 manifests stay byte-identical
+/// (decisions 0141 and 0145).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum VerificationKind {
+pub(crate) enum ManifestVerificationKind {
     IntegrityOnly,
 }
 
-/// Structured statement carried in bundle manifests and drill reports so no
-/// reader mistakes checksum/chain integrity for signed cryptographic provenance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawManifestVerificationNotice {
+    kind: ManifestVerificationKind,
+    integrity_verified: bool,
+    authenticated_provenance: bool,
+    note: String,
+}
+
+/// Closed v1 `bundle.json` `verification` object. Rejects positional array
+/// encodings (via [`brokkr_core::shape::Object`]), unknown fields (such as
+/// `key_id`), any `kind` other than `"integrity-only"`,
+/// `integrity_verified: false`, `authenticated_provenance: true`, and any
+/// altered `note`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Object<RawManifestVerificationNotice>")]
+pub(crate) struct ManifestVerificationNotice {
+    pub(crate) kind: ManifestVerificationKind,
+    pub(crate) integrity_verified: bool,
+    pub(crate) authenticated_provenance: bool,
+    pub(crate) note: String,
+}
+
+impl TryFrom<Object<RawManifestVerificationNotice>> for ManifestVerificationNotice {
+    type Error = &'static str;
+
+    fn try_from(Object(raw): Object<RawManifestVerificationNotice>) -> Result<Self, Self::Error> {
+        if !raw.integrity_verified {
+            return Err("bundle.json verification.integrity_verified must be true");
+        }
+        if raw.authenticated_provenance {
+            return Err("bundle.json verification.authenticated_provenance must be false");
+        }
+        if raw.note != INTEGRITY_ONLY_NOTE {
+            return Err(
+                "bundle.json verification.note must match the canonical integrity-only notice",
+            );
+        }
+        Ok(Self {
+            kind: raw.kind,
+            integrity_verified: raw.integrity_verified,
+            authenticated_provenance: raw.authenticated_provenance,
+            note: raw.note,
+        })
+    }
+}
+
+impl ManifestVerificationNotice {
+    pub(crate) fn integrity_only() -> Self {
+        Self {
+            kind: ManifestVerificationKind::IntegrityOnly,
+            integrity_verified: true,
+            authenticated_provenance: false,
+            note: INTEGRITY_ONLY_NOTE.into(),
+        }
+    }
+}
+
+/// Explicit distinction between integrity verification and authenticated
+/// provenance in CLI verify-backup, restore, and restore-drill reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum VerificationKind {
+    IntegrityOnly,
+    VerifiedEd25519,
+}
+
+/// Structured statement carried in verify-backup, restore, and drill reports
+/// distinguishing internal consistency checks from cryptographically
+/// authenticated provenance (decisions 0141 and 0145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct VerificationNotice {
     pub(crate) kind: VerificationKind,
     pub(crate) integrity_verified: bool,
     pub(crate) authenticated_provenance: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) key_id: Option<String>,
     pub(crate) note: String,
 }
 
@@ -167,13 +245,60 @@ impl VerificationNotice {
             kind: VerificationKind::IntegrityOnly,
             integrity_verified: true,
             authenticated_provenance: false,
-            note: "Integrity verification only: SHA-256 digests, SQLite integrity_check, \
-                   journal hash chains, pinned manifests, retained artifacts, and bundled Git \
-                   objects are verified for internal consistency. This format does not provide \
-                   cryptographically authenticated provenance against an adversary who can \
-                   rewrite the bundle and its inventory together."
+            key_id: None,
+            note: INTEGRITY_ONLY_NOTE.into(),
+        }
+    }
+
+    pub(crate) fn integrity_only_unverified_signature() -> Self {
+        Self {
+            kind: VerificationKind::IntegrityOnly,
+            integrity_verified: true,
+            authenticated_provenance: false,
+            key_id: None,
+            note: "Integrity verification only: a detached bundle.json.sig sidecar is present, \
+                   but --verify-key was not supplied so provenance was not cryptographically \
+                   authenticated. SHA-256 digests, SQLite integrity_check, journal hash chains, \
+                   pinned manifests, retained artifacts, and bundled Git objects were verified \
+                   for internal consistency only."
                 .into(),
         }
+    }
+
+    pub(crate) fn verified_ed25519(key_id: &str) -> Self {
+        Self {
+            kind: VerificationKind::VerifiedEd25519,
+            integrity_verified: true,
+            authenticated_provenance: true,
+            key_id: Some(key_id.to_owned()),
+            note: format!(
+                "Authenticated provenance verified (ed25519 key {key_id}): detached \
+                 bundle.json.sig signature and all pinned SHA-256 digests, SQLite \
+                 integrity_check, journal hash chains, pinned manifests, retained artifacts, \
+                 and bundled Git objects passed offline verification."
+            ),
+        }
+    }
+}
+
+/// Derive both the structured [`VerificationNotice`] and the explicit human
+/// authenticity status string from an observed [`super::signature::SignatureStatus`].
+pub(crate) fn verification_for(
+    status: &super::signature::SignatureStatus,
+) -> (VerificationNotice, String) {
+    match status {
+        super::signature::SignatureStatus::Verified(sig) => (
+            VerificationNotice::verified_ed25519(&sig.key_id),
+            format!("verified (ed25519 key {})", sig.key_id),
+        ),
+        super::signature::SignatureStatus::UnverifiedPresent { .. } => (
+            VerificationNotice::integrity_only_unverified_signature(),
+            "integrity-only (unverified signature present)".to_owned(),
+        ),
+        super::signature::SignatureStatus::Unsigned => (
+            VerificationNotice::integrity_only(),
+            "integrity-only (unsigned)".to_owned(),
+        ),
     }
 }
 
@@ -224,7 +349,7 @@ pub(crate) struct BundleManifest {
     pub(crate) retention_scope: RetentionScope,
     pub(crate) unavailable_references: Vec<UnavailableReference>,
     pub(crate) excluded: Vec<BundleExclusion>,
-    pub(crate) verification: VerificationNotice,
+    pub(crate) verification: ManifestVerificationNotice,
 }
 
 /// Typed reader for decision 0100's `inventory.json` (both v1 and v2).
@@ -264,6 +389,46 @@ impl JournalExcluded {
             Self::Credentials => BundleExclusion::Credentials,
         }
     }
+}
+
+/// Which rollback operation failed while cleaning up staged seal files after a
+/// seal publication error (decision 0145 R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RollbackStep {
+    UnlinkManifest,
+    UnlinkSignature,
+    SyncDirectory,
+}
+
+impl std::fmt::Display for RollbackStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnlinkManifest => f.write_str("unlink bundle.json"),
+            Self::UnlinkSignature => f.write_str("unlink bundle.json.sig"),
+            Self::SyncDirectory => f.write_str("sync directory"),
+        }
+    }
+}
+
+/// One typed failure recorded while rolling back seal publication.
+#[derive(Debug)]
+pub(crate) struct RollbackFailure {
+    pub(crate) step: RollbackStep,
+    pub(crate) source: std::io::Error,
+}
+
+impl std::fmt::Display for RollbackFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.step, self.source)
+    }
+}
+
+fn format_rollback_failures(failures: &[RollbackFailure]) -> String {
+    failures
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Typed errors for recovery bundle backup, restore, retention, and drill.
@@ -381,6 +546,27 @@ pub(crate) enum BundleError {
     InvalidTimestamp { value: String, detail: String },
     #[error("drill check failed: {detail}")]
     DrillCheckFailed { detail: String },
+    #[error(
+        "refused: seal file '{name}' already exists in '{destination}' (destination changed \
+         concurrently during publication)"
+    )]
+    SealFileExists {
+        destination: PathBuf,
+        name: &'static str,
+    },
+    #[error(
+        "backup publication failed ({cause}) and rollback of staged seal files in \
+         '{destination}' did not complete durably ({failures}); an orphan \
+         bundle.json.sig or bundle.json may remain",
+        failures = format_rollback_failures(failures)
+    )]
+    RollbackFailed {
+        destination: PathBuf,
+        cause: Box<BundleError>,
+        failures: Vec<RollbackFailure>,
+    },
+    #[error(transparent)]
+    Signature(#[from] super::signature::SignatureError),
     #[error(transparent)]
     Backup(#[from] BackupError),
     #[error(transparent)]
