@@ -1,5 +1,5 @@
 //! Decoupled storage-port (`fs:<dir>` / `postgres://`) handlers for `conclude`
-//! and `operator` verbs (`#1455` Slice 2B, decision 0145).
+//! and `operator` verbs (`#1455` Slice 2B, decision 0147).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -202,7 +202,7 @@ pub(super) fn repair(target: &PortTarget, run: &str, reason: &str) -> Result<Exi
 pub(super) fn unsupported(target: &PortTarget, verb: &str) -> Result<ExitCode> {
     bail!(
         "operator '{verb}' is not supported on store backend {} (requires the monolithic SQLite \
-         journal; decision 0145)",
+         journal; decision 0147)",
         target.display_flag()
     )
 }

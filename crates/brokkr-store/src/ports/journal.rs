@@ -135,7 +135,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
     /// Atomically create `run_id` with `manifest` and its initial `run/started`
     /// envelope while fencing against queue claim `lease` (single-transaction
     /// `SELECT ... FOR UPDATE` on PostgreSQL; lease check + atomic creation on
-    /// decoupled stores; decision 0145).
+    /// decoupled stores; decision 0147).
     pub fn start_run_fenced(
         &self,
         run_id: &str,

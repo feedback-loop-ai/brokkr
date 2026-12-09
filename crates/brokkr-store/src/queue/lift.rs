@@ -489,7 +489,7 @@ pub(crate) fn is_lift_handled_conn(
 /// transaction, any `(command_id, run_id)` that already has rows in
 /// `provider_lifts` is skipped wholesale so crash or `ProjectionLag` recovery
 /// never duplicates a grant or re-mints an older command for another site or
-/// later round (decision 0145).
+/// later round (decision 0147).
 pub(crate) fn grant_lifts_conn(
     conn: &Connection,
     grants: &[NewLiftGrant<'_>],

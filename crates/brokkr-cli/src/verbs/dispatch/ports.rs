@@ -1,5 +1,5 @@
 //! Decoupled storage-port (`fs:<dir>` / `postgres://`) dispatch pass, standing
-//! loop, and detached driver spawn (`#1455` Slice 2B, decision 0145).
+//! loop, and detached driver spawn (`#1455` Slice 2B, decision 0147).
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};

@@ -1,4 +1,4 @@
-# 0145 — Slice 2B store ports: real locks, fenced cooldowns, reconciled dispatch, and operator `--store` parity
+# 0147 — Slice 2B store ports: real locks, fenced cooldowns, reconciled dispatch, and operator `--store` parity
 
 Status: proposed
 Date: 2026-12-06

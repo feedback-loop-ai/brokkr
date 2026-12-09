@@ -1,5 +1,5 @@
 //! PostgreSQL queue realm-drift latch and repin persistence (`#1455` Slice 2B,
-//! decision 0068, decision 0145).
+//! decision 0068, decision 0147).
 
 use brokkr_store::ports::now_rfc3339;
 use brokkr_store::{Attribution, EntryId, Latch, QueueRefusal, Seen, StoreError};

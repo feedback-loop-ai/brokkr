@@ -595,7 +595,7 @@ pub enum PortLockOutcome {
 }
 
 /// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]
-/// on co-located backends such as PostgreSQL and SQLite (decision 0145).
+/// on co-located backends such as PostgreSQL and SQLite (decision 0147).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimLease<'a> {
     pub entry: EntryId,
@@ -605,7 +605,7 @@ pub struct ClaimLease<'a> {
 
 /// Counts returned by [`CoordinationStore::apply_cooldowns_counted`] so callers
 /// know both newly inserted rows and exact active held rows without guessing
-/// from request inputs (decision 0106 ruling 2; decision 0145).
+/// from request inputs (decision 0106 ruling 2; decision 0147).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CooldownApply {
     /// Cooldown rows newly inserted by this call.
@@ -732,7 +732,7 @@ pub trait EventLog {
 
     /// Return the local queue claim lease recorded when `run_id` was created
     /// via [`EventLog::create_run_with_events_fenced`], or `None` for direct
-    /// and imported runs (decision 0145).
+    /// and imported runs (decision 0147).
     fn run_claim_lease(&self, _run_id: &str) -> Result<Option<String>, StoreError> {
         Ok(None)
     }
@@ -985,7 +985,7 @@ pub trait CoordinationStore {
     ) -> Result<(), StoreError>;
 
     /// Release `entry`'s standing realm-drift latch by writing its repinned
-    /// `payload` over `seen` (decision 0068; decision 0131 R2; decision 0145).
+    /// `payload` over `seen` (decision 0068; decision 0131 R2; decision 0147).
     fn queue_repin(
         &self,
         entry: EntryId,
@@ -1009,7 +1009,7 @@ pub trait CoordinationStore {
     /// Atomically transfer an unspawned `Claimed` entry's active claim lease
     /// from `expected_lease` to `(worker, generation)` during post-link
     /// reconciliation so the adopting dispatcher can spawn and stamp it
-    /// (decision 0095 ruling 3; decision 0145).
+    /// (decision 0095 ruling 3; decision 0147).
     fn queue_adopt_port(
         &self,
         entry: EntryId,
@@ -1021,7 +1021,7 @@ pub trait CoordinationStore {
 
     /// Record that a driver has been spawned for linked `entry` under
     /// `(worker, generation)` so standing reconciliation never respawns it
-    /// (decision 0095 ruling 3; decision 0145).
+    /// (decision 0095 ruling 3; decision 0147).
     fn queue_spawn_port(
         &self,
         entry: EntryId,

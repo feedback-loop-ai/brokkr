@@ -201,7 +201,7 @@ impl Coordination {
     }
 
     /// Release a latched realm-drift hold on `entry` in this coordination store
-    /// (decision 0131 R2; decision 0145).
+    /// (decision 0131 R2; decision 0147).
     pub(super) fn repin(
         &self,
         entry: EntryId,

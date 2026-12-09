@@ -1,5 +1,5 @@
 //! Backend-agnostic queue dispatch pass over [`DynJournal`] (`#1455` Slice 2B,
-//! decision 0131 R1–R6, decision 0095 R2–R3, decision 0145).
+//! decision 0131 R1–R6, decision 0095 R2–R3, decision 0147).
 //!
 //! Under a real per-store dispatch lock ([`PortDispatcher`]), reconciles any
 //! stranded `launching` entries (adopting runs that carry both the entry and
@@ -94,7 +94,7 @@ impl<'a> PortPassRequest<'a> {
 /// entry.0` and `queue_entry.claim == expected_claim.0` AND whose local
 /// [`EventLog::run_claim_lease`] provenance matches `expected_lease` (preventing
 /// runs imported from unrelated queues from hijacking local stranded entries;
-/// decision 0145).
+/// decision 0147).
 fn find_run_carrying_entry(
     journal: &DynJournal,
     entry: EntryId,

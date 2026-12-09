@@ -1,5 +1,5 @@
 //! Composition root opening owned [`DynJournal`] handles for `fs:<dir>` and
-//! `postgres://` targets (`#1455` Slice 2B, decision 0131 R5–R6, decision 0145).
+//! `postgres://` targets (`#1455` Slice 2B, decision 0131 R5–R6, decision 0147).
 //!
 //! `brokkr-cli` remains the sole crate naming `brokkr-store-pg`; `brokkr-runtime`
 //! sees only `DynJournal`.

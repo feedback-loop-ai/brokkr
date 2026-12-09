@@ -578,7 +578,7 @@ fn shown(store: &Store, entry: EntryId) -> Result<Shown, AdmissionError> {
 }
 
 /// Release a latched realm-drift hold over any [`brokkr_store::ports::CoordinationStore`]
-/// (`fs:<dir>`, `postgres://`, or SQLite ports; decision 0131 R2; decision 0145).
+/// (`fs:<dir>`, `postgres://`, or SQLite ports; decision 0131 R2; decision 0147).
 pub fn release_in_coordination(
     coord: &dyn brokkr_store::ports::CoordinationStore,
     entry: EntryId,

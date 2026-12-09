@@ -1,6 +1,6 @@
 //! Writer-tagged, version-prefixed pending-cooldown markers and per-store
 //! advisory lock coordination for decoupled SQLite coordination stores
-//! (decision 0145; `#1455` Slice 2B).
+//! (decision 0147; `#1455` Slice 2B).
 
 use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};

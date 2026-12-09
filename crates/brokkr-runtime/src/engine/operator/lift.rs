@@ -290,7 +290,7 @@ struct AcceptedLift {
 }
 
 /// Plan lift grants and their exact wait/round scope for a port-backed
-/// [`DynJournal`] run (decision 0106 ruling 3; decision 0145).
+/// [`DynJournal`] run (decision 0106 ruling 3; decision 0147).
 pub(super) fn plan_grants_in_journal(
     journal: &DynJournal,
     run_id: &str,
@@ -525,7 +525,7 @@ fn accepted_lifts_after(
 /// for accepted `lift` commands committed to `events` (and any newly appended
 /// suffix loaded via `Journal::load_after`) after the active wait's terminal
 /// event (covers crash or `ProjectionLag` between event-log commit and
-/// `grant_lifts`, including live waits on decoupled `fs:` stores; decision 0145).
+/// `grant_lifts`, including live waits on decoupled `fs:` stores; decision 0147).
 pub(in crate::engine) fn sync_port_lifts(
     journal: &DynJournal,
     run_id: &str,

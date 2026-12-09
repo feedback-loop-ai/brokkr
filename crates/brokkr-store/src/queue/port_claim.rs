@@ -392,7 +392,7 @@ pub(crate) enum LinkedStep<'a> {
 }
 
 /// Transfer a linked, unspawned claim or record its driver spawn. Both
-/// steps require the latest dispatch holder (decisions 0095 and 0145).
+/// steps require the latest dispatch holder (decisions 0095 and 0147).
 pub(crate) fn advance_linked_port_claim(
     conn: &Connection,
     entry: EntryId,
