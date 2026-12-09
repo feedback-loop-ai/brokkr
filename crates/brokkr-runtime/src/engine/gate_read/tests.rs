@@ -678,7 +678,12 @@ fn observe_stubbed_git(
     };
     observe_git_diff_with(
         Some(prior_head),
-        worktree_state(&run_git, true, |_| WorktreeState::Clean),
+        worktree_state(
+            &run_git,
+            |_| run_git(&["check-ignore"]),
+            true,
+            |_| WorktreeState::Clean,
+        ),
         run_git,
         |args| git_stdout(&run_git, args),
     )
@@ -728,17 +733,62 @@ fn observe_git_diff_with_covers_all_fail_closed_and_status_branches() {
 
 #[test]
 fn classify_status_ls_files_and_diff_patch_fail_closed_branches() {
-    for raw in [
-        b"bad\0".as_slice(),
-        b"\xff\0".as_slice(),
-        b"sub/.forge/x\0".as_slice(),
-    ] {
-        assert_eq!(classify_untracked_z(raw, true), WorktreeState::Dirty);
-    }
+    let index = b"H 100644 x 0\t.gitignore\0H 100644 x 0\tsrc/a.rs\0".as_slice();
+    let unasked = |_: &[u8]| -> Option<Output> { panic!("no entry needs check-ignore") };
+    let forge = b".forge/\0.forge\0".as_slice();
     assert_eq!(
-        classify_untracked_z(b".forge\0.forge/results/e1.json\0", true),
+        untracked_state(forge, index, true, unasked),
         WorktreeState::Clean
     );
+    let asked = |stdin: &[u8]| {
+        assert_eq!(stdin, b":(top).forge/\0:(top).forge\0");
+        ok_out(b".gitignore\x001\x00.forge/\x00:(top).forge/\0\0\0\0:(top).forge\0")
+    };
+    assert_eq!(
+        untracked_state(forge, index, false, asked),
+        WorktreeState::Dirty
+    );
+    let mut exit_one = fail_out(1).unwrap();
+    exit_one.stdout = b".gitignore\x001\x00target/\x00:(top)target/\0".to_vec();
+    let mut fatal = exit_one.clone();
+    fatal.status = fail_out(128).unwrap().status;
+    for (reply, state) in [
+        (
+            ok_out(b".gitignore\x001\x00target/\x00p\0"),
+            WorktreeState::Clean,
+        ),
+        (Some(exit_one), WorktreeState::Clean),
+        (
+            ok_out(b".gitignore\x003\x00!keep.log\x00p\0"),
+            WorktreeState::Dirty,
+        ),
+        (
+            ok_out(b"sub/.gitignore\x001\x00*\x00p\0"),
+            WorktreeState::Dirty,
+        ),
+        (
+            ok_out(b".git/info/exclude\x001\x00*\x00p\0"),
+            WorktreeState::Dirty,
+        ),
+        (ok_out(b".gitignore\x001\0"), WorktreeState::Unreadable),
+        (
+            ok_out(b".gitignore\x001\x00t\x00p\x00more\0"),
+            WorktreeState::Unreadable,
+        ),
+        (
+            ok_out(b".gitignore\x001\x00t\x00p"),
+            WorktreeState::Unreadable,
+        ),
+        (Some(fatal), WorktreeState::Unreadable),
+        (None, WorktreeState::Unreadable),
+    ] {
+        let check = |_: &[u8]| reply.clone();
+        assert_eq!(
+            untracked_state(b"p\0", index, true, check),
+            state,
+            "{reply:?}"
+        );
+    }
     for raw in [
         b"h src/assumed.rs\0".as_slice(),
         b"S src/skipped.rs\0".as_slice(),
@@ -1294,6 +1344,49 @@ fn untracked_file_hidden_only_by_info_exclude_still_forces_full() {
             worktree_dirty: true,
         }
     );
+}
+
+/// Decision 0109 ruling 9, the untracked rule: only a tracked ignore rule
+/// hides an untracked path, and never by a negation.
+#[test]
+fn an_untracked_gitignore_hides_nothing_and_a_tracked_rule_admits() {
+    let (_dir, repo, _) = init_repo_on_main();
+    std::fs::write(
+        repo.join(".gitignore"),
+        "target/\n*.log\n!keep.log\nlib/.gitignore\n",
+    )
+    .unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-qm", "tracked ignore rules"]);
+    std::fs::create_dir_all(repo.join("target/debug")).unwrap();
+    std::fs::write(repo.join("target/debug/out"), "build").unwrap();
+    std::fs::write(repo.join("target/.gitignore"), "!*\n").unwrap();
+    std::fs::write(repo.join("x.log"), "log").unwrap();
+    assert!(is_worktree_clean(&repo, false));
+    let hidden: [&[(&str, &str)]; 4] = [
+        &[("src/.gitignore", "*\n"), ("src/new.rs", "fn rogue() {}\n")],
+        &[
+            ("fresh/.gitignore", "*\n"),
+            ("fresh/new.rs", "fn rogue() {}\n"),
+        ],
+        &[("keep.log", "kept")],
+        &[
+            ("lib/.gitignore", "new.rs\n"),
+            ("lib/new.rs", "fn rogue() {}\n"),
+        ],
+    ];
+    for files in hidden {
+        for (path, text) in files {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        assert!(!is_worktree_clean(&repo, false), "{files:?}");
+        for (path, _) in files {
+            std::fs::remove_file(repo.join(path)).unwrap();
+        }
+    }
+    assert!(is_worktree_clean(&repo, false));
 }
 
 #[test]

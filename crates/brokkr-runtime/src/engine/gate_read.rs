@@ -11,6 +11,7 @@
 //! materializes complete, request-scoped patch summaries under
 //! `<run_local>/gate-reads/` without following symlinks.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -30,7 +31,8 @@ mod patch_file;
 use super::input::{spelled, RunPath, Unspelled};
 
 use crate::snapshot::{
-    apply_git_hardening, git_in_worktree, refuse_active_content_filters, verify_repository,
+    apply_git_hardening, git_in_worktree, refuse_active_content_filters, run_with_stdin,
+    verify_repository,
 };
 
 /// Fail-closed dispatch refusal when a journaled delta `gate_read` plan no
@@ -281,10 +283,28 @@ fn observe_worktree(repo: &Path, safe_directory: bool, allow_forge: bool) -> Wor
         return WorktreeState::Unreadable;
     }
     let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
-    worktree_state(&run_git, allow_forge, |gitlinks| {
+    let check_ignore = |stdin: &[u8]| {
+        let mut cmd = git_cmd(repo, safe_directory);
+        cmd.args(CHECK_IGNORE_ARGS);
+        run_with_stdin(cmd, stdin).ok()
+    };
+    worktree_state(&run_git, check_ignore, allow_forge, |gitlinks| {
         observe_submodules(repo, safe_directory, &run_git, gitlinks)
     })
 }
+
+/// `check-ignore` naming, for each `-z` path on stdin, the rule that decides
+/// it, a path no rule matches included (`-n`), with user configuration's
+/// exclude file switched off.
+const CHECK_IGNORE_ARGS: [&str; 7] = [
+    "-c",
+    "core.excludesFile=/dev/null",
+    "check-ignore",
+    "-v",
+    "-n",
+    "-z",
+    "--stdin",
+];
 
 /// Inspect populated submodules individually so each one's filter preflight
 /// runs before Git inspects that worktree.
@@ -418,11 +438,15 @@ enum WorktreeState {
     Unreadable,
 }
 
-/// Use status for tracked edits and only per-directory `.gitignore` files
-/// for untracked paths. Git's standard excludes also trust `.git/info/exclude`
-/// and user configuration, neither of which can hide files from a gate read.
+/// Use status for tracked edits, then admit an untracked path only under a
+/// tracked ignore rule (decision 0109 ruling 9, the untracked rule). Every
+/// untracked entry is listed with no ignore rule applied (`--directory`
+/// collapses a wholly untracked directory to one entry), and `check-ignore`
+/// names the rule that ignores each, so an untracked `.gitignore`, the
+/// repository's `info/exclude` and user configuration hide nothing.
 fn worktree_state(
     run_git: &impl Fn(&[&str]) -> Option<Output>,
+    check_ignore: impl FnOnce(&[u8]) -> Option<Output>,
     allow_forge: bool,
     submodules: impl FnOnce(Vec<&[u8]>) -> WorktreeState,
 ) -> WorktreeState {
@@ -443,23 +467,6 @@ fn worktree_state(
     if !status.is_empty() {
         return WorktreeState::Dirty;
     }
-    let Some(untracked) = git_stdout(
-        run_git,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-per-directory=.gitignore",
-            "--full-name",
-            "--",
-            ":/",
-        ],
-    ) else {
-        return WorktreeState::Unreadable;
-    };
-    if classify_untracked_z(&untracked, allow_forge) != WorktreeState::Clean {
-        return WorktreeState::Dirty;
-    }
     let Some(index) = git_stdout(
         run_git,
         &["ls-files", "-v", "--stage", "-z", "--full-name", "--", ":/"],
@@ -468,6 +475,25 @@ fn worktree_state(
     };
     if classify_ls_files_v_z(&index) != WorktreeState::Clean {
         return WorktreeState::Dirty;
+    }
+    let Some(untracked) = git_stdout(
+        run_git,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--directory",
+            "--no-empty-directory",
+            "--full-name",
+            "--",
+            ":/",
+        ],
+    ) else {
+        return WorktreeState::Unreadable;
+    };
+    let state = untracked_state(&untracked, &index, allow_forge, check_ignore);
+    if state != WorktreeState::Clean {
+        return state;
     }
     submodules(gitlink_paths(&index).collect())
 }
@@ -480,19 +506,68 @@ fn gitlink_paths(index: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-fn classify_untracked_z(stdout: &[u8], allow_forge: bool) -> WorktreeState {
-    for record in stdout.split(|&byte| byte == 0) {
-        if record.is_empty() {
+/// Clean when every untracked entry, the engine's own top-level `.forge`
+/// aside where `allow_forge`, is ignored by a tracked rule. Each entry goes to
+/// `check-ignore` as a top-relative `:(top)` pathspec.
+fn untracked_state(
+    untracked: &[u8],
+    index: &[u8],
+    allow_forge: bool,
+    check_ignore: impl FnOnce(&[u8]) -> Option<Output>,
+) -> WorktreeState {
+    let mut stdin = Vec::new();
+    let mut entries = 0;
+    for entry in untracked.split(|&byte| byte == 0) {
+        if entry.is_empty()
+            || (allow_forge && (entry == b".forge" || entry.starts_with(b".forge/")))
+        {
             continue;
         }
-        let Ok(path) = std::str::from_utf8(record) else {
-            return WorktreeState::Dirty;
+        stdin.extend_from_slice(b":(top)");
+        stdin.extend_from_slice(entry);
+        stdin.push(0);
+        entries += 1;
+    }
+    if entries == 0 {
+        return WorktreeState::Clean;
+    }
+    let Some(out) = check_ignore(&stdin) else {
+        return WorktreeState::Unreadable;
+    };
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return WorktreeState::Unreadable;
+    }
+    let tracked = index
+        .split(|&byte| byte == 0)
+        .filter_map(|record| Some(&record[record.iter().position(|&b| b == b'\t')? + 1..]))
+        .collect();
+    classify_ignore_records(&out.stdout, entries, &tracked)
+}
+
+/// Each `-z` record is `source, line, pattern, path`, one per entry in order.
+/// An entry is admitted only when its source is a tracked path and its pattern
+/// is not a negation: a path matching `!keep.log` prints its record yet is not
+/// ignored, and a path no rule matches prints an empty source.
+fn classify_ignore_records(
+    stdout: &[u8],
+    entries: usize,
+    tracked: &BTreeSet<&[u8]>,
+) -> WorktreeState {
+    let mut fields = stdout.split(|&byte| byte == 0);
+    for _ in 0..entries {
+        let (Some(source), Some(_), Some(pattern), Some(_)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return WorktreeState::Unreadable;
         };
-        if !allow_forge || (path != ".forge" && !path.starts_with(".forge/")) {
+        if pattern.starts_with(b"!") || !tracked.contains(source) {
             return WorktreeState::Dirty;
         }
     }
-    WorktreeState::Clean
+    match (fields.next(), fields.next()) {
+        (Some([]), None) => WorktreeState::Clean,
+        _ => WorktreeState::Unreadable,
+    }
 }
 
 fn classify_ls_files_v_z(stdout: &[u8]) -> WorktreeState {

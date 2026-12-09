@@ -752,7 +752,7 @@ fn git_stdout(cmd: Command, step: &'static str) -> Result<Vec<u8>, SnapshotError
     checked_stdout(git_output(cmd, step)?, step)
 }
 
-fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
+pub(crate) fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
