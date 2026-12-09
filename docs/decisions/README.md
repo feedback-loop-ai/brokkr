@@ -244,7 +244,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0143](0143-extend-seat-record-and-dialect-reader-windows-to-0-19.md) | Extend seat-record v1–v7 and dialect v1–v2 reader windows through 0.19 | Under decision 0082 ruling 3: extends the `Reader until` window from `0.17` to `0.19` for `contracts/seat-record.v1.schema.json` through `seat-record.v7.schema.json` and `contracts/dialect.v1.schema.json` and `dialect.v2.schema.json`, preserving readability of older journals across `v0.18.0` and `v0.19.x` without changing any frozen contract bytes. | accepted | built |
 | [0144](0144-broker-surveys-stream-the-bootstrap-digest.md) | Broker surveys stream the bootstrap digest and optimize SHA-256 in dev builds | For #1297, stream every bootstrap byte through SHA-256 and optimize the existing `sha2` crate in the dev profile so two surveys have room within the shared startup deadline. | proposed | built |
 | [0145](0145-detached-ed25519-recovery-bundle-signing.md) | Detached Ed25519 signing and offline verification for recovery bundles | For #1606, amending decision 0141: adds opt-in detached Ed25519 signing (`--sign-key`, writing `bundle.json.sig` with `brokkr.recovery-bundle-signature.v1` over domain-separated `bundle.json` bytes) and offline verification (`--verify-key` on `restore`, `restore-drill`, and `verify-backup`) with decision 0012 private-key hygiene (`0600` mode check on opened fd, symlink refusal, zeroized key buffers), multi-key PEM keyring support, inode-guarded noclobber publication, and explicit `authenticity_status` reporting while keeping unsigned bundles 100% byte-identical. | proposed | built |
-| [0145](0145-boxed-private-git-promotion-and-recovery.md) | Boxed private Git promotion and recovery | Implements 0138 ruling 7 with containing-checkout validation, exclusive branch and index checks at promotion, and recovery after rollback or unproven settlement. | proposed | built |
+| [0148](0148-boxed-private-git-promotion-and-recovery.md) | Boxed private Git promotion and recovery | Implements 0138 ruling 7 with containing-checkout validation, exclusive branch and index checks at promotion, and recovery after rollback or unproven settlement. | proposed | built |
 
 ## Numbers without a decision
 
@@ -252,6 +252,8 @@ cell; the row keeps the decision's own status and `Built` state.
 |---|---|
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
+| 0146 | Claimed by the open #1609 work for "Host-side domain-allowlist and credential-injecting egress proxy", which has not landed on this branch. This row goes when #1609 lands. |
+| 0147 | Claimed by the open #1455 Slice 2B work for "Slice 2B store ports: real locks, fenced cooldowns, reconciled dispatch, and operator `--store` parity", which has not landed on this branch. This story's decision was numbered 0148 past both; this row goes when that work lands. |
 
 ## How a decision is made
 
