@@ -3,7 +3,8 @@
 //!
 //! The shared repository is never writable while a seat runs. What the seat
 //! gets is a private common directory containing only its own branch ref (and,
-//! when scoped to a run, that run's `refs/forge/*` anchors), an `objects`
+//! when scoped to a run, that run's `refs/forge/*` anchors), read copies of
+//! the default branch and its remote-tracking refs, an `objects`
 //! directory whose `info/alternates` names the real object store read-only,
 //! empty reflogs, and (for workspace-boxed seats) a private copy of its own
 //! `worktrees/<name>/` directory.
@@ -18,7 +19,8 @@ use super::fs_ops::{
     check_removable_dir, clear_dir_at, copy_file_nofollow, copy_loose_ref_checked,
     copy_rel_tree_checked, copy_tree_checked, read_optional_file_nofollow,
     read_private_detached_head, read_private_ref, read_private_worktree_index, reclaim_store_dir,
-    safe_remove_dir, valid_oid, verify_and_open_dir, verify_private_objects_dir,
+    rel_dir_names_checked, safe_remove_dir, valid_oid, verify_and_open_dir,
+    verify_private_objects_dir,
 };
 use super::git::{git, git_with_env, run_git};
 use super::scope::{same_path, worktree_name, GitScope};
@@ -563,12 +565,40 @@ pub(super) fn is_run_anchor_ref(refname: &str, run_id: &str) -> bool {
             .is_some_and(|rest| !rest.is_empty())
 }
 
-/// Whether `refname` should be staged into the private common directory:
-/// ONLY this worktree's own checked-out branch and this run's scoped anchors.
-/// Sibling branches are NEVER copied into the private store.
-fn is_staged_ref(refname: &str, owned_branch: Option<&str>, run_id: Option<&str>) -> bool {
-    owned_branch.is_some_and(|branch| refname == branch)
-        || run_id.is_some_and(|id| is_run_anchor_ref(refname, id))
+/// The refs a private common directory is staged with: this worktree's own
+/// checked-out branch, this run's scoped anchors, and read copies of the
+/// repository's default branch and its remote-tracking refs, so a seat can
+/// name its base (`git log main..HEAD`, `git merge-base HEAD origin/main`).
+/// Promotion moves only the owned branch and the anchors, so whatever the
+/// seat does to a default copy is discarded with the store. Sibling branches
+/// are NEVER copied into the private store.
+struct StagedRefs<'a> {
+    owned_branch: Option<&'a str>,
+    run_id: Option<&'a str>,
+    /// The default branch's short name: the branch the shared `HEAD`, the
+    /// main checkout's, names.
+    default_branch: Option<String>,
+}
+
+impl StagedRefs<'_> {
+    /// Whether `refname` is staged into the private common directory.
+    fn holds(&self, refname: &str) -> bool {
+        self.owned_branch.is_some_and(|branch| refname == branch)
+            || self.run_id.is_some_and(|id| is_run_anchor_ref(refname, id))
+            || self.is_default(refname)
+    }
+
+    /// Whether `refname` is the default branch or one remote's copy of it.
+    fn is_default(&self, refname: &str) -> bool {
+        let Some(name) = self.default_branch.as_deref() else {
+            return false;
+        };
+        refname.strip_prefix("refs/heads/") == Some(name)
+            || refname
+                .strip_prefix("refs/remotes/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(_, rest)| rest == name)
+    }
 }
 
 /// List every ref under `refs/forge/<run_id>` and `refs/forge/keep/<run_id>/`.
@@ -811,9 +841,10 @@ fn bare_repository(program: &str, common_dir: &Path) -> bool {
 
 /// Write the private common directory and the three read-only control files.
 ///
-/// Only this worktree's own branch ref and this run's scoped anchors are
-/// copied (both loose refs and filtered `packed-refs`), so sibling branch
-/// names and tips are never exposed in the private store. `HEAD`, `config`,
+/// Only the [`StagedRefs`] are copied (both loose refs and filtered
+/// `packed-refs`): this worktree's own branch, this run's scoped anchors and
+/// the default branch's read copies, so sibling branch names and tips are
+/// never exposed in the private store. `HEAD`, `config`,
 /// `info`, and `shallow` are copied through symlink-refusing helpers so a
 /// symlink under `common/info` cannot exfiltrate an external file into the
 /// writable private store.
@@ -836,12 +867,17 @@ fn stage_files(
     std::fs::create_dir_all(store.join("refs/heads")).map_err(staging_failed)?;
     std::fs::create_dir_all(store.join("refs/tags")).map_err(staging_failed)?;
     std::fs::write(store.join("objects/info/alternates"), &alternates).map_err(staging_failed)?;
-    let owned_branch = match owned_head {
-        OwnedHead::Branch { reference, .. } => Some(reference.as_str()),
-        OwnedHead::Detached { .. } => None,
+    let staged = StagedRefs {
+        owned_branch: match owned_head {
+            OwnedHead::Branch { reference, .. } => Some(reference.as_str()),
+            OwnedHead::Detached { .. } => None,
+        },
+        run_id,
+        default_branch: head_branch(&scope.common_dir)
+            .and_then(|branch| branch.strip_prefix("refs/heads/").map(str::to_string)),
     };
-    stage_scoped_refs(&scope.common_dir, store, owned_branch, run_id)?;
-    stage_filtered_packed_refs(&scope.common_dir, store, owned_branch, run_id)?;
+    stage_scoped_refs(&scope.common_dir, store, &staged)?;
+    stage_filtered_packed_refs(&scope.common_dir, store, &staged)?;
     for name in ["HEAD", "config", "shallow"] {
         copy_tree_checked(&scope.common_dir.join(name), &store.join(name))?;
     }
@@ -859,18 +895,27 @@ fn stage_files(
     Ok(())
 }
 
-/// Copy ONLY this worktree's own loose branch ref and this run's scoped
-/// `refs/forge/<run_id>` + `refs/forge/keep/<run_id>/*` anchors.
+/// Copy ONLY the `staged` loose refs: this worktree's own branch, the
+/// default branch copies, and this run's scoped `refs/forge/<run_id>` +
+/// `refs/forge/keep/<run_id>/*` anchors.
 fn stage_scoped_refs(
     common_dir: &Path,
     store: &Path,
-    owned_branch: Option<&str>,
-    run_id: Option<&str>,
+    staged: &StagedRefs<'_>,
 ) -> Result<(), StoreError> {
-    if let Some(branch) = owned_branch {
+    if let Some(branch) = staged.owned_branch {
         copy_loose_ref_checked(common_dir, store, branch)?;
     }
-    if let Some(id) = run_id {
+    if let Some(name) = staged.default_branch.as_deref() {
+        copy_loose_ref_checked(common_dir, store, &format!("refs/heads/{name}"))?;
+        for remote in rel_dir_names_checked(common_dir, Path::new("refs/remotes"))? {
+            // A remote whose name is no UTF-8 is spelled lossily, which
+            // names no file, so its copy is not staged.
+            let reference = format!("refs/remotes/{}/{name}", remote.to_string_lossy());
+            copy_loose_ref_checked(common_dir, store, &reference)?;
+        }
+    }
+    if let Some(id) = staged.run_id {
         copy_loose_ref_checked(common_dir, store, &format!("refs/forge/{id}"))?;
         let keep_rel = format!("refs/forge/keep/{id}");
         copy_rel_tree_checked(
@@ -883,14 +928,13 @@ fn stage_scoped_refs(
     Ok(())
 }
 
-/// Copy `packed-refs` filtered to ONLY header comments, this worktree's own
-/// branch, and this run's scoped anchors (plus peeled `^` lines for kept
-/// refs). Refuses if `packed-refs` is a symlink.
+/// Copy `packed-refs` filtered to ONLY header comments and the `staged`
+/// refs (plus peeled `^` lines for kept refs). Refuses if `packed-refs` is a
+/// symlink.
 fn stage_filtered_packed_refs(
     common_dir: &Path,
     store: &Path,
-    owned_branch: Option<&str>,
-    run_id: Option<&str>,
+    staged: &StagedRefs<'_>,
 ) -> Result<(), StoreError> {
     let src = common_dir.join("packed-refs");
     let Some(bytes) = read_optional_file_nofollow(&src)? else {
@@ -910,7 +954,7 @@ fn stage_filtered_packed_refs(
                 out.push('\n');
             }
         } else if let Some((_, refname)) = line.split_once(' ') {
-            keep_peeled = is_staged_ref(refname, owned_branch, run_id);
+            keep_peeled = staged.holds(refname);
             if keep_peeled {
                 out.push_str(line);
                 out.push('\n');

@@ -437,7 +437,10 @@ impl Engine {
         deadline: Instant,
     ) -> Result<bool, EngineError> {
         match self.admitted_in((home, root), [attempt, site], target, selection, deadline) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                self.restage_effect_tree();
+                Ok(true)
+            }
             Err(refusal) => self.refuse_admission(effect, attempt, refusal),
         }
     }

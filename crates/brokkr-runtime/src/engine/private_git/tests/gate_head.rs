@@ -1,7 +1,8 @@
 //! A gate's private `HEAD` check where it cannot judge, where it judges a
 //! move, and where the journal will not take what it found; an admission
-//! refusal the journal will not take; and an indeterminate panel whose
-//! promotion was also refused.
+//! refusal the journal will not take; a span armed before admission staged
+//! the private store; and an indeterminate panel whose promotion was also
+//! refused.
 
 use brokkr_core::EventType::{EffectIndeterminate, EffectStarted, EffectSucceeded};
 use brokkr_store::StoreError as JournalError;
@@ -171,6 +172,34 @@ fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
     let events = eng.store.load(&eng.run_id).unwrap();
     assert!(events.iter().any(|e| e.event_type == EffectStarted));
     assert!(eng.private_git.is_none());
+}
+
+/// A gate span armed before admission staged the private store reads the
+/// host index at its start. Admission re-reads that tree from the private
+/// index, so an entry the host staged, which the private index starts
+/// without, is no changed tree at the span's end.
+#[test]
+fn a_host_staged_entry_is_no_changed_tree_for_a_span_armed_before_admission() {
+    let fx = LinkedFixture::new();
+    let host = Host::new();
+    let _coord = Coordinated::at(host.home());
+    std::fs::write(fx.wt_a.join("staged.txt"), "host\n").unwrap();
+    git_ok(&fx.wt_a, &["add", "staged.txt"]);
+    let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("staged.db"), "staged");
+    eng.begin_effect_span(true, true, false);
+    assert!(eng.private_git.is_none());
+
+    assert!(admit_fixture_work(
+        &mut eng,
+        ["e-staged", "a-staged", "work"]
+    ));
+
+    assert!(eng.private_git.is_some());
+    assert_eq!(
+        eng.check_gate_span(crate::engine::heads::Span::Effect, "e-staged"),
+        None
+    );
+    assert_eq!(eng.checked_head_of("e-staged"), Some(fx.base_oid.as_str()));
 }
 
 #[test]

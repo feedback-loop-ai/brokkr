@@ -116,14 +116,14 @@ pub(super) fn reclaim_store_dir(
         // A name gone since the listing is not kept, and its removal is a
         // no-op.
         let kind = entry_type_at(dir_fd.as_fd(), &name).map_err(reclaim_failed)?;
-        let kept = kind.is_some_and(|kind| kind != FileType::Symlink)
-            && KEPT_IN_STORE.contains(&name.to_string_lossy().as_ref());
+        let kept =
+            kind.is_some_and(is_plain) && KEPT_IN_STORE.contains(&name.to_string_lossy().as_ref());
         if !kept {
             remove_entry_at(dir_fd.as_fd(), &name).map_err(reclaim_failed)?;
         }
     }
-    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("objects")).map_err(reclaim_failed)?;
-    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("refs")).map_err(reclaim_failed)?;
+    strip_special_subdir(dir_fd.as_fd(), OsStr::new("objects")).map_err(reclaim_failed)?;
+    strip_special_subdir(dir_fd.as_fd(), OsStr::new("refs")).map_err(reclaim_failed)?;
     reauthor_store_files(dir_fd.as_fd(), common_dir, alternates, head_contents)
 }
 
@@ -314,7 +314,26 @@ fn unlink_ignore_noent(
     }
 }
 
-fn strip_symlinks_subdir(dir_fd: BorrowedFd<'_>, subdir: &OsStr) -> std::io::Result<()> {
+/// Whether a reclaimed store keeps an entry of `kind`: only a regular file or
+/// a directory. A symlink could lead a trusted read out of the store, and a
+/// FIFO, socket or device the box planted would block or mislead the trusted
+/// `git` that reads the store next: a FIFO loose ref or `packed-refs` hangs
+/// promotion's `git rev-parse`, which has no deadline, under the writer lease.
+fn is_plain(kind: FileType) -> bool {
+    match kind {
+        FileType::RegularFile | FileType::Directory => true,
+        FileType::Symlink
+        | FileType::Fifo
+        | FileType::Socket
+        | FileType::CharacterDevice
+        | FileType::BlockDevice
+        | FileType::Unknown => false,
+    }
+}
+
+/// Remove every entry under `subdir` a reclaimed store does not keep
+/// ([`is_plain`]), descending into each directory.
+fn strip_special_subdir(dir_fd: BorrowedFd<'_>, subdir: &OsStr) -> std::io::Result<()> {
     let root_fd = match open_dir_widen(dir_fd, subdir) {
         Ok(fd) => fd,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
@@ -323,12 +342,12 @@ fn strip_symlinks_subdir(dir_fd: BorrowedFd<'_>, subdir: &OsStr) -> std::io::Res
     let mut pending = vec![root_fd];
     while let Some(cur) = pending.pop() {
         for name in read_dir_names(cur.as_fd())? {
-            match entry_type_at(cur.as_fd(), &name)? {
-                Some(FileType::Symlink) => {
-                    unlink_ignore_noent(cur.as_fd(), &name, AtFlags::empty())?;
-                }
-                Some(FileType::Directory) => pending.push(open_dir_widen(cur.as_fd(), &name)?),
-                _ => {}
+            // A name gone since the listing is neither walked nor removed.
+            let kind = entry_type_at(cur.as_fd(), &name)?;
+            if kind == Some(FileType::Directory) {
+                pending.push(open_dir_widen(cur.as_fd(), &name)?);
+            } else if kind.is_some_and(|kind| !is_plain(kind)) {
+                unlink_ignore_noent(cur.as_fd(), &name, AtFlags::empty())?;
             }
         }
     }
@@ -532,13 +551,30 @@ pub(super) fn copy_rel_tree_checked(
     to: &Path,
     skip_top_names: &[&str],
 ) -> Result<(), StoreError> {
-    let Some(root_fd) = open_source_dir(root_dir)? else {
-        return Ok(());
-    };
-    let Some(dir_fd) = open_rel_dir_nofollow(root_fd.as_fd(), root_dir, rel)? else {
+    let Some(dir_fd) = open_rel_source_dir(root_dir, rel)? else {
         return Ok(());
     };
     copy_dir_fd_checked(dir_fd.as_fd(), &root_dir.join(rel), to, skip_top_names)
+}
+
+/// The entry names of `rel` under `root_dir`, opened on the same `O_NOFOLLOW`
+/// descriptors [`copy_rel_tree_checked`] copies through: none when it is
+/// absent or no directory, and a symlink on the way refuses.
+pub(super) fn rel_dir_names_checked(
+    root_dir: &Path,
+    rel: &Path,
+) -> Result<Vec<OsString>, StoreError> {
+    let Some(dir_fd) = open_rel_source_dir(root_dir, rel)? else {
+        return Ok(Vec::new());
+    };
+    read_dir_names(dir_fd.as_fd()).map_err(staging_failed)
+}
+
+fn open_rel_source_dir(root_dir: &Path, rel: &Path) -> Result<Option<OwnedFd>, StoreError> {
+    let Some(root_fd) = open_source_dir(root_dir)? else {
+        return Ok(None);
+    };
+    open_rel_dir_nofollow(root_fd.as_fd(), root_dir, rel)
 }
 
 /// Copy one name out of the shared git directory into the private one, file

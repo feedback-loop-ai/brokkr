@@ -263,6 +263,26 @@ impl Engine {
         GateStart { head, tree }
     }
 
+    /// Re-read the armed effect span's start tree once admission has staged
+    /// a private store, so both ends of the span read the private index.
+    /// The span is armed before admission, from the host index, whose staged
+    /// entries and assume-unchanged or skip-worktree flags the private index
+    /// starts without; the end reads the private index, and the two would
+    /// disagree on a tree no seat touched. The start head is kept: a private
+    /// `HEAD` that differs from it is the end check's moved head.
+    pub(super) fn restage_effect_tree(&mut self) {
+        if self.private_git.is_none() {
+            return;
+        }
+        let Some(head) = self.spans.effect.gate.as_ref().and_then(|g| g.head.clone()) else {
+            return;
+        };
+        let tree = self.current_tree(&head);
+        if let Some(gate) = self.spans.effect.gate.as_mut() {
+            gate.tree = tree;
+        }
+    }
+
     fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
