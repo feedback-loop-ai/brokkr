@@ -671,6 +671,7 @@ fn observe_git_diff_with_covers_all_fail_closed_and_status_branches() {
         ("-v", None),
         ("-v", fail_out(1)),
         ("--numstat", fail_out(1)),
+        ("--raw", fail_out(1)),
     ] {
         assert_eq!(
             observe_stubbed_git(head_a, head_b, &[(arg, reply)]),
@@ -820,7 +821,17 @@ fn submodule_gitlink_visible_under_ignore_submodules_all_and_triggers_delta_touc
         GitDiffObservation::Delta {
             current_head: head_b.clone(),
             changed_files: vec!["contracts/dependency".into()],
-            patch: PatchObservation::Complete,
+            patch: PatchObservation::IncompleteBinary,
+        }
+    );
+    let events = env_with_prior_verdict("review", &head_a);
+    assert_eq!(
+        plan_for_request(&repo, false, &events, "review", &delta_policy()),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaIncomplete,
+            since_head: Some(head_a.clone()),
+            current_head: Some(head_b.clone()),
+            worktree_dirty: false,
         }
     );
 
@@ -829,7 +840,6 @@ fn submodule_gitlink_visible_under_ignore_submodules_all_and_triggers_delta_touc
         "delta_touches": ["contracts/**"]
     }))
     .unwrap();
-    let events = env_with_prior_verdict("review", &head_a);
     assert_eq!(
         plan_for_request(&repo, false, &events, "review", &policy),
         GateReadPlan::Full {
@@ -1361,6 +1371,21 @@ fn numstat_refuses_empty_paths_and_detects_binary_on_either_side() {
         Some((vec!["a".into(), "b".into()], true))
     );
     assert!(!is_git_binary_notice("Binary files without a suffix"));
+}
+
+#[test]
+fn raw_listing_flags_a_gitlink_on_either_side_and_refuses_malformed_records() {
+    let raw = |bytes: &'static [u8]| diff_has_gitlink(&|_| ok_out(bytes), "a", "b");
+    assert_eq!(raw(b""), Some(false));
+    assert_eq!(raw(b":100644 100644 x y M\0:160000 x\0"), Some(false));
+    assert_eq!(raw(b":100644 100644 x y M\0src/a.rs\0"), Some(false));
+    assert_eq!(raw(b":000000 160000 x y A\0dep\0"), Some(true));
+    assert_eq!(raw(b":160000 000000 x y D\0dep\0"), Some(true));
+    assert_eq!(raw(b"100644 100644 x y M\0src/a.rs\0"), None);
+    assert_eq!(raw(b":100644\0src/a.rs\0"), None);
+    assert_eq!(raw(b":100644 100644 x y M\0"), None);
+    assert_eq!(raw(b":100644 100644 x y M\0\0"), None);
+    assert_eq!(diff_has_gitlink(&|_| fail_out(1), "a", "b"), None);
 }
 
 #[test]

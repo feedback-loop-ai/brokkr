@@ -1319,6 +1319,38 @@ fn assume_unchanged_and_submodule_gitlink_enforced_end_to_end() {
     assert_full_read(&visits_sub[1], "delta_touches");
 }
 
+/// Completeness rule 4 of decision 0109 ruling 9: a gitlink that no protected
+/// glob names still reads whole, because no patch carries a submodule's text.
+#[test]
+fn gitlink_change_outside_delta_touches_forces_full_delta_incomplete_end_to_end() {
+    let sub_dir = canonical_tempdir();
+    let sub = sub_dir.path();
+    git(sub, &["init", "-q"]);
+    let (sub1, sub2) = submodule_heads(sub);
+    let visits = run_two_visit_gate_read(
+        |repo| {
+            std::fs::create_dir_all(repo.join("vendor/dependency")).unwrap();
+            git(
+                repo,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{sub1},vendor/dependency"),
+                ],
+            );
+            git(repo, &["commit", "-q", "-m", "pin vendored submodule"]);
+        },
+        None,
+        &format!(
+            r#"    quiet_git("update-index", "--cacheinfo", "160000,{sub2},vendor/dependency")
+    quiet_git("commit", "-q", "-m", "bump vendored submodule")"#
+        ),
+    );
+    assert_eq!(visits.len(), 2);
+    assert_full_read(&visits[1], "delta_incomplete");
+}
+
 #[test]
 fn dispatch_refuses_dirty_worktree_and_symlink_patch_path_on_resume() {
     // (a) Dirtying the worktree between effect/requested and resume fails closed with WorktreeDirty.

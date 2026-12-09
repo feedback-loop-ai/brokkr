@@ -343,12 +343,15 @@ fn observe_git_diff_with(
     else {
         return GitDiffObservation::Unreadable;
     };
+    let Some(has_gitlink) = diff_has_gitlink(&run_git, since_head, &current_head) else {
+        return GitDiffObservation::Unreadable;
+    };
     let Some(patch) = observe_patch(
         &read_patch,
         since_head,
         &current_head,
         &changed_files,
-        has_binary,
+        has_binary || has_gitlink,
     ) else {
         return GitDiffObservation::Unreadable;
     };
@@ -359,14 +362,16 @@ fn observe_git_diff_with(
     }
 }
 
+/// `incomplete` holds when the set has a binary entry or a gitlink, neither
+/// of which a text patch can carry.
 fn observe_patch(
     read_patch: &impl Fn(&[&str]) -> Option<Vec<u8>>,
     since_head: &str,
     current_head: &str,
     changed_files: &[String],
-    has_binary: bool,
+    incomplete: bool,
 ) -> Option<PatchObservation> {
-    if has_binary {
+    if incomplete {
         return Some(PatchObservation::IncompleteBinary);
     }
     if changed_files.is_empty() {
@@ -514,26 +519,7 @@ fn diff_numstat(
     a: &str,
     b: &str,
 ) -> Option<(Vec<String>, bool)> {
-    let stdout = git_stdout(
-        run_git,
-        &[
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "diff.ignoreSubmodules=none",
-            "--literal-pathspecs",
-            "diff",
-            "--ignore-submodules=none",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--numstat",
-            "-z",
-            a,
-            b,
-            "--",
-        ],
-    )?;
+    let stdout = git_stdout(run_git, &diff_listing_args("--numstat", a, b))?;
     let mut paths = Vec::new();
     let mut has_binary = false;
     for entry in stdout.split(|&byte| byte == 0) {
@@ -556,6 +542,56 @@ fn diff_numstat(
     paths.sort();
     paths.dedup();
     Some((paths, has_binary))
+}
+
+/// The commit-to-commit listing in `format`, under the same hardening as the
+/// patch: no renames, no attribute or submodule configuration that hides an
+/// entry, and paths as literal bytes.
+fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 15] {
+    [
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.ignoreSubmodules=none",
+        "--literal-pathspecs",
+        "diff",
+        "--ignore-submodules=none",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        format,
+        "-z",
+        a,
+        b,
+        "--",
+    ]
+}
+
+/// Whether any entry of the set has the gitlink mode `160000` on either side
+/// (decision 0109 ruling 9, completeness rule 4): a submodule pointer is a
+/// commit id in another repository, and no patch carries its text. Each `-z`
+/// raw record is its `:<old mode> <new mode> ...` header then one path;
+/// anything else is unreadable.
+fn diff_has_gitlink(
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    a: &str,
+    b: &str,
+) -> Option<bool> {
+    let stdout = git_stdout(run_git, &diff_listing_args("--raw", a, b))?;
+    let mut records = stdout.split(|&byte| byte == 0);
+    let mut gitlink = false;
+    while let Some(header) = records.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let mut modes = header.strip_prefix(b":")?.splitn(3, |&byte| byte == b' ');
+        let (Some(old), Some(new)) = (modes.next(), modes.next()) else {
+            return None;
+        };
+        records.next().filter(|path| !path.is_empty())?;
+        gitlink |= old == b"160000" || new == b"160000";
+    }
+    Some(gitlink)
 }
 
 fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 17] {
