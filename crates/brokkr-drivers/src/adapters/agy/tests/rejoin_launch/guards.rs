@@ -129,7 +129,7 @@ fn r2_unconfirmed_rejoin_stops_on_any_non_confirming_first_line() {
         assert_unconfirmed_rejoin_stream(&raw, label);
     }
 
-    let mut cold_fold = AgyFold::new(FLASH, &[]);
+    let mut cold_fold = AgyFold::new(FLASH, &[], &[]);
     let mut cold_hold = LaunchHold::new(
         "agy",
         LaunchPlan::cold(Vec::new(), "agy-conversation", None),
@@ -309,7 +309,7 @@ fn r5_rejoin_fails_on_malformed_result_usage_or_num_turns() {
     let bad_turns = r#"{"event":"result","result":{"status":"SUCCESS","response":"OK","usage":{"input_tokens":10,"output_tokens":2},"num_turns":"two"}}"#;
 
     for (label, bad_result) in [("bad-usage", bad_usage), ("bad-num-turns", bad_turns)] {
-        let mut fold = AgyFold::new(FLASH, &[]);
+        let mut fold = AgyFold::new(FLASH, &[], &[]);
         let mut hold = rejoin_hold(UUID_A);
         let mut meta = Map::new();
         for line in [init.as_str(), step, bad_result] {
@@ -386,7 +386,7 @@ fn r8_owned_target_rejects_unknown_member() {
 }
 
 fn assert_fold_unread(hold_init: fn() -> LaunchHold, lines: &[&str], expected: Event, label: &str) {
-    let mut fold = AgyFold::new(FLASH, &[]);
+    let mut fold = AgyFold::new(FLASH, &[], &[]);
     let mut hold = hold_init();
     let mut meta = Map::new();
     for line in lines {
@@ -664,7 +664,7 @@ fn fold_lines(
     mut hold: LaunchHold,
     lines: &[&str],
 ) -> (Verdict, Map<String, Value>, LaunchHold, bool, bool, usize) {
-    let mut fold = AgyFold::new(FLASH, &[]);
+    let mut fold = AgyFold::new(FLASH, &[], &[]);
     let mut meta = Map::new();
     let mut turns = 0usize;
     for line in lines {
@@ -844,7 +844,7 @@ fn v2_explicit_null_matches_absence_for_admitted_optional_members() {
         assert!(!so_null, "{mode} error null not signed out");
     }
 
-    let mut fold = AgyFold::new(FLASH, &[]);
+    let mut fold = AgyFold::new(FLASH, &[], &[]);
     let mut hold = rejoin_hold_a();
     let mut meta = Map::new();
     let null_id =
@@ -1018,7 +1018,7 @@ fn v2_wrong_type_string_members_fail_unread() {
             Event::Init,
             &format!("cold-init-model-{slabel}"),
         );
-        let mut fold = AgyFold::new(FLASH, &[]);
+        let mut fold = AgyFold::new(FLASH, &[], &[]);
         let mut hold = rejoin_hold_a();
         let mut meta = Map::new();
         assert!(

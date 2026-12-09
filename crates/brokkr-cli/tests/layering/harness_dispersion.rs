@@ -249,7 +249,12 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-runtime/src/engine/capability_calls.rs",
-        &["Format::Claude", "Format::Codex", "Format::Dsh"],
+        &[
+            "Format::Agy",
+            "Format::Claude",
+            "Format::Codex",
+            "Format::Dsh",
+        ],
     ),
     (
         "crates/brokkr-runtime/src/engine/input.rs",

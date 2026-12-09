@@ -142,7 +142,7 @@ fn concluded_after(
     std::fs::write(&result, "{\"result\":\"complete\"}").unwrap();
     let fed = exits(dir);
     before(fed.child());
-    let (mut fold, mut record, mut hold) = (AgyFold::new(FLASH, &[]), Map::new(), cold_hold());
+    let (mut fold, mut record, mut hold) = (AgyFold::new(FLASH, &[], &[]), Map::new(), cold_hold());
     let turn = turn_read(
         fed,
         reader,
@@ -369,7 +369,7 @@ fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
 /// in turn and then the verdict of an exit of 0: the live path every
 /// `model_unconfirmed` and `model_substituted` refusal is built on.
 fn refused_after(pin: &str, bindings: &[secret::BoundSecret], rows: &[&str]) -> PreSessionRefusal {
-    let mut fold = AgyFold::new(pin, bindings);
+    let mut fold = AgyFold::new(pin, &[], bindings);
     let mut hold = cold_hold();
     for row in rows {
         if let Line::Stopped(refused) =

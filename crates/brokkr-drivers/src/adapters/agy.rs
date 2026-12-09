@@ -365,6 +365,7 @@ pub(crate) struct Prepared {
     declared: bool,
     declared_root: bool,
     isolated_resumes: bool,
+    admitted: Vec<&'static str>,
     pub(crate) launch: Launch,
     workdir: String,
 }
@@ -415,7 +416,8 @@ fn prepared_with(
     let launch = launch(bin, &isolated.argv, hands)?;
     let workdir = home::resolved(workdir)?;
     let web_search = gate::web_search(controls)?;
-    let hooks = gate::hooks(brokkr, hands, web_search)?;
+    let admitted = gate::listed(hands, web_search);
+    let hooks = gate::hooks(brokkr, &admitted)?;
     let written = Written {
         mcp: &served.document,
         hooks: &hooks,
@@ -434,6 +436,7 @@ fn prepared_with(
         declared,
         declared_root,
         isolated_resumes,
+        admitted,
         launch,
         workdir,
     })
@@ -484,7 +487,7 @@ fn invoke_with(
     let mut lease = planned.lock;
     let command = planned.plan.command.clone();
     let mut hold = LaunchHold::new("agy", planned.plan);
-    let mut fold = AgyFold::new(&prepared.launch.pin, bindings);
+    let mut fold = AgyFold::new(&prepared.launch.pin, &prepared.admitted, bindings);
     // Workspace admission is the last check before spawn, after restore.
     home::unconfigured(&prepared.workdir)?;
     let fed = spawn_fed_in(&command, &line, (&prepared.workdir, &owned), bindings)?;

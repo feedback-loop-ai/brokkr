@@ -61,6 +61,20 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"
         calls: &[("item_1", "web_search", "web_[secret:W]ch")],
         secret: "sear",
     },
+    Harness {
+        kind: "agy",
+        script: r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n'   '{"event":"init","conversation_id":"748dd25c-0bb4-4139-8382-5ca1f2c1991c","init":{"model":"gemini-4-hydrogen-low"}}'   '{"event":"step_update","step_update":{"conversation_id":"748dd25c-0bb4-4139-8382-5ca1f2c1991c","step_index":1,"state":"DONE","step_type":"agent_response"}}'   '{"event":"step_update","step_update":{"conversation_id":"748dd25c-0bb4-4139-8382-5ca1f2c1991c","step_index":2,"state":"DONE","step_type":"tool","tool_name":"search_web","tool_info":{"name":"search_web","parameters":{"query":"q"}}}}'   '{"event":"result","result":{"status":"SUCCESS","response":"OK","num_turns":1}}'
+"#,
+        format: Format::Agy,
+        calls: &[(
+            "748dd25c-0bb4-4139-8382-5ca1f2c1991c:2",
+            "search_web",
+            "[secret:W]ch_web",
+        )],
+        secret: "sear",
+    },
 ];
 
 /// Re-enter this libtest as the production driver, piping its start and
@@ -84,11 +98,23 @@ fn driver_calls(harness: &Harness, bound: bool) -> Vec<Value> {
     command
         .args(["--exact", filter, "--nocapture", "--quiet"])
         .env(SERVING, harness.kind);
-    for bin in ["BROKKR_CLAUDE_BIN", "BROKKR_CODEX_BIN", "BROKKR_DSH_BIN"] {
+    let home_dir = dir.path().join("home");
+    let work_dir = dir.path().join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let agy_login = home_dir.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(agy_login.parent().unwrap()).unwrap();
+    std::fs::write(&agy_login, "test-login").unwrap();
+    std::fs::set_permissions(&agy_login, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for bin in [
+        "BROKKR_AGY_BIN",
+        "BROKKR_CLAUDE_BIN",
+        "BROKKR_CODEX_BIN",
+        "BROKKR_DSH_BIN",
+    ] {
         command.env(bin, &path);
     }
     for home in ["HOME", "CODEX_HOME", "DSH_HOME"] {
-        command.env(home, dir.path());
+        command.env(home, &home_dir);
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -105,7 +131,7 @@ fn driver_calls(harness: &Harness, bound: bool) -> Vec<Value> {
             seat: "work".into(),
             probe: None,
             input: json!({
-                "workdir":dir.path(), "result_path":dir.path().join("result.json"),
+                "workdir":work_dir, "result_path":dir.path().join("result.json"),
                 "allowed_results":["complete"], "feature":"f", "phase":"work",
                 "role_path":"/dev/null", "secrets":names, "secrets_file":store,
             }),
@@ -215,7 +241,11 @@ fn assert_calls(harness: &Harness, rows: &[Value], bound: bool) {
 fn bound_native_tool_name_fails_closed() {
     if let Ok(kind) = std::env::var(SERVING) {
         let kind = AdapterKind::parse(&kind).unwrap();
-        adapters::serve(kind, Vec::new(), || Ok(())).unwrap();
+        let extra = match kind {
+            AdapterKind::Agy => vec!["--model".into(), "gemini-4-hydrogen-low".into()],
+            _ => Vec::new(),
+        };
+        adapters::serve(kind, extra, || Ok(())).unwrap();
         std::process::exit(0);
     }
     for harness in HARNESSES {

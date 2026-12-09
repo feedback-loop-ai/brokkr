@@ -121,7 +121,11 @@ fn cold_hold() -> LaunchHold {
 }
 
 fn read(stdout: impl AsRef<[u8]>, pin: &str) -> Read {
-    let mut fold = AgyFold::new(pin, &[]);
+    read_admitted(stdout, pin, &[])
+}
+
+fn read_admitted(stdout: impl AsRef<[u8]>, pin: &str, admitted: &'static [&'static str]) -> Read {
+    let mut fold = AgyFold::new(pin, admitted, &[]);
     let mut hold = cold_hold();
     let (mut rows, mut record, mut stopped) = (Vec::new(), Map::new(), None);
     for line in stdout.as_ref().split(|byte| *byte == b'\n') {
@@ -144,6 +148,23 @@ fn read(stdout: impl AsRef<[u8]>, pin: &str) -> Read {
 /// The one turn row a recorded answer's model response folds to.
 pub(in crate::adapters) fn turn_row(turn: u64, pin: &str) -> Value {
     json!({"step": "seat-turn", "turn": turn, "model": pin, "effort": "not reported"})
+}
+
+/// One tool call `seat-turn` row emitted by `AgyFold`.
+pub(in crate::adapters) fn tool_row(turn: u64, pin: &str, tool: &str, call: Option<&str>) -> Value {
+    let shown: String = tool.chars().take(80).collect();
+    json!({
+        "step": "seat-turn",
+        "turn": turn,
+        "model": pin,
+        "effort": "not reported",
+        "tool": shown,
+        "observation": {
+            "format": "agy",
+            "call": call,
+            "tool": {"kind": "named", "name": tool},
+        }
+    })
 }
 
 /// The answer a fold's verdict accepted.
@@ -189,19 +210,53 @@ fn the_tool_less_stdin_and_named_model_turns_answer_ready_on_their_pins() {
 }
 
 /// The tools turn and the gate's own turn answer; the gate's refused
-/// command and refused search were tool errors the turn went on past.
+/// command and refused search were tool errors the turn went on past, and each
+/// native tool call that ran (or failed after the gate admitted it) emits one
+/// `seat-turn` row carrying its observation while unadmitted `ERROR` calls emit
+/// none.
 #[test]
 fn the_tools_and_gate_turns_answer_past_the_calls_the_gate_refused() {
-    let answers = [
-        (TOOLS_TURN, 2, "DONE\n"),
-        (GATE_PRIOR, 5, "(1) REFUSED\n(2) OK\n(3) OK\n(4) REFUSED\n"),
+    const TOOLS_CID: &str = "4f62502a-1e76-4994-877a-142a255e0faf";
+    const GATE_CID: &str = "453e8c2f-4f6d-42b2-ac8b-846f866264c5";
+    const NATIVE_GATE: &[&str] = &[
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_command",
+        "manage_task",
     ];
-    for (stdout, turns, answered) in answers {
-        let read = read(stdout, FLASH);
-        assert_eq!(answer(read.fold.verdict(0, false)), answered);
-        let rows: Vec<Value> = (1..=turns).map(|turn| turn_row(turn, FLASH)).collect();
-        assert_eq!(read.rows, rows);
-    }
+    let tools = read_admitted(TOOLS_TURN, FLASH, NATIVE_GATE);
+    assert_eq!(answer(tools.fold.verdict(0, false)), "DONE\n");
+    assert_eq!(
+        tools.rows,
+        [
+            turn_row(1, FLASH),
+            tool_row(1, FLASH, "write_file", Some(&format!("{TOOLS_CID}:2"))),
+            tool_row(1, FLASH, "run_command", Some(&format!("{TOOLS_CID}:3"))),
+            turn_row(2, FLASH),
+        ]
+    );
+    let gated = read_admitted(GATE_PRIOR, FLASH, NATIVE_GATE);
+    assert_eq!(
+        answer(gated.fold.verdict(0, false)),
+        "(1) REFUSED\n(2) OK\n(3) OK\n(4) REFUSED\n"
+    );
+    // `run_command` is admitted by the level-1 gate so its failed attempt at
+    // step 2 is observed; `search_web` is unadmitted so its denied ERROR at
+    // step 9 emits no row.
+    assert_eq!(
+        gated.rows,
+        [
+            turn_row(1, FLASH),
+            tool_row(1, FLASH, "run_command", Some(&format!("{GATE_CID}:2"))),
+            turn_row(2, FLASH),
+            tool_row(2, FLASH, "run_command", Some(&format!("{GATE_CID}:4"))),
+            turn_row(3, FLASH),
+            tool_row(3, FLASH, "write_file", Some(&format!("{GATE_CID}:7"))),
+            turn_row(4, FLASH),
+            turn_row(5, FLASH),
+        ]
+    );
     for refused in ["run_command", "search_web"] {
         let step =
             format!("\"state\":\"ERROR\",\"step_type\":\"tool\",\"tool_name\":\"{refused}\"");
