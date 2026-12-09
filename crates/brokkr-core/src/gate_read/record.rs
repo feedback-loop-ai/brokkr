@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use super::GateReadRecord;
 use crate::findings::{Finding, FindingKey};
 
 /// The taken read mode for a single gate visit.
@@ -63,14 +64,6 @@ impl fmt::Display for WholeReadTrigger {
     }
 }
 
-gate_read_provenance! {
-    /// Optional additive `gate_read` payload field on `effect/requested`
-    /// (`contracts/gate-read.v1.schema.json`, `event_schema: 1`).
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(try_from = "RawGateReadRecord", into = "RawGateReadRecord")]
-    GateReadRecord, FindingKey
-}
-
 /// Why a journaled `gate_read` record failed typed validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GateReadRecordError {
@@ -97,9 +90,11 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// The wire form [`GateReadRecord`] reads and writes through, validated
+/// once by its `TryFrom`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawGateReadRecord {
+pub(super) struct RawGateReadRecord {
     mode: GateReadMode,
     #[serde(
         default,

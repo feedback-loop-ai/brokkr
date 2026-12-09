@@ -43,8 +43,7 @@ mod record;
 pub use glob::{DeltaGlob, GlobError};
 use record::present;
 pub use record::{
-    is_commit_id, GateReadInput, GateReadMode, GateReadRecord, GateReadRecordError,
-    WholeReadTrigger,
+    is_commit_id, GateReadInput, GateReadMode, GateReadRecordError, WholeReadTrigger,
 };
 
 /// Maximum number of changed paths serialized into a `gate_read` journal
@@ -232,6 +231,18 @@ gate_read_provenance! {
     /// Deterministic read plan for a gate visit computed by [`plan_gate_read`].
     #[derive(Debug, Clone, PartialEq, Eq)]
     GateReadPlan, Finding
+}
+
+gate_read_provenance! {
+    /// Optional additive `gate_read` payload field on `effect/requested`
+    /// (`contracts/gate-read.v1.schema.json`, `event_schema: 1`), validated
+    /// through its wire form, which the `record` module owns.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(
+        try_from = "record::RawGateReadRecord",
+        into = "record::RawGateReadRecord"
+    )]
+    GateReadRecord, FindingKey
 }
 
 impl GateReadPlan {
