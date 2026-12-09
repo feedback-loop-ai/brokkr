@@ -51,6 +51,14 @@ fn tool_step_wire_enforces_k1_and_treats_unmeasured_call_id_sides_as_none() {
             r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":123}}"#.to_string(),
         ),
         (
+            "tool-name-null",
+            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":null}}"#.to_string(),
+        ),
+        (
+            "tool-name-bool",
+            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":true}}"#.to_string(),
+        ),
+        (
             "cid-dup",
             format!(
                 r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","conversation_id":"{cid}","step_index":2,"tool_name":"search_web"}}}}"#
@@ -151,6 +159,29 @@ fn tool_info_of_any_shape_and_cold_usage_leave_step_readable() {
             &clean_error,
         ),
     ];
+    let assert_same_step = |got: &Step, want: &Step, label: &str| {
+        assert!(got.step_type == want.step_type, "{label} step_type");
+        assert!(got.state == want.state, "{label} state");
+        assert_eq!(got.tool_name, want.tool_name, "{label} tool_name");
+        assert_eq!(got.conversation_id, want.conversation_id, "{label} cid");
+        assert_eq!(got.step_index, want.step_index, "{label} step_index");
+        assert_eq!(
+            (
+                got.usage.input_tokens,
+                got.usage.output_tokens,
+                got.usage.thinking_tokens,
+                got.usage.cache_read_tokens,
+            ),
+            (
+                want.usage.input_tokens,
+                want.usage.output_tokens,
+                want.usage.thinking_tokens,
+                want.usage.cache_read_tokens,
+            ),
+            "{label} usage"
+        );
+    };
+
     for rejoined in [false, true] {
         for (label, text, baseline_text) in &tool_info_cases {
             let Some(Row::Step(want)) = Event::StepUpdate.typed(baseline_text, rejoined) else {
@@ -159,17 +190,27 @@ fn tool_info_of_any_shape_and_cold_usage_leave_step_readable() {
             let Some(Row::Step(got)) = Event::StepUpdate.typed(text, rejoined) else {
                 panic!("{label} rejoined={rejoined}: expected Step");
             };
-            assert!(got.step_type == want.step_type, "{label} step_type");
-            assert!(got.state == want.state, "{label} state");
-            assert_eq!(got.tool_name, want.tool_name, "{label} tool_name");
-            assert_eq!(got.conversation_id, want.conversation_id, "{label} cid");
-            assert_eq!(got.step_index, want.step_index, "{label} step_index");
+            assert_same_step(&got, &want, label);
         }
     }
 
     let dup_usage = format!(
         r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","usage":{{}},"usage":{{}}}}}}"#
     );
-    assert!(Event::StepUpdate.typed(&dup_usage, false).is_some());
+    let Some(Row::Step(want_cold)) = Event::StepUpdate.typed(&clean_done, false) else {
+        panic!("clean_done cold: expected Step");
+    };
+    let Some(Row::Step(got_cold)) = Event::StepUpdate.typed(&dup_usage, false) else {
+        panic!("dup_usage cold: expected Step");
+    };
+    assert_same_step(&got_cold, &want_cold, "dup-usage-cold");
     assert!(Event::StepUpdate.typed(&dup_usage, true).is_none());
+
+    let absent_tool_name = r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","step_index":2}}"#;
+    for rejoined in [false, true] {
+        let Some(Row::Step(step)) = Event::StepUpdate.typed(absent_tool_name, rejoined) else {
+            panic!("absent tool_name rejoined={rejoined}: expected Step");
+        };
+        assert_eq!(step.tool_name, None, "absent tool_name rejoined={rejoined}");
+    }
 }

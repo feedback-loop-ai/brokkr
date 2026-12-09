@@ -1460,7 +1460,8 @@ call reached the hook, and its entry in `web-turns.log` or `web25-turns.log`.
   as in `l2c-19` and `l2c-22`) only under a held `web-search` capability (when
   unheld, as `web25-01-off-search` records, it is refused and yields no
   checkpoint). For a tool step the reader reads `step_type`, `state`,
-  `tool_name` (strict string), `conversation_id` and `step_index`, and does not
+  `tool_name` (strict string when present), `conversation_id`, `step_index`,
+  and on a confirmed rejoin `usage` (not read on a cold turn), and does not
   read `tool_info`; its search query and tool arguments are not journaled, by
   the seat record's rule. MCP calls through `call_mcp_tool` are not observed by
   this reader because agy carries the server and tool names only in

@@ -888,17 +888,19 @@ when a seat's capability plan holds `web-search` and admits `search_web`,
 the driver appends `search_web` to the gate's list (both unboxed and
 boxed), with the same `deny_unless_prior_grant` answer and no `--settings`
 rule; any other tool name a plan tries to admit is refused before anything
-is written to the engine's HOME. A native tool call is journaled as a seat-turn row only once its step reads a
-terminal state (`DONE`, or `ERROR` after the gate admitted it; a call left at
-`ACTIVE`, as `l2-14-kill-group` records, yields no row, and an unadmitted
-`ERROR` yields none), and a `search_web` call is stamped with its tool,
-capability, dialect and call id only under a held `web-search` capability (an
-unheld call, as `web25-01-off-search` records, is refused and yields no
-checkpoint). For a tool step the reader reads `step_type`, `state`,
-`tool_name` (strict string), `conversation_id` and `step_index`, and does not
-read `tool_info`; its search query and tool arguments are not journaled, by
-the seat record's rule, and MCP calls through `call_mcp_tool` are not
-observed by this reader. Native `web-fetch` cannot be switched on,
+is written to the engine's HOME. A native tool call is journaled as a
+seat-turn row only once its step reads a terminal state (`DONE`, or `ERROR`
+after the gate admitted it; a call left at `ACTIVE`, as `l2-14-kill-group`
+records, yields no row, and an unadmitted `ERROR` yields none), and a
+`search_web` call is stamped with its tool, capability, dialect and call id
+only under a held `web-search` capability (an unheld call, as
+`web25-01-off-search` records, is refused and yields no checkpoint). For a
+tool step the reader reads `step_type`, `state`, `tool_name` (strict string
+when present), `conversation_id`, `step_index`, and on a confirmed rejoin
+`usage` (not read on a cold turn), and does not read `tool_info`; its search
+query and tool arguments are not journaled, by the seat record's rule, and
+MCP calls through `call_mcp_tool` are not observed by this reader. Native
+`web-fetch` cannot be switched on,
 because Antigravity CLI 1.5.14 and 1.5.25 give the model no URL-fetching
 tool in print mode (and any unlisted tool call is denied by name). A model
 that holds both search and a shell may still fetch a URL with the shell,

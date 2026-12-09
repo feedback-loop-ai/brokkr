@@ -205,9 +205,10 @@ impl<'a> AgyFold<'a> {
         self.worked
     }
 
-    /// Whether stdout observed a model turn or typed `result` row (including
-    /// refusal/error results), used to absorb prompt `BrokenPipe` uniformly
-    /// with every other stdin-fed model harness (decision 0133 ruling 4).
+    /// Whether stdout observed a `seat-turn` row (an answer or a tool call) or
+    /// a typed `result` row (including refusal/error results), used to absorb
+    /// prompt `BrokenPipe` uniformly with every other stdin-fed model harness
+    /// (decision 0133 ruling 4).
     pub(super) fn observed_outcome(&self) -> bool {
         self.worked() || self.status.is_some()
     }
