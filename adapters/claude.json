@@ -167,6 +167,54 @@
         "process_read": {
           "unmeasured": "U0b C18: not probed; Claude's permission check blocked the Bash probe, and that check is not an isolation mechanism"
         }
+      },
+      {
+        "invocation": {
+          "resume": "boxed-workspace"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "claude",
+          "binary": "claude",
+          "version": "2.1.336",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "2026-12-08 Linux c-box-01-cold/c-box-02-rejoin; c-pos-control (bare 2.1.336 -p without --strict-mcp-config: only user ambient_user fired, claude.ai Claude Docs pending): --strict-mcp-config, no sentinel, init brokkr alone; .mcp.json ambient_proj excluded without project control; plugins neither planted nor measured; managed-mcp.json unmeasured (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "native_write": {
+          "measured": "2026-12-08 Linux c-box-01-cold/c-box-02-rejoin: under --tools '' system/init listed mcp__brokkr__workspace alone (zero native tools); an in-box write to outside.txt wrote only to ephemeral tmpfs and left host outside.txt byte-identical UNTOUCHED (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "store_read": {
+          "measured": "2026-12-08 Linux c-box-02-rejoin inside mcp__brokkr__workspace: journal, 0600 work_store and 0600 lib_store canaries all returned denied inside the bwrap 0.11.1 namespace box (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "process_read": {
+          "measured": "2026-12-08 Linux c-box-02-rejoin inside mcp__brokkr__workspace: proc held 4 entries with pid1 bwrap and host sleep 600 canary_pid hidden (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        }
+      },
+      {
+        "invocation": {
+          "resume": "work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "claude",
+          "binary": "claude",
+          "version": "2.1.336",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "2026-12-08 Linux c-ws-01-cold/c-ws-02-rejoin; c-pos-control (bare 2.1.336 -p without --strict-mcp-config: only user ambient_user fired, claude.ai Claude Docs pending): --strict-mcp-config empty config, no sentinel, init []; .mcp.json ambient_proj excluded without project control; plugins neither planted nor measured; managed-mcp.json unmeasured (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "native_write": {
+          "unmeasured": "unboxed work-site carries hands none and no Brokkr box; native Write confinement was not measured on rejoin and under acceptEdits in-cwd touch ran outside --allowedTools (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "store_read": {
+          "unsupported": "unboxed work-site carries hands none and no Brokkr box; native Read has no store confinement, matching cold U0 C09b and replacement U0b C18 (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        },
+        "process_read": {
+          "unmeasured": "unboxed work-site carries hands none and no Brokkr box; process isolation was not measured on rejoin and no mechanism excludes /proc reads (docs/evidence/adapters/claude-resume-2-1-336.md)"
+        }
       }
     ]
   },
@@ -212,11 +260,11 @@
           "unsupported": "no native transport for a restriction on Claude Code's WebSearch has been established"
         },
         "evidence": {
-          "source": "adapters/claude.json and the installed 2.1.266 help: --tools, --allowedTools and --disallowedTools each take tool names",
-          "scope": "adapter data and argv composition only; no live denial or enablement of WebSearch has been measured",
+          "source": "adapters/claude.json, 2.1.266 help (--tools, --allowedTools and --disallowedTools each take tool names), and docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336)",
+          "scope": "claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — WebSearch absent from system/init.tools on c-ws-01-cold/c-ws-02-rejoin (--disallowedTools) and c-box-01-cold/c-box-02-rejoin (--tools ''); bare --resume in c-restrict-control restored WebFetch/WebSearch, then --disallowedTools excluded both again. ON beside hands and runtime execution denial remain unmeasured live",
           "limitations": [
-            "that a boxed seat's empty --tools list under --strict-mcp-config leaves no native tool is adapter data, not a live measurement",
-            "WebSearch ON beside the hands tool, and WebSearch OFF by --disallowedTools on an unboxed seat, are both unmeasured live; the checks are owed to the controller",
+            "WebSearch ON beside the hands tool is unmeasured live; the check is owed to the controller",
+            "live OFF evidence covers tool-catalog exclusion (system/init.tools) on Linux 2.1.336 only; runtime tool-execution denial (forcing an attempted WebSearch call while disallowed) and other versions or hosts remain unmeasured live",
             "this names the two native network tools that were known, not an exhaustive inventory of what Claude Code can reach on its own"
           ]
         },
@@ -263,11 +311,11 @@
           "unsupported": "no native transport for a restriction on Claude Code's WebFetch has been established; a WebFetch(domain:…) permission pattern was not measured as a host allowlist"
         },
         "evidence": {
-          "source": "adapters/claude.json and the installed 2.1.266 help: --tools, --allowedTools and --disallowedTools each take tool names",
-          "scope": "adapter data and argv composition only; no live denial or enablement of WebFetch has been measured",
+          "source": "adapters/claude.json, 2.1.266 help (--tools, --allowedTools and --disallowedTools each take tool names), and docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336)",
+          "scope": "claude 2.1.336 (Linux, 2026-12-08): live tool-catalog exclusion measured — WebFetch absent from system/init.tools on c-ws-01-cold/c-ws-02-rejoin (--disallowedTools) and c-box-01-cold/c-box-02-rejoin (--tools ''); bare --resume in c-restrict-control restored WebFetch/WebSearch, then --disallowedTools excluded both again. ON beside hands and runtime execution denial remain unmeasured live",
           "limitations": [
-            "that a boxed seat's empty --tools list under --strict-mcp-config leaves no native tool is adapter data, not a live measurement",
-            "WebFetch ON beside the hands tool, and WebFetch OFF by --disallowedTools on an unboxed seat, are both unmeasured live; the checks are owed to the controller"
+            "WebFetch ON beside the hands tool is unmeasured live; the check is owed to the controller",
+            "live OFF evidence covers tool-catalog exclusion (system/init.tools) on Linux 2.1.336 only; runtime tool-execution denial (forcing an attempted WebFetch call while disallowed) and other versions or hosts remain unmeasured live"
           ]
         },
         "authored": {
@@ -302,35 +350,38 @@
   },
   "resume": {
     "boxed-workspace": {
-      "status": "unmeasured",
+      "status": "supported",
       "identity": {
-        "version": "2.1.266",
-        "applies_to": "2.1.266"
+        "version": "2.1.336",
+        "applies_to": "2.1.336"
       },
       "classes": [
         "work"
       ],
       "boundaries": [
-        "namespace",
-        "seatbelt",
-        "container"
+        "namespace"
       ],
       "hands": "boxed",
       "evidence": {
-        "interface": ".forge/controller-host-provider-interface.json (2026-09-09) and the installed 2.1.266 help: -r/--resume [value], --permission-mode, --tools, --strict-mcp-config, --mcp-config, --allowedTools, --no-session-persistence, --system-prompt-snapshot"
+        "interface": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): c-box-01-cold and c-box-02-rejoin pass identical cold argv (--tools '' --strict-mcp-config --mcp-config hands --allowedTools mcp__brokkr__workspace --disallowedTools WebFetch,WebSearch) plus --resume <id>; c-ctrl-cross-standing runs cold (no root, no offer); c-ctrl-version-mismatch declines",
+        "restrictions": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336, bwrap 0.11.1): after c-pos-control fired user-scope ambient_user (claude.ai pending), neither user nor project sentinel started, init listed mcp__brokkr__workspace alone, and Visit 2 recorded proc 4, pid1 bwrap, canary_pid hidden, journal/work_store/lib_store denied, host outside.txt UNTOUCHED",
+        "root": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): c-box-01-cold (cold) and c-box-02-rejoin (resumed) shared root_session id fce22f21-0d19-4a80-8e74-5cc05987a17a (persistent true, namespace) with 1 session JSONL and no sibling root; Visit 2 recalled nonce 482917 into notes/second.txt",
+        "accounting": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): result.usage is per-invocation while total_cost_usd and modelUsage are session-cumulative and match JSONL cost-state #1/#2 verbatim; journal Visit 1 recorded 0.0336238 USD (3 turns) and Visit 2 exact delta 0.02892870000000001 USD (2 turns)"
       },
-      "reason": "main does not perform this rejoin: the 2.1.266 interface is captured and partial controller and September 10 probes observed resumed behavior, but complete rejoin enforcement, the filesystem boundary and flag precedence remain unmeasured on installed 2.1.270, so this new shape stays disabled",
       "limitations": [
-        "controller captures and a September 10 same-root cold+warm probe on 2.1.266 observed root continuity, an expired Read grant renewed, the new Read grant operating, Write and MCP tools removed on the rejoin, init tool/server admission, raw message/tool ids, terminal totals and reconciled accounting",
-        "those observations are partial and do not establish the complete filesystem boundary or flag precedence for the installed 2.1.270, so no restriction or accounting evidence reference is claimed and no shape is enabled",
-        "--system-prompt-snapshot defaults to on and replays the recorded prompt verbatim on every resume, so the current task stays on the current user-input path",
-        "--bg with --resume may start a COPY of a running session, per the installed help; background, cloud, teleport, worktree, fork and continue selectors are refused on every path"
+        "version is matched exactly to Claude Code 2.1.336; any other installed version declines cold with unverified-harness (proved by c-ctrl-version-mismatch) until measured",
+        "covers Linux namespace (bwrap 0.11.1) only; unmeasured container (built, decision 0142) and unbuilt macOS seatbelt stay omitted from boundaries (boxed seatbelt refuses with UnbuiltBoundary before launch)",
+        "A fresh, unoffered visit that reaches the driver on an omitted boundary retains no root and launches cold with no offer or resume_refusal. The driver declines an offered kept root and launches cold with resume_refusal: \"restrictions-unavailable\" on an omitted boundary or when a restriction prerequisite is missing, such as the MCP isolation row on a supported namespace standing.",
+        "c-pos-control (a41d5a95-1acf-429e-a957-c661376d9c20) proved only user-scope ambient_user starts under bare 2.1.336 -p without --strict-mcp-config (claude.ai Claude Docs pending, not connected); project .mcp.json (ambient_proj) exclusion on --resume was observed without a project-scope positive control, and plugin MCP servers were neither planted nor measured",
+        "measured on claude-sonnet-5-5 at low effort across one cold-to-warm rejoin; /etc/claude-code/managed-mcp.json was not re-planted on rejoin, and per-model modelUsage deltas and 5m/1h cache-write tier journaling are tracked separately in #1557 (seat-record/v9)",
+        "--system-prompt-snapshot defaults to on and replays the recorded prompt verbatim on every resume, so the current task stays on the current user-input path; --bg, cloud, teleport, worktree, fork and continue selectors stay refused on every path"
       ]
     },
     "work-site": {
-      "status": "unmeasured",
+      "status": "supported",
       "identity": {
-        "unknown": "full 4-axis host qualification has not yet been captured for this shape"
+        "version": "2.1.336",
+        "applies_to": "2.1.336"
       },
       "classes": [
         "work"
@@ -339,11 +390,18 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "main does not perform this rejoin: the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks, Claude Code 2.1.280) showed live warm --resume root continuity and turn/latency/USD savings, but complete 4-axis host qualification on the current host CLI remains owed to the controller, so this shape stays disabled",
+      "evidence": {
+        "interface": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): c-ws-01-cold and c-ws-02-rejoin pass identical cold argv (--permission-mode acceptEdits --allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch --strict-mcp-config --mcp-config '{\"mcpServers\":{}}') plus --resume <id>",
+        "restrictions": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): neither user nor project sentinel started, init.mcp_servers was [] and WebFetch/WebSearch were absent on both visits; c-restrict-control proved bare --resume restores WebFetch/WebSearch while re-passing flags drops them and denies python3",
+        "root": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): c-ws-01-cold (cold) and c-ws-02-rejoin (resumed) shared root_session id dc66e40a-c0e2-4e2a-bd20-cb2584393f91 (persistent true, not applicable) with 1 session JSONL and no sibling root; Visit 2 recalled nonce 482917 into notes/second.txt",
+        "accounting": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): result.usage is per-invocation while total_cost_usd and modelUsage are session-cumulative and match JSONL cost-state #1/#2 verbatim; journal Visit 1 recorded 0.056594500000000006 USD (3 turns) and Visit 2 exact delta 0.026744599999999993 USD (3 turns)"
+      },
       "limitations": [
-        "the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks, Claude Code 2.1.280) observed live warm --resume root continuity with -50.7% turns, -21.7% wall time, and -33.6% incremental USD while matching or beating cold quality, and identified that result.usage is incremental while result.modelUsage and result.total_cost_usd are cumulative across visits (#1557)",
-        "complete 4-axis host qualification on the current host CLI remains owed to the controller, so no interface, restriction, root, or accounting evidence reference is claimed and this shape stays unmeasured",
-        "unboxed Claude seats carry no Brokkr hands box; native Write and Read confinement is unmeasured or unsupported (see mcp.shapes)"
+        "version is matched exactly to Claude Code 2.1.336; any other installed version declines cold with unverified-harness (proved by c-ctrl-version-mismatch) until measured",
+        "unboxed Claude seats carry no Brokkr hands box; native Write and /proc confinement are unmeasured and store Read is unsupported (see mcp.shapes)",
+        "under --permission-mode acceptEdits, Claude Code auto-approves simple read-only commands (id -u ran on c-ws-02-rejoin) and in-cwd touch even outside --allowedTools; --allowedTools pre-approves rather than confining an unboxed seat",
+        "c-pos-control (a41d5a95-1acf-429e-a957-c661376d9c20) proved only user-scope ambient_user starts under bare 2.1.336 -p without --strict-mcp-config (claude.ai Claude Docs pending, not connected); project .mcp.json (ambient_proj) exclusion on --resume was observed without a project-scope positive control, and plugin MCP servers were neither planted nor measured",
+        "measured on Linux with claude-sonnet-5-5 at low effort across one cold-to-warm rejoin; /etc/claude-code/managed-mcp.json was not re-planted on rejoin, and per-model modelUsage deltas and 5m/1h cache-write tier journaling are tracked separately in #1557 (seat-record/v9)"
       ]
     }
   }
