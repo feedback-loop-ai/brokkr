@@ -216,7 +216,7 @@ impl Engine {
         if let Err(refusal) = self.admit_for_probe(
             events,
             [&attempt, &picked.site],
-            body,
+            (body, picked.gate),
             selection,
             (began, deadline),
             &observed,

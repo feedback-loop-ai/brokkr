@@ -29,6 +29,7 @@ impl Engine {
         self.end_indeterminate(
             run,
             at,
+            carried,
             &format!(
                 "result '{}' contradicts deterministic step '{check}' result '{failure}'",
                 result["result"]

@@ -1205,7 +1205,7 @@ fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_r
             .admit_in(
                 (host.home().to_path_buf(), &root),
                 [EFFECT, ATTEMPT, "work"],
-                body,
+                (body, false),
                 &selection,
                 unhurried(),
             )

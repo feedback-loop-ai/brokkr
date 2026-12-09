@@ -86,6 +86,7 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod payloads;
+mod private_git;
 pub(crate) mod worktree;
 #[cfg(test)]
 use worktree::git_dirty;
@@ -185,6 +186,7 @@ pub use cooldown::HeldWait;
 /// are public at the narrowest paths that name them, so a caller outside
 /// this crate can match every arm.
 pub use operator::SettleRefusal;
+pub use private_git::PrivateGitError;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -555,6 +557,12 @@ pub struct Engine {
     held: Option<broker::Held>,
     /// The reach its admission sealed, which its every box is built from.
     reach: broker::Authored,
+    /// Staged private Git common directory for a boxed attempt in a linked
+    /// worktree, promoted at attempt end (decision 0138 ruling 7).
+    private_git: Option<(
+        brokkr_hands::hands::GitScope,
+        brokkr_hands::hands::SeatGitStore,
+    )>,
     /// The run's lock while this process drives it (decision 0108 ruling
     /// 1), taken before the first append and let go as the engine is.
     run_lock: Option<crate::run_lock::RunLock>,
@@ -630,6 +638,7 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         feature,
         repo,
         reach: Default::default(),
+        private_git: None,
         store_place: Default::default(),
         world: None,
         current_cause: None,

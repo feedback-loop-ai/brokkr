@@ -225,6 +225,7 @@ pub use brokkr_hands::hands::HandsSpec
 pub use brokkr_hands::hands::NETWORK_ISOLATED_OPTION
 pub use brokkr_hands::hands::NetworkIsolation
 pub use brokkr_hands::hands::PROXY_ENV_NAMES
+pub use brokkr_hands::hands::PrivateCommon
 pub use brokkr_hands::hands::REACH_BASE64URL_OPTION
 pub use brokkr_hands::hands::REACH_OPTION
 pub use brokkr_hands::hands::RUN_STATE_ANCHORS
@@ -283,6 +284,16 @@ pub fn brokkr_hands::hands::environment::inherited_git_group_closed() -> (&'stat
 pub fn brokkr_hands::hands::environment::seat_git_environment() -> (&'static str, &'static str)
 pub fn brokkr_hands::hands::environment::seat_git_environment_for(&std::path::Path) -> (&'static str, alloc::string::String)
 pub fn brokkr_hands::hands::environment::volta_home(core::option::Option<&std::ffi::os_str::OsStr>, core::option::Option<&std::ffi::os_str::OsStr>, &std::path::Path) -> core::option::Option<(&'static str, std::path::PathBuf)>
+pub enum brokkr_hands::hands::BranchPolicy
+pub brokkr_hands::hands::BranchPolicy::AllowDetached
+pub brokkr_hands::hands::BranchPolicy::RequireBranch
+pub enum brokkr_hands::hands::CleanupReason
+pub brokkr_hands::hands::CleanupReason::IdentityChanged
+pub brokkr_hands::hands::CleanupReason::IdentityChanged::expected: (u64, u64)
+pub brokkr_hands::hands::CleanupReason::IdentityChanged::found: (u64, u64)
+pub brokkr_hands::hands::CleanupReason::Io(alloc::string::String)
+pub brokkr_hands::hands::CleanupReason::NotADirectory
+pub brokkr_hands::hands::CleanupReason::OverlapsCommonDir
 pub enum brokkr_hands::hands::ContainerHandsError
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore::path: std::path::PathBuf
@@ -293,6 +304,27 @@ pub brokkr_hands::hands::ContainerHandsError::UnverifiedHost
 pub enum brokkr_hands::hands::Existing
 pub brokkr_hands::hands::Existing::Keep
 pub brokkr_hands::hands::Existing::Narrow
+pub enum brokkr_hands::hands::KeptStore<P>
+pub brokkr_hands::hands::KeptStore::CleanupAfterPromotion
+pub brokkr_hands::hands::KeptStore::CleanupAfterPromotion::path: std::path::PathBuf
+pub brokkr_hands::hands::KeptStore::CleanupAfterPromotion::problem: P
+pub brokkr_hands::hands::KeptStore::CleanupAfterPromotion::reference: alloc::string::String
+pub brokkr_hands::hands::KeptStore::Reclaimed
+pub brokkr_hands::hands::KeptStore::Reclaimed::path: std::path::PathBuf
+pub brokkr_hands::hands::KeptStore::Reclaimed::problem: P
+pub brokkr_hands::hands::KeptStore::Reclaimed::reference: alloc::string::String
+pub brokkr_hands::hands::KeptStore::SettlementAfterPromotion
+pub brokkr_hands::hands::KeptStore::SettlementAfterPromotion::path: std::path::PathBuf
+pub brokkr_hands::hands::KeptStore::SettlementAfterPromotion::problem: P
+pub brokkr_hands::hands::KeptStore::SettlementAfterPromotion::reference: alloc::string::String
+pub brokkr_hands::hands::KeptStore::Unreclaimed
+pub brokkr_hands::hands::KeptStore::Unreclaimed::alternates: alloc::string::String
+pub brokkr_hands::hands::KeptStore::Unreclaimed::cause: alloc::string::String
+pub brokkr_hands::hands::KeptStore::Unreclaimed::path: std::path::PathBuf
+pub brokkr_hands::hands::KeptStore::Unreclaimed::problem: P
+pub brokkr_hands::hands::KeptStore::Unreclaimed::reference: alloc::string::String
+impl core::convert::From<alloc::boxed::Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>> for alloc::string::String
+pub fn alloc::string::String::from(alloc::boxed::Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>) -> Self
 pub enum brokkr_hands::hands::Legacy
 pub brokkr_hands::hands::Legacy::Linked(std::path::PathBuf)
 pub brokkr_hands::hands::Legacy::Standing(std::path::PathBuf)
@@ -334,6 +366,42 @@ pub enum brokkr_hands::hands::Rootless
 pub brokkr_hands::hands::Rootless::Homeless
 pub brokkr_hands::hands::Rootless::Keyless
 pub brokkr_hands::hands::Rootless::Relative(brokkr_hands::hands::sealed::RelativeHome)
+pub enum brokkr_hands::hands::ScopeRefusal
+pub brokkr_hands::hands::ScopeRefusal::MalformedGitFile
+pub brokkr_hands::hands::ScopeRefusal::MalformedGitFile::workspace_git: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::MissingCommonDir
+pub brokkr_hands::hands::ScopeRefusal::MissingCommonDir::commondir: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::MissingGitMetadata
+pub brokkr_hands::hands::ScopeRefusal::MissingGitMetadata::workspace: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::NoBackPointer
+pub brokkr_hands::hands::ScopeRefusal::NoBackPointer::git_dir: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::NoBackPointer::workspace: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::NonCanonical
+pub brokkr_hands::hands::ScopeRefusal::NonCanonical::path: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::NonCanonical::role: brokkr_hands::hands::ScopeRole
+pub brokkr_hands::hands::ScopeRefusal::NotAdministrative
+pub brokkr_hands::hands::ScopeRefusal::NotAdministrative::administrative: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::NotAdministrative::git_dir: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::OtherWorktree
+pub brokkr_hands::hands::ScopeRefusal::OtherWorktree::git_dir: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::OtherWorktree::recorded: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::OtherWorktree::workspace: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::SharedGitDir
+pub brokkr_hands::hands::ScopeRefusal::SharedGitDir::git_dir: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::Subdirectory
+pub brokkr_hands::hands::ScopeRefusal::Subdirectory::root: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::Subdirectory::workspace: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::SymlinkedBackPointer
+pub brokkr_hands::hands::ScopeRefusal::SymlinkedBackPointer::gitdir_file: std::path::PathBuf
+pub brokkr_hands::hands::ScopeRefusal::SymlinkedGit
+pub brokkr_hands::hands::ScopeRefusal::SymlinkedGit::workspace_git: std::path::PathBuf
+pub enum brokkr_hands::hands::ScopeRole
+pub brokkr_hands::hands::ScopeRole::CommonDir
+pub brokkr_hands::hands::ScopeRole::GitDir
+pub brokkr_hands::hands::ScopeRole::Workspace
+pub brokkr_hands::hands::ScopeRole::WorkspaceGit
+impl core::fmt::Display for brokkr_hands::hands::ScopeRole
+pub fn brokkr_hands::hands::ScopeRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_hands::hands::SessionError
 pub brokkr_hands::hands::SessionError::Io(core::io::error::Error)
 pub brokkr_hands::hands::SessionError::Lock
@@ -349,6 +417,77 @@ pub brokkr_hands::hands::SnapshotError::NotADirectory
 pub brokkr_hands::hands::SnapshotError::NotADirectory::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::NotRegularFile
 pub brokkr_hands::hands::SnapshotError::NotRegularFile::path: std::path::PathBuf
+pub enum brokkr_hands::hands::StagedRefusal
+pub brokkr_hands::hands::StagedRefusal::Empty
+pub brokkr_hands::hands::StagedRefusal::Empty::path: std::path::PathBuf
+pub brokkr_hands::hands::StagedRefusal::NotAFile
+pub brokkr_hands::hands::StagedRefusal::NotAFile::path: std::path::PathBuf
+pub brokkr_hands::hands::StagedRefusal::NotEmpty
+pub brokkr_hands::hands::StagedRefusal::NotEmpty::bytes: u64
+pub brokkr_hands::hands::StagedRefusal::NotEmpty::path: std::path::PathBuf
+pub brokkr_hands::hands::StagedRefusal::Unreadable
+pub brokkr_hands::hands::StagedRefusal::Unreadable::cause: alloc::string::String
+pub brokkr_hands::hands::StagedRefusal::Unreadable::path: std::path::PathBuf
+pub brokkr_hands::hands::StagedRefusal::Writable
+pub brokkr_hands::hands::StagedRefusal::Writable::root: std::path::PathBuf
+pub brokkr_hands::hands::StagedRefusal::Writable::trusted: std::path::PathBuf
+pub enum brokkr_hands::hands::StoreError
+pub brokkr_hands::hands::StoreError::BranchTaken
+pub brokkr_hands::hands::StoreError::BranchTaken::other: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::BranchTaken::reference: alloc::string::String
+pub brokkr_hands::hands::StoreError::BranchTaken::workspace: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::CouldNotRun
+pub brokkr_hands::hands::StoreError::CouldNotRun::args: alloc::vec::Vec<alloc::string::String>
+pub brokkr_hands::hands::StoreError::CouldNotRun::cause: alloc::string::String
+pub brokkr_hands::hands::StoreError::CouldNotRun::program: alloc::string::String
+pub brokkr_hands::hands::StoreError::GitFailed
+pub brokkr_hands::hands::StoreError::GitFailed::args: alloc::vec::Vec<alloc::string::String>
+pub brokkr_hands::hands::StoreError::GitFailed::stderr: alloc::string::String
+pub brokkr_hands::hands::StoreError::HeadSwitched
+pub brokkr_hands::hands::StoreError::HeadSwitched::current: core::option::Option<alloc::string::String>
+pub brokkr_hands::hands::StoreError::HeadSwitched::reference: alloc::string::String
+pub brokkr_hands::hands::StoreError::HeadSwitched::workspace: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::HostIndexLock
+pub brokkr_hands::hands::StoreError::HostIndexLock::cause: alloc::string::String
+pub brokkr_hands::hands::StoreError::HostIndexLock::path: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::IndexConflict
+pub brokkr_hands::hands::StoreError::IndexConflict::reference: alloc::string::String
+pub brokkr_hands::hands::StoreError::IndexConflict::stderr: alloc::string::String
+pub brokkr_hands::hands::StoreError::IndexConflict::workspace: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::InstallHostIndex
+pub brokkr_hands::hands::StoreError::InstallHostIndex::cause: alloc::string::String
+pub brokkr_hands::hands::StoreError::InstallHostIndex::path: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::InvalidRunId
+pub brokkr_hands::hands::StoreError::InvalidRunId::run_id: alloc::string::String
+pub brokkr_hands::hands::StoreError::Moved
+pub brokkr_hands::hands::StoreError::Moved::baseline: core::option::Option<alloc::string::String>
+pub brokkr_hands::hands::StoreError::Moved::now: core::option::Option<alloc::string::String>
+pub brokkr_hands::hands::StoreError::Moved::reference: alloc::string::String
+pub brokkr_hands::hands::StoreError::NoBranch
+pub brokkr_hands::hands::StoreError::NoBranch::workspace: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::Reclaim(alloc::string::String)
+pub brokkr_hands::hands::StoreError::RefBackend
+pub brokkr_hands::hands::StoreError::RefBackend::backend: alloc::string::String
+pub brokkr_hands::hands::StoreError::RefBackend::common_dir: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::Staging(alloc::string::String)
+pub brokkr_hands::hands::StoreError::SymbolicBranch
+pub brokkr_hands::hands::StoreError::SymbolicBranch::reference: alloc::string::String
+pub brokkr_hands::hands::StoreError::SymbolicBranch::target: alloc::string::String
+pub brokkr_hands::hands::StoreError::SymbolicBranch::workspace: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::SymlinkInSource
+pub brokkr_hands::hands::StoreError::SymlinkInSource::path: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::UnsafeCleanup
+pub brokkr_hands::hands::StoreError::UnsafeCleanup::path: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::UnsafeCleanup::reason: brokkr_hands::hands::CleanupReason
+pub brokkr_hands::hands::StoreError::UnsafeReclaim
+pub brokkr_hands::hands::StoreError::UnsafeReclaim::path: std::path::PathBuf
+pub brokkr_hands::hands::StoreError::UnsafeReclaim::reason: brokkr_hands::hands::CleanupReason
+pub brokkr_hands::hands::StoreError::UnsettledAttempt
+pub brokkr_hands::hands::StoreError::WorktreeInventory
+pub brokkr_hands::hands::StoreError::WorktreeInventory::cause: alloc::string::String
+pub brokkr_hands::hands::StoreError::WorktreeInventory::path: std::path::PathBuf
+impl core::convert::From<brokkr_hands::hands::StoreError> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_hands::hands::StoreError) -> Self
 pub struct brokkr_hands::hands::Anchor
 impl brokkr_hands::hands::Anchor
 pub fn brokkr_hands::hands::Anchor::narrowed(&self) -> core::option::Option<&brokkr_hands::hands::Narrowed>
@@ -382,6 +521,10 @@ pub struct brokkr_hands::hands::GitFacts
 pub brokkr_hands::hands::GitFacts::common_dir: core::option::Option<std::path::PathBuf>
 pub brokkr_hands::hands::GitFacts::git_dir: core::option::Option<std::path::PathBuf>
 pub brokkr_hands::hands::GitFacts::identity: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub struct brokkr_hands::hands::GitScope
+pub brokkr_hands::hands::GitScope::common_dir: std::path::PathBuf
+pub brokkr_hands::hands::GitScope::git_dir: std::path::PathBuf
+pub brokkr_hands::hands::GitScope::workspace: std::path::PathBuf
 pub struct brokkr_hands::hands::Keyed
 impl brokkr_hands::hands::Keyed
 pub fn brokkr_hands::hands::Keyed::anchor(&self) -> core::result::Result<brokkr_hands::hands::Anchor, brokkr_hands::protected::Unprotected>
@@ -410,6 +553,12 @@ impl brokkr_hands::hands::Placement
 pub fn brokkr_hands::hands::Placement::of<E: core::fmt::Display>(&brokkr_hands::hands::Keyed, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_hands::hands::Placement, brokkr_hands::hands::Misplaced>
 pub fn brokkr_hands::hands::Placement::proves(&self, &std::path::Path) -> core::result::Result<(), brokkr_hands::hands::Misplaced>
 pub fn brokkr_hands::hands::Placement::reap(&self) -> brokkr_hands::hands::Reaped
+pub struct brokkr_hands::hands::Promotion
+pub brokkr_hands::hands::Promotion::from: core::option::Option<alloc::string::String>
+pub brokkr_hands::hands::Promotion::reference: alloc::string::String
+pub brokkr_hands::hands::Promotion::to: alloc::string::String
+impl brokkr_hands::hands::Promotion
+pub fn brokkr_hands::hands::Promotion::summary(&self) -> alloc::string::String
 pub struct brokkr_hands::hands::ReapCause(_)
 impl brokkr_hands::hands::ReapCause
 pub fn brokkr_hands::hands::ReapCause::legacy_root(&self) -> core::option::Option<&std::path::Path>
@@ -423,6 +572,21 @@ pub fn brokkr_hands::hands::Reaped::lines_with(&self, fn(&str) -> alloc::string:
 pub fn brokkr_hands::hands::Reaped::removed(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, u64)>
 impl core::fmt::Display for brokkr_hands::hands::Reaped
 pub fn brokkr_hands::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_hands::hands::SeatGitStore
+impl brokkr_hands::hands::SeatGitStore
+pub fn brokkr_hands::hands::SeatGitStore::baseline(&self) -> core::option::Option<&str>
+pub fn brokkr_hands::hands::SeatGitStore::branch_moved(&self) -> bool
+pub fn brokkr_hands::hands::SeatGitStore::is_detached(&self) -> bool
+pub fn brokkr_hands::hands::SeatGitStore::private_common(&self) -> brokkr_protocol::hands_data::sealed::PrivateCommon
+pub fn brokkr_hands::hands::SeatGitStore::read_head(&self) -> core::option::Option<alloc::string::String>
+pub fn brokkr_hands::hands::SeatGitStore::read_worktree_index(&self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn brokkr_hands::hands::SeatGitStore::reference(&self) -> &str
+pub fn brokkr_hands::hands::SeatGitStore::resync_from_host(&mut self, &brokkr_hands::hands::GitScope) -> core::result::Result<(), brokkr_hands::hands::StoreError>
+pub fn brokkr_hands::hands::SeatGitStore::store_path(&self) -> &std::path::Path
+pub fn brokkr_hands::hands::SeatGitStore::trusted_path(&self) -> &std::path::Path
+pub fn brokkr_hands::hands::SeatGitStore::verified_objects_dir(&self) -> core::option::Option<std::path::PathBuf>
+impl core::ops::drop::Drop for brokkr_hands::hands::SeatGitStore
+pub fn brokkr_hands::hands::SeatGitStore::drop(&mut self)
 pub struct brokkr_hands::hands::SeatScratch
 impl brokkr_hands::hands::SeatScratch
 pub fn brokkr_hands::hands::SeatScratch::count(&self, &std::ffi::os_str::OsStr) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
@@ -482,9 +646,12 @@ pub struct brokkr_hands::hands::WorkspaceSnapshot
 pub brokkr_hands::hands::WorkspaceSnapshot::root_sha256: alloc::string::String
 impl brokkr_hands::hands::WorkspaceSnapshot
 pub fn brokkr_hands::hands::WorkspaceSnapshot::diff(&self, &brokkr_hands::hands::WorkspaceSnapshot) -> core::option::Option<brokkr_hands::hands::TreeMutation>
+pub const brokkr_hands::hands::ALTERNATES_FILE: &str
 pub const brokkr_hands::hands::BOUNDARY_EVIDENCE_ENV: &str
+pub const brokkr_hands::hands::COMMONDIR_FILE: &str
 pub const brokkr_hands::hands::HANDS_BOX_ENV: &str
 pub const brokkr_hands::hands::HOST_TOOLCHAIN_BINDS: &[&str]
+pub const brokkr_hands::hands::MASK_FILE: &str
 pub const brokkr_hands::hands::SANDBOX_BUNDLE: &str
 pub const brokkr_hands::hands::SEALED_REACH: &str
 pub const brokkr_hands::hands::SEAT_SCRATCH: &str
@@ -495,6 +662,7 @@ pub fn brokkr_hands::hands::boundary_evidence_required() -> bool
 pub fn brokkr_hands::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_hands::hands::container_environment(&brokkr_hands::hands::ContainerEnvInput<'_>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::count_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::hands::detect_linked_scope(&std::path::Path, &brokkr_hands::hands::GitFacts) -> core::result::Result<core::option::Option<brokkr_hands::hands::GitScope>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::detect_outer_container() -> core::option::Option<&'static str>
 pub fn brokkr_hands::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
 pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
@@ -508,6 +676,8 @@ pub fn brokkr_hands::hands::handle(&str, &std::path::Path, &std::path::Path, &st
 pub fn brokkr_hands::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
 pub fn brokkr_hands::hands::ids() -> (u32, u32)
 pub fn brokkr_hands::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
+pub fn brokkr_hands::hands::keep_store<P: core::fmt::Display>(brokkr_hands::hands::SeatGitStore, P) -> brokkr_hands::hands::KeptStore<P>
+pub fn brokkr_hands::hands::keep_store_unsettled<P: core::fmt::Display>(brokkr_hands::hands::SeatGitStore, P) -> brokkr_hands::hands::KeptStore<P>
 pub fn brokkr_hands::hands::keyed_reach(&brokkr_protocol::hands_data::sealed::Sealed) -> core::result::Result<brokkr_hands::hands::Keyed, brokkr_hands::hands::Rootless>
 pub fn brokkr_hands::hands::legacy_seat_root(&std::path::Path) -> bool
 pub fn brokkr_hands::hands::legacy_trees(&std::path::Path) -> alloc::vec::Vec<brokkr_hands::hands::Legacy>
@@ -522,6 +692,7 @@ pub fn brokkr_hands::hands::overlay_supported_with(&brokkr_protocol::hands_data:
 pub fn brokkr_hands::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
 pub fn brokkr_hands::hands::private_dir(&brokkr_hands::hands::Anchor, &std::path::Path, brokkr_hands::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 pub fn brokkr_hands::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
+pub fn brokkr_hands::hands::promote_seat_commits(brokkr_hands::hands::SeatGitStore, &brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<brokkr_hands::hands::Promotion>, alloc::boxed::Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>>
 pub fn brokkr_hands::hands::reap_dead_sessions() -> brokkr_hands::hands::Reaped
 pub fn brokkr_hands::hands::reap_dead_sessions_under(&std::path::Path) -> brokkr_hands::hands::Reaped
 pub fn brokkr_hands::hands::reap_keyed(&brokkr_hands::hands::Keyed) -> brokkr_hands::hands::Reaped
@@ -532,6 +703,8 @@ pub fn brokkr_hands::hands::run_boxed(&brokkr_protocol::hands_data::spec::HandsS
 pub fn brokkr_hands::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_hands::hands::run_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_hands::hands::run_state(&std::path::Path) -> core::result::Result<&std::path::Path, brokkr_hands::hands::Misplaced>
+pub fn brokkr_hands::hands::same_path(&std::path::Path, &std::path::Path) -> bool
+pub fn brokkr_hands::hands::scope_refusal(&brokkr_hands::hands::GitScope) -> core::option::Option<brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::seal(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_hands::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands_data::sealed::Sealed
 pub fn brokkr_hands::hands::sealed_store(&brokkr_protocol::hands_data::sealed::Sealed) -> core::option::Option<&std::path::Path>
 pub fn brokkr_hands::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::io::error::Result<()>
@@ -539,11 +712,16 @@ pub fn brokkr_hands::hands::server_environment() -> impl core::iter::traits::ite
 pub fn brokkr_hands::hands::skip_boundary_proof(bool, &str)
 pub fn brokkr_hands::hands::snapshot_workspace(&std::path::Path) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::snapshot_workspace_excluding(&std::path::Path, &[&std::path::Path]) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
+pub fn brokkr_hands::hands::stage_seat_store(&brokkr_hands::hands::GitScope) -> core::result::Result<brokkr_hands::hands::SeatGitStore, brokkr_hands::hands::StoreError>
+pub fn brokkr_hands::hands::stage_seat_store_for_box(&brokkr_hands::hands::GitScope, core::option::Option<&str>, brokkr_hands::hands::BranchPolicy) -> core::result::Result<brokkr_hands::hands::SeatGitStore, brokkr_hands::hands::StoreError>
+pub fn brokkr_hands::hands::staged_file_refusal(&std::path::Path, bool) -> core::option::Option<brokkr_hands::hands::StagedRefusal>
 pub fn brokkr_hands::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
 pub fn brokkr_hands::hands::tool_definition() -> serde_json::value::Value
 pub fn brokkr_hands::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::unchanged(&brokkr_hands::hands::Anchor, &std::path::Path, std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<()>
 pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_protocol::hands_data::sealed::Sealed, brokkr_hands::hands::ContainerHandsPolicy) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
+pub fn brokkr_hands::hands::validate_linked_scope(&brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_hands::hands::ScopeRefusal>
+pub fn brokkr_hands::hands::within(&std::path::Path, &std::path::Path) -> bool
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected

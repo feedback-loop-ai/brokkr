@@ -203,7 +203,13 @@ impl Engine {
         // admission and provisioning decide on one observation of the host
         // and spend one startup deadline from here.
         let observed = observed();
-        if !self.admit(ids, body, &selection, (began, deadline.bound()), &observed)? {
+        if !self.admit(
+            ids,
+            (body, at.gate),
+            &selection,
+            (began, deadline.bound()),
+            &observed,
+        )? {
             return Ok(());
         }
         let timed = (began, deadline);
@@ -249,7 +255,12 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if let Some(cfg) = snapshot_cfg {
             match crate::snapshot::run(&self.repo, cfg) {
-                Ok(_) => self.arm_observation(&at.body, gate_effect, protected, container_ro),
+                Ok(_) => {
+                    if let Err(err) = self.resync_private_git_after_snapshot() {
+                        return self.record_attempt_setup_failure(at, &err.to_string());
+                    }
+                    self.arm_observation(&at.body, gate_effect, protected, container_ro);
+                }
                 Err(err) => return self.record_snapshot_failure(at, &err),
             }
         }
@@ -261,9 +272,52 @@ impl Engine {
         at: &Dispatch<'_>,
         err: &crate::snapshot::SnapshotError,
     ) -> Result<(), EngineError> {
+        self.record_attempt_setup_failure(at, &err.to_string())
+    }
+
+    fn resync_private_git_after_snapshot(&mut self) -> Result<(), brokkr_hands::hands::StoreError> {
+        let Some((scope, store)) = self.private_git.as_mut() else {
+            return Ok(());
+        };
+        store.resync_from_host(scope)
+    }
+
+    pub(super) fn check_single_gate_private_head(
+        &mut self,
+        at: &Dispatch<'_>,
+        run: &super::DriverRun,
+    ) -> Result<bool, EngineError> {
+        if self.private_git.is_none() || !self.spans.is_effect_armed() {
+            return Ok(false);
+        }
+        let super::DriverRun::Ran(report) = run else {
+            return Ok(false);
+        };
+        if !matches!(report.cleanup, brokkr_protocol::Cleanup::Settled) {
+            return Ok(false);
+        }
+        self.usage.seat(at.attempt_id, run);
+        self.stderr.active = Some(report.stderr.clone());
+        let moved = self.finish_gate_head_check(
+            super::heads::Span::Effect,
+            at.effect_id,
+            Some(at.attempt_id.to_string()),
+        )?;
+        self.stderr.active = None;
+        if moved.is_some() {
+            let _ = self.private_git.take();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn record_attempt_setup_failure(
+        &mut self,
+        at: &Dispatch<'_>,
+        error: &str,
+    ) -> Result<(), EngineError> {
         self.spans.abandon();
-        let error = err.to_string();
-        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, &error);
+        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, error);
         let attempt = Some(at.attempt_id.to_string());
         self.append(EventType::EffectFailed, payload, attempt)
             .map(drop)
@@ -637,6 +691,10 @@ impl Engine {
                     plan,
                 )?;
                 deadline.name(&mut run);
+                if self.check_single_gate_private_head(at, &run)? {
+                    return Ok(());
+                }
+                super::private_git::apply_to_single(self.private_git.take(), &mut run);
                 let boundary = self.site_boundary(at.site_name);
                 self.conclude_single_at(
                     super::effect_replay::SingleTarget {

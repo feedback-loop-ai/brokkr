@@ -1700,7 +1700,7 @@ fn admitted_under(engine: &mut Engine, home: &Path) -> bool {
     let ids = ["effect", "attempt", "work"];
     let coordination: Coordination<'_> = (home.to_path_buf(), &root);
     let selection = Selection::new();
-    let admitted = engine.admit_in(coordination, ids, body, &selection, unhurried());
+    let admitted = engine.admit_in(coordination, ids, (body, false), &selection, unhurried());
     admitted.unwrap()
 }
 
@@ -1773,7 +1773,7 @@ fn a_boxed_writer_is_refused_by_its_own_cause_where_the_host_names_no_home() {
     let (body, _) = body.body.selected(None).unwrap();
     let timed = (Instant::now(), Duration::from_secs(30));
     let ids = ["effect", "attempt", "work"];
-    let admitted = seat.admit(ids, body, &Selection::new(), timed, &observed);
+    let admitted = seat.admit(ids, (body, false), &Selection::new(), timed, &observed);
     assert!(!admitted.unwrap());
     let (event, payload) = last(&seat);
     assert_eq!(event, EventType::EffectFailed, "{payload}");

@@ -14,9 +14,13 @@ use std::process::Command;
 
 use super::super::cpu::{CpuBudget, CpuBudgetError};
 use super::super::environment::box_environment;
+use super::super::private_common::{
+    same_path, worktree_name, ScopeRefusal, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE,
+};
 use super::super::sealed::SealedExt;
 use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, SANDBOX_BUNDLE};
 use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_HOME};
+use crate::hands_data::PrivateCommon;
 
 /// What one workspace box is built from. `artifacts` is the engine's
 /// run-local artifact root, which the box never writes (U8a). `scratch`,
@@ -281,26 +285,14 @@ impl Workspace<'_> {
 /// invocation. The per-worktree directory lies under the shared one for a
 /// linked worktree, so binding the common directory covers both.
 ///
-/// KNOWN OPEN, and much wider than the harness runner beside it. Binding
-/// the whole common directory read-write leaves four things open that the
-/// dsh runner closes:
-///
-///   * every worktree's `config.worktree`, `commondir` and `gitdir`, so in
-///     a repository carrying `extensions.worktreeConfig` a boxed command
-///     can write `<common>/worktrees/<name>/config.worktree` and the host's
-///     next `git` there honours a `core.hooksPath` the box chose;
-///   * the shared REF store — `refs`, `packed-refs`, `logs` — so a boxed
-///     command can move a branch a sibling worktree has checked out, at
-///     every spelling git uses;
-///   * the shared OBJECT store, which a boxed command can destroy or
-///     corrupt, and `objects/info/alternates`, which it can repoint;
-///   * every sibling worktree's administrative directory.
-///
-/// The dsh runner answers all four by giving the seat a PRIVATE common
-/// directory and promoting one ref afterwards (`dsh_sandbox`, decision
-/// 0054). Narrowing THIS write set the same way is a change under decision
-/// 0043 and takes its own number — see 0054's consequences, which record it
-/// rather than fixing it silently.
+/// For linked Git worktrees, decision 0138 ruling 7 (closing #851) closes
+/// the shared-common-directory write set via [`git_private`]: the seat gets
+/// a private common directory and isolated `worktrees/<name>/` copy while
+/// the shared repository's `objects/` is mounted read-only and sibling
+/// worktrees, shared refs, and shared config remain unreachable. The
+/// fallback path below serves primary checkouts (whose `.git` sits inside
+/// the worktree) and non-linked layouts (primary subdirectories, submodules,
+/// and `--separate-git-dir` checkouts).
 ///
 /// U8a2c: both directories are the sealed reach's, never Git's answer now;
 /// one inside the worktree is where the box sees the worktree. U8k: the
@@ -315,6 +307,9 @@ fn git(
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<()> {
+    if let Some(private) = sealed.private_common() {
+        return git_private(namespace, protected, sealed, private);
+    }
     let Some(common) = sealed.common() else {
         return Ok(());
     };
@@ -333,6 +328,99 @@ fn git(
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
+    Ok(())
+}
+
+/// Decision 0138 ruling 7: bind a linked worktree's Git metadata through a
+/// private common directory. The shared repository's `objects/` is mounted
+/// read-only; refs, HEAD, config, packed-refs, and `worktrees/<name>/` live
+/// inside the private store so a seat cannot see, prune, lock, or mutate any
+/// sibling worktree or shared object.
+fn git_private(
+    namespace: &mut Namespace,
+    protected: &mut evidence::Protected,
+    sealed: &Sealed,
+    private: &PrivateCommon,
+) -> std::io::Result<()> {
+    let git = sealed.git().ok_or_else(|| {
+        std::io::Error::other(ScopeRefusal::MissingGitMetadata {
+            workspace: sealed.worktree_path().to_path_buf(),
+        })
+    })?;
+    let common = git.common().path();
+    let git_dir = git.dir().path();
+    let administrative = common.join("worktrees");
+    let name = git_dir
+        .parent()
+        .filter(|parent| same_path(parent, &administrative))
+        .and_then(|_| worktree_name(git_dir))
+        .ok_or_else(|| {
+            std::io::Error::other(ScopeRefusal::NotAdministrative {
+                git_dir: git_dir.to_path_buf(),
+                administrative,
+            })
+        })?;
+    let store = private.store().path();
+    let trusted = private.trusted().path();
+    protected.exclude(store)?;
+    // Shared object store is read-only; nothing else in `common` is mounted.
+    namespace.mount_in_place(Mount::RoBind, &common.join("objects"));
+    // Private common directory for the seat's new objects, refs, and reflogs.
+    namespace.mount_in_place(Mount::Bind, store);
+    namespace.mount(
+        Mount::RoBind,
+        &common.join("config"),
+        &namespace_path(&store.join("config")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &trusted.join(MASK_FILE),
+        &namespace_path(&store.join("config.worktree")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &common.join("HEAD"),
+        &namespace_path(&store.join("HEAD")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &trusted.join(ALTERNATES_FILE),
+        &namespace_path(&store.join("objects/info/alternates")),
+    );
+    namespace.tmpfs(&namespace_join(&namespace_path(store), Path::new("hooks")));
+    // Private per-worktree admin directory bound over `<common>/worktrees/<name>`:
+    // host `<git_dir>` is never written while the seat runs.
+    let wt_store = store.join("worktrees").join(name);
+    namespace.mount(Mount::Bind, &wt_store, &namespace_path(git_dir));
+    namespace.mount(
+        Mount::RoBind,
+        &git_dir.join("HEAD"),
+        &namespace_path(&git_dir.join("HEAD")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &git_dir.join("gitdir"),
+        &namespace_path(&git_dir.join("gitdir")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &trusted.join(COMMONDIR_FILE),
+        &namespace_path(&git_dir.join("commondir")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &trusted.join(MASK_FILE),
+        &namespace_path(&git_dir.join("config")),
+    );
+    namespace.mount(
+        Mount::RoBind,
+        &trusted.join(MASK_FILE),
+        &namespace_path(&git_dir.join("config.worktree")),
+    );
+    namespace.tmpfs(&namespace_join(
+        &namespace_path(git_dir),
+        Path::new("hooks"),
+    ));
     Ok(())
 }
 
@@ -412,5 +500,7 @@ impl Boxed {
 /// Linux only: on macOS `/tmp` is a link to `/private/tmp`, so a sealed
 /// common directory there is mounted at its canonical path, which no
 /// workspace box builds on that host anyway (`seatbelt` is unbuilt).
+#[cfg(all(test, target_os = "linux"))]
+mod private_common_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

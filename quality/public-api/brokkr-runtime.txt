@@ -2299,6 +2299,9 @@ pub enum brokkr_runtime::engine::MemberRetryOutcome
 pub brokkr_runtime::engine::MemberRetryOutcome::CarryRefused(brokkr_runtime::CarryRefusal)
 pub brokkr_runtime::engine::MemberRetryOutcome::Disposed(brokkr_runtime::FencedCommandOutcome)
 pub brokkr_runtime::engine::MemberRetryOutcome::FoldRefused(brokkr_core::fold::operator::Refusal)
+pub enum brokkr_runtime::engine::PrivateGitError
+pub brokkr_runtime::engine::PrivateGitError::Scope(brokkr_hands::hands::private_common::errors::ScopeRefusal)
+pub brokkr_runtime::engine::PrivateGitError::Store(brokkr_hands::hands::private_common::errors::StoreError)
 pub enum brokkr_runtime::engine::SealRefusal
 pub brokkr_runtime::engine::SealRefusal::SandboxMismatch
 pub brokkr_runtime::engine::SealRefusal::TemplateMismatch
@@ -2317,6 +2320,7 @@ pub brokkr_runtime::engine::SettleRefusal::Unadmitted(brokkr_runtime::engine::Un
 pub enum brokkr_runtime::engine::Unadmitted
 pub brokkr_runtime::engine::Unadmitted::Evidence(brokkr_runtime::engine::Conflict)
 pub brokkr_runtime::engine::Unadmitted::Identity(brokkr_runtime::engine::Unknown)
+pub brokkr_runtime::engine::Unadmitted::PrivateGit(brokkr_runtime::engine::PrivateGitError)
 pub brokkr_runtime::engine::Unadmitted::Unrooted(brokkr_runtime::engine::Unrooted)
 impl core::convert::From<brokkr_runtime::engine::Unknown> for brokkr_runtime::engine::Unadmitted
 pub fn brokkr_runtime::engine::Unadmitted::from(brokkr_runtime::engine::Unknown) -> brokkr_runtime::engine::Unadmitted
