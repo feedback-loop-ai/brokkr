@@ -907,3 +907,58 @@ fn prior_verdict_tracks_requested_dirty_flag_and_last_effect_occurrence() {
     assert_eq!(after_bad.head.as_deref(), Some(HEAD_C));
     assert!(after_bad.worktree_dirty);
 }
+
+#[test]
+fn malformed_prior_covered_or_findings_reads_whole_instead_of_dropping() {
+    let f1 = sample_finding("f1", "src/a.rs", "high", false);
+    let verdict = |result: serde_json::Value| {
+        let decision = json!({"from": "review", "result": "residual", "next": "implement"});
+        prior_verdict(
+            &settled_gate_events("review", "e1", result, decision),
+            "review",
+        )
+        .unwrap()
+    };
+    let clean_covered = json!({"kind": "head", "head": HEAD_A, "dirty": false});
+    assert_eq!(
+        verdict(json!({"result": "residual", "covered": clean_covered, "findings": [f1]})),
+        PriorGateVerdict {
+            head: Some(HEAD_A.into()),
+            worktree_dirty: false,
+            findings: vec![f1.clone()],
+        }
+    );
+    let malformed = [
+        json!({"result": "residual", "checked_head": HEAD_A, "covered": {"kind": "bogus"}, "findings": [f1]}),
+        json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": [{"id": "x"}]}),
+        json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": null}),
+    ];
+    for result in malformed {
+        let prior = verdict(result);
+        assert_eq!(
+            prior,
+            PriorGateVerdict {
+                head: Some(HEAD_A.into()),
+                worktree_dirty: true,
+                findings: Vec::new(),
+            }
+        );
+        assert_eq!(
+            plan_gate_read(
+                &delta_policy(None, &[]),
+                Some(&prior),
+                GitDiffObservation::Delta {
+                    current_head: HEAD_B.into(),
+                    changed_files: vec!["src/a.rs".into()],
+                    patch: PatchObservation::Complete,
+                },
+            ),
+            GateReadPlan::Full {
+                trigger: WholeReadTrigger::WorktreeDirty,
+                since_head: Some(HEAD_A.into()),
+                current_head: Some(HEAD_B.into()),
+                worktree_dirty: false,
+            }
+        );
+    }
+}

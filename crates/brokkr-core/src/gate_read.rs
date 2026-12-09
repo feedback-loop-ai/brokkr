@@ -564,6 +564,9 @@ pub fn prior_verdict_before_effect(
     prior_verdict(prefix, phase)
 }
 
+/// A prior verdict whose `covered` or `findings` does not parse cannot say
+/// what it read or what it left standing, so it is read as dirty and the next
+/// visit reads whole, as a malformed `gate_read` record is (decision 0109).
 fn extract_verdict(result: &Value, requested_dirty: Option<bool>) -> PriorGateVerdict {
     let checked = result
         .get(EngineWritten::CheckedHead.field())
@@ -572,17 +575,22 @@ fn extract_verdict(result: &Value, requested_dirty: Option<bool>) -> PriorGateVe
         .map(str::to_string);
     let covered = result
         .get(EngineWritten::Covered.field())
-        .and_then(|raw| Covered::deserialize(raw).ok());
+        .map(Covered::deserialize);
+    let findings = result.get("findings").map(Vec::<Finding>::deserialize);
+    let (Ok(covered), Ok(findings)) = (covered.transpose(), findings.transpose()) else {
+        return PriorGateVerdict {
+            head: checked,
+            worktree_dirty: true,
+            findings: Vec::new(),
+        };
+    };
     let covered_head = covered.as_ref().and_then(|c| match c.head() {
         CoveredHead::Commit(commit) => Some(commit.clone()),
         CoveredHead::Digest(_) => None,
     });
     let covered_dirty = covered.as_ref().map(Covered::dirty);
     let worktree_dirty = requested_dirty.unwrap_or(false) || covered_dirty.unwrap_or(false);
-    let findings = result
-        .get("findings")
-        .and_then(|raw| serde_json::from_value::<Vec<Finding>>(raw.clone()).ok())
-        .unwrap_or_default();
+    let findings = findings.unwrap_or_default();
     PriorGateVerdict {
         head: checked.or(covered_head),
         worktree_dirty,
