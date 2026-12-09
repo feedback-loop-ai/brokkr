@@ -461,6 +461,13 @@ fn prepared_with(
     })
 }
 
+/// Refuse a configured workspace before any harness child (including
+/// `--version`) spawns (#1240 H2).
+pub(crate) fn check_workspace_unconfigured(prepared: &Prepared) -> Result<(), Ended> {
+    home::unconfigured(&prepared.workdir)?;
+    Ok(())
+}
+
 pub(crate) fn invoke_prepared(
     prepared: &Prepared,
     mode: StartMode<'_>,

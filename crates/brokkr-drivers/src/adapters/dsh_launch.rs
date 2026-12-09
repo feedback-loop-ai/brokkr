@@ -3,6 +3,109 @@
 //! composed-tree and activation checks grew it past its measured ceiling.
 
 use super::*;
+use crate::drivers::{DriverError, VersionProbeTarget};
+use crate::transcript::DshHome;
+
+/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
+/// with any numbered git config group the engine inherited closed (#1109),
+/// under the host's identity (decision 0043 ruling 6), and an engine-only
+/// home (U1c2). Shared by `dsh_child_env`, `dsh_hands::sandbox_in`,
+/// `Selection::resume_version`, and `DshDriver::version_probe_target` so every
+/// `--version` probe runs in the exact same environment as the session
+/// (#1240 H1; decision 0071 ruling 5).
+/// Check that no declared secret binding overrides `launch`'s fixed `dsh`
+/// environment before spawning any harness child (including `--version`;
+/// #1240 H2).
+pub(crate) fn check_dsh_home_bindings(
+    launch: &DshLaunch,
+    bindings: &[secret::BoundSecret],
+) -> Result<(), String> {
+    let declared = bindings.iter().map(secret::BoundSecret::name);
+    launch
+        .home
+        .serve(&dsh_child_env(launch), declared)
+        .map_err(|refusal| secret::mask_text(refusal.to_string().as_bytes(), bindings))
+}
+
+/// The working directory a planned `dsh` launch spawns in.
+pub(crate) fn dsh_workdir(launch: &DshLaunch) -> &str {
+    &launch.workdir
+}
+
+pub(super) fn dsh_child_env_for<'a>(
+    home: &'a DshHome,
+    facts: &'a GitFacts,
+) -> Vec<(&'a str, &'a str)> {
+    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
+    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
+    env.extend(home.child_home().map(|home| ("DSH_HOME", home)));
+    for (key, value) in &facts.identity {
+        env.push((key, value));
+    }
+    env
+}
+
+/// Launch input plus driver context passed into `dsh_launch_with` without
+/// widening its parameter count (decision 0071 ruling 10).
+pub(super) struct DshLaunchInput<'a, 'm> {
+    pub(super) input: &'a Value,
+    pub(super) bindings: &'a [secret::BoundSecret],
+    pub(super) probe: bool,
+    pub(super) major_refusal: Option<&'m mut Option<DriverError>>,
+}
+
+impl<'a> From<&'a Value> for DshLaunchInput<'a, '_> {
+    fn from(input: &'a Value) -> Self {
+        Self {
+            input,
+            bindings: &[],
+            probe: false,
+            major_refusal: None,
+        }
+    }
+}
+
+/// Select `dsh`'s sandbox rows in the session's exact environment (`dsh_env`,
+/// `bindings`). When a hands seat's installed binary is outside the exact-version
+/// allowlist (`Refusal::Unmeasured`) AND of another semantic major than the
+/// adapter's measured shapes, record the shared `IncompatibleHarnessVersion`
+/// refusal (reusing the cached `--version` probe; #1240 M3).
+pub(super) fn select_dsh_sandbox(
+    bin: &str,
+    workdir: &str,
+    home: &DshHome,
+    ctx: &mut DshLaunchInput<'_, '_>,
+) -> Result<(GitFacts, dsh_hands::Selection), String> {
+    let facts = if workdir.is_empty() {
+        GitFacts::default()
+    } else {
+        crate::hands::git_facts(Path::new(workdir))
+    };
+    let dsh_env = dsh_child_env_for(home, &facts);
+    match dsh_hands::sandbox_in(bin, workdir, &facts, ctx.input, (&dsh_env, ctx.bindings)) {
+        Ok(selection) => Ok((facts, selection)),
+        Err(refusal) => {
+            if matches!(refusal, dsh_hands::Refusal::Unmeasured { .. }) {
+                if let Some(slot) = ctx.major_refusal.as_deref_mut() {
+                    if let Err(err) = crate::drivers::version_check::check_launch_version(
+                        "dsh",
+                        Some(VersionProbeTarget {
+                            bin,
+                            workdir,
+                            env: dsh_env,
+                        }),
+                        ctx.input,
+                        ctx.probe,
+                        ctx.bindings,
+                    ) {
+                        *slot = Some(err);
+                    }
+                }
+            }
+            Err(refusal.to_string())
+        }
+    }
+}
 
 /// The per-invocation transcript fold state both dsh routes share, as one
 /// parameter object so a drain call is never a seven-argument list.

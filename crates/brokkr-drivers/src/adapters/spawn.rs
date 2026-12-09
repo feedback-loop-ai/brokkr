@@ -1,8 +1,6 @@
 //! The one door every harness spawns through. It lives here so
 //! `adapters.rs` stays inside its measured ceiling.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io::{PipeWriter, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::process::{Command, ExitStatus, Stdio};
@@ -14,9 +12,17 @@ use thiserror::Error;
 mod cpu;
 #[cfg(test)]
 mod cpu_tests;
+mod version;
+#[cfg(test)]
+mod version_tests;
 
-use cpu::{budget_with_affinity, budgeted_output_with, run_with_cpu_budget};
+use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
+pub(crate) use version::{
+    observed_version_in, planning_probe_workdir, resolve_program, VersionCacheGuard,
+};
+#[cfg(test)]
+pub(crate) use version::{observed_version_with, VersionProbeCommand, VersionProbeLimits};
 
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
@@ -216,101 +222,6 @@ pub(super) fn harness_command_in(
     let mut builder = harness_command(command, workdir, &[], bindings)?;
     builder.envs(env.iter().copied());
     Ok(builder)
-}
-
-/// Ask a harness binary for its version through the same command builder
-/// ([`harness_command_in`], applying [`super::mcp::unbind`] and `env` with no
-/// bound secrets) and the same CPU-budgeted, affinity-narrowed registered child
-/// handling (`process::spawned::output` through [`budgeted_output_with`]) as
-/// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
-/// 0056 ruling 5, #1227, #1572).
-type VersionCacheKey = (Vec<String>, String, Vec<(String, String)>);
-type VersionCache = BTreeMap<VersionCacheKey, Option<String>>;
-
-thread_local! {
-    /// Per-launch cache for [`observed_version_in`] (#1240). Active only while
-    /// a [`VersionCacheGuard`] is held on this thread, so a launch that probes
-    /// its harness binary both for a driver-specific check (resume
-    /// qualification, `dsh` hands selection, `agy` root/rejoin) and for the
-    /// shared major-version guard runs `--version` once, never twice.
-    static VERSION_CACHE: RefCell<Option<VersionCache>> = const { RefCell::new(None) };
-}
-
-/// Scoped per-launch cache guard for [`observed_version_in`] (#1240). Restores
-/// the prior thread-local slot on drop (including unwind).
-pub(crate) struct VersionCacheGuard {
-    prior: Option<VersionCache>,
-}
-
-impl VersionCacheGuard {
-    pub(crate) fn enter() -> Self {
-        let prior = VERSION_CACHE.with(|slot| slot.borrow_mut().replace(BTreeMap::new()));
-        Self { prior }
-    }
-}
-
-impl Drop for VersionCacheGuard {
-    fn drop(&mut self) {
-        VERSION_CACHE.with(|slot| *slot.borrow_mut() = self.prior.take());
-    }
-}
-
-pub(crate) fn observed_version_in(
-    command: &[String],
-    workdir: &str,
-    env: &[(&str, &str)],
-) -> Option<String> {
-    let key: VersionCacheKey = (
-        command.to_vec(),
-        workdir.to_string(),
-        env.iter()
-            .map(|&(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-    );
-    let cached = VERSION_CACHE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|map| map.get(&key).cloned())
-    });
-    if let Some(answer) = cached {
-        return answer;
-    }
-    let answer = observed_version_with(
-        command,
-        workdir,
-        env,
-        CpuBudget::detect,
-        budget_with_affinity,
-    );
-    VERSION_CACHE.with(|slot| {
-        if let Some(map) = slot.borrow_mut().as_mut() {
-            map.insert(key, answer.clone());
-        }
-    });
-    answer
-}
-
-/// Closure seam for [`observed_version_in`] accepting CPU-budget detection and
-/// affinity hooks so fail-closed refusal tests need not mutate process-global
-/// `BROKKR_MAX_CPUS` to an invalid value.
-pub(super) fn observed_version_with(
-    command: &[String],
-    workdir: &str,
-    env: &[(&str, &str)],
-    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
-    with_affinity: impl FnOnce(
-        &CpuBudget,
-        &mut dyn FnMut() -> std::io::Result<std::process::Output>,
-    ) -> Result<std::io::Result<std::process::Output>, CpuBudgetError>,
-) -> Option<String> {
-    let output = lost::observing(|| {
-        let mut builder = harness_command_in(command, workdir, env, &[]).ok()?;
-        budgeted_output_with(&mut builder, detect, with_affinity).ok()
-    })?;
-    if !output.status.success() {
-        return None;
-    }
-    super::parse_observed_version(&output.stdout)
 }
 
 /// Guarded kill handle shared between [`FedChild`] and its [`PromptFeed`] so a

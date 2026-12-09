@@ -105,22 +105,31 @@ impl HarnessDriver for CodexDriver {
         ctx: &LaunchContext<'_>,
         _probe: bool,
     ) -> Result<Self::Plan, DriverError> {
-        let (plan, validated_cold) = launch_on_host_seat(
-            ctx.bin,
-            ctx.seat,
-            ctx.workdir,
-            ctx.session,
-            ctx.input,
-            codex::present,
-        )?;
+        let (plan, validated_cold) = launch_on_host_seat(ctx, codex::present)?;
         Ok(CodexPlan {
             plan,
             validated_cold,
         })
     }
 
-    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget::bare(&plan.plan.command[0]))
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Transcript::resolve(TranscriptKind::CodexThread)?;
+        Ok(())
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::in_workdir(
+            &plan.plan.command[0],
+            ctx.workdir,
+        ))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
@@ -400,6 +409,7 @@ pub(crate) fn codex_launch_and_cold_seat(
     workdir: &str,
     session: Option<&str>,
     input: &Value,
+    bindings: &[crate::secret::BoundSecret],
 ) -> Result<(LaunchPlan, Vec<String>), String> {
     let extra = seat.raw();
     if let Some(conflict) = codex_selector_conflict_in(extra, seat.placed()) {
@@ -416,7 +426,14 @@ pub(crate) fn codex_launch_and_cold_seat(
         .map_err(|refusal| refusal.at_launch())?;
     let (argv, store) = (isolated.argv.as_slice(), codex::store(input));
     let cold = codex_cold(bin, argv, workdir, store, &composed.managed);
-    let mut plan = codex_plan(bin, &isolated, workdir, session, input, &composed.managed);
+    let mut plan = codex_plan(
+        bin,
+        &isolated,
+        workdir,
+        session,
+        (input, bindings),
+        &composed.managed,
+    );
     let (rejoin, isolating) = (plan.rejoining.is_some(), &argv[composed.extra.len()..]);
     codex::inline_final(input, &composed, isolating, workdir, &plan.command, rejoin)?;
     codex::inline_final(input, &composed, isolating, workdir, &cold, false)?;
@@ -448,7 +465,7 @@ pub(crate) fn codex_launch_and_cold(
     input: &Value,
 ) -> Result<(LaunchPlan, Vec<String>), String> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex_launch_and_cold_seat(bin, &seat, workdir, session, input)
+    codex_launch_and_cold_seat(bin, &seat, workdir, session, input, &[])
 }
 
 #[cfg(test)]
@@ -467,7 +484,7 @@ fn codex_plan(
     isolated: &mcp::Isolated,
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    (input, bindings): (&Value, &[crate::secret::BoundSecret]),
     managed: &[String],
 ) -> LaunchPlan {
     let (extra, store) = (isolated.argv.as_slice(), codex::store(input));
@@ -491,7 +508,7 @@ fn codex_plan(
         effort: None,
     };
     let Some(session) = session else {
-        let qualification = qualify(&gate, &probe, None);
+        let qualification = qualify(&gate, &probe, None, (workdir, bindings));
         return cold(None, qualification.observed);
     };
     if let ResumeGate::Disabled(reason) = &gate {
@@ -504,7 +521,12 @@ fn codex_plan(
         Ok(rejoin) => rejoin,
         Err(refusal) => return cold(Some(refusal), None),
     };
-    let qualification = qualify(&gate, &probe, originating_harness_version(input));
+    let qualification = qualify(
+        &gate,
+        &probe,
+        originating_harness_version(input),
+        (workdir, bindings),
+    );
     if let Some(refusal) = qualification.refusal {
         return cold(Some(refusal), qualification.observed);
     }
@@ -534,7 +556,8 @@ pub fn codex_command(
     input: &Value,
 ) -> Result<Vec<String>, String> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex_launch_and_cold_seat(bin, &seat, workdir, session, input).map(|(plan, _)| plan.command)
+    codex_launch_and_cold_seat(bin, &seat, workdir, session, input, &[])
+        .map(|(plan, _)| plan.command)
 }
 
 #[cfg(test)]

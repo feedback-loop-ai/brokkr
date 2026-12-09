@@ -201,17 +201,15 @@ pub enum McpSupport {
 
 impl McpSupport {
     /// Distinct `measured_on.version` values across all declared MCP shapes,
-    /// in deterministic `BTreeSet` order (#1240). Empty for `Legacy`,
-    /// `Inapplicable`, or declared adapters with no shapes.
-    pub(crate) fn measured_versions(&self) -> Vec<String> {
+    /// in deterministic `BTreeSet` order (#1240; decision 0071 ruling 5).
+    /// Empty for `Legacy`, `Inapplicable`, or declared adapters with no shapes.
+    pub fn measured_versions(&self) -> BTreeSet<&str> {
         match self {
             McpSupport::Declared { shapes, .. } => shapes
                 .values()
-                .map(|measurement| measurement.version.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
+                .map(|measurement| measurement.version.as_str())
                 .collect(),
-            McpSupport::Legacy { .. } | McpSupport::Inapplicable { .. } => Vec::new(),
+            McpSupport::Legacy { .. } | McpSupport::Inapplicable { .. } => BTreeSet::new(),
         }
     }
 

@@ -39,14 +39,16 @@
 use serde_json::Value;
 use thiserror::Error;
 
+use super::dsh_sandbox_row_for;
 use super::mcp::{self, McpRefusal};
 use super::route_overlay::{self, Refused};
+use super::spawn::{observed_version_in, planning_probe_workdir};
 use super::stderr::{CapturedStderr, StderrEnd};
-use super::{dsh_sandbox_row_for, observed_version};
 use crate::adapter_data::ACCESS;
 use crate::dsh_sandbox::{self, GitScope, SeatGitStore};
 use crate::hands::{GitFacts, SERVER_NAME};
 use crate::native_controls::Access;
+use crate::secret;
 
 mod composition;
 mod report;
@@ -355,10 +357,21 @@ impl Selection {
     /// already read its release once, for its rows; that read is reused so
     /// the launch never probes the same binary twice. A runner seat probes
     /// here, as it did before the hands rows had a read of their own.
-    pub(super) fn resume_version(&self, bin: &str) -> Option<String> {
+    pub(super) fn resume_version(
+        &self,
+        bin: &str,
+        workdir: &str,
+        env: &[(&str, &str)],
+        bindings: &[secret::BoundSecret],
+    ) -> Option<String> {
         match self {
             Selection::Hands { observed, .. } => Some(observed.clone()),
-            Selection::Runner(_) => observed_version(&[bin.to_string(), "--version".to_string()]),
+            Selection::Runner(_) => observed_version_in(
+                &[bin.to_string(), "--version".to_string()],
+                planning_probe_workdir(bin, workdir),
+                env,
+                bindings,
+            ),
         }
     }
 
@@ -378,11 +391,12 @@ impl Selection {
 /// installed release is one they were measured on. Any other seat's rows
 /// are the scoped runner's a linked worktree needs, under the mode
 /// `DSH_PERMISSION_MODE` names, exactly as before (decision 0054).
-pub(super) fn sandbox(
+pub(super) fn sandbox_in(
     bin: &str,
     workdir: &str,
     facts: &GitFacts,
     input: &Value,
+    (env, bindings): (&[(&str, &str)], &[secret::BoundSecret]),
 ) -> Result<Selection, Refusal> {
     let Some((command, args)) = mcp::dsh_hands(input, workdir).map_err(Refusal::Unbound)? else {
         let mode = std::env::var("DSH_PERMISSION_MODE").unwrap_or_default();
@@ -390,7 +404,12 @@ pub(super) fn sandbox(
         return Ok(Selection::Runner(staged.map(Box::new)));
     };
     let mode = Mode::of(input)?;
-    let observed = observed_version(&[bin.to_string(), "--version".to_string()]);
+    let observed = observed_version_in(
+        &[bin.to_string(), "--version".to_string()],
+        planning_probe_workdir(bin, workdir),
+        env,
+        bindings,
+    );
     let release = measured(observed.clone())?;
     Ok(Selection::Hands {
         rows: hands_rows(release, mode, &command, &args)?,
@@ -398,6 +417,16 @@ pub(super) fn sandbox(
         release,
         observed: observed.unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+pub(super) fn sandbox(
+    bin: &str,
+    workdir: &str,
+    facts: &GitFacts,
+    input: &Value,
+) -> Result<Selection, Refusal> {
+    sandbox_in(bin, workdir, facts, input, (&[], &[]))
 }
 
 /// The version drift check: the observed release must be one the rows were

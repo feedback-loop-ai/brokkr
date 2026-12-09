@@ -1,12 +1,10 @@
 //! Compare a provider binary's observed version token against the distinct
 //! `measured_on.version` values declared by its adapter's MCP shapes (#1240).
 
-use std::collections::BTreeSet;
-
 use brokkr_protocol::adapter_data::{
     assess_harness_versions, compare_harness_version, VersionCompatibility,
 };
-use brokkr_runtime::agents::{Adapter, McpSupport};
+use brokkr_runtime::agents::Adapter;
 
 use crate::doctor::safe;
 
@@ -29,7 +27,7 @@ pub(super) enum VersionRow {
 /// `parse_observed_version`) against every distinct `measured_on.version` of
 /// `adapter`'s declared MCP shapes.
 pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) -> VersionRow {
-    let measured = measured_versions(adapter);
+    let measured = adapter.mcp.measured_versions();
     if measured.is_empty() {
         return VersionRow::Unchanged;
     }
@@ -43,20 +41,7 @@ pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) ->
 /// Whether `adapter` declares at least one measured MCP shape whose version
 /// doctor compares.
 pub(super) fn has_measured_versions(adapter: &Adapter) -> bool {
-    !measured_versions(adapter).is_empty()
-}
-
-/// Distinct `measured_on.version` values of `adapter`'s declared MCP shapes,
-/// in deterministic `BTreeSet` order. Empty for `Legacy`, `Inapplicable`, or
-/// declared adapters with no shapes.
-fn measured_versions(adapter: &Adapter) -> BTreeSet<&str> {
-    match &adapter.mcp {
-        McpSupport::Declared { shapes, .. } => shapes
-            .values()
-            .map(|measurement| measurement.version.as_str())
-            .collect(),
-        McpSupport::Legacy { .. } | McpSupport::Inapplicable { .. } => BTreeSet::new(),
-    }
+    !adapter.mcp.measured_versions().is_empty()
 }
 
 /// Whether `version` is a comparable `major.minor.patch` version number under

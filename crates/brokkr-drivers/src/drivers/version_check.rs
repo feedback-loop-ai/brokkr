@@ -1,4 +1,5 @@
-//! Pre-launch harness major-version check (#1240; decision 0071 ruling 5).
+//! Pre-launch harness major-version check (#1240; proposed decision 0145;
+//! decision 0071 ruling 5).
 //!
 //! One check shared by every model harness driver: reads the sealed adapter
 //! record's distinct `measured_on.version` values from the serving inputs,
@@ -24,12 +25,13 @@ pub(crate) struct VersionProbeTarget<'a> {
 }
 
 impl<'a> VersionProbeTarget<'a> {
-    /// Target for harnesses whose `--version` probe runs bare (no extra
-    /// working directory or environment overrides).
-    pub(crate) fn bare(bin: &'a str) -> Self {
+    /// Target for harnesses that add no driver-staged environment variables
+    /// beyond the seat's working directory and bound secrets (`claude`,
+    /// `lanetally`, `codex`, `qoder`).
+    pub(crate) fn in_workdir(bin: &'a str, workdir: &'a str) -> Self {
         Self {
             bin,
-            workdir: "",
+            workdir,
             env: Vec::new(),
         }
     }
@@ -73,7 +75,9 @@ pub(crate) fn check_launch_version(
         return Ok(());
     }
     let probe_cmd = [target.bin.to_string(), "--version".to_string()];
-    let Some(observed) = spawn::observed_version_in(&probe_cmd, target.workdir, &target.env) else {
+    let Some(observed) =
+        spawn::observed_version_in(&probe_cmd, target.workdir, &target.env, bindings)
+    else {
         return Ok(());
     };
     let (verdict, incompatible) =
