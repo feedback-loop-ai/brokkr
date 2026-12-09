@@ -440,7 +440,7 @@ impl QueuedLaunch {
 
     /// The repository the entry operates, anchored to `workspace`: the
     /// one it names, else the workspace.
-    pub(super) fn operated(&self, workspace: &Path) -> PathBuf {
+    pub(crate) fn operated(&self, workspace: &Path) -> PathBuf {
         workspace.join(self.repo.as_deref().unwrap_or(workspace))
     }
 

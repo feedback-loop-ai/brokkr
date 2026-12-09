@@ -260,7 +260,15 @@ fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockErr
 /// without following a link, and this user's own directory of mode 0700
 /// as it stands. A driver's log stands in it too (decision 0110 ruling 3).
 pub(crate) fn directory(journal: &Path) -> Result<OwnedFd, RunLockError> {
-    let at = directory_path(journal);
+    own_directory(&directory_path(journal))
+}
+
+/// The directory at `at`, held as [`directory`] holds the run locks': made
+/// owner-only where it is missing, opened without following a link, and
+/// this user's own directory of mode 0700 as it stands. A storage port's
+/// driver logs stand in one too (decision 0147 ruling 3.5).
+pub(crate) fn own_directory(at: &Path) -> Result<OwnedFd, RunLockError> {
+    let at = at.to_path_buf();
     match mkdirat(CWD, &at, Mode::RWXU) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(_) => return Err(RunLockError::Directory(at)),

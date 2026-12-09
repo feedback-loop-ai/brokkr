@@ -39,7 +39,9 @@ pub use port_pass::{
     DEFAULT_PORT_BOUND,
 };
 pub use reconcile::{reconcile, Settled};
-pub use spawn::{driven, driver_log, driver_log_path, workspace, Binary, DriverError};
+pub use spawn::{
+    driven, driver_log, driver_log_path, port_driver_log, workspace, Binary, DriverError,
+};
 pub use standing::{stand, Exited, Reaped, Stand, Stopped, Tick};
 pub use start::{ClaimRefused, Spawn, SpawnFailed, Spawned};
 

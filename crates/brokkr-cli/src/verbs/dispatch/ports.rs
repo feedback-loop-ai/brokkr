@@ -2,7 +2,6 @@
 //! loop, and detached driver spawn (`#1455` Slice 2B, decision 0147).
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -240,18 +239,9 @@ fn try_spawn_port_driver(
 ) -> Result<Child> {
     let row = journal.coordination().queue_entry(info.entry)?;
     let queued = QueuedLaunch::decode(&row.payload)?;
-    let cwd = queued.workspace;
-    let log_dir = match local_path {
-        Some(root) => root.join("drivers"),
-        None => cwd.join(".forge").join("drivers"),
-    };
-    fs::create_dir_all(&log_dir)?;
-    let log_path = log_dir.join(format!("{}.log", info.run_id));
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
+    let log = dispatch::port_driver_log(local_path, &queued, &info.run_id)?;
     let errors = log.try_clone()?;
+    let cwd = queued.workspace;
 
     let mut command = Command::new(binary.path());
     command

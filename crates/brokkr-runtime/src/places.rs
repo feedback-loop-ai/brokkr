@@ -742,6 +742,11 @@ fn marks(path: &Path) -> Result<bool, PlacesError> {
 /// (`results`, `artifacts`, `secrets`) for dispatched runs (decision 0138 ruling 4).
 pub(crate) const DISPATCHED_RUNS: &str = "runs";
 
+/// Subdirectory holding a storage port's detached driver logs: under an
+/// `fs:` store's root, or under the external state root for a journal with
+/// no local path (decision 0147 ruling 3.5).
+pub(crate) const DRIVERS: &str = "drivers";
+
 /// Normalize `path` for canonical path comparison even when components do not
 /// exist yet: walks components left-to-right, resolving live and dangling
 /// symlinks before applying `..` (including after popped missing components),
@@ -897,6 +902,25 @@ fn remote_dispatched_path_in(
 ) -> Result<PathBuf, PlacesError> {
     let real_tree = comparable_path(tree)?;
     xdg_dispatched_path(&real_tree, run_id, xdg_state, home)?
+        .ok_or(PlacesError::RemoteDispatchedStateInsideTree { tree: real_tree })
+}
+
+/// The directory a journal with no local path keeps its detached driver
+/// logs in, `<state root>/brokkr/drivers` after resolving links, refused
+/// where it would stand inside `tree`, the tree a dispatched run's seats
+/// write (decision 0138 ruling 4, decision 0147 ruling 3.5).
+pub(crate) fn remote_drivers_path_in(
+    tree: &Path,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<PathBuf, PlacesError> {
+    let real_tree = comparable_path(tree)?;
+    let drivers = match xdg_brokkr_state(xdg_state, home) {
+        Some(state) => Some(comparable_path(&state.join(DRIVERS))?),
+        None => None,
+    };
+    drivers
+        .filter(|drivers| !drivers.starts_with(&real_tree))
         .ok_or(PlacesError::RemoteDispatchedStateInsideTree { tree: real_tree })
 }
 

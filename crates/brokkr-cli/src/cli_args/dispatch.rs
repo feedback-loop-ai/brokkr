@@ -36,9 +36,11 @@ pub(crate) struct DispatchArgs {
 #[derive(clap::Subcommand)]
 pub(crate) enum DispatchCmd {
     /// A queued run's driver: resume the run the entry is linked to under
-    /// the claim, once its `spawn` row has landed. The dispatcher spawns
-    /// it, and a run whose driver is gone is resumed by the same command,
-    /// which a dispatcher's line gives.
+    /// the claim, once its `spawn` row has landed on a SQLite journal; on
+    /// an `fs:` or `postgres://` store, whose `spawn` row is written after
+    /// the driver starts, once the claim alone matches. The dispatcher
+    /// spawns it, and a run whose driver is gone is resumed by the same
+    /// command, which a dispatcher's line gives.
     #[command(hide = true)]
     Drive(DriveArgs),
     /// Set the journal's bound on the refusals counted against one entry

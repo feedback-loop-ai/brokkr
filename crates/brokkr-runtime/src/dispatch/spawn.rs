@@ -15,6 +15,11 @@
 //! this user's own regular file of one link, made mode 0600 where it is
 //! missing, never through a link, closed on exec, and never removed.
 //!
+//! A storage port's driver (decision 0147 ruling 3.5) appends to
+//! `<run>.log` in the same way, under `drivers/` in an `fs:` store's root,
+//! or, for a journal with no local path, under `drivers/` in the external
+//! state root outside the operated tree (decision 0138 ruling 4).
+//!
 //! A driver resumes only the run its entry is linked to under the claim it
 //! was handed, once that entry's `spawn` row has landed, and refuses
 //! otherwise having written nothing. It rebuilds the request from the
@@ -32,6 +37,7 @@ use thiserror::Error;
 use super::pass::Ending;
 use crate::argv::Executable;
 use crate::launch::{LaunchError, LaunchRequest, QueuedLaunch};
+use crate::places::{self, PlacesError};
 use crate::{lock_file, run_lock};
 
 /// What a driver's log is named, after the run's own id.
@@ -73,6 +79,10 @@ pub enum DriverError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Launch(#[from] LaunchError),
+    /// No place for a storage port's driver logs stands outside the
+    /// operated tree.
+    #[error(transparent)]
+    Places(#[from] PlacesError),
 }
 
 /// The brokkr a dispatcher was started from (decision 0110 ruling 4): its
@@ -119,12 +129,61 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 /// exec, and refused unless it is this user's own regular file of one link
 /// in the run locks' own directory.
 pub fn driver_log(journal: &Path, run: &str) -> Result<File, DriverError> {
+    log_in(&run_lock::directory_path(journal), run)
+}
+
+/// Run `run`'s storage-port driver log (decision 0147 ruling 3.5), opened
+/// as [`driver_log`] opens its log: `<root>/drivers/<run>.log` for an `fs:`
+/// store whose canonical root is `local_root`, else
+/// `<state root>/brokkr/drivers/<run>.log`, outside the tree `queued`
+/// operates.
+pub fn port_driver_log(
+    local_root: Option<&Path>,
+    queued: &QueuedLaunch,
+    run: &str,
+) -> Result<File, DriverError> {
+    port_driver_log_in(
+        local_root,
+        &queued.operated(&queued.workspace),
+        run,
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+/// [`port_driver_log`] for the operated tree `operated`, with explicit
+/// `XDG_STATE_HOME` / `HOME` values for hermetic tests.
+fn port_driver_log_in(
+    local_root: Option<&Path>,
+    operated: &Path,
+    run: &str,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<File, DriverError> {
+    let dir = match local_root {
+        Some(root) => root.join(places::DRIVERS),
+        None => places::remote_drivers_path_in(operated, xdg_state, home)?,
+    };
+    // The state root may not stand yet. A parent that cannot be made
+    // leaves `log_in` to refuse the log, as it refuses any directory it
+    // cannot make owner-only.
+    if let Some(parent) = dir.parent() {
+        drop(std::fs::create_dir_all(parent));
+    }
+    log_in(&dir, run)
+}
+
+/// Run `run`'s log in `dir`, opened to append: made mode 0600 where it is
+/// missing, never through a link, closed on exec, and refused unless it is
+/// this user's own regular file of one link in this user's own directory
+/// of mode 0700.
+fn log_in(dir: &Path, run: &str) -> Result<File, DriverError> {
     let name = log_name(run);
-    let at = driver_log_path(journal, run);
+    let at = dir.join(&name);
     if !run_lock::safe(run) {
         return Err(DriverError::Log(at));
     }
-    let Ok(dir) = run_lock::directory(journal) else {
+    let Ok(dir) = run_lock::own_directory(dir) else {
         return Err(DriverError::Log(at));
     };
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;

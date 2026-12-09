@@ -172,8 +172,13 @@ names the remaining explicit fail-closed boundaries on decoupled backends.
    `port_live_runs` censuses live runs once per pass and fails closed on any
    unreadable, corrupt, or unfoldable run.
 5. Port `queue dispatch --once` and standing `queue dispatch` spawn detached
-   `brokkr queue dispatch drive` child processes (`setsid()`, redirected
-   driver logs, and `BROKKR_STORE_URL` passed only via environment on
+   `brokkr queue dispatch drive` child processes (`setsid()`, driver logs
+   opened as decision 0110's driver log is — never through a link, closed on
+   exec, this user's own mode-0600 file of one link in a directory of mode
+   0700 — at `<root>/drivers/<run>.log` for `fs:` and at
+   `<state root>/brokkr/drivers/<run>.log` for PostgreSQL, refused where that
+   would stand inside the operated tree (decision 0138 ruling 4), and
+   `BROKKR_STORE_URL` passed only via environment on
    PostgreSQL while `display_flag` emits passwordless `hint_url()` without
    `***`) after releasing the started `Engine`'s run lock. `dispatch drive`
    verifies `--claim` against `queue_entry_claim_generation` (formatting
