@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{open, Mode, OFlags};
 
-use super::errors::{oid_or_absent, KeptStore, StoreError};
+use super::errors::{oid_or_absent, staging_failed, KeptStore, StoreError};
 use super::fs_ops::copy_file_nofollow;
 use super::git::{git, git_with_stdin, run_git_with_env};
 use super::scope::GitScope;
@@ -512,7 +512,7 @@ fn prepare_merged_index(
     let temp_dir = tempfile::Builder::new()
         .prefix(".brokkr-index-")
         .tempdir_in(&scope.git_dir)
-        .map_err(|err| StoreError::Staging(err.to_string()))?;
+        .map_err(staging_failed)?;
     let staged_index = temp_dir.path().join("index");
     copy_file_nofollow(&host_index, &staged_index)?;
     let old_tree = match update.baseline.as_deref() {

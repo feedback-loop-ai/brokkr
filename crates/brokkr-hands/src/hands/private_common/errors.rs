@@ -10,6 +10,11 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+/// A staging step's I/O failure, kept as the operator's text.
+pub(super) fn staging_failed(error: impl fmt::Display) -> StoreError {
+    StoreError::Staging(error.to_string())
+}
+
 /// One end of a branch move, for a line an operator reads: the commit, or
 /// the words for a branch that had none.
 pub(crate) fn oid_or_absent(value: &Option<String>) -> &str {

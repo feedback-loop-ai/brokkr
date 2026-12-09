@@ -13,7 +13,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::errors::{KeptStore, StoreError};
+use super::errors::{staging_failed, KeptStore, StoreError};
 use super::fs_ops::{
     check_removable_dir, clear_dir_at, copy_file_nofollow, copy_loose_ref_checked,
     copy_rel_tree_checked, copy_tree_checked, read_optional_file_nofollow,
@@ -231,7 +231,7 @@ impl SeatGitStore {
                 reason,
             },
         )?;
-        clear_dir_at(dir_fd.as_fd()).map_err(|err| StoreError::Staging(err.to_string()))?;
+        clear_dir_at(dir_fd.as_fd()).map_err(staging_failed)?;
         drop(dir_fd);
         stage_files(
             "git",
@@ -540,10 +540,6 @@ fn stage_seat_store_dyn(
 fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     let meta = std::fs::symlink_metadata(path)?;
     Ok((meta.dev(), meta.ino()))
-}
-
-fn staging_failed(error: std::io::Error) -> StoreError {
-    StoreError::Staging(error.to_string())
 }
 
 /// Whether `run_id` is safe to interpolate into `refs/forge/<run_id>` and
