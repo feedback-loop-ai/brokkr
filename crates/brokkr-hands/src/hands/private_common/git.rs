@@ -59,20 +59,20 @@ pub(super) fn git_with_stdin(
     args: &[&str],
     stdin_bytes: &[u8],
 ) -> Result<String, StoreError> {
-    let mut child = Command::new(program)
+    let out = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| could_not_run(program, args, error))?;
-    // `Stdio::piped()` above always hands back a stdin handle. It is
-    // dropped before the wait so git reads end of input.
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let _ = stdin.write_all(stdin_bytes);
-    drop(stdin);
-    let out = child
-        .wait_with_output()
+        .and_then(|mut child| {
+            // `Stdio::piped()` above always hands back a stdin handle. It
+            // is dropped before the wait so git reads end of input.
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            let _ = stdin.write_all(stdin_bytes);
+            drop(stdin);
+            child.wait_with_output()
+        })
         .map_err(|error| could_not_run(program, args, error))?;
     if !out.status.success() {
         return Err(StoreError::GitFailed {

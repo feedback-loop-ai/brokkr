@@ -97,6 +97,28 @@ fn a_git_gone_before_the_merge_or_the_refresh_refuses_with_its_step() {
 }
 
 #[test]
+fn a_git_gone_at_the_ref_transaction_refuses_with_its_step() {
+    let program = "/nonexistent/brokkr-git";
+    assert_eq!(
+        commit_ref_transaction(program, "common", &[]).unwrap_err(),
+        StoreError::CouldNotRun {
+            program: program.into(),
+            args: owned(&[
+                "--git-dir",
+                "common",
+                "update-ref",
+                "-m",
+                PROMOTION_MESSAGE,
+                "--no-deref",
+                "-z",
+                "--stdin",
+            ]),
+            cause: not_found(),
+        }
+    );
+}
+
+#[test]
 fn an_anchor_after_an_unchanged_one_promotes_without_a_branch_move() {
     let pair = LinkedPair::new();
     let base = pair.host_rev("refs/heads/branch-a");

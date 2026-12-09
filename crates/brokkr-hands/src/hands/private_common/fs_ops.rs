@@ -23,7 +23,7 @@ use rustix::fs::{
     OFlags,
 };
 
-use super::errors::{CleanupReason, StoreError};
+use super::errors::{staging_failed, CleanupReason, StoreError};
 use super::scope::{same_path, within};
 
 /// The only names the runner keeps out of a store the box has held: the
@@ -51,7 +51,7 @@ fn verify_and_open_dir_with(
     common_dir: &Path,
     open_dir: impl FnOnce(&Path) -> rustix::io::Result<OwnedFd>,
 ) -> Result<OwnedFd, CleanupReason> {
-    let meta = std::fs::symlink_metadata(path).map_err(|err| CleanupReason::Io(err.to_string()))?;
+    let meta = std::fs::symlink_metadata(path).map_err(cleanup_reason_io)?;
     if !meta.file_type().is_dir() {
         return Err(CleanupReason::NotADirectory);
     }
@@ -73,10 +73,10 @@ fn verify_and_open_dir_with(
         if err == rustix::io::Errno::LOOP || err == rustix::io::Errno::NOTDIR {
             CleanupReason::NotADirectory
         } else {
-            CleanupReason::Io(err.to_string())
+            cleanup_reason_io(err)
         }
     })?;
-    let stat = fstat(&fd).map_err(|err| CleanupReason::Io(err.to_string()))?;
+    let stat = fstat(&fd).map_err(cleanup_reason_io)?;
     let opened = (stat.st_dev as u64, stat.st_ino as u64);
     if opened != expected {
         return Err(CleanupReason::IdentityChanged {
@@ -111,20 +111,19 @@ pub(super) fn reclaim_store_dir(
             reason,
         }
     })?;
-    let reclaim_err = |err: std::io::Error| StoreError::Reclaim(err.to_string());
-    let names = read_dir_names(dir_fd.as_fd()).map_err(reclaim_err)?;
+    let names = read_dir_names(dir_fd.as_fd()).map_err(reclaim_failed)?;
     for name in names {
         // A name gone since the listing is not kept, and its removal is a
         // no-op.
-        let kind = entry_type_at(dir_fd.as_fd(), &name).map_err(reclaim_err)?;
+        let kind = entry_type_at(dir_fd.as_fd(), &name).map_err(reclaim_failed)?;
         let kept = kind.is_some_and(|kind| kind != FileType::Symlink)
             && KEPT_IN_STORE.contains(&name.to_string_lossy().as_ref());
         if !kept {
-            remove_entry_at(dir_fd.as_fd(), &name).map_err(reclaim_err)?;
+            remove_entry_at(dir_fd.as_fd(), &name).map_err(reclaim_failed)?;
         }
     }
-    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("objects")).map_err(reclaim_err)?;
-    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("refs")).map_err(reclaim_err)?;
+    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("objects")).map_err(reclaim_failed)?;
+    strip_symlinks_subdir(dir_fd.as_fd(), OsStr::new("refs")).map_err(reclaim_failed)?;
     reauthor_store_files(dir_fd.as_fd(), common_dir, alternates, head_contents)
 }
 
@@ -134,24 +133,23 @@ fn reauthor_store_files(
     alternates: &str,
     head_contents: &str,
 ) -> Result<(), StoreError> {
-    let reclaim_err = |err: std::io::Error| StoreError::Reclaim(err.to_string());
-    let objects_fd = ensure_dir_at(dir_fd, OsStr::new("objects")).map_err(reclaim_err)?;
+    let objects_fd = ensure_dir_at(dir_fd, OsStr::new("objects")).map_err(reclaim_failed)?;
     // `objects/` carries the seat's commits, so it stays — but
     // `objects/info` is configuration inside it (`alternates`, `grafts`, a
     // commit-graph the box could have chosen), and the runner authors the
     // one line it needs.
-    remove_entry_at(objects_fd.as_fd(), OsStr::new("info")).map_err(reclaim_err)?;
-    let info_fd = ensure_dir_at(objects_fd.as_fd(), OsStr::new("info")).map_err(reclaim_err)?;
+    remove_entry_at(objects_fd.as_fd(), OsStr::new("info")).map_err(reclaim_failed)?;
+    let info_fd = ensure_dir_at(objects_fd.as_fd(), OsStr::new("info")).map_err(reclaim_failed)?;
     write_file_at(
         info_fd.as_fd(),
         OsStr::new("alternates"),
         alternates.as_bytes(),
     )
-    .map_err(reclaim_err)?;
-    write_file_at(dir_fd, OsStr::new("HEAD"), head_contents.as_bytes()).map_err(reclaim_err)?;
+    .map_err(reclaim_failed)?;
+    write_file_at(dir_fd, OsStr::new("HEAD"), head_contents.as_bytes()).map_err(reclaim_failed)?;
     let config_src = common_dir.join("config");
     if let Some(config_bytes) = read_optional_file_nofollow(&config_src)? {
-        write_file_at(dir_fd, OsStr::new("config"), &config_bytes).map_err(reclaim_err)?;
+        write_file_at(dir_fd, OsStr::new("config"), &config_bytes).map_err(reclaim_failed)?;
     }
     Ok(())
 }
@@ -167,9 +165,10 @@ pub(super) fn safe_remove_dir(
     let Some(dir_fd) = open_removable_dir(path, expected, common_dir)? else {
         return Ok(());
     };
-    clear_dir_at(dir_fd.as_fd()).map_err(|err| cleanup_io(path, err))?;
+    let cleanup_failed = |err| cleanup_io(path, err);
+    clear_dir_at(dir_fd.as_fd()).map_err(cleanup_failed)?;
     drop(dir_fd);
-    std::fs::remove_dir(path).map_err(|err| cleanup_io(path, err))
+    std::fs::remove_dir(path).map_err(cleanup_failed)
 }
 
 /// Verify path is ready for removal without deleting it.
@@ -198,10 +197,18 @@ fn open_removable_dir(
     }
 }
 
+fn cleanup_reason_io(err: impl std::fmt::Display) -> CleanupReason {
+    CleanupReason::Io(err.to_string())
+}
+
+fn reclaim_failed(err: std::io::Error) -> StoreError {
+    StoreError::Reclaim(err.to_string())
+}
+
 fn cleanup_io(path: &Path, err: std::io::Error) -> StoreError {
     StoreError::UnsafeCleanup {
         path: path.to_path_buf(),
-        reason: CleanupReason::Io(err.to_string()),
+        reason: cleanup_reason_io(err),
     }
 }
 
@@ -375,7 +382,7 @@ fn optional_source(
         Err(rustix::io::Errno::LOOP) => Err(StoreError::SymlinkInSource {
             path: path.to_path_buf(),
         }),
-        Err(err) => Err(StoreError::Staging(err.to_string())),
+        Err(err) => Err(staging_failed(err)),
     }
 }
 
@@ -384,7 +391,7 @@ fn open_source_dir(path: &Path) -> Result<Option<OwnedFd>, StoreError> {
 }
 
 fn source_type(fd: &OwnedFd) -> Result<FileType, StoreError> {
-    let stat = fstat(fd).map_err(|err| StoreError::Staging(err.to_string()))?;
+    let stat = fstat(fd).map_err(staging_failed)?;
     Ok(FileType::from_raw_mode(stat.st_mode))
 }
 
@@ -392,7 +399,7 @@ fn read_fd(fd: OwnedFd) -> Result<Vec<u8>, StoreError> {
     let mut bytes = Vec::new();
     File::from(fd)
         .read_to_end(&mut bytes)
-        .map_err(|err| StoreError::Staging(err.to_string()))?;
+        .map_err(staging_failed)?;
     Ok(bytes)
 }
 
@@ -454,9 +461,9 @@ fn open_rel_dir_nofollow(
 
 fn write_regular_bytes(to: &Path, bytes: Vec<u8>) -> Result<(), StoreError> {
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| StoreError::Staging(err.to_string()))?;
+        std::fs::create_dir_all(parent).map_err(staging_failed)?;
     }
-    std::fs::write(to, bytes).map_err(|err| StoreError::Staging(err.to_string()))
+    std::fs::write(to, bytes).map_err(staging_failed)
 }
 
 fn refuse_non_regular(path: &Path) -> StoreError {
@@ -488,16 +495,15 @@ fn copy_dir_fd_checked(
     to: &Path,
     skip_top_names: &[&str],
 ) -> Result<(), StoreError> {
-    std::fs::create_dir_all(to).map_err(|err| StoreError::Staging(err.to_string()))?;
-    let names = read_dir_names(src_fd).map_err(|err| StoreError::Staging(err.to_string()))?;
+    std::fs::create_dir_all(to).map_err(staging_failed)?;
+    let names = read_dir_names(src_fd).map_err(staging_failed)?;
     for name in names {
         if skip_top_names.contains(&name.to_string_lossy().as_ref()) {
             continue;
         }
         let child_src = src_path.join(&name);
         let child_dst = to.join(&name);
-        let kind =
-            entry_type_at(src_fd, &name).map_err(|err| StoreError::Staging(err.to_string()))?;
+        let kind = entry_type_at(src_fd, &name).map_err(staging_failed)?;
         match kind {
             Some(FileType::Symlink) => return Err(StoreError::SymlinkInSource { path: child_src }),
             Some(FileType::Directory) => {
