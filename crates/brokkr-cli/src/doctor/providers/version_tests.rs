@@ -18,6 +18,8 @@ use super::*;
 use crate::doctor::version::{invocation_version, tool_probed, VersionAnswer};
 use crate::doctor::{dsh_provider_line_with, no_composite};
 
+const CLAUDE_MEASURED_VERSIONS: &str = "2.1.287, 2.1.308, 2.1.316, 2.1.336";
+
 /// Fake version probe for tests about other doctor behaviour: answers a
 /// version each shipped adapter actually measured so incompatible-major rows
 /// do not mask the subject under test (#1240).
@@ -192,7 +194,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
             raw: b"9.0.0\t(Claude Code)\n",
             shown: "9.0.0(Claude Code)",
             serves_text: claude_serves,
-            measured: "2.1.287, 2.1.308, 2.1.316",
+            measured: CLAUDE_MEASURED_VERSIONS,
         },
         // F1 case 1b: tab-separated banner on Codex (`codex-cli\t9.0.0`)
         MissingCase {
@@ -210,7 +212,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
             raw: b"\n9.0.0\n",
             shown: "9.0.0",
             serves_text: claude_serves,
-            measured: "2.1.287, 2.1.308, 2.1.316",
+            measured: CLAUDE_MEASURED_VERSIONS,
         },
         // Extra edge: bare carriage return separating token and banner (`9.0.0\r(Claude Code)\n`)
         MissingCase {
@@ -219,7 +221,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
             raw: b"9.0.0\r(Claude Code)\n",
             shown: "9.0.0(Claude Code)",
             serves_text: claude_serves,
-            measured: "2.1.287, 2.1.308, 2.1.316",
+            measured: CLAUDE_MEASURED_VERSIONS,
         },
     ];
     for case in cases {
@@ -386,7 +388,7 @@ fn compatible_against_one_measured_version_warns_and_names_both() {
 #[test]
 fn multiple_measured_versions_of_one_major_accept_any_match_and_warn_on_unmeasured_patch() {
     let claude = shipped_adapter("claude");
-    // Unmeasured patch (2.1.251) differs from all three (2.1.287, 2.1.308, 2.1.316).
+    // An unmeasured patch warns and names every measured version.
     let (row, healthy, _) = run_provider(
         &claude,
         |_| Probed::Answered("2.1.251 (Claude Code)".into()).into(),
@@ -395,12 +397,14 @@ fn multiple_measured_versions_of_one_major_accept_any_match_and_warn_on_unmeasur
     assert!(healthy);
     assert_eq!(
         row,
-        "warn     claude: 2.1.251 (Claude Code) · serves fable (claude-fable-5-2), \
-         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
- observed 2.1.251 differs from measured 2.1.287, 2.1.308, 2.1.316 (same major, compatible)"
+        format!(
+            "warn     claude: 2.1.251 (Claude Code) · serves fable (claude-fable-5-2), \
+             haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+             observed 2.1.251 differs from measured {CLAUDE_MEASURED_VERSIONS} (same major, compatible)"
+        )
     );
 
-    // F3: equals one of the three same-major measured versions (2.1.287) -> unchanged ok row.
+    // A measured version still produces an ok row.
     let (row, healthy, _) = run_provider(
         &claude,
         |_| Probed::Answered("2.1.287 (Claude Code)".into()).into(),
@@ -545,10 +549,12 @@ fn incompatible_major_emits_missing_unhealthy_row_naming_only_different_major_ve
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "MISSING  claude: 3.0.0 (Claude Code) · serves fable (claude-fable-5-2), \
-         haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
- observed 3.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 \
- (different major version is not compatible)"
+        format!(
+            "MISSING  claude: 3.0.0 (Claude Code) · serves fable (claude-fable-5-2), \
+             haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · \
+             observed 3.0.0 differs from measured {CLAUDE_MEASURED_VERSIONS} \
+             (different major version is not compatible)"
+        )
     );
 
     // Mixed adapter: one matching major (2.0.0), one different major (1.5.0),
@@ -831,7 +837,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "MISSING  claude: 9.0.0 (Claude Code) · {claude_serves} · observed 9.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 (different major version is not compatible)"
+            "MISSING  claude: 9.0.0 (Claude Code) · {claude_serves} · observed 9.0.0 differs from measured {CLAUDE_MEASURED_VERSIONS} (different major version is not compatible)"
         )
     );
 
@@ -864,7 +870,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "MISSING  claude: 9.0.0 · {claude_serves} · observed 9.0.0 differs from measured 2.1.287, 2.1.308, 2.1.316 (different major version is not compatible)"
+            "MISSING  claude: 9.0.0 · {claude_serves} · observed 9.0.0 differs from measured {CLAUDE_MEASURED_VERSIONS} (different major version is not compatible)"
         )
     );
 

@@ -6,6 +6,8 @@
 
 // Support shared by several files, declared once: a file reaches it as
 // `crate::witnesses`.
+#[path = "../../../tests/support/citation_token.rs"]
+mod citation_token;
 #[path = "support/committed.rs"]
 mod committed;
 #[path = "support/git.rs"]

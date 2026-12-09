@@ -45,9 +45,9 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut claude: Value =
         serde_json::from_slice(&std::fs::read(repo.join("adapters/claude.json")).unwrap()).unwrap();
-    let shape_name = match enabled {
-        SupportedShapes::BoxedWorkspace => "boxed-workspace",
-        SupportedShapes::WorkSite => "work-site",
+    let (shape_name, other_name) = match enabled {
+        SupportedShapes::BoxedWorkspace => ("boxed-workspace", "work-site"),
+        SupportedShapes::WorkSite => ("work-site", "boxed-workspace"),
     };
     let matching: Vec<brokkr_protocol::adapter_data::ClaudeRejoinStanding> =
         brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
@@ -58,12 +58,29 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
     let boundaries: Vec<&str> = matching.iter().map(|s| s.boundary_word()).collect();
     let hands = matching[0].hands_word();
     claude["resume"][shape_name] = supported_shape(&boundaries, hands);
+    // Keep the non-selected shape unmeasured so single-shape and cross-standing
+    // tests isolate one standing at a time even when shipped claude.json supports both.
+    let other_standings: Vec<brokkr_protocol::adapter_data::ClaudeRejoinStanding> =
+        brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+            .into_iter()
+            .filter(|standing| standing.resume_shape() == other_name)
+            .collect();
+    let other_boundaries: Vec<&str> = other_standings.iter().map(|s| s.boundary_word()).collect();
+    claude["resume"][other_name] = json!({
+        "status": "unmeasured",
+        "identity": {"unknown": "disabled in single-shape test fixture"},
+        "classes": ["work"],
+        "boundaries": other_boundaries,
+        "hands": other_standings[0].hands_word(),
+        "reason": "disabled in single-shape test fixture"
+    });
     let host = if cfg!(target_os = "macos") {
         "macos"
     } else {
         "linux"
     };
     let shapes = claude["mcp"]["shapes"].as_array_mut().unwrap();
+    shapes.retain(|entry| !entry["invocation"].is_object());
     for entry in shapes.iter_mut() {
         entry["measured_on"]["host"] = json!(host);
     }
