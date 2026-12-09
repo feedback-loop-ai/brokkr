@@ -76,20 +76,7 @@ impl Event {
     pub(super) fn typed(self, text: &str, rejoined: bool) -> Option<Row> {
         match self {
             Event::Init => Self::typed_init(text).map(Row::Init),
-            Event::StepUpdate if !rejoined => {
-                read_row::<StepRow<Option<IgnoredAny>>>(text).map(|row| {
-                    let s = row.step_update;
-                    Row::Step(step_of(
-                        s.step_type,
-                        s.state,
-                        s.conversation_id,
-                        s.step_index,
-                        s.tool_name,
-                        Usage::default(),
-                    ))
-                })
-            }
-            Event::StepUpdate => read_row::<StepRow<RejoinUsage>>(text).map(|row| {
+            Event::StepUpdate if !rejoined => read_row::<StepRow<ColdStep>>(text).map(|row| {
                 let s = row.step_update;
                 Row::Step(step_of(
                     s.step_type,
@@ -97,7 +84,18 @@ impl Event {
                     s.conversation_id,
                     s.step_index,
                     s.tool_name,
-                    s.usage.0,
+                    Usage::default(),
+                ))
+            }),
+            Event::StepUpdate => read_row::<StepRow<RejoinStep>>(text).map(|row| {
+                let s = row.step_update;
+                Row::Step(step_of(
+                    s.step_type,
+                    s.state,
+                    s.conversation_id,
+                    s.step_index,
+                    s.tool_name,
+                    s.usage,
                 ))
             }),
             Event::Result => read_row::<ResultRow>(text).map(|row| Row::Result(row.result)),
@@ -232,10 +230,10 @@ struct InitRow {
 }
 
 #[derive(Deserialize)]
-#[serde(bound(deserialize = "U: Deserialize<'de> + Default"))]
-struct StepRow<U> {
+#[serde(bound(deserialize = "S: Deserialize<'de>"))]
+struct StepRow<S> {
     #[serde(deserialize_with = "object::one")]
-    step_update: RawStep<U>,
+    step_update: S,
 }
 
 #[derive(Deserialize)]
@@ -252,38 +250,29 @@ enum RawIndex {
     Other(IgnoredAny),
 }
 
-#[derive(Deserialize, Default)]
-struct ToolInfo {
-    /// Presence of `tool_info.error` only — the error's text and
-    /// `tool_info.parameters` are never read into typed state.
-    #[serde(default, rename = "error")]
-    _error: Option<IgnoredAny>,
+macro_rules! step_struct {
+    ($name:ident $(, $(#[$meta:meta])* $field:ident: $ty:ty)*) => {
+        #[derive(Deserialize)]
+        struct $name {
+            step_type: StepType,
+            state: StepState,
+            #[serde(default)]
+            conversation_id: Option<RawText>,
+            #[serde(default)]
+            step_index: Option<RawIndex>,
+            #[serde(default)]
+            tool_name: Option<String>,
+            $($(#[$meta])* $field: $ty,)*
+        }
+    };
 }
 
-#[derive(Default)]
-struct RejoinUsage(Usage);
-
-impl<'de> Deserialize<'de> for RejoinUsage {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        object::one(deserializer).map(Self)
-    }
-}
-
-#[derive(Deserialize)]
-struct RawStep<U> {
-    step_type: StepType,
-    state: StepState,
-    #[serde(default)]
-    conversation_id: Option<RawText>,
-    #[serde(default)]
-    step_index: Option<RawIndex>,
-    #[serde(default)]
-    tool_name: Option<String>,
-    #[serde(default, rename = "tool_info", deserialize_with = "object::one")]
-    _tool_info: ToolInfo,
-    #[serde(default, bound(deserialize = "U: Deserialize<'de> + Default"))]
-    usage: U,
-}
+step_struct!(ColdStep);
+step_struct!(
+    RejoinStep,
+    #[serde(default, deserialize_with = "object::one")]
+    usage: Usage
+);
 
 fn step_of(
     step_type: StepType,

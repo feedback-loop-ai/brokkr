@@ -6,12 +6,16 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
-  Each native tool call of an `agy` seat that runs (or fails after the gate
-  admitted it) enters the journal as a `seat-turn` row, and each `search_web`
-  call under a `web-search` grant is stamped with its tool, capability,
-  dialect and attempt-owned call id. Its search query and tool arguments are
-  not journaled, by the seat record's rule, and MCP calls through
-  `call_mcp_tool` are not observed by this reader.
+  A native tool call of an `agy` seat enters the journal as a `seat-turn` row
+  only once its step reads a terminal state (`DONE`, or `ERROR` after the gate
+  admitted it; a call left at `ACTIVE` yields no row), and a `search_web` call
+  is stamped with its tool, capability, dialect and attempt-owned call id only
+  under a held `web-search` capability (an unheld call is refused and yields no
+  checkpoint). Its search query and tool arguments are not journaled, by the
+  seat record's rule, and MCP calls through `call_mcp_tool` are not observed
+  by this reader. The step reader reads `tool_name` strictly without reading
+  `tool_info`, and any emitted tool `seat-turn` row counts as work begun on
+  the seat alongside a finished answer.
 
 ## Changed
 

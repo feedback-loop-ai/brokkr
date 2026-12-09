@@ -43,26 +43,6 @@ fn tool_step_wire_enforces_k1_and_treats_unmeasured_call_id_sides_as_none() {
     let cid = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
     let rejected = [
         (
-            "tool-info-array",
-            format!(
-                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":["bad"]}}}}"#
-            ),
-        ),
-        (
-            "tool-info-null",
-            format!(
-                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":null}}}}"#
-            ),
-        ),
-        (
-            "tool-info-dup",
-            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"search_web","tool_info":{},"tool_info":{}}}"#.to_string(),
-        ),
-        (
-            "tool-info-error-dup",
-            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"ERROR","tool_name":"search_web","tool_info":{"error":{},"error":{}}}}"#.to_string(),
-        ),
-        (
             "tool-name-dup",
             r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"a","tool_name":"b"}}"#.to_string(),
         ),
@@ -127,4 +107,69 @@ fn tool_step_wire_enforces_k1_and_treats_unmeasured_call_id_sides_as_none() {
             assert_eq!(step.step_index, want_idx, "{label}");
         }
     }
+}
+
+/// F1 & F2: `tool_info` is not read at any depth (cold or rejoined), so any
+/// shape yields the same `Step` as the row without `tool_info`; cold turns
+/// likewise do not read `step_update.usage`.
+#[test]
+fn tool_info_of_any_shape_and_cold_usage_leave_step_readable() {
+    let cid = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let clean_done = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web"}}}}"#
+    );
+    let clean_error = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"ERROR","conversation_id":"{cid}","step_index":2,"tool_name":"search_web"}}}}"#
+    );
+    let tool_info_cases = [
+        (
+            "tool-info-array",
+            format!(
+                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":["bad"]}}}}"#
+            ),
+            &clean_done,
+        ),
+        (
+            "tool-info-null",
+            format!(
+                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":null}}}}"#
+            ),
+            &clean_done,
+        ),
+        (
+            "tool-info-dup",
+            format!(
+                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":{{}},"tool_info":{{}}}}}}"#
+            ),
+            &clean_done,
+        ),
+        (
+            "tool-info-error-dup",
+            format!(
+                r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"ERROR","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","tool_info":{{"error":{{}},"error":{{}}}}}}}}"#
+            ),
+            &clean_error,
+        ),
+    ];
+    for rejoined in [false, true] {
+        for (label, text, baseline_text) in &tool_info_cases {
+            let Some(Row::Step(want)) = Event::StepUpdate.typed(baseline_text, rejoined) else {
+                panic!("{label} baseline rejoined={rejoined}: expected Step");
+            };
+            let Some(Row::Step(got)) = Event::StepUpdate.typed(text, rejoined) else {
+                panic!("{label} rejoined={rejoined}: expected Step");
+            };
+            assert!(got.step_type == want.step_type, "{label} step_type");
+            assert!(got.state == want.state, "{label} state");
+            assert_eq!(got.tool_name, want.tool_name, "{label} tool_name");
+            assert_eq!(got.conversation_id, want.conversation_id, "{label} cid");
+            assert_eq!(got.step_index, want.step_index, "{label} step_index");
+        }
+    }
+
+    let dup_usage = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":2,"tool_name":"search_web","usage":{{}},"usage":{{}}}}}}"#
+    );
+    assert!(Event::StepUpdate.typed(&dup_usage, false).is_some());
+    assert!(Event::StepUpdate.typed(&dup_usage, true).is_none());
 }
