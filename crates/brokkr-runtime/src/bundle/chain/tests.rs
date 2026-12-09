@@ -649,6 +649,7 @@ fn chained_change_bundle() -> (crate::bundle::compose_tests::Library, crate::bun
         body: SeatBody::Sequence {
             steps: vec![validate_step],
         },
+        gate_read: None,
     };
     let mut review_seat = template;
     review_seat.results = vec!["clean".into(), "fail".into()];

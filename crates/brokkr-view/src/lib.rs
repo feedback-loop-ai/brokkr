@@ -39,6 +39,7 @@ mod commands;
 mod compare;
 mod dashboard;
 mod fleet;
+pub mod gate_reads;
 mod graph;
 mod items;
 pub mod js;
@@ -102,6 +103,7 @@ pub use fleet::{
     LateTail, Need, Page, Paged, Quarantine, Refusal, RunRow, Section, Standing, Verdict, Wait,
     WaitFact, Waits, AHEAD_ROWS, PAGE_ROWS, TITLE_COLUMNS, VERDICT_COLUMNS,
 };
+pub use gate_reads::{GateReadBucket, GateReadCell, GateReadFact, GateReadKind, GateReadSummary};
 pub use graph::{
     graph, GraphError, GraphQuery, GraphResolution, GraphTable, GraphView, Link, Place, RuleKind,
     State, Table, GRAPH_VIEW_VERSION,
@@ -417,6 +419,8 @@ pub struct Participant {
     /// first without counting. `None` when the seat names no phase, or
     /// one the journal had not entered.
     pub visit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_read: Option<GateReadCell>,
     pub status: String,
     pub status_class: String,
     /// Whether the participant is still at work, and so can still gain
@@ -602,6 +606,8 @@ pub struct RunView {
     /// The ordered chain composition pinned at start, when present (decision 0136, Slice 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<ChainView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_reads: Option<GateReadSummary>,
     pub waits: Waits,
 }
 
@@ -1557,6 +1563,7 @@ fn fmt_count(total: u64) -> String {
 fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
     let mut out = Vec::new();
     let visits = participant::visits(events);
+    let gate_read_cells = gate_reads::cells(events);
     for part in &scan.parts {
         // A panel/sequence seat carries no telemetry of its own — its
         // members do, and only the members of this request occurrence.
@@ -1678,6 +1685,7 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
             member: part.member.clone(),
             phase: scan.effects[part.effect_index].phase.clone(),
             visit: visits.get(part.effect_index).copied().flatten(),
+            gate_read: gate_read_cells.get(part.effect_index).cloned().flatten(),
             status: part.status.to_string(),
             status_class: part.status_class.to_string(),
             working: part.status == WORKING.0,
@@ -2308,6 +2316,7 @@ fn viewed(
         recipe: brokkr_core::summary::aggregate(events, None).recipe,
         crew: crew::of_events(events),
         chain: chain::of_events(events),
+        gate_reads: gate_reads::summarize_run(events),
         entry: entry::of_events(events),
         waits,
     }

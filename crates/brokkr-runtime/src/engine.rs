@@ -63,6 +63,7 @@ mod dispatch;
 pub(crate) use dispatch::{spawn_site, Door};
 mod effect_replay;
 mod fence;
+mod gate_read;
 pub(crate) mod heads;
 mod input;
 pub(crate) mod launch_refusal;
@@ -525,6 +526,9 @@ pub struct Engine {
     /// What the dispatched gate effect's success records as `covered`
     /// (decision 0109 ruling 7), spent by its terminal event.
     covering: Option<verdict::Covering>,
+    /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
+    /// proposed decision 0145), spent by its terminal event alongside `covering`.
+    active_gate_read: Option<gate_read::ActiveGateRead>,
     /// Every HEAD read the engine takes (decision 0109 ruling 7).
     heads: heads::HeadReads,
     trees: heads::TreeReads,
@@ -640,6 +644,7 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         covering: None,
         heads,
         trees,
+        active_gate_read: None,
         network_prefix: None,
         replay: Default::default(),
         active_idempotency_key: None,
@@ -1079,10 +1084,22 @@ impl Engine {
             }
             return Ok(());
         }
-        let seat_body = self.bundle.seats.get(&phase).map(|s| &s.body);
+        let seat = self.bundle.seats.get(&phase);
+        let seat_body = seat.map(|s| &s.body);
         let (effect_id, idempotency_key) =
             effect_replay::next_effect_identity(events, &self.run_id, state, &phase, seat_body);
-        let input = self.seat_input(state, &phase, &effect_id)?;
+        let gate_read = seat.and_then(|s| s.gate_read.as_ref()).map(|policy| {
+            let plan = gate_read::plan_for_request(
+                &self.repo,
+                heads::safe_directory_scoped(&self.bundle),
+                events,
+                &phase,
+                policy,
+            );
+            gate_read::GateReadRequest::new(plan, events, &effect_id, state.seq + 1)
+        });
+        let input =
+            self.seat_input_with_gate_read(state, &phase, &effect_id, gate_read.as_ref())?;
         let digest = brokkr_core::canonical::sha256_hex(&input);
         let req = payloads::into_value(&payloads::EffectRequestedPayload {
             effect_id: &effect_id,
@@ -1090,6 +1107,7 @@ impl Engine {
             seat: &phase,
             idempotency_key,
             input_digest: digest,
+            gate_read: gate_read.as_ref().map(|request| request.plan.to_record()),
         });
         self.append(EventType::EffectRequested, req, None)?;
         Ok(())

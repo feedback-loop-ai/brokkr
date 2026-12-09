@@ -220,6 +220,7 @@ impl Engine {
                 });
                 self.marks()
                     .member_dialect(&member.name, seat_input, &mut input);
+                super::gate_read::forward_input(&mut input, seat_input);
                 copy_secret_binding_facts(&mut input, seat_input);
                 self.marks()
                     .site(&label, gate, selection.get(&site), &mut input);

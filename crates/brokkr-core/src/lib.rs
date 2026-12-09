@@ -17,6 +17,7 @@ pub mod event_index;
 pub mod findings;
 pub mod fold;
 pub mod gate_moved_head;
+pub mod gate_read;
 pub mod keep_refs;
 pub mod page;
 pub mod park;

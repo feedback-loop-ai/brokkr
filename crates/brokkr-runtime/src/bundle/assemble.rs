@@ -215,13 +215,16 @@ fn compile_seat(
         Some(_) => seat_inputs(machine, phase, raw, &agent_seat)?,
         None => unhired,
     };
+    let gate = sequence_gate.unwrap_or_else(|| body.assess());
+    let gate_read = super::gate_read::parse_seat_gate_read(phase, raw, &gate, &results, &body)?;
     Ok(Seat {
-        gate: sequence_gate.unwrap_or_else(|| body.assess()),
+        gate,
         results,
         limits,
         inputs,
         secrets,
         body,
+        gate_read,
     })
 }
 

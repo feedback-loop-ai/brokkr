@@ -264,6 +264,7 @@ fn gate_seat(body: SeatBody, results: &[&str], max_attempts: u64, gate: bool) ->
         inputs: Vec::new(),
         secrets: Vec::new(),
         body,
+        gate_read: None,
     }
 }
 

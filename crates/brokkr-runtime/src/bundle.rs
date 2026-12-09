@@ -47,7 +47,9 @@ pub use crew::{CrewError, CrewRequest, CrewSeatSpec, CrewSource, DEFAULT_CREWS_D
 pub mod entry;
 mod expand;
 mod gate;
+mod gate_read;
 pub use gate::{GateAssessment, WorkSite};
+pub use gate_read::GateReadCompileError;
 mod invocation;
 mod mcp;
 mod model_policy;
@@ -170,6 +172,9 @@ pub enum CompileError {
     /// A recipe outline or ordered chain refusal (decision 0136, Slice 2).
     #[error("bundle: {0}")]
     Chain(Box<chain::ChainError>),
+    /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; proposed decision 0145).
+    #[error("bundle: {0}")]
+    GateRead(#[from] GateReadCompileError),
 }
 impl From<chain::ChainError> for CompileError {
     fn from(error: chain::ChainError) -> Self {
@@ -219,6 +224,7 @@ pub struct Seat {
     /// and are resolved by the exec driver at spawn time, never here.
     pub secrets: Vec<String>,
     pub body: SeatBody,
+    pub gate_read: Option<brokkr_core::gate_read::GateReadPolicy>,
 }
 /// One agent session, a parallel panel joined by a declared
 /// deterministic rule, or a serial sequence of named steps (decision

@@ -23,10 +23,16 @@ use brokkr_core::EventEnvelope;
 use brokkr_hands::hands::{SnapshotError, WorkspaceSnapshot};
 
 use super::worktree::git_head_scoped;
+
 use super::{Engine, EngineError};
 
 pub(crate) mod tree;
 
+/// Container runs and opted-in verify snapshot runs scope Git trust to the
+/// exact worktree (#1570, #1571). Other runs retain Git's ownership check.
+pub(super) fn safe_directory_scoped(bundle: &crate::bundle::Bundle) -> bool {
+    bundle.boundary == Boundary::Container || crate::snapshot::verify_snapshot(bundle).is_some()
+}
 /// One read of the HEAD of a repository.
 #[cfg(test)]
 type ReadHead = dyn Fn(&Path) -> Option<String> + Send + Sync;
@@ -58,8 +64,7 @@ impl HeadReads {
     /// unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
         HeadReads::Git {
-            safe_directory: bundle.boundary == Boundary::Container
-                || crate::snapshot::verify_snapshot(bundle).is_some(),
+            safe_directory: safe_directory_scoped(bundle),
         }
     }
 
@@ -94,8 +99,7 @@ impl TreeReads {
     /// opted-in verify snapshot runs (#1571) so gate-span tree reads agree
     /// with `HeadReads`, keeping non-opted namespace runs strictly unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
-        let safe_directory = bundle.boundary == Boundary::Container
-            || crate::snapshot::verify_snapshot(bundle).is_some();
+        let safe_directory = safe_directory_scoped(bundle);
         Self(Box::new(move |repo| tree::read(repo, safe_directory)))
     }
     fn read(&self, repo: &Path) -> Option<tree::Snapshot> {
@@ -197,6 +201,16 @@ impl Spans {
     pub(super) fn abandon_step(&mut self) {
         self.step = SpanStart::default();
     }
+
+    /// Start HEAD observed when `span` was armed, or `None` when `span` is
+    /// currently unarmed.
+    pub(super) fn start_head(&self, span: Span) -> Option<Option<&str>> {
+        let start = match span {
+            Span::Effect => &self.effect,
+            Span::Step => &self.step,
+        };
+        start.gate.as_ref().map(|gate| gate.head.as_deref())
+    }
 }
 
 /// `observed`'s head, when it is `effect_id`'s and HEAD read.
@@ -207,9 +221,16 @@ fn head_of<'a>(observed: Option<&'a Observed>, effect_id: &str) -> Option<&'a st
 }
 
 impl Engine {
+    fn read_gate_tree(&self) -> Option<tree::Snapshot> {
+        if self.active_gate_read.is_some() {
+            crate::snapshot::refuse_active_content_filters(&self.repo).ok()?;
+        }
+        self.trees.read(&self.repo)
+    }
+
     fn read_gate_start(&self) -> GateStart {
         let head = self.heads.read(&self.repo);
-        let tree = head.as_ref().and_then(|_| self.trees.read(&self.repo));
+        let tree = head.as_ref().and_then(|_| self.read_gate_tree());
         GateStart { head, tree }
     }
 
@@ -232,6 +253,11 @@ impl Engine {
             protected,
             ..Spans::default()
         };
+    }
+
+    /// Arm the container guard after the engine publishes its gate-read patch.
+    pub(super) fn arm_effect_container_ro(&mut self) {
+        self.spans.effect.container_ro = Some(self.read_container_ro_start());
     }
 
     /// Begin a sequence step: the previous span's own observation is
@@ -286,7 +312,7 @@ impl Engine {
                     head_at_end: end,
                 }))
             } else if end.is_some() {
-                tree::defect(tree, self.trees.read(&self.repo))
+                tree::defect(tree, self.read_gate_tree())
             } else {
                 None
             }

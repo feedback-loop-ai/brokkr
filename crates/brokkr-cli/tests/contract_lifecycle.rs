@@ -1172,6 +1172,7 @@ fn probe_public_load(row: &Row, item: &str) -> LoadProbe {
         "brokkr_view::recipe_usage" => probe_usage(row),
         "brokkr_runtime::engine::evidence::read_archive" => probe_archive(row),
         "brokkr_core::replay::ReplayBasis::read" => probe_replay_basis(row),
+        "brokkr_core::gate_read::GateReadRecord::read" => probe_gate_read_record(row),
         other => panic!("{other} is not a public loader this check knows"),
     }
 }
@@ -1802,6 +1803,29 @@ fn probe_replay_basis(row: &Row) -> LoadProbe {
         return LoadProbe::SchemaMismatch(finding);
     }
     match brokkr_core::replay::ReplayBasis::read(&payload) {
+        Ok(Some(_)) => LoadProbe::Admitted,
+        _ => LoadProbe::Refused,
+    }
+}
+
+fn probe_gate_read_record(row: &Row) -> LoadProbe {
+    let payload = serde_json::json!({
+        "gate_read": {
+            "mode": "delta",
+            "since_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "current_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "changed_files": ["src/lib.rs"],
+            "changed_files_total": 1,
+            "standing_findings": [{
+                "site": "1111111111111111111111111111111111111111111111111111111111111111",
+                "id": "f1"
+            }]
+        }
+    });
+    if let Some(finding) = instance_satisfies_row(row, &payload) {
+        return LoadProbe::SchemaMismatch(finding);
+    }
+    match brokkr_core::gate_read::GateReadRecord::read(&payload) {
         Ok(Some(_)) => LoadProbe::Admitted,
         _ => LoadProbe::Refused,
     }

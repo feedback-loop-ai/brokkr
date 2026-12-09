@@ -202,6 +202,37 @@ impl Store {
             .collect())
     }
 
+    /// Return distinct `run_id`s whose journal contains at least one
+    /// `effect/requested` event carrying an opt-in `gate_read` provenance
+    /// record, optionally scoped to `[from_ms, to_ms)` so windowed analytics
+    /// skips out-of-window runs without full-journal reloads (proposed decision
+    /// 0145). Read-only, zero writes.
+    pub fn gate_read_run_ids(&self, window: Option<(i64, i64)>) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, json_extract(envelope, '$.recorded_at') FROM events \
+             WHERE instr(envelope, '\"gate_read\"') > 0 \
+               AND json_extract(envelope, '$.type') = 'effect/requested' \
+               AND json_extract(envelope, '$.payload.gate_read') IS NOT NULL",
+        )?;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let run_id: String = row.get(0)?;
+            if let Some((from, to)) = window {
+                let recorded_at: Option<String> = row.get(1)?;
+                let in_window = recorded_at
+                    .as_deref()
+                    .and_then(brokkr_core::stamp::parse_millis)
+                    .is_some_and(|at| at >= from && at < to);
+                if !in_window {
+                    continue;
+                }
+            }
+            ids.insert(run_id);
+        }
+        Ok(ids.into_iter().collect())
+    }
+
     /// Count `statement`'s VM steps against this store, for the test that
     /// binds the selector's cost.
     fn note(&self, statement: &rusqlite::Statement<'_>) {

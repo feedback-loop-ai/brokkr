@@ -23,6 +23,7 @@ pub(in crate::engine) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
             inputs: vec!["fixes_applied".into()],
             secrets: Vec::new(),
             body,
+            gate_read: None,
         },
     );
     for (phase, result) in [("review", "clean"), ("ship", "shipped")] {
@@ -35,6 +36,7 @@ pub(in crate::engine) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
                 inputs: Vec::new(),
                 secrets: Vec::new(),
                 body: single_body(vec!["missing-driver".into()]),
+                gate_read: None,
             },
         );
     }

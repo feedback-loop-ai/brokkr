@@ -54,6 +54,7 @@ fn bundle_with_sequence() -> Bundle {
             limits: Limits::default(),
             inputs: Vec::new(),
             secrets: Vec::new(),
+            gate_read: None,
             body: SeatBody::Sequence {
                 steps: vec![step("draft", "drafted"), step("verify", "pass")],
             },
