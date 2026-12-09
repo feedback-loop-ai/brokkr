@@ -1,6 +1,7 @@
 //! The store's own refusals and filters, read without a full promotion:
-//! the packed-refs filter, the default branch's read copies, the HEAD readers, the symbolic-ref walk, the
-//! worktree inventory, and an in-place resync after a host commit.
+//! the packed-refs filter, the default branch's read copies, the HEAD
+//! readers, the symbolic-ref walk, the worktree inventory, and an in-place
+//! resync after a host commit.
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
