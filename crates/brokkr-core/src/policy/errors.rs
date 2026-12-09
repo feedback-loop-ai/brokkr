@@ -261,6 +261,24 @@ pub enum Malformed {
     ChainTooFewStages { count: usize },
     #[error("chain terminal '{terminal}' collides across stages")]
     ChainTerminalCollision { terminal: String },
+    #[error("chain declares duplicate stage instance '{stage}'")]
+    ChainDuplicateStageId { stage: String },
+    #[error("chain stage '{stage}' omits a junction route for non-stop ending '{ending}'")]
+    ChainMissingEndingRoute { stage: String, ending: String },
+    #[error("chain stage '{stage}' declares junction route for unknown or stop ending '{ending}'")]
+    ChainUnknownEndingRoute { stage: String, ending: String },
+    #[error("chain stage '{stage}' ending '{ending}' routes to unknown stage '{target}'")]
+    ChainUnknownRouteTarget {
+        stage: String,
+        ending: String,
+        target: String,
+    },
+    #[error("chain stage '{stage}' ending '{ending}' cannot route to hard-stop terminal 'stop'")]
+    ChainRouteToStop { stage: String, ending: String },
+    #[error("chain stage '{stage}' ending '{ending}' cannot self-loop back to '{stage}'")]
+    ChainRouteSelfLoop { stage: String, ending: String },
+    #[error("chain stage routes contain a cycle: {cycle}")]
+    ChainRouteCycle { cycle: String },
 }
 
 /// Why the machine refuses to rule (law 0001): the phase is not the

@@ -29,18 +29,20 @@ pub(super) fn manifest_diff(pinned: &Value, current: &Value) -> String {
             diffs.push(format!("added: {path}"));
         }
     }
+    if diffs.is_empty() {
+        if let Some(diff) = crate::bundle::crew::manifest_diff(pinned, current) {
+            return diff;
+        }
+    }
+    if let Some(diff) = crate::bundle::chain::manifest_diff(pinned, current) {
+        return diff;
+    }
     if !diffs.is_empty() {
         return diffs.join(", ");
     }
     // The boundary is part of the identity (decision 0046 ruling 1): a
     // run resumes only under the word it was started with, and the
     // refusal says which word moved rather than blaming a version.
-    if let Some(diff) = crate::bundle::crew::manifest_diff(pinned, current) {
-        return diff;
-    }
-    if let Some(diff) = crate::bundle::chain::manifest_diff(pinned, current) {
-        return diff;
-    }
     if pinned.get("boundary") != current.get("boundary") {
         return format!(
             "boundary differs: the run pinned {} and the bundle compiled under {}",

@@ -164,6 +164,18 @@ pub(in crate::bundle) fn resolve_chain_outline(
     flat_machine: &Machine,
 ) -> Result<RecipeOutline, ChainError> {
     let derived = derive_chain_outline(stages, flat_machine);
+    check_explicit_chain_outline(chain_name, declared, &stages[0].id, derived, flat_machine)
+}
+
+/// Validate an optional explicit chain `outline` against a derived outline and
+/// flattened phase machine (shared by linear chains and junction DAGs).
+pub(super) fn check_explicit_chain_outline(
+    chain_name: &str,
+    declared: Option<RecipeOutline>,
+    first_stage: &str,
+    derived: RecipeOutline,
+    flat_machine: &Machine,
+) -> Result<RecipeOutline, ChainError> {
     let Some(declared) = declared else {
         return Ok(derived);
     };
@@ -178,7 +190,7 @@ pub(in crate::bundle) fn resolve_chain_outline(
     if !missing_needs.is_empty() {
         return Err(ChainError::UnsatisfiedChainNeeds {
             chain: chain_name.to_string(),
-            first_stage: stages[0].id.clone(),
+            first_stage: first_stage.to_string(),
             missing: missing_needs,
         });
     }
@@ -272,7 +284,7 @@ fn outputs_for_terminal(
     out
 }
 
-fn extend_unique(target: &mut Vec<String>, items: &[String]) {
+pub(super) fn extend_unique(target: &mut Vec<String>, items: &[String]) {
     for item in items {
         if !target.contains(item) {
             target.push(item.clone());

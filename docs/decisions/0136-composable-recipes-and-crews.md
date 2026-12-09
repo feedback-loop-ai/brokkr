@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-03
 
-Built: partial (#1336) — Slice 1 (crews bound at launch: typed crew schema and library loader, `--crew` and `--seat` flags, typed-tree resolution over agent/seat structures, manifest digest pinning, `resume` pin verification and drift refusal, queue support, and run listing / run view crew visibility) and Slice 2 (recipe outlines with typed `needs`/`endings`, ordered multi-stage `stages` chains, compile-time inter-stage outline verification, hierarchical chain-in-chain flattening, per-stage crew bindings and namespaced top-level `--crew`/`--seat` overrides, protected-phase enforcement on every stage, `manifest["chain"]` pinning and `resume` drift refusal, and `RunView` / `brokkr runs inspect` chain metadata) are built; Slices 3 (junctions) and 4 (deploy targets and vested authority) remain unbuilt
+Built: partial (#1336) — Slice 1 (crews bound at launch: typed crew schema and library loader, `--crew` and `--seat` flags, typed-tree resolution over agent/seat structures, manifest digest pinning, `resume` pin verification and drift refusal, queue support, and run listing / run view crew visibility), Slice 2 (recipe outlines with typed `needs`/`endings`, ordered multi-stage `stages` chains, compile-time inter-stage outline verification, hierarchical chain-in-chain flattening, per-stage crew bindings and namespaced top-level `--crew`/`--seat` overrides, protected-phase enforcement on every stage, `manifest["chain"]` pinning and `resume` drift refusal, and `RunView` / `brokkr runs inspect` chain metadata), and Slice 3 (closed-table `junction` / `on_ending` inter-stage routing, strict DAG and reachability verification, total ending coverage, eager per-arm crew compilation and diamond specialization, topological must-analysis outline derivation, deterministic `transition/decided` `inputs["junction"]` recording, `manifest["chain"]` junction pinning and `resume` drift refusal, and `RunView` / `brokkr runs inspect` junction visibility) are built; Slice 4 (deploy targets and vested authority) remains unbuilt
 
 ## Context
 
@@ -45,9 +45,11 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
    - **Slice 2 — Recipe outlines and chains** (built here): typed recipe
      outlines (`needs` and `endings`) and ordered multi-stage chains
      (`stages`) verified and flattened into one pinned bundle before launch.
-   - **Slice 3 — Junctions** (unbuilt): closed-table routing between stages
-     where a junction arm may bind a crew and a deploy target as well as the
-     next recipe, with every reachable arm validated and pinned before launch.
+   - **Slice 3 — Junctions** (built here): closed-table routing between stages
+     (`junction.on_ending`) where a junction arm may route to another stage
+     (optionally overriding that stage's crew) or to a chain terminal ending,
+     with every reachable arm validated, compiled, and pinned before launch
+     (deploy-target keys remain closed until Slice 4).
    - **Slice 4 — Deploy targets and vested authority** (unbuilt): typed
      deploy-target bindings and vested authority checks pinned before launch
      so no target privilege is discovered dynamically.
@@ -267,6 +269,92 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
       the chain line in `brokkr runs inspect`, leaving standalone runs
       unchanged.
 
+11. **Closed-table recipe junctions (`junction`), strict DAG verification, arm-scoped crews, journaled branch selection, and visibility (Slice 3).**
+    - Any stage inside a chain's `stages` array may declare a closed `junction`
+      object (`deny_unknown_fields`, mutually exclusive with `continue_on`)
+      containing a non-empty `on_ending` map from stage ending name to a closed
+      arm (`deny_unknown_fields`, deferring Slice 4 deploy-target keys):
+      - `{ "stage": "<stage_id>", "crew"?: "<name_or_path>" }` — routes that
+        ending to the target stage's initial phase, optionally overriding the
+        target stage's crew wholesale for that arm (linear precedence:
+        `stage recipe < stage extends < stage.crew < arm.crew < top-level --crew < top-level --seat`);
+      - `{ "end": "<terminal>" }` — concludes the chain on the named non-`stop`
+        terminal (`^[a-z][a-z0-9_-]*$`, max 64 bytes, never `"stop"`, never
+        containing `__`; declaring `crew` on an `end` arm is refused).
+    - **Fail-closed graph, coverage, and outline verification before launch:**
+      - Hard-stop `"stop"` always halts the chain and is forbidden as a
+        `junction.on_ending` key or `end` target (preserving decision 0005).
+      - Every non-`stop` ending in a junction stage's verified `outline.endings`
+        must be explicitly mapped in `on_ending` (total coverage — zero silent
+        fallthrough), and every key in `on_ending` must be a declared ending of
+        that stage. Duplicate JSON keys in `on_ending` fail strict parsing.
+      - When any stage in a chain uses `junction`, every non-final stage must
+        declare either `junction` or explicit `continue_on`; implicit
+        fallthrough into the next array element is refused. Pure Slice 2 linear
+        chains without `junction` keep their manifests and digests
+        byte-for-byte, except that explicit `"continue_on": null` and positional
+        JSON arrays for stage/junction/arm entries are rejected as
+        `ParseChainDoc` (while `"crew": null` remains accepted as unbound).
+      - Top-level `--seat <outer>__<stage>__<site>` overrides addressed to a
+        logical stage fan out across all crew-specialized instances of that
+        stage while still allowing instance-specific targeting.
+      - Inter-stage routing is a **strict DAG** rooted at `stages[0]`:
+        self-loops (`stage -> stage`), multi-stage cycles (`a -> b -> a`), and
+        unreachable dead stages are refused at compile time. Intra-stage
+        reforging loops remain bounded inside each stage's own phase machine
+        via `visits_<phase>_gte` (decision 0022).
+      - Every reachable arm — including every arm-scoped `crew` — is resolved
+        and compiled eagerly before launch. When multiple incoming edges target
+        the same stage with distinct effective crews, each distinct crew
+        compiles as a deterministic collision-free specialized instance
+        (`<stage_id>_arm1`, `<stage_id>_arm2`, ...) pinned under the stage's
+        `instances` list, while identical crews share one instance;
+        crew-specialized instances exit on their logical stage id (never
+        `_armN`), so the chain's public outline never leaks specialization
+        suffixes.
+      - Immediate-predecessor `needs`/`outputs` verification runs on every
+        reachable stage-to-stage edge (junction arms and explicit `continue_on`
+        steps). The chain's derived `outline` computes guaranteed terminal
+        outputs by exact topological must-analysis (the intersection across all
+        DAG paths reaching each terminal), so explicit chain outlines cannot
+        promise an output produced on only one branch.
+    - **Eager flattening, runtime recording, manifest pinning, `resume` drift refusal, and visibility:**
+      - `Machine::compose_junction_chain` lowers the validated DAG into one
+        flat `Machine` and enforces decision 0050 completeness; leaf
+        `protected_phases` are enforced across every compiled instance
+        (decision 0005), `RunState::strategy_for` keeps per-stage/instance
+        triage strategies isolated, and `manifest["replay"]` (decision 0140)
+        pins every flattened `deduplicates` exec site.
+      - **Verified-candidate duty across junctions and non-stop hard rules
+        (narrowing decision 0122 ruling 1):** a `severity: "hard"` transition is
+        exempt from verified-candidate binding/hold only when it actually stops
+        the run (`sequence::stops_run`: terminal `"stop"`, never a working seat
+        named `"stop"` or a non-stop transition such as a junction recovery
+        arm). When a `verify` phase routes directly by junction into a
+        protected phase (or onward into `ship`) in a stage that has no sibling
+        `verify` seat, the destination holds to the admitting `verify`
+        witness from the journal.
+      - The engine registers `junction` (`brokkr_core::policy::JUNCTION_SELECTION`)
+        as an engine-owned `InputKind::Record` (cannot be declared or spoofed
+        by a seat). When an advancing non-`stop` `transition/decided` event
+        crosses one or more declared junction arms — including a
+        `severity: "hard"` rule advancing to a non-`stop` target — the engine
+        records the typed `JunctionSelection` under `payload.inputs["junction"]`
+        as a single object when one junction fires or an ordered inner-to-outer
+        array when nested junctions share one flattened rule id, within
+        `event_schema: 1` (preserving decision 0084's closed 7-field `Decision`
+        contract and leaving linear/standalone journals untouched).
+      - `manifest["chain"]["stages"][*]` carries optional `junction` and
+        optional `instances` (omitted when absent, preserving Slice 2 manifest
+        bytes and `run-manifest/v14`/`v15` compatibility while decision 0136
+        remains `proposed` under decision 0082 ruling 1). `brokkr resume`
+        refuses any drift in junction arms, targets, arm crews, or specialized
+        instances via `EngineError::ManifestMismatch`.
+      - One pure derivation (`brokkr_core::chain::taken_junctions` and
+        `ChainManifestRecord::label`) projects the junction graph and taken
+        branches into `brokkr-view::ChainView` (`RunView.chain.taken_junctions`,
+        omitted when empty) and `brokkr runs inspect`.
+
 ## Consequences
 
 - Operators can run any existing recipe under named crews or ad-hoc per-seat
@@ -279,5 +367,8 @@ must never discover an unverified recipe, crew, target, or route mid-flight.
 - Operators can compose multi-stage delivery pipelines (including nested
   chains) with compile-time outline verification, per-stage crews, and
   one pinned flat manifest.
-- Slices 3 and 4 build on the same "lazy until launch, eager from launch
-  on" foundation and typed outline/compilation seam established here.
+- Operators can route deterministically between stages on typed outcomes
+  with arm-scoped crews and strict DAG, coverage, outline, and protected-phase
+  proofs before launch, while linear chains remain byte-identical.
+- Slice 4 builds on this closed junction grammar and eager-pinning seam to
+  add typed deploy targets and vested authority.

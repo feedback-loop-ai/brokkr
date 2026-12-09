@@ -6,6 +6,8 @@
 
 // Support shared by several files, declared once: a file reaches it as
 // `crate::witnesses`.
+#[path = "support/chain_library.rs"]
+mod chain_library;
 #[path = "../../../tests/support/citation_token.rs"]
 mod citation_token;
 #[path = "support/committed.rs"]
@@ -38,6 +40,7 @@ mod fenced_commands;
 mod frozen_contracts;
 mod gpt_flash_shape;
 mod inline_resume;
+mod junctions;
 mod landing_shape;
 mod library_data;
 mod loopback_boundary;

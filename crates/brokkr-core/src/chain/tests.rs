@@ -21,11 +21,13 @@ fn sample_record() -> ChainManifestRecord {
                 base_recipe_digest: "a".repeat(64),
                 stage_digest: "b".repeat(64),
                 continue_on: Some("done".into()),
+                junction: None,
                 crew_name: Some("fast-crew".into()),
                 crew_digest: Some("c".repeat(64)),
                 phases: vec!["plan__draft".into(), "plan__review".into()],
                 protected_phases: vec!["plan__review".into()],
                 stages: Vec::new(),
+                instances: Vec::new(),
             },
             ChainStageRecord {
                 id: "build".into(),
@@ -33,11 +35,13 @@ fn sample_record() -> ChainManifestRecord {
                 base_recipe_digest: "d".repeat(64),
                 stage_digest: "e".repeat(64),
                 continue_on: None,
+                junction: None,
                 crew_name: None,
                 crew_digest: None,
                 phases: vec!["build__implement".into(), "build__review".into()],
                 protected_phases: vec!["build__review".into()],
                 stages: Vec::new(),
+                instances: Vec::new(),
             },
         ],
         outline: RecipeOutline {
@@ -130,6 +134,7 @@ fn stage_index_resolves_nested_stages_and_preserves_standalone_double_underscore
         base_recipe_digest: "a".repeat(64),
         stage_digest: "b".repeat(64),
         continue_on: None,
+        junction: None,
         crew_name: None,
         crew_digest: None,
         phases: vec![
@@ -147,6 +152,7 @@ fn stage_index_resolves_nested_stages_and_preserves_standalone_double_underscore
                 base_recipe_digest: "c".repeat(64),
                 stage_digest: "d".repeat(64),
                 continue_on: Some("done".into()),
+                junction: None,
                 crew_name: None,
                 crew_digest: None,
                 phases: vec![
@@ -157,6 +163,7 @@ fn stage_index_resolves_nested_stages_and_preserves_standalone_double_underscore
                 ],
                 protected_phases: vec!["x__review".into()],
                 stages: Vec::new(),
+                instances: Vec::new(),
             },
             ChainStageRecord {
                 id: "y".into(),
@@ -164,13 +171,16 @@ fn stage_index_resolves_nested_stages_and_preserves_standalone_double_underscore
                 base_recipe_digest: "e".repeat(64),
                 stage_digest: "f".repeat(64),
                 continue_on: None,
+                junction: None,
                 crew_name: None,
                 crew_digest: None,
                 phases: vec!["y__implement".into(), "y__review".into()],
                 protected_phases: vec!["y__review".into()],
                 stages: Vec::new(),
+                instances: Vec::new(),
             },
         ],
+        instances: Vec::new(),
     };
     let record = ChainManifestRecord {
         stages: vec![sample_record().stages.remove(0), inner],
@@ -221,11 +231,13 @@ fn stage_rec(
         base_recipe_digest: "a".repeat(64),
         stage_digest: "b".repeat(64),
         continue_on: cont.map(str::to_string),
+        junction: None,
         crew_name: None,
         crew_digest: None,
         phases: phases.iter().map(|s| (*s).into()).collect(),
         protected_phases: protected.iter().map(|s| (*s).into()).collect(),
         stages: Vec::new(),
+        instances: Vec::new(),
     }
 }
 
@@ -512,4 +524,476 @@ fn computed_inputs_scopes_strategy_to_each_chain_stage_and_preserves_standalone(
         computed_inputs(&after_b, "b__implement", "complete", false).get("strategy"),
         Some(&json!("design"))
     );
+}
+
+#[test]
+fn valid_junction_terminal_enforces_closed_grammar_and_boundaries() {
+    let max_len = "a".repeat(OUTLINE_ITEM_MAX_BYTES);
+    for ok in ["done", "needs_rework", "fast-done", "a1_b2-c3", &max_len] {
+        assert!(valid_junction_terminal(ok), "expected valid: {ok}");
+    }
+    let too_long = "a".repeat(OUTLINE_ITEM_MAX_BYTES + 1);
+    for bad in [
+        "",
+        "stop",
+        "a__b",
+        "Done",
+        "1done",
+        "_done",
+        "-done",
+        "done.md",
+        "done space",
+        "done/x",
+        &too_long,
+    ] {
+        assert!(!valid_junction_terminal(bad), "expected invalid: {bad}");
+    }
+}
+
+#[test]
+fn junction_target_and_linear_stage_record_serialization_boundaries() {
+    let linear = sample_record();
+    let linear_json = serde_json::to_value(&linear).unwrap();
+    let stage0 = linear_json["stages"][0].as_object().unwrap();
+    assert!(!stage0.contains_key("junction"));
+    assert!(!stage0.contains_key("instances"));
+    assert!(!linear.has_junctions());
+
+    let stage_target = JunctionTarget::Stage {
+        stage: "build".into(),
+        instance: None,
+        crew_name: None,
+        crew_digest: None,
+        stage_digest: None,
+    };
+    assert_eq!(stage_target.label(), "build");
+    let stage_val = serde_json::to_value(&stage_target).unwrap();
+    assert_eq!(stage_val, json!({"kind": "stage", "stage": "build"}));
+
+    let crew_target = JunctionTarget::Stage {
+        stage: "build".into(),
+        instance: Some("build_arm1".into()),
+        crew_name: Some("frontier".into()),
+        crew_digest: Some("f".repeat(64)),
+        stage_digest: Some("e".repeat(64)),
+    };
+    assert_eq!(crew_target.label(), "build(frontier)");
+    let rt: JunctionTarget =
+        serde_json::from_value(serde_json::to_value(&crew_target).unwrap()).unwrap();
+    assert_eq!(rt, crew_target);
+
+    let end_target = JunctionTarget::End {
+        terminal: "blocked".into(),
+    };
+    assert_eq!(end_target.label(), "end:blocked");
+    let end_val = serde_json::to_value(&end_target).unwrap();
+    assert_eq!(end_val, json!({"kind": "end", "terminal": "blocked"}));
+
+    let err = serde_json::from_value::<JunctionTarget>(json!({
+        "kind": "end",
+        "terminal": "done",
+        "extra": true
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown field"));
+}
+
+fn leaf_stage(id: &str, phases: &[&str], protected: &[&str]) -> ChainStageRecord {
+    ChainStageRecord {
+        id: id.into(),
+        recipe: format!("{id}-r"),
+        base_recipe_digest: "a".repeat(64),
+        stage_digest: "b".repeat(64),
+        continue_on: None,
+        junction: None,
+        crew_name: None,
+        crew_digest: None,
+        phases: phases.iter().map(|s| (*s).to_string()).collect(),
+        protected_phases: protected.iter().map(|s| (*s).to_string()).collect(),
+        stages: Vec::new(),
+        instances: Vec::new(),
+    }
+}
+
+fn sample_junction_stage_record(
+    id: &str,
+    arms: BTreeMap<String, JunctionTarget>,
+) -> ChainStageRecord {
+    ChainStageRecord {
+        id: id.into(),
+        recipe: format!("{id}-r"),
+        base_recipe_digest: "a".repeat(64),
+        stage_digest: "b".repeat(64),
+        continue_on: None,
+        junction: Some(StageJunctionRecord { on_ending: arms }),
+        crew_name: None,
+        crew_digest: None,
+        phases: vec![format!("{id}__decide")],
+        protected_phases: vec![format!("{id}__decide")],
+        stages: Vec::new(),
+        instances: Vec::new(),
+    }
+}
+
+fn fast_build_target() -> JunctionTarget {
+    JunctionTarget::Stage {
+        stage: "build".into(),
+        instance: Some("build_arm1".into()),
+        crew_name: Some("fast".into()),
+        crew_digest: Some("1".repeat(64)),
+        stage_digest: Some("2".repeat(64)),
+    }
+}
+
+fn sample_specialized_chain_record() -> ChainManifestRecord {
+    let mut junction_arms = BTreeMap::new();
+    junction_arms.insert("chore".into(), fast_build_target());
+    junction_arms.insert(
+        "feature".into(),
+        JunctionTarget::Stage {
+            stage: "build".into(),
+            instance: Some("build_arm2".into()),
+            crew_name: Some("frontier".into()),
+            crew_digest: Some("3".repeat(64)),
+            stage_digest: Some("4".repeat(64)),
+        },
+    );
+    let nested_leaf = leaf_stage("leaf", &["leaf__triage", "leaf__review"], &["leaf__review"]);
+    ChainManifestRecord {
+        stages: vec![
+            sample_junction_stage_record("triage", junction_arms),
+            ChainStageRecord {
+                id: "build".into(),
+                recipe: "build-r".into(),
+                base_recipe_digest: "c".repeat(64),
+                stage_digest: "d".repeat(64),
+                continue_on: Some("done".into()),
+                junction: None,
+                crew_name: None,
+                crew_digest: None,
+                phases: Vec::new(),
+                protected_phases: Vec::new(),
+                stages: Vec::new(),
+                instances: vec![
+                    ChainStageInstanceRecord {
+                        instance: "build_arm1".into(),
+                        stage_digest: "2".repeat(64),
+                        crew_name: Some("fast".into()),
+                        crew_digest: Some("1".repeat(64)),
+                        phases: vec!["build_arm1__implement".into(), "build_arm1__review".into()],
+                        protected_phases: vec!["build_arm1__review".into()],
+                        stages: Vec::new(),
+                    },
+                    ChainStageInstanceRecord {
+                        instance: "build_arm2".into(),
+                        stage_digest: "4".repeat(64),
+                        crew_name: Some("frontier".into()),
+                        crew_digest: Some("3".repeat(64)),
+                        phases: Vec::new(),
+                        protected_phases: Vec::new(),
+                        stages: vec![nested_leaf],
+                    },
+                ],
+            },
+            ChainStageRecord {
+                id: "ship".into(),
+                recipe: "ship-r".into(),
+                base_recipe_digest: "e".repeat(64),
+                stage_digest: "f".repeat(64),
+                continue_on: None,
+                junction: None,
+                crew_name: Some("ops".into()),
+                crew_digest: Some("9".repeat(64)),
+                phases: vec!["ship__publish".into()],
+                protected_phases: vec!["ship__publish".into()],
+                stages: Vec::new(),
+                instances: Vec::new(),
+            },
+        ],
+        outline: RecipeOutline::default(),
+    }
+}
+
+#[test]
+fn stage_index_indexes_specialized_instances_and_nested_instance_chains() {
+    let record = sample_specialized_chain_record();
+    assert!(record.has_junctions());
+    assert_eq!(
+        record.label(),
+        "triage[chore->build(fast), feature->build(frontier)] | build[done] | ship(ops)"
+    );
+
+    let index = record.stage_index();
+    assert_eq!(index.local_phase("build_arm1__implement"), "implement");
+    assert_eq!(
+        index.sibling_phase("build_arm1__implement", "review"),
+        "build_arm1__review"
+    );
+    assert_eq!(
+        index.get("build_arm1__implement").unwrap().protected_phases,
+        vec!["build_arm1__review"]
+    );
+    assert_eq!(index.local_phase("build_arm2__leaf__triage"), "triage");
+    assert_eq!(
+        index.sibling_phase("build_arm2__leaf__triage", "review"),
+        "build_arm2__leaf__review"
+    );
+    assert_eq!(
+        index
+            .get("build_arm2__leaf__triage")
+            .unwrap()
+            .protected_phases,
+        vec!["build_arm2__leaf__review"]
+    );
+}
+
+#[test]
+fn has_junctions_detects_nested_stage_and_instance_junctions() {
+    let inner = sample_specialized_chain_record().stages[0].clone();
+    let outer_nested = ChainManifestRecord {
+        stages: vec![ChainStageRecord {
+            stages: vec![inner.clone()],
+            ..leaf_stage("outer", &[], &[])
+        }],
+        outline: RecipeOutline::default(),
+    };
+    assert!(outer_nested.has_junctions());
+
+    assert!(chain_with_nested_instance(inner).has_junctions());
+}
+
+fn chain_with_nested_instance(inner: ChainStageRecord) -> ChainManifestRecord {
+    ChainManifestRecord {
+        stages: vec![ChainStageRecord {
+            instances: vec![ChainStageInstanceRecord {
+                instance: "outer_arm1".into(),
+                stage_digest: "b".repeat(64),
+                crew_name: None,
+                crew_digest: None,
+                phases: Vec::new(),
+                protected_phases: Vec::new(),
+                stages: vec![inner],
+            }],
+            ..leaf_stage("outer", &[], &[])
+        }],
+        outline: RecipeOutline::default(),
+    }
+}
+
+fn decision_payload(
+    from: &str,
+    result: &str,
+    rule_id: &str,
+    next: Option<&str>,
+    inputs: serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "from": from,
+        "result": result,
+        "rule_id": rule_id,
+        "next": next,
+        "severity": next.map(|_| "normal"),
+        "inputs": inputs,
+        "problem": next.is_none().then_some("blocked")
+    })
+}
+
+#[test]
+fn taken_junctions_extracts_only_taken_valid_junction_decisions() {
+    let mut seq = 0u64;
+    let mut mk = |event_type: EventType, payload: serde_json::Value| {
+        seq += 1;
+        EnvelopeBuilder::new(event_type, payload)
+            .run("run-junc-1")
+            .seq(seq)
+            .build()
+    };
+    let sel_stage = JunctionSelection {
+        from_stage: "triage".into(),
+        ending: "chore".into(),
+        target: fast_build_target(),
+    };
+    let sel_end = JunctionSelection {
+        from_stage: "build".into(),
+        ending: "blocked".into(),
+        target: JunctionTarget::End {
+            terminal: "blocked".into(),
+        },
+    };
+    let events = vec![
+        mk(EventType::RunStarted, json!({"manifest": {}})),
+        mk(EventType::TransitionDecided, json!({"bad": true})),
+        mk(
+            EventType::TransitionDecided,
+            decision_payload(
+                "triage__decide",
+                "chore",
+                "triage__R1",
+                None,
+                json!({"junction": sel_stage}),
+            ),
+        ),
+        mk(
+            EventType::TransitionDecided,
+            decision_payload(
+                "triage__draft",
+                "ok",
+                "triage__R0",
+                Some("triage__decide"),
+                json!({}),
+            ),
+        ),
+        mk(
+            EventType::TransitionDecided,
+            decision_payload(
+                "triage__decide",
+                "chore",
+                "triage__R1",
+                Some("build_arm1__implement"),
+                json!({"junction": {"bogus": 1}}),
+            ),
+        ),
+        mk(
+            EventType::TransitionDecided,
+            decision_payload(
+                "triage__decide",
+                "chore",
+                "triage__R1",
+                Some("build_arm1__implement"),
+                json!({"junction": sel_stage}),
+            ),
+        ),
+        mk(
+            EventType::TransitionDecided,
+            decision_payload(
+                "build_arm1__review",
+                "blocked",
+                "build_arm1__R2",
+                Some("blocked"),
+                json!({"junction": sel_end}),
+            ),
+        ),
+    ];
+
+    let taken = taken_junctions(&events);
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].seq, 6);
+    assert_eq!(taken[0].from_phase, "triage__decide");
+    assert_eq!(taken[0].to_phase, "build_arm1__implement");
+    assert_eq!(taken[0].rule_id, "triage__R1");
+    assert_eq!(taken[0].selection, sel_stage);
+    assert_eq!(taken[0].label(), "triage.chore -> build(fast)");
+
+    assert_eq!(taken[1].seq, 7);
+    assert_eq!(taken[1].from_phase, "build_arm1__review");
+    assert_eq!(taken[1].to_phase, "blocked");
+    assert_eq!(taken[1].rule_id, "build_arm1__R2");
+    assert_eq!(taken[1].selection, sel_end);
+    assert_eq!(taken[1].label(), "build.blocked -> end:blocked");
+}
+
+#[test]
+fn label_preserves_nested_junction_arms_inside_linear_outer_chain_and_instances() {
+    let inner = sample_specialized_chain_record();
+    let linear_wrapping_junction = ChainManifestRecord {
+        stages: vec![
+            ChainStageRecord {
+                continue_on: Some("done".into()),
+                ..leaf_stage("prep", &["prep__work"], &["prep__review"])
+            },
+            ChainStageRecord {
+                continue_on: Some("done".into()),
+                stages: inner.stages.clone(),
+                ..leaf_stage("branch", &[], &[])
+            },
+            leaf_stage("post", &["post__work"], &["post__review"]),
+        ],
+        outline: RecipeOutline::default(),
+    };
+    assert_eq!(
+        linear_wrapping_junction.label(),
+        "prep -> branch{triage[chore->build(fast), feature->build(frontier)] | build[done] | ship(ops)} -> post"
+    );
+
+    let junction_wrapping_linear_wrapping_junction = ChainManifestRecord {
+        stages: vec![
+            ChainStageRecord {
+                junction: Some(StageJunctionRecord {
+                    on_ending: BTreeMap::from([
+                        (
+                            "done".into(),
+                            JunctionTarget::Stage {
+                                stage: "release".into(),
+                                instance: None,
+                                crew_name: None,
+                                crew_digest: None,
+                                stage_digest: None,
+                            },
+                        ),
+                        (
+                            "blocked".into(),
+                            JunctionTarget::End {
+                                terminal: "outer-blocked".into(),
+                            },
+                        ),
+                    ]),
+                }),
+                stages: linear_wrapping_junction.stages.clone(),
+                ..leaf_stage("mid", &[], &[])
+            },
+            leaf_stage("release", &["release__work"], &["release__review"]),
+        ],
+        outline: RecipeOutline::default(),
+    };
+    assert_eq!(
+        junction_wrapping_linear_wrapping_junction.label(),
+        "mid{prep -> branch{triage[chore->build(fast), feature->build(frontier)] | build[done] | ship(ops)} -> post}[blocked->end:outer-blocked, done->release] | release"
+    );
+
+    let inst_nested = chain_with_nested_instance(inner.stages[0].clone());
+    assert_eq!(
+        inst_nested.label(),
+        "outer{triage[chore->build(fast), feature->build(frontier)]}"
+    );
+}
+
+#[test]
+fn taken_junctions_unpacks_ordered_multi_hop_array_payload() {
+    let inner_sel = JunctionSelection {
+        from_stage: "inner__triage".into(),
+        ending: "blocked".into(),
+        target: JunctionTarget::End {
+            terminal: "blocked".into(),
+        },
+    };
+    let outer_sel = JunctionSelection {
+        from_stage: "inner".into(),
+        ending: "blocked".into(),
+        target: JunctionTarget::End {
+            terminal: "outer-blocked".into(),
+        },
+    };
+    let events = vec![EnvelopeBuilder::new(
+        EventType::TransitionDecided,
+        decision_payload(
+            "inner__triage__review",
+            "blocked",
+            "inner__triage__R-BLOCKED",
+            Some("outer-blocked"),
+            json!({"junction": [inner_sel.clone(), outer_sel.clone()]}),
+        ),
+    )
+    .run("r1")
+    .seq(4)
+    .build()];
+    let taken = taken_junctions(&events);
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].seq, 4);
+    assert_eq!(taken[0].rule_id, "inner__triage__R-BLOCKED");
+    assert_eq!(taken[0].selection, inner_sel);
+    assert_eq!(taken[0].label(), "inner__triage.blocked -> end:blocked");
+    assert_eq!(taken[1].seq, 4);
+    assert_eq!(taken[1].rule_id, "inner__triage__R-BLOCKED");
+    assert_eq!(taken[1].selection, outer_sel);
+    assert_eq!(taken[1].label(), "inner.blocked -> end:outer-blocked");
 }

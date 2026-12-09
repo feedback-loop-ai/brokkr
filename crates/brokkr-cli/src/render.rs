@@ -634,6 +634,12 @@ pub(crate) fn inspect(
             &mut out,
             &format!("     chain  {}", Safe::new(&chain.label).as_str()),
         );
+        for taken in &chain.taken_junctions {
+            push_line(
+                &mut out,
+                &format!("     junction  {}", Safe::new(&taken.label()).as_str()),
+            );
+        }
     }
     if let Some(ruling) = &view.ruling {
         inspect::ruling_lines(&mut out, ruling);

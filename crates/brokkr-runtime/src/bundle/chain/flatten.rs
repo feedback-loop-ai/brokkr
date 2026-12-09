@@ -1,11 +1,13 @@
 //! Eager flattening of verified chain stages into one deterministic pinned
 //! [`Bundle`] (decision 0136 rulings 1, 9, and 10).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::sha256_hex;
-use brokkr_core::chain::{ChainManifestRecord, ChainStageRecord};
+use brokkr_core::chain::{
+    ChainManifestRecord, ChainStageRecord, JunctionSelection, JunctionTarget, RecipeOutline,
+};
 use brokkr_core::crew::{CrewBindingRecord, CrewManifestRecord};
 use brokkr_core::policy::{stage_prefixed, ChainStageMachine, Machine};
 use serde_json::{Map, Value};
@@ -26,17 +28,46 @@ use crate::bundle::{
 use crate::places::Origin;
 
 pub(super) struct MergedState {
-    seats: BTreeMap<String, Seat>,
-    sites: BTreeMap<String, SiteFacts>,
-    dialect_prompts: BTreeMap<String, String>,
-    charters: CharterPins,
-    declared_kinds: DeclaredKinds,
-    roots: Vec<PathBuf>,
-    origins: Vec<Origin>,
-    stage_layers: Vec<Ancestor>,
-    protected_phases: Vec<String>,
-    stage_records: Vec<ChainStageRecord>,
-    top_crew_bindings: BTreeMap<String, CrewBindingRecord>,
+    pub(super) seats: BTreeMap<String, Seat>,
+    pub(super) sites: BTreeMap<String, SiteFacts>,
+    pub(super) dialect_prompts: BTreeMap<String, String>,
+    pub(super) charters: CharterPins,
+    pub(super) declared_kinds: DeclaredKinds,
+    pub(super) roots: Vec<PathBuf>,
+    pub(super) origins: Vec<Origin>,
+    pub(super) stage_layers: Vec<Ancestor>,
+    pub(super) protected_phases: Vec<String>,
+    pub(super) stage_records: Vec<ChainStageRecord>,
+    pub(super) top_crew_bindings: BTreeMap<String, CrewBindingRecord>,
+}
+
+impl MergedState {
+    pub(super) fn new(dir: &Path, origin: Origin, stage_capacity: usize) -> Self {
+        Self {
+            seats: BTreeMap::new(),
+            sites: BTreeMap::new(),
+            dialect_prompts: BTreeMap::new(),
+            charters: CharterPins::new(),
+            declared_kinds: DeclaredKinds::default(),
+            roots: vec![dir.to_path_buf()],
+            origins: vec![origin],
+            stage_layers: Vec::new(),
+            protected_phases: Vec::new(),
+            stage_records: Vec::with_capacity(stage_capacity),
+            top_crew_bindings: BTreeMap::new(),
+        }
+    }
+}
+
+pub(super) struct SealedBundleInput {
+    pub(super) doc: ChainRecipeDoc,
+    pub(super) bound_doc: BoundChainDoc,
+    pub(super) flat_machine: Machine,
+    pub(super) chain_outline: RecipeOutline,
+    pub(super) flat_capabilities: Value,
+    pub(super) merged: MergedState,
+    pub(super) leaf_guards: Vec<LeafStageGuard>,
+    pub(super) junction_rules: BTreeMap<String, Vec<JunctionSelection>>,
 }
 
 /// Flatten compiled and joint-verified stages into one flat [`Bundle`].
@@ -44,9 +75,9 @@ pub(in crate::bundle) fn flatten_chain(
     ctx: &ChainCompileCtx<'_>,
     dir: &Path,
     origin: Origin,
-    doc: ChainRecipeDoc,
+    mut doc: ChainRecipeDoc,
     bound_doc: BoundChainDoc,
-    compiled: Vec<CompiledStage>,
+    mut compiled: Vec<CompiledStage>,
     top_crew: Option<&ResolvedCrew>,
 ) -> Result<Bundle, CompileError> {
     let stage_machines: Vec<ChainStageMachine<'_>> = compiled
@@ -60,10 +91,90 @@ pub(in crate::bundle) fn flatten_chain(
     let flat_machine = Machine::compose_chain(&stage_machines)?;
     let leaf_guards = collect_leaf_guards(&compiled);
     enforce_stage_protected_phases(&doc.name, &leaf_guards, &flat_machine)?;
-    let chain_outline = resolve_chain_outline(&doc.name, doc.outline, &compiled, &flat_machine)?;
+    let chain_outline =
+        resolve_chain_outline(&doc.name, doc.outline.take(), &compiled, &flat_machine)?;
     let flat_capabilities = merge_capabilities(ctx, &compiled)?;
-    let boundary = ctx.realm.2.boundary;
+    let mut junction_rules = BTreeMap::new();
+    for stage in &mut compiled {
+        let inner = std::mem::take(&mut stage.bundle.chain_state.junction_rules);
+        extend_prefixed_junction_rules(&stage.id, inner, &mut junction_rules);
+    }
     let merged = merge_stages(&doc.name, dir, origin, compiled)?;
+    seal_chain_bundle(
+        ctx,
+        dir,
+        top_crew,
+        SealedBundleInput {
+            doc,
+            bound_doc,
+            flat_machine,
+            chain_outline,
+            flat_capabilities,
+            merged,
+            leaf_guards,
+            junction_rules,
+        },
+    )
+}
+
+/// Prefix and append nested junction rule metadata from an inner compiled
+/// bundle into an outer chain's `junction_rules` map, preserving inner-to-outer
+/// firing order when both linear and junction chains nest (decision 0136,
+/// Slice 3).
+pub(super) fn extend_prefixed_junction_rules(
+    prefix: &str,
+    inner: BTreeMap<String, Vec<JunctionSelection>>,
+    out: &mut BTreeMap<String, Vec<JunctionSelection>>,
+) {
+    for (inner_rule, selections) in inner {
+        let entry = out.entry(stage_prefixed(prefix, &inner_rule)).or_default();
+        for sel in selections {
+            entry.push(prefix_selection(prefix, sel));
+        }
+    }
+}
+
+fn prefix_selection(prefix: &str, sel: JunctionSelection) -> JunctionSelection {
+    let target = match sel.target {
+        JunctionTarget::Stage {
+            stage,
+            instance,
+            crew_name,
+            crew_digest,
+            stage_digest,
+        } => JunctionTarget::Stage {
+            stage: stage_prefixed(prefix, &stage),
+            instance: instance.map(|inst| stage_prefixed(prefix, &inst)),
+            crew_name,
+            crew_digest,
+            stage_digest,
+        },
+        JunctionTarget::End { terminal } => JunctionTarget::End { terminal },
+    };
+    JunctionSelection {
+        from_stage: stage_prefixed(prefix, &sel.from_stage),
+        ending: sel.ending,
+        target,
+    }
+}
+
+pub(super) fn seal_chain_bundle(
+    ctx: &ChainCompileCtx<'_>,
+    dir: &Path,
+    top_crew: Option<&ResolvedCrew>,
+    input: SealedBundleInput,
+) -> Result<Bundle, CompileError> {
+    let SealedBundleInput {
+        doc,
+        bound_doc,
+        flat_machine,
+        chain_outline,
+        flat_capabilities,
+        merged,
+        leaf_guards,
+        junction_rules,
+    } = input;
+    let boundary = ctx.realm.2.boundary;
 
     refuse_aliasing_sites(&merged.seats)?;
     refuse_global_aliasing(&merged.seats)?;
@@ -139,6 +250,7 @@ pub(in crate::bundle) fn flatten_chain(
             index: stage_index,
             layers: merged.stage_layers,
             leaf_guards,
+            junction_rules,
         },
         crew_record,
         dialect_prompts: merged.dialect_prompts,
@@ -146,28 +258,32 @@ pub(in crate::bundle) fn flatten_chain(
 }
 
 fn collect_leaf_guards(stages: &[CompiledStage]) -> Vec<LeafStageGuard> {
+    let items: Vec<(&str, &Bundle)> = stages.iter().map(|s| (s.id.as_str(), &s.bundle)).collect();
+    collect_leaf_guards_from(&items)
+}
+
+pub(super) fn collect_leaf_guards_from(stages: &[(&str, &Bundle)]) -> Vec<LeafStageGuard> {
     let mut guards = Vec::new();
-    for stage in stages {
-        if stage.bundle.chain_state.leaf_guards.is_empty() {
+    for &(prefix, bundle) in stages {
+        if bundle.chain_state.leaf_guards.is_empty() {
             guards.push(LeafStageGuard {
-                stage: stage.id.clone(),
-                entry: stage_prefixed(&stage.id, &stage.bundle.machine.initial),
-                protected_phases: stage
-                    .bundle
+                stage: prefix.to_string(),
+                entry: stage_prefixed(prefix, &bundle.machine.initial),
+                protected_phases: bundle
                     .protected_phases
                     .iter()
-                    .map(|p| stage_prefixed(&stage.id, p))
+                    .map(|p| stage_prefixed(prefix, p))
                     .collect(),
             });
         } else {
-            for inner in &stage.bundle.chain_state.leaf_guards {
+            for inner in &bundle.chain_state.leaf_guards {
                 guards.push(LeafStageGuard {
-                    stage: stage_prefixed(&stage.id, &inner.stage),
-                    entry: stage_prefixed(&stage.id, &inner.entry),
+                    stage: stage_prefixed(prefix, &inner.stage),
+                    entry: stage_prefixed(prefix, &inner.entry),
                     protected_phases: inner
                         .protected_phases
                         .iter()
-                        .map(|p| stage_prefixed(&stage.id, p))
+                        .map(|p| stage_prefixed(prefix, p))
                         .collect(),
                 });
             }
@@ -202,14 +318,22 @@ pub(super) fn merge_capabilities(
     ctx: &ChainCompileCtx<'_>,
     stages: &[CompiledStage],
 ) -> Result<Value, CompileError> {
+    let items: Vec<(&str, &Bundle)> = stages.iter().map(|s| (s.id.as_str(), &s.bundle)).collect();
+    merge_capabilities_from(ctx, &items)
+}
+
+pub(super) fn merge_capabilities_from(
+    ctx: &ChainCompileCtx<'_>,
+    stages: &[(&str, &Bundle)],
+) -> Result<Value, CompileError> {
     let authority = crate::capabilities::Authority::load(ctx.capabilities.clone())
         .map_err(CompileError::Capability)?;
     let mut flat_sites = BTreeMap::new();
     let mut defs = Map::new();
     let mut dialects = Map::new();
     let mut consulted = Vec::new();
-    for stage in stages {
-        for (label, facts) in &stage.bundle.sites {
+    for &(prefix, bundle) in stages {
+        for (label, facts) in &bundle.sites {
             let site_caps = facts
                 .capabilities
                 .as_ref()
@@ -222,18 +346,10 @@ pub(super) fn merge_capabilities(
                     .chain(&site_caps.asks.subtracted)
                     .cloned(),
             );
-            flat_sites.insert(stage_prefixed(&stage.id, label), facts.clone());
+            flat_sites.insert(stage_prefixed(prefix, label), facts.clone());
         }
-        extend_json_map(
-            &stage.bundle.manifest,
-            "/capabilities/definitions",
-            &mut defs,
-        );
-        extend_json_map(
-            &stage.bundle.manifest,
-            "/capabilities/dialects",
-            &mut dialects,
-        );
+        extend_json_map(&bundle.manifest, "/capabilities/definitions", &mut defs);
+        extend_json_map(&bundle.manifest, "/capabilities/dialects", &mut dialects);
     }
     let mut record = authority.manifest(&consulted);
     if !defs.is_empty() {
@@ -268,117 +384,135 @@ pub(super) fn final_protected_phase(
     Ok(phase.clone())
 }
 
+pub(super) struct MergedBundleSummary {
+    pub(super) base_recipe_digest: String,
+    pub(super) stage_digest: String,
+    pub(super) crew_name: Option<String>,
+    pub(super) crew_digest: Option<String>,
+    pub(super) phases: Vec<String>,
+    pub(super) protected_phases: Vec<String>,
+    pub(super) nested_stages: Vec<ChainStageRecord>,
+}
+
 pub(super) fn merge_stages(
     chain_name: &str,
     dir: &Path,
     origin: Origin,
     compiled: Vec<CompiledStage>,
 ) -> Result<MergedState, ChainError> {
-    let mut state = MergedState {
-        seats: BTreeMap::new(),
-        sites: BTreeMap::new(),
-        dialect_prompts: BTreeMap::new(),
-        charters: CharterPins::new(),
-        declared_kinds: DeclaredKinds::default(),
-        roots: vec![dir.to_path_buf()],
-        origins: vec![origin],
-        stage_layers: Vec::new(),
-        protected_phases: Vec::new(),
-        stage_records: Vec::with_capacity(compiled.len()),
-        top_crew_bindings: BTreeMap::new(),
-    };
+    let mut state = MergedState::new(dir, origin, compiled.len());
     for stage in compiled {
-        merge_one_stage(chain_name, stage, &mut state)?;
+        let summary = merge_instance_bundle(
+            chain_name,
+            &stage.id,
+            stage.bundle,
+            &stage.top_level_sites,
+            &mut state,
+        )?;
+        state.stage_records.push(ChainStageRecord {
+            id: stage.id,
+            recipe: stage.recipe,
+            base_recipe_digest: summary.base_recipe_digest,
+            stage_digest: summary.stage_digest,
+            continue_on: stage.continue_on,
+            junction: None,
+            crew_name: summary.crew_name,
+            crew_digest: summary.crew_digest,
+            phases: summary.phases,
+            protected_phases: summary.protected_phases,
+            stages: summary.nested_stages,
+            instances: Vec::new(),
+        });
     }
     Ok(state)
 }
 
-fn merge_one_stage(
+pub(super) fn merge_instance_bundle(
     chain_name: &str,
-    stage: CompiledStage,
+    prefix: &str,
+    bundle: Bundle,
+    top_level_sites: &BTreeSet<String>,
     state: &mut MergedState,
-) -> Result<(), ChainError> {
-    let stage_digest = stage.bundle.manifest_digest();
-    let (base_recipe_digest, crew_name, crew_digest) = stage_crew_identity(&stage.bundle);
-    collect_top_crew_records(chain_name, &stage, &mut state.top_crew_bindings)?;
+) -> Result<MergedBundleSummary, ChainError> {
+    let stage_digest = bundle.manifest_digest();
+    let (base_recipe_digest, crew_name, crew_digest) = stage_crew_identity(&bundle);
+    collect_top_crew_records_for(
+        chain_name,
+        prefix,
+        &bundle,
+        top_level_sites,
+        &mut state.top_crew_bindings,
+    )?;
 
-    let stage_phases: Vec<String> = stage
-        .bundle
+    let stage_phases: Vec<String> = bundle
         .machine
         .phases
         .iter()
-        .filter(|p| !stage.bundle.machine.terminal.contains(p))
-        .map(|p| stage_prefixed(&stage.id, p))
+        .filter(|p| !bundle.machine.terminal.contains(p))
+        .map(|p| stage_prefixed(prefix, p))
         .collect();
-    let stage_protected: Vec<String> = stage
-        .bundle
+    let stage_protected: Vec<String> = bundle
         .protected_phases
         .iter()
-        .map(|p| stage_prefixed(&stage.id, p))
+        .map(|p| stage_prefixed(prefix, p))
         .collect();
     state.protected_phases.extend(stage_protected.clone());
 
-    for (phase, seat) in stage.bundle.seats {
-        state.seats.insert(stage_prefixed(&stage.id, &phase), seat);
+    for (phase, seat) in bundle.seats {
+        state.seats.insert(stage_prefixed(prefix, &phase), seat);
     }
-    for (site, facts) in stage.bundle.sites {
-        state.sites.insert(stage_prefixed(&stage.id, &site), facts);
+    for (site, facts) in bundle.sites {
+        state.sites.insert(stage_prefixed(prefix, &site), facts);
     }
-    for (phase, prompt) in stage.bundle.dialect_prompts {
+    for (phase, prompt) in bundle.dialect_prompts {
         state
             .dialect_prompts
-            .insert(stage_prefixed(&stage.id, &phase), prompt);
+            .insert(stage_prefixed(prefix, &phase), prompt);
     }
-    for (role, pins) in stage.bundle.charters {
+    for (role, pins) in bundle.charters {
         state.charters.entry(role).or_default().extend(pins);
     }
-    state.declared_kinds.extend(stage.bundle.declared_kinds);
-    for (root, root_origin) in stage.bundle.roots.into_iter().zip(stage.bundle.origins) {
+    state.declared_kinds.extend(bundle.declared_kinds);
+    for (root, root_origin) in bundle.roots.into_iter().zip(bundle.origins) {
         if !state.roots.contains(&root) {
             state.roots.push(root);
             state.origins.push(root_origin);
         }
     }
-    let stage_files = stage_layer_files(chain_name, &stage.id, &stage.bundle.manifest)?;
+    let stage_files = stage_layer_files(chain_name, prefix, &bundle.manifest)?;
     push_layer(
         chain_name,
         &mut state.stage_layers,
         Ancestor {
-            name: stage.bundle.name,
+            name: bundle.name,
             reached_as: None,
-            dir: stage.bundle.dir,
+            dir: bundle.dir,
             digest: stage_digest.clone(),
             files: stage_files,
         },
     )?;
-    for layer in stage
-        .bundle
+    for layer in bundle
         .chain
         .into_iter()
-        .chain(stage.bundle.folder)
-        .chain(stage.bundle.chain_state.layers)
+        .chain(bundle.folder)
+        .chain(bundle.chain_state.layers)
     {
         push_layer(chain_name, &mut state.stage_layers, layer)?;
     }
-    let nested_stages = stage
-        .bundle
+    let nested_stages = bundle
         .chain_state
         .record
         .map(|rec| rec.stages)
         .unwrap_or_default();
-    state.stage_records.push(ChainStageRecord {
-        id: stage.id,
-        recipe: stage.recipe,
+    Ok(MergedBundleSummary {
         base_recipe_digest,
         stage_digest,
-        continue_on: stage.continue_on,
         crew_name,
         crew_digest,
         phases: stage_phases,
         protected_phases: stage_protected,
-        stages: nested_stages,
-    });
-    Ok(())
+        nested_stages,
+    })
 }
 
 fn stage_layer_files(
@@ -438,31 +572,67 @@ fn stage_crew_identity(bundle: &Bundle) -> (String, Option<String>, Option<Strin
     )
 }
 
-fn collect_top_crew_records(
+fn collect_top_crew_records_for(
     chain_name: &str,
-    stage: &CompiledStage,
+    prefix: &str,
+    bundle: &Bundle,
+    top_level_sites: &BTreeSet<String>,
     out: &mut BTreeMap<String, CrewBindingRecord>,
 ) -> Result<(), ChainError> {
-    if stage.top_level_sites.is_empty() {
+    if top_level_sites.is_empty() {
         return Ok(());
     }
-    let Some(record) = stage.bundle.crew_record.as_ref() else {
+    let Some(record) = bundle.crew_record.as_ref() else {
         return Err(ChainError::MissingStageCrewRecord {
             chain: chain_name.to_string(),
-            stage: stage.id.clone(),
+            stage: prefix.to_string(),
         });
     };
-    for site in &stage.top_level_sites {
-        let Some(binding) = record.bindings.get(site) else {
-            return Err(ChainError::MissingStageCrewSite {
-                chain: chain_name.to_string(),
-                stage: stage.id.clone(),
-                site: site.clone(),
-            });
-        };
-        out.insert(stage_prefixed(&stage.id, site), binding.clone());
+    let nested_stages = bundle
+        .chain_state
+        .record
+        .as_ref()
+        .map(|rec| rec.stages.as_slice())
+        .unwrap_or(&[]);
+    for site in top_level_sites {
+        for expanded in expand_stage_sites(nested_stages, site) {
+            let Some(binding) = record.bindings.get(&expanded) else {
+                return Err(ChainError::MissingStageCrewSite {
+                    chain: chain_name.to_string(),
+                    stage: prefix.to_string(),
+                    site: expanded,
+                });
+            };
+            out.insert(stage_prefixed(prefix, &expanded), binding.clone());
+        }
     }
     Ok(())
+}
+
+/// Expand a logical stage-namespaced site (`<stage>__<rest>`) across any
+/// crew-specialized compiled instances in `stages` recursively so outer
+/// `--seat <outer>__<logical_stage>__<site>=...` overrides fan out across
+/// nested specialized junction instances (decision 0136 ruling 11).
+pub(super) fn expand_stage_sites(stages: &[ChainStageRecord], site: &str) -> Vec<String> {
+    let Some((head, rest)) = site.split_once(brokkr_core::policy::STAGE_SEPARATOR) else {
+        return vec![site.to_string()];
+    };
+    let Some(stage) = stages.iter().find(|s| s.id == head) else {
+        return vec![site.to_string()];
+    };
+    if !stage.instances.is_empty() {
+        let mut out = Vec::new();
+        for inst in &stage.instances {
+            for leaf in expand_stage_sites(&inst.stages, rest) {
+                out.push(stage_prefixed(&inst.instance, &leaf));
+            }
+        }
+        return out;
+    }
+    expand_stage_sites(&stage.stages, rest)
+        .into_iter()
+        .map(|leaf| stage_prefixed(&stage.id, &leaf))
+        .collect()
 }
 
 fn consumed_chain_doc(chain_name: &str, bound: &BoundChainDoc) -> BTreeMap<String, Supplied> {

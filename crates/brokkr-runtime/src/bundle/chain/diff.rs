@@ -1,7 +1,7 @@
 //! Chain-specific manifest diff diagnostics for `Engine::resumed`
 //! (decision 0136 ruling 10).
 
-use brokkr_core::chain::ChainManifestRecord;
+use brokkr_core::chain::{ChainManifestRecord, JunctionTarget, StageJunctionRecord};
 use serde_json::Value;
 
 /// Describe the first chain composition difference between a pinned manifest
@@ -69,6 +69,11 @@ fn describe_stage_diff(
             format_opt(cur.continue_on.as_deref()),
         ));
     }
+    if let Some(diff) =
+        describe_junction_diff(&prev.id, prev.junction.as_ref(), cur.junction.as_ref())
+    {
+        return Some(diff);
+    }
     if prev.base_recipe_digest != cur.base_recipe_digest {
         return Some(format!(
             "chain differs: stage '{}' (recipe '{}') base recipe changed on disk",
@@ -83,6 +88,12 @@ fn describe_stage_diff(
             cur.crew_name.as_deref().unwrap_or("<none>")
         ));
     }
+    if prev.instances != cur.instances {
+        return Some(format!(
+            "chain differs: stage '{}' crew-specialized arm instances changed",
+            prev.id
+        ));
+    }
     if prev.stage_digest != cur.stage_digest {
         return Some(format!(
             "chain differs: stage '{}' (recipe '{}') compiled stage digest changed",
@@ -90,6 +101,90 @@ fn describe_stage_diff(
         ));
     }
     None
+}
+
+fn describe_junction_diff(
+    stage_id: &str,
+    prev: Option<&StageJunctionRecord>,
+    cur: Option<&StageJunctionRecord>,
+) -> Option<String> {
+    match (prev, cur) {
+        (Some(_), None) => Some(format!(
+            "chain differs: stage '{stage_id}' removed its junction table"
+        )),
+        (None, Some(_)) => Some(format!(
+            "chain differs: stage '{stage_id}' added a junction table"
+        )),
+        (Some(was), Some(now)) => describe_junction_arms_diff(stage_id, was, now),
+        (None, None) => None,
+    }
+}
+
+fn describe_junction_arms_diff(
+    stage_id: &str,
+    was: &StageJunctionRecord,
+    now: &StageJunctionRecord,
+) -> Option<String> {
+    let was_keys: Vec<&str> = was.on_ending.keys().map(String::as_str).collect();
+    let now_keys: Vec<&str> = now.on_ending.keys().map(String::as_str).collect();
+    if was_keys != now_keys {
+        return Some(format!(
+            "chain differs: stage '{stage_id}' junction endings changed from [{}] to [{}]",
+            was_keys.join(", "),
+            now_keys.join(", ")
+        ));
+    }
+    for (ending, was_arm) in &was.on_ending {
+        let now_arm = &now.on_ending[ending];
+        if was_arm != now_arm {
+            return Some(describe_arm_diff(stage_id, ending, was_arm, now_arm));
+        }
+    }
+    None
+}
+
+fn describe_arm_diff(
+    stage_id: &str,
+    ending: &str,
+    was: &JunctionTarget,
+    now: &JunctionTarget,
+) -> String {
+    match (was, now) {
+        (
+            JunctionTarget::Stage {
+                stage: was_stage,
+                crew_name: was_crew,
+                crew_digest: was_cd,
+                ..
+            },
+            JunctionTarget::Stage {
+                stage: now_stage,
+                crew_name: now_crew,
+                crew_digest: now_cd,
+                ..
+            },
+        ) if was_stage == now_stage => {
+            if was_crew != now_crew || was_cd != now_cd {
+                format!(
+                    "chain differs: stage '{stage_id}' junction arm '{ending}' bound crew changed \
+                     (was {}, now {})",
+                    was_crew.as_deref().unwrap_or("<none>"),
+                    now_crew.as_deref().unwrap_or("<none>")
+                )
+            } else {
+                format!(
+                    "chain differs: stage '{stage_id}' junction arm '{ending}' target stage \
+                     '{was_stage}' digest changed"
+                )
+            }
+        }
+        _ => format!(
+            "chain differs: stage '{stage_id}' junction arm '{ending}' target changed from '{}' \
+             to '{}'",
+            was.label(),
+            now.label()
+        ),
+    }
 }
 
 fn format_opt(value: Option<&str>) -> String {

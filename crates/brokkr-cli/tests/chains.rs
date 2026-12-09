@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use brokkr_core::EventType;
 use brokkr_runtime::bundle::Bundle;
 use brokkr_runtime::engine::Engine;
 use brokkr_store::Store;
@@ -441,4 +442,234 @@ fn scaffolded_ship_seat_confirms_stage_prefixed_ship_ready_rule_ids() {
     let fake = write_fake_brokkr(scratch.path());
 
     assert_ship_seat_rule_ids(&repo.root, &script, scratch.path(), &fake);
+}
+
+fn setup_junction_cli_workspace() -> (ChainCliWorkspace, std::path::PathBuf) {
+    let ws = ChainCliWorkspace::new();
+    let junc_dir = ws.root().join("recipes/junc-delivery");
+    save_json(
+        &ws.root().join("crews/build-crew.json"),
+        &json!({
+            "name": "build-crew",
+            "seats": {"implement": {"models": ["sonnet"], "efforts": {"sonnet": "high"}}}
+        }),
+    );
+    save_json(
+        &junc_dir.join("bundle.json"),
+        &json!({
+            "name": "junc-delivery",
+            "stages": [
+                {
+                    "id": "plan",
+                    "recipe": "plan-stage",
+                    "junction": {
+                        "on_ending": {
+                            "done": {"stage": "build", "crew": "build-crew"}
+                        }
+                    }
+                },
+                {"id": "build", "recipe": "build-stage"}
+            ]
+        }),
+    );
+    (ws, junc_dir)
+}
+
+#[test]
+fn library_compile_pins_junction_arms_and_refuses_stage_cycles() {
+    let (ws, junc_dir) = setup_junction_cli_workspace();
+    let compile_out = brokkr(["library", "compile", "--bundle", junc_dir.to_str().unwrap()])
+        .current_dir(ws.root())
+        .env("HOME", ws.root())
+        .output()
+        .unwrap();
+    assert!(
+        compile_out.status.success(),
+        "junction compile failed:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+    let compiled: Value = serde_json::from_slice(&compile_out.stdout).unwrap();
+    assert_eq!(
+        compiled["manifest"]["chain"]["stages"][0]["junction"]["on_ending"]["done"]["stage"],
+        "build"
+    );
+    assert_eq!(
+        compiled["manifest"]["chain"]["stages"][0]["junction"]["on_ending"]["done"]["crew_name"],
+        "build-crew"
+    );
+
+    let bad_dir = ws.root().join("recipes/junc-cycle");
+    save_json(
+        &bad_dir.join("bundle.json"),
+        &json!({
+            "name": "junc-cycle",
+            "stages": [
+                {"id": "a", "recipe": "plan-stage", "junction": {"on_ending": {"done": {"stage": "b"}}}},
+                {"id": "b", "recipe": "build-stage", "junction": {"on_ending": {"done": {"stage": "a"}}}}
+            ]
+        }),
+    );
+    let bad_out = brokkr(["library", "compile", "--bundle", bad_dir.to_str().unwrap()])
+        .current_dir(ws.root())
+        .env("HOME", ws.root())
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("cycle: a -> b -> a"));
+}
+
+fn start_junction_run(ws: &ChainCliWorkspace, recipe: &Path, db: &Path, label: &str) -> String {
+    let bundle = Bundle::compile_with(
+        recipe,
+        &ws.root().join("agents"),
+        &ws.root().join("adapters"),
+    )
+    .unwrap();
+    Engine::start(Store::open(db).unwrap(), bundle, label, None)
+        .unwrap()
+        .run_id
+}
+
+fn append_junction_events(db: &Path, run_id: &str, prefix: &str) {
+    let mut store = Store::open(db).unwrap();
+    let mut append = |kind, payload| {
+        store
+            .append_next(run_id, kind, payload, None, None)
+            .unwrap()
+    };
+    let plan = format!("{prefix}plan");
+    let build = format!("{prefix}build");
+    let draft = format!("{plan}__draft");
+    let review = format!("{plan}__review");
+    let implement = format!("{build}__implement");
+
+    for (phase, effect, attempt, result, rule, next, inputs) in [
+        (&draft, "e1", "a1", "complete", "W-OK", &review, json!({})),
+        (
+            &review,
+            "e2",
+            "a2",
+            "clean",
+            "R-CLEAN",
+            &implement,
+            json!({"junction": {"from_stage": plan, "ending": "done",
+                "target": {"kind": "stage", "stage": build, "crew_name": "build-crew"}}}),
+        ),
+    ] {
+        append(EventType::PhaseEntered, json!({"phase": phase}));
+        append(
+            EventType::EffectRequested,
+            json!({"effect_id": effect, "seat": phase, "phase": phase}),
+        );
+        append(
+            EventType::EffectStarted,
+            json!({"effect_id": effect, "attempt_id": attempt}),
+        );
+        append(
+            EventType::EffectSucceeded,
+            json!({"effect_id": effect, "attempt_id": attempt, "result": {"result": result}}),
+        );
+        append(
+            EventType::TransitionDecided,
+            json!({"from": phase, "result": result,
+            "rule_id": format!("{plan}__{rule}"), "next": next, "severity": "normal",
+            "inputs": inputs, "problem": null}),
+        );
+    }
+    append(EventType::PhaseEntered, json!({"phase": implement}));
+}
+
+fn inspect_junction_run(ws: &ChainCliWorkspace, db: &Path, run_id: &str) -> (String, Value) {
+    let args = [
+        "runs",
+        "inspect",
+        "--run",
+        run_id,
+        "--db",
+        db.to_str().unwrap(),
+    ];
+    let text_out = brokkr(args)
+        .current_dir(ws.root())
+        .env("HOME", ws.root())
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(text_out.status.success());
+    let json_out = brokkr(args.into_iter().chain(["--json"]))
+        .current_dir(ws.root())
+        .env("HOME", ws.root())
+        .output()
+        .unwrap();
+    assert!(json_out.status.success());
+    (
+        String::from_utf8_lossy(&text_out.stdout).into_owned(),
+        serde_json::from_slice(&json_out.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn runs_inspect_surfaces_junction_graph_and_taken_branch() {
+    let (ws, junc_dir) = setup_junction_cli_workspace();
+    let db = ws.root().join(".forge/junc.db");
+    let run_id = start_junction_run(&ws, &junc_dir, &db, "junction cli");
+    append_junction_events(&db, &run_id, "");
+
+    let (text, view) = inspect_junction_run(&ws, &db, &run_id);
+    assert!(text.contains("chain  plan[done->build(build-crew)] | build(build-crew)"));
+    assert!(text.contains("junction  plan.done -> build(build-crew)"));
+    assert_eq!(view["chain"]["taken_junctions"][0]["from_stage"], "plan");
+    assert_eq!(view["chain"]["taken_junctions"][0]["ending"], "done");
+    assert_eq!(
+        view["chain"]["taken_junctions"][0]["target"]["stage"],
+        "build"
+    );
+}
+
+#[test]
+fn runs_inspect_renders_linear_outer_chain_nesting_junction_child() {
+    let (ws, _junc_dir) = setup_junction_cli_workspace();
+    let db = ws.root().join(".forge/lin-junc.db");
+
+    ChainCliWorkspace::write_stage(
+        ws.root(),
+        "post-stage",
+        "announce",
+        json!({"needs": ["artifact"], "endings": {"done": {"outputs": ["shipped"]}, "stop": {}}}),
+    );
+    let outer_dir = ws.root().join("recipes/outer-lin");
+    save_json(
+        &outer_dir.join("bundle.json"),
+        &json!({
+            "name": "outer-lin",
+            "stages": [
+                {"id": "inner", "recipe": "junc-delivery", "continue_on": "done"},
+                {"id": "post", "recipe": "post-stage"}
+            ]
+        }),
+    );
+    let run_id = start_junction_run(&ws, &outer_dir, &db, "nested lin junc");
+    append_junction_events(&db, &run_id, "inner__");
+
+    let (text, view) = inspect_junction_run(&ws, &db, &run_id);
+    assert!(
+        text.contains("chain  inner{plan[done->build(build-crew)] | build(build-crew)} -> post"),
+        "expected nested junction label, got:\n{text}"
+    );
+    assert!(
+        text.contains("junction  inner__plan.done -> inner__build(build-crew)"),
+        "expected nested taken junction, got:\n{text}"
+    );
+
+    assert_eq!(
+        view["chain"]["label"],
+        "inner{plan[done->build(build-crew)] | build(build-crew)} -> post"
+    );
+    assert_eq!(
+        view["chain"]["taken_junctions"][0]["from_stage"],
+        "inner__plan"
+    );
+    assert_eq!(
+        view["chain"]["taken_junctions"][0]["target"]["stage"],
+        "inner__build"
+    );
 }

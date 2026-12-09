@@ -237,11 +237,13 @@ fn chain_diff_formats_continue_on_cleanly_without_debug_option_syntax() {
                 base_recipe_digest: "a".repeat(64),
                 stage_digest: "b".repeat(64),
                 continue_on: cont.map(str::to_string),
+                junction: None,
                 crew_name: None,
                 crew_digest: None,
                 phases: vec!["plan__work".into()],
                 protected_phases: vec!["plan__review".into()],
                 stages: Vec::new(),
+                instances: Vec::new(),
             }],
             outline: RecipeOutline::default(),
         };
@@ -262,7 +264,8 @@ fn chain_diff_formats_continue_on_cleanly_without_debug_option_syntax() {
     );
 }
 
-fn compiled_plain_bundle() -> (crate::bundle::compose_tests::Library, crate::bundle::Bundle) {
+pub(super) fn compiled_plain_bundle(
+) -> (crate::bundle::compose_tests::Library, crate::bundle::Bundle) {
     use crate::bundle::compose_tests::{base_bundle, base_policy, Library};
     use crate::bundle::Bundle;
 
@@ -1141,6 +1144,7 @@ fn chain_validation_depth_labels_and_recipe_name_refusals() {
         recipe: recipe.into(),
         crew: None,
         continue_on: None,
+        junction: None,
     };
     let doc = |name: &str, stages: Vec<StageSpec>| ChainRecipeDoc {
         name: name.into(),
@@ -1199,6 +1203,7 @@ fn chain_crew_partition_empty_resolved_and_personal_shelf_resolution() {
         recipe: recipe.into(),
         crew: None,
         continue_on: None,
+        junction: None,
     };
     let dummy_binding = ResolvedSeatBinding {
         spec: CrewSeatSpec {
@@ -1547,4 +1552,50 @@ fn chain_flatten_covers_capability_maps_and_walk_error() {
         std::fs::write(&non_utf8, "non-utf8").unwrap();
         assert!(Bundle::compile_with(&chain_dir, tmp.path(), tmp.path()).is_err());
     }
+}
+
+#[test]
+fn expand_stage_sites_handles_bare_unknown_prefix_and_specialized_instances() {
+    use super::flatten::expand_stage_sites;
+    use brokkr_core::chain::{ChainStageInstanceRecord, ChainStageRecord};
+
+    assert_eq!(expand_stage_sites(&[], "work"), vec!["work"]);
+    assert_eq!(expand_stage_sites(&[], "qa__check"), vec!["qa__check"]);
+    let stages = vec![ChainStageRecord {
+        id: "build".into(),
+        recipe: "build-r".into(),
+        base_recipe_digest: "0".repeat(64),
+        stage_digest: "1".repeat(64),
+        continue_on: None,
+        junction: None,
+        crew_name: None,
+        crew_digest: None,
+        phases: vec![],
+        protected_phases: vec![],
+        stages: vec![],
+        instances: vec![
+            ChainStageInstanceRecord {
+                instance: "build_arm1".into(),
+                stage_digest: "1".repeat(64),
+                crew_name: None,
+                crew_digest: None,
+                phases: vec!["implement".into()],
+                protected_phases: vec!["review".into()],
+                stages: vec![],
+            },
+            ChainStageInstanceRecord {
+                instance: "build_arm2".into(),
+                stage_digest: "2".repeat(64),
+                crew_name: None,
+                crew_digest: None,
+                phases: vec!["implement".into()],
+                protected_phases: vec!["review".into()],
+                stages: vec![],
+            },
+        ],
+    }];
+    assert_eq!(
+        expand_stage_sites(&stages, "build__implement"),
+        vec!["build_arm1__implement", "build_arm2__implement"]
+    );
 }
