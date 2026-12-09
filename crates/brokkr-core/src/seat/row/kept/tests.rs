@@ -15,7 +15,7 @@ fn every_hand_built_row_reads_back_from_its_data() {
             read += 1;
         }
     }
-    assert_eq!(read, 86);
+    assert_eq!(read, 87);
 }
 
 #[test]
@@ -67,8 +67,14 @@ fn full() -> Vec<Datum> {
             ("pin", _) => text("failed"),
             ("boundary" | "stamp", _) => text("namespace"),
             ("metered_settles" | "session_turn", _) => Datum::Integer(0),
-            ("metered_total_tokens" | "session_total_tokens", _) => Datum::Integer(2),
-            ("started_ms", _) => Datum::Null,
+            (
+                "metered_total_tokens"
+                | "session_total_tokens"
+                | "metered_cache_write_tokens"
+                | "session_cache_write_tokens",
+                _,
+            ) => Datum::Integer(2),
+            ("started_ms" | "opening", _) => Datum::Null,
             ("phase_key", _) => text("phase"),
             ("provider_key", _) => text("provider"),
             ("model_key", _) => text("model"),
@@ -109,8 +115,12 @@ fn own<'a>(columns: &[(&'a str, Datum)]) -> Vec<(&'a str, Datum)> {
     let costs = SeatRow::COLUMNS
         .iter()
         .filter(|(name, _)| name.starts_with("costs_"));
-    own.extend(costs.map(|(name, kind)| match *kind {
-        "TEXT" => (*name, text(&format!("{}:{name}", name.len()))),
+    own.extend(costs.map(|(name, kind)| match (*name, *kind) {
+        ("costs_model_usage", _) => (
+            *name,
+            text(r#"{"m":{"input_tokens":1,"cost_bits":4607182418800017408}}"#),
+        ),
+        (_, "TEXT") => (*name, text(&format!("{}:{name}", name.len()))),
         _ => (*name, Datum::Integer(1)),
     }));
     own.extend_from_slice(columns);
@@ -280,6 +290,7 @@ fn a_row_holding_each_part_it_may_omit_reads_back_as_its_data() {
             ("early_lines", Datum::Null),
         ],
         vec![("live", Datum::Integer(0))],
+        vec![("site", Datum::Null), ("opening", Datum::Integer(1))],
     ];
     for columns in variants.into_iter().chain(costs_variants) {
         let data = with(&columns);
@@ -423,6 +434,9 @@ fn data_no_row_writes_reads_as_none() {
         vec![("early_lines", Datum::Integer(1))],
         vec![("live", none())],
         vec![("live", Datum::Integer(2))],
+        vec![("opening", Datum::Integer(1))],
+        vec![("site", none()), ("opening", Datum::Integer(0))],
+        own(&[("site", none()), ("opening", Datum::Integer(1))]),
     ];
     for columns in refused.into_iter().chain(unsaid()).chain(uncounted()) {
         assert_eq!(SeatRow::of_data(with(&columns)), None, "{columns:?}");
@@ -527,4 +541,64 @@ fn a_non_site_row_s_provider_key_is_checked_beside_its_model() {
     assert_eq!(data[at], Datum::Text("anthropic".to_string()));
     data[at] = Datum::Text("other".to_string());
     assert!(SeatRow::of_data(data).is_none());
+}
+
+#[test]
+fn costs_model_usage_roundtrips_positive_infinity_and_rejects_nan_negative_and_empty_entries() {
+    // Two valid finite 1e308 per-model costs sum to +inf, matching `spent` and
+    // `costs_cost`; +inf must round-trip cleanly rather than leaving the row stale.
+    let inf_bits = f64::INFINITY.to_bits();
+    let inf_json = format!(r#"{{"m":{{"cost_bits":{inf_bits}}}}}"#);
+    let inf_row = SeatRow::of_data(with(&own(&[("costs_model_usage", text(&inf_json))])));
+    assert!(inf_row.is_some());
+
+    for bad_cost in [f64::NAN, f64::NEG_INFINITY, -1.0] {
+        let bits = bad_cost.to_bits();
+        let bad = format!(r#"{{"m":{{"cost_bits":{bits}}}}}"#);
+        assert!(
+            SeatRow::of_data(with(&own(&[("costs_model_usage", text(&bad))]))).is_none(),
+            "must reject {bad_cost}"
+        );
+    }
+    assert!(SeatRow::of_data(with(&own(&[("costs_model_usage", text(r#"{"m":{}}"#))]))).is_none());
+    assert!(SeatRow::of_data(with(&own(&[(
+        "costs_model_usage",
+        text(r#"{"m":{"input_tokens":1}}"#)
+    )])))
+    .is_some());
+}
+
+#[test]
+fn kept_model_usage_round_trips_a_reported_zero_cost() {
+    use crate::seat::costs::{Cost, ModelUsage};
+    use std::collections::BTreeMap;
+
+    let models = BTreeMap::from([(
+        "opus".to_string(),
+        ModelUsage {
+            cost_usd: Some(Cost(0.0)),
+            ..ModelUsage::default()
+        },
+    )]);
+    let kept = costs::kept_model_usage(&models).expect("a reported zero cost is kept");
+    assert_eq!(costs::parse_model_usage(Some(kept)), Some(models));
+}
+
+#[test]
+fn any_kept_cost_detail_requires_accounting_totals() {
+    let no_usage = || std::array::from_fn(|_| Usage::default());
+    let mut usages = no_usage();
+    usages[0].input = Some(1);
+
+    for (sets, usages, models) in [
+        ([Some("opus".into()), None, None], no_usage(), None),
+        ([None, None, None], usages, None),
+        (
+            [None, None, None],
+            no_usage(),
+            Some(r#"{"opus":{"input_tokens":1}}"#.into()),
+        ),
+    ] {
+        assert_eq!(costs::accounting(None, sets, usages, models), None);
+    }
 }

@@ -4,13 +4,64 @@
 //! after it, its cells, its activity, its terminal line and its node, reads
 //! one shape whichever way the run view was read.
 
-use brokkr_core::seat::meter::{self, sum_usage, Meter, Metering};
+use std::collections::BTreeMap;
+
+use brokkr_core::seat::meter::{self, sum_usage, Meter, Metering, Opening};
 pub(crate) use brokkr_core::seat::row::Finish;
 use brokkr_core::seat::row::{Member, SeatFacts};
 use brokkr_core::seat::{reported_cost, TokenUsage};
+use brokkr_core::EventEnvelope;
 use serde_json::Value;
 
 use crate::{field, js, Build};
+
+/// `(request_slot, attempt_id, opening)` key distinguishing retries and
+/// reopened attempts of the same `attempt_id`, matching `SeatRow` and `costs`.
+pub(crate) type AttemptKey = (usize, Option<String>, Opening);
+
+/// Per-opening display session state (`last_cost`, `session_id`), matching
+/// `SeatRow::checkpointed` (`deferred.rs`) across interleaved attempts,
+/// reopened same-`attempt_id` openings, and late `session-started` openers.
+struct SessionState {
+    cost: Option<f64>,
+    id: Option<String>,
+}
+
+impl SessionState {
+    fn of(checkpoint: &Value) -> Self {
+        Self {
+            cost: reported_cost(checkpoint),
+            id: field(checkpoint, "session_id").map(str::to_string),
+        }
+    }
+}
+
+/// One checkpoint recorded for a participant, keeping its opening key alongside
+/// its display fields so per-attempt metering matches `SeatRow`.
+pub(crate) struct Recorded {
+    pub(crate) checkpoint: Value,
+    pub(crate) at: String,
+    pub(crate) boundary: Option<String>,
+    pub(crate) seq: u64,
+    attempt: AttemptKey,
+}
+
+impl Recorded {
+    pub(crate) fn new(
+        checkpoint: Value,
+        event: &EventEnvelope,
+        boundary: Option<String>,
+        attempt: AttemptKey,
+    ) -> Recorded {
+        Recorded {
+            checkpoint,
+            at: event.recorded_at.clone(),
+            boundary,
+            seq: event.seq,
+            attempt,
+        }
+    }
+}
 
 /// A working participant's last `seat-turn`: its tool as shown, and the
 /// target it names as text that says anything.
@@ -58,17 +109,14 @@ impl Told {
             at: at.clone(),
             outcome: (outcome != Some(&Value::Null)).then(|| js::to_display(outcome)),
         });
-        let session = part.session.as_ref();
-        let at = |checkpoint: Option<&(Value, String, Option<String>, u64)>| {
-            checkpoint.map(|(_, at, _, _)| at.clone())
-        };
+        let session = latest_session(part);
+        let session = session.as_ref();
+        let at = |checkpoint: Option<&Recorded>| checkpoint.map(|rec| rec.at.clone());
         Told {
             spent: spent(part),
-            last_cost: session.and_then(reported_cost),
+            last_cost: session.and_then(|session| session.cost),
             usage: session_usage(part),
-            session_id: session
-                .and_then(|session| field(session, "session_id"))
-                .map(str::to_string),
+            session_id: session.and_then(|session| session.id.clone()),
             first_at: at(part.checkpoints.first()),
             last_at: at(part.checkpoints.last()),
             turn,
@@ -101,11 +149,65 @@ impl Told {
     }
 }
 
+/// Latest per-opening session state (`last_cost`, `session_id`) by journal
+/// seq, matching `SeatRow::checkpointed` and `SeatRow::facts`: a finishing
+/// record supersedes any earlier opening of the same `attempt_id`, and a late
+/// `session-started` advances its opening's seq while preserving its cost.
+fn latest_session(part: &Build) -> Option<SessionState> {
+    let mut by_attempt: BTreeMap<&AttemptKey, (u64, SessionState)> = BTreeMap::new();
+    let mut by_id: BTreeMap<&str, Vec<&AttemptKey>> = BTreeMap::new();
+    for rec in &part.checkpoints {
+        let step = rec.checkpoint.get("step").and_then(Value::as_str);
+        if step.is_some_and(|step| step.ends_with("-session-finished")) {
+            if let (_, Some(attempt_id), _) = &rec.attempt {
+                let keys = by_id.entry(attempt_id.as_str()).or_default();
+                for old in keys.drain(..).filter(|old| *old != &rec.attempt) {
+                    by_attempt.remove(old);
+                }
+                keys.push(&rec.attempt);
+            }
+            by_attempt.insert(&rec.attempt, (rec.seq, SessionState::of(&rec.checkpoint)));
+        } else if step == Some("session-started") {
+            let id = field(&rec.checkpoint, "session_id").map(str::to_string);
+            match by_attempt.get_mut(&rec.attempt) {
+                Some((existing_seq, existing)) => {
+                    *existing_seq = rec.seq;
+                    if id.is_some() {
+                        existing.id = id;
+                    }
+                }
+                None => {
+                    if let (_, Some(attempt_id), _) = &rec.attempt {
+                        by_id
+                            .entry(attempt_id.as_str())
+                            .or_default()
+                            .push(&rec.attempt);
+                    }
+                    by_attempt.insert(
+                        &rec.attempt,
+                        (
+                            rec.seq,
+                            SessionState {
+                                cost: reported_cost(&rec.checkpoint),
+                                id,
+                            },
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    by_attempt
+        .into_values()
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, state)| state)
+}
+
 /// Every attempt's reported cost, summed in journal order.
 fn spent(part: &Build) -> Option<f64> {
     let mut total = None;
-    for (checkpoint, _, _, _) in &part.checkpoints {
-        if let Some(cost) = reported_cost(checkpoint) {
+    for rec in &part.checkpoints {
+        if let Some(cost) = reported_cost(&rec.checkpoint) {
             total = Some(total.unwrap_or(0.0) + cost);
         }
     }
@@ -113,13 +215,50 @@ fn spent(part: &Build) -> Option<f64> {
 }
 
 fn session_usage(part: &Build) -> Option<TokenUsage> {
-    let checkpoints = part.checkpoints.iter();
-    let mut meters: Vec<Meter> = checkpoints
-        .map(|(checkpoint, _, _, _)| Meter::of(checkpoint))
-        .collect();
-    meter::once(&mut meters);
-    let session = part.session.as_ref().map(Meter::of);
-    let by = Metering::of(&meters, session.as_ref());
-    let turns = meters.iter().filter_map(|meter| meter.counted(by, false));
-    sum_usage(turns.chain(session.and_then(|session| session.counted(by, true))))
+    struct AttemptMeters {
+        meters: Vec<Meter>,
+        session: Option<usize>,
+    }
+    let mut attempts: Vec<AttemptMeters> = Vec::new();
+    let mut by_key: BTreeMap<&AttemptKey, usize> = BTreeMap::new();
+    let mut last_session: BTreeMap<&str, usize> = BTreeMap::new();
+    for rec in &part.checkpoints {
+        let pos = *by_key.entry(&rec.attempt).or_insert_with(|| {
+            let pos = attempts.len();
+            attempts.push(AttemptMeters {
+                meters: Vec::new(),
+                session: None,
+            });
+            pos
+        });
+        let group = &mut attempts[pos];
+        let index = group.meters.len();
+        group.meters.push(Meter::of(&rec.checkpoint));
+        let step = rec.checkpoint.get("step").and_then(Value::as_str);
+        if !step.is_some_and(|step| step.ends_with("-session-finished")) {
+            continue;
+        }
+        group.session = Some(index);
+        if let (_, Some(attempt_id), _) = &rec.attempt {
+            if let Some(prev) = last_session.insert(attempt_id.as_str(), pos) {
+                if prev != pos {
+                    attempts[prev].session = None;
+                }
+            }
+        }
+    }
+    sum_usage(attempts.into_iter().flat_map(|mut group| {
+        meter::once(&mut group.meters);
+        let session = group.session.map(|index| &group.meters[index]);
+        let by = Metering::of(group.meters.iter(), session);
+        let session_usage = session.and_then(|session| session.counted(by, true));
+        group
+            .meters
+            .into_iter()
+            .filter_map(move |meter| meter.counted(by, false))
+            .chain(session_usage)
+    }))
 }
+
+#[cfg(test)]
+mod tests;

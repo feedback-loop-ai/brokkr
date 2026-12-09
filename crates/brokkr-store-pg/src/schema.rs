@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use brokkr_core::envelope::EventType;
 use brokkr_core::fold::TERMINAL_EVENTS;
+use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 use serde_json::Value;
 
 use crate::wire::PgClient;
@@ -136,11 +138,9 @@ pub(crate) struct CheckSpec {
 }
 
 struct ExtraIndexSpec {
-    table: &'static str,
     name: &'static str,
     create_sql: String,
     required_tokens: Vec<String>,
-    forbidden_tokens: &'static [&'static str],
 }
 
 #[derive(Clone, Copy)]
@@ -228,65 +228,37 @@ impl SchemaKind {
 }
 
 fn event_log_extra_indexes() -> Vec<ExtraIndexSpec> {
-    let mut terminal_tokens: Vec<String> = vec!["envelope is null".into(), "event_type".into()];
-    for (event, _) in TERMINAL_EVENTS {
-        terminal_tokens.push(format!("'{}'", event.as_str()));
-    }
+    let seq = "(run_id, seq)";
     vec![
-        ExtraIndexSpec {
-            table: "brokkr_events",
-            name: "brokkr_events_terminal_idx",
-            create_sql: format!(
-                "CREATE INDEX IF NOT EXISTS brokkr_events_terminal_idx
-            ON brokkr_events (run_id, seq)
-            WHERE {}",
-                terminal_predicate()
-            ),
-            required_tokens: terminal_tokens,
-            forbidden_tokens: &["envelope_json"],
-        },
-        ExtraIndexSpec {
-            table: "brokkr_events",
-            name: "brokkr_events_started_idx",
-            create_sql: format!(
-                "CREATE INDEX IF NOT EXISTS brokkr_events_started_idx
-            ON brokkr_events (run_id, seq)
-            WHERE {FIRST_STARTED_PREDICATE}"
-            ),
-            required_tokens: vec![
-                "envelope is null".into(),
-                "'run/started'".into(),
-                "event_type".into(),
+        event_candidate_index("brokkr_events_terminal_idx", terminal_event_names()),
+        event_candidate_index(
+            "brokkr_events_seat_candidates_idx",
+            event_names(SEAT_CANDIDATE_KINDS),
+        ),
+        event_log_index(
+            "brokkr_events_started_idx",
+            seq,
+            FIRST_STARTED_PREDICATE,
+            ["envelope is null", "'run/started'", "event_type"],
+        ),
+        event_log_index(
+            "brokkr_events_checkpoint_attempt_idx",
+            &format!("(run_id, ({CHECKPOINT_ATTEMPT_KEY_EXPR}), seq)"),
+            CHECKPOINT_PREDICATE,
+            [
+                "md5(",
+                "'effect/checkpointed'",
+                "'attempt_id'",
+                "envelope is not null",
+                "event_type",
             ],
-            forbidden_tokens: &["envelope_json"],
-        },
-        ExtraIndexSpec {
-            table: "brokkr_events",
-            name: "brokkr_events_checkpoint_attempt_idx",
-            create_sql: format!(
-                "CREATE INDEX IF NOT EXISTS brokkr_events_checkpoint_attempt_idx
-            ON brokkr_events (run_id, ({CHECKPOINT_ATTEMPT_KEY_EXPR}), seq)
-            WHERE {CHECKPOINT_PREDICATE}"
-            ),
-            required_tokens: vec![
-                "md5(".into(),
-                "'effect/checkpointed'".into(),
-                "'attempt_id'".into(),
-                "envelope is not null".into(),
-                "event_type".into(),
-            ],
-            forbidden_tokens: &["envelope_json"],
-        },
-        ExtraIndexSpec {
-            table: "brokkr_events",
-            name: "brokkr_events_nul_envelope_idx",
-            create_sql: "CREATE INDEX IF NOT EXISTS brokkr_events_nul_envelope_idx
-            ON brokkr_events (run_id, seq)
-            WHERE envelope IS NULL"
-                .into(),
-            required_tokens: vec!["envelope is null".into()],
-            forbidden_tokens: &["envelope_json"],
-        },
+        ),
+        event_log_index(
+            "brokkr_events_nul_envelope_idx",
+            seq,
+            "envelope IS NULL",
+            ["envelope is null"],
+        ),
     ]
 }
 
@@ -326,12 +298,47 @@ pub(crate) const CHECKPOINT_ATTEMPT_KEY_EXPR: &str = "md5(COALESCE(
 /// and `event_log::load_terminal_status` (decision 0071 ruling 5). Callers
 /// always parse canonical `envelope_json` to confirm terminal status.
 pub(crate) fn terminal_predicate() -> String {
-    let names: Vec<String> = TERMINAL_EVENTS
-        .into_iter()
-        .map(|(event, _)| format!("'{}'", event.as_str()))
-        .collect();
+    event_candidate_predicate(&terminal_event_names())
+}
+
+/// Seat-record candidates, including NUL-bearing rows and either stored
+/// representation of the event type. Validation reads the canonical envelope.
+pub(crate) fn seat_candidate_predicate() -> String {
+    event_candidate_predicate(&event_names(SEAT_CANDIDATE_KINDS))
+}
+
+fn terminal_event_names() -> Vec<String> {
+    event_names(TERMINAL_EVENTS.map(|(event, _)| event))
+}
+
+fn event_names<const N: usize>(events: [EventType; N]) -> Vec<String> {
+    events.map(|event| format!("'{}'", event.as_str())).into()
+}
+
+fn event_candidate_predicate(names: &[String]) -> String {
     let list = names.join(", ");
     format!("envelope IS NULL OR (envelope->>'type') IN ({list}) OR event_type IN ({list})")
+}
+
+fn event_candidate_index(name: &'static str, mut names: Vec<String>) -> ExtraIndexSpec {
+    let predicate = event_candidate_predicate(&names);
+    names.extend(["envelope is null".into(), "event_type".into()]);
+    event_log_index(name, "(run_id, seq)", &predicate, names)
+}
+
+fn event_log_index(
+    name: &'static str,
+    keys: &str,
+    predicate: &str,
+    tokens: impl IntoIterator<Item = impl Into<String>>,
+) -> ExtraIndexSpec {
+    ExtraIndexSpec {
+        name,
+        create_sql: format!(
+            "CREATE INDEX IF NOT EXISTS {name} ON {EVENT_TABLE} {keys} WHERE {predicate}"
+        ),
+        required_tokens: tokens.into_iter().map(Into::into).collect(),
+    }
 }
 
 pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
@@ -344,6 +351,8 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     table_constraints: &[],
     indexes: &[],
 };
+
+const EVENT_TABLE: &str = "brokkr_events";
 
 const EVENT_LOG_TABLES: &[TableSpec] = &[
     TableSpec {
@@ -361,7 +370,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
         indexes: &[],
     },
     TableSpec {
-        name: "brokkr_events",
+        name: EVENT_TABLE,
         columns: &[
             col!("run_id", Text, false, "REFERENCES brokkr_runs(run_id)"),
             col!("seq", BigInt, false, "CHECK (seq >= 1)"),
@@ -743,15 +752,14 @@ fn ensure_extra_indexes(
     let schema = current_schema(tx)?;
     let quoted_schema = quote_pg_ident(&schema);
     for spec in extra_indexes {
-        let params = [Some(schema.as_str()), Some(spec.table), Some(spec.name)];
-        let existing = tx.query(SELECT_INDEX_DEF_SQL, &params)?;
-        if let Some(row) = existing.rows.first() {
+        let params = [Some(schema.as_str()), Some(EVENT_TABLE), Some(spec.name)];
+        if let Some(row) = tx.query(SELECT_INDEX_DEF_SQL, &params)?.rows.first() {
             let def = row.get_str(0)?.to_ascii_lowercase();
             let valid = spec
                 .required_tokens
                 .iter()
                 .all(|tok| def.contains(tok.as_str()))
-                && spec.forbidden_tokens.iter().all(|tok| !def.contains(tok))
+                && !def.contains("envelope_json")
                 && index_key_order_holds(spec.name, &def);
             if valid {
                 continue;
