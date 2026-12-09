@@ -160,7 +160,7 @@ fn engine_wait(
     engine
         .store
         .carry(brokkr_core::summary::Account::whole(&engine.run_id, events));
-    (engine.current_cause, engine.fence) = crate::engine::fence::tip_of(events);
+    engine.fence.arm_from(events);
     match engine.advance_running(events, cursor, state) {
         Err(EngineError::HeldWait(held)) => {
             let source = events

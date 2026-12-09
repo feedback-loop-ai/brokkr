@@ -314,3 +314,18 @@ fn a_held_lock_file_no_dispatcher_takes_reads_free() {
     flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
     assert!(!super::dispatched(&path));
 }
+
+#[test]
+fn a_port_pass_latch_lost_to_a_moved_entry_is_no_error_but_a_store_failure_is() {
+    let lost = StoreError::Queue(QueueRefusal::Unmeasured {
+        entry: brokkr_store::EntryId(4),
+    });
+    assert!(matches!(
+        super::port_pass::latched_or_lost(Err(lost)),
+        Ok(())
+    ));
+    assert!(matches!(super::port_pass::latched_or_lost(Ok(())), Ok(())));
+    let failed =
+        super::port_pass::latched_or_lost(Err(StoreError::Io(std::io::Error::other("disk gone"))));
+    assert!(matches!(failed, Err(StoreError::Io(err)) if err.to_string() == "disk gone"));
+}

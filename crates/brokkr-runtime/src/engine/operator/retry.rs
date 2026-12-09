@@ -42,7 +42,7 @@ impl Engine {
     /// nothing, so it is no second driver (decision 0108 ruling 2); every
     /// driving entry goes through [`Engine::resume`].
     pub(crate) fn resumed(
-        mut store: Store,
+        mut store: crate::engine::EngineStore,
         bundle: Bundle,
         run_id: &str,
         repo: Option<PathBuf>,
@@ -112,6 +112,23 @@ impl Engine {
     ) -> Result<Result<RetryRead, MemberRetryOutcome>, EngineError> {
         let events = store.load(run)?;
         let deciding = decided(store, run, &events)?;
+        Self::finish_member_retry_read(events, deciding)
+    }
+
+    pub(crate) fn read_member_retry_in_journal(
+        journal: &brokkr_store::ports::DynJournal,
+        run: &str,
+    ) -> Result<Result<RetryRead, MemberRetryOutcome>, EngineError> {
+        let events = journal.load_verified(run)?;
+        let state = brokkr_core::fold::fold(&events)?;
+        let head = Head::tip(&events);
+        Self::finish_member_retry_read(events, (state, head))
+    }
+
+    fn finish_member_retry_read(
+        events: Vec<EventEnvelope>,
+        deciding: (RunState, Head),
+    ) -> Result<Result<RetryRead, MemberRetryOutcome>, EngineError> {
         if let Some(refusal) = acceptance_refusal(&deciding.0, OperatorCommand::Retry) {
             return Ok(Err(MemberRetryOutcome::FoldRefused(refusal)));
         }
@@ -160,11 +177,28 @@ impl Engine {
             reason,
             args,
         };
-        before_command(&mut self.store);
+        let run_id = self.run_id.clone();
+        if let Some(journal) = self.store.ports_journal() {
+            // Refused on its own line: the exact-coverage gate reads a
+            // multi-line call's `?` edge as its own region.
+            let outcome = super::ports::dispatch_command_in_journal(
+                journal,
+                &run_id,
+                OperatorCommand::Retry,
+                operator,
+                reason,
+                request.args,
+            );
+            return Ok(MemberRetryOutcome::Disposed(outcome?));
+        }
+        let sqlite = self
+            .store
+            .as_sqlite_mut()
+            .expect("non-ports EngineStore is SQLite");
+        before_command(sqlite);
         // One line, as `disposed`'s own refusal callsites: the exact-coverage
         // gate reads a multi-line call's `?` edge as its own region.
-        let (store, run_id) = (&mut self.store, &self.run_id);
-        let disposition = disposed(store, run_id, request, read.deciding, |_| {})?;
+        let disposition = disposed(sqlite, &run_id, request, read.deciding, |_| {})?;
         Ok(MemberRetryOutcome::Disposed(disposition.outcome()))
     }
 }

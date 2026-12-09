@@ -50,6 +50,7 @@ fn costs_resolves_latest() {
 fn resume_resolves_latest() {
     let dir = tempfile::tempdir().unwrap();
     let resume = Cmd::Resume(ResumeArgs {
+        store: None,
         delivery: bundled(workspace().join("recipes/fast")),
         run: "latest".into(),
         journal: at(&empty_journal(dir.path())),
@@ -107,6 +108,7 @@ fn conclude_resolves_latest_to_the_run_it_stops_and_refuses_an_empty_run() {
     let events = || Store::open(&db).unwrap().load("stranded").unwrap();
     let conclude = |run: &str| {
         Cmd::Conclude(ConcludeArgs {
+            store: None,
             run: run.into(),
             reason: "the engine moved on without it".into(),
             cause: Some("operator-stopped".into()),
@@ -131,6 +133,7 @@ fn conclude_resolves_latest_to_the_run_it_stops_and_refuses_an_empty_run() {
 /// supersede-only argument, and the cause a stop names.
 fn operator(command: &str, journal: JournalArgs) -> OperatorArgs {
     OperatorArgs {
+        store: None,
         member: crate::cli_args::MemberRetryArgs::default(),
         run: "latest".into(),
         command: command.into(),

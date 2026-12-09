@@ -591,12 +591,14 @@ impl crate::Engine {
         if self.container.profile.workspace_scratch() {
             excludes.push(places::workspace_work_dir(workdir));
         }
-        let db = self.store.path();
-        excludes.push(db.to_path_buf());
-        for suffix in ["-wal", "-shm", "-journal", crate::run_lock::DIRECTORY] {
-            let mut os = db.as_os_str().to_os_string();
-            os.push(suffix);
-            excludes.push(PathBuf::from(os));
+        if let Some(sqlite) = self.store.as_sqlite() {
+            let db = sqlite.path();
+            excludes.push(db.to_path_buf());
+            for suffix in ["-wal", "-shm", "-journal", crate::run_lock::DIRECTORY] {
+                let mut os = db.as_os_str().to_os_string();
+                os.push(suffix);
+                excludes.push(PathBuf::from(os));
+            }
         }
         excludes
     }
@@ -614,15 +616,6 @@ impl crate::Engine {
         }
         let results = self.results_dir(&workdir);
         with_path(&results, std::fs::create_dir_all(&results))
-    }
-
-    /// Stamp the sealed container serving options onto `input` under
-    /// `boundary: container` (decision 0071 ruling 5; #1570).
-    pub(crate) fn stamp_container_serve(&self, workdir: &Path, input: &mut serde_json::Value) {
-        if let Some(ct) = self.container.sealed_container(self.boundary, workdir) {
-            input[brokkr_hands::hands::CONTAINER_SERVE] =
-                serde_json::to_value(&ct).unwrap_or_default();
-        }
     }
 
     /// Whether an effect body requires full-tree read-only SHA-256 enforcement

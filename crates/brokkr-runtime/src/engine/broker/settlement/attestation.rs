@@ -42,15 +42,36 @@ pub(in crate::engine) fn attested(
     store: &mut Store,
     attest: impl FnOnce(&mut Store, &[EventEnvelope]) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    let path = store.path().to_path_buf();
+    attested_with(
+        root,
+        run,
+        &path,
+        store,
+        |store| Ok(store.load(run)?),
+        attest,
+    )
+}
+
+/// Shared broker reservation attestation check and reseal for both SQLite
+/// [`Store`] and decoupled [`brokkr_store::ports::DynJournal`] (decision 0071 R5).
+pub(in crate::engine) fn attested_with<C>(
+    root: &Root,
+    run: &str,
+    journal_path: &Path,
+    ctx: &mut C,
+    load_events: impl FnOnce(&mut C) -> Result<Vec<EventEnvelope>, EngineError>,
+    attest: impl FnOnce(&mut C, &[EventEnvelope]) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let deadline = startup(Instant::now(), Duration::MAX);
     let lock = locked(root.dir(), deadline).map_err(Unadmitted::from);
     let _lock = lock.map_err(Unreleased::standing)?;
     let mut budget = Budget::new(deadline);
-    let reservations = reserved_for(root, run, store.path(), &mut budget);
+    let reservations = reserved_for(root, run, journal_path, &mut budget);
     let reservations = reservations.map_err(Unreleased::standing)?;
-    let events = store.load(run)?;
+    let events = load_events(ctx)?;
     judged(run, &reservations, &events).map_err(Unreleased::refused)?;
-    attest(store, &events)?;
+    attest(ctx, &events)?;
     let mut commit = Commit::Synced;
     for reservation in reservations {
         let read = reservation.clone();

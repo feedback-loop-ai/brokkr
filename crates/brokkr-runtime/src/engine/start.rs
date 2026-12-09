@@ -11,17 +11,17 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_core::dispatch::{build_run_manifest_v2, DispatchEnvelopeV2};
+use brokkr_core::dispatch::{build_run_manifest_v2, DispatchEnvelopeV2, DispatchError};
 use brokkr_core::entry::RunEntry;
-use brokkr_store::{claim_stands, Claim, Generation, Store};
+use brokkr_store::{Claim, EntryId, Generation};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::journal::{EngineStore, StartClaim};
 use super::{
-    moved_capability_input, operated_repo, refuse_moved_charter, refuse_unbuilt,
-    verify_dispatch_bundle_bounds, EngineError,
+    moved_capability_input, operated_repo, refuse_moved_charter, refuse_unbuilt, EngineError,
 };
-use crate::bundle::Bundle;
+use crate::bundle::{Bundle, SeatBody, StepBody};
 use crate::realms::World;
 use crate::run_lock::{self, RunLock};
 
@@ -43,7 +43,7 @@ pub(super) struct Admitted {
 ///
 /// [`Engine::start_in_world`]: super::Engine::start_in_world
 pub(super) fn door(
-    store: &Store,
+    store: &EngineStore,
     bundle: &Bundle,
     feature: &str,
     repo: Option<PathBuf>,
@@ -73,7 +73,7 @@ pub(super) fn door(
     // names its realm — and resumes under the word it was started
     // with, which `compile_from_manifest` reads off that pin.
     let manifest = match world {
-        Some(world) => world.pinned_in(&bundle.manifest, Some(&operated), Some(store))?,
+        Some(world) => world.pinned_in(&bundle.manifest, Some(&operated), store.as_sqlite())?,
         None => bundle.manifest.clone(),
     };
     Ok(Admitted {
@@ -85,20 +85,31 @@ pub(super) fn door(
     })
 }
 
+/// Optional queue-claim identity carried into [`journaled`].
+pub(crate) enum QueueStartClaim<'a> {
+    Sqlite(Claim, Generation),
+    Port {
+        entry: EntryId,
+        worker: &'a str,
+        generation: Generation,
+    },
+}
+
 /// A new run's start: its [`door`], then its row and its `run/started` in
 /// the store's one start transaction. A dispatcher's start under `claim`
 /// pins it into the manifest as `queue_entry`, beside the realms pin
-/// (run-manifest/v14), and is fenced by the queue's [`claim_stands`],
-/// held to the digest of the bundle started, so a claim that no longer
-/// stands writes no run; a direct start pins none and runs no fence.
+/// (run-manifest/v14), and is fenced by the queue's [`claim_stands`] (or the
+/// port claim lease on decoupled backends), held to the digest of the bundle
+/// started, so a claim that no longer stands writes no run; a direct start
+/// pins none and runs no fence.
 pub(super) fn journaled(
-    store: &mut Store,
+    store: &mut EngineStore,
     bundle: &Bundle,
     feature: &str,
     repo: Option<PathBuf>,
     (world, entry): (Option<&World>, Option<&RunEntry>),
     (claim, secrets_store, preassigned_run_id): (
-        Option<(Claim, Generation)>,
+        Option<QueueStartClaim<'_>>,
         Option<&str>,
         Option<String>,
     ),
@@ -111,15 +122,30 @@ pub(super) fn journaled(
         (world, entry),
         preassigned_run_id,
     )?;
-    // The lock comes before the run's first append, so no second driver can
-    // take a run this one is already journaling (decision 0108 ruling 1).
-    admitted.lock = Some(run_lock::take(store, &admitted.run_id)?);
-    if let Some((claim, _)) = claim {
-        let (queued, seq) = claim.parts();
-        admitted.manifest["queue_entry"] = json!({"entry": queued.0, "claim": seq});
-    }
+    admitted.lock = Some(run_lock::take_for_store(store, &admitted.run_id)?);
+    let digest = bundle.manifest_digest();
+    let claimed = match claim {
+        Some(QueueStartClaim::Sqlite(claim, generation)) => {
+            let (queued, seq) = claim.parts();
+            admitted.manifest["queue_entry"] = json!({"entry": queued.0, "claim": seq});
+            Some(StartClaim::Sqlite(claim, generation, digest.as_str()))
+        }
+        Some(QueueStartClaim::Port {
+            entry,
+            worker,
+            generation,
+        }) => {
+            admitted.manifest["queue_entry"] = json!({"entry": entry.0, "claim": generation.0});
+            Some(StartClaim::Port {
+                entry,
+                worker,
+                generation,
+            })
+        }
+        None => None,
+    };
     let charters = std::mem::take(&mut admitted.charters);
-    let checkout = claim.as_ref().map(|_| admitted.operated.as_path());
+    let checkout = claimed.as_ref().map(|_| admitted.operated.as_path());
     let started = bundle.run_started(
         feature,
         &admitted.manifest,
@@ -127,11 +153,8 @@ pub(super) fn journaled(
         entry,
         (secrets_store, checkout),
     );
-    let digest = bundle.manifest_digest();
-    let mut fence = claim.map(|(claim, generation)| claim_stands(claim, generation, &digest));
-    let fence = fence.as_mut().map(|fence| fence as _);
     let (run_id, manifest) = (&admitted.run_id, &admitted.manifest);
-    store.start_run(run_id, feature, &bundle.name, manifest, started, fence)?;
+    store.start_run(run_id, feature, &bundle.name, manifest, started, claimed)?;
     Ok(admitted)
 }
 
@@ -139,12 +162,12 @@ pub(super) fn journaled(
 /// bundle verified against the envelope, then a run-manifest/v2 row and
 /// its `run/started` in the store's one start transaction, unfenced.
 pub(super) fn dispatched(
-    store: &mut Store,
+    store: &mut EngineStore,
     bundle: &Bundle,
     feature: &str,
     dispatch: DispatchEnvelopeV2,
     secrets_store: Option<&str>,
-) -> Result<(String, RunLock), EngineError> {
+) -> Result<(String, Option<RunLock>), EngineError> {
     let run_id = dispatch.forge_run_id.clone();
     refuse_unbuilt(bundle)?;
     dispatch.verify(time::OffsetDateTime::now_utc(), &bundle.manifest_digest())?;
@@ -152,7 +175,7 @@ pub(super) fn dispatched(
     let charters = refuse_moved_charter(bundle)?;
     let manifest = build_run_manifest_v2(&bundle.manifest, dispatch)?;
     let started = bundle.run_started(feature, &manifest, charters, None, (secrets_store, None));
-    let lock = run_lock::take(store, &run_id)?;
+    let lock = Some(run_lock::take_for_store(store, &run_id)?);
     store.start_run(&run_id, feature, &bundle.name, &manifest, started, None)?;
     Ok((run_id, lock))
 }
@@ -179,9 +202,9 @@ fn boundary_fence(
     bundle: &Bundle,
     world: Option<&World>,
     operated: &Path,
-    store: &Store,
+    store: &EngineStore,
 ) -> Result<(), EngineError> {
-    let resolved = crate::boundary::try_resolved_in(world, operated, Some(store))?;
+    let resolved = crate::boundary::try_resolved_in(world, operated, store.as_sqlite())?;
     if resolved != bundle.boundary {
         return Err(EngineError::BoundaryMismatch {
             compiled: bundle.boundary,
@@ -198,7 +221,7 @@ fn capability_fence(
     bundle: &Bundle,
     world: Option<&World>,
     operated: &Path,
-    store: &Store,
+    store: &EngineStore,
 ) -> Result<(), EngineError> {
     // Decision 0065 ruling 3, fenced the same way and for the same
     // reason: the grants the operated realm declares TODAY are what
@@ -207,7 +230,10 @@ fn capability_fence(
     // — is refused before `create_run`, so nothing is journaled and no
     // seat spawns.
     let operated_realm = world
-        .map(|world| world.try_realm_for_in(operated, store))
+        .map(|world| match store.as_sqlite() {
+            Some(sqlite) => world.try_realm_for_in(operated, sqlite),
+            None => world.try_realm_for(operated),
+        })
         .transpose()?
         .flatten();
     let world_realm = operated_realm.map_or(crate::capabilities::UNMAPPED, |realm| &realm.name);
@@ -242,6 +268,49 @@ fn capability_fence(
     };
     if let Some((input, problem)) = moved_capability_input(compiled, &operator_root) {
         return Err(EngineError::CapabilityInputMoved { input, problem });
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_dispatch_bundle_bounds(
+    dispatch: &DispatchEnvelopeV2,
+    bundle: &Bundle,
+) -> Result<(), DispatchError> {
+    let max_attempts = bundle
+        .seats
+        .values()
+        .map(|seat| seat.limits.max_attempts)
+        .max()
+        .unwrap_or(1);
+    fn body_parallel(body: &SeatBody) -> usize {
+        match body {
+            SeatBody::Invocation(invocation) => invocation.parallel(),
+            SeatBody::Sequence { steps } => steps
+                .iter()
+                .map(|step| match &step.body {
+                    StepBody::Invocation(invocation) => invocation.parallel(),
+                    StepBody::Dialect { .. } => 1,
+                })
+                .max()
+                .unwrap_or(1),
+            SeatBody::Select { cases, default, .. } => cases
+                .values()
+                .chain(default.iter().map(Box::as_ref))
+                .map(body_parallel)
+                .max()
+                .unwrap_or(1),
+        }
+    }
+    let max_parallel = bundle
+        .seats
+        .values()
+        .map(|seat| body_parallel(&seat.body))
+        .max()
+        .unwrap_or(1);
+    if max_attempts > u64::from(dispatch.bounds.max_attempts)
+        || max_parallel > dispatch.bounds.max_parallel_effects as usize
+    {
+        return Err(DispatchError::UnsafeBounds);
     }
     Ok(())
 }

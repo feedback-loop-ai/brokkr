@@ -1,20 +1,27 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::CoordinationStore`],
-//! `FOR UPDATE SKIP LOCKED` queue claims, and idempotent cooldown catch-up
-//! (decision 0128 rulings 3 & 5).
+//! `FOR UPDATE SKIP LOCKED` queue claims, dispatcher holder generations,
+//! reconciliation, and idempotent cooldown catch-up (decision 0128 rulings 3 & 5,
+//! `#1455` Slice 2B).
+
+mod cooldowns;
+mod latches;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::num::NonZeroU32;
 
-use brokkr_core::envelope::EventEnvelope;
-use brokkr_store::ports::{
-    checked_seq, cooldown_time_of, cooldown_until_second, extract_cooldowns, parse_clock,
-    validate_cooldown_envelopes, validate_run_id, CooldownBatch, VerifiedRun,
-};
+use brokkr_store::ports::{lease_text, now_rfc3339, parse_clock};
 use brokkr_store::{
-    Cooldown, Cooling, EntryId, EntryState, NewEntry, QueueEntry, QueueRefusal, StoreError, Wait,
-    WaitOn,
+    Disposal, EntryId, EntryState, Generation, Latch, NewEntry, QueueEntry, QueueRefusal,
+    StartRefusal, StoreError, Wait, WaitOn,
 };
 
+pub(crate) use self::cooldowns::{
+    active_cooldowns, append_clear_fenced, apply_cooldowns, apply_cooldowns_counted,
+    apply_derived_tx, cooldown_held_rounds, cooldown_rounds, cooldowns_at, sync_verified_cooldowns,
+    sync_verified_cooldowns_tx,
+};
+pub(crate) use self::latches::{queue_latch, queue_latch_in_tx, queue_repin};
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, PgRow};
@@ -26,37 +33,72 @@ const INSERT_QUEUE_ENTRY_SQL: &str =
      RETURNING id";
 const INSERT_QUEUE_WAIT_SQL: &str = "INSERT INTO brokkr_queue_waits (entry_id, awaits, condition)
      VALUES ($1::bigint, $2::bigint, $3)";
-const LIST_QUEUE_SQL: &str = "SELECT id, status, priority, payload, added_at, run_id
-     FROM brokkr_queue_entries
-     WHERE status <> 'dropped'
-     ORDER BY CASE WHEN status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END,
-              priority DESC, id ASC";
+const REPEATABLE_READ_ONLY_BEGIN: &str =
+    "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY";
+macro_rules! queue_entries_with_provenance {
+    ($tail:literal) => {
+        concat!(
+            "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,
+            (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id),
+            l.seq, l.finding
+     FROM brokkr_queue_entries e
+     LEFT JOIN LATERAL (
+         SELECT seq, finding FROM brokkr_queue_latches
+         WHERE entry_id = e.id AND released_at IS NULL
+         ORDER BY seq DESC LIMIT 1
+     ) l ON TRUE ",
+            $tail
+        )
+    };
+}
+const LIST_QUEUE_SQL: &str = queue_entries_with_provenance!(
+    "WHERE e.status <> 'dropped'
+     ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END,
+              e.priority DESC, e.id ASC"
+);
 const LIST_ALL_WAITS_SQL: &str =
     "SELECT entry_id, awaits, condition FROM brokkr_queue_waits ORDER BY entry_id ASC, awaits ASC";
-const SELECT_ACTIVE_COOLDOWNS_SQL: &str =
-    "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at
-     FROM brokkr_provider_cooldowns
-     WHERE until_at > $1::bigint
-     ORDER BY seq ASC";
-const INSERT_COOLDOWN_IDEMPOTENT_SQL: &str =
-    "INSERT INTO brokkr_provider_cooldowns
-        (run_id, event_seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at)
-     VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::bigint, $9::bigint, $10::bigint)
-     ON CONFLICT (run_id, event_seq, site, rounds) DO NOTHING";
-const SELECT_COOLDOWN_CONFLICT_SQL: &str =
-    "SELECT provider, route, until_at, reason, retry_after_seconds, recorded_at
-     FROM brokkr_provider_cooldowns
-     WHERE run_id = $1 AND event_seq = $2::bigint AND site = $3 AND rounds = $4::bigint";
+const SELECT_QUEUE_ENTRY_SQL: &str = queue_entries_with_provenance!("WHERE e.id = $1::bigint");
+const SELECT_ENTRY_POSITION_SQL: &str =
+    "SELECT COUNT(*) + 1 FROM brokkr_queue_entries
+     WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = ''))
+       AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))";
+const SELECT_ENTRY_WAITS_SQL: &str =
+    "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC";
+const SELECT_RUN_LINK_SQL: &str = "SELECT id FROM brokkr_queue_entries WHERE run_id = $1 LIMIT 1";
+const LINK_QUEUE_ENTRY_SQL: &str = "UPDATE brokkr_queue_entries
+     SET status = 'claimed', run_id = $1
+     WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $3";
+const RECLAIM_QUEUE_ENTRY_SQL: &str = "UPDATE brokkr_queue_entries
+     SET status = 'pending', claimed_by = NULL, claimed_at = NULL
+     WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
+const HOLD_QUEUE_ENTRY_SQL: &str = "UPDATE brokkr_queue_entries
+     SET status = 'held', claimed_by = NULL, claimed_at = NULL
+     WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
+const CHECK_LEASE_STANDS_SQL: &str =
+    "SELECT 1 FROM brokkr_queue_entries WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
+const RECONCILE_LINK_SQL: &str =
+    "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3 WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL";
+const RECONCILE_RECLAIM_SQL: &str =
+    "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL";
+const INSERT_DISPATCH_HOLDER_SQL: &str =
+    "INSERT INTO brokkr_dispatch_holders (pid, started_at) VALUES ($1::integer, $2) RETURNING generation";
+const SELECT_DISPATCH_HOLDER_SQL: &str =
+    "SELECT generation, pid, started_at FROM brokkr_dispatch_holders ORDER BY generation DESC LIMIT 1";
+const SELECT_MAX_DISPATCH_GEN_SQL: &str = "SELECT MAX(generation) FROM brokkr_dispatch_holders";
+const COUNT_REFUSALS_SQL: &str =
+    "SELECT COUNT(*) FROM brokkr_queue_refusals WHERE entry_id = $1::bigint";
+const INSERT_REFUSAL_SQL: &str =
+    "INSERT INTO brokkr_queue_refusals (entry_id, refusal, recorded_at) VALUES ($1::bigint, $2, $3)";
+const SELECT_ENTRY_CLAIMED_BY_SQL: &str =
+    "SELECT claimed_by FROM brokkr_queue_entries WHERE id = $1::bigint";
 
-struct CooldownRow<'a> {
-    run_id: &'a str,
-    seq_str: String,
-    rounds_str: String,
-    row: &'a Cooling,
-    until: i64,
-    retry_i64: Option<i64>,
-    recorded: i64,
-}
+const ADOPT_QUEUE_CLAIM_SQL: &str =
+    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2";
+const MARK_QUEUE_SPAWNED_SQL: &str =
+    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3";
+const SELECT_ENTRY_SPAWNED_SQL: &str =
+    "SELECT spawned_at FROM brokkr_queue_entries WHERE id = $1::bigint";
 
 pub(crate) fn enqueue(
     client: &mut PgClient,
@@ -109,7 +151,8 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, StoreError> {
-    client.in_transaction(
+    client.in_transaction_with_begin(
+        REPEATABLE_READ_ONLY_BEGIN,
         |tx| {
             let entries_res = tx
                 .query(LIST_QUEUE_SQL, &[])
@@ -138,204 +181,399 @@ pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, Store
     )
 }
 
-pub(crate) fn active_cooldowns(
-    client: &mut PgClient,
-    now: &str,
-) -> Result<Vec<Cooldown>, StoreError> {
-    cooldowns_at(client, parse_clock(now)?.unix_timestamp())
-}
-
-/// The provider cool-downs still in force at Unix second `at`, read on
-/// `client` — inside its transaction when it has one.
-pub(crate) fn cooldowns_at(client: &mut PgClient, at: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let parsed = at.to_string();
+pub(crate) fn dispatch_hold(client: &mut PgClient, pid: u32) -> Result<Generation, StoreError> {
+    let pid_str = pid.to_string();
+    let now = now_rfc3339();
     let res = client
-        .query(SELECT_ACTIVE_COOLDOWNS_SQL, &[Some(&parsed)])
+        .query(INSERT_DISPATCH_HOLDER_SQL, &[Some(&pid_str), Some(&now)])
         .map_err(PgError::into_store_error)?;
-    let mut out = Vec::with_capacity(res.rows.len());
-    for row in &res.rows {
-        out.push(decode_cooldown_row(row)?);
-    }
-    Ok(out)
+    let generation = res.rows[0].get_i64(0).map_err(PgError::into_store_error)?;
+    Ok(Generation(generation))
 }
 
-pub(crate) fn apply_cooldowns(
+pub(crate) fn dispatch_holder(
     client: &mut PgClient,
-    run_id: &str,
-    envelopes: &[EventEnvelope],
-) -> Result<u64, StoreError> {
-    validate_run_id(run_id)?;
-    validate_cooldown_envelopes(run_id, envelopes)?;
-    let derived = extract_cooldowns(envelopes)?;
-    client.in_transaction(
-        |tx| apply_derived(tx, run_id, &derived),
-        PgError::into_store_error,
-    )
+) -> Result<Option<(Generation, u32, String)>, StoreError> {
+    let res = client
+        .query(SELECT_DISPATCH_HOLDER_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let Some(row) = res.rows.first() else {
+        return Ok(None);
+    };
+    let generation = Generation(row.get_i64(0).map_err(PgError::into_store_error)?);
+    let pid = row.get_i64(1).map_err(PgError::into_store_error)? as u32;
+    let started_at = row
+        .get_str(2)
+        .map_err(PgError::into_store_error)?
+        .to_string();
+    Ok(Some((generation, pid, started_at)))
 }
 
-pub(crate) fn sync_verified_cooldowns(
-    client: &mut PgClient,
-    verified: &[VerifiedRun],
-) -> Result<u64, StoreError> {
-    client.in_transaction(
-        |tx| sync_verified_cooldowns_tx(tx, verified),
-        PgError::into_store_error,
-    )
-}
-
-pub(crate) fn sync_verified_cooldowns_tx(
-    tx: &mut PgClient,
-    verified: &[VerifiedRun],
-) -> Result<u64, StoreError> {
-    let mut inserted = 0u64;
-    for run in verified {
-        let derived = extract_cooldowns(&run.events)?;
-        inserted += apply_derived(tx, &run.run_id, &derived)?;
-    }
-    Ok(inserted)
-}
-
-fn apply_derived(
-    tx: &mut PgClient,
-    run_id: &str,
-    derived: &[CooldownBatch<'_>],
-) -> Result<u64, StoreError> {
-    let mut inserted = 0u64;
-    for (event_seq, recorded_at, rows) in derived {
-        // `provider_waits` refuses empty `waits` arrays (tested by
-        // `coord_tests::coordination_idempotent_cooldowns_and_conflict_refusals`),
-        // so `rows` is always non-empty here.
-        let recorded = parse_clock(recorded_at)?.unix_timestamp();
-        let mut seen = BTreeSet::new();
-        for row in rows {
-            if !seen.insert((row.site.as_str(), row.rounds)) {
-                return Err(StoreError::DivergentEventLog {
-                    run_id: run_id.to_string(),
-                });
+pub(crate) fn queue_entry(client: &mut PgClient, id: EntryId) -> Result<QueueEntry, StoreError> {
+    client.in_transaction_with_begin(
+        REPEATABLE_READ_ONLY_BEGIN,
+        |tx| {
+            let id_str = id.0.to_string();
+            let res = tx
+                .query(SELECT_QUEUE_ENTRY_SQL, &[Some(id_str.as_str())])
+                .map_err(PgError::into_store_error)?;
+            let Some(row) = res.rows.first() else {
+                return Err(QueueRefusal::UnknownEntry(id).into());
+            };
+            let priority = row.get_i64(2).map_err(PgError::into_store_error)?;
+            let prio_str = priority.to_string();
+            let pos_res = tx
+                .query(
+                    SELECT_ENTRY_POSITION_SQL,
+                    &[Some(prio_str.as_str()), Some(id_str.as_str())],
+                )
+                .map_err(PgError::into_store_error)?;
+            let one_based = pos_res.rows[0]
+                .get_i64(0)
+                .map_err(PgError::into_store_error)? as u32;
+            let waits_res = tx
+                .query(SELECT_ENTRY_WAITS_SQL, &[Some(id_str.as_str())])
+                .map_err(PgError::into_store_error)?;
+            let mut waits = Vec::with_capacity(waits_res.rows.len());
+            for wait_row in &waits_res.rows {
+                let awaits = EntryId(wait_row.get_i64(0).map_err(PgError::into_store_error)?);
+                let raw_cond = wait_row.get_str(1).map_err(PgError::into_store_error)?;
+                let on = parse_wait_on(raw_cond)?;
+                waits.push(Wait { entry: awaits, on });
             }
-            inserted += upsert_cooldown_row(tx, run_id, *event_seq, recorded, row)?;
-        }
-    }
-    Ok(inserted)
+            let mut waits_map = BTreeMap::new();
+            waits_map.insert(id.0, waits);
+            let mut pos = one_based.saturating_sub(1);
+            decode_queue_row(row, &mut waits_map, &mut pos)
+        },
+        PgError::into_store_error,
+    )
 }
 
-fn upsert_cooldown_row(
-    tx: &mut PgClient,
+fn queue_lease_args(entry: EntryId, worker: &str, generation: Generation) -> (String, String) {
+    (
+        entry.0.to_string(),
+        encode_pg_text(&lease_text(worker, generation)).into_owned(),
+    )
+}
+
+pub(crate) enum QueueLink {
+    StandingClaim,
+    Reconcile,
+}
+
+pub(crate) fn queue_link_port(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
     run_id: &str,
-    event_seq: u64,
-    recorded: i64,
-    row: &Cooling,
-) -> Result<u64, StoreError> {
-    let checked = CooldownRow {
-        run_id,
-        seq_str: checked_seq(event_seq)?.to_string(),
-        rounds_str: checked_cooldown_i64("rounds", row.rounds)?.to_string(),
-        row,
-        until: cooldown_until_second(row.until_at),
-        retry_i64: row
-            .retry_after_seconds
-            .map(|v| checked_cooldown_i64("retry_after_seconds", v))
-            .transpose()?,
-        recorded,
-    };
-    if checked.until <= checked.recorded {
-        verify_existing_cooldown(tx, &checked, false)?;
-        return Ok(0);
+    link: QueueLink,
+) -> Result<(), StoreError> {
+    let (id_str, lease) = queue_lease_args(entry, worker, generation);
+    match link {
+        QueueLink::StandingClaim => {}
+        QueueLink::Reconcile => {
+            return latest_holder_step(
+                client,
+                RECONCILE_LINK_SQL,
+                &[Some(run_id), Some(id_str.as_str()), Some(lease.as_str())],
+                generation,
+            );
+        }
     }
-    let until_str = checked.until.to_string();
-    let retry_str = checked.retry_i64.map(|v| v.to_string());
-    let recorded_str = checked.recorded.to_string();
-    let site = encode_pg_text(&checked.row.site);
-    let provider = encode_pg_text(&checked.row.provider);
-    let route = encode_pg_text(&checked.row.route);
-    let reason = encode_pg_text(&checked.row.reason);
-    let res = tx
-        .query(
-            INSERT_COOLDOWN_IDEMPOTENT_SQL,
-            &[
-                Some(checked.run_id),
-                Some(&checked.seq_str),
-                Some(site.as_ref()),
-                Some(provider.as_ref()),
-                Some(route.as_ref()),
-                Some(&until_str),
-                Some(reason.as_ref()),
-                retry_str.as_deref(),
-                Some(&checked.rounds_str),
-                Some(&recorded_str),
-            ],
-        )
-        .map_err(PgError::into_store_error)?;
-    if res.rows_affected > 0 {
-        return Ok(1);
-    }
-    verify_existing_cooldown(tx, &checked, true)?;
-    Ok(0)
+    client.in_transaction(
+        |tx| {
+            let stands = tx
+                .query(
+                    CHECK_LEASE_STANDS_SQL,
+                    &[Some(id_str.as_str()), Some(lease.as_ref())],
+                )
+                .map_err(PgError::into_store_error)?;
+            if stands.rows.is_empty() {
+                return Err(QueueRefusal::Superseded(generation).into());
+            }
+            let dup = tx
+                .query(SELECT_RUN_LINK_SQL, &[Some(run_id)])
+                .map_err(PgError::into_store_error)?;
+            if let Some(existing) = dup.rows.first() {
+                let existing_id = existing.get_i64(0).map_err(PgError::into_store_error)?;
+                return Err(QueueRefusal::RunTaken {
+                    run: run_id.to_string(),
+                    entry: EntryId(existing_id),
+                }
+                .into());
+            }
+            tx.query(
+                LINK_QUEUE_ENTRY_SQL,
+                &[Some(run_id), Some(id_str.as_str()), Some(lease.as_ref())],
+            )
+            .map_err(PgError::into_store_error)?;
+            Ok(())
+        },
+        PgError::into_store_error,
+    )
 }
 
-fn verify_existing_cooldown(
+fn exec_one_or_superseded(
     tx: &mut PgClient,
-    checked: &CooldownRow<'_>,
-    require_present: bool,
+    sql: &str,
+    params: &[Option<&str>],
+    generation: Generation,
 ) -> Result<(), StoreError> {
-    let site = encode_pg_text(&checked.row.site);
-    let res = tx
-        .query(
-            SELECT_COOLDOWN_CONFLICT_SQL,
-            &[
-                Some(checked.run_id),
-                Some(&checked.seq_str),
-                Some(site.as_ref()),
-                Some(&checked.rounds_str),
-            ],
-        )
-        .map_err(PgError::into_store_error)?;
-    let Some(existing) = res.rows.first() else {
-        if require_present {
-            return Err(StoreError::DivergentEventLog {
-                run_id: checked.run_id.to_string(),
-            });
-        }
-        return Ok(());
-    };
-    let stored = (
-        existing.get_str(0).map_err(PgError::into_store_error)?,
-        existing.get_str(1).map_err(PgError::into_store_error)?,
-        existing.get_i64(2).map_err(PgError::into_store_error)?,
-        existing.get_str(3).map_err(PgError::into_store_error)?,
-        existing.get_opt_i64(4).map_err(PgError::into_store_error)?,
-        existing.get_i64(5).map_err(PgError::into_store_error)?,
-    );
-    let exp_provider = encode_pg_text(&checked.row.provider);
-    let exp_route = encode_pg_text(&checked.row.route);
-    let exp_reason = encode_pg_text(&checked.row.reason);
-    let expected = (
-        exp_provider.as_ref(),
-        exp_route.as_ref(),
-        checked.until,
-        exp_reason.as_ref(),
-        checked.retry_i64,
-        checked.recorded,
-    );
-    if stored != expected {
-        return Err(StoreError::DivergentEventLog {
-            run_id: checked.run_id.to_string(),
-        });
+    let res = tx.query(sql, params).map_err(PgError::into_store_error)?;
+    if res.rows_affected != 1 {
+        return Err(QueueRefusal::Superseded(generation).into());
     }
     Ok(())
 }
 
-fn checked_cooldown_i64(field: &'static str, value: u64) -> Result<i64, StoreError> {
-    i64::try_from(value).map_err(|_| StoreError::CooldownFieldOutOfRange { field, value })
+fn tx_one_or_superseded(
+    client: &mut PgClient,
+    sql: &str,
+    params: &[Option<&str>],
+    generation: Generation,
+) -> Result<(), StoreError> {
+    client.in_transaction(
+        |tx| exec_one_or_superseded(tx, sql, params, generation),
+        PgError::into_store_error,
+    )
 }
 
-fn checked_pos_u64(field: &'static str, raw: i64, seq: i64) -> Result<u64, StoreError> {
-    u64::try_from(raw).ok().filter(|&v| v >= 1).ok_or_else(|| {
-        StoreError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid cooldown {field} {raw} at seq {seq}"),
-        ))
-    })
+pub(crate) fn queue_reclaim_port(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+) -> Result<(), StoreError> {
+    let (id_str, lease) = queue_lease_args(entry, worker, generation);
+    tx_one_or_superseded(
+        client,
+        RECLAIM_QUEUE_ENTRY_SQL,
+        &[Some(id_str.as_str()), Some(lease.as_ref())],
+        generation,
+    )
+}
+
+pub(crate) fn claim_lease_stands(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+) -> Result<bool, StoreError> {
+    let (id_str, lease) = queue_lease_args(entry, worker, generation);
+    let res = client
+        .query(
+            CHECK_LEASE_STANDS_SQL,
+            &[Some(id_str.as_str()), Some(lease.as_ref())],
+        )
+        .map_err(PgError::into_store_error)?;
+    Ok(!res.rows.is_empty())
+}
+
+fn verify_latest_holder_tx(tx: &mut PgClient, generation: Generation) -> Result<(), StoreError> {
+    // Holder registration inserts into this table. Keep the generation
+    // stable through the queue update, as SQLite's immediate transaction does.
+    tx.query("LOCK TABLE brokkr_dispatch_holders IN SHARE MODE", &[])
+        .map_err(PgError::into_store_error)?;
+    let res = tx
+        .query(SELECT_MAX_DISPATCH_GEN_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let max_gen = res
+        .rows
+        .first()
+        .map(|row| row.get_opt_i64(0))
+        .transpose()
+        .map_err(PgError::into_store_error)?
+        .flatten();
+    if max_gen != Some(generation.0) {
+        return Err(QueueRefusal::Superseded(generation).into());
+    }
+    Ok(())
+}
+
+fn latest_holder_step(
+    client: &mut PgClient,
+    sql: &str,
+    params: &[Option<&str>],
+    generation: Generation,
+) -> Result<(), StoreError> {
+    client.in_transaction(
+        |tx| {
+            verify_latest_holder_tx(tx, generation)?;
+            exec_one_or_superseded(tx, sql, params, generation)
+        },
+        PgError::into_store_error,
+    )
+}
+
+pub(crate) fn queue_reconcile_reclaim(
+    client: &mut PgClient,
+    entry: EntryId,
+    generation: Generation,
+) -> Result<(), StoreError> {
+    let id_str = entry.0.to_string();
+    latest_holder_step(
+        client,
+        RECONCILE_RECLAIM_SQL,
+        &[Some(id_str.as_str())],
+        generation,
+    )
+}
+
+pub(crate) fn queue_fail_port(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    refused: Option<StartRefusal>,
+    bound: NonZeroU32,
+) -> Result<Disposal, StoreError> {
+    let (id_str, lease) = queue_lease_args(entry, worker, generation);
+    let now = now_rfc3339();
+    client.in_transaction(
+        |tx| {
+            let Some(refusal) = refused else {
+                exec_one_or_superseded(
+                    tx,
+                    RECLAIM_QUEUE_ENTRY_SQL,
+                    &[Some(id_str.as_str()), Some(lease.as_ref())],
+                    generation,
+                )?;
+                return Ok(Disposal::Reclaimed(0));
+            };
+            let check = tx
+                .query(
+                    CHECK_LEASE_STANDS_SQL,
+                    &[Some(id_str.as_str()), Some(lease.as_ref())],
+                )
+                .map_err(PgError::into_store_error)?;
+            if check.rows.is_empty() {
+                return Err(QueueRefusal::Superseded(generation).into());
+            }
+            tx.query(
+                INSERT_REFUSAL_SQL,
+                &[Some(id_str.as_str()), Some(refusal.word()), Some(&now)],
+            )
+            .map_err(PgError::into_store_error)?;
+            let count_res = tx
+                .query(COUNT_REFUSALS_SQL, &[Some(id_str.as_str())])
+                .map_err(PgError::into_store_error)?;
+            let total = count_res.rows[0]
+                .get_i64(0)
+                .map_err(PgError::into_store_error)? as u32;
+            let hold = total >= bound.get();
+            let sql = if hold {
+                HOLD_QUEUE_ENTRY_SQL
+            } else {
+                RECLAIM_QUEUE_ENTRY_SQL
+            };
+            tx.query(sql, &[Some(id_str.as_str()), Some(lease.as_ref())])
+                .map_err(PgError::into_store_error)?;
+            Ok(if hold {
+                Disposal::Held(refusal, total)
+            } else {
+                Disposal::Reclaimed(total)
+            })
+        },
+        PgError::into_store_error,
+    )
+}
+
+pub(super) fn query_entry_row(
+    client: &mut PgClient,
+    sql: &str,
+    entry: EntryId,
+) -> Result<PgRow, StoreError> {
+    let id_str = entry.0.to_string();
+    let res = client
+        .query(sql, &[Some(id_str.as_str())])
+        .map_err(PgError::into_store_error)?;
+    res.rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| QueueRefusal::UnknownEntry(entry).into())
+}
+
+pub(crate) fn queue_entry_claim_lease(
+    client: &mut PgClient,
+    entry: EntryId,
+) -> Result<Option<(String, Generation)>, StoreError> {
+    let row = query_entry_row(client, SELECT_ENTRY_CLAIMED_BY_SQL, entry)?;
+    let Some(raw) = row.get_opt_str(0).map_err(PgError::into_store_error)? else {
+        return Ok(None);
+    };
+    let decoded = decode_pg_text(raw).map_err(PgError::into_store_error)?;
+    let gen_id = decoded
+        .split_once(':')
+        .and_then(|(prefix, _)| prefix.parse::<i64>().ok());
+    Ok(gen_id.map(|g| (decoded, Generation(g))))
+}
+
+pub(crate) fn queue_entry_claim_generation(
+    client: &mut PgClient,
+    entry: EntryId,
+) -> Result<Option<Generation>, StoreError> {
+    Ok(queue_entry_claim_lease(client, entry)?.map(|(_, g)| g))
+}
+
+pub(crate) fn queue_adopt_port(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    expected_lease: &str,
+) -> Result<(), StoreError> {
+    let expected_gen = expected_lease
+        .split_once(':')
+        .and_then(|(prefix, _)| prefix.parse::<i64>().ok());
+    if expected_gen.is_none_or(|prev| generation.0 < prev) {
+        return Err(QueueRefusal::Superseded(generation).into());
+    }
+    let old_lease = encode_pg_text(expected_lease).into_owned();
+    let new_lease = encode_pg_text(&lease_text(worker, generation)).into_owned();
+    let id_str = entry.0.to_string();
+    latest_holder_step(
+        client,
+        ADOPT_QUEUE_CLAIM_SQL,
+        &[
+            Some(id_str.as_str()),
+            Some(old_lease.as_str()),
+            Some(new_lease.as_str()),
+        ],
+        generation,
+    )
+}
+
+pub(crate) fn queue_spawn_port(
+    client: &mut PgClient,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+) -> Result<(), StoreError> {
+    let (id_str, lease) = queue_lease_args(entry, worker, generation);
+    let now = now_rfc3339();
+    latest_holder_step(
+        client,
+        MARK_QUEUE_SPAWNED_SQL,
+        &[
+            Some(id_str.as_str()),
+            Some(now.as_str()),
+            Some(lease.as_str()),
+        ],
+        generation,
+    )
+}
+
+pub(crate) fn queue_entry_spawned(
+    client: &mut PgClient,
+    entry: EntryId,
+) -> Result<bool, StoreError> {
+    let row = query_entry_row(client, SELECT_ENTRY_SPAWNED_SQL, entry)?;
+    Ok(row
+        .get_opt_str(0)
+        .map_err(PgError::into_store_error)?
+        .is_some())
 }
 
 fn validate_wait_list(waits: &[Wait]) -> Result<(), StoreError> {
@@ -378,9 +616,17 @@ fn decode_queue_row(
         .map_err(PgError::into_store_error)?
         .to_string();
     let run_id = row.get_opt_str(5).map_err(PgError::into_store_error)?;
+    let pin = row.get_opt_i64(6).map_err(PgError::into_store_error)?;
+    let latch_seq = row.get_opt_i64(7).map_err(PgError::into_store_error)?;
+    let latch_finding = row
+        .get_opt_str(8)
+        .map_err(PgError::into_store_error)?
+        .map(decode_pg_text)
+        .transpose()
+        .map_err(PgError::into_store_error)?;
     let (state, position) = decode_entry_state(status, run_id, pos)?;
     let waits = waits_by_entry.remove(&id).unwrap_or_default();
-    Ok(QueueEntry::new(
+    let mut entry = QueueEntry::new(
         EntryId(id),
         position,
         state,
@@ -388,33 +634,17 @@ fn decode_queue_row(
         waits,
         payload,
         added_at,
-    ))
+    );
+    entry.set_pin(pin);
+    entry.latch = latch_seq
+        .zip(latch_finding)
+        .map(|(seq, finding)| Latch::new(seq, finding));
+    Ok(entry)
 }
 
-fn decoded_text_col(row: &PgRow, col: usize) -> Result<String, StoreError> {
+pub(super) fn decoded_text_col(row: &PgRow, col: usize) -> Result<String, StoreError> {
     let raw = row.get_str(col).map_err(PgError::into_store_error)?;
     decode_pg_text(raw).map_err(PgError::into_store_error)
-}
-
-fn decode_cooldown_row(row: &PgRow) -> Result<Cooldown, StoreError> {
-    let seq = row.get_i64(0).map_err(PgError::into_store_error)?;
-    let until_raw = row.get_i64(4).map_err(PgError::into_store_error)?;
-    let retry_raw = row.get_opt_i64(6).map_err(PgError::into_store_error)?;
-    let rounds_raw = row.get_i64(7).map_err(PgError::into_store_error)?;
-    let recorded_raw = row.get_i64(8).map_err(PgError::into_store_error)?;
-    Ok(Cooldown {
-        site: decoded_text_col(row, 1)?,
-        provider: decoded_text_col(row, 2)?,
-        route: decoded_text_col(row, 3)?,
-        until_at: cooldown_time_of(until_raw, seq)?,
-        reason: decoded_text_col(row, 5)?,
-        retry_after_seconds: retry_raw
-            .map(|r| checked_pos_u64("retry_after_seconds", r, seq))
-            .transpose()?,
-        rounds: checked_pos_u64("rounds", rounds_raw, seq)?,
-        recorded_at: cooldown_time_of(recorded_raw, seq)?,
-        probe: false,
-    })
 }
 
 pub(crate) fn decode_entry_state(

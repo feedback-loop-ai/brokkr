@@ -196,7 +196,7 @@ pub struct Store {
     /// The writer's account of the run it appends to, which each append
     /// carries over what it seals and writes the run's summary from
     /// ([`Store::carry`]; decision 0089 ruling 3).
-    carried: Option<summary::Carried>,
+    carried: std::cell::RefCell<Option<summary::Carried>>,
     /// What the tests' binding holds this store to when it drops.
     #[cfg(any(test, feature = "test-support"))]
     binding: test_support::Binding,
@@ -402,7 +402,7 @@ impl Store {
             conn,
             path: path.to_path_buf(),
             patience: BUSY_TIMEOUT,
-            carried: None,
+            carried: std::cell::RefCell::new(None),
             #[cfg(any(test, feature = "test-support"))]
             binding: Default::default(),
             #[cfg(test)]
@@ -464,7 +464,7 @@ impl Store {
             create_run_once(conn, &row)
         })?;
         // Whoever creates a run holds its fold: the run with no event.
-        self.carried = Some(summary::Carried {
+        *self.carried.get_mut() = Some(summary::Carried {
             account: Account::empty(run_id),
             listed: Some(listed),
         });
@@ -634,7 +634,7 @@ impl Store {
         event: CooldownAppend<'_>,
         cooldowns: &[Cooling],
     ) -> Result<Landed, StoreError> {
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (landed, settled) = patiently("append", self.patience, &self.path, || {
             chain::append_once((conn, carried), &event, cooldowns, &|_| Ok(()))
         })?;

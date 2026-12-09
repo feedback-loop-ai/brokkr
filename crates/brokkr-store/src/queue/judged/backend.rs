@@ -81,6 +81,10 @@ impl<'a> BoundBackend<'a> {
     pub(super) const fn kind(self) -> BackendKind {
         self.kind
     }
+
+    pub(in crate::queue) const fn is_journal(self) -> bool {
+        matches!(self.kind, BackendKind::Journal)
+    }
 }
 
 /// Whether a judged read inspects and clears `provider_lifts` and

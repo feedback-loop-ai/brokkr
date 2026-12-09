@@ -24,9 +24,9 @@ use super::judged::{self, read_text, read_time, Backend, BoundBackend};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
-pub(crate) use write::insert_idempotent;
+pub(crate) use write::insert_idempotent_counted;
 
-mod hold;
+pub(super) mod hold;
 mod joined;
 mod readout;
 pub use hold::{HeldProbe, ProbeHold, ProbeHoldId};
@@ -195,23 +195,8 @@ pub(crate) fn insert(
             continue;
         }
         let unwritten = || unwritten(row);
-        insert_row(
-            tx,
-            &StoredRow {
-                run_id: &event.run_id,
-                event_seq: event.seq,
-                site: &row.site,
-                provider: &row.provider,
-                route: &row.route,
-                until,
-                reason: &row.reason,
-                retry_after_seconds: row.retry_after_seconds,
-                rounds: row.rounds,
-                recorded,
-                held: row.held,
-            },
-            unwritten,
-        )?;
+        let stored = StoredRow::from_new(&event.run_id, event.seq, row, until, recorded);
+        insert_row(tx, &stored, unwritten)?;
         // `insert_row` refused any row the table did not write, so this
         // one landed.
         held += usize::from(row.held.is_some());
@@ -219,23 +204,7 @@ pub(crate) fn insert(
     Ok(held)
 }
 
-/// One `provider_cooldowns` row as the table's one writer spells it:
-/// shared by an attempt's rows and a probe's later round, so the INSERT
-/// lives once (decision 0071 ruling 5).
-struct StoredRow<'a> {
-    run_id: &'a str,
-    event_seq: u64,
-    site: &'a str,
-    provider: &'a str,
-    route: &'a str,
-    until: i64,
-    reason: &'a str,
-    retry_after_seconds: Option<u64>,
-    rounds: u64,
-    recorded: i64,
-    /// Version 7's kind: `Some` for a held wait's row.
-    held: Option<Held>,
-}
+use write::StoredRow;
 
 /// Insert one row, refusing with `unwritten`'s words where the table wrote
 /// none, as a trigger that ignores the insert leaves it: the one check
@@ -435,6 +404,20 @@ impl Raw {
 /// pass's and the claim's own, so an admitted run's wait, retry and probe
 /// admission judge a route exactly as the gates do, a standing hold
 /// included, whatever its stored end (fix round 0106b1r13, H1).
+fn aggregate_bound(
+    target: BoundBackend<'_>,
+    provider: &str,
+    route: &str,
+    now: i64,
+    stored: Stored,
+) -> Result<Option<CooldownAggregate>, StoreError> {
+    let held = in_force_bound(target, now, stored)?
+        .iter()
+        .filter(|row| row.provider == provider && row.route == route)
+        .fold(None, |held, row| Some(CooldownAggregate::joined(held, row)));
+    Ok(held)
+}
+
 fn aggregate(
     conn: &Connection,
     provider: &str,
@@ -443,11 +426,13 @@ fn aggregate(
     stored: Stored,
     backend: Backend,
 ) -> Result<Option<CooldownAggregate>, StoreError> {
-    let held = in_force(conn, now, stored, backend)?
-        .iter()
-        .filter(|row| row.provider == provider && row.route == route)
-        .fold(None, |held, row| Some(CooldownAggregate::joined(held, row)));
-    Ok(held)
+    aggregate_bound(
+        BoundBackend::journal(conn, backend),
+        provider,
+        route,
+        now,
+        stored,
+    )
 }
 
 /// A stored instant this reader can name, or the row's refusal: a whole
@@ -638,11 +623,7 @@ impl Store {
         site: &str,
     ) -> Result<Vec<Cooldown>, StoreError> {
         patiently("cooldown_rounds", self.patience, &self.path, || {
-            if cool_downs_held(&self.conn)? {
-                rounds(&self.conn, run_id, event_seq, site)
-            } else {
-                Ok(Vec::new())
-            }
+            cooldown_rounds_conn(&self.conn, run_id, event_seq, site)
         })
     }
 
@@ -658,11 +639,7 @@ impl Store {
         site: &str,
     ) -> Result<BTreeMap<u64, Held>, StoreError> {
         patiently("cooldown_held_rounds", self.patience, &self.path, || {
-            if cool_downs_stored(&self.conn)?.is_some_and(judged::holds_v7) {
-                held_rounds(&self.conn, run_id, event_seq, site)
-            } else {
-                Ok(BTreeMap::new())
-            }
+            cooldown_held_rounds_conn(&self.conn, run_id, event_seq, site)
         })
     }
 
@@ -741,59 +718,123 @@ impl Store {
                 |row| row.get(0),
             )?;
             let standing = u64::try_from(highest).unwrap_or(0);
-            if round.rounds != standing.saturating_add(1) {
-                return Err(QueueRefusal::CooldownRoundNotNext(Box::new(
-                    super::CooldownRoundMismatch {
-                        run_id: round.run_id.to_string(),
-                        event_seq: round.event_seq,
-                        site: round.site.to_string(),
-                        rounds: round.rounds,
-                        standing,
-                    },
-                ))
-                .into());
-            }
-            // The row's two times differ by exactly the round's computed
-            // length: `recorded_at` is the round's start, so the episode
-            // sums the row back without re-deriving it under today's
-            // bounds (decision 0071 ruling 5, one home for the length).
-            let until = until_second(round.until_at);
-            let recorded = until.saturating_sub(i64::try_from(round.seconds).unwrap_or(i64::MAX));
-            // The hold ends only over the renewed row the table wrote (fix
-            // round 0106b1r5, H3): a row it did not write refuses, and the
-            // dropped transaction rolls back, leaving the hold standing.
-            let unwritten = || {
-                let mismatch = super::CooldownRoundMismatch {
-                    run_id: round.run_id.to_string(),
-                    event_seq: round.event_seq,
-                    site: round.site.to_string(),
-                    rounds: round.rounds,
-                    standing,
-                };
-                QueueRefusal::CooldownRoundUnwritten(Box::new(mismatch))
-            };
-            insert_row(
-                &tx,
-                &StoredRow {
-                    run_id: round.run_id,
-                    event_seq: round.event_seq,
-                    site: round.site,
-                    provider: round.provider,
-                    route: round.route,
-                    until,
-                    reason: round.reason,
-                    retry_after_seconds: round.retry_after_seconds,
-                    rounds: round.rounds,
-                    recorded,
-                    held,
-                },
-                unwritten,
-            )?;
-            hold::ended(&tx, round.ends, recorded)?;
-            tx.commit()?;
-            Ok(RoundAppend::Written)
+            commit_round(tx, round, standing, held)
         })
     }
+}
+
+/// Read probe rounds for `(run_id, event_seq, site)` over a raw SQLite
+/// connection (shared by monolithic [`Store`] and split
+/// [`crate::ports::SqliteCoordinationStore`]).
+pub(crate) fn cooldown_rounds_conn(
+    conn: &Connection,
+    run_id: &str,
+    event_seq: u64,
+    site: &str,
+) -> Result<Vec<Cooldown>, StoreError> {
+    if cool_downs_held(conn)? {
+        rounds(conn, run_id, event_seq, site)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// Read held probe rounds for `(run_id, event_seq, site)` over a raw SQLite
+/// connection.
+pub(crate) fn cooldown_held_rounds_conn(
+    conn: &Connection,
+    run_id: &str,
+    event_seq: u64,
+    site: &str,
+) -> Result<BTreeMap<u64, Held>, StoreError> {
+    if cool_downs_stored(conn)?.is_some_and(judged::holds_v7) {
+        held_rounds(conn, run_id, event_seq, site)
+    } else {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// Append one probe round (plain or held) into a split coordination database
+/// where `events` lives in a separate [`crate::ports::EventLog`]. Verifies that
+/// the terminal event's initial cooldown row already exists for `(run_id,
+/// event_seq, site)` and that `round.rounds == standing + 1`.
+pub(crate) fn append_round_coordination_conn(
+    conn: &Connection,
+    round: &CooldownRound<'_>,
+    held: Option<Held>,
+) -> Result<RoundAppend, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if !cool_downs_writable(&tx)? {
+        return Ok(RoundAppend::NoTable);
+    }
+    const MAX_ROUND_SQL: &str = "SELECT COALESCE(MAX(rounds), 0) FROM provider_cooldowns
+        WHERE run_id = ?1 AND event_seq = ?2 AND site = ?3";
+    let args = params![round.run_id, round.event_seq as i64, round.site];
+    let highest: i64 = tx.query_row(MAX_ROUND_SQL, args, |row| row.get(0))?;
+    let standing = u64::try_from(highest).unwrap_or(0);
+    if standing == 0 {
+        return Err(QueueRefusal::CooldownRoundWait {
+            run_id: round.run_id.to_string(),
+            event_seq: round.event_seq,
+            site: round.site.to_string(),
+        }
+        .into());
+    }
+    commit_round(tx, round, standing, held)
+}
+
+/// Verify `round.rounds == standing + 1`, insert the cooldown row, end the
+/// probe hold, and commit the round transaction.
+fn commit_round(
+    tx: rusqlite::Transaction<'_>,
+    round: &CooldownRound<'_>,
+    standing: u64,
+    held: Option<Held>,
+) -> Result<RoundAppend, StoreError> {
+    if round.rounds != standing.saturating_add(1) {
+        return Err(
+            QueueRefusal::CooldownRoundNotNext(Box::new(super::CooldownRoundMismatch {
+                run_id: round.run_id.to_string(),
+                event_seq: round.event_seq,
+                site: round.site.to_string(),
+                rounds: round.rounds,
+                standing,
+            }))
+            .into(),
+        );
+    }
+    let until = until_second(round.until_at);
+    let recorded = until.saturating_sub(i64::try_from(round.seconds).unwrap_or(i64::MAX));
+    let unwritten = || {
+        let mismatch = super::CooldownRoundMismatch {
+            run_id: round.run_id.to_string(),
+            event_seq: round.event_seq,
+            site: round.site.to_string(),
+            rounds: round.rounds,
+            standing,
+        };
+        QueueRefusal::CooldownRoundUnwritten(Box::new(mismatch))
+    };
+    insert_row(
+        &tx,
+        &StoredRow {
+            run_id: round.run_id,
+            event_seq: round.event_seq,
+            site: round.site,
+            provider: round.provider,
+            route: round.route,
+            until,
+            reason: round.reason,
+            retry_after_seconds: round.retry_after_seconds,
+            rounds: round.rounds,
+            recorded,
+            held,
+        },
+        unwritten,
+    )?;
+    hold::ended(&tx, round.ends, recorded)?;
+    tx.commit()?;
+    Ok(RoundAppend::Written)
 }
 
 #[cfg(test)]
