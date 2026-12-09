@@ -35,10 +35,16 @@ fn ensure_patch_dir(path: &Path) -> Result<(OwnedFd, &OsStr), GateReadPatchError
     let run_local_name = run_local.file_name().expect("run_local has a name");
     let gate_reads_name = parent.file_name().expect("gate-reads has a name");
     let root_path = run_local.parent().expect("run_local has a parent");
-    let mut root = open_dir(CWD, OsStr::new("."), root_path)?;
-    for part in root_path.components() {
-        root = open_dir(&root, part.as_os_str(), root_path)?;
-    }
+    // The directories above `run_local` are the host's, spelled by the
+    // operator, and may pass through a link (macOS's `/tmp` is one), so they
+    // are followed. `run_local` and `gate-reads` are the seat-writable
+    // components, and only they refuse a link.
+    let root = open_dir(
+        CWD,
+        Path::new(".").join(root_path).as_os_str(),
+        root_path,
+        OFlags::empty(),
+    )?;
     let run_local_fd = ensure_child_dir(&root, run_local_name, run_local)?;
     let gate_reads_fd = ensure_child_dir(&run_local_fd, gate_reads_name, parent)?;
     Ok((gate_reads_fd, file_name))
@@ -50,20 +56,23 @@ fn ensure_child_dir(
     display: &Path,
 ) -> Result<OwnedFd, GateReadPatchError> {
     match mkdirat(parent, name, Mode::RWXU) {
-        Ok(()) | Err(Errno::EXIST) => open_dir(parent, name, display),
+        Ok(()) | Err(Errno::EXIST) => open_dir(parent, name, display, OFlags::NOFOLLOW),
         Err(err) => Err(dir_error(display, err)),
     }
 }
 
+/// Open the directory `name` under `parent`; `nofollow` is
+/// [`OFlags::NOFOLLOW`] where a link in its place must be refused.
 fn open_dir(
     parent: impl AsFd,
     name: &OsStr,
     display: &Path,
+    nofollow: OFlags,
 ) -> Result<OwnedFd, GateReadPatchError> {
     openat(
         parent,
         name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::DIRECTORY | nofollow | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|err| dir_error(display, err))

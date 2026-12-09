@@ -8,25 +8,32 @@ use super::*;
 use crate::engine::gate_read::{patch_summary_path, tests::canonical_tempdir};
 
 #[test]
-fn refuses_symlinked_ancestor_before_creating_patch_directory() {
+fn follows_a_symlinked_ancestor_and_refuses_a_symlinked_run_local() {
     let temp = canonical_tempdir();
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
     let link = temp.path().join("link");
     symlink(&outside, &link).unwrap();
-    let patch = patch_summary_path(&link.join("intermediate/state"), "effect");
-    fs::create_dir(outside.join("intermediate")).unwrap();
+    for run_local in [link.join("state"), link.join("intermediate/state")] {
+        fs::create_dir_all(run_local.parent().unwrap()).unwrap();
+        write(&patch_summary_path(&run_local, "effect"), "patch contents").unwrap();
+    }
+    for landed in ["state", "intermediate/state"] {
+        let patch = outside.join(landed).join("gate-reads/effect.patch");
+        assert_eq!(fs::read_to_string(patch).unwrap(), "patch contents");
+    }
 
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let run_local = temp.path().join("run-local");
+    symlink(&elsewhere, &run_local).unwrap();
     assert!(matches!(
-        write(&patch, "patch contents"),
+        write(&patch_summary_path(&run_local, "effect"), "patch contents"),
         Err(GateReadPatchError::CreateDir { source, .. })
             if matches!(source.raw_os_error(), Some(code)
                 if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error())
     ));
-    assert_eq!(
-        fs::read_dir(outside.join("intermediate")).unwrap().count(),
-        0
-    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
 #[test]
