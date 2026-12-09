@@ -10,6 +10,7 @@ pub mod chain;
 pub mod crew;
 pub mod decision;
 pub mod dispatch;
+pub mod egress;
 pub mod ending;
 pub mod entry;
 pub mod envelope;

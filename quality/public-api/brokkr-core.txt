@@ -259,6 +259,113 @@ pub const brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2: &str
 pub fn brokkr_core::dispatch::build_run_manifest_v2(&serde_json::value::Value, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<serde_json::value::Value, brokkr_core::dispatch::DispatchError>
 pub fn brokkr_core::dispatch::bundle_manifest_from_run(&serde_json::value::Value) -> core::result::Result<serde_json::value::Value, brokkr_core::dispatch::DispatchError>
 pub fn brokkr_core::dispatch::dispatch_from_run(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_core::dispatch::DispatchEnvelopeV2>, brokkr_core::dispatch::DispatchError>
+pub mod brokkr_core::egress
+pub enum brokkr_core::egress::EgressDecision
+pub brokkr_core::egress::EgressDecision::Allowed
+pub brokkr_core::egress::EgressDecision::Allowed::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressDecision::Allowed::status: u16
+pub brokkr_core::egress::EgressDecision::Allowed::target: brokkr_core::egress::EgressTarget
+pub brokkr_core::egress::EgressDecision::Denied
+pub brokkr_core::egress::EgressDecision::Denied::reason: brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDecision::Denied::target: core::option::Option<brokkr_core::egress::EgressTarget>
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::reason: brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::target: brokkr_core::egress::EgressTarget
+pub enum brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDenyReason::BlockedIpLiteral
+pub brokkr_core::egress::EgressDenyReason::BlockedResolvedIp
+pub brokkr_core::egress::EgressDenyReason::BodyTooLarge
+pub brokkr_core::egress::EgressDenyReason::CleartextCredentialRefused
+pub brokkr_core::egress::EgressDenyReason::ConcurrencyLimitReached
+pub brokkr_core::egress::EgressDenyReason::DnsResolutionFailed
+pub brokkr_core::egress::EgressDenyReason::HeadersTooLarge
+pub brokkr_core::egress::EgressDenyReason::HostNotAllowed
+pub brokkr_core::egress::EgressDenyReason::InvalidHost
+pub brokkr_core::egress::EgressDenyReason::InvalidPlaceholder
+pub brokkr_core::egress::EgressDenyReason::MalformedRequest
+pub brokkr_core::egress::EgressDenyReason::MethodNotAllowed
+pub brokkr_core::egress::EgressDenyReason::PathNotAllowed
+pub brokkr_core::egress::EgressDenyReason::PortNotAllowed
+pub brokkr_core::egress::EgressDenyReason::RawCredentialRejected
+pub brokkr_core::egress::EgressDenyReason::ResponseTooLarge
+pub brokkr_core::egress::EgressDenyReason::UnexpectedPlaceholder
+pub brokkr_core::egress::EgressDenyReason::UpstreamConnectFailed
+pub brokkr_core::egress::EgressDenyReason::UpstreamProtocolError
+pub brokkr_core::egress::EgressDenyReason::UpstreamTlsFailed
+impl brokkr_core::egress::EgressDenyReason
+pub fn brokkr_core::egress::EgressDenyReason::http_status(self) -> &'static str
+pub enum brokkr_core::egress::EgressPolicyError
+pub brokkr_core::egress::EgressPolicyError::DuplicatePathPrefix
+pub brokkr_core::egress::EgressPolicyError::DuplicatePort
+pub brokkr_core::egress::EgressPolicyError::DuplicatePort::port: u16
+pub brokkr_core::egress::EgressPolicyError::EmptyMethods
+pub brokkr_core::egress::EgressPolicyError::EmptyPathPrefixes
+pub brokkr_core::egress::EgressPolicyError::EmptyPorts
+pub brokkr_core::egress::EgressPolicyError::ForbiddenHeaderName
+pub brokkr_core::egress::EgressPolicyError::InvalidCredentialScheme
+pub brokkr_core::egress::EgressPolicyError::InvalidHeaderName
+pub brokkr_core::egress::EgressPolicyError::InvalidHost
+pub brokkr_core::egress::EgressPolicyError::InvalidJson(serde_json::error::Error)
+pub brokkr_core::egress::EgressPolicyError::InvalidPathPrefix
+pub brokkr_core::egress::EgressPolicyError::InvalidPlaceholderToken
+pub brokkr_core::egress::EgressPolicyError::InvalidSecretName
+pub brokkr_core::egress::EgressPolicyError::IpLiteralNotAllowed
+pub brokkr_core::egress::EgressPolicyError::NonCanonicalHost
+pub brokkr_core::egress::EgressPolicyError::ReservedSecretName
+pub brokkr_core::egress::EgressPolicyError::WildcardNotAllowed
+pub brokkr_core::egress::EgressPolicyError::ZeroPort
+pub enum brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::HttpMethod::Delete
+pub brokkr_core::egress::HttpMethod::Get
+pub brokkr_core::egress::HttpMethod::Head
+pub brokkr_core::egress::HttpMethod::Options
+pub brokkr_core::egress::HttpMethod::Patch
+pub brokkr_core::egress::HttpMethod::Post
+pub brokkr_core::egress::HttpMethod::Put
+impl brokkr_core::egress::HttpMethod
+pub fn brokkr_core::egress::HttpMethod::as_str(self) -> &'static str
+pub fn brokkr_core::egress::HttpMethod::parse(&str) -> core::option::Option<Self>
+pub struct brokkr_core::egress::CredentialBinding
+pub brokkr_core::egress::CredentialBinding::header_name: alloc::string::String
+pub brokkr_core::egress::CredentialBinding::placeholder_token: core::option::Option<alloc::string::String>
+pub brokkr_core::egress::CredentialBinding::scheme: core::option::Option<alloc::string::String>
+pub brokkr_core::egress::CredentialBinding::secret_name: alloc::string::String
+pub struct brokkr_core::egress::EgressPolicy
+pub brokkr_core::egress::EgressPolicy::rules: alloc::vec::Vec<brokkr_core::egress::EgressRule>
+impl brokkr_core::egress::EgressPolicy
+pub fn brokkr_core::egress::EgressPolicy::canonical_digest(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::canonical_json(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::evaluate(&self, &brokkr_core::egress::EgressRequest<'_>) -> core::result::Result<brokkr_core::egress::RuleMatch<'_>, brokkr_core::egress::EgressDenyReason>
+pub fn brokkr_core::egress::EgressPolicy::parse_json(&str) -> core::result::Result<Self, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::validate(&self) -> core::result::Result<(), brokkr_core::egress::EgressPolicyError>
+pub struct brokkr_core::egress::EgressRequest<'a>
+pub brokkr_core::egress::EgressRequest::host: &'a str
+pub brokkr_core::egress::EgressRequest::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressRequest::path: &'a str
+pub brokkr_core::egress::EgressRequest::port: u16
+pub struct brokkr_core::egress::EgressRule
+pub brokkr_core::egress::EgressRule::credential: core::option::Option<brokkr_core::egress::CredentialBinding>
+pub brokkr_core::egress::EgressRule::host: alloc::string::String
+pub brokkr_core::egress::EgressRule::methods: core::option::Option<alloc::collections::btree::set::BTreeSet<brokkr_core::egress::HttpMethod>>
+pub brokkr_core::egress::EgressRule::path_prefixes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_core::egress::EgressRule::ports: alloc::vec::Vec<u16>
+pub struct brokkr_core::egress::EgressTarget
+pub brokkr_core::egress::EgressTarget::host: alloc::string::String
+pub brokkr_core::egress::EgressTarget::port: u16
+impl brokkr_core::egress::EgressTarget
+pub fn brokkr_core::egress::EgressTarget::sanitized(&str, u16) -> Self
+pub struct brokkr_core::egress::RuleMatch<'a>
+pub brokkr_core::egress::RuleMatch::normalized_host: alloc::string::String
+pub brokkr_core::egress::RuleMatch::rule: &'a brokkr_core::egress::EgressRule
+pub brokkr_core::egress::RuleMatch::rule_index: usize
+pub fn brokkr_core::egress::is_blocked_egress_ipv4_octets([u8; 4]) -> bool
+pub fn brokkr_core::egress::is_blocked_egress_ipv6_segments([u16; 8]) -> bool
+pub fn brokkr_core::egress::is_http_token(&str) -> bool
+pub fn brokkr_core::egress::is_numeric_ipv4_spelling(&str) -> bool
+pub fn brokkr_core::egress::is_private_or_local_ipv4_octets([u8; 4]) -> bool
+pub fn brokkr_core::egress::is_private_or_local_ipv6_segments([u16; 8]) -> bool
+pub fn brokkr_core::egress::is_valid_secret_name(&str) -> bool
 pub mod brokkr_core::ending
 pub enum brokkr_core::ending::Citation
 pub brokkr_core::ending::Citation::Ref(alloc::string::String)

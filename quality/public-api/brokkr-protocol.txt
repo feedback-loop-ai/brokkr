@@ -159,6 +159,8 @@ pub fn brokkr_protocol::base64::encode_std(&[u8]) -> alloc::vec::Vec<u8>
 pub fn brokkr_protocol::base64::encode_std_nopad(&[u8]) -> alloc::vec::Vec<u8>
 pub fn brokkr_protocol::base64::encode_url(&[u8]) -> alloc::vec::Vec<u8>
 pub mod brokkr_protocol::hands_data
+pub use brokkr_protocol::hands_data::egress
+pub use brokkr_protocol::hands_data::valid_name
 pub enum brokkr_protocol::hands_data::BindMode
 pub brokkr_protocol::hands_data::BindMode::Overlay
 pub brokkr_protocol::hands_data::BindMode::Ro
@@ -340,7 +342,6 @@ pub fn brokkr_protocol::hands_data::serve_args(&std::path::Path, &std::path::Pat
 pub fn brokkr_protocol::hands_data::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands_data::serve_args_encoded_with(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::ServeOptions<'_>) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands_data::serve_args_with(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::ServeOptions<'_>) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::hands_data::valid_name(&str) -> bool
 pub mod brokkr_protocol::native_controls
 pub mod brokkr_protocol::native_controls::dsh
 pub enum brokkr_protocol::native_controls::dsh::Overlay
