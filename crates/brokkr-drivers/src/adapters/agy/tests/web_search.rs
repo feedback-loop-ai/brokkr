@@ -553,16 +553,13 @@ fn fake_agy_with_rejoin_state(
     crate::adapters::tests::executable(dir, "agy", &script)
 }
 
-fn drive_declared(
-    cid: &str,
-    stream: &str,
-    stderr: &str,
-    code: i32,
-) -> (Result<Invocation, String>, bool, bool) {
-    let mut world = World::new();
-    let bin = fake_agy_with_rejoin_state(&world.seat(), cid, (stream, stderr, code));
-    world.set(&bin);
-    let input = super::rejoin::declared_work_input(&world);
+fn drive_with(
+    world: &mut World,
+    bin: &Path,
+    prompt: &str,
+    input: &Value,
+) -> (Result<Invocation, String>, Vec<Value>) {
+    world.set(bin);
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
     let pinned = crate::adapters::Pinned {
         binary: &binary,
@@ -573,11 +570,38 @@ fn drive_declared(
     let outcome = drive(
         pinned,
         StartMode::default(),
-        "prompt",
-        &input,
+        prompt,
+        input,
         &[],
         &mut |row: &crate::adapters::Emitted| emitted.push(row.row.clone()),
     );
+    (outcome, emitted)
+}
+
+fn work_boundary_lines(cid: &str) -> (String, &'static str, String, String) {
+    let init =
+        format!(r#"{{"event":"init","conversation_id":"{cid}","init":{{"model":"{FLASH}"}}}}"#);
+    let answer =
+        r#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE"}}"#;
+    let ran_tool = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":1,"tool_name":"write_file"}}}}"#
+    );
+    let denied_tool = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"ERROR","conversation_id":"{cid}","step_index":1,"tool_name":"search_web"}}}}"#
+    );
+    (init, answer, ran_tool, denied_tool)
+}
+
+fn drive_declared(
+    cid: &str,
+    stream: &str,
+    stderr: &str,
+    code: i32,
+) -> (Result<Invocation, String>, bool, bool) {
+    let mut world = World::new();
+    let bin = fake_agy_with_rejoin_state(&world.seat(), cid, (stream, stderr, code));
+    let input = super::rejoin::declared_work_input(&world);
+    let (outcome, emitted) = drive_with(&mut world, &bin, "prompt", &input);
     let kept_started = emitted.iter().any(|row| row["step"] == "harness-started");
     let kept_rejoin = super::keep::kept_parent(&world.operator_home())
         .join(cid)
@@ -680,16 +704,7 @@ fn assert_refused_ending_work_boundary(
 fn tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool_stays_before_start(
 ) {
     const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
-    let init =
-        format!(r#"{{"event":"init","conversation_id":"{CID}","init":{{"model":"{FLASH}"}}}}"#);
-    let answer_step =
-        r#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE"}}"#;
-    let ran_tool = format!(
-        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{CID}","step_index":1,"tool_name":"write_file"}}}}"#
-    );
-    let denied_tool = format!(
-        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"ERROR","conversation_id":"{CID}","step_index":1,"tool_name":"search_web"}}}}"#
-    );
+    let (init, answer_step, ran_tool, denied_tool) = work_boundary_lines(CID);
     let timeout_result = r#"{"event":"result","result":{"status":"ERROR","response":""}}"#;
     let signed_out_result = r#"{"event":"result","result":{"status":"ERROR","response":"","error":"authentication failed or timed out"}}"#;
 
@@ -731,4 +746,50 @@ fn tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool
             (stderr, code, &want_refusal),
         );
     }
+}
+
+/// F3 through `observed_outcome()`: a tool call that emitted a `seat-turn` row
+/// before any answer absorbs a prompt `BrokenPipe` on exit 0 just like a
+/// finished answer (surfacing `Failure::Unended` rather than the prompt write
+/// error), while a denied tool step that emitted no row leaves `BrokenPipe`
+/// unabsorbed.
+#[test]
+fn tool_before_answer_absorbs_prompt_broken_pipe_while_denied_tool_does_not() {
+    const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let (init, answer, ran_tool, denied_tool) = work_boundary_lines(CID);
+    let large_prompt = "x".repeat(1 << 20);
+    let drive_no_stdin = |stream: &str| {
+        let mut world = World::new();
+        let dir = world.seat();
+        std::fs::write(dir.join("stdout"), stream).unwrap();
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.25\\n'; exit 0; fi\n\
+             cat '{}/stdout'\n\
+             exit 0\n",
+            dir.display()
+        );
+        let bin = crate::adapters::tests::executable(&dir, "agy", &script);
+        let input = world.input(None);
+        drive_with(&mut world, &bin, &large_prompt, &input).0
+    };
+
+    let want_unended = Failure::Unended.to_string();
+    assert_eq!(
+        drive_no_stdin(&format!("{init}\n{answer}\n")).map(drop),
+        Err(want_unended.clone()),
+        "answered turn absorbs BrokenPipe"
+    );
+    assert_eq!(
+        drive_no_stdin(&format!("{init}\n{ran_tool}\n")).map(drop),
+        Err(want_unended),
+        "tool-before-answer absorbs BrokenPipe"
+    );
+    let denied_err = drive_no_stdin(&format!("{init}\n{denied_tool}\n"))
+        .map(drop)
+        .expect_err("denied-only tool must not absorb BrokenPipe");
+    assert!(
+        denied_err.contains("could not write the prompt:"),
+        "expected prompt BrokenPipe error, got: {denied_err}"
+    );
 }

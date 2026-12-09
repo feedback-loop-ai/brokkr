@@ -39,6 +39,14 @@ fn read_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Er
     deserializer.deserialize_string(NameVisitor)
 }
 
+/// Deserializes a present `tool_name` strictly from a JSON string, rejecting
+/// `null` and other non-string values while an omitted key defaults to `None`.
+fn read_optional_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    read_name(deserializer).map(Some)
+}
+
 /// The rows of a turn: the one list of the events the fold knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::adapters::agy) enum Event {
@@ -260,7 +268,7 @@ macro_rules! step_struct {
             conversation_id: Option<RawText>,
             #[serde(default)]
             step_index: Option<RawIndex>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "read_optional_name")]
             tool_name: Option<String>,
             $($(#[$meta])* $field: $ty,)*
         }

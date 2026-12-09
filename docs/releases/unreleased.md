@@ -13,9 +13,11 @@ Changes merged since v0.18.0 that the next release's notes carry.
   under a held `web-search` capability (an unheld call is refused and yields no
   checkpoint). Its search query and tool arguments are not journaled, by the
   seat record's rule, and MCP calls through `call_mcp_tool` are not observed
-  by this reader. The step reader reads `tool_name` strictly without reading
-  `tool_info`, and any emitted tool `seat-turn` row counts as work begun on
-  the seat alongside a finished answer.
+  by this reader. The step reader reads `tool_name` strictly (rejecting any
+  non-string, including `null`, when present), no longer reads `tool_info` or
+  cold-turn `step_update.usage` (still reading `usage` on a confirmed rejoin),
+  and counts any emitted tool `seat-turn` row as work begun on the seat
+  alongside a finished answer.
 
 ## Changed
 
