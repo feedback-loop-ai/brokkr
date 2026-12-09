@@ -259,3 +259,6 @@ fn session_usage(part: &Build) -> Option<TokenUsage> {
             .chain(session_usage)
     }))
 }
+
+#[cfg(test)]
+mod tests;

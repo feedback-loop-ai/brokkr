@@ -126,3 +126,6 @@ impl ModelFold {
             .sum()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -386,3 +386,6 @@ pub fn counted(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

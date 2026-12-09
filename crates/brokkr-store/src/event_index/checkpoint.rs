@@ -32,6 +32,7 @@ use std::sync::LazyLock;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::event_index::Indexed;
+use brokkr_core::seat::TokenUsage;
 use brokkr_core::summary::{checkpoints, Account, Bounded, Checkpoint, NAME_BYTES};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -178,13 +179,8 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         values[COLUMNS.len() - 1] = Value::Integer(1);
         return Ok(values);
     };
-    let usage = checkpoint.meter.usage();
-    let count = |column: &'static str, count: Option<u64>| match count {
-        None => Ok(Value::Null),
-        Some(count) => i64::try_from(count)
-            .map(Value::Integer)
-            .map_err(|_| StoreError::TokenCountOutOfRange(checkpoint.seq, column, count)),
-    };
+    let [input, output, cache_read, cache_write, write_5m, write_1h, reasoning] =
+        token_facts(checkpoint.seq, checkpoint.meter.usage())?;
     let phase = checkpoint
         .phase
         .as_deref()
@@ -194,28 +190,13 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         phase.map_or(Value::Null, Value::Text),
         checkpoint.usd.map_or(Value::Null, Value::Real),
         Value::Integer(i64::from(checkpoint.reported)),
-        count("input_tokens", usage.and_then(|usage| usage.input_tokens))?,
-        count("output_tokens", usage.and_then(|usage| usage.output_tokens))?,
-        count(
-            "cache_read_tokens",
-            usage.and_then(|usage| usage.cache_read_tokens),
-        )?,
-        count(
-            "cache_write_tokens",
-            usage.and_then(|usage| usage.cache_write_tokens),
-        )?,
-        count(
-            "cache_write_5m_tokens",
-            usage.and_then(|usage| usage.cache_write_5m_tokens),
-        )?,
-        count(
-            "cache_write_1h_tokens",
-            usage.and_then(|usage| usage.cache_write_1h_tokens),
-        )?,
-        count(
-            "reasoning_output_tokens",
-            usage.and_then(|usage| usage.reasoning_output_tokens),
-        )?,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        write_5m,
+        write_1h,
+        reasoning,
         Value::Integer(i64::from(checkpoint.session)),
         Value::Integer(i64::from(checkpoint.meter.turn())),
         checkpoint
@@ -223,6 +204,32 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
             .map_or(Value::Null, |repeat| Value::Integer(i64::from(repeat))),
         Value::Integer(1),
     ])
+}
+
+/// Convert the counters in column order so the first out-of-range count names its column.
+pub(super) fn token_facts(seq: u64, usage: Option<&TokenUsage>) -> Result<[Value; 7], StoreError> {
+    let Some(usage) = usage else {
+        return Ok(std::array::from_fn(|_| Value::Null));
+    };
+    let counts = [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+        usage.cache_write_5m_tokens,
+        usage.cache_write_1h_tokens,
+        usage.reasoning_output_tokens,
+    ];
+    let mut facts = std::array::from_fn(|_| Value::Null);
+    for ((value, count), &column) in facts.iter_mut().zip(counts).zip(&COLUMNS[4..]) {
+        if let Some(count) = count {
+            *value = Value::Integer(
+                i64::try_from(count)
+                    .map_err(|_| StoreError::TokenCountOutOfRange(seq, column, count))?,
+            );
+        }
+    }
+    Ok(facts)
 }
 
 /// The statement that sends behind a site's earlier session rows when a

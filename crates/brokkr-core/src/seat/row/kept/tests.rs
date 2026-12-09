@@ -567,3 +567,38 @@ fn costs_model_usage_roundtrips_positive_infinity_and_rejects_nan_negative_and_e
     )])))
     .is_some());
 }
+
+#[test]
+fn kept_model_usage_round_trips_a_reported_zero_cost() {
+    use crate::seat::costs::{Cost, ModelUsage};
+    use std::collections::BTreeMap;
+
+    let models = BTreeMap::from([(
+        "opus".to_string(),
+        ModelUsage {
+            cost_usd: Some(Cost(0.0)),
+            ..ModelUsage::default()
+        },
+    )]);
+    let kept = costs::kept_model_usage(&models).expect("a reported zero cost is kept");
+    assert_eq!(costs::parse_model_usage(Some(kept)), Some(models));
+}
+
+#[test]
+fn any_kept_cost_detail_requires_accounting_totals() {
+    let no_usage = || std::array::from_fn(|_| Usage::default());
+    let mut usages = no_usage();
+    usages[0].input = Some(1);
+
+    for (sets, usages, models) in [
+        ([Some("opus".into()), None, None], no_usage(), None),
+        ([None, None, None], usages, None),
+        (
+            [None, None, None],
+            no_usage(),
+            Some(r#"{"opus":{"input_tokens":1}}"#.into()),
+        ),
+    ] {
+        assert_eq!(costs::accounting(None, sets, usages, models), None);
+    }
+}

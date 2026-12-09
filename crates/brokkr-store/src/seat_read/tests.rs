@@ -934,3 +934,25 @@ fn a_providerless_reopen_detaches_later_checkpoints_from_earlier_site() {
         None
     );
 }
+
+#[test]
+fn duplicate_unopened_rows_for_one_request_and_attempt_refuse_the_stream() {
+    use super::{Datum, Gathered, OPENING_COL, SITE_COL};
+
+    let mut row = [const { Datum::Null }; SeatRow::COLUMNS.len()];
+    row[REQUEST] = Datum::Integer(1);
+    row[ATTEMPT] = Datum::Text("a".into());
+    row[FIRST] = Datum::Integer(3);
+    row[LAST] = Datum::Integer(5);
+    assert_eq!(
+        (&row[SITE_COL], &row[OPENING_COL]),
+        (&Datum::Null, &Datum::Null)
+    );
+
+    let mut gathered = Gathered::below(None);
+    gathered.row(&row, &Datum::Null);
+    assert_eq!(gathered.streams.len(), 1);
+    assert!(!gathered.refused);
+    gathered.row(&row, &Datum::Null);
+    assert!(gathered.refused);
+}

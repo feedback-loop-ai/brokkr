@@ -1818,3 +1818,35 @@ fn restored_cost_state_rejects_non_rfc8259_whitespace_and_skips_json_ws() {
         );
     }
 }
+
+#[test]
+fn missing_model_usage_latches_independently_of_monotonic_total_cost() {
+    let model_usage = json!({"claude-opus-5-5": model_entry(12, 8, 4, 0, 0.5)});
+    let reported =
+        |total| json!({"type": "result", "total_cost_usd": total, "modelUsage": model_usage});
+    let mut fold = ClaudeFold::default();
+    let mut meta = Map::new();
+    fold.settle(&Row::new(&reported(0.5), &[]), &mut meta);
+    let prior = meta["model_usage"].clone();
+
+    let omitted = json!({"type": "result", "total_cost_usd": 0.75});
+    fold.settle(&Row::new(&omitted, &[]), &mut meta);
+    assert_eq!(meta.get("model_usage"), None);
+    assert_eq!(meta.get("total_cost_usd"), Some(&json!(0.75)));
+
+    // The fold also clears a preexisting breakdown when its latch is already set.
+    meta.insert("model_usage".into(), prior);
+    fold.settle(&Row::new(&reported(1.0), &[]), &mut meta);
+    assert_eq!(meta.get("model_usage"), None);
+    assert_eq!(meta.get("total_cost_usd"), Some(&json!(1.0)));
+}
+
+#[test]
+fn a_transcript_with_only_skippable_lines_has_no_cost_state() {
+    let session = "26262626-3737-4848-5959-606060606060";
+    let home = home_with(
+        session,
+        &[json!({"type": "user"}).to_string(), " \t ".into()],
+    );
+    assert_eq!(restored_cost_state(home.path(), session), None);
+}

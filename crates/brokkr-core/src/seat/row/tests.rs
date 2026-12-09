@@ -1978,3 +1978,5 @@ fn late_session_started_after_finish_preserves_settled_tiers_and_cost() {
     assert_eq!(seat.last_attempt_cost, Some(0.5));
     assert_eq!(seat.session_id.as_deref(), Some("s-2"));
 }
+
+mod v9_sessions;

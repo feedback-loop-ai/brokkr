@@ -2011,3 +2011,39 @@ fn usage_tree_keeps_distinct_attempts_legacy_openings_and_reopens_n_log_n() {
         att_reopens.usage_tree_updates()
     );
 }
+
+#[test]
+fn zero_checkpoint_turns_leave_the_result_fallback_available() {
+    let mut accounting = EffectAccounting::default();
+    let mut attempts = AttemptState::default();
+    accounting.add_checkpoint(None, &json!({"num_turns": 0}), &mut attempts);
+    let (opening, _) = attempts.opening_for(None, None);
+    assert!(!attempts.bucket_at_mut(opening).has_turns_count_for(None));
+
+    accounting.add_result(None, None, &json!({"num_turns": 3}), &mut attempts);
+    assert_eq!(accounting.turns, 3);
+}
+
+#[test]
+fn zero_result_turns_leave_the_next_result_fallback_available() {
+    let mut accounting = EffectAccounting::default();
+    let mut attempts = AttemptState::default();
+    accounting.add_result(None, None, &json!({"num_turns": 0}), &mut attempts);
+    let (opening, _) = attempts.opening_for(None, None);
+    assert!(!attempts.bucket_at_mut(opening).has_turns_count_for(None));
+
+    accounting.add_result(None, None, &json!({"num_turns": 4}), &mut attempts);
+    assert_eq!(accounting.turns, 4);
+}
+
+#[test]
+fn unnamed_attempts_keep_separate_result_usage() {
+    let mut accounting = EffectAccounting::default();
+    let mut attempts = AttemptState::default();
+    let start = event(EventType::EffectStarted, json!({"effect_id": "fx"}));
+    for input in [7, 11] {
+        attempts.start_attempt(None, &start);
+        accounting.add_result(None, None, &json!({"input_tokens": input}), &mut attempts);
+    }
+    assert_eq!(accounting.finishing_usage.input, Some(18));
+}

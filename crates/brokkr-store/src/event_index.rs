@@ -388,13 +388,13 @@ pub(crate) fn migrate_index(conn: &Connection) -> Result<(), StoreError> {
         &checkpoint::RETIRED,
     )?;
     let added = if !base_shaped(conn)? {
-        conn.execute_batch(
+        let dropped = conn.execute_batch(
             "DROP TRIGGER IF EXISTS event_index_of_an_event;
              DROP TRIGGER IF EXISTS event_index_park_moved;
              DROP TRIGGER IF EXISTS event_index_checkpoint_moved;
-             DROP TRIGGER IF EXISTS event_index_checkpoint_finished;
-             DROP TABLE IF EXISTS event_index;",
-        )?;
+             DROP TRIGGER IF EXISTS event_index_checkpoint_finished; DROP TABLE IF EXISTS event_index;",
+        );
+        dropped?;
         false
     } else {
         let added = checkpoint::add_columns(conn)?;

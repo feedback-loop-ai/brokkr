@@ -1982,3 +1982,35 @@ fn a_reopened_site_s_first_turn_does_not_repeat_the_earlier_site_s() {
         Some(10)
     );
 }
+
+#[test]
+fn each_cache_write_tier_is_checked_by_the_index_signed_count_conversion() {
+    use brokkr_core::seat::TokenUsage;
+
+    // Check each conversion directly. A journal tier can only exceed the
+    // SQLite bound when its aggregate does too, and that column is checked first.
+    for (column, usage) in [
+        (
+            "cache_write_5m_tokens",
+            TokenUsage {
+                cache_write_5m_tokens: Some(u64::MAX),
+                ..TokenUsage::default()
+            },
+        ),
+        (
+            "cache_write_1h_tokens",
+            TokenUsage {
+                cache_write_1h_tokens: Some(u64::MAX),
+                ..TokenUsage::default()
+            },
+        ),
+    ] {
+        assert!(
+            matches!(
+                super::checkpoint::token_facts(1, Some(&usage)),
+                Err(StoreError::TokenCountOutOfRange(1, found, u64::MAX)) if found == column
+            ),
+            "{column}"
+        );
+    }
+}

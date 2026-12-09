@@ -1519,3 +1519,4 @@ mod invariants;
 mod split;
 mod split_hardening;
 mod sqlite;
+mod v9_late_start;

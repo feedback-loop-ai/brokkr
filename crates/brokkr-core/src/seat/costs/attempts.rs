@@ -223,7 +223,7 @@ impl UsageTree {
         }
         while pos > 1 {
             pos >>= 1;
-            self.nodes[pos] = self.nodes[pos << 1].combine(&self.nodes[(pos << 1) | 1]);
+            self.nodes[pos] = self.nodes[pos << 1].combine(&self.nodes[(pos << 1) + 1]);
             #[cfg(test)]
             {
                 self.node_updates += 1;
@@ -234,10 +234,10 @@ impl UsageTree {
     fn grow(&mut self, min_len: usize) {
         let new_cap = min_len.next_power_of_two();
         let mut next = vec![BucketUsage::default(); new_cap * 2];
-        if self.cap > 0 {
+        if self.cap != 0 {
             next[new_cap..new_cap + self.cap].clone_from_slice(&self.nodes[self.cap..self.cap * 2]);
             for pos in (1..new_cap).rev() {
-                next[pos] = next[pos << 1].combine(&next[(pos << 1) | 1]);
+                next[pos] = next[pos << 1].combine(&next[(pos << 1) + 1]);
                 #[cfg(test)]
                 {
                     self.node_updates += 1;
@@ -542,3 +542,6 @@ impl AttemptState {
         self.bucket_summary_merges
     }
 }
+
+#[cfg(test)]
+mod tests;
