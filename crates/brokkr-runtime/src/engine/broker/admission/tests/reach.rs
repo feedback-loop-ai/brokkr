@@ -35,7 +35,13 @@ fn admitted(engine: &mut Engine, coordination: Coordination<'_>) -> bool {
     let seat = engine.bundle.seats["work"].clone();
     let (body, _) = seat.body.selected(None).unwrap();
     let ids = ["effect", "attempt", "work"];
-    let admitted = engine.admit_in(coordination, ids, body, &Selection::new(), unhurried());
+    let admitted = engine.admit_in(
+        coordination,
+        ids,
+        (body, false),
+        &Selection::new(),
+        unhurried(),
+    );
     admitted.unwrap()
 }
 

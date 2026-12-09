@@ -62,6 +62,42 @@ impl<'a> PanelAt<'a> {
 }
 
 impl Engine {
+    fn check_panel_gate_private_head(
+        &mut self,
+        effect_id: &str,
+        attempt_id: &str,
+        reports: &[(String, AttemptReport)],
+    ) -> Result<bool, EngineError> {
+        let all_settled = reports
+            .iter()
+            .all(|(_, r)| matches!(r.cleanup, brokkr_protocol::Cleanup::Settled));
+        if !all_settled || self.private_git.is_none() || !self.spans.is_effect_armed() {
+            return Ok(false);
+        }
+        if self
+            .finish_gate_head_check(
+                super::heads::Span::Effect,
+                effect_id,
+                Some(attempt_id.to_string()),
+            )?
+            .is_some()
+        {
+            let _ = self.private_git.take();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn promote_panel_private_git(
+        &mut self,
+        reports: &[(String, AttemptReport)],
+    ) -> Option<Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>> {
+        let settled = reports
+            .iter()
+            .all(|(_, r)| matches!(r.cleanup, brokkr_protocol::Cleanup::Settled));
+        super::private_git::promote_after_run(self.private_git.take(), settled).err()
+    }
+
     /// Run a parallel panel INSIDE one effect (decision 0002): members
     /// execute concurrently, join as a barrier in declared order, each
     /// member's outcome is journaled as checkpoint evidence, and the
@@ -102,6 +138,12 @@ impl Engine {
             self.run_panel(effect_id, attempt_id, &runs, bound.remaining, "")?;
         self.usage.panel(attempt_id, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, "")?;
+        if self.check_panel_gate_private_head(effect_id, attempt_id, &reports)? {
+            return Ok(());
+        }
+        let promotion_issue = self
+            .promote_panel_private_git(&reports)
+            .map(|kept| kept.to_string());
         span.close_under(&self.repo, self.hands_boundary());
         let record = PanelRecord {
             span,
@@ -127,44 +169,76 @@ impl Engine {
         let members = (reports, stamped);
         let mut outcome = outcome_under(&join, carry, members, &record.span, attempt_id)?;
         name(&mut outcome);
-        match outcome.outcome() {
-            AttemptOutcome::Indeterminate { reason } => {
+        let ctx = PanelFailure {
+            effect_id,
+            attempt_id,
+            error: String::new(),
+            unproven,
+            beyond_reach,
+            all_start_failed,
+            start_failures,
+            record: &record,
+            events: &events,
+            refused: &refused,
+            selection,
+        };
+        self.conclude_panel_outcome(
+            outcome.outcome(),
+            promotion_issue,
+            transport_limit_exceeded,
+            ctx,
+        )
+    }
+
+    fn conclude_panel_outcome(
+        &mut self,
+        outcome: AttemptOutcome,
+        promotion_issue: Option<String>,
+        transport_limit_exceeded: bool,
+        mut ctx: PanelFailure<'_>,
+    ) -> Result<(), EngineError> {
+        match outcome {
+            AttemptOutcome::Indeterminate { mut reason } => {
+                if let Some(issue) = promotion_issue {
+                    reason = format!("{reason}; {issue}");
+                }
                 let basis = super::effect_replay::indeterminate_replay_basis(
-                    &unproven,
+                    &ctx.unproven,
                     transport_limit_exceeded,
                 );
                 let mut payload = json!(Indeterminate {
-                    effect_id,
-                    attempt_id,
+                    effect_id: ctx.effect_id,
+                    attempt_id: ctx.attempt_id,
                     reason,
-                    unproven
+                    unproven: ctx.unproven,
                 });
                 super::effect_replay::attach_replay_basis(&mut payload, &basis);
-                record.stamp(&mut payload);
-                let terminal =
-                    self.panel_rate_limit_terminal(&events, effect_id, payload, &refused, false);
+                ctx.record.stamp(&mut payload);
+                let terminal = self.panel_rate_limit_terminal(
+                    ctx.events,
+                    ctx.effect_id,
+                    payload,
+                    ctx.refused,
+                    false,
+                );
                 self.append(
                     EventType::EffectIndeterminate,
                     terminal.payload,
-                    Some(attempt_id.to_string()),
+                    Some(ctx.attempt_id.to_string()),
                 )?;
             }
-            AttemptOutcome::Failed { error } => {
-                self.conclude_panel_failed(PanelFailure {
-                    effect_id,
-                    attempt_id,
-                    error,
-                    unproven,
-                    beyond_reach,
-                    all_start_failed,
-                    start_failures,
-                    record: &record,
-                    events: &events,
-                    refused: &refused,
-                    selection,
-                })?;
+            AttemptOutcome::Failed { mut error } => {
+                if let Some(issue) = promotion_issue {
+                    error = format!("{error}; {issue}");
+                }
+                ctx.error = error;
+                self.conclude_panel_failed(ctx)?;
             }
             AttemptOutcome::Succeeded { result } => {
+                if let Some(error) = promotion_issue {
+                    ctx.error = error;
+                    return self.conclude_panel_failed(ctx);
+                }
                 // The aggregate is the engine's own record — `result`,
                 // `inputs`, `notes`, the members' stamped `findings` and
                 // nothing else, with every member's evidence under
@@ -173,11 +247,12 @@ impl Engine {
                 // refuse here. A refusal would be an engine defect, and
                 // it propagates as one, like any other storage error;
                 // it is not dressed as a member's failure.
-                let payload = super::payloads::effect_succeeded(effect_id, attempt_id, &result);
+                let payload =
+                    super::payloads::effect_succeeded(ctx.effect_id, ctx.attempt_id, &result);
                 self.append(
                     EventType::EffectSucceeded,
                     payload,
-                    Some(attempt_id.to_string()),
+                    Some(ctx.attempt_id.to_string()),
                 )?;
             }
         }

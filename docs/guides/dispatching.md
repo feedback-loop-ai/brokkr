@@ -246,3 +246,38 @@ you.
   linked with no `spawn` row.
 
 `brokkr queue list` is where you read each entry's verdict.
+
+## Boxed seats in linked worktrees
+
+Under `boundary: namespace`, a seat running in a linked `git worktree`
+(including every worktree the dispatcher creates under decision 0138)
+receives a private Git common directory rather than a writable mount of the
+shared `.git` directory:
+
+- **Branch `HEAD` and ref isolation.** Only this worktree's own checked-out
+  branch ref and this run's `refs/forge/<run_id>` /
+  `refs/forge/keep/<run_id>/*` anchors are staged into the private store.
+  Sibling branches, sibling worktree metadata, the default branch (unless it
+  is this worktree's own branch), remote-tracking refs, tags, and
+  `info/refs` are absent inside the box, and `<git_dir>/HEAD` is mounted
+  read-only (so `git commit` works normally, while branch-switching or
+  rebasing `HEAD` inside the box fails closed). Read-only gate seats may run
+  on a detached `HEAD`; work seats require an owned branch.
+- **Promotion and index behavior.** When a settled work attempt ends, new
+  commits on the worktree's branch and any modified run anchors are fetched
+  with `fetch.fsckObjects=true`. Before the ref transaction commits,
+  worktree branch ownership is re-verified and the host index is pre-merged
+  into a temporary index via `git read-tree -i -m`, preserving unrelated
+  host-staged entries and aborting before moving any host ref if host-staged
+  changes conflict with a committed path. All changed refs then move in one
+  atomic `--no-deref` compare-and-swap transaction (using `create` for
+  absent refs) and the prepared index atomically replaces the host index.
+  Uncommitted `git add` staging lives only in the seat's private index and
+  is discarded with the private store at attempt end. If promotion is
+  refused (for example because the host moved the branch concurrently or a
+  staging conflict occurred), the private store is kept on disk and its path
+  is named in the attempt error so no commits are lost.
+- **Stashes, tags, and other refs.** Writes to `refs/stash`, tags, or
+  auxiliary branches stay inside the seat's private store and are discarded
+  when the attempt ends; commit work to the worktree's checked-out branch
+  so it promotes back to the shared repository.

@@ -25,7 +25,7 @@ pub use container::{
     CONTAINER_SERVE, HARNESS_HOME_ENV_NAMES, NETWORK_ISOLATED_OPTION, PROXY_ENV_NAMES,
     SCRATCH_ROOT_OPTION,
 };
-pub use sealed::{Git, Sealed, Source, Store};
+pub use sealed::{Git, PrivateCommon, Sealed, Source, Store};
 pub use serve_args::{
     serve_args, serve_args_encoded, serve_args_encoded_with, serve_args_with,
     REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,

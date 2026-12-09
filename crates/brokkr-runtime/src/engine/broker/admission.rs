@@ -90,6 +90,10 @@ pub enum Unadmitted {
     /// The artifact root cannot be made or observed: U8a's own refusal.
     #[error(transparent)]
     Unrooted(#[from] Unrooted),
+    /// A linked worktree's private Git common directory could not be
+    /// validated or staged (decision 0138 ruling 7).
+    #[error("dispatch refused: {0}")]
+    PrivateGit(#[from] crate::engine::private_git::PrivateGitError),
 }
 
 /// What keeps participation from being established (MB3).
@@ -409,13 +413,13 @@ impl Engine {
     pub(in crate::engine) fn admit(
         &mut self,
         ids: [&str; 3],
-        body: ExecutableBody<'_>,
+        target: (ExecutableBody<'_>, bool),
         selection: &Selection,
         (began, bound): (Instant, Duration),
         observed: &Observed,
     ) -> Result<bool, EngineError> {
         let (deadline, spelled, root) = observed_coordination(observed, (began, bound));
-        self.admit_in((spelled, &root), ids, body, selection, deadline)
+        self.admit_in((spelled, &root), ids, target, selection, deadline)
     }
 
     /// [`Engine::admit`] under `coordination`, before `deadline`. A claim
@@ -428,11 +432,11 @@ impl Engine {
         &mut self,
         (home, root): Coordination<'_>,
         [effect, attempt, site]: [&str; 3],
-        body: ExecutableBody<'_>,
+        target: (ExecutableBody<'_>, bool),
         selection: &Selection,
         deadline: Instant,
     ) -> Result<bool, EngineError> {
-        match self.admitted_in((home, root), [attempt, site], body, selection, deadline) {
+        match self.admitted_in((home, root), [attempt, site], target, selection, deadline) {
             Ok(_) => Ok(true),
             Err(refusal) => self.refuse_admission(effect, attempt, refusal),
         }
@@ -455,13 +459,13 @@ impl Engine {
     /// canonical worktree's key, the artifact root as it resolves, made
     /// where the attempt protects it, the journal, and every site of
     /// `body` as a writer.
-    fn claim(
+    fn claim_with_git(
         &self,
         home: &Path,
         [attempt, site]: [&str; 2],
-        body: ExecutableBody<'_>,
+        (body, gate): (ExecutableBody<'_>, bool),
         selection: &Selection,
-    ) -> Result<Claim, Unadmitted> {
+    ) -> Result<(Claim, Option<(hands::GitScope, hands::SeatGitStore)>), Unadmitted> {
         let (workdir, repo) = keyed(&self.workdir())?;
         let spelled = artifact_root(&self.run_local());
         let slots = self.slots(site, selection);
@@ -471,9 +475,24 @@ impl Engine {
         } else {
             Protects::Nothing
         };
-        let (writers, boxes) = self.writers(home, &workdir, site, body);
+        let git = hands::git_facts(&workdir);
+        let private_git = if self.has_boxed_writer(site, body) {
+            let policy = if gate {
+                hands::BranchPolicy::AllowDetached
+            } else {
+                hands::BranchPolicy::RequireBranch
+            };
+            crate::engine::private_git::prepare_for_attempt(&workdir, &git, &self.run_id, policy)?
+        } else {
+            None
+        };
+        let private_common = private_git
+            .as_ref()
+            .map(|(_, store)| store.private_common());
+        let (writers, boxes) =
+            self.writers_with_private(home, &workdir, site, body, &git, private_common.as_ref());
         let cleanup = Witnessed::Settling;
-        Ok(Claim {
+        let claim = Claim {
             repo,
             run: self.run_id.clone(),
             attempt: attempt.to_string(),
@@ -489,7 +508,17 @@ impl Engine {
                 drivers: Vec::new(),
             },
             authored: Authored { boxes },
-        })
+        };
+        Ok((claim, private_git))
+    }
+
+    fn has_boxed_writer(&self, site: &str, body: ExecutableBody<'_>) -> bool {
+        if built_boundary(self.boundary) != Ok(BuiltBoundary::Namespace) {
+            return false;
+        }
+        invocation_sites(body)
+            .into_iter()
+            .any(|(at, _)| self.runtime_hands(&site_label(site, &at)).is_some())
     }
 
     /// Every site of `body` as a writer: boxed to its hands' writable reach
@@ -498,6 +527,7 @@ impl Engine {
     /// a step is composed from its site's own hands, which the ship phase's
     /// journal bind widens here, so those are sealed beside them too: every
     /// box the attempt composes is built from a reach sealed here (U8a2c).
+    #[cfg(test)]
     pub(in crate::engine) fn writers(
         &self,
         home: &Path,
@@ -505,7 +535,20 @@ impl Engine {
         site: &str,
         body: ExecutableBody<'_>,
     ) -> (Vec<Writer>, Vec<(HandsSpec, Reach)>) {
-        let (git, store) = (hands::git_facts(workdir), || self.kept_store().sealed());
+        let git = hands::git_facts(workdir);
+        self.writers_with_private(home, workdir, site, body, &git, None)
+    }
+
+    fn writers_with_private(
+        &self,
+        home: &Path,
+        workdir: &Path,
+        site: &str,
+        body: ExecutableBody<'_>,
+        git: &hands::GitFacts,
+        private: Option<&hands::PrivateCommon>,
+    ) -> (Vec<Writer>, Vec<(HandsSpec, Reach)>) {
+        let store = || self.kept_store().sealed();
         let boxed = matches!(
             built_boundary(self.boundary),
             Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)
@@ -513,8 +556,9 @@ impl Engine {
         let (mut writers, mut boxes) = (Vec::new(), Vec::new());
         // #1091 ar14, W3: every box's reach seals the run state's key.
         let key = hands::StateKey::of(&self.run_local());
-        let sealed =
-            |spec: &HandsSpec| boxed_reach(spec, home, workdir, &git, store()).for_run_state(&key);
+        let sealed = |spec: &HandsSpec| {
+            boxed_reach_with_private(spec, home, workdir, git, store(), private).for_run_state(&key)
+        };
         for (at, _) in invocation_sites(body) {
             let label = site_label(site, &at);
             let reach = match self.runtime_hands(&label).filter(|_| boxed) {
@@ -541,6 +585,7 @@ impl Engine {
 /// among them. Hands binds the Git common directory apart, read-write, only
 /// outside the worktree, where it is a writable root of its own; inside, it
 /// is the worktree's own, neither a source nor a writable root here.
+#[cfg(test)]
 pub(super) fn boxed_reach(
     spec: &HandsSpec,
     home: &Path,
@@ -548,14 +593,38 @@ pub(super) fn boxed_reach(
     git: &hands::GitFacts,
     store: (&Path, &Path),
 ) -> Reach {
+    boxed_reach_with_private(spec, home, workdir, git, store, None)
+}
+
+pub(super) fn boxed_reach_with_private(
+    spec: &HandsSpec,
+    home: &Path,
+    workdir: &Path,
+    git: &hands::GitFacts,
+    store: (&Path, &Path),
+    private: Option<&hands::PrivateCommon>,
+) -> Reach {
     let mut reach = super::reach(spec, home, workdir, git);
-    let (inner, apart): (Vec<_>, Vec<_>) =
-        (git.common_dir.iter().cloned()).partition(|common| common.starts_with(workdir));
-    if let Some(common) = inner.into_iter().map(super::resolved).next() {
-        let own = |(index, root): &(usize, &PathBuf)| (*index == 0) | (**root != common);
-        let kept = reach.writable.iter().enumerate().filter(own);
-        reach.writable = kept.map(|(_, root)| root.clone()).collect();
-    }
+    let mut sealed = hands::seal(spec, home, workdir, git, Some(store));
+    let apart: Vec<PathBuf> = if let Some(private) = private {
+        if let Some(common) = git.common_dir.clone().map(super::resolved) {
+            reach.writable.retain(|root| root != &common);
+            reach.readable.push(common.join("objects"));
+        }
+        let store_path = private.store().path().to_path_buf();
+        reach.writable.push(store_path.clone());
+        sealed = sealed.with_private_common(private.clone());
+        vec![store_path]
+    } else {
+        let (inner, apart): (Vec<_>, Vec<_>) =
+            (git.common_dir.iter().cloned()).partition(|common| common.starts_with(workdir));
+        if let Some(common) = inner.into_iter().map(super::resolved).next() {
+            let own = |(index, root): &(usize, &PathBuf)| (*index == 0) | (**root != common);
+            let kept = reach.writable.iter().enumerate().filter(own);
+            reach.writable = kept.map(|(_, root)| root.clone()).collect();
+        }
+        apart
+    };
     let binds = spec
         .binds
         .iter()
@@ -567,7 +636,7 @@ pub(super) fn boxed_reach(
         writable: reach.writable,
         readable: reach.readable,
         sources: sources.collect(),
-        sealed: Box::new(hands::seal(spec, home, workdir, git, Some(store))),
+        sealed: Box::new(sealed),
     }
 }
 
