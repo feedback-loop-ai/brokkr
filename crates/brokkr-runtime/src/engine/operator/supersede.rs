@@ -73,9 +73,41 @@ pub(in crate::engine) fn operator_supersede_racing(
     // One voice for every refusal below, and every one of them comes
     // before the first append: a refused supersede leaves the journal
     // byte for byte as it found it.
-    let refused = EngineError::SupersedeRefused;
     let events = store.load(run_id)?;
     let (state, head) = decided(store, run_id, &events)?;
+    let payload = prepare_supersede(run_id, &events, &state, ask, |by_run| {
+        by_journal.load(by_run)
+    })?;
+    between(store);
+    // A head that moved comes back in the store's own words — `head
+    // moved: expected seq N, found seq M` — rather than paraphrased
+    // into a refusal of this verb's own. Nothing was written either
+    // way, and the operator reads the journal again and asks again.
+    let cause = &head.event_id;
+    let written = fenced_append(
+        store,
+        run_id,
+        &head,
+        cause,
+        EventType::OperatorCommanded,
+        payload,
+        None,
+    )?;
+    // The annotation must read back, and reading back must change
+    // nothing (ruling 3). Same proof the fenced command path takes.
+    read_back(store, run_id)?;
+    Ok(written)
+}
+
+/// Shared `supersede` validation and payload builder (decision 0071 R5).
+pub(super) fn prepare_supersede(
+    run_id: &str,
+    events: &[EventEnvelope],
+    state: &brokkr_core::fold::RunState,
+    ask: &Supersede<'_>,
+    load_cited: impl FnOnce(&str) -> Result<Vec<EventEnvelope>, brokkr_store::StoreError>,
+) -> Result<serde_json::Value, EngineError> {
+    let refused = EngineError::SupersedeRefused;
     if !matches!(state.run.status(), Status::Completed | Status::Stopped) {
         return Err(refused(format!(
             "run '{run_id}' is {}, not completed or stopped; on a run that is still \
@@ -113,8 +145,7 @@ pub(in crate::engine) fn operator_supersede_racing(
         Some(realm) => format!("realm '{realm}'"),
         None => "the workspace journal".to_string(),
     };
-    let cited = by_journal
-        .load(ask.by_run)
+    let cited = load_cited(ask.by_run)
         .map_err(|error| refused(format!("run '{}' in {realm}: {error}", ask.by_run)))?;
     if !cited
         .iter()
@@ -127,8 +158,8 @@ pub(in crate::engine) fn operator_supersede_racing(
         )));
     }
     let command_id = Uuid::new_v4().to_string();
-    let payload =
-        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+    Ok(crate::engine::payloads::into_value(
+        &crate::engine::payloads::OperatorCommandedPayload {
             command_id: &command_id,
             command: SUPERSEDE,
             operator: ask.operator,
@@ -141,24 +172,6 @@ pub(in crate::engine) fn operator_supersede_racing(
                 },
                 reason: ask.reason,
             },
-        });
-    between(store);
-    // A head that moved comes back in the store's own words — `head
-    // moved: expected seq N, found seq M` — rather than paraphrased
-    // into a refusal of this verb's own. Nothing was written either
-    // way, and the operator reads the journal again and asks again.
-    let cause = &head.event_id;
-    let written = fenced_append(
-        store,
-        run_id,
-        &head,
-        cause,
-        EventType::OperatorCommanded,
-        payload,
-        None,
-    )?;
-    // The annotation must read back, and reading back must change
-    // nothing (ruling 3). Same proof the fenced command path takes.
-    read_back(store, run_id)?;
-    Ok(written)
+        },
+    ))
 }

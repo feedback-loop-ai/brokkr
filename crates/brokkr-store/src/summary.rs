@@ -483,7 +483,7 @@ impl Store {
     /// carried, so an append clones no earlier checkpoint (decision 0089
     /// ruling 9); the event it seals is read again.
     pub fn carry(&mut self, account: Account) {
-        self.carried = Some(Carried {
+        *self.carried.get_mut() = Some(Carried {
             account: account.carried(),
             listed: None,
         });
@@ -496,6 +496,7 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn carried_checkpoints(&self) -> Option<usize> {
         self.carried
+            .borrow()
             .as_ref()
             .map(|carried| carried.account.checkpoint_rows().len())
     }
@@ -506,8 +507,8 @@ impl Store {
     pub(crate) fn settle(&mut self, (run_id, landed): (&str, usize), settled: Settled) {
         match settled {
             Settled::Kept => {}
-            Settled::Lost => self.carried = None,
-            Settled::Carried(carried) => self.carried = Some(*carried),
+            Settled::Lost => *self.carried.get_mut() = None,
+            Settled::Carried(carried) => *self.carried.get_mut() = Some(*carried),
         }
         #[cfg(any(test, feature = "test-support"))]
         self.binding.appended(run_id, landed);

@@ -43,12 +43,18 @@ pub(crate) mod storage;
 
 pub use beside::Seen;
 use beside::{beside_once, Beside};
+pub(crate) use beside::{latch_conn, repin_conn};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
+pub(crate) use cooldown::hold::{
+    append_clear_fenced_conn, end_probe_coordination, end_probe_journal, hold_probe_coordination,
+    hold_probe_journal, settle_probe_holds_conn, PendingSync,
+};
 use cooldown::in_force;
 pub(crate) use cooldown::{
     active_in_force as cooldowns_in_force_coordination,
-    active_in_force_coordination_tx as cooldowns_in_force_conn, insert as insert_cooldowns,
-    insert_idempotent as insert_cooldowns_idempotent, time_of as cooldown_time_of,
+    active_in_force_coordination_tx as cooldowns_in_force_conn, append_round_coordination_conn,
+    cooldown_held_rounds_conn, cooldown_rounds_conn, insert as insert_cooldowns,
+    insert_idempotent_counted as insert_cooldowns_idempotent_counted, time_of as cooldown_time_of,
     until_second as cooldown_until_second,
 };
 pub use cooldown::{
@@ -59,11 +65,21 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub(crate) use holder::{hold_conn, holder_now};
+pub(crate) use lift::{
+    effect_lifts_coordination, effect_lifts_journal, grant_lifts_conn, is_lift_handled_conn,
+    lift_high_water_conn, mark_lift_handled_conn,
+};
 pub use lift::{
     AnsweredLift, EffectLifts, LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart,
     ProbeStartId, StartedProbe,
 };
-pub(crate) use port_claim::{claim_next_at_coordination, claim_next_at_journal};
+pub(crate) use port_claim::{
+    advance_linked_port_claim, claim_lease_stands_conn, claim_next_at_coordination,
+    claim_next_at_journal, entry_claim_generation_conn, entry_claim_lease_conn, entry_spawned_conn,
+    fail_port_claim, link_port_claim_mode, reclaim_port_claim, reconcile_reclaim_port_claim,
+    LinkedStep,
+};
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
     NotNullColumn, ProbePairMismatch, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
@@ -171,6 +187,13 @@ impl QueueEntry {
             added_at,
             latch: None,
         }
+    }
+
+    /// Record the standing pin sequence number read by an external storage port
+    /// backend so [`Self::seen`] fences latches and re-pins against concurrent
+    /// re-pins.
+    pub fn set_pin(&mut self, pin: Option<i64>) {
+        self.pin = pin;
     }
 
     /// The pin and the latch read here, which a latch or a re-pin of this
@@ -553,6 +576,10 @@ pub(crate) fn list_in_tx(
 
 /// One entry under one read snapshot, its place read in the same state as
 /// its row, `between` run inside it as [`entries`] says.
+pub(crate) fn entry_in_conn(conn: &Connection, entry: EntryId) -> Result<QueueEntry, StoreError> {
+    entry_once(conn, entry, &mut || {})
+}
+
 fn entry_once(
     conn: &Connection,
     entry: EntryId,

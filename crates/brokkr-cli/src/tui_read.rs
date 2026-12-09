@@ -686,5 +686,65 @@ pub fn tui_transcript_for_test(
     refreshed.and_then(|frame| frame.transcript)
 }
 
+/// Read-only refresh source for a decoupled storage-port run view (`fs:<dir>`
+/// or `postgres://`, `#1455` Slice 2B).
+pub(crate) fn tui_source_port(
+    target: crate::store_target::journal::PortTarget,
+    run_id: String,
+) -> impl FnMut(tui::Ask) -> Result<tui::Refreshed> + Send + 'static {
+    let mut last_head: Option<(u64, String)> = None;
+    move |ask| {
+        let now = crate::now_rfc3339();
+        let (journal, _) = crate::store_target::journal::open_port_journal(&target)?;
+        let current = journal.head(&run_id).ok();
+        if !ask.force && current.is_some() && current == last_head {
+            return Ok(None);
+        }
+        last_head = current;
+        let events = journal.load_verified(&run_id)?;
+        let state = brokkr_core::fold::fold(&events).ok();
+        let view = brokkr_view::run_view(&events, state.as_ref());
+        let feature = events
+            .first()
+            .and_then(|e| e.payload.get("feature").and_then(serde_json::Value::as_str))
+            .unwrap_or("");
+        let created_at = events.first().map(|e| e.recorded_at.as_str()).unwrap_or("");
+        let residuals = brokkr_view::residual_findings_at(&run_id, &events, state.as_ref());
+        let closing = state
+            .as_ref()
+            .and_then(|s| brokkr_core::ending::closing(&events, s));
+        let waits = brokkr_view::WaitFact::applied(&events, state.as_ref());
+        let park_cause = brokkr_core::CauseRead::latest(&events).map(Box::new);
+        let crew = brokkr_core::crew::CrewLabel::of_events(&events);
+        let entry = brokkr_view::RunEntry {
+            park_cause,
+            crew: crew.as_deref().map(brokkr_core::crew::CrewLabel::as_str),
+            run_id: &run_id,
+            feature,
+            created_at,
+            last_recorded_at: events.last().map(|e| e.recorded_at.as_str()),
+            state: state.as_ref(),
+            detail: None,
+            residuals: &residuals,
+            closing,
+            waits,
+        };
+        let row = brokkr_view::run_row(&entry, &[]);
+        Ok(Some(tui::Views {
+            now,
+            runs: RunsView::of(vec![row]),
+            run: Some(view),
+            transcript: None,
+            note: None,
+            unread: Default::default(),
+            window: ask.window,
+            ahead: None,
+            more: false,
+            start: 0,
+            end: None,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod read_tests;

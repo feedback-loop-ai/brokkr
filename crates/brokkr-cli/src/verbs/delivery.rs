@@ -6,6 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::store_target::journal::{
+    open_port_journal, resolve_run_backend, resolve_run_in_journal, RunBackend,
+};
 use anyhow::Result;
 use brokkr_core::fold::OperatorCommand;
 use brokkr_runtime::launch::{self, LaunchRequest, NewRun, RunMap};
@@ -25,9 +28,20 @@ use crate::{drive_to_end, finish, open_journal, recipes, selector, supersede, Ac
 
 /// `brokkr run`: start a new run and drive it until it parks or finishes,
 /// beside its run view on a terminal (#508).
-pub(crate) fn run(workspace: &Path, args: RunArgs, viewer: &Viewer) -> Result<ExitCode> {
+pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Result<ExitCode> {
     if args.launch.dispatch.is_some() && args.entry.enter.is_some() {
         return Err(launch::LaunchError::EntryWithDispatch.into());
+    }
+    let backend = resolve_run_backend(
+        args.store.as_deref(),
+        args.launch.db.clone(),
+        args.launch.realms.is_some(),
+    )?;
+    if let RunBackend::Port(target) = backend {
+        return run_in_port(workspace, args, &target, viewer);
+    }
+    if let RunBackend::Sqlite(Some(db)) = backend {
+        args.launch.db = Some(db);
     }
     let (request, mut new) = new_run(workspace, args.launch)?;
     if let Some(phase) = args.entry.enter {
@@ -44,7 +58,12 @@ pub(crate) fn run(workspace: &Path, args: RunArgs, viewer: &Viewer) -> Result<Ex
         new.entry = Some(launch::EntryRequest { phase, continues });
     }
     let journal = request.journal.clone();
-    let mut engine = launch::start(request, new, &mut |note| eprintln!("{note}"))?;
+    let mut engine = launch::start(request, new, &mut print_note)?;
+    announce_started(&engine);
+    run_view::drive(&mut engine, &journal, args.no_view, viewer)
+}
+
+fn announce_started(engine: &Engine) {
     eprintln!("run started: {}", engine.run_id);
     if let Some(entry) = engine.entry() {
         eprintln!(
@@ -52,7 +71,29 @@ pub(crate) fn run(workspace: &Path, args: RunArgs, viewer: &Viewer) -> Result<Ex
             crate::render::Safe::new(&brokkr_view::entry_sentence(entry)).as_str()
         );
     }
-    run_view::drive(&mut engine, &journal, args.no_view, viewer)
+}
+
+fn run_in_port(
+    workspace: &Path,
+    args: RunArgs,
+    target: &crate::store_target::journal::PortTarget,
+    viewer: &Viewer,
+) -> Result<ExitCode> {
+    let (request, mut new) = new_run(workspace, args.launch)?;
+    let (port_journal, local_path) = open_port_journal(target)?;
+    if let Some(phase) = args.entry.enter {
+        let continues = args
+            .entry
+            .continues
+            .iter()
+            .map(|sel| resolve_run_in_journal(&port_journal, sel))
+            .collect::<Result<Vec<_>>>()?;
+        new.entry = Some(launch::EntryRequest { phase, continues });
+    }
+    let mut engine =
+        launch::start_in_journal(request, new, port_journal, local_path, &mut print_note)?;
+    announce_started(&engine);
+    run_view::drive_port(&mut engine, target, args.no_view, viewer)
 }
 
 /// The launch `brokkr run`'s arguments ask for; `brokkr queue add` queues
@@ -93,6 +134,11 @@ pub(super) fn parse_crew(
         request.crew = Some(brokkr_runtime::bundle::CrewSource::Path(layout.typed(path)));
     }
     Ok(Some(request))
+}
+
+/// Print a launch advisory notice to stderr.
+pub(crate) fn print_note(note: &str) {
+    eprintln!("{note}");
 }
 
 /// Who an operator command is recorded as issued by.
@@ -170,7 +216,26 @@ fn resolved(
 
 /// `brokkr resume`: continue a run under its exact pinned bundle, beside
 /// its run view on a terminal (#508).
-pub(crate) fn resume(workspace: &Path, args: ResumeArgs, viewer: &Viewer) -> Result<ExitCode> {
+pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) -> Result<ExitCode> {
+    let backend = resolve_run_backend(
+        args.store.as_deref(),
+        args.journal.db.clone(),
+        args.journal.realms.is_some(),
+    )?;
+    if let RunBackend::Port(target) = backend {
+        let layout = Layout::discover(workspace)?;
+        let (port_journal, local_path) = open_port_journal(&target)?;
+        let run = resolve_run_in_journal(&port_journal, &args.run)?;
+        let placeholder = local_path
+            .clone()
+            .unwrap_or_else(|| workspace.join(".forge/forge.db"));
+        let req = request(&layout, args.delivery, (placeholder, false), args.repo)?;
+        let mut engine = launch::resume_in_journal(req, &run, port_journal, local_path)?;
+        return run_view::drive_port(&mut engine, &target, args.no_view, viewer);
+    }
+    if let RunBackend::Sqlite(Some(db)) = backend {
+        args.journal.db = Some(db);
+    }
     let escape = args.journal.db.is_some();
     let journal = args.journal.journal(workspace)?;
     let named = (journal.clone(), escape);
@@ -211,18 +276,30 @@ pub(crate) fn conclude(
         by_run,
         by_realm,
         by_ref,
-        journal,
+        mut journal,
+        store,
     }: ConcludeArgs,
 ) -> Result<ExitCode> {
     let by = (by_run, by_realm, by_ref);
     let cause = typed_cause(Verb::Conclude, cause.as_deref(), &by)?;
-    let (mut store, cited, run) = closing(workspace, journal, cause.by_realm, &run)?;
+    let backend = resolve_run_backend(
+        store.as_deref(),
+        journal.db.clone(),
+        journal.realms.is_some(),
+    )?;
     let operator = operator_name();
     let named = Named {
         cause,
         reason: &reason,
         operator: &operator,
     };
+    if let RunBackend::Port(target) = backend {
+        return ports::conclude(workspace, &target, &journal, &run, &named);
+    }
+    if let RunBackend::Sqlite(Some(db)) = backend {
+        journal.db = Some(db);
+    }
+    let (mut store, cited, run) = closing(workspace, journal, cause.by_realm, &run)?;
     let state = conclude_run(&mut store, &cited, &run, &named)?;
     let events = store.load(&run)?;
     Ok(finish(&state, &events))
@@ -269,7 +346,28 @@ fn closing(
 
 /// `brokkr runs operator`: record `retry`, `stop` or `supersede`, or
 /// acknowledge a quarantined run (#511).
-pub(crate) fn operator(
+pub(crate) fn operator(workspace: &Path, mut args: OperatorArgs) -> Result<ExitCode> {
+    member_retry::validate(&args.command, &args.member)?;
+    super::approval::validate(&args.command, &args.approval)?;
+    // Resolve `--store` / `BROKKR_STORE_URL` FIRST so every operator verb
+    // honours the selected backend and never falls through to workspace SQLite.
+    let resolved = resolve_run_backend(
+        args.store.as_deref(),
+        args.journal.db.clone(),
+        args.journal.realms.is_some(),
+    );
+    let port_target = match resolved? {
+        RunBackend::Port(target) => Some(target),
+        RunBackend::Sqlite(Some(db)) => {
+            args.journal.db = Some(db);
+            None
+        }
+        RunBackend::Sqlite(None) => None,
+    };
+    dispatch_operator(workspace, args, port_target.as_ref())
+}
+
+fn dispatch_operator(
     workspace: &Path,
     OperatorArgs {
         run,
@@ -283,11 +381,11 @@ pub(crate) fn operator(
         by_ref,
         approval,
         journal,
+        store: _,
         member,
     }: OperatorArgs,
+    port: Option<&crate::store_target::journal::PortTarget>,
 ) -> Result<ExitCode> {
-    member_retry::validate(&command, &member)?;
-    super::approval::validate(&command, &approval)?;
     // Whether any argument that belongs to `supersede` alone
     // was typed. Asked HERE, before the branch below takes
     // those arguments, because on a `retry` or a `stop` one of
@@ -304,49 +402,53 @@ pub(crate) fn operator(
             cause.is_none() && by_ref.is_none(),
             "--cause and --by-ref belong to 'stop' and 'classify'"
         );
-        return supersede(
-            workspace,
-            &run,
-            &reason,
-            &findings,
-            (by_run, by_seq, by_realm),
-            journal.realms,
-            journal.db,
-        );
+        return match port {
+            Some(t) => ports::supersede(
+                workspace,
+                t,
+                &journal,
+                (&run, &reason),
+                &findings,
+                (by_run, by_seq, by_realm),
+            ),
+            None => supersede(
+                workspace,
+                &run,
+                &reason,
+                &findings,
+                (by_run, by_seq, by_realm),
+                journal.realms,
+                journal.db,
+            ),
+        };
     }
-    if command == brokkr_core::fold::REPAIR {
+    if command == brokkr_core::fold::REPAIR || command == brokkr_core::fold::SETTLE {
         anyhow::ensure!(
             !cited && cause.is_none() && by_ref.is_none(),
             "--cause, --by-ref, --findings, --by-run, --by-seq and --by-realm belong to other \
-             verbs; 'repair' takes --run, --reason and the journal"
+             verbs; '{command}' takes --run, --reason and the journal"
         );
-        return repair(workspace, &run, &reason, journal);
-    }
-    if command == brokkr_core::fold::SETTLE {
-        anyhow::ensure!(
-            !cited && cause.is_none() && by_ref.is_none(),
-            "--cause, --by-ref, --findings, --by-run, --by-seq and --by-realm belong to other \
-             verbs; 'settle' takes --run, --reason and the journal"
-        );
-        return settle(workspace, &run, &reason, journal);
+        return dispatch_repair_or_settle(workspace, &command, (&run, &reason), journal, port);
     }
     // The two operator verbs that name how a run ended (decision 0064
     // rulings 4 and 5) take the cause and its citation, and refuse the
     // pair that is supersede's alone.
-    let stopping = command == OperatorCommand::Stop.as_str();
-    if stopping || command == brokkr_core::ending::CLASSIFY {
+    if command == OperatorCommand::Stop.as_str() || command == brokkr_core::ending::CLASSIFY {
         anyhow::ensure!(
             findings.is_empty() && by_seq.is_none(),
             "--findings and --by-seq belong to 'supersede'; '{command}' takes {}",
             member_retry::accepted_arguments(&command)
         );
         let by = (by_run, by_realm, by_ref);
-        if stopping {
-            let cause = typed_cause(Verb::Stop, cause.as_deref(), &by)?;
-            return stop(workspace, &run, &reason, cause, journal);
-        }
-        let cause = typed_cause(Verb::Classify, cause.as_deref(), &by)?;
-        return classify(workspace, &run, &reason, cause, journal);
+        return dispatch_ending(
+            workspace,
+            &command,
+            (&run, &reason),
+            cause,
+            &by,
+            journal,
+            port,
+        );
     }
     anyhow::ensure!(
         !cited,
@@ -360,10 +462,17 @@ pub(crate) fn operator(
         member_retry::accepted_arguments(&command)
     );
     if super::approval::is_approval(&command) {
-        return super::approval::dispatch(&command, workspace, &run, &reason, approval, journal);
+        return dispatch_approval(
+            &command,
+            workspace,
+            (&run, &reason),
+            approval,
+            journal,
+            port,
+        );
     }
     if command == "acknowledge" {
-        return super::acknowledge::acknowledge(workspace, &run, &reason, journal);
+        return dispatch_acknowledge(workspace, (&run, &reason), journal, port);
     }
     let Some(verb) = OperatorCommand::parse(&command).filter(|verb| *verb != OperatorCommand::Lift)
     else {
@@ -372,13 +481,84 @@ pub(crate) fn operator(
              'settle', 'approve', 'reject' or 'acknowledge'"
         );
     };
-    commanded(
-        workspace,
-        (&run, &reason),
-        journal,
-        member,
-        (verb, &command),
-    )
+    match port {
+        Some(t) => ports::command(workspace, t, (&run, &reason), member, (verb, &command)),
+        None => commanded(
+            workspace,
+            (&run, &reason),
+            journal,
+            member,
+            (verb, &command),
+        ),
+    }
+}
+
+fn dispatch_approval(
+    command: &str,
+    workspace: &Path,
+    (run, reason): (&str, &str),
+    approval: crate::cli_args::ApprovalOperatorArgs,
+    journal: JournalArgs,
+    port: Option<&crate::store_target::journal::PortTarget>,
+) -> Result<ExitCode> {
+    match port {
+        Some(t) => ports::unsupported(t, command),
+        None => super::approval::dispatch(command, workspace, run, reason, approval, journal),
+    }
+}
+
+fn dispatch_acknowledge(
+    workspace: &Path,
+    (run, reason): (&str, &str),
+    journal: JournalArgs,
+    port: Option<&crate::store_target::journal::PortTarget>,
+) -> Result<ExitCode> {
+    match port {
+        Some(t) => ports::unsupported(t, "acknowledge"),
+        None => super::acknowledge::acknowledge(workspace, run, reason, journal),
+    }
+}
+
+fn dispatch_repair_or_settle(
+    workspace: &Path,
+    command: &str,
+    (run, reason): (&str, &str),
+    journal: JournalArgs,
+    port: Option<&crate::store_target::journal::PortTarget>,
+) -> Result<ExitCode> {
+    if command == brokkr_core::fold::REPAIR {
+        return match port {
+            Some(t) => ports::repair(t, run, reason),
+            None => repair(workspace, run, reason, journal),
+        };
+    }
+    match port {
+        Some(t) => ports::unsupported(t, command),
+        None => settle(workspace, run, reason, journal),
+    }
+}
+
+fn dispatch_ending(
+    workspace: &Path,
+    command: &str,
+    (run, reason): (&str, &str),
+    cause: Option<String>,
+    by: &(Option<String>, Option<String>, Option<String>),
+    journal: JournalArgs,
+    port: Option<&crate::store_target::journal::PortTarget>,
+) -> Result<ExitCode> {
+    if command == OperatorCommand::Stop.as_str() {
+        let cause = typed_cause(Verb::Stop, cause.as_deref(), by)?;
+        return match port {
+            Some(t) => ports::stop(workspace, t, &journal, run, reason, cause),
+            None => stop(workspace, run, reason, cause, journal),
+        };
+    }
+    let cause = typed_cause(Verb::Classify, cause.as_deref(), by)?;
+    match port {
+        Some(t) => ports::classify(workspace, t, &journal, run, reason, cause),
+        None => classify(workspace, run, reason, cause, journal),
+    }
 }
 
 /// A plain operator command, `retry` with no member or any other word
@@ -517,9 +697,25 @@ fn stop(
 }
 
 fn disposition(outcome: FencedCommandOutcome, command: &str, run: &str) -> Result<ExitCode> {
+    disposition_with_store(outcome, command, run, None)
+}
+
+fn disposition_with_store(
+    outcome: FencedCommandOutcome,
+    command: &str,
+    run: &str,
+    store_flag: Option<&str>,
+) -> Result<ExitCode> {
     match outcome {
         FencedCommandOutcome::Accepted { .. } => {
-            eprintln!("recorded operator {command}; continue with: brokkr resume --run {run}");
+            match store_flag {
+                Some(flag) => eprintln!(
+                    "recorded operator {command}; continue with: brokkr resume --run {run} --store {flag}"
+                ),
+                None => eprintln!(
+                    "recorded operator {command}; continue with: brokkr resume --run {run}"
+                ),
+            }
             Ok(Exit::Completed.into())
         }
         FencedCommandOutcome::Rejected { reason, .. } => {
@@ -541,6 +737,7 @@ fn disposition(outcome: FencedCommandOutcome, command: &str, run: &str) -> Resul
 mod tests;
 
 mod member_retry;
+mod ports;
 
 /// The writable journal an operator annotation writes to, and the run it
 /// names, resolved: the preamble every annotation verb shares.
@@ -644,7 +841,15 @@ fn recorded(
     // closed and never imply the annotation still applies: a reserved word
     // with no record was never applied, and an annotation an earlier
     // repair already skipped is not newly late, so neither is named.
-    let skipped = brokkr_core::fold::skipped_annotations(&before, &written)?;
+    print_skipped_annotations(&before, &written)?;
+    Ok(Exit::Completed.into())
+}
+
+fn print_skipped_annotations(
+    before: &[brokkr_core::EventEnvelope],
+    written: &brokkr_core::EventEnvelope,
+) -> Result<()> {
+    let skipped = brokkr_core::fold::skipped_annotations(before, written)?;
     if !skipped.is_empty() {
         eprintln!(
             "the late tail also holds lawful annotation(s) this repair makes late; \
@@ -659,5 +864,5 @@ fn recorded(
             );
         }
     }
-    Ok(Exit::Completed.into())
+    Ok(())
 }

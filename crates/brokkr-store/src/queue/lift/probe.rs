@@ -27,7 +27,8 @@ use super::grant::{grant_matches_start, read_grants_by_id, StartTarget};
 use super::{LiftGrant, LiftId};
 use crate::queue::cooldown::Cooldown;
 use crate::queue::judged::{
-    decode_bound_seq, probes_sql, read_i64, read_opt_i64, read_text, read_texts, read_time,
+    decode_bound_seq_bound, probes_sql_bound, read_i64, read_opt_i64, read_text, read_texts,
+    read_time, Backend, BoundBackend,
 };
 use crate::queue::refusal::{QueueRefusal, StartedProbeKey};
 use crate::StoreError;
@@ -249,14 +250,19 @@ pub(super) struct ProbeSummary {
 /// Read `provider_lift_probes` once in `seq` order, validate every cross-row
 /// invariant and once-guard, and return the decoded summary.
 pub(super) fn decode_probes(conn: &Connection) -> Result<ProbeSummary, StoreError> {
-    let mut statement = conn.prepare(probes_sql())?;
+    decode_probes_bound(BoundBackend::journal(conn, Backend::JOURNAL))
+}
+
+pub(super) fn decode_probes_bound(target: BoundBackend<'_>) -> Result<ProbeSummary, StoreError> {
+    let conn = target.conn();
+    let mut statement = conn.prepare(probes_sql_bound(target))?;
     let mut rows = statement.query([])?;
     let mut ledger = ProbeLedger::default();
     let mut bound: Option<i64> = None;
     while let Some(row) = rows.next()? {
         let max_cooldown_seq = match bound {
             Some(seq) => seq,
-            None => *bound.insert(decode_bound_seq(row, 14)?),
+            None => *bound.insert(decode_bound_seq_bound(target, row, 14)?),
         };
         match decode_probe_row(row, max_cooldown_seq)? {
             DecodedProbe::Start(start) => ledger.record_start(conn, start)?,

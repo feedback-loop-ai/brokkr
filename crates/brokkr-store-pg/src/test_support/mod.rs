@@ -13,8 +13,9 @@ use brokkr_store::ports::{
 use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
+pub(crate) mod dispatch_sql;
 pub(crate) mod schema_sql;
-pub(crate) mod store_sql;
+mod store_sql;
 pub(crate) mod wire_frame;
 pub(crate) mod worktree_sql;
 
@@ -84,9 +85,21 @@ pub type CooldownDbRow = (
     Option<i64>,
     i64,
     i64,
+    Option<i64>,
+    Option<i64>,
 );
 pub type EventDbRow = (String, String, String, String, String);
 pub type WorktreeDbRow = (String, String, String, String, String, String);
+pub type LatchDbRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 pub type QueryHook = Arc<dyn Fn(&mut MockDb) + Send + Sync>;
 pub type ProjEventRow = (
     String,
@@ -124,6 +137,7 @@ pub struct MockDb {
     pub run_orders: BTreeMap<String, i64>,
     pub runs: BTreeMap<String, (String, String, String)>,
     pub runs_jsonb: BTreeMap<String, Option<String>>,
+    pub run_claim_leases: BTreeMap<String, String>,
     pub events: BTreeMap<(String, i64), EventDbRow>,
     pub events_jsonb: BTreeMap<(String, i64), Option<String>>,
     pub proj_runs: BTreeMap<String, (String, String, String, i64, String)>,
@@ -141,11 +155,20 @@ pub struct MockDb {
     pub force_checkpoint_extra_rows: Vec<(i64, String)>,
     pub queue_next_id: i64,
     pub queue_entries: BTreeMap<i64, QueueRow>,
+    pub queue_spawned_at: BTreeMap<i64, String>,
     pub queue_waits: BTreeMap<(i64, i64), String>,
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
     pub worktrees: BTreeMap<(String, String), WorktreeDbRow>,
     pub error_constraint: Option<String>,
+    pub dispatch_next_gen: i64,
+    pub dispatch_holders: BTreeMap<i64, (i32, String)>,
+    pub queue_refusal_next_seq: i64,
+    pub queue_refusals: BTreeMap<i64, (i64, String, String)>,
+    pub queue_latch_next_seq: i64,
+    pub queue_latches: BTreeMap<i64, LatchDbRow>,
+    pub queue_repin_next_seq: i64,
+    pub queue_repins: BTreeMap<i64, (i64, String, String, String, String)>,
     pub locked_queue_ids: BTreeSet<i64>,
     pub queries: Vec<String>,
     pub force_next_error: Option<(String, String)>,
@@ -162,6 +185,7 @@ pub struct MockDb {
 #[derive(Default)]
 struct LockTable {
     held: BTreeMap<i64, (u64, usize)>,
+    session_held: BTreeMap<i64, (u64, usize)>,
     waiters: BTreeMap<i64, usize>,
 }
 
@@ -323,10 +347,49 @@ fn acquire_advisory_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key:
         .or_insert((conn_id, 1));
 }
 
+fn try_acquire_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) -> bool {
+    let (lock, _) = locks;
+    let mut table = lock.lock().unwrap();
+    if matches!(table.session_held.get(&key), Some(&(o, _)) if o != conn_id) {
+        return false;
+    }
+    table
+        .session_held
+        .entry(key)
+        .and_modify(|(_, count)| *count += 1)
+        .or_insert((conn_id, 1));
+    true
+}
+
+fn release_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) -> bool {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    let unlocked = match table.session_held.get_mut(&key) {
+        Some((owner, count)) if *owner == conn_id => {
+            *count -= 1;
+            if *count == 0 {
+                table.session_held.remove(&key);
+            }
+            true
+        }
+        _ => false,
+    };
+    cvar.notify_all();
+    unlocked
+}
+
 fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
+    cvar.notify_all();
+}
+
+fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    table.held.retain(|_, (owner, _)| *owner != conn_id);
+    table.session_held.retain(|_, (owner, _)| *owner != conn_id);
     cvar.notify_all();
 }
 
@@ -400,8 +463,8 @@ fn serve_conn(
         let mut locked = db.lock().unwrap();
         rollback_mock_tx(&mut locked, &mut tx);
         drop(locked);
-        release_conn_locks(&locks, conn_id);
     }
+    release_all_conn_locks(&locks, conn_id);
 }
 
 fn decode_bind_params(body: &[u8]) -> Vec<Option<String>> {
@@ -553,6 +616,24 @@ fn exec_sql(
         acquire_advisory_lock(locks, conn_id, key);
         return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));
     }
+    if norm == "SELECT pg_try_advisory_lock($1::bigint)" {
+        let key = pi64(params, 0);
+        drop(db);
+        let ok = try_acquire_session_lock(locks, conn_id, key);
+        return Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        ));
+    }
+    if norm == "SELECT pg_advisory_unlock($1::bigint)" {
+        let key = pi64(params, 0);
+        drop(db);
+        let ok = release_session_lock(locks, conn_id, key);
+        return Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        ));
+    }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
@@ -586,6 +667,7 @@ fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {
         "SELECT 1 FROM brokkr_queue_waits LIMIT 1" => !db.queue_waits.is_empty(),
         "SELECT 1 FROM brokkr_provider_cooldowns LIMIT 1" => !db.cooldowns.is_empty(),
         "SELECT 1 FROM brokkr_worktrees LIMIT 1" => !db.worktrees.is_empty(),
+        "SELECT 1 FROM brokkr_queue_latches LIMIT 1" => !db.queue_latches.is_empty(),
         _ => return None,
     };
     let rows = if non_empty {

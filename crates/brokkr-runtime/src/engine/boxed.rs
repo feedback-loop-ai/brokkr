@@ -42,16 +42,18 @@ impl super::Engine {
             .index
             .is_office(phase, crate::phase_name::SHIP)
         {
-            let workdir = std::fs::canonicalize(self.workdir()).unwrap_or_else(|_| self.workdir());
-            let journal =
-                std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
-            if !journal.starts_with(&workdir) {
-                let parent = journal.parent().unwrap_or(&journal);
-                spec.binds.push(brokkr_hands::hands::Bind {
-                    path: parent.to_string_lossy().into_owned(),
-                    mode: brokkr_hands::hands::BindMode::Ro,
-                    mask: Vec::new(),
-                });
+            if let Some(path) = self.store.local_path() {
+                let workdir =
+                    std::fs::canonicalize(self.workdir()).unwrap_or_else(|_| self.workdir());
+                let journal = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                if !journal.starts_with(&workdir) {
+                    let parent = journal.parent().unwrap_or(&journal);
+                    spec.binds.push(brokkr_hands::hands::Bind {
+                        path: parent.to_string_lossy().into_owned(),
+                        mode: brokkr_hands::hands::BindMode::Ro,
+                        mask: Vec::new(),
+                    });
+                }
             }
         }
         Some(spec)

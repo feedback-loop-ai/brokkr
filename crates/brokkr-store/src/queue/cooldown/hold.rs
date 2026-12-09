@@ -14,8 +14,9 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use time::OffsetDateTime;
 
+use super::aggregate_bound;
 use super::{aggregate, time_of, Cooldown, CooldownAggregate, LAST_SECOND};
-use crate::queue::judged::Backend;
+use crate::queue::judged::{Backend, BoundBackend};
 use crate::queue::lift::{answer_probe_in, start_probe_in};
 use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
 use crate::queue::{ProbePairMismatch, QueueRefusal, UnsettledHold, UnwrittenHold};
@@ -241,13 +242,14 @@ fn unsettled(conn: &Connection, run_id: &str, attempts: &[String]) -> Result<(),
 /// row inside `hold_probe`'s `Immediate` transaction (decision 0106 ruling 3,
 /// slice 0106c2): both commit together, or a refusal rolls the hold back.
 fn insert_hold_and_start(
-    tx: &Connection,
+    target: BoundBackend<'_>,
     hold: &ProbeHold<'_>,
     lift: Option<LiftId>,
     now: OffsetDateTime,
     ends: i64,
     unwritten: &impl Fn() -> UnwrittenHold,
 ) -> Result<HeldProbe, StoreError> {
+    let tx = target.conn();
     // The hold's id is the row this INSERT returns, never the
     // connection's last rowid, which an ignored insert leaves at an
     // earlier row's (fix round 0106b1r6, D2).
@@ -282,7 +284,7 @@ fn insert_hold_and_start(
         provider: hold.provider,
         route: hold.route,
     };
-    let started = start_probe_in(tx, &start, now)?;
+    let started = start_probe_in(target, &start, now)?;
     Ok(HeldProbe {
         hold: ProbeHoldId(seq),
         start: started.id,
@@ -399,12 +401,13 @@ fn verify_probe_pair(tx: &Connection, held: HeldProbe) -> Result<(), StoreError>
 /// Verify `held`'s pairing, record its `'answer'` row, and end its hold inside
 /// `answer_probe_hold`'s `Immediate` transaction.
 fn answer_held_in(
-    tx: &Connection,
+    target: BoundBackend<'_>,
     held: HeldProbe,
     now: OffsetDateTime,
 ) -> Result<ProbeAnswerId, StoreError> {
+    let tx = target.conn();
     verify_probe_pair(tx, held)?;
-    let answer = answer_probe_in(tx, held.start, now)?;
+    let answer = answer_probe_in(target, held.start, now)?;
     ended(tx, Some(held.hold), now.unix_timestamp())?;
     Ok(answer)
 }
@@ -467,47 +470,8 @@ impl Store {
         lift: Option<&LiftGrant>,
         now: OffsetDateTime,
     ) -> Result<HeldProbe, StoreError> {
-        let unwritten = || UnwrittenHold {
-            run_id: hold.run_id.to_string(),
-            provider: hold.provider.to_string(),
-            route: hold.route.to_string(),
-        };
-        let Some(ends) = after_second(hold.deadline) else {
-            return Err(QueueRefusal::ProbeHoldUnending(Box::new(unwritten())).into());
-        };
         patiently(op, self.patience, &self.path, || {
-            let tx = self
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if !cool_downs_writable(&tx)? {
-                return Err(QueueRefusal::ProbeHoldUnstorable(Box::new(unwritten())).into());
-            }
-            // The route as every reader judges it, read in this write's own
-            // transaction: an unlifted hold refuses on another standing hold or
-            // an unexpired row (fix round 0106b1r13, H2); a lifted hold
-            // (decision 0106 ruling 3, slice 0106c3a) refuses only on another
-            // standing probe hold and is admitted over ordinary rows at or
-            // below the snapshot its start takes in this same transaction.
-            let at = now.unix_timestamp();
-            let standing = aggregate(
-                &tx,
-                hold.provider,
-                hold.route,
-                at,
-                Stored::V8,
-                Backend::JOURNAL,
-            )?;
-            let contended = match lift {
-                Some(_) => matches!(standing, Some(CooldownAggregate::Held { .. })),
-                None => standing.is_some(),
-            };
-            if contended {
-                return Err(QueueRefusal::ProbeHoldContended(Box::new(unwritten())).into());
-            }
-            let lift_id = lift.map(|grant| grant.id);
-            let held = insert_hold_and_start(&tx, hold, lift_id, now, ends, &unwritten)?;
-            tx.commit()?;
-            Ok(held)
+            hold_probe_journal(&self.conn, hold, lift, now)
         })
     }
 
@@ -544,7 +508,7 @@ impl Store {
             }
             Ok(())
         };
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (landed, settled) = patiently("append", self.patience, &self.path, || {
             chain::append_once((conn, carried), &event, &[], &clear)
         })?;
@@ -569,24 +533,7 @@ impl Store {
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
         patiently("settle_probe_holds", self.patience, &self.path, || {
-            let tx = self
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if cool_downs_writable(&tx)? {
-                for attempt in attempts {
-                    tx.execute(
-                        concat!(
-                            "UPDATE probe_holds SET ended_at = ?3
-                             WHERE run_id = ?1 AND attempt_id = ?2 AND ",
-                            standing_hold!()
-                        ),
-                        params![run_id, attempt, now.unix_timestamp()],
-                    )?;
-                }
-                unsettled(&tx, run_id, attempts)?;
-            }
-            tx.commit()?;
-            Ok(())
+            settle_probe_holds_conn(&self.conn, run_id, attempts, now)
         })
     }
 
@@ -608,7 +555,7 @@ impl Store {
             let tx = self
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let answer = answer_held_in(&tx, held, now)?;
+            let answer = answer_held_in(BoundBackend::journal(&tx, Backend::JOURNAL), held, now)?;
             tx.commit()?;
             Ok(answer)
         })
@@ -634,5 +581,207 @@ impl Store {
             tx.commit()?;
             Ok(())
         })
+    }
+}
+
+fn hold_probe_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target: BoundBackend<'_>,
+    hold: &ProbeHold<'_>,
+    lift: Option<&LiftGrant>,
+    now: OffsetDateTime,
+) -> Result<HeldProbe, StoreError> {
+    let unwritten = || UnwrittenHold {
+        run_id: hold.run_id.to_string(),
+        provider: hold.provider.to_string(),
+        route: hold.route.to_string(),
+    };
+    let Some(ends) = after_second(hold.deadline) else {
+        return Err(QueueRefusal::ProbeHoldUnending(Box::new(unwritten())).into());
+    };
+    if !cool_downs_writable(tx)? {
+        return Err(QueueRefusal::ProbeHoldUnstorable(Box::new(unwritten())).into());
+    }
+    let at = now.unix_timestamp();
+    let standing = aggregate_bound(target, hold.provider, hold.route, at, Stored::V8)?;
+    let contended = match lift {
+        Some(_) => matches!(standing, Some(CooldownAggregate::Held { .. })),
+        None => standing.is_some(),
+    };
+    if contended {
+        return Err(QueueRefusal::ProbeHoldContended(Box::new(unwritten())).into());
+    }
+    let lift_id = lift.map(|grant| grant.id);
+    insert_hold_and_start(target, hold, lift_id, now, ends, &unwritten)
+}
+
+pub(crate) fn hold_probe_journal(
+    conn: &Connection,
+    hold: &ProbeHold<'_>,
+    lift: Option<&LiftGrant>,
+    now: OffsetDateTime,
+) -> Result<HeldProbe, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let held = hold_probe_tx(
+        &tx,
+        BoundBackend::journal(&tx, Backend::JOURNAL),
+        hold,
+        lift,
+        now,
+    )?;
+    tx.commit()?;
+    Ok(held)
+}
+
+pub(crate) fn hold_probe_coordination(
+    store: &crate::ports::SqliteCoordinationStore,
+    hold: &ProbeHold<'_>,
+    lift: Option<&LiftGrant>,
+    now: OffsetDateTime,
+) -> Result<HeldProbe, StoreError> {
+    let conn = store.conn();
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let held = hold_probe_tx(&tx, BoundBackend::coordination_tx(&tx), hold, lift, now)?;
+    tx.commit()?;
+    Ok(held)
+}
+
+fn end_probe_tx(
+    target: BoundBackend<'_>,
+    held: Option<HeldProbe>,
+    answered: bool,
+    now: OffsetDateTime,
+) -> Result<(), StoreError> {
+    match (held, answered) {
+        (Some(held), true) => {
+            let _ = answer_held_in(target, held, now)?;
+        }
+        (held, _) => ended(target.conn(), held.map(|h| h.hold()), now.unix_timestamp())?,
+    }
+    Ok(())
+}
+
+pub(crate) fn end_probe_journal(
+    conn: &Connection,
+    held: Option<HeldProbe>,
+    answered: bool,
+    now: OffsetDateTime,
+) -> Result<(), StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let target = BoundBackend::journal(&tx, Backend::JOURNAL);
+    end_probe_tx(target, held, answered, now)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn end_probe_coordination(
+    store: &crate::ports::SqliteCoordinationStore,
+    held: Option<HeldProbe>,
+    answered: bool,
+    now: OffsetDateTime,
+) -> Result<(), StoreError> {
+    let conn = store.conn();
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    end_probe_tx(BoundBackend::coordination_tx(&tx), held, answered, now)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn settle_probe_holds_conn(
+    conn: &Connection,
+    run_id: &str,
+    attempts: &[String],
+    now: OffsetDateTime,
+) -> Result<(), StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if cool_downs_writable(&tx)? {
+        for attempt in attempts {
+            tx.execute(
+                concat!(
+                    "UPDATE probe_holds SET ended_at = ?3
+                     WHERE run_id = ?1 AND attempt_id = ?2 AND ",
+                    standing_hold!()
+                ),
+                params![run_id, attempt, now.unix_timestamp()],
+            )?;
+        }
+        unsettled(&tx, run_id, attempts)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn append_clear_fenced_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target: BoundBackend<'_>,
+    (run_id, routes, now): (&str, &[(&str, &str)], OffsetDateTime),
+    append: crate::ports::ClearAppend<'_>,
+) -> Result<brokkr_core::EventEnvelope, StoreError> {
+    let at = now.unix_timestamp();
+    if let Some(stored) = cool_downs_stored(tx)? {
+        for (provider, route) in routes {
+            if aggregate_bound(target, provider, route, at, stored)?.is_some() {
+                return Err(start_held(run_id, provider, route));
+            }
+        }
+    }
+    append()
+}
+
+fn start_held(run_id: &str, provider: &str, route: &str) -> StoreError {
+    QueueRefusal::StartHeld(Box::new(UnwrittenHold {
+        run_id: run_id.to_string(),
+        provider: provider.to_string(),
+        route: route.to_string(),
+    }))
+    .into()
+}
+
+/// Outcome of re-syncing pending peer cooldown markers inside
+/// [`append_clear_fenced_conn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PendingSync {
+    pub(crate) inserted: u64,
+    /// Whether any resolved peer cooldown rows or cleared markers were written.
+    pub(crate) wrote: bool,
+    /// Whether at least one peer still has an un-appended wait marker
+    /// (`head_seq < target_seq`), which must fail closed against admitting a
+    /// concurrent route-fenced `effect/started`.
+    pub(crate) unresolved: bool,
+}
+
+pub(crate) fn append_clear_fenced_conn(
+    conn: &Connection,
+    is_journal: bool,
+    (run_id, routes, now): (&str, &[(&str, &str)], OffsetDateTime),
+    sync_pending: &mut dyn FnMut(&rusqlite::Transaction<'_>) -> Result<PendingSync, StoreError>,
+    append: crate::ports::ClearAppend<'_>,
+) -> Result<brokkr_core::EventEnvelope, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let synced = sync_pending(&tx)?;
+    if synced.unresolved {
+        if let Some((provider, route)) = routes.first() {
+            if synced.wrote {
+                tx.commit()?;
+            }
+            return Err(start_held(run_id, provider, route));
+        }
+    }
+    let target = if is_journal {
+        BoundBackend::journal(&tx, Backend::JOURNAL)
+    } else {
+        BoundBackend::coordination_tx(&tx)
+    };
+    match append_clear_fenced_tx(&tx, target, (run_id, routes, now), append) {
+        Ok(env) => {
+            tx.commit()?;
+            Ok(env)
+        }
+        Err(err) => {
+            if synced.wrote && matches!(err, StoreError::Queue(QueueRefusal::StartHeld(_))) {
+                tx.commit()?;
+            }
+            Err(err)
+        }
     }
 }

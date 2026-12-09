@@ -478,7 +478,11 @@ impl Engine {
             run: self.run_id.clone(),
             attempt: attempt.to_string(),
             artifacts: beside(&spelled),
-            journal: beside(self.store.path()),
+            journal: beside(
+                self.store
+                    .local_path()
+                    .unwrap_or_else(|| std::path::Path::new("")),
+            ),
             workdir,
             reserved: Reserved {
                 protects,
