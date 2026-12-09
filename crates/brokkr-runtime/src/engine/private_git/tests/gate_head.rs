@@ -1,0 +1,187 @@
+//! A gate's private `HEAD` check where it cannot judge, where it judges a
+//! move, and where the journal will not take what it found; an admission
+//! refusal the journal will not take; and an indeterminate panel whose
+//! promotion was also refused.
+
+use brokkr_core::EventType::{EffectIndeterminate, EffectStarted, EffectSucceeded};
+use brokkr_store::StoreError as JournalError;
+
+use super::*;
+use crate::engine::tests::fail_event;
+use crate::engine::EngineError;
+
+/// A gate dispatch of the fixture's work seat.
+fn gate_at<'a>(
+    body: &'a crate::bundle::SeatBody,
+    label: &'a str,
+) -> crate::engine::dispatch::Dispatch<'a> {
+    let (exec, _) = body.selected(None).unwrap();
+    crate::engine::dispatch::Dispatch {
+        effect_id: label,
+        attempt_id: label,
+        seat_name: "work",
+        case: None,
+        site_name: "work",
+        body: exec,
+        gate: true,
+        events: &[],
+    }
+}
+
+/// A staged gate engine, its effect span armed or not, whose seat then
+/// committed in its private store.
+fn moved_gate(fx: &LinkedFixture, label: &str, armed: bool) -> Engine {
+    let (mut eng, path) =
+        fx.stage_engine(label, &format!("run-{label}"), BranchPolicy::AllowDetached);
+    if armed {
+        eng.begin_effect_span(true, true, false);
+    }
+    commit_in_wt_store(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
+    eng
+}
+
+fn journal_refused(result: Result<impl std::fmt::Debug, EngineError>) {
+    let refused = result.unwrap_err();
+    assert!(
+        matches!(refused, EngineError::Store(JournalError::Sqlite(_))),
+        "{refused:?}"
+    );
+}
+
+/// Each engine's seat moved its private `HEAD`; the check judges neither
+/// an engine whose effect span is not armed nor a run that did not settle.
+#[test]
+fn a_single_gate_check_passes_over_what_it_cannot_judge() {
+    let fx = LinkedFixture::new();
+    let mut unarmed = moved_gate(&fx, "unarmed", false);
+    let mut armed = moved_gate(&fx, "unjudged", true);
+    let body = armed.bundle.seats["work"].body.clone();
+    let at = gate_at(&body, "unjudged");
+    let mut unsettled = succeeded_report();
+    unsettled.cleanup = Cleanup::Unresolved {
+        reason: Unsettled::Group { group: 42 },
+    };
+
+    let ran = DriverRun::Ran(succeeded_report());
+    assert!(!unarmed.check_single_gate_private_head(&at, &ran).unwrap());
+    for run in [
+        DriverRun::SpawnFailed("no driver".into()),
+        DriverRun::Ran(unsettled),
+    ] {
+        assert!(!armed.check_single_gate_private_head(&at, &run).unwrap());
+    }
+
+    for eng in [&unarmed, &armed] {
+        assert!(eng.private_git.is_some());
+        let events = eng.store.load(&eng.run_id).unwrap();
+        assert!(!events.iter().any(|e| e.event_type == EffectIndeterminate));
+    }
+}
+
+#[test]
+fn a_single_gate_that_moved_its_head_concludes_there() {
+    let fx = LinkedFixture::new();
+    let mut eng = moved_gate(&fx, "concluded", true);
+    let body = eng.bundle.seats["work"].body.clone();
+    let at = gate_at(&body, "concluded");
+
+    eng.conclude_single_run(
+        &at,
+        DriverRun::Ran(succeeded_report()),
+        &Selection::default(),
+    )
+    .unwrap();
+
+    assert_eq!(moved_heads(&eng).head_at_start, Some(fx.base_oid.clone()));
+    let events = eng.store.load(&eng.run_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == EffectSucceeded));
+    assert!(eng.private_git.is_none());
+    assert_eq!(
+        git_ok(&fx.main, &["rev-parse", "refs/heads/brokkr/entry-1"]),
+        fx.base_oid
+    );
+}
+
+#[test]
+fn a_single_gate_move_the_journal_refuses_is_the_engines_error() {
+    let fx = LinkedFixture::new();
+    let mut eng = moved_gate(&fx, "single-unjournaled", true);
+    fail_event(
+        &fx.root.join("single-unjournaled.db"),
+        "effect/indeterminate",
+    );
+    let body = eng.bundle.seats["work"].body.clone();
+    let at = gate_at(&body, "single-unjournaled");
+    journal_refused(eng.check_single_gate_private_head(&at, &DriverRun::Ran(succeeded_report())));
+}
+
+#[test]
+fn a_gate_panel_move_the_journal_refuses_is_the_engines_error() {
+    let fx = LinkedFixture::new();
+    let label = "panel-unjournaled";
+    let (mut eng, path) = fx.stage_engine(label, label, BranchPolicy::AllowDetached);
+    eng.begin_effect_span(true, true, false);
+    fail_event(&fx.root.join(format!("{label}.db")), "effect/indeterminate");
+    let commit = private_commit_prelude(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
+    let succeeded = AttemptOutcome::Succeeded {
+        result: json!({"result": "pass"}),
+    };
+    let command = with_driver_prelude(driver_command(label, label, succeeded), &commit);
+    let ran = try_private_panel(&mut eng, &fx.root, [label, label], SeatClass::Gate, command);
+    journal_refused(ran);
+}
+
+/// The private branch moved before the gate-only sequence's one step, so
+/// only the completion check, not the step's own span, finds the move.
+#[test]
+fn a_gate_only_sequence_move_the_journal_refuses_is_the_engines_error() {
+    let fx = LinkedFixture::new();
+    let label = "sequence-unjournaled";
+    let (mut eng, path) = fx.stage_engine(label, label, BranchPolicy::RequireBranch);
+    commit_in_wt_store(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
+    let succeeded = AttemptOutcome::Succeeded {
+        result: json!({"result": "complete", "notes": "done"}),
+    };
+    let command = driver_command(label, label, succeeded);
+    std::fs::write(fx.root.join("role.md"), "# gate\n").unwrap();
+    let (step, input) =
+        single_seq_fixture(&fx.root, "review", SeatClass::Gate, command, "seq.json");
+    fail_event(&fx.root.join(format!("{label}.db")), "effect/indeterminate");
+    let at = SequenceAt::new(label, label, "work");
+    journal_refused(run_sequence(
+        &mut eng,
+        &at,
+        &[step],
+        &input,
+        10,
+        &Selection::default(),
+    ));
+}
+
+#[test]
+fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
+    let fx = LinkedFixture::new();
+    let host = Host::new();
+    let _coord = Coordinated::at(host.home());
+    let (mut eng, db) = malformed_gitfile_engine(&fx, "refused");
+    fail_event(&db, "effect/failed");
+
+    journal_refused(eng.drive());
+
+    let events = eng.store.load(&eng.run_id).unwrap();
+    assert!(events.iter().any(|e| e.event_type == EffectStarted));
+    assert!(eng.private_git.is_none());
+}
+
+#[test]
+fn an_indeterminate_panel_names_its_refused_promotion_in_its_reason() {
+    let lost = AttemptOutcome::Indeterminate {
+        reason: "member lost".into(),
+    };
+    assert_panel_refuses_concurrent_host_move(
+        driver_command("eff-p", "att-p", lost),
+        EffectIndeterminate,
+        "reason",
+        "uncertain_outcome_undeclared",
+    );
+}

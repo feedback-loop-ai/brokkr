@@ -428,11 +428,10 @@ fn check_gitfile_target_no_symlinks(
             Component::ParentDir => {
                 cur.pop();
             }
-            Component::RootDir | Component::Prefix(_) => {
+            // A root (reached only from a workdir that is not absolute)
+            // replaces `cur`, and is checked like any other component.
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
                 cur.push(comp.as_os_str());
-            }
-            Component::Normal(seg) => {
-                cur.push(seg);
                 if std::fs::symlink_metadata(&cur).is_ok_and(|meta| meta.file_type().is_symlink()) {
                     return Err(ScopeRefusal::NonCanonical {
                         role: ScopeRole::GitDir,
@@ -520,3 +519,6 @@ pub fn staged_file_refusal(path: &Path, empty: bool) -> Option<StagedRefusal> {
         Ok(_) => return None,
     })
 }
+
+#[cfg(test)]
+mod tests;

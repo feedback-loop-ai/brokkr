@@ -617,11 +617,11 @@ impl Engine {
                 Ok(StepVerdict::Goes(stamp_boundary(result, boundary)))
             }
             AttemptOutcome::Failed { mut error } => {
-                if let Some(issue) = self
-                    .settle_non_success_sequence_private_git(carried.work_ran, carried.all_settled)
-                {
-                    error = format!("{error}; {issue}");
-                }
+                self.settle_non_success_sequence_private_git(
+                    carried.work_ran,
+                    carried.all_settled,
+                    &mut error,
+                );
                 let mut executed = carried.executed_sites.clone();
                 executed.extend(ran.executed_sites);
                 let manifest = super::effect_replay::pinned_manifest(run.events);
@@ -654,11 +654,11 @@ impl Engine {
             }
             AttemptOutcome::Indeterminate { ref reason } => {
                 let mut reason = reason.clone();
-                if let Some(issue) = self
-                    .settle_non_success_sequence_private_git(carried.work_ran, carried.all_settled)
-                {
-                    reason = format!("{reason}; {issue}");
-                }
+                self.settle_non_success_sequence_private_git(
+                    carried.work_ran,
+                    carried.all_settled,
+                    &mut reason,
+                );
                 self.conclude_step_indeterminate(run, at, ran, reason)
             }
         }
@@ -864,11 +864,11 @@ impl Engine {
         evidence: StepEvidence<'_>,
         mut refusal: String,
     ) -> Result<StepVerdict<T>, EngineError> {
-        if let Some(kept) =
-            self.settle_non_success_sequence_private_git(carried.work_ran, carried.all_settled)
-        {
-            refusal = format!("{refusal}; {kept}");
-        }
+        self.settle_non_success_sequence_private_git(
+            carried.work_ran,
+            carried.all_settled,
+            &mut refusal,
+        );
         run.bound.deadline.name_words(&mut refusal);
         let manifest = super::effect_replay::pinned_manifest(run.events);
         if let Some((site, gap)) = super::effect_replay::sequence_partial_side_effect_gap(
@@ -921,11 +921,11 @@ impl Engine {
         unproven: Unproven,
     ) -> Result<StepVerdict<T>, EngineError> {
         let mut reason = format!("sequence step '{}': {reason}", at.step.name);
-        if let Some(kept) =
-            self.settle_non_success_sequence_private_git(carried.work_ran, carried.all_settled)
-        {
-            reason = format!("{reason}; {kept}");
-        }
+        self.settle_non_success_sequence_private_git(
+            carried.work_ran,
+            carried.all_settled,
+            &mut reason,
+        );
         run.bound.deadline.name_words(&mut reason);
         self.append(
             EventType::EffectIndeterminate,
