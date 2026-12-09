@@ -82,10 +82,12 @@ const BACKFILLED: &str = "seat_summary_backfill";
 
 const TABLES: [&str; 2] = ["seat_summary", "seat_head"];
 
-/// The indexes the aggregates read through (decision 0089 ruling 7): a
-/// window's seats by `(started_ms)`, and a checkpoint's site row by the
-/// site's own key.
-const INDEXES: [&str; 2] = ["seat_summary_started", "seat_summary_site"];
+/// The canonical definition of `seat_summary_site` (no trailing semicolon,
+/// matching `sqlite_master.sql`): one home for [`migration`] and
+/// [`stale::indexes_intact`].
+const SITE_INDEX_SQL: &str = "CREATE INDEX seat_summary_site \
+    ON seat_summary (run_id, attempt_id, member, started_seq) \
+    WHERE site IS NOT NULL OR opening IS NOT NULL";
 
 /// A row's columns after its key as the table declares them, each its
 /// name and its type, comma-joined.
@@ -101,8 +103,9 @@ fn declared() -> String {
 /// changes without a column's name or type moving, so every earlier head
 /// is another build's and its run lags until this build refolds it. 1 was
 /// the columns alone; 2 is a participant record before its effect's
-/// request keeping no seat head (#753, decision 0089 ruling 8).
-const PROJECTION: u32 = 2;
+/// request keeping no seat head (#753, decision 0089 ruling 8); 3 keys
+/// reopened unsited attempt openings via the `opening` column (#1557).
+const PROJECTION: u32 = 3;
 
 /// The shape of the rows this build writes, a digest of their declared
 /// columns and the [`PROJECTION`] that derived them, which every seat head
@@ -130,9 +133,7 @@ fn migration() -> String {
         ) WITHOUT ROWID;
         CREATE INDEX seat_summary_started ON seat_summary (started_ms)
             WHERE site IS NOT NULL;
-        CREATE INDEX seat_summary_site
-            ON seat_summary (run_id, attempt_id, member, started_seq)
-            WHERE site IS NOT NULL;
+        {SITE_INDEX_SQL};
         DELETE FROM meta WHERE key = '{BACKFILLED}';",
         declared()
     )
@@ -154,7 +155,7 @@ pub(crate) fn seats_intact(conn: &Connection) -> Result<bool, StoreError> {
     Ok(all_present(conn, "table", &TABLES)?
         && holds_keyed(conn, "seat_summary", kept(), &["run_id", "opened"])?
         && stale::shaped_head(conn)?
-        && all_present(conn, "index", &INDEXES)?)
+        && stale::indexes_intact(conn)?)
 }
 
 const SHAPED: &str = "shape";
@@ -405,41 +406,43 @@ fn part(datum: &Datum) -> Part {
 }
 
 /// What the rows read so far admit of the next, as the projection opens
-/// them: each key once, each request's own row, naming no attempt, no
-/// member and no site, before every other row of it, and the requests in
-/// the order they were asked. A row's key is its first four columns, the
-/// four [`SeatRow::COLUMNS`] opens a row under, with its request's seq and
-/// effect, its attempt and its member, and its `site` column after them:
-/// the site its start opened, which keeps a re-opened attempt's two sites
-/// two rows.
+/// them: each key once, each request's own row (no attempt, member, site or
+/// opening) before every other row of it, and the requests in the order they
+/// were asked. A row's 6-part key is its first four [`SeatRow::COLUMNS`]
+/// (request seq, effect, attempt, member) plus `site` and `opening`, which
+/// keeps a re-opened attempt's sited or unsited openings distinct rows.
 #[derive(Default)]
 struct Opened {
-    keys: BTreeSet<[Part; 5]>,
+    keys: BTreeSet<[Part; 6]>,
     asked: Option<Part>,
 }
 
-/// The column a row's key takes beside its first four: the site its start
-/// opened, `None` for a row no provenance entry did.
-static SITE: LazyLock<usize> = LazyLock::new(|| {
+/// The columns a row's key takes beside its first four: `site` and `opening`.
+static SITE: LazyLock<usize> = LazyLock::new(|| col("site"));
+static OPENING: LazyLock<usize> = LazyLock::new(|| col("opening"));
+
+fn col(name: &str) -> usize {
     SeatRow::COLUMNS
         .iter()
-        .position(|(name, _)| *name == "site")
-        .expect("the site column")
-});
+        .position(|(column, _)| *column == name)
+        .expect("seat row key column")
+}
 
 impl Opened {
     fn admits(&mut self, data: &[Datum]) -> bool {
-        let key: [Part; 5] = [
+        let key: [Part; 6] = [
             part(&data[0]),
             part(&data[1]),
             part(&data[2]),
             part(&data[3]),
             part(&data[*SITE]),
+            part(&data[*OPENING]),
         ];
         let none = (None, None);
         let own = [
             key[0].clone(),
             key[1].clone(),
+            none.clone(),
             none.clone(),
             none.clone(),
             none,
@@ -754,17 +757,14 @@ pub(crate) fn rows_at(
     current(conn, run_id, head)
 }
 
-/// `run_id`'s rows of the effect `effect_id` standing at `head`, read as
-/// [`rows_at`] reads the run's and each handed to `each` as its first
-/// `held` values and its site column after them, once its digest is
-/// checked, so the reader holds one row's values it reads at a time, never
-/// a row's lists, and no other effect's row: false where the run's rows
-/// would read stale for it, a table, the backfill, the seat head, a place
-/// or a digest (the seat view's read, [`Store::seat_read`]). The site
-/// column is the last value so a reader can tell a site's row from a
-/// participant's without holding the columns between. The order
-/// [`Opened`] admits is the run's, which a reader of one effect's rows does
-/// not see; the digest holds every row it reads to its writer's.
+/// `run_id`'s rows of `effect_id` standing at `head`, read as [`rows_at`]
+/// reads the run's and each handed to `each` as its first `held` values
+/// followed by its `site` and `opening` columns (`opening` last), once its
+/// digest is checked, holding one row's values at a time and never a row's
+/// lists: false where the run's rows would read stale (the seat view's read,
+/// [`Store::seat_read`]). Keeping `site` and `opening` after `held` lets the
+/// reader distinguish sited and reopened unsited rows without holding the
+/// columns between. The digest holds every row to its writer's.
 pub(crate) fn effect_rows_at(
     conn: &Connection,
     run_id: &str,
@@ -775,9 +775,9 @@ pub(crate) fn effect_rows_at(
     if !kept_whole(conn)? {
         return Ok(false);
     }
-    // `unsealed` counts a column from one, as SQLite does; `SITE` is its
-    // place among the values a row is read as, from zero.
-    let kept = |at: usize| at <= held || at == *SITE + 1;
+    // `unsealed` counts a column from one, as SQLite does; `SITE` and
+    // `OPENING` are their places among the values a row is read as, from zero.
+    let kept = |at: usize| at <= held || at == *SITE + 1 || at == *OPENING + 1;
     sealed_at(conn, run_id, head, Some(effect_id), &kept, |data| {
         each(&data);
         Some(())

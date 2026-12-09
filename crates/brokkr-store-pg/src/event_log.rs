@@ -35,6 +35,14 @@ const SELECT_RUN_META_SQL: &str =
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
+static SELECT_SEAT_CANDIDATES_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT seq, event_hash, envelope_json FROM brokkr_events
+         WHERE run_id = $1 AND ({})
+         ORDER BY seq ASC",
+        crate::schema::seat_candidate_predicate()
+    )
+});
 const SELECT_HEAD_SNAPSHOT_SQL: &str = "SELECT
         stats.cnt,
         stats.min_seq,
@@ -189,6 +197,7 @@ pub(crate) fn append_envelopes_tx(
             existing_terminal: load_terminal_status,
             first_started: load_first_started,
             marked_members: load_marked_members,
+            existing_events: load_prior_seat_events,
         },
     )?;
     insert_events(tx, run_id, envelopes)?;
@@ -507,8 +516,35 @@ fn load_marked_members(
 }
 
 fn load_verified_events(tx: &mut PgClient, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
+    let events = load_event_rows(tx, run_id, SELECT_EVENTS_SQL)?;
+    verify_chain_checked(run_id, (0, ZERO_HASH), &events)?;
+    Ok(events)
+}
+
+/// Verify each selected seal independently. Head and full-stream checks
+/// separately verify the chain links, since these candidates can be sparse.
+fn load_prior_seat_events(
+    tx: &mut PgClient,
+    run_id: &str,
+) -> Result<Vec<EventEnvelope>, StoreError> {
+    let events = load_event_rows(tx, run_id, &SELECT_SEAT_CANDIDATES_SQL)?;
+    for event in &events {
+        verify_chain_checked(
+            run_id,
+            (event.seq - 1, &event.previous_hash),
+            std::slice::from_ref(event),
+        )?;
+    }
+    Ok(events)
+}
+
+fn load_event_rows(
+    tx: &mut PgClient,
+    run_id: &str,
+    query: &str,
+) -> Result<Vec<EventEnvelope>, StoreError> {
     let res = tx
-        .query(SELECT_EVENTS_SQL, &[Some(run_id)])
+        .query(query, &[Some(run_id)])
         .map_err(PgError::into_store_error)?;
     let mut events = Vec::with_capacity(res.rows.len());
     for row in &res.rows {
@@ -521,11 +557,7 @@ fn load_verified_events(tx: &mut PgClient, run_id: &str) -> Result<Vec<EventEnve
         }
         let sql_hash = row.get_str(1).map_err(PgError::into_store_error)?;
         let raw_env = row.get_str(2).map_err(PgError::into_store_error)?;
-        let envelope: EventEnvelope =
-            serde_json::from_str(raw_env).map_err(|_| StoreError::Unparsed {
-                run_id: run_id.to_string(),
-                seq: sql_seq,
-            })?;
+        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
         if sql_seq as u64 != envelope.seq {
             return Err(StoreError::Chain(ChainError::SeqGap {
                 seq: envelope.seq,
@@ -537,7 +569,6 @@ fn load_verified_events(tx: &mut PgClient, run_id: &str) -> Result<Vec<EventEnve
         }
         events.push(envelope);
     }
-    verify_chain_checked(run_id, (0, ZERO_HASH), &events)?;
     Ok(events)
 }
 

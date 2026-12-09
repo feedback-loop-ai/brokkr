@@ -76,6 +76,16 @@ pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;
 pub use sqlite_projection::SqliteProjectionStore;
 
+/// Event types that can carry seat records or settled panel-member results.
+/// Storage backends use these to select prior events when a late
+/// `run/started` establishes their seat-record contract version.
+pub const SEAT_CANDIDATE_KINDS: [EventType; 4] = [
+    EventType::EffectCheckpointed,
+    EventType::EffectSucceeded,
+    EventType::EffectFailed,
+    EventType::EffectIndeterminate,
+];
+
 /// Why a run manifest was refused at the storage port boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ManifestRefusal {
@@ -505,8 +515,13 @@ pub fn started_feature_of(events: &[EventEnvelope]) -> Option<&str> {
 }
 
 /// Validate every incoming envelope's seat record (`checkpoint` / `result`)
-/// and marked `settled_members` against the stricter [`SeatRecordVersion`] of
-/// the persisted `manifest` and `RunStarted`'s `/manifest/engine`.
+/// and marked `settled_members` against both the persisted `manifest` engine
+/// version and `RunStarted`'s `/manifest/engine` version. When the two
+/// versions differ, validates against the older version first and then the
+/// newer version so the append fence enforces the strict intersection of both
+/// contracts (preserving older-contract additive refusals while ensuring
+/// non-monotonic newer rules such as v9 strict-integer count decoding cannot
+/// fail open at append).
 pub(crate) fn validate_seat_records(
     manifest: &Value,
     existing: &[EventEnvelope],
@@ -515,8 +530,19 @@ pub(crate) fn validate_seat_records(
     let manifest_version =
         SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str));
     let started_version = seat_record::version_of_events(&[existing, incoming]);
-    let version = manifest_version.stricter(started_version);
-    seat_record::validate_incoming(existing, incoming, version)?;
+    if !existing.is_empty()
+        && !existing
+            .iter()
+            .any(|e| e.event_type == EventType::RunStarted)
+        && incoming
+            .iter()
+            .any(|e| e.event_type == EventType::RunStarted)
+    {
+        seat_record::validate_incoming(&[], existing, started_version)?;
+    }
+    for version in manifest_version.intersection(started_version) {
+        seat_record::validate_incoming(existing, incoming, version)?;
+    }
     Ok(())
 }
 

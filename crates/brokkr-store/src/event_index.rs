@@ -387,27 +387,27 @@ pub(crate) fn migrate_index(conn: &Connection) -> Result<(), StoreError> {
         &["event_index_checkpoint_behind"],
         &checkpoint::RETIRED,
     )?;
-    if !base_shaped(conn)? {
+    let added = if !base_shaped(conn)? {
         let dropped = conn.execute_batch(
             "DROP TRIGGER IF EXISTS event_index_of_an_event;
              DROP TRIGGER IF EXISTS event_index_park_moved;
              DROP TRIGGER IF EXISTS event_index_checkpoint_moved;
-             DROP TRIGGER IF EXISTS event_index_checkpoint_finished;
-             DROP TABLE IF EXISTS event_index;",
+             DROP TRIGGER IF EXISTS event_index_checkpoint_finished; DROP TABLE IF EXISTS event_index;",
         );
         dropped?;
+        false
     } else {
-        checkpoint::add_columns(conn)?;
+        let added = checkpoint::add_columns(conn)?;
         ordinal::add_column(conn)?;
-    }
+        added
+    };
     conn.execute_batch(&migration())?;
-    // A trigger that was gone, or a retired one that decided a session in
-    // SQL, may have left a site's flag off brokkr-core's reading: send
-    // every checkpoint behind so the open's walk refolds the flag from the
-    // site alone (rulings 4 and 8).
-    if missed {
+    // Added columns or a missing/retired trigger may leave stored facts off
+    // brokkr-core's reading; send checkpoints behind for the open's walk.
+    let reset = added.then_some("facts").or(missed.then_some("facts_seq"));
+    if let Some(column) = reset {
         conn.execute(
-            &format!("UPDATE event_index SET facts_seq = NULL WHERE type = '{CHECKPOINTED}'"),
+            &format!("UPDATE event_index SET {column} = NULL WHERE type = '{CHECKPOINTED}'"),
             [],
         )?;
     }

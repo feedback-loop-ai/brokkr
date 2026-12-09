@@ -30,7 +30,11 @@ impl Seats {
         let at = self.own(request);
         if event.event_type != EventType::EffectRequested {
             if let Some(costs) = &mut self.rows[at].costs {
-                costs.note(event);
+                let state = self
+                    .attempt_states
+                    .entry(effect_id.to_string())
+                    .or_default();
+                costs.note(event, state);
             }
             return;
         }
@@ -39,7 +43,7 @@ impl Seats {
             .rposition(|asked| asked.effect_id == effect_id);
         let kept = earlier.and_then(|earlier| self.rows[self.own(earlier)].costs.clone());
         let seated = self.requests[request].seat.is_some();
-        self.rows[at].costs = kept.or_else(|| seated.then(EffectAccounting::default));
+        self.rows[at].costs = kept.or_else(|| seated.then(Box::default));
     }
 
     /// The place of `request`'s own row, which its request opened.
@@ -76,7 +80,7 @@ pub fn costs(rows: &[SeatRow]) -> (BTreeMap<String, SeatCost>, f64) {
     for row in rows.iter().filter(|row| row.is_own()) {
         let effect = effects.entry(row.effect_id.as_str()).or_default();
         effect.0 = row.seat.as_deref().or(effect.0);
-        effect.1 = row.costs.as_ref().or(effect.1);
+        effect.1 = row.costs.as_deref().or(effect.1);
     }
     summed(
         effects

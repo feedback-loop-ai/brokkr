@@ -388,15 +388,23 @@ fn keyed(conn: &Connection) -> Result<bool, StoreError> {
     holds_keyed(conn, STALE, ["run_id"], &["run_id"])
 }
 
+/// Every `sqlite_master` object of `kind` keyed by its name to its stored SQL.
+fn master_sql(
+    conn: &Connection,
+    kind: &str,
+) -> Result<std::collections::HashMap<String, Option<String>>, StoreError> {
+    let mut statement = conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = ?1")?;
+    let found = statement
+        .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
 /// Does every trigger this build writes carry this build's body? One read
 /// of `sqlite_master`, so the set's five bodies are compared together
 /// rather than one query a trigger.
 fn bodies_intact(conn: &Connection) -> Result<bool, StoreError> {
-    let mut statement =
-        conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")?;
-    let found: std::collections::HashMap<String, Option<String>> = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
+    let found = master_sql(conn, "trigger")?;
     Ok(definitions()
         .iter()
         .all(|(name, sql)| found.get(*name).and_then(Option::as_deref) == Some(sql.as_str())))
@@ -429,6 +437,16 @@ pub(crate) fn stale_intact(conn: &Connection) -> Result<bool, StoreError> {
     Ok(keyed(conn)?
         && index.as_deref() == Some(shape_index_sql(false).as_str())
         && bodies_intact(conn)?)
+}
+
+/// Does this journal carry `seat_summary_started` and `seat_summary_site`
+/// with this build's exact [`super::SITE_INDEX_SQL`] definition? One read of
+/// `sqlite_master`, so [`super::seats_intact`] checks both indexes together
+/// without an extra query per open.
+pub(super) fn indexes_intact(conn: &Connection) -> Result<bool, StoreError> {
+    let found = master_sql(conn, "index")?;
+    Ok(found.contains_key("seat_summary_started")
+        && found.get("seat_summary_site").and_then(Option::as_deref) == Some(super::SITE_INDEX_SQL))
 }
 
 #[cfg(test)]

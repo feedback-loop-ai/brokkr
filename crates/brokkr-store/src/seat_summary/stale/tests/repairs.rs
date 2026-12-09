@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 
 use super::*;
@@ -182,10 +182,9 @@ fn remade_with(key: &str) {
              );
              CREATE INDEX seat_summary_started ON seat_summary (started_ms)
                  WHERE site IS NOT NULL;
-             CREATE INDEX seat_summary_site
-                 ON seat_summary (run_id, attempt_id, member, started_seq)
-                 WHERE site IS NOT NULL;",
-            crate::seat_summary::declared()
+             {};",
+            crate::seat_summary::declared(),
+            crate::seat_summary::SITE_INDEX_SQL,
         ))
         .unwrap();
     assert!(
@@ -334,5 +333,79 @@ fn the_open_detector_sees_the_catch_up() {
     assert!(
         writes.iter().any(|what| what.ends_with("rows changed")),
         "the open's catch-up writes rows: {writes:?}"
+    );
+}
+
+/// The stored `sqlite_master.sql` of index `name`, or `None` when absent.
+fn index_sql(conn: &Connection, name: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+        [name],
+        |row| row.get(0),
+    )
+    .optional()
+    .unwrap()
+    .flatten()
+}
+
+/// Apply index `damage` to a current journal, prove `seats_intact` rejects it,
+/// reopen to remake `seat_summary_site` to exact `SITE_INDEX_SQL`, and prove a
+/// second open writes nothing.
+fn repaired_index_after(damage: &str, label: &str) {
+    let (dir, store) = current_store();
+    store.conn.execute_batch(damage).unwrap();
+    assert!(
+        !crate::seat_summary::seats_intact(&store.conn).unwrap(),
+        "{label}: seats_intact must reject damaged indexes"
+    );
+    drop(store);
+
+    let store = reopened(&dir);
+    assert!(
+        crate::seat_summary::seats_intact(&store.conn).unwrap(),
+        "{label}: reopening remade the seat indexes"
+    );
+    assert_eq!(
+        index_sql(&store.conn, "seat_summary_site").as_deref(),
+        Some(crate::seat_summary::SITE_INDEX_SQL),
+        "{label}: seat_summary_site carries exact SITE_INDEX_SQL"
+    );
+    assert!(
+        index_sql(&store.conn, "seat_summary_started").is_some(),
+        "{label}: seat_summary_started is present"
+    );
+    drop(store);
+
+    let writes = writes_on_open(&dir.path().join("forge.db"));
+    assert!(
+        writes.is_empty(),
+        "{label}: a second open writes nothing: {writes:?}"
+    );
+}
+
+/// `seats_intact` verifies both `seat_summary_started` presence and exact
+/// `SITE_INDEX_SQL` equality for `seat_summary_site` in one `sqlite_master`
+/// read: a legacy predicate, a malformed substring match (`WHERE opening IS
+/// NOT NULL`), or a dropped `seat_summary_started` index is rejected and
+/// repaired cleanly on reopen.
+#[test]
+fn damaged_seat_indexes_are_remade_to_exact_site_index_sql() {
+    repaired_index_after(
+        "DROP INDEX seat_summary_site;
+         CREATE INDEX seat_summary_site
+             ON seat_summary (run_id, attempt_id, member, started_seq)
+             WHERE site IS NOT NULL;",
+        "legacy site-only predicate",
+    );
+    repaired_index_after(
+        "DROP INDEX seat_summary_site;
+         CREATE INDEX seat_summary_site
+             ON seat_summary (run_id, attempt_id, member, started_seq)
+             WHERE opening IS NOT NULL;",
+        "malformed opening-only predicate",
+    );
+    repaired_index_after(
+        "DROP INDEX seat_summary_started;",
+        "missing seat_summary_started",
     );
 }
