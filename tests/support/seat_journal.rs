@@ -1,6 +1,6 @@
 //! One seat's journal, as the seat-costs and resolution tests read it
 //! (#351): brokkr-core's `seat_costs` tests, the view's participant tests
-//! and `brokkr compare`'s resolution test share it rather than each
+//! and `brokkr runs compare`'s resolution test share it rather than each
 //! restating it. A test module includes this file through `#[path]`
 //! beside an `envelope_builder` module, the one place a test spells an
 //! envelope (#357).

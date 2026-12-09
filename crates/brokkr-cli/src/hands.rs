@@ -506,7 +506,7 @@ pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placeme
 /// protected per-user root, where every box's session stands now (#1091
 /// ar14, W2), so a run, resume or rerun collects a killed server's tree
 /// with no hands start between. A tree at an old layout position in the
-/// worktree is never reaped (#1091 ar15, H1): `brokkr sweep` and doctor
+/// worktree is never reaped (#1091 ar15, H1): `brokkr queue sweep` and doctor
 /// list it for the operator.
 pub(crate) fn reap_at_start(keyed: Option<&Keyed>) {
     let reaped = [
@@ -553,7 +553,7 @@ thread_local! {
     pub(crate) static HOME: std::cell::RefCell<PathBuf> = std::cell::RefCell::default();
 }
 
-/// The HOME the CLI's own verbs (doctor's probe, `brokkr sweep`) take the
+/// The HOME the CLI's own verbs (doctor's probe, `brokkr queue sweep`) take the
 /// run state's root under (#1091 ar14, W2): they run as the person, whose
 /// HOME is the engine's, read as the broker reads it
 /// ([`hands::engine_home`]); as named where it does not resolve, which the

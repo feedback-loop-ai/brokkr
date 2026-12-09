@@ -957,7 +957,7 @@ fn swept_from_tmpdir(fixture: &mut Fixture, sessions: &Path) -> (PathBuf, Swept)
 /// #1091 ar15, H1: the dispatcher's sweep never reaps a `TMPDIR` at an old
 /// layout position. `TMPDIR` a workspace's `.forge/hands`, its chain the
 /// engine's at 0700, holding a dead owner's free tree: the tree is kept as
-/// the layout position's refusal, as `brokkr sweep` and a run's start keep
+/// the layout position's refusal, as `brokkr queue sweep` and a run's start keep
 /// it, and nothing is recorded. Removal control: judge only `shared` again
 /// (`admitted::temporary` without `laid_out`), and the pass removes the
 /// tree.

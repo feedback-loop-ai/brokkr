@@ -22,10 +22,6 @@ pub(crate) use queue::{
     QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
     QueueShowArgs,
 };
-mod moved;
-#[cfg(test)]
-pub(crate) use moved::old_spellings;
-pub(crate) use moved::respelled;
 mod secrets;
 pub(super) use secrets::SecretsCmd;
 mod tree;

@@ -513,7 +513,6 @@ pub fn brokkr_hands::hands::legacy_seat_root(&std::path::Path) -> bool
 pub fn brokkr_hands::hands::legacy_trees(&std::path::Path) -> alloc::vec::Vec<brokkr_hands::hands::Legacy>
 pub fn brokkr_hands::hands::list_reapable_keyed(&brokkr_hands::hands::Keyed) -> brokkr_hands::hands::Listing
 pub fn brokkr_hands::hands::list_reapable_under(&std::path::Path) -> brokkr_hands::hands::Listing
-pub fn brokkr_hands::hands::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec) -> serde_json::value::Value
 pub fn brokkr_hands::hands::namespace_join(&str, &std::path::Path) -> alloc::string::String
 pub fn brokkr_hands::hands::network_prefix(u32, u32) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_hands::hands::overlay_supported(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::result::Result<(), alloc::string::String>

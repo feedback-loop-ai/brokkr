@@ -10,6 +10,7 @@ use brokkr_hands::hands::HandsSpec;
 use serde_json::json;
 
 use super::*;
+use crate::engine::capability_tests::provision_tests::survey_tests::installed;
 use crate::engine::tests::{engine, member, panel_input, set_site_hands, single_body};
 use crate::engine::Selection;
 
@@ -593,8 +594,6 @@ fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, Pat
 /// HOME and TMPDIR it used while those directories still stand.
 #[test]
 fn a_link_after_layout_discovery_moves_no_unboxed_dispatch_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     engine.boundary = Boundary::Open;
@@ -608,10 +607,10 @@ fn a_link_after_layout_discovery_moves_no_unboxed_dispatch_scratch() {
     engine.state = crate::places::state_of(&nested).unwrap();
     assert_eq!(engine.state.as_ref(), Some(&state));
 
-    let recorder = dir.join("record-environment");
+    let source = dir.join("record-environment.sh");
     let env_log = nested.join("env.log");
     std::fs::write(
-        &recorder,
+        &source,
         r#"#!/bin/sh
 test -d "$HOME" && test -d "$TMPDIR" || exit 2
 printf '%s\n' "$HOME" "$TMPDIR" > env.log
@@ -619,7 +618,8 @@ exit 1
 "#,
     )
     .unwrap();
-    std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Copied in by a child and renamed, never exec'd as written (ETXTBSY).
+    let recorder = installed(&dir, "record-environment", &source);
     let work = engine.bundle.seats.get_mut("work").unwrap();
     work.body = single_body(vec![
         recorder.to_str().unwrap().into(),
@@ -1089,7 +1089,6 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
     use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let raw_empty = dir.path().join(OsStr::from_bytes(b"bad-\xff-empty"));
@@ -1099,10 +1098,15 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
     for d in [&raw_empty, &raw_bin, &good_bin, &fail_bin] {
         std::fs::create_dir_all(d).unwrap();
     }
+    let sources = dir.path().join("sources");
+    std::fs::create_dir(&sources).unwrap();
+    // Written beside, then copied in by a child and renamed: the probe
+    // never execs a file this process held open for writing, which a
+    // sibling test's fork could still hold (ETXTBSY).
     let install = |bin: &std::path::Path, code: u8| {
-        let path = bin.join("unshare");
-        std::fs::write(&path, format!("#!/bin/sh\nexit {code}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let source = sources.join(format!("exit-{code}.sh"));
+        std::fs::write(&source, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        installed(bin, "unshare", &source);
     };
     install(&good_bin, 0);
     install(&fail_bin, 1);

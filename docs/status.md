@@ -186,15 +186,16 @@ web cell from the adapter and the agent library.
 The console plugin in `extensions/dsh/brokkr-console/` targets DSH
 `0.2.0-rc.2` and is installed by hand into a DSH profile
 ([guide](guides/dsh-console.md)). It opens as a tab in each conversation,
-beside Chat and Trajectory, on the realm `brokkr realms` places the
+beside Chat and Trajectory, on the realm `brokkr system realms` places the
 conversation's folder in, and from DSH's left panel; it follows DSH's light
-or dark theme. It paints `brokkr runs`, `inspect`, `transcript`, `realms`,
-`queue list`, `muninn list`, `analytics` and `graph` from their `--json`
+or dark theme. It paints `brokkr runs`, `runs inspect`, `runs transcript`,
+`system realms`, `queue list`, `runs muninn list`, `stats analytics` and
+`stats graph` from their `--json`
 output, the last two in a read-only Library tab that draws a recipe's state
 machine with the traffic on its rules and plots a realm's recipes on the
 Graph Pareto frontier, and
-presses `brokkr operator retry` and `stop`, `brokkr resume` (under the
-recipe the run's start recorded) and `brokkr conclude`, after re-reading
+presses `brokkr runs operator retry` and `stop`, `brokkr resume` (under the
+recipe the run's start recorded) and `brokkr runs conclude`, after re-reading
 the run's head. DSH's model reads Brokkr through four read-only tools the
 console registers and may suggest one command Brokkr admits, as a card the
 operator carries to the run's graph and presses there. One "Asking about"
