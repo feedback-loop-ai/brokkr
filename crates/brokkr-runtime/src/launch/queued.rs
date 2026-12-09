@@ -426,9 +426,15 @@ impl QueuedLaunch {
     /// and boxed sessions (decision 0138 ruling 4). It may not exist yet, so
     /// the free-space probe can measure its deepest standing ancestor under the
     /// engine's HOME.
-    pub(crate) fn scratch_for(&self, journal: &Path) -> Result<Option<PathBuf>, LaunchError> {
+    pub(crate) fn scratch_for(
+        &self,
+        journal: Option<&Path>,
+    ) -> Result<Option<PathBuf>, LaunchError> {
         let operated = self.operated(&self.workspace);
-        let state = crate::places::dispatched_runs_root(journal, &operated)?;
+        let state = match journal {
+            Some(journal) => crate::places::dispatched_runs_root(journal, &operated)?,
+            None => crate::places::remote_dispatched_path(&operated, None)?,
+        };
         Ok(crate::engine::seat_tree::keyed(&state).map(|keyed| keyed.path()))
     }
 

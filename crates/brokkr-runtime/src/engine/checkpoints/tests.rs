@@ -141,15 +141,24 @@ fn a_checkpoint_that_is_not_an_object_passes_unchanged() {
 /// gate. The sink latches, writes nothing more, and its settle ends in
 /// `ConcludedBeneath` naming the attempt whose report is lost — never the
 /// store's words as a bare `Store(AfterTerminal)`, and never a retry.
+fn in_flight_engine_store(
+    dir: &std::path::Path,
+    file: &str,
+    run_id: &str,
+) -> crate::engine::EngineStore {
+    crate::engine::EngineStore::sqlite(crate::engine::tests::in_flight_store(
+        &dir.join(file),
+        run_id,
+    ))
+}
+
 #[test]
 fn a_checkpoint_after_a_conclusion_ends_concluded_beneath_and_writes_nothing() {
     use brokkr_core::fold::Status;
 
     use crate::engine::operator::conclude_as;
-    use crate::engine::tests::in_flight_store;
-
     let dir = tempfile::tempdir().unwrap();
-    let mut store = in_flight_store(&dir.path().join("beneath.db"), "beneath");
+    let mut store = in_flight_engine_store(dir.path(), "beneath.db", "beneath");
     conclude_as(&mut store, "beneath", "operator", "believed dead").unwrap();
     let before = store.load("beneath").unwrap();
     let mut cause = None;
@@ -227,7 +236,10 @@ fn a_refused_live_checkpoint_behind_a_latch_never_takes_its_place() {
         seat: "seat",
     };
 
-    let mut store = in_flight_store(&dir.path().join("latched.db"), "latched");
+    let mut store = crate::engine::EngineStore::sqlite(in_flight_store(
+        &dir.path().join("latched.db"),
+        "latched",
+    ));
     let mut cause = None;
     let mut sink = super::Checkpoints::new(&mut store, &mut cause, attempt("latched"));
     sink.offer_live("a", claimed(), Ok(None), None, declared);
@@ -249,7 +261,10 @@ fn a_refused_live_checkpoint_behind_a_latch_never_takes_its_place() {
         AttemptOutcome::Indeterminate { .. }
     ));
 
-    let mut store = in_flight_store(&dir.path().join("failed.db"), "failed");
+    let mut store = crate::engine::EngineStore::sqlite(in_flight_store(
+        &dir.path().join("failed.db"),
+        "failed",
+    ));
     conclude_as(&mut store, "failed", "operator", "believed dead").unwrap();
     let mut cause = None;
     let mut sink = super::Checkpoints::new(&mut store, &mut cause, attempt("failed"));
@@ -267,10 +282,8 @@ fn a_refused_live_checkpoint_behind_a_latch_never_takes_its_place() {
 fn a_live_checkpoint_with_a_masked_key_latches_the_kind_refusal() {
     use super::{Attempt, Checkpoints, Declared, Refused};
     use crate::agents::kinds::{tests::masked_by, SeatKinds, UndeclaredKind};
-    use crate::engine::tests::in_flight_store;
-
     let dir = tempfile::tempdir().unwrap();
-    let mut store = in_flight_store(&dir.path().join("masked.db"), "masked");
+    let mut store = in_flight_engine_store(dir.path(), "masked.db", "masked");
     let attempt = || Attempt {
         run_id: "masked",
         effect_id: "effect",

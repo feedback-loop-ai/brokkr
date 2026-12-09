@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
-use brokkr_store::{AnsweredLift, CooldownAggregate, LiftGrant, Store, StoreError};
+use brokkr_store::{AnsweredLift, CooldownAggregate, LiftGrant, StoreError};
+
+use crate::engine::EngineStore;
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -125,10 +127,10 @@ pub(super) enum LiftWater {
 }
 
 impl LiftWater {
-    pub(super) fn sample(store: &Store) -> Self {
+    pub(super) fn sample(store: &EngineStore) -> Self {
         match store.lift_high_water() {
-            Ok(seq) => Self::Known(seq),
-            Err(_) => Self::Unknown,
+            Some(seq) => Self::Known(seq),
+            None => Self::Unknown,
         }
     }
 
@@ -146,6 +148,7 @@ pub(super) struct SliceWatch<'a> {
     pub(super) waits: &'a [ProviderWait],
     pub(super) known: &'a ActiveLifts,
     pub(super) seen_lifts: LiftWater,
+    pub(super) seen_high: Option<i64>,
 }
 
 /// What one probe's pre-dispatch gate found: clear to probe (with any active
@@ -161,6 +164,7 @@ pub(super) enum ProbeGate {
 pub(super) struct WaitSnapshot {
     pub(super) now: OffsetDateTime,
     pub(super) seen_lifts: LiftWater,
+    pub(super) seen_high: Option<i64>,
     pub(super) lifted: ActiveLifts,
     pub(super) answered_lifts: Vec<ProbeAnswer>,
     pub(super) ends: WaitEnds,
@@ -302,13 +306,46 @@ pub(super) fn lifts_cover_any(lifts: &Result<SiteLifts, Box<Park>>, held_ends: &
 /// wait's `rounds` or any later probe round recorded for that site, read whole
 /// through [`episode_by_site`] without resetting the chain.
 pub(in crate::engine) fn current_round(
-    store: &Store,
+    store: &EngineStore,
     run_id: &str,
     events: &[EventEnvelope],
     effect_id: &str,
     wait: &ProviderWait,
 ) -> Result<u64, CooldownError> {
     let episode = episode_by_site(store, run_id, events, effect_id)?;
+    Ok(round_of(&episode, wait))
+}
+
+pub(in crate::engine) fn current_round_ports(
+    journal: &brokkr_store::ports::DynJournal,
+    run_id: &str,
+    events: &[EventEnvelope],
+    effect_id: &str,
+    wait: &ProviderWait,
+) -> Result<u64, CooldownError> {
+    let episode = super::episode_by_site_in(
+        super::CooldownSource::Ports(journal),
+        run_id,
+        events,
+        effect_id,
+    );
+    let episode = episode?;
+    Ok(round_of(&episode, wait))
+}
+
+pub(in crate::engine) fn current_round_sqlite(
+    store: &brokkr_store::Store,
+    run_id: &str,
+    events: &[EventEnvelope],
+    effect_id: &str,
+    wait: &ProviderWait,
+) -> Result<u64, CooldownError> {
+    let episode = super::episode_by_site_in(
+        super::CooldownSource::Sqlite(store),
+        run_id,
+        events,
+        effect_id,
+    )?;
     Ok(round_of(&episode, wait))
 }
 
@@ -323,6 +360,17 @@ impl Engine {
         effect_id: &str,
         waits: &[ProviderWait],
     ) -> Result<SiteLifts, Box<Park>> {
+        if let Some(journal) = self.store.ports_journal() {
+            crate::engine::operator::lift::sync_port_lifts(
+                journal,
+                &self.run_id,
+                events,
+                effect_id,
+                waits,
+                self.now(),
+            )
+            .map_err(|err| Box::new(Park::ruled(err.to_string())))?;
+        }
         let lifts = self
             .store
             .effect_lifts(&self.run_id, effect_id)
@@ -396,6 +444,7 @@ impl Engine {
             .map(|((p, r), aggregate)| (((*p).to_string(), (*r).to_string()), aggregate.clone()))
             .collect();
         let seen_lifts = LiftWater::sample(&self.store);
+        let seen_high = self.store.high_water(&self.run_id).ok();
         let lifts = self.site_lifts(events, effect_id, waits)?;
         let standing = gate_answers(answers, &lifts, &cooled_routes);
         let answered = AnsweredSites::new(&standing, &[]);
@@ -404,6 +453,7 @@ impl Engine {
         Ok(WaitSnapshot {
             now,
             seen_lifts,
+            seen_high,
             lifted: lifts.active,
             answered_lifts: lifts.answered,
             ends,
@@ -437,7 +487,7 @@ impl Engine {
     /// (decision 0106 ruling 3, slice 0106c3b). Any non-lift event leaves the
     /// fence untouched so decision 0029's `JournalMoved` still fires.
     pub(super) fn advance_fence_over_lifts(&mut self) -> Result<(), EngineError> {
-        let Some((fenced_seq, _)) = self.fence else {
+        let Some((fenced_seq, _)) = self.fence.head else {
             return Ok(());
         };
         let events = self.store.load(&self.run_id)?;
@@ -448,7 +498,7 @@ impl Engine {
         if tail.iter().all(|event| is_lift_event(&events, event)) {
             self.store
                 .carry(brokkr_core::summary::Account::whole(&self.run_id, &events));
-            (self.current_cause, self.fence) = crate::engine::fence::tip_of(&events);
+            self.fence.arm_from(&events);
         }
         Ok(())
     }

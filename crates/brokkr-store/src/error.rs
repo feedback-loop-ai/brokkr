@@ -175,6 +175,20 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// Whether a queue latch lost its eligible entry or measured pin.
+    pub fn is_benign_latch_refusal(&self) -> bool {
+        matches!(
+            self,
+            StoreError::Queue(
+                QueueRefusal::Unmeasured { .. }
+                    | QueueRefusal::Dropped(_)
+                    | QueueRefusal::UnknownEntry(_)
+                    | QueueRefusal::Claimed { .. }
+                    | QueueRefusal::Launching(_)
+            )
+        )
+    }
+
     /// Is this the contention accident rather than a refusal or a
     /// defect? The one predicate callers branch on — no error-text
     /// matching anywhere, and [`StoreError::HeadMoved`] answers `false`

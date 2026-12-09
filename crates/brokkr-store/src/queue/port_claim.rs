@@ -7,24 +7,28 @@
 //! entry launching at a time, the cool-down rows read inside it, and the
 //! caller's judge offered each queued entry no latch holds. The claim
 //! journals a `claim` command by the worker and writes the `queue_claims`
-//! row [`PORT_DIGEST`] marks. No dispatcher holds that claim's token, so a
-//! dispatcher never starts the entry: until it settles, a claim of any
-//! entry is refused as in flight, and the next dispatcher's reconciliation
-//! (decision 0095 ruling 3) finds it launching with no run and returns it to
-//! its place by an uncounted `reclaim`.
+//! row [`PORT_DIGEST`] marks. The port dispatcher holds that claim's lease
+//! (`worker`, `generation`), starts the entry with `queue_entry` stamped in
+//! its manifest, and links or reclaims/holds it through the fenced port claim
+//! helpers; if a dispatcher crashes mid-flight, the next dispatcher's
+//! reconciliation (decision 0095 ruling 3) adopts any run carrying the entry
+//! and claim generation or returns an unstarted entry to its place by an
+//! uncounted `reclaim`.
 
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use std::num::NonZeroU32;
 
-use super::claim::Step;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+
+use super::claim::{Disposal, StartRefusal, Step};
 use super::holder::latest;
 use super::judged::{Backend, BoundBackend};
 use super::{
-    cooldown, launching_unlinked, list_in_tx, queue_stored, record_at, set_standing, standing,
-    Attribution, EntryState, QueueRefusal, Standing,
+    cooldown, launching_unlinked, leave_order, list_in_tx, queue_stored, record, record_at,
+    set_standing, standing, Attribution, EntryId, EntryState, Generation, QueueRefusal, Standing,
 };
 use crate::ports::{
-    screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, Claimed, Judge, Pending,
-    SqliteCoordinationStore,
+    lease_text, screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, Claimed,
+    Judge, Pending, SqliteCoordinationStore,
 };
 use crate::StoreError;
 
@@ -68,8 +72,19 @@ fn claim_next_bound(
     let stored = stored.expect("queue schema stored");
     let cooling = cooldown::in_force_bound(target, at.unix_timestamp(), stored)?;
     let mut queued = queued_in_order(&tx)?.into_iter();
-    let outcome = screen(|_| Ok(queued.next()), &cooling, judge)?
-        .into_outcome(|pending| mark(&tx, ask, pending))?;
+    let screened = screen(|_| Ok(queued.next()), &cooling, judge)?;
+    let by = Attribution {
+        operator: ask.worker,
+        reason: "realm drift latched during port admission",
+    };
+    for &(entry_id, seen, ref finding) in &screened.latched {
+        match super::beside::latch_in_tx(&tx, entry_id, finding, seen, by) {
+            Ok(()) => {}
+            Err(err) if err.is_benign_latch_refusal() => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let outcome = screened.into_outcome(|pending| mark(&tx, ask, pending))?;
     tx.commit()?;
     Ok(outcome)
 }
@@ -91,12 +106,14 @@ fn queued_in_order(tx: &Transaction<'_>) -> Result<Vec<Pending>, StoreError> {
                 Ok(Awaited { wait, state })
             })
             .collect::<Result<_, StoreError>>()?;
+        let seen = entry.seen();
         queued.push(Pending {
             id: entry.id,
             priority: entry.priority,
             payload: entry.payload,
             added_at: entry.added_at,
             waits,
+            seen,
         });
     }
     Ok(queued)
@@ -120,4 +137,324 @@ fn mark(
     )?;
     set_standing(tx, pending.id, Standing::Launching)?;
     Ok(pending.claimed(ask))
+}
+
+fn latest_port_claim(
+    tx: &Transaction<'_>,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    allow_successor: bool,
+) -> Result<(i64, i64, String), StoreError> {
+    let _ = queue_stored(tx)?;
+    latest(tx, generation)?;
+    let sql = "SELECT c.seq, c.generation, cmd.operator
+         FROM queue_entries e
+         JOIN queue_claims c ON c.entry_id = e.entry_id
+         JOIN queue_commands cmd ON cmd.seq = c.seq
+         WHERE e.entry_id = ?1
+           AND e.state = 'launching'
+           AND e.run_id IS NULL
+         ORDER BY c.seq DESC
+         LIMIT 1";
+    let found: Option<(i64, i64, String)> = tx
+        .query_row(sql, params![entry.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let Some((seq, rec_gen, rec_worker)) = found else {
+        return Err(QueueRefusal::Superseded(generation).into());
+    };
+    let matches = if allow_successor {
+        rec_gen <= generation.0
+    } else {
+        lease_text(&rec_worker, Generation(rec_gen)) == lease_text(worker, generation)
+    };
+    if !matches {
+        return Err(QueueRefusal::Superseded(generation).into());
+    }
+    Ok((seq, rec_gen, rec_worker))
+}
+
+/// Check whether `(entry, worker, generation)` still stands as an unlinked
+/// `launching` claim under the latest holder generation.
+pub(crate) fn claim_lease_stands_conn(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+) -> Result<bool, StoreError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let stands = match latest_port_claim(&tx, entry, worker, generation, false) {
+        Ok(_) => true,
+        Err(StoreError::Queue(QueueRefusal::Superseded(_))) => false,
+        Err(err) => return Err(err),
+    };
+    tx.commit()?;
+    Ok(stands)
+}
+
+pub(crate) fn link_port_claim_mode(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    run_id: &str,
+    reason: &str,
+    allow_successor: bool,
+) -> Result<(), StoreError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let (seq, rec_gen, rec_worker) =
+        latest_port_claim(&tx, entry, worker, generation, allow_successor)?;
+    let taken: Option<i64> = tx
+        .query_row(
+            "SELECT entry_id FROM queue_entries WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(other) = taken {
+        return Err(QueueRefusal::RunTaken {
+            run: run_id.to_string(),
+            entry: EntryId(other),
+        }
+        .into());
+    }
+    tx.execute(
+        "UPDATE queue_entries SET run_id = ?1 WHERE entry_id = ?2",
+        params![run_id, entry.0],
+    )?;
+    leave_order(&tx, entry)?;
+    let by = Attribution {
+        operator: worker,
+        reason,
+    };
+    let link_seq = record(&tx, entry, Step::Link.word(), None, by)?;
+    let same_owner = lease_text(&rec_worker, Generation(rec_gen)) == lease_text(worker, generation);
+    if same_owner || !allow_successor {
+        tx.execute(
+            "UPDATE queue_claims SET run_id = ?1 WHERE seq = ?2",
+            params![run_id, seq],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO queue_claims (seq, entry_id, generation, digest, run_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![link_seq, entry.0, generation.0, PORT_DIGEST, run_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn reclaim_port_claim_mode(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    reason: &str,
+    allow_successor: bool,
+) -> Result<(), StoreError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let _ = latest_port_claim(&tx, entry, worker, generation, allow_successor)?;
+    set_standing(&tx, entry, Standing::Queued)?;
+    let by = Attribution {
+        operator: worker,
+        reason,
+    };
+    let _ = record(&tx, entry, Step::Reclaim.word(), None, by)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Return a port-claimed `launching` entry to `queued` under `(worker, generation)`.
+pub(crate) fn reclaim_port_claim(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    reason: &str,
+) -> Result<(), StoreError> {
+    reclaim_port_claim_mode(conn, entry, worker, generation, reason, false)
+}
+
+/// Uncounted reclaim of a stranded `launching` entry from an older generation
+/// during reconciliation (decision 0095 ruling 3).
+pub(crate) fn reconcile_reclaim_port_claim(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    reason: &str,
+) -> Result<(), StoreError> {
+    reclaim_port_claim_mode(conn, entry, worker, generation, reason, true)
+}
+
+/// Count a failed start against a port-claimed `launching` entry: return it to
+/// `queued` while under `bound`, or place it `held` once `refused` reaches
+/// `bound` so broken entries never spin forever blocking later work.
+pub(crate) fn fail_port_claim(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    refused: Option<StartRefusal>,
+    bound: NonZeroU32,
+    reason: &str,
+) -> Result<Disposal, StoreError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let _ = latest_port_claim(&tx, entry, worker, generation, false)?;
+    const PRIOR_REFUSALS_SQL: &str = "SELECT COUNT(*) FROM queue_refusals WHERE entry_id = ?1
+        AND seq > COALESCE((SELECT MAX(seq) FROM queue_commands
+        WHERE entry_id = ?1 AND command = ?2), 0)";
+    let args = params![entry.0, super::QueueCommand::Release.word()];
+    let prior: i64 = tx.query_row(PRIOR_REFUSALS_SQL, args, |row| row.get(0))?;
+    let by = Attribution {
+        operator: worker,
+        reason,
+    };
+    let disposal =
+        super::claim::dispose_refusal(&tx, entry, prior as u32, refused, bound, |tx, step| {
+            record(tx, entry, step.word(), None, by)
+        })?;
+    tx.commit()?;
+    Ok(disposal)
+}
+
+/// Return the latest recorded claim generation for `entry` in `queue_claims`.
+pub(crate) fn entry_claim_generation_conn(
+    conn: &Connection,
+    entry: EntryId,
+) -> Result<Option<Generation>, StoreError> {
+    let _ = queue_stored(conn)?;
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT generation FROM queue_claims WHERE entry_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![entry.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.map(Generation))
+}
+
+/// Return the latest recorded `(lease_text, generation)` for `entry` in
+/// `queue_claims` + `queue_commands`.
+pub(crate) fn entry_claim_lease_conn(
+    conn: &Connection,
+    entry: EntryId,
+) -> Result<Option<(String, Generation)>, StoreError> {
+    let _ = queue_stored(conn)?;
+    let found: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT cmd.operator, c.generation
+             FROM queue_claims c
+             JOIN queue_commands cmd ON cmd.seq = c.seq
+             WHERE c.entry_id = ?1
+             ORDER BY c.seq DESC
+             LIMIT 1",
+            params![entry.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.map(|(worker, g)| (lease_text(&worker, Generation(g)), Generation(g))))
+}
+
+fn linked_port_claim(
+    tx: &Transaction<'_>,
+    entry: EntryId,
+    generation: Generation,
+) -> Result<(i64, i64, String), StoreError> {
+    let _ = queue_stored(tx)?;
+    latest(tx, generation)?;
+    tx.query_row(
+        "SELECT c.seq, c.generation, cmd.operator
+             FROM queue_entries e
+             JOIN queue_claims c ON c.entry_id = e.entry_id
+             JOIN queue_commands cmd ON cmd.seq = c.seq
+             WHERE e.entry_id = ?1
+               AND e.state = 'launching'
+               AND e.run_id IS NOT NULL
+             ORDER BY c.seq DESC
+             LIMIT 1",
+        params![entry.0],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()?
+    .ok_or_else(|| QueueRefusal::Superseded(generation).into())
+}
+
+pub(crate) enum LinkedStep<'a> {
+    Adopt(&'a str),
+    Spawn,
+}
+
+/// Transfer a linked, unspawned claim or record its driver spawn. Both
+/// steps require the latest dispatch holder (decisions 0095 and 0145).
+pub(crate) fn advance_linked_port_claim(
+    conn: &Connection,
+    entry: EntryId,
+    worker: &str,
+    generation: Generation,
+    reason: &str,
+    step: LinkedStep<'_>,
+) -> Result<(), StoreError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let (claim_seq, rec_gen, rec_worker) = linked_port_claim(&tx, entry, generation)?;
+    let standing = lease_text(&rec_worker, Generation(rec_gen));
+    let requested = lease_text(worker, generation);
+    if matches!(step, LinkedStep::Spawn) && standing != requested {
+        return Err(QueueRefusal::Superseded(generation).into());
+    }
+    let spawned: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM queue_commands WHERE entry_id = ?1 AND command = ?2 AND seq > ?3)",
+        params![entry.0, Step::Spawn.word(), claim_seq],
+        |r| r.get(0),
+    )?;
+    let by = Attribution {
+        operator: worker,
+        reason,
+    };
+    match step {
+        LinkedStep::Adopt(expected) => {
+            if spawned || standing != expected || rec_gen > generation.0 {
+                return Err(QueueRefusal::Superseded(generation).into());
+            }
+            if standing != requested {
+                let seq = record(&tx, entry, Step::Adopt.word(), None, by)?;
+                tx.execute(
+                    "INSERT INTO queue_claims (seq, entry_id, generation, digest, run_id)
+                     VALUES (?1, ?2, ?3, ?4, NULL)",
+                    params![seq, entry.0, generation.0, PORT_DIGEST],
+                )?;
+            }
+        }
+        LinkedStep::Spawn => {
+            if !spawned {
+                record(&tx, entry, Step::Spawn.word(), None, by)?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Return whether `entry`'s latest claim already has a recorded `spawn` row in
+/// `queue_commands`.
+pub(crate) fn entry_spawned_conn(conn: &Connection, entry: EntryId) -> Result<bool, StoreError> {
+    let _ = queue_stored(conn)?;
+    let claim_seq: Option<i64> = conn
+        .query_row(
+            "SELECT seq FROM queue_claims WHERE entry_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![entry.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(claim_seq) = claim_seq else {
+        return Ok(false);
+    };
+    let sql =
+        "SELECT EXISTS(SELECT 1 FROM queue_commands WHERE entry_id = ?1 AND command = ?2 AND seq > ?3)";
+    let args = params![entry.0, Step::Spawn.word(), claim_seq];
+    let spawned: bool = conn.query_row(sql, args, |r| r.get(0))?;
+    Ok(spawned)
 }

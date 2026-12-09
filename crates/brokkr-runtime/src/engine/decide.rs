@@ -339,7 +339,10 @@ impl Engine {
         let realm = self
             .world
             .as_ref()
-            .map(|world| world.try_realm_for_in(repo, &self.store))
+            .map(|world| match self.store.as_sqlite() {
+                Some(sqlite) => world.try_realm_for_in(repo, sqlite),
+                None => world.try_realm_for(repo),
+            })
             .transpose()?
             .flatten()
             .map(|realm| realm.name.clone());

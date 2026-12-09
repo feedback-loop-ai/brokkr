@@ -3299,7 +3299,7 @@ fn ship_journal_is_a_runtime_read_only_bind_not_a_digested_input() {
 
     let workdir = dir.path().join("work");
     engine.release_run_lock();
-    engine.store = Store::open(&workdir.join("journal.db")).unwrap();
+    engine.store = EngineStore::sqlite(Store::open(&workdir.join("journal.db")).unwrap());
     assert!(engine.runtime_hands("ship").unwrap().binds.is_empty());
     engine.repo = dir.path().join("not-created");
     assert_eq!(engine.runtime_hands("ship").unwrap().binds.len(), 1);

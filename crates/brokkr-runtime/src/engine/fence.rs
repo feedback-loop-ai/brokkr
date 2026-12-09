@@ -27,7 +27,7 @@
 use brokkr_core::envelope::EventType;
 use brokkr_core::park::ParkCause;
 use brokkr_core::EventEnvelope;
-use brokkr_store::{CooldownAppend, QueueRefusal, StoreError};
+use brokkr_store::{QueueRefusal, StoreError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -180,27 +180,111 @@ impl Engine {
             1
         };
         let cooling = cooldown::cooldown_rows(event_type, &payload);
-        let fence = self.fence.clone();
+        let fence = self.fence.head.clone();
         #[cfg(test)]
         tests::peer_between(event_type);
-        let appended = checkpoints::within_patiences(patiences, || {
-            let (run_id, cause) = (&self.run_id, self.current_cause.clone());
-            let event = CooldownAppend {
-                run_id,
-                fenced: fence.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
-                event_type,
-                payload: payload.clone(),
-                causation_id: cause,
-                attempt_id: attempt_id.clone(),
-            };
-            match now {
-                Some(now) => self.store.append_clear(event, routes, now),
-                None => self.store.append_with_cooldowns(event, &cooling),
-            }
-        });
+        let ask = super::journal::FencedAppendAsk {
+            run_id: &self.run_id,
+            expected_head: fence.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
+            event_type,
+            payload: &payload,
+            causation_id: self.fence.current_cause.as_deref(),
+            attempt_id: attempt_id.as_deref(),
+            clear_at: now,
+            routes,
+            cooling: &cooling,
+        };
+        let appended = checkpoints::within_patiences(patiences, || self.store.append_fenced(&ask));
         let landed = match appended {
             Ok(landed) => landed,
-            Err(contended) if terminal && contended.is_contention() => {
+            Err(err) => {
+                return self.resolve_append_error(err, event_type, payload, attempt_id, terminal);
+            }
+        };
+        let envelope = landed.envelope;
+        if terminal {
+            self.active_sites.clear();
+            self.active_sites.clear();
+            self.stderr
+                .landed(event_type, envelope.attempt_id.as_deref());
+        }
+        self.fence.advance(&envelope, event_type);
+        // On decoupled ports, apply route cooldowns in a separate idempotent
+        // step AFTER the event committed so contention on `apply_cooldowns`
+        // retries ONLY cooldown persistence and never duplicates a terminal event.
+        let port_applied = if !cooling.is_empty() {
+            self.apply_port_cooldowns(&envelope, patiences)?
+        } else {
+            None
+        };
+        // A held wait this drive journaled ends the drive at its next turn
+        // (decision 0106 ruling 2): a later drive meeting it before its end
+        // is a resume, and refuses. Only an active held row in the store marks
+        // it, never the rows asked for: one whose end passed before the event's
+        // stamp is not written (fix round 0106b1r10, H4). On decoupled ports,
+        // distinguish rows newly inserted by this call (`Written`) from rows
+        // already materialized for this terminal (`AlreadyMaterialized`).
+        if terminal {
+            match port_applied {
+                Some(applied) if applied.newly_inserted_held > 0 => {
+                    self.cooldown.held = cooldown::HeldDrive::Written;
+                }
+                Some(applied) if applied.active_held > 0 => {
+                    self.cooldown.held = cooldown::HeldDrive::AlreadyMaterialized;
+                }
+                Some(_) => {}
+                None if landed.held_rows > 0 => {
+                    self.cooldown.held = cooldown::HeldDrive::Written;
+                }
+                None => {}
+            }
+        }
+        Ok(envelope)
+    }
+
+    fn apply_port_cooldowns(
+        &self,
+        envelope: &EventEnvelope,
+        patiences: u32,
+    ) -> Result<Option<brokkr_store::ports::CooldownApply>, EngineError> {
+        let Some(journal) = self.store.ports_journal() else {
+            return Ok(None);
+        };
+        let applied = checkpoints::within_patiences(patiences, || {
+            journal.apply_cooldowns_counted(&self.run_id, std::slice::from_ref(envelope))
+        });
+        let applied = applied?;
+        let cleared = checkpoints::within_patiences(patiences, || {
+            journal
+                .coordination()
+                .clear_cooldown_pending(&self.run_id, envelope.seq)
+        });
+        cleared?;
+        Ok(Some(applied))
+    }
+
+    fn resolve_append_error(
+        &mut self,
+        err: StoreError,
+        event_type: EventType,
+        payload: Value,
+        attempt_id: Option<String>,
+        terminal: bool,
+    ) -> Result<EventEnvelope, EngineError> {
+        match err {
+            lag @ StoreError::ProjectionLag { .. } => {
+                // On split backends the event already committed to the event log
+                // (and any route cooldowns were applied in `append_fenced`); only
+                // the disposable projection lagged. Disarm the fence and surface
+                // the lag without retrying or holding an already-landed terminal.
+                if terminal {
+                    self.active_sites.clear();
+                    self.stderr.landed(event_type, attempt_id.as_deref());
+                }
+                self.fence.head = None;
+                Err(lag.into())
+            }
+            contended if terminal && contended.is_contention() => {
                 self.held_outcome = Some(checkpoints::HeldOutcome {
                     event_type,
                     payload,
@@ -208,57 +292,36 @@ impl Engine {
                     stderr: self.stderr.active.take(),
                     executed_sites: std::mem::take(&mut self.active_sites),
                 });
-                return Err(contended.into());
+                Err(contended.into())
             }
-            Err(contended) if contended.is_contention() => {
+            contended if contended.is_contention() => {
                 self.stderr.keep_contended(attempt_id);
-                return Err(contended.into());
+                Err(contended.into())
             }
-            Err(StoreError::HeadMoved {
+            StoreError::HeadMoved {
                 expected_seq,
                 found_seq,
-            }) => {
-                return Err(EngineError::JournalMoved {
-                    run_id: self.run_id.clone(),
-                    expected_seq,
-                    found_seq,
-                })
-            }
+            } => Err(EngineError::JournalMoved {
+                run_id: self.run_id.clone(),
+                expected_seq,
+                found_seq,
+            }),
             // The run was concluded beneath this driver: its report cannot
             // be journaled, and the conclusion already closed the attempt
             // indeterminate. End here, without retrying or folding again.
-            Err(error @ StoreError::AfterTerminal { .. }) => {
-                return Err(EngineError::concluded_beneath(error, attempt_id.as_deref()))
+            error @ StoreError::AfterTerminal { .. } => {
+                Err(EngineError::concluded_beneath(error, attempt_id.as_deref()))
             }
             // A held or cooling row the store did not write rolled the
             // terminal back with it (fix round 0106b1r6, D3): no wait is
             // journaled that the store does not hold. Only a terminal carries
             // rows, so only a terminal meets this.
-            Err(StoreError::Queue(refusal @ QueueRefusal::CooldownRowUnwritten(_))) => {
+            StoreError::Queue(refusal @ QueueRefusal::CooldownRowUnwritten(_)) => {
                 let effect = Settled::of(&payload)?;
-                return self.unwritten_wait(&effect.effect_id, attempt_id, refusal);
+                self.unwritten_wait(&effect.effect_id, attempt_id, refusal)
             }
-            Err(error) => return Err(error.into()),
-        };
-        let envelope = landed.envelope;
-        if terminal {
-            self.active_sites.clear();
-            self.stderr
-                .landed(event_type, envelope.attempt_id.as_deref());
+            error => Err(error.into()),
         }
-        // A held wait this drive journaled ends the drive at its next turn
-        // (decision 0106 ruling 2): a later drive meeting it before its end
-        // is a resume, and refuses. Only a held row the store says it wrote
-        // marks it, never the rows asked for: one whose end passed before
-        // the event's stamp is not written (fix round 0106b1r10, H4).
-        if terminal && landed.held_rows > 0 {
-            self.cooldown.held = cooldown::HeldDrive::Written;
-        }
-        self.current_cause = Some(envelope.event_id.clone());
-        self.fence = fence
-            .filter(|_| event_type != EventType::EffectStarted)
-            .map(|_| (envelope.seq, envelope.event_hash.clone()));
-        Ok(envelope)
     }
 
     /// Settle the attempt whose terminal the store refused for a wait row

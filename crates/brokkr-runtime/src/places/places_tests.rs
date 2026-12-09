@@ -1584,3 +1584,32 @@ fn dispatched_runs_root_refuses_symlink_cycles_fail_closed() {
     let tree_err = super::dispatched_runs_root_in(&journal, &loop_a, None, None).unwrap_err();
     assert!(matches!(tree_err, PlacesError::SymlinkCycle { .. }));
 }
+
+#[test]
+fn remote_dispatch_state_uses_an_external_host_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let tree = base.join("tree");
+    let host_state = base.join("host");
+    std::fs::create_dir(&tree).unwrap();
+    assert_eq!(
+        super::remote_dispatched_path_in(
+            &tree,
+            Some("run-123"),
+            Some(host_state.into_os_string()),
+            None
+        )
+        .unwrap(),
+        base.join("host/brokkr/runs/run-123")
+    );
+    let error = super::remote_dispatched_path_in(
+        &tree,
+        None,
+        Some(tree.join("state").into_os_string()),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, PlacesError::RemoteDispatchedStateInsideTree { tree: path } if path == tree)
+    );
+}

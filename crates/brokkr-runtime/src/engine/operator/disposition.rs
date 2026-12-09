@@ -26,12 +26,14 @@ enum AcceptanceWrite {
     HeadMoved,
 }
 
-fn input_refusal(request: &Commanded<'_>) -> Option<Refusal> {
+pub(super) fn input_refusal(request: &Commanded<'_>) -> Option<Refusal> {
     match request.command {
         OperatorCommand::Retry | OperatorCommand::Lift if request.operator.trim().is_empty() => {
             Some(Refusal::EmptyOperator)
         }
-        OperatorCommand::Retry | OperatorCommand::Lift if request.reason.trim().is_empty() => {
+        OperatorCommand::Retry | OperatorCommand::Lift | OperatorCommand::Stop
+            if request.reason.trim().is_empty() =>
+        {
             Some(Refusal::EmptyReason)
         }
         OperatorCommand::Retry

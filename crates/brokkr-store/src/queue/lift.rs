@@ -18,7 +18,10 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::judged::{judge_lift_constraints, judge_schema, judged_max_cooldown_seq, Backend};
+use super::judged::{
+    judge_lift_constraints, judge_schema_bound, judged_max_cooldown_seq_bound, Backend,
+    BoundBackend,
+};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -28,7 +31,7 @@ pub(super) mod grant;
 mod probe;
 pub(super) use duplicates::refuse_lift_duplicates;
 use grant::{read_unconsumed_lifts, verify_grant_target};
-use probe::decode_probes;
+use probe::decode_probes_bound;
 pub(super) use probe::{apply_cutoffs, decode_probe_cutoffs};
 
 /// Version 8's grant table, by name.
@@ -260,6 +263,34 @@ pub struct StartedProbe {
     pub cleared_through_seq: i64,
 }
 
+fn insert_one_grant(
+    tx: &Connection,
+    grant: &NewLiftGrant<'_>,
+    recorded: i64,
+) -> Result<LiftId, StoreError> {
+    let sql = "INSERT INTO provider_lifts
+            (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+             until_at, operator, reason, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         RETURNING seq";
+    let args = params![
+        grant.command_id,
+        grant.run_id,
+        grant.effect_id,
+        grant.site,
+        grant.rounds as i64,
+        grant.probe,
+        grant.provider,
+        grant.route,
+        grant.until_at.unix_timestamp(),
+        grant.operator,
+        grant.reason,
+        recorded,
+    ];
+    let seq: i64 = tx.query_row(sql, args, |row| row.get(0))?;
+    Ok(LiftId(seq))
+}
+
 fn insert_grants(
     tx: &Connection,
     grants: &[NewLiftGrant<'_>],
@@ -271,29 +302,7 @@ fn insert_grants(
     let recorded = now.unix_timestamp();
     let mut ids = Vec::with_capacity(grants.len());
     for grant in grants {
-        let seq: i64 = tx.query_row(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             RETURNING seq",
-            params![
-                grant.command_id,
-                grant.run_id,
-                grant.effect_id,
-                grant.site,
-                grant.rounds as i64,
-                grant.probe,
-                grant.provider,
-                grant.route,
-                grant.until_at.unix_timestamp(),
-                grant.operator,
-                grant.reason,
-                recorded,
-            ],
-            |row| row.get(0),
-        )?;
-        ids.push(LiftId(seq));
+        ids.push(insert_one_grant(tx, grant, recorded)?);
     }
     Ok(ids)
 }
@@ -344,20 +353,28 @@ fn answer_conflict(err: rusqlite::Error, start: ProbeStartId) -> StoreError {
 /// via [`judged_max_cooldown_seq`] as `cleared_through_seq`, validates any
 /// named grant's target, and inserts the row once per `(probe, site, rounds)`
 /// and once per consumed grant.
-pub(super) fn start_probe_in(
-    tx: &Connection,
-    start: &ProbeStart<'_>,
-    now: OffsetDateTime,
-) -> Result<StartedProbe, StoreError> {
+fn prepare_lift_probe(target: BoundBackend<'_>) -> Result<&Connection, StoreError> {
+    let tx = target.conn();
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
-    judge_schema(tx, Stored::V8, Backend::JOURNAL)?;
-    judge_lift_constraints(tx)?;
+    judge_schema_bound(target, Stored::V8)?;
+    if target.is_journal() {
+        judge_lift_constraints(tx, false)?;
+    }
+    Ok(tx)
+}
+
+pub(super) fn start_probe_in(
+    target: BoundBackend<'_>,
+    start: &ProbeStart<'_>,
+    now: OffsetDateTime,
+) -> Result<StartedProbe, StoreError> {
+    let tx = prepare_lift_probe(target)?;
     if let Some(lift) = start.lift {
         verify_grant_target(tx, lift, start)?;
     }
-    let cleared_through_seq = judged_max_cooldown_seq(tx)?;
+    let cleared_through_seq = judged_max_cooldown_seq_bound(target)?;
     let seq: i64 = tx
         .query_row(
             "INSERT INTO provider_lift_probes
@@ -390,16 +407,12 @@ pub(super) fn start_probe_in(
 /// refuses if `start` does not name an existing `'start'` row or if that
 /// start was already answered.
 pub(super) fn answer_probe_in(
-    tx: &Connection,
+    target: BoundBackend<'_>,
     start: ProbeStartId,
     now: OffsetDateTime,
 ) -> Result<ProbeAnswerId, StoreError> {
-    if !cool_downs_writable(tx)? {
-        return Err(QueueRefusal::LiftUnstorable.into());
-    }
-    judge_schema(tx, Stored::V8, Backend::JOURNAL)?;
-    judge_lift_constraints(tx)?;
-    let probes = decode_probes(tx)?;
+    let tx = prepare_lift_probe(target)?;
+    let probes = decode_probes_bound(target)?;
     if !probes.starts.contains(&start.0) {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     }
@@ -413,6 +426,99 @@ pub(super) fn answer_probe_in(
         )
         .map_err(|err| answer_conflict(err, start))?;
     Ok(ProbeAnswerId(seq))
+}
+
+/// Meta key recording that accepted lift `(run_id, command_id)` has already
+/// been satisfied (including zero-row lifts whose sites were already covered).
+fn lift_handled_meta_key(run_id: &str, command_id: &str) -> String {
+    let encoded = serde_json::to_string(&(run_id, command_id))
+        .expect("string tuple always serializes to JSON");
+    format!("lift_handled:{encoded}")
+}
+
+fn lift_command_exists(
+    conn: &Connection,
+    run_id: &str,
+    command_id: &str,
+) -> Result<bool, StoreError> {
+    let check_lift =
+        "SELECT EXISTS(SELECT 1 FROM provider_lifts WHERE command_id = ?1 AND run_id = ?2)";
+    if conn.query_row(check_lift, params![command_id, run_id], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Ok(true);
+    }
+    let meta_key = lift_handled_meta_key(run_id, command_id);
+    let check_meta = "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)";
+    Ok(conn.query_row(check_meta, params![meta_key], |r| r.get::<_, bool>(0))?)
+}
+
+pub(crate) fn mark_lift_handled_conn(
+    conn: &Connection,
+    run_id: &str,
+    command_id: &str,
+) -> Result<(), StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if !cool_downs_writable(&tx)? {
+        return Err(QueueRefusal::LiftUnstorable.into());
+    }
+    let meta_key = lift_handled_meta_key(run_id, command_id);
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+        params![meta_key],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn is_lift_handled_conn(
+    conn: &Connection,
+    run_id: &str,
+    command_id: &str,
+) -> Result<bool, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    if !cool_downs_writable(&tx)? {
+        return Ok(false);
+    }
+    lift_command_exists(&tx, run_id, command_id)
+}
+
+/// Idempotently write `grants` in one `Immediate` transaction over
+/// `&Connection` (used by [`crate::ports::CoordinationStore::grant_lifts`]):
+/// because all grants for one accepted `lift` command commit atomically in one
+/// transaction, any `(command_id, run_id)` that already has rows in
+/// `provider_lifts` is skipped wholesale so crash or `ProjectionLag` recovery
+/// never duplicates a grant or re-mints an older command for another site or
+/// later round (decision 0145).
+pub(crate) fn grant_lifts_conn(
+    conn: &Connection,
+    grants: &[NewLiftGrant<'_>],
+    now: OffsetDateTime,
+) -> Result<Vec<LiftId>, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if !cool_downs_writable(&tx)? {
+        return Err(QueueRefusal::LiftUnstorable.into());
+    }
+    let recorded = now.unix_timestamp();
+    let mut prior: std::collections::BTreeMap<(&str, &str), bool> =
+        std::collections::BTreeMap::new();
+    let mut ids = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let key = (grant.command_id, grant.run_id);
+        let already = match prior.get(&key) {
+            Some(&seen) => seen,
+            None => {
+                let exists = lift_command_exists(&tx, grant.run_id, grant.command_id)?;
+                prior.insert(key, exists);
+                exists
+            }
+        };
+        if !already {
+            ids.push(insert_one_grant(&tx, grant, recorded)?);
+        }
+    }
+    tx.commit()?;
+    Ok(ids)
 }
 
 impl Store {
@@ -439,7 +545,7 @@ impl Store {
             }))
             .into());
         }
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (landed, ids, settled) =
             patiently("append_with_lifts", self.patience, &self.path, || {
                 chain::append_once_beside((conn, carried), &event, &[], &|_| Ok(()), &|tx| {
@@ -478,7 +584,7 @@ impl Store {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let started = start_probe_in(&tx, start, now)?;
+            let started = start_probe_in(BoundBackend::journal(&tx, Backend::JOURNAL), start, now)?;
             tx.commit()?;
             Ok(started)
         })
@@ -495,7 +601,7 @@ impl Store {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let answer = answer_probe_in(&tx, start, now)?;
+            let answer = answer_probe_in(BoundBackend::journal(&tx, Backend::JOURNAL), start, now)?;
             tx.commit()?;
             Ok(answer)
         })
@@ -522,39 +628,12 @@ impl Store {
     /// probe row refuses by name with its `seq`.
     pub fn effect_lifts(&self, run_id: &str, effect_id: &str) -> Result<EffectLifts, StoreError> {
         patiently("effect_lifts", self.patience, &self.path, || {
-            self.read_snapshot(|| match queue_stored(&self.conn)? {
-                Some(Stored::V8) => {
-                    judge_schema(&self.conn, Stored::V8, Backend::JOURNAL)?;
-                    judge_lift_constraints(&self.conn)?;
-                    let probes = decode_probes(&self.conn)?;
-                    let answered = answered_grants(
-                        probes.grants.as_ref(),
-                        &probes.answered_lifts,
-                        run_id,
-                        effect_id,
-                    );
-                    let unconsumed = read_unconsumed_lifts(
-                        &self.conn,
-                        run_id,
-                        effect_id,
-                        &probes.consumed_lifts,
-                        probes.grants,
-                    )?;
-                    Ok(EffectLifts {
-                        unconsumed,
-                        answered,
-                    })
-                }
-                Some(
-                    Stored::V1
-                    | Stored::V2
-                    | Stored::V3
-                    | Stored::V4
-                    | Stored::V5
-                    | Stored::V6
-                    | Stored::V7,
+            self.read_snapshot(|| {
+                effect_lifts_bound(
+                    BoundBackend::journal(&self.conn, Backend::JOURNAL),
+                    run_id,
+                    effect_id,
                 )
-                | None => Ok(EffectLifts::default()),
             })
         })
     }
@@ -566,27 +645,9 @@ impl Store {
     /// landed (decision 0106 ruling 3, slice 0106c3a). The sample decides only
     /// whether to read and relies on no row.
     pub fn lift_high_water(&self) -> Result<i64, StoreError> {
-        patiently(
-            "lift_high_water",
-            self.patience,
-            &self.path,
-            || match queue_stored(&self.conn)? {
-                Some(Stored::V8) => {
-                    let query = "SELECT COALESCE(MAX(seq), 0) FROM provider_lifts";
-                    Ok(self.conn.query_row(query, [], |row| row.get(0))?)
-                }
-                Some(
-                    Stored::V1
-                    | Stored::V2
-                    | Stored::V3
-                    | Stored::V4
-                    | Stored::V5
-                    | Stored::V6
-                    | Stored::V7,
-                )
-                | None => Ok(0),
-            },
-        )
+        patiently("lift_high_water", self.patience, &self.path, || {
+            lift_high_water_conn(&self.conn)
+        })
     }
 }
 
@@ -613,3 +674,93 @@ fn answered_grants(
 
 #[cfg(test)]
 mod tests;
+
+/// Read unconsumed and answered cooldown-lift grants for `(run_id, effect_id)`
+/// across either a monolithic journal or a split coordination store.
+fn effect_lifts_bound(
+    target: BoundBackend<'_>,
+    run_id: &str,
+    effect_id: &str,
+) -> Result<EffectLifts, StoreError> {
+    match queue_stored(target.conn())? {
+        Some(Stored::V8) => {
+            judge_schema_bound(target, Stored::V8)?;
+            judge_lift_constraints(target.conn(), !target.is_journal())?;
+            let probes = decode_probes_bound(target)?;
+            let answered = answered_grants(
+                probes.grants.as_ref(),
+                &probes.answered_lifts,
+                run_id,
+                effect_id,
+            );
+            let unconsumed = read_unconsumed_lifts(
+                target.conn(),
+                run_id,
+                effect_id,
+                &probes.consumed_lifts,
+                probes.grants,
+            )?;
+            Ok(EffectLifts {
+                unconsumed,
+                answered,
+            })
+        }
+        Some(
+            Stored::V1
+            | Stored::V2
+            | Stored::V3
+            | Stored::V4
+            | Stored::V5
+            | Stored::V6
+            | Stored::V7,
+        )
+        | None => Ok(EffectLifts::default()),
+    }
+}
+
+pub(crate) fn effect_lifts_journal(
+    conn: &Connection,
+    run_id: &str,
+    effect_id: &str,
+) -> Result<EffectLifts, StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+    let result = effect_lifts_bound(
+        BoundBackend::journal(&tx, Backend::JOURNAL),
+        run_id,
+        effect_id,
+    );
+    tx.commit()?;
+    result
+}
+
+pub(crate) fn effect_lifts_coordination(
+    store: &crate::ports::SqliteCoordinationStore,
+    run_id: &str,
+    effect_id: &str,
+) -> Result<EffectLifts, StoreError> {
+    let conn = store.conn();
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+    let result = effect_lifts_bound(BoundBackend::coordination_tx(&tx), run_id, effect_id);
+    tx.commit()?;
+    result
+}
+
+/// Read the highest `seq` of `provider_lifts` over a raw SQLite connection.
+pub(crate) fn lift_high_water_conn(conn: &Connection) -> Result<i64, StoreError> {
+    match queue_stored(conn)? {
+        Some(Stored::V8) => {
+            let query = "SELECT COALESCE(MAX(seq), 0) FROM provider_lifts";
+            Ok(conn.query_row(query, [], |row| row.get(0))?)
+        }
+        Some(
+            Stored::V1
+            | Stored::V2
+            | Stored::V3
+            | Stored::V4
+            | Stored::V5
+            | Stored::V6
+            | Stored::V7,
+        )
+        | None => Ok(0),
+    }
+}

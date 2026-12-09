@@ -12,7 +12,26 @@ use serde_json::Value;
 
 use crate::{import, seat_record, ImportError, StoreError, VerifyError};
 
-use super::{CoordinationStore, EventLog, ProjectionStore};
+use super::{
+    has_wait_event, ClaimLease, ClearAppend, CooldownApply, CoordinationStore, EventLog, PortLock,
+    ProjectionStore,
+};
+
+struct PendingWaitAppend {
+    _lock: Option<PortLock>,
+    writer_id: String,
+    target_seq: u64,
+}
+
+/// Owned, `Send` type-erased [`Journal`] composing boxed persistence seams so
+/// runtime callers (`Engine`, `launch`, `dispatch`) can accept any storage
+/// backend (`sqlite:`, `fs:`, `postgres://`, or test ports) without coupling
+/// to concrete backend crates (decision 0128 ruling 1, decision 0131 R5–R6).
+pub type DynJournal = Journal<
+    Box<dyn EventLog + Send>,
+    Box<dyn ProjectionStore + Send>,
+    Box<dyn CoordinationStore + Send>,
+>;
 
 /// Event fields sealed by [`Journal::append_event`] and
 /// [`Journal::append_if_head`].
@@ -94,6 +113,52 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         self.event_log.create_run(run_id, manifest)
     }
 
+    /// Atomically create `run_id` with `manifest` and persist its sealed
+    /// initial `run/started` envelope at `(0, ZERO_HASH)`, then project it so
+    /// a crash cannot leave an unstarted zero-event run blocking retry.
+    pub fn start_run(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        started: NewEvent<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        import::recordable(run_id)?;
+        super::validate_manifest(run_id, manifest)?;
+        let envelope = started.seal(run_id, 1, uuid::Uuid::new_v4().to_string(), ZERO_HASH);
+        let batch = std::slice::from_ref(&envelope);
+        self.event_log
+            .create_run_with_events(run_id, manifest, batch)?;
+        self.apply_appended_batch(run_id, manifest, batch)?;
+        Ok(envelope)
+    }
+
+    /// Atomically create `run_id` with `manifest` and its initial `run/started`
+    /// envelope while fencing against queue claim `lease` (single-transaction
+    /// `SELECT ... FOR UPDATE` on PostgreSQL; lease check + atomic creation on
+    /// decoupled stores; decision 0145).
+    pub fn start_run_fenced(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        started: NewEvent<'_>,
+        lease: ClaimLease<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        import::recordable(run_id)?;
+        super::validate_manifest(run_id, manifest)?;
+        if !self
+            .coordination
+            .claim_lease_stands(lease.entry, lease.worker, lease.generation)?
+        {
+            return Err(crate::QueueRefusal::Superseded(lease.generation).into());
+        }
+        let envelope = started.seal(run_id, 1, uuid::Uuid::new_v4().to_string(), ZERO_HASH);
+        let batch = std::slice::from_ref(&envelope);
+        self.event_log
+            .create_run_with_events_fenced(run_id, manifest, batch, lease)?;
+        self.apply_appended_batch(run_id, manifest, batch)?;
+        Ok(envelope)
+    }
+
     /// Read the current head of `run_id`, seal a hash-chained event onto it,
     /// enforce post-terminal and seat-record gates, append under the head
     /// fence, and update projections.
@@ -117,12 +182,118 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         self.append_checked(run_id, expected_head, event)
     }
 
+    /// Atomically append a pre-sealed batch of envelopes onto `run_id` only
+    /// while its head matches `expected_head`, and update projections.
+    pub fn append_envelopes_if_head(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        let manifest = self.event_log.manifest(run_id)?;
+        self.append_batch_with_cooldown_fence(run_id, expected_head, envelopes)?;
+        if !envelopes.is_empty() {
+            self.apply_appended_batch(run_id, &manifest, envelopes)?;
+        }
+        Ok(())
+    }
+
     /// Load `run_id`'s full event stream from sequence 1 and verify hash-chain
     /// and run-id integrity.
     pub fn load_verified(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
         let events = self.event_log.read_stream(run_id, 1)?;
         verify_chain_after(run_id, 0, ZERO_HASH, &events)?;
         Ok(events)
+    }
+
+    /// Load and verify only the events appended after `(after_seq, after_hash)`,
+    /// refusing an unknown or mismatched head with [`StoreError::UnknownHead`].
+    pub fn load_after(
+        &self,
+        run_id: &str,
+        after_seq: u64,
+        after_hash: &str,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let from_seq = after_seq
+            .checked_add(1)
+            .ok_or(StoreError::UnknownHead { seq: after_seq })?;
+        let suffix = self.event_log.read_stream(run_id, from_seq)?;
+        if suffix.is_empty() {
+            let (head_seq, head_hash) = self.event_log.head(run_id)?;
+            if head_seq != after_seq || head_hash != after_hash {
+                return Err(StoreError::UnknownHead { seq: after_seq });
+            }
+            return Ok(suffix);
+        }
+        verify_chain_after(run_id, after_seq, after_hash, &suffix)?;
+        Ok(suffix)
+    }
+
+    /// Return the current `(seq, event_hash)` head of `run_id`.
+    pub fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.event_log.head(run_id)
+    }
+
+    /// Read the immutable manifest recorded when `run_id` was created.
+    pub fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
+        self.event_log.manifest(run_id)
+    }
+
+    /// List known runs from projections as `(run_id, feature, created_at)`.
+    pub fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        self.projections.list_runs()
+    }
+
+    /// Derive and idempotently persist provider cooldowns from committed
+    /// `envelopes` belonging to `run_id`.
+    pub fn apply_cooldowns(
+        &self,
+        run_id: &str,
+        envelopes: &[EventEnvelope],
+    ) -> Result<u64, StoreError> {
+        self.coordination.apply_cooldowns(run_id, envelopes)
+    }
+
+    /// Derive and idempotently persist provider cooldowns from committed
+    /// `envelopes`, returning newly inserted and active-held row counts.
+    pub fn apply_cooldowns_counted(
+        &self,
+        run_id: &str,
+        envelopes: &[EventEnvelope],
+    ) -> Result<CooldownApply, StoreError> {
+        self.coordination.apply_cooldowns_counted(run_id, envelopes)
+    }
+
+    /// Catch up provider cooldowns and resolve pending writer markers.
+    pub fn sync_pending_cooldowns(&self) -> Result<u64, StoreError> {
+        self.coordination
+            .sync_pending_cooldowns(&mut |peer, abandoned| self.load_pending(peer, abandoned))
+    }
+
+    fn load_pending(
+        &self,
+        run_id: &str,
+        abandoned_target: Option<u64>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let events = self
+            .event_log
+            .read_pending_cooldown_stream(run_id, abandoned_target)?;
+        verify_chain_after(run_id, 0, ZERO_HASH, &events)?;
+        Ok(events)
+    }
+
+    /// Atomically re-sync pending peer cooldown markers inside the coordination
+    /// fence, verify `routes` are clear at `now`, and invoke `append`.
+    pub fn append_clear_fenced(
+        &self,
+        run_id: &str,
+        routes: &[(&str, &str)],
+        now: time::OffsetDateTime,
+        append: ClearAppend<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        let mut load_pending = |peer: &str, abandoned| self.load_pending(peer, abandoned);
+        self.coordination
+            .append_clear_fenced(run_id, routes, now, &mut load_pending, append)
     }
 
     /// Export `run_id`'s verified stream as canonical NDJSON after validating
@@ -207,29 +378,77 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             expected_head.1,
         );
         let batch = std::slice::from_ref(&envelope);
-        self.event_log
-            .append_envelopes(run_id, expected_head, batch)?;
-        self.apply_appended_projection(run_id, &manifest, &envelope)?;
+        self.append_batch_with_cooldown_fence(run_id, expected_head, batch)?;
+        self.apply_appended_batch(run_id, &manifest, batch)?;
         Ok(envelope)
     }
 
-    fn apply_appended_projection(
+    fn append_batch_with_cooldown_fence(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        let pending = self.mark_if_waits(run_id, envelopes)?;
+        let result = self
+            .event_log
+            .append_envelopes(run_id, expected_head, envelopes);
+        if let (Err(err), Some(marker)) = (&result, pending) {
+            // Append errors can arrive after the write. Keep the marker
+            // whenever the stream reached the target or cannot be read.
+            if !matches!(err, StoreError::ProjectionLag { .. })
+                && self
+                    .event_log
+                    .head(run_id)
+                    .is_ok_and(|(head, _)| head < marker.target_seq)
+            {
+                let _ = self
+                    .coordination
+                    .clear_cooldown_pending_writer(run_id, &marker.writer_id);
+            }
+        }
+        result
+    }
+
+    fn mark_if_waits(
+        &self,
+        run_id: &str,
+        envelopes: &[EventEnvelope],
+    ) -> Result<Option<PendingWaitAppend>, StoreError> {
+        let Some(target_seq) = envelopes
+            .last()
+            .map(|e| e.seq)
+            .filter(|_| has_wait_event(envelopes))
+        else {
+            return Ok(None);
+        };
+        let lock = self.coordination.lock_cooldown_append()?;
+        let writer_id = uuid::Uuid::new_v4().to_string();
+        self.coordination
+            .mark_cooldown_pending_writer(run_id, target_seq, &writer_id)?;
+        Ok(Some(PendingWaitAppend {
+            _lock: lock,
+            writer_id,
+            target_seq,
+        }))
+    }
+
+    fn apply_appended_batch(
         &self,
         run_id: &str,
         manifest: &Value,
-        envelope: &EventEnvelope,
+        envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        let first_try = self.projections.apply_envelopes(
-            run_id,
-            Some(manifest),
-            std::slice::from_ref(envelope),
-        );
+        let last_seq = envelopes.last().map_or(0, |e| e.seq);
+        let first_try = self
+            .projections
+            .apply_envelopes(run_id, Some(manifest), envelopes);
         let after_suffix = match first_try {
             Ok(()) => return Ok(()),
             Err(StoreError::Chain(ChainError::SeqGap { expected, .. }))
-                if expected >= 1 && expected < envelope.seq =>
+                if expected >= 1 && expected < last_seq =>
             {
-                self.catchup_projection(run_id, manifest, expected, envelope)
+                self.catchup_projection(run_id, manifest, expected, last_seq)
             }
             Err(other) => Err(other),
         };
@@ -254,13 +473,13 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         manifest: &Value,
         expected: u64,
-        envelope: &EventEnvelope,
+        last_seq: u64,
     ) -> Result<(), StoreError> {
         let events = if expected == 1 {
             self.load_verified(run_id)?
         } else {
             let mut suffix = self.event_log.read_stream(run_id, expected)?;
-            suffix.retain(|event| event.seq <= envelope.seq);
+            suffix.retain(|event| event.seq <= last_seq);
             suffix
         };
         self.projections

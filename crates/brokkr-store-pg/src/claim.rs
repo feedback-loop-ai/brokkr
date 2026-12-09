@@ -14,11 +14,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use brokkr_store::ports::{
-    screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge, Pending,
+    lease_text, screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge,
+    Pending,
 };
-use brokkr_store::{EntryId, QueueRefusal, StoreError, Wait};
+use brokkr_store::{Attribution, EntryId, QueueRefusal, Seen, StoreError, Wait};
 
-use crate::coordination::{cooldowns_at, decode_entry_state, parse_wait_on};
+use crate::config::PgConfig;
+use crate::coordination::{cooldowns_at, decode_entry_state, parse_wait_on, queue_latch_in_tx};
 use crate::error::PgError;
 use crate::lock_client;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -32,6 +34,7 @@ use crate::wire::PgClient;
 pub(crate) struct CoordinationClient {
     client: Mutex<PgClient>,
     claimant: Mutex<Option<ThreadId>>,
+    config: PgConfig,
 }
 
 /// Names this thread as the claimant until it is dropped, a judge's panic
@@ -49,11 +52,16 @@ impl Drop for Claiming<'_> {
 }
 
 impl CoordinationClient {
-    pub(crate) fn new(client: Mutex<PgClient>) -> Self {
+    pub(crate) fn new(client: Mutex<PgClient>, config: PgConfig) -> Self {
         Self {
             client,
             claimant: Mutex::new(None),
+            config,
         }
+    }
+
+    pub(crate) fn config(&self) -> &PgConfig {
+        &self.config
     }
 
     /// The connection, once no other thread holds it.
@@ -80,9 +88,11 @@ impl CoordinationClient {
 /// The next pending entry after the keyset `($1, $2)` (priority, id), or the
 /// first when both are null: locked for this transaction, rows another
 /// transaction holds skipped.
-const NEXT_PENDING_SQL: &str = "SELECT id, payload, priority, added_at
+const NEXT_PENDING_SQL: &str = "SELECT id, payload, priority, added_at,
+            (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = brokkr_queue_entries.id)
      FROM brokkr_queue_entries
      WHERE status = 'pending'
+       AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)
        AND ($1::bigint IS NULL OR priority < $1::bigint
             OR (priority = $1::bigint AND id > $2::bigint))
      ORDER BY priority DESC, id ASC
@@ -101,20 +111,13 @@ const MARK_CLAIMED_SQL: &str = "UPDATE brokkr_queue_entries
      SET status = 'launching', claimed_by = $2, claimed_at = $3
      WHERE id = $1::bigint";
 
-/// The lease a claim is taken under, as `claimed_by` stores it:
-/// `<generation>:<worker>`, escaped as every PostgreSQL text is.
-fn lease_text(ask: &ClaimRequest<'_>) -> String {
-    let lease = format!("{}:{}", ask.generation.0, ask.worker);
-    encode_pg_text(&lease).into_owned()
-}
-
 fn claim_next(
     client: &mut PgClient,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?.unix_timestamp();
-    let lease = lease_text(ask);
+    let lease = encode_pg_text(&lease_text(ask.worker, ask.generation)).into_owned();
     client.in_transaction(
         |tx| claim_in(tx, (ask, &lease, at), judge),
         PgError::into_store_error,
@@ -129,6 +132,17 @@ fn claim_in(
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
     let screened = screen(|after| next_pending(tx, after), &cooling, judge)?;
+    let by = Attribution {
+        operator: ask.worker,
+        reason: "realm drift latched during port admission",
+    };
+    for &(entry_id, seen, ref finding) in &screened.latched {
+        match queue_latch_in_tx(tx, entry_id, finding, seen, by) {
+            Ok(()) => {}
+            Err(err) if err.is_benign_latch_refusal() => {}
+            Err(err) => return Err(err),
+        }
+    }
     screened.into_outcome(|pending| {
         let id = pending.id.0.to_string();
         let params = [Some(id.as_str()), Some(lease), Some(ask.now)];
@@ -166,12 +180,14 @@ fn next_pending(tx: &mut PgClient, after: After) -> Result<Option<Pending>, Stor
     let id = row.get_i64(0).map_err(PgError::into_store_error)?;
     let payload = row.get_str(1).map_err(PgError::into_store_error)?;
     let added_at = row.get_str(3).map_err(PgError::into_store_error)?;
+    let pin = row.get_opt_i64(4).map_err(PgError::into_store_error)?;
     Ok(Some(Pending {
         id: EntryId(id),
         priority: row.get_i64(2).map_err(PgError::into_store_error)?,
         payload: decode_pg_text(payload).map_err(PgError::into_store_error)?,
         added_at: added_at.to_string(),
         waits: awaited(tx, id)?,
+        seen: Seen::new(pin, None),
     }))
 }
 

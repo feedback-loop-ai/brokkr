@@ -272,8 +272,9 @@ fn seated_as(
     );
     let mut engine = Engine::start(store, bundle, "trellis", Some(repo)).unwrap();
     engine.drive().unwrap();
-    let events = engine.store.load(&engine.run_id).unwrap();
-    (engine.store, engine.run_id, events)
+    let run_id = engine.run_id.clone();
+    let events = engine.store.load(&run_id).unwrap();
+    (engine.into_store(), run_id, events)
 }
 
 fn seated(dir: &Path, visits: &[Visit]) -> (Store, String, Vec<EventEnvelope>) {
@@ -625,7 +626,7 @@ fn target_over(
 /// ruling R35).
 struct Journal {
     _dir: tempfile::TempDir,
-    store: Store,
+    store: super::EngineStore,
     cause: Option<String>,
     open: Option<String>,
 }
@@ -633,7 +634,8 @@ struct Journal {
 impl Journal {
     fn new() -> Journal {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        let mut store =
+            super::EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
         store
             .create_run(
                 "run",

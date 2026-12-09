@@ -22,8 +22,6 @@ use uuid::Uuid;
 
 use super::{accepted, decided, fenced_append, read_back, refuse, FencedCommandOutcome, Head};
 use super::{EngineError, Rejection};
-use crate::engine::broker::admission::Unknown;
-use crate::engine::broker::observed;
 use crate::engine::broker::settlement::{attested, Refused, Unreleased};
 
 /// Release the run `run_id`'s standing attempts on `operator`'s
@@ -49,9 +47,7 @@ pub(in crate::engine) fn released_racing(
     [operator, reason]: [&str; 2],
     mut between: impl FnMut(&mut Store),
 ) -> Result<FencedCommandOutcome, EngineError> {
-    let observed = observed();
-    let root = observed.home.as_deref().and_then(observed.open);
-    let root = root.ok_or(Unreleased::standing(Unknown::Root.into()))?;
+    let root = crate::engine::broker::settlement::open_root()?;
     attested(&root, run_id, store, |store, events| {
         journaled(store, run_id, events, [operator, reason], &mut between)
     })?;

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::dispatch::DispatchError;
 use brokkr_core::realms::{Boundary, Realm};
+use brokkr_store::ports::DynJournal;
 use brokkr_store::{Claim, Generation, Store, StoreError};
 use serde_json::Value;
 use thiserror::Error;
@@ -24,6 +25,7 @@ use crate::admission::HostError;
 use crate::boundary::{refuse_unboxable, Unboxable};
 use crate::bundle::{CompileError, RealmLaw};
 use crate::capabilities::{CapabilityContext, UNMAPPED};
+use crate::engine::EngineStore;
 use crate::places::{state_of, Layout, Places, PlacesError, Shelves};
 use crate::realms::{World, WorldError};
 use crate::{Bundle, Engine, EngineError};
@@ -36,6 +38,7 @@ mod state;
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
 pub use secrets::{started_secrets_store, JsonKind, SecretsPinError, StartedSecretsStore};
+use state::StartTarget;
 pub use state::{dispatched_run_state, RunStateSource};
 
 /// What every launch is asked with.
@@ -346,22 +349,6 @@ pub fn start(
     start_with_host(request, run, notice, crate::places::host_secrets_here())
 }
 
-/// Select the run-local state directory and optional preassigned run id for a
-/// new launch: dispatched runs get an external per-run state directory strictly
-/// outside the operated tree (decision 0138 ruling 4).
-fn start_state(
-    request: &LaunchRequest,
-    run: &NewRun,
-) -> Result<(Option<PathBuf>, Option<String>), LaunchError> {
-    if run.claim.is_some() {
-        let run_id = crate::engine::start::run_id_for(&run.feature);
-        let run_dir =
-            crate::places::dispatched_run_local(&request.journal, request.operated(), &run_id)?;
-        return Ok((Some(run_dir), Some(run_id)));
-    }
-    Ok((state_of(&request.workspace)?, None))
-}
-
 /// [`start`], with the host secrets store place passed explicitly instead of
 /// reading `XDG_CONFIG_HOME` / `HOME` from the process environment (#1461 M7).
 pub fn start_with_host(
@@ -370,15 +357,87 @@ pub fn start_with_host(
     notice: &mut dyn FnMut(&str),
     host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
+    start_with_backend(
+        request,
+        run,
+        notice,
+        host_secrets,
+        StartTarget::Sqlite,
+        |journal| Ok(EngineStore::sqlite(Store::open(journal)?)),
+    )
+}
+
+/// Start a new run over any [`DynJournal`] storage backend (`fs:<dir>`,
+/// `postgres://`, or test ports), running the exact same admission door as
+/// [`start`] (`#1455` Slice 2B).
+pub fn start_in_journal(
+    request: LaunchRequest,
+    run: NewRun,
+    journal: DynJournal,
+    local_path: Option<PathBuf>,
+    notice: &mut dyn FnMut(&str),
+) -> Result<Engine, LaunchError> {
+    start_ports(request, run, (journal, local_path), None, notice)
+}
+
+/// Start a port-claimed queued run over any [`DynJournal`], stamping
+/// `queue_entry` in its manifest and enforcing `(entry, worker, generation)`
+/// before creating the run.
+pub(crate) fn start_claimed_in_journal(
+    request: LaunchRequest,
+    run: NewRun,
+    journal: DynJournal,
+    local_path: Option<PathBuf>,
+    port_claim: (brokkr_store::EntryId, &str, Generation),
+    notice: &mut dyn FnMut(&str),
+) -> Result<Engine, LaunchError> {
+    start_ports(
+        request,
+        run,
+        (journal, local_path),
+        Some(port_claim),
+        notice,
+    )
+}
+
+fn start_ports(
+    request: LaunchRequest,
+    run: NewRun,
+    (journal, local_path): (DynJournal, Option<PathBuf>),
+    port_claim: Option<(brokkr_store::EntryId, &str, Generation)>,
+    notice: &mut dyn FnMut(&str),
+) -> Result<Engine, LaunchError> {
+    let store = EngineStore::ports(journal, local_path.clone());
+    start_with_backend(
+        request,
+        run,
+        notice,
+        crate::places::host_secrets_here(),
+        StartTarget::Port {
+            local_path: local_path.as_deref(),
+            claim: port_claim,
+        },
+        move |_| Ok(store),
+    )
+}
+
+fn start_with_backend(
+    request: LaunchRequest,
+    run: NewRun,
+    notice: &mut dyn FnMut(&str),
+    host_secrets: Result<PathBuf, HostError>,
+    target: StartTarget<'_>,
+    open_store: impl FnOnce(&Path) -> Result<EngineStore, LaunchError>,
+) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
-    let (state, preassigned_run_id) = start_state(&request, &run)?;
-    let bundle = admit_new(&request, run.map.world())?;
+    let (state, preassigned_run_id) = target.state_for(&request, &run)?;
+    let bundle = admit_new(&request, run.map.world(), target.sqlite_journal(&request))?;
     let envelope = admit::admit_entry_and_dispatch(&run, &bundle, notice)?;
-    if let Some(run_dir) = state.as_deref().filter(|_| run.claim.is_some()) {
+    if let Some(run_dir) = state.as_deref().filter(|_| preassigned_run_id.is_some()) {
         drop(std::fs::create_dir_all(run_dir));
     }
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
-    let store = Store::open(&request.journal)?;
+    let store = open_store(&request.journal)?;
     let entry = run
         .entry
         .as_ref()
@@ -387,7 +446,7 @@ pub fn start_with_host(
     let (feature, repo) = (&run.feature, request.repo);
     let begun = (run.map.into_world(), entry);
     let engine = match envelope {
-        Some(envelope) => Engine::start_with_dispatch(
+        Some(envelope) => Engine::start_with_dispatch_in_store(
             store,
             bundle,
             feature,
@@ -395,14 +454,27 @@ pub fn start_with_host(
             envelope,
             Some(resolved.pin.as_str()),
         )?,
-        None => Engine::start_claimed(
-            store,
-            bundle,
-            feature,
-            repo,
-            begun,
-            (run.claim, Some(resolved.pin.as_str()), preassigned_run_id),
-        )?,
+        None => {
+            let claim = match (target.port_claim(), run.claim) {
+                (Some((entry, worker, generation)), _) => {
+                    Some(crate::engine::start::QueueStartClaim::Port {
+                        entry,
+                        worker,
+                        generation,
+                    })
+                }
+                (None, Some((c, g))) => Some(crate::engine::start::QueueStartClaim::Sqlite(c, g)),
+                (None, None) => None,
+            };
+            Engine::start_in_store(
+                store,
+                bundle,
+                feature,
+                repo,
+                begun,
+                (claim, Some(resolved.pin.as_str()), preassigned_run_id),
+            )?
+        }
     };
     finish_launch(engine, state, resolved)
 }
@@ -437,13 +509,40 @@ pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> 
     resume_with_host(request, run, crate::places::host_secrets_here())
 }
 
+/// Continue `run` over any [`DynJournal`] backend (`fs:<dir>`,
+/// `postgres://`, or test ports) under its exact pinned bundle (`#1455`
+/// Slice 2B).
+pub fn resume_in_journal(
+    request: LaunchRequest,
+    run: &str,
+    journal: DynJournal,
+    local_path: Option<PathBuf>,
+) -> Result<Engine, LaunchError> {
+    let state = state_of(&request.workspace)?;
+    resumed_with(
+        EngineStore::ports(journal, local_path),
+        state,
+        request,
+        run,
+        crate::places::host_secrets_here(),
+        Engine::resume_in_store,
+    )
+}
+
 pub(crate) fn resume_with_host(
     request: LaunchRequest,
     run: &str,
     host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
     let (state, store) = open_launch(&request)?;
-    resumed_with(store, state, request, run, host_secrets, Engine::resume)
+    resumed_with(
+        EngineStore::sqlite(store),
+        state,
+        request,
+        run,
+        host_secrets,
+        Engine::resume_in_store,
+    )
 }
 
 /// [`resume_with_host`], with the constructor that decides whether this entry
@@ -451,26 +550,30 @@ pub(crate) fn resume_with_host(
 /// hold and drives nothing, so it resumes without the run lock (decision
 /// 0108 ruling 2).
 fn resumed_with(
-    store: Store,
+    store: EngineStore,
     state: Option<PathBuf>,
     request: LaunchRequest,
     run: &str,
     host_secrets: Result<PathBuf, HostError>,
-    resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
+    resume: fn(EngineStore, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
-    let state = match dispatched_run_state(
-        RunStateSource::Sqlite(&store),
-        run,
-        request.repo.as_deref(),
-        &request.workspace,
-    )? {
-        Some(run_dir) => {
-            drop(std::fs::create_dir_all(&run_dir));
-            Some(run_dir)
+    let events;
+    let source = match store.as_sqlite() {
+        Some(sqlite) => RunStateSource::Sqlite(sqlite),
+        None => {
+            events = store.load(run)?;
+            RunStateSource::Port(&events)
         }
-        None => state,
     };
+    let state =
+        match dispatched_run_state(source, run, request.repo.as_deref(), &request.workspace)? {
+            Some(run_dir) => {
+                drop(std::fs::create_dir_all(&run_dir));
+                Some(run_dir)
+            }
+            None => state,
+        };
     let dir = request.bundle.resolve()?;
     let repo = request.repo.as_deref().unwrap_or(&request.workspace);
     let leaf = (dir.as_path(), request.shelf.as_deref());
@@ -508,6 +611,34 @@ pub fn operator_retry_members(
     )
 }
 
+/// Validate and record `retry --member <m>` over any [`DynJournal`] backend
+/// (`fs:<dir>` or `postgres://`), preserving exact panel/member validation and
+/// typed `RetryArgs` parity with SQLite (`#1455` Slice 2B).
+pub fn operator_retry_members_in_journal(
+    request: LaunchRequest,
+    run: &str,
+    names: &[String],
+    operator: &str,
+    reason: &str,
+    journal: DynJournal,
+    local_path: Option<PathBuf>,
+) -> Result<crate::MemberRetryOutcome, LaunchError> {
+    let state = state_of(&request.workspace)?;
+    let read = match Engine::read_member_retry_in_journal(&journal, run)? {
+        Ok(read) => read,
+        Err(refused) => return Ok(refused),
+    };
+    let mut engine = resumed_with(
+        EngineStore::ports(journal, local_path),
+        state,
+        request,
+        run,
+        crate::places::host_secrets_here(),
+        Engine::resumed,
+    )?;
+    Ok(engine.retry_members(read, names, operator, reason)?)
+}
+
 pub(crate) fn operator_retry_members_with_host(
     request: LaunchRequest,
     run: &str,
@@ -521,7 +652,14 @@ pub(crate) fn operator_retry_members_with_host(
         Ok(read) => read,
         Err(outcome) => return Ok(outcome),
     };
-    let mut engine = resumed_with(store, state, request, run, host_secrets, Engine::resumed)?;
+    let mut engine = resumed_with(
+        EngineStore::sqlite(store),
+        state,
+        request,
+        run,
+        host_secrets,
+        Engine::resumed,
+    )?;
     Ok(engine.retry_members(read, names, operator, reason)?)
 }
 
@@ -536,10 +674,11 @@ pub fn rerun(
     host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
     let (state, store) = open_launch(&request)?;
+    let store = EngineStore::sqlite(store);
     let feature = source_feature(&store, run)?;
-    let bundle = admit_new(&request, world.as_ref())?;
+    let bundle = admit_new(&request, world.as_ref(), store.as_sqlite().map(Store::path))?;
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
-    let engine = Engine::start_claimed(
+    let engine = Engine::start_in_store(
         store,
         bundle,
         &feature,
@@ -568,7 +707,7 @@ fn refuse_realms_with_dispatch(run: &NewRun) -> Result<(), LaunchError> {
 
 /// Attribution only: no predecessor verdict is imported (decision 0094).
 fn continued_entry(
-    store: &Store,
+    store: &EngineStore,
     request: &EntryRequest,
 ) -> Result<brokkr_core::entry::RunEntry, LaunchError> {
     use brokkr_core::entry::{ContinuedRun, RunEntry};
@@ -608,7 +747,11 @@ fn continued_entry(
 /// What a new run is admitted on: the crossings its world stands on, its
 /// bundle compiled in the operated repository's realm, and a host that
 /// can build the boundary that realm declares.
-fn admit_new(request: &LaunchRequest, world: Option<&World>) -> Result<Bundle, LaunchError> {
+fn admit_new(
+    request: &LaunchRequest,
+    world: Option<&World>,
+    journal: Option<&Path>,
+) -> Result<Bundle, LaunchError> {
     fence_crossings(world, &request.workspace)?;
     let dir = request.bundle.resolve()?;
     let leaf = (dir.as_path(), request.shelf.as_deref());
@@ -616,7 +759,7 @@ fn admit_new(request: &LaunchRequest, world: Option<&World>) -> Result<Bundle, L
         &request.workspace,
         leaf,
         world,
-        (request.operated(), Some(request.journal.as_path())),
+        (request.operated(), journal),
         request.crew.as_ref(),
     )?;
     refuse_unboxable(&bundle, &request.host_path)?;
@@ -633,7 +776,7 @@ fn fence_crossings(world: Option<&World>, workspace: &Path) -> Result<(), WorldE
 }
 
 /// The feature a rerun re-runs: the source run's `run/started` word.
-fn source_feature(store: &Store, run: &str) -> Result<String, LaunchError> {
+fn source_feature(store: &EngineStore, run: &str) -> Result<String, LaunchError> {
     let events = store.load(run).map_err(|source| LaunchError::SourceRun {
         run: run.to_string(),
         source,

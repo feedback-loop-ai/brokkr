@@ -1553,7 +1553,9 @@ fn the_host_seam_reads_absent_unreadable_invalid_and_undeclared_files() {
 fn the_episode_sums_each_waits_own_round() {
     use crate::envelope_builder::EnvelopeBuilder;
     let dir = tempfile::tempdir().unwrap();
-    let store = brokkr_store::Store::open(&dir.path().join("forge.db")).unwrap();
+    let store = crate::engine::EngineStore::sqlite(
+        brokkr_store::Store::open(&dir.path().join("forge.db")).unwrap(),
+    );
     let event = |seq, effect, waits| {
         EnvelopeBuilder::new(
             EventType::EffectFailed,

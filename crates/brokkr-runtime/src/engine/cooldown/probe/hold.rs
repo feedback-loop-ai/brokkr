@@ -61,11 +61,7 @@ impl Engine {
         self.cooldown.hold = None;
         #[cfg(test)]
         before_hold();
-        let written = match grant {
-            Some(grant) => self.store.hold_lifted_probe(&hold, grant, now),
-            None => self.store.hold_probe(&hold, now),
-        };
-        match written {
+        match self.store.hold_probe_mode(&hold, grant, now) {
             Ok(held) => {
                 self.cooldown.hold = Some(held);
                 None

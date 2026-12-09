@@ -1196,7 +1196,8 @@ fn an_unreadable_lift_row_parks_ordinary_and_held_waits_by_name() {
 fn a_failing_lift_watermark_forces_the_judged_read() {
     own_engine!();
     let known = super::super::lift::ActiveLifts::empty();
-    let run_slice = |prepare: &dyn Fn(&HeldLift) -> super::super::lift::LiftWater| {
+    let run_slice = |prepare: &dyn Fn(&HeldLift) -> super::super::lift::LiftWater,
+                     head_changed: bool| {
         let mut fx = HeldLift::new(Probed::Answer, 60, false);
         let (events, waits) = fx.events_and_waits();
         let expected_water = prepare(&fx);
@@ -1208,25 +1209,32 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
             waits: &waits,
             known: &known,
             seen_lifts: super::super::lift::LiftWater::Unknown,
+            seen_high: head_changed
+                .then(|| fx.engine.store.high_water(&fx.engine.run_id).unwrap() - 1),
         };
         let woke = fx.engine.wait_in_slices(&mut watch, fx.until).unwrap();
         assert_eq!(woke, super::super::wait::Slept::Lifted);
         assert_eq!(
             *slept.lock().unwrap(),
-            1,
-            "must force judged read on slice 1"
+            u32::from(!head_changed),
+            "an updated journal head must check for the lift before sleeping"
         );
-        assert_eq!(watch.seen_lifts, expected_water);
+        if !head_changed {
+            assert_eq!(watch.seen_lifts, expected_water);
+        }
         (fx, events, waits)
     };
 
-    let (mut fx1, ev1, waits1) = run_slice(&|fx| {
-        rusqlite::Connection::open(&fx.journal)
-            .unwrap()
-            .execute_batch("DROP TABLE provider_lifts;")
-            .unwrap();
-        super::super::lift::LiftWater::Unknown
-    });
+    let (mut fx1, ev1, waits1) = run_slice(
+        &|fx| {
+            rusqlite::Connection::open(&fx.journal)
+                .unwrap()
+                .execute_batch("DROP TABLE provider_lifts;")
+                .unwrap();
+            super::super::lift::LiftWater::Unknown
+        },
+        false,
+    );
     let park = fx1
         .engine
         .site_lifts(&ev1, &fx1.effect_id, &waits1)
@@ -1243,7 +1251,12 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
         park_reason(&fx1.engine)
     );
 
-    let _ = run_slice(&|fx| super::super::lift::LiftWater::Known(fx.grant(1, "tok-wm").0));
+    for head_changed in [false, true] {
+        let _ = run_slice(
+            &|fx| super::super::lift::LiftWater::Known(fx.grant(1, "tok-wm").0),
+            head_changed,
+        );
+    }
 }
 
 /// Two-route panel helper (`a` on `claude/first`, `b` on `codex/second`) for

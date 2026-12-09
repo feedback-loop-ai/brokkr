@@ -5,11 +5,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_store::{EntryId, QueueRefusal, Store, StoreError};
+use brokkr_store::{EntryId, Generation, QueueRefusal, Store, StoreError};
 use serde_json::Value;
 
 use super::secrets::{started_secrets_store, StartedSecretsStore};
-use super::{LaunchError, QueuedLaunch};
+use super::{LaunchError, LaunchRequest, NewRun, QueuedLaunch};
 use std::ffi::OsString;
 
 use crate::places::{
@@ -17,6 +17,54 @@ use crate::places::{
     DISPATCHED_RUNS,
 };
 use crate::realms::World;
+
+/// The backend whose local state and admission a new launch uses.
+pub(super) enum StartTarget<'a> {
+    Sqlite,
+    Port {
+        local_path: Option<&'a Path>,
+        claim: Option<(EntryId, &'a str, Generation)>,
+    },
+}
+
+impl<'a> StartTarget<'a> {
+    pub(super) fn sqlite_journal<'req>(&self, request: &'req LaunchRequest) -> Option<&'req Path> {
+        match self {
+            Self::Sqlite => Some(&request.journal),
+            Self::Port { .. } => None,
+        }
+    }
+
+    pub(super) fn port_claim(&self) -> Option<(EntryId, &'a str, Generation)> {
+        match self {
+            Self::Sqlite => None,
+            Self::Port { claim, .. } => *claim,
+        }
+    }
+
+    /// Dispatched runs keep local state outside the operated tree (decision
+    /// 0138 ruling 4). Remote journals use the host state root.
+    pub(super) fn state_for(
+        &self,
+        request: &LaunchRequest,
+        run: &NewRun,
+    ) -> Result<(Option<PathBuf>, Option<String>), LaunchError> {
+        if run.claim.is_none() && self.port_claim().is_none() {
+            return Ok((super::state_of(&request.workspace)?, None));
+        }
+        let run_id = crate::engine::start::run_id_for(&run.feature);
+        let tree = request.operated();
+        let local = match self {
+            Self::Sqlite => Some(request.journal.as_path()),
+            Self::Port { local_path, .. } => *local_path,
+        };
+        let dir = match local {
+            Some(journal) => dispatched_run_local(journal, tree, &run_id)?,
+            None => crate::places::remote_dispatched_path(tree, Some(&run_id))?,
+        };
+        Ok((Some(dir), Some(run_id)))
+    }
+}
 
 /// Recorded journal source used to resolve where a dispatched run's external
 /// per-run local state lives.

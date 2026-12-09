@@ -19,8 +19,9 @@ use brokkr_core::fold::fold;
 use brokkr_runtime::realms::Hearth;
 use brokkr_runtime::Engine;
 
+use crate::store_target::journal::PortTarget;
 use crate::tui::{self, Closed, DriveEnd, Watched};
-use crate::tui_read::tui_source;
+use crate::tui_read::{tui_source, tui_source_port};
 use crate::{drive_to_end, open_journal, render, Access, Exit};
 
 /// Whether a verb opens the run view: on a terminal, its stdin and its
@@ -40,6 +41,8 @@ pub(crate) struct Viewer {
     pub terminal: fn() -> (bool, bool),
     /// The console over the hearths, opened on a run and watching it.
     pub console: fn(Vec<Hearth>, Option<String>, usize, Watched) -> Result<Closed>,
+    /// The console over a decoupled port store (`fs:<dir>` or `postgres://`).
+    pub console_port: fn(&PortTarget, String, Watched) -> Result<Closed>,
     /// Ctrl+C, which raw mode delivers as a key, handed to the engine's
     /// own stop path.
     pub interrupt: fn() -> std::io::Result<()>,
@@ -49,6 +52,7 @@ pub(crate) struct Viewer {
 pub(crate) const PRODUCTION: Viewer = Viewer {
     terminal,
     console,
+    console_port,
     interrupt,
 };
 
@@ -76,9 +80,23 @@ pub(crate) fn console(
         0 | 1 => Vec::new(),
         _ => hearths.iter().map(Hearth::label).collect(),
     };
+    run_console(db_is_file, run, tabs, tab, watched, tui_source(hearths))
+}
+
+fn run_console<S>(
+    db_is_file: bool,
+    run: Option<String>,
+    tabs: Vec<String>,
+    tab: usize,
+    watched: Watched,
+    source: S,
+) -> Result<Closed>
+where
+    S: FnMut(tui::Ask) -> Result<tui::Refreshed> + Send + 'static,
+{
     // Read on a thread of its own, so a key never waits for the journal
     // (#744).
-    tui::behind(tui_source(hearths), |source| {
+    tui::behind(source, |source| {
         tui::start(tui::Session {
             db_is_file,
             run,
@@ -97,6 +115,13 @@ pub(crate) fn console(
             watched,
         })
     })
+}
+
+/// The console over a decoupled port store (`fs:<dir>` or `postgres://`),
+/// opened on `run` while it drives on an interactive terminal (`#1455` Slice 2B).
+pub(crate) fn console_port(target: &PortTarget, run: String, watched: Watched) -> Result<Closed> {
+    let source = tui_source_port(target.clone(), run.clone());
+    run_console(true, Some(run), Vec::new(), 0, watched, source)
 }
 
 /// SIGINT to this process: what a terminal's Ctrl+C sends outside raw
@@ -118,11 +143,11 @@ fn sole(journal: &Path) -> Vec<Hearth> {
 /// Drive `engine`, which writes `journal`, to its ending: beside the run
 /// view where [`opens`] rules a terminal, and exactly as it always has
 /// where it does not.
-pub(crate) fn drive(
+fn drive_with(
     engine: &mut Engine,
-    journal: &Path,
     no_view: bool,
     viewer: &Viewer,
+    open_console: impl FnOnce(String, Watched) -> Result<Closed> + Send,
 ) -> Result<ExitCode> {
     let (stdin, stdout) = (viewer.terminal)();
     if !opens(stdin, stdout, no_view) {
@@ -133,11 +158,34 @@ pub(crate) fn drive(
         beside(
             || engine.drive(),
             |ended| {
-                let watched = Watched::Driven(ended);
-                let closed = (viewer.console)(sole(journal), Some(run.clone()), 0, watched);
+                let closed = open_console(run.clone(), Watched::Driven(ended));
                 said(closed, &run, viewer.interrupt, &mut std::io::stderr());
             },
         )
+    })
+}
+
+pub(crate) fn drive(
+    engine: &mut Engine,
+    journal: &Path,
+    no_view: bool,
+    viewer: &Viewer,
+) -> Result<ExitCode> {
+    drive_with(engine, no_view, viewer, |run, watched| {
+        (viewer.console)(sole(journal), Some(run), 0, watched)
+    })
+}
+
+/// Drive `engine` backed by a decoupled [`PortTarget`]: opens the live run view
+/// on interactive terminals when `no_view` is false, matching SQLite `drive`.
+pub(crate) fn drive_port(
+    engine: &mut Engine,
+    target: &PortTarget,
+    no_view: bool,
+    viewer: &Viewer,
+) -> Result<ExitCode> {
+    drive_with(engine, no_view, viewer, |run, watched| {
+        (viewer.console_port)(target, run, watched)
     })
 }
 

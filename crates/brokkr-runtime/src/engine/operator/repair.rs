@@ -59,6 +59,40 @@ fn repair_with(
     after_write: impl FnOnce(&mut Store),
 ) -> Result<EventEnvelope, EngineError> {
     let events = store.load(run_id)?;
+    let (head, payload) = prepare_repair(run_id, &events, ask)?;
+    let cause = &head.event_id;
+    // The deciding read's account goes to the store, as every writer's
+    // does, so the append writes the summary it seals. The carried
+    // account is the broken journal's, and a repair in the sealed event
+    // answers `Refold` in the append's transaction: the row is the whole
+    // journal's, not a refusal's (decision 0089 ruling 3).
+    store.carry(Account::whole(run_id, &events));
+    before_write(store);
+    let written = fenced_append(
+        store,
+        run_id,
+        &head,
+        cause,
+        EventType::OperatorCommanded,
+        payload,
+        None,
+    )?;
+    after_write(store);
+    // The record must read back: the run folds again, as its terminal
+    // status, with the tail the operator named. The shared read-back is
+    // the load and the fold on one line, as `disposition` keeps them, so
+    // the exact-coverage gate reads the arm a peer's append can reach as
+    // the arm it exercises (INFO a).
+    read_back(store, run_id)?;
+    Ok(written)
+}
+
+/// Shared `repair` validation and payload builder (decision 0071 R5).
+pub(super) fn prepare_repair(
+    run_id: &str,
+    events: &[EventEnvelope],
+    ask: &Repair<'_>,
+) -> Result<(Head, serde_json::Value), EngineError> {
     let refused = EngineError::RepairRefused;
     let Some(at) = events
         .iter()
@@ -76,7 +110,7 @@ fn repair_with(
     // repair that did its work or an annotation that never broke it. A
     // fold that refuses with anything but the late tail is a corrupt
     // record, and this verb does not add to it.
-    match fold(&events) {
+    match fold(events) {
         Ok(state) => {
             // The fold's own late tail is the one reading: a repaired run
             // with a later lawful annotation still carries it, and is
@@ -110,7 +144,7 @@ fn repair_with(
             )))
         }
     }
-    let head = Head::tip(&events);
+    let head = Head::tip(events);
     let command_id = Uuid::new_v4().to_string();
     let payload =
         crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
@@ -125,31 +159,7 @@ fn repair_with(
                 reason: ask.reason,
             },
         });
-    let cause = &head.event_id;
-    // The deciding read's account goes to the store, as every writer's
-    // does, so the append writes the summary it seals. The carried
-    // account is the broken journal's, and a repair in the sealed event
-    // answers `Refold` in the append's transaction: the row is the whole
-    // journal's, not a refusal's (decision 0089 ruling 3).
-    store.carry(Account::whole(run_id, &events));
-    before_write(store);
-    let written = fenced_append(
-        store,
-        run_id,
-        &head,
-        cause,
-        EventType::OperatorCommanded,
-        payload,
-        None,
-    )?;
-    after_write(store);
-    // The record must read back: the run folds again, as its terminal
-    // status, with the tail the operator named. The shared read-back is
-    // the load and the fold on one line, as `disposition` keeps them, so
-    // the exact-coverage gate reads the arm a peer's append can reach as
-    // the arm it exercises (INFO a).
-    read_back(store, run_id)?;
-    Ok(written)
+    Ok((head, payload))
 }
 
 #[cfg(test)]

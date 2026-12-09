@@ -130,6 +130,12 @@ pub enum PlacesError {
         tree.display()
     )]
     DispatchedStateInsideTree { journal: PathBuf, tree: PathBuf },
+    /// A remote journal requires an external host state root.
+    #[error(
+        "neither XDG_STATE_HOME nor HOME provides a dispatched state directory outside worktree '{}' (decision 0138 ruling 4)",
+        tree.display()
+    )]
+    RemoteDispatchedStateInsideTree { tree: PathBuf },
     /// A path exceeded maximum symlink depth (possible symlink cycle) during
     /// canonical normalization (decision 0138 ruling 4).
     #[error(
@@ -807,10 +813,8 @@ fn select_dispatched_path_in(
     if let Some(found) = runs_outside_tree(journal_dir, run_id, &real_tree)? {
         return Ok(found);
     }
-    if let Some(dir) = xdg_brokkr_state(xdg_state, home) {
-        if let Some(found) = runs_outside_tree(&dir, run_id, &real_tree)? {
-            return Ok(found);
-        }
+    if let Some(found) = xdg_dispatched_path(&real_tree, run_id, xdg_state, home)? {
+        return Ok(found);
     }
     Err(PlacesError::DispatchedStateInsideTree {
         journal: real_journal,
@@ -859,6 +863,43 @@ pub(crate) fn dispatched_run_local_in(
     select_dispatched_path_in(journal, tree, Some(run_id), xdg_state, home)
 }
 
+fn xdg_dispatched_path(
+    real_tree: &Path,
+    run_id: Option<&str>,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<Option<PathBuf>, PlacesError> {
+    match xdg_brokkr_state(xdg_state, home) {
+        Some(dir) => runs_outside_tree(&dir, run_id, real_tree),
+        None => Ok(None),
+    }
+}
+
+/// External state for a dispatched run whose journal has no local path.
+/// The caller supplies a freshly generated run id or asks for the shared root.
+pub(crate) fn remote_dispatched_path(
+    tree: &Path,
+    run_id: Option<&str>,
+) -> Result<PathBuf, PlacesError> {
+    remote_dispatched_path_in(
+        tree,
+        run_id,
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn remote_dispatched_path_in(
+    tree: &Path,
+    run_id: Option<&str>,
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+) -> Result<PathBuf, PlacesError> {
+    let real_tree = comparable_path(tree)?;
+    xdg_dispatched_path(&real_tree, run_id, xdg_state, home)?
+        .ok_or(PlacesError::RemoteDispatchedStateInsideTree { tree: real_tree })
+}
+
 /// Resolve a dispatched run's external per-run state directory strictly under
 /// the host's XDG/HOME state root (used when inspecting a backend without a
 /// local SQLite journal file).
@@ -874,10 +915,7 @@ pub(crate) fn dispatched_run_local_xdg_in(
         });
     }
     let real_tree = comparable_path(tree)?;
-    match xdg_brokkr_state(xdg_state, home) {
-        Some(dir) => runs_outside_tree(&dir, Some(run_id), &real_tree),
-        None => Ok(None),
-    }
+    xdg_dispatched_path(&real_tree, Some(run_id), xdg_state, home)
 }
 
 /// A dispatched run's own local state directory (`results`, `artifacts`,

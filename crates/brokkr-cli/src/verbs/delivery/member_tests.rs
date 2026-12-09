@@ -62,6 +62,7 @@ fn member_arguments_are_refused_before_the_existing_command_checks() {
         ),
     ] {
         let args = OperatorArgs {
+            store: None,
             run: "unused".into(),
             command: command.into(),
             reason: "test".into(),

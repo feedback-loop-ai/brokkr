@@ -43,6 +43,7 @@
 //! clears by itself, never latching ([`Capacity::CoolingDown`]).
 
 use std::fmt;
+use std::path::Path;
 
 use brokkr_core::fold::FoldError;
 use brokkr_core::realms::Boundary;
@@ -58,6 +59,7 @@ use crate::launch::{HeldAndNow, LaunchError, QueuedLaunch};
 use crate::realms::WorldError;
 
 mod awaited;
+pub(crate) use awaited::wait_holds;
 pub(crate) mod capacity;
 mod cooling;
 mod demand;
@@ -571,6 +573,23 @@ pub fn release(
     repin(store, entry, shown, by)
 }
 
+fn shown(store: &Store, entry: EntryId) -> Result<Shown, AdmissionError> {
+    shown_of(entry, store.queue_entry(entry)?, Some(store.path()))
+}
+
+/// Release a latched realm-drift hold over any [`brokkr_store::ports::CoordinationStore`]
+/// (`fs:<dir>`, `postgres://`, or SQLite ports; decision 0131 R2; decision 0145).
+pub fn release_in_coordination(
+    coord: &dyn brokkr_store::ports::CoordinationStore,
+    entry: EntryId,
+    by: Attribution<'_>,
+) -> Result<Released, AdmissionError> {
+    let queued = coord.queue_entry(entry)?;
+    let shown = shown_of(entry, queued, None)?;
+    let written = coord.queue_repin(entry, &shown.payload, shown.seen, by);
+    finish_repin(entry, shown, written)
+}
+
 /// What a release compared before it writes: the pin the entry stands
 /// for and the latch standing on it, the pin to the map on disk that
 /// latch found, and the differences that pin accepts. The latch was
@@ -585,13 +604,16 @@ struct Shown {
 
 /// Read `entry`'s standing latch and the map on disk, and refuse unless
 /// the pin to that map is the one the latch found.
-fn shown(store: &Store, entry: EntryId) -> Result<Shown, AdmissionError> {
-    let queued = store.queue_entry(entry)?;
+fn shown_of(
+    entry: EntryId,
+    queued: QueueEntry,
+    journal: Option<&Path>,
+) -> Result<Shown, AdmissionError> {
     let seen = queued.seen();
     let latch = queued.latch.ok_or(AdmissionError::NothingLatched(entry))?;
     let finding = Finding::read(entry, &latch.finding)?;
     let (payload, digest) = QueuedLaunch::decode(&queued.payload)
-        .and_then(|launch| launch.repinned_at(Some(store.path())))
+        .and_then(|launch| launch.repinned_at(journal))
         .and_then(|launch| {
             launch
                 .encode()
@@ -617,11 +639,20 @@ fn repin(
     shown: Shown,
     by: Attribution<'_>,
 ) -> Result<Released, AdmissionError> {
-    match store.queue_repin(entry, &shown.payload, shown.seen, by) {
+    let written = store.queue_repin(entry, &shown.payload, shown.seen, by);
+    finish_repin(entry, shown, written)
+}
+
+fn finish_repin(
+    entry: EntryId,
+    shown: Shown,
+    written: Result<(), StoreError>,
+) -> Result<Released, AdmissionError> {
+    match written {
         Err(StoreError::Queue(QueueRefusal::LatchMoved { standing, .. })) => {
             Err(latch_moved(entry, standing))
         }
-        written => written
+        other => other
             .map(|()| Released(shown.differences))
             .map_err(AdmissionError::from),
     }
@@ -712,6 +743,46 @@ enum Sight {
     Seen(Finding),
     /// Why the map now cannot be read to tell, as the operator reads it.
     Unreadable(String),
+}
+
+/// Result of inspecting an unlatched queued entry's realms map during port
+/// admission (decision 0068; `#430`).
+pub(crate) enum RealmCheck {
+    /// On-disk realms map matches the entry's pinned map.
+    Stands,
+    /// Material drift observed; holds the serialized finding to durably latch.
+    Drifted(String),
+    /// On-disk map could not be read; defer fail-closed without latching.
+    Unreadable,
+}
+
+/// Inspect `launch`'s realms map against its pin, returning any observed drift
+/// finding so the port dispatcher can durably latch it before deferring.
+pub(crate) fn check_realm(launch: &QueuedLaunch) -> RealmCheck {
+    match launch
+        .held_and_now_with(|world, repo| world.try_realm_for(repo))
+        .ok()
+        .and_then(|worlds| seen(worlds).ok())
+    {
+        Some(finding) if finding.differences.is_empty() => RealmCheck::Stands,
+        Some(finding) => RealmCheck::Drifted(json!(finding).to_string()),
+        None => RealmCheck::Unreadable,
+    }
+}
+
+/// Measure whether waiting `entry` has realm drift not yet recorded by its
+/// standing latch, returning the serialized JSON finding to latch (decision
+/// 0071 ruling 5; `#430`).
+pub(crate) fn port_realm_latch(entry: &QueueEntry, launch: &QueuedLaunch) -> Option<String> {
+    let worlds = launch
+        .held_and_now_with(|world, repo| world.try_realm_for(repo))
+        .ok()?;
+    let latched = match entry.latch.as_ref() {
+        Some(latch) => Some(Finding::read(entry.id, &latch.finding).ok()?),
+        None => None,
+    };
+    let (_, finding) = realm(latched, sight(worlds));
+    finding.map(|f| json!(f).to_string())
 }
 
 /// The held side is the realm the entry's pin selected, as recorded; only

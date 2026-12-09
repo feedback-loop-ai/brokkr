@@ -45,7 +45,17 @@ pub(super) fn retry(
     let escape = journal.db.is_some();
     let named = (journal.journal(workspace)?, escape);
     let (run, request) = resolved(workspace, requested, args.delivery, named, args.repo)?;
-    match launch::operator_retry_members(request, &run, &args.member, &operator_name(), reason)? {
+    let outcome =
+        launch::operator_retry_members(request, &run, &args.member, &operator_name(), reason)?;
+    report_outcome(outcome, &run, None)
+}
+
+pub(super) fn report_outcome(
+    outcome: MemberRetryOutcome,
+    run: &str,
+    store_flag: Option<&str>,
+) -> Result<ExitCode> {
+    match outcome {
         MemberRetryOutcome::FoldRefused(refusal) => {
             eprintln!("{}", brokkr_view::member_retry_refusal(refusal.word()));
             Ok(Exit::Failed.into())
@@ -54,7 +64,9 @@ pub(super) fn retry(
             eprintln!("{refusal}");
             Ok(Exit::Failed.into())
         }
-        MemberRetryOutcome::Disposed(outcome) => disposition(outcome, "retry", &run),
+        MemberRetryOutcome::Disposed(outcome) => {
+            super::disposition_with_store(outcome, "retry", run, store_flag)
+        }
     }
 }
 

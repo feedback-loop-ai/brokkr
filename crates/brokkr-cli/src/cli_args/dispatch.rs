@@ -25,6 +25,10 @@ pub(crate) struct DispatchArgs {
     pub(crate) every: u64,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) store: Option<String>,
     #[command(subcommand)]
     pub(crate) command: Option<DispatchCmd>,
 }
@@ -52,10 +56,14 @@ pub(crate) enum DispatchCmd {
 pub(crate) struct DriveArgs {
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) store: Option<String>,
     /// The queue entry whose run is driven.
     #[arg(long)]
     pub(crate) entry: i64,
-    /// The seq of the claim the entry is linked under.
+    /// The seq of the claim the entry is linked under (SQLite) or dispatch generation (ports).
     #[arg(long)]
     pub(crate) claim: i64,
 }

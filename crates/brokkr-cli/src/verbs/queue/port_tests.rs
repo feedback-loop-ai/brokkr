@@ -486,11 +486,10 @@ fn a_claimed_entry_alone_carries_no_admission_over_a_backend() {
 
 /// The commands that go through [`journal_only`]: each accepts `--store`
 /// and acts on the SQLite journal only.
-const JOURNAL_COMMANDS: [&[&str]; 7] = [
+const JOURNAL_COMMANDS: [&[&str]; 6] = [
     &["move", "1", "--to", "1", "--reason", "r"],
     &["hold", "1", "--reason", "r"],
     &["release", "1", "--reason", "r"],
-    &["repin", "1", "--reason", "r"],
     &["drop", "1", "--reason", "r"],
     &["merged", "1", "--reason", "r"],
     &["judge", "--reason", "r"],
@@ -768,7 +767,7 @@ fn a_sqlite_target_in_the_environment_is_the_journal_every_command_changes() {
     let changes: [(&[&str], &[EntryState]); 3] = [
         (JOURNAL_COMMANDS[1], &[EntryState::Held]),
         (JOURNAL_COMMANDS[2], &[EntryState::Queued]),
-        (JOURNAL_COMMANDS[4], &[]),
+        (JOURNAL_COMMANDS[3], &[]),
     ];
     for (words, expected) in changes {
         queue_of(ws, words).unwrap();
@@ -1164,4 +1163,70 @@ fn queue_add_on_unborn_orphan_branch_in_non_empty_repo_returns_default_branch_mi
         ),
         "expected BaseCommitError::DefaultBranchMissing, got: {err:?}"
     );
+}
+
+#[test]
+fn repin_releases_latched_entry_over_fs_and_postgres_stores() {
+    use crate::store_target::journal::{open_port_journal, PortTarget};
+    use brokkr_runtime::dispatch::{port_pass, PortPassRequest};
+
+    let host = Host::new();
+    let ws = host.ws();
+    let (fs_dir, fs_target) = host.fs();
+    let (pg_server, pg_target) = mock_pg();
+
+    let cases = [
+        (fs_target.as_str(), PortTarget::Fs(fs_dir)),
+        (pg_target.as_str(), PortTarget::Postgres(pg_server.config())),
+    ];
+    for (target, port_target) in cases {
+        map_of(ws, "namespace");
+        let realms = ws.join("realms.json");
+        add(
+            ws,
+            target,
+            "repin-port",
+            &["--realms", realms.to_str().unwrap()],
+        );
+        map_of(ws, "open");
+
+        let (journal, local) = open_port_journal(&port_target).unwrap();
+        let entry = EntryId(1);
+        let before = journal.coordination().queue_entry(entry).unwrap();
+        let req = PortPassRequest::new(local, std::env::var_os("PATH").unwrap_or_default(), None);
+        let report = port_pass(
+            &journal,
+            &req,
+            || Ok(open_port_journal(&port_target).unwrap().0),
+            |_, _| Ok(()),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(report.started.is_empty());
+        assert!(
+            journal
+                .coordination()
+                .queue_entry(entry)
+                .unwrap()
+                .latch
+                .is_some(),
+            "port_pass must latch realm drift on {target}"
+        );
+
+        let code = queue_of(
+            ws,
+            &["repin", "1", "--reason", "accept drift", "--store", target],
+        )
+        .unwrap();
+        assert_eq!(code, Exit::Completed.into());
+        let after = journal.coordination().queue_entry(entry).unwrap();
+        assert!(
+            after.latch.is_none(),
+            "repin over {target} must clear the standing latch"
+        );
+        assert_ne!(
+            after.payload, before.payload,
+            "repin over {target} must persist the repinned payload"
+        );
+    }
 }

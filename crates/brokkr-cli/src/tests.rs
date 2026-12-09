@@ -402,6 +402,7 @@ fn operator(run: &str, command: &str, reason: &str, db: &std::path::Path) -> Cmd
 
 fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -> OperatorArgs {
     OperatorArgs {
+        store: None,
         member: crate::cli_args::MemberRetryArgs::default(),
         run: run.to_string(),
         command: command.to_string(),
@@ -1043,6 +1044,7 @@ fn run_dispatch_refuses_io_and_json_then_accepts_a_verified_envelope() {
     let bundle_path = stage_hands_free_fast(dir.path(), "fast-hands-free", false);
     let dispatched = |bundle: &std::path::Path, dispatch| {
         Cmd::Run(RunArgs {
+            store: None,
             entry: Default::default(),
             launch: LaunchArgs {
                 delivery: DeliveryArgs {
@@ -3009,6 +3011,7 @@ fn resume_concludes_an_accepted_but_unconcluded_operator_stop_and_exits_three() 
         run_in(
             &workspace(),
             cli(Cmd::Resume(ResumeArgs {
+                store: None,
                 delivery: DeliveryArgs {
                     secrets_file: Some(dir.path().join("secrets.env")),
                     ..bundled(bundle_path.clone())
@@ -4012,6 +4015,7 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     let refusal = run_in(
         &root,
         cli(Cmd::Run(RunArgs {
+            store: None,
             entry: Default::default(),
             launch: LaunchArgs {
                 delivery: bundled(root.join("recipes/triage")),
@@ -4033,6 +4037,7 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     assert!(run_in(
         &root,
         cli(Cmd::Resume(ResumeArgs {
+            store: None,
             delivery: bundled(dir.path().join("missing-bundle")),
             run: "resume-missing-bundle".into(),
             journal: at(&resume_db),

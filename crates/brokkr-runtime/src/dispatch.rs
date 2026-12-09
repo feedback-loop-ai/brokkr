@@ -23,15 +23,20 @@ use uuid::Uuid;
 
 mod lock;
 mod pass;
+mod port_pass;
 mod reconcile;
 mod spawn;
 mod standing;
 mod start;
 
-pub use lock::{dispatched, take_dispatch, Dispatcher};
+pub use lock::{dispatched, take_dispatch, take_port_dispatch, Dispatcher, PortDispatcher};
 pub use pass::{
     pass_in, BoundOutcome, Contended, Ended, Ending, Held, Left, Passed, Reclaimed, Seams,
     Spawning, Stage, Started, Subject, SweepOutcome, SweepRefused, Waiting,
+};
+pub use port_pass::{
+    port_pass, port_pass_held, PortPassReport, PortPassRequest, PortReclaimed, PortStarted,
+    DEFAULT_PORT_BOUND,
 };
 pub use reconcile::{reconcile, Settled};
 pub use spawn::{driven, driver_log, driver_log_path, workspace, Binary, DriverError};

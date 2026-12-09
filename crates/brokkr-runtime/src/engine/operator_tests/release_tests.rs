@@ -527,3 +527,191 @@ fn a_release_of_a_newer_builds_reservation_takes_the_format_advice() {
     );
     drop(live);
 }
+
+#[test]
+fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
+    use brokkr_store::ports::{
+        DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+
+    let open_fs = |root: &std::path::Path| -> DynJournal {
+        std::fs::create_dir_all(root).unwrap();
+        Journal::new(
+            Box::new(FsEventLog::open(root.join("runs")).unwrap()),
+            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
+            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+        )
+    };
+
+    // 1. Live (non-concluded) indeterminate run: appends [OperatorCommanded, OperatorAccepted].
+    let mut killed = Killed::new(false);
+    killed.restarted();
+    let sqlite_events = killed.engine.store.load(&killed.engine.run_id).unwrap();
+    let run_id = killed.engine.run_id.clone();
+    let fs_root = killed.dirs[0].path().join("fs-rel");
+    let fs_j = open_fs(&fs_root);
+    let manifest = sqlite_events[0].payload["manifest"].clone();
+    fs_j.event_log()
+        .create_run_with_events(&run_id, &manifest, &sqlite_events)
+        .unwrap();
+    let res_path = killed.at.join("reservation.json");
+    let mut res_val: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
+    res_val["journal"] = json!(fs_root.to_string_lossy().as_ref());
+    std::fs::write(&res_path, serde_json::to_vec(&res_val).unwrap()).unwrap();
+
+    let outcome = {
+        let _stood = Coordinated::at(&killed.home());
+        crate::engine::operator::operator_command_in_journal(
+            &fs_j,
+            Some(&fs_root),
+            &run_id,
+            OperatorCommand::Release,
+            "operator",
+            REASON,
+        )
+        .unwrap()
+    };
+    assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+    let after = fs_j.load_verified(&run_id).unwrap();
+    assert_eq!(after.len(), sqlite_events.len() + 2);
+    assert_eq!(
+        after.last().unwrap().event_type,
+        EventType::OperatorAccepted
+    );
+
+    // 2. Concluded run with a standing reservation: appends [OperatorCommanded] only.
+    let mut killed2 = Killed::new(false);
+    killed2.concluded();
+    let ev2 = killed2.engine.store.load(&killed2.engine.run_id).unwrap();
+    let run2 = killed2.engine.run_id.clone();
+    let fs_root2 = killed2.dirs[0].path().join("fs-rel-done");
+    let fs_j2 = open_fs(&fs_root2);
+    let manifest2 = ev2[0].payload["manifest"].clone();
+    fs_j2
+        .event_log()
+        .create_run_with_events(&run2, &manifest2, &ev2)
+        .unwrap();
+    let res_path2 = killed2.at.join("reservation.json");
+    let mut res_val2: Value = serde_json::from_slice(&std::fs::read(&res_path2).unwrap()).unwrap();
+    res_val2["journal"] = json!(fs_root2.to_string_lossy().as_ref());
+    std::fs::write(&res_path2, serde_json::to_vec(&res_val2).unwrap()).unwrap();
+
+    let outcome2 = {
+        let _stood = Coordinated::at(&killed2.home());
+        crate::engine::operator::operator_command_in_journal(
+            &fs_j2,
+            Some(&fs_root2),
+            &run2,
+            OperatorCommand::Release,
+            "operator",
+            REASON,
+        )
+        .unwrap()
+    };
+    assert!(matches!(outcome2, FencedCommandOutcome::Accepted { .. }));
+    let after2 = fs_j2.load_verified(&run2).unwrap();
+    assert_eq!(after2.len(), ev2.len() + 1);
+    assert_eq!(
+        after2.last().unwrap().event_type,
+        EventType::OperatorCommanded
+    );
+}
+
+struct HeadMovedOnce {
+    inner: brokkr_store::ports::FsEventLog,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl brokkr_store::ports::EventLog for HeadMovedOnce {
+    fn create_run(&self, r: &str, m: &Value) -> Result<(), StoreError> {
+        self.inner.create_run(r, m)
+    }
+    fn create_run_with_events(
+        &self,
+        r: &str,
+        m: &Value,
+        e: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner.create_run_with_events(r, m, e)
+    }
+    fn append_envelopes(
+        &self,
+        r: &str,
+        expected_head: (u64, &str),
+        e: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::HeadMoved {
+                expected_seq: expected_head.0,
+                found_seq: expected_head.0 + 1,
+            });
+        }
+        self.inner.append_envelopes(r, expected_head, e)
+    }
+    fn head(&self, r: &str) -> Result<(u64, String), StoreError> {
+        self.inner.head(r)
+    }
+    fn read_stream(
+        &self,
+        r: &str,
+        from: u64,
+    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
+        self.inner.read_stream(r, from)
+    }
+    fn manifest(&self, r: &str) -> Result<Value, StoreError> {
+        self.inner.manifest(r)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.list_run_ids()
+    }
+    fn import_run_stream(
+        &self,
+        r: &str,
+        m: &Value,
+        e: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner.import_run_stream(r, m, e)
+    }
+}
+
+#[test]
+fn port_release_in_journal_refuses_when_head_moves() {
+    use brokkr_store::ports::{
+        DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let mut killed3 = Killed::new(false);
+    killed3.restarted();
+    let ev3 = killed3.engine.store.load(&killed3.engine.run_id).unwrap();
+    let run3 = killed3.engine.run_id.clone();
+    let fs_root3 = killed3.dirs[0].path().join("fs-rel-moved");
+    std::fs::create_dir_all(&fs_root3).unwrap();
+    let log3 = FsEventLog::open(fs_root3.join("runs")).unwrap();
+    log3.create_run_with_events(&run3, &ev3[0].payload["manifest"], &ev3)
+        .unwrap();
+    let j3: DynJournal = Journal::new(
+        Box::new(HeadMovedOnce {
+            inner: log3,
+            fired: AtomicBool::new(false),
+        }),
+        Box::new(SqliteProjectionStore::open(fs_root3.join("index.db")).unwrap()),
+        Box::new(SqliteCoordinationStore::open(fs_root3.join("queue.db")).unwrap()),
+    );
+    let res_path3 = killed3.at.join("reservation.json");
+    let mut res_val3: Value = serde_json::from_slice(&std::fs::read(&res_path3).unwrap()).unwrap();
+    res_val3["journal"] = json!(fs_root3.to_string_lossy().as_ref());
+    std::fs::write(&res_path3, serde_json::to_vec(&res_val3).unwrap()).unwrap();
+    let moved = {
+        let _stood = Coordinated::at(&killed3.home());
+        crate::engine::operator::operator_command_in_journal(
+            &j3,
+            Some(&fs_root3),
+            &run3,
+            OperatorCommand::Release,
+            "operator",
+            REASON,
+        )
+    };
+    assert_eq!(unreleased(moved), Unreleased::refused(Refused::Moved));
+}

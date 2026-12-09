@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::store_target::journal::{resolve_run_backend, RunBackend};
 use anyhow::{anyhow, Result};
 use brokkr_runtime::argv::Executable;
 use brokkr_runtime::dispatch::{
@@ -37,6 +38,7 @@ use crate::broker::ready;
 use crate::cli_args::{DispatchArgs, DispatchCmd, DriveArgs, SetBoundArgs, StatusArgs};
 use crate::{drive_to_end, open_journal, Access, Exit};
 
+mod ports;
 mod report;
 
 /// The signals that stop the standing loop (decision 0110 ruling 5).
@@ -72,10 +74,28 @@ fn as_workspace(
         .map(|(state, keyed)| (state.as_path(), keyed))
 }
 
+fn resolve_dispatch_port(
+    store: Option<&str>,
+    journal: &mut crate::cli_args::JournalArgs,
+) -> Result<Option<crate::store_target::journal::PortTarget>> {
+    match resolve_run_backend(store, journal.db.clone(), journal.realms.is_some())? {
+        RunBackend::Port(target) => Ok(Some(target)),
+        RunBackend::Sqlite(db) => {
+            if let Some(db) = db {
+                journal.db = Some(db);
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// `brokkr queue dispatch --once`: take the journal's lock, run one pass whose
 /// seams are this binary's identity and its driver's spawn, and paint the
 /// pass's report. An ending exits non-zero.
-fn once(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
+fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
+    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+        return ports::once(&target, out);
+    }
     let (journal, journals) = admission_target(workspace, args.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let seams = Seams {
@@ -129,9 +149,12 @@ type Drivers = BTreeMap<u32, (String, Claim, Child)>;
 /// signalled, and the ending's words come last. Output that cannot be
 /// written fails the verb on every path: a tick's ends the loop with its
 /// ending, and the last lines' is the verb's error.
-fn standing(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
-    let stop = stopping()?;
+fn standing(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
     let every = Duration::from_secs(args.every);
+    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+        return ports::standing(every, &target, out);
+    }
+    let stop = stopping()?;
     let (journal, journals) = admission_target(workspace, args.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let drivers = RefCell::new(Drivers::new());
@@ -371,11 +394,15 @@ fn lead() -> std::io::Result<()> {
 fn drive(
     workspace: &Path,
     DriveArgs {
-        journal,
+        mut journal,
+        store,
         entry,
         claim,
     }: DriveArgs,
 ) -> Result<ExitCode> {
+    if let Some(target) = resolve_dispatch_port(store.as_deref(), &mut journal)? {
+        return ports::drive(&target, entry, claim);
+    }
     let journal = journal.journal(workspace)?;
     let (request, run) = dispatch::driven(&journal, EntryId(entry), claim, host_path())?;
     let mut engine = launch::resume(request, &run)?;

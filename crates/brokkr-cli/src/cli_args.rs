@@ -220,6 +220,10 @@ pub(super) struct RunArgs {
     pub(super) entry: EntryArgs,
     #[command(flatten)]
     pub(super) launch: LaunchArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// On a terminal, print the plain lines and the summary instead of
     /// opening the run view. Off a terminal they always print.
     #[arg(long)]
@@ -269,6 +273,10 @@ pub(super) struct ResumeArgs {
     pub(super) run: String,
     #[command(flatten)]
     pub(super) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// The repository the resumed run operates on. Without it, the
     /// engine gets no repository override and works in the current
     /// directory.
@@ -315,6 +323,10 @@ pub(super) struct ConcludeArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// Why the run is closed, recorded with the stop conclusion.
     #[arg(long)]
     pub(super) reason: String,
@@ -395,6 +407,10 @@ pub(super) struct OperatorArgs {
     /// through.
     #[command(flatten)]
     pub(super) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
 }
 
 #[derive(clap::Args)]

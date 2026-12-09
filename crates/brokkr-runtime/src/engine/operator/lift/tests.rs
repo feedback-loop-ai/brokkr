@@ -698,3 +698,131 @@ fn a_racing_unreadable_wait_gets_a_fenced_rejection() {
         0
     );
 }
+
+#[test]
+fn replay_lift_rejects_malformed_attribution_and_timestamp() {
+    use super::{accepted_lifts_after, ReplayLiftScope};
+
+    let (_dir, mut store, run_id) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1,
+    )]));
+    let waiting_seq = store.load(&run_id).unwrap().last().unwrap().seq;
+    let commanded = store
+        .append_next(
+            &run_id,
+            EventType::OperatorCommanded,
+            json!({"command_id": "lift-1", "command": "lift", "operator": "alice", "args": null}),
+            None,
+            None,
+        )
+        .unwrap();
+    let accepted = store
+        .append_next(
+            &run_id,
+            EventType::OperatorAccepted,
+            json!({"command_id": "lift-1", "operator": "alice", "reason": "quota raised"}),
+            Some(commanded.event_id.clone()),
+            None,
+        )
+        .unwrap();
+    let events = [commanded, accepted];
+    let lifts = accepted_lifts_after(&events, waiting_seq).unwrap();
+    assert_eq!(lifts.len(), 1);
+    assert_eq!(lifts[0].operator, "alice");
+    assert_eq!(lifts[0].reason, "quota raised");
+    assert!(matches!(lifts[0].scope, ReplayLiftScope::Legacy));
+
+    for (index, field, value, message) in [
+        (0, "operator", json!("  "), "names an empty operator"),
+        (
+            1,
+            "reason",
+            json!(false),
+            "malformed operator/accepted payload",
+        ),
+        (1, "reason", json!("  "), "names an empty reason"),
+        (1, "recorded_at", json!("yesterday"), "has bad ts"),
+    ] {
+        let mut malformed = events.clone();
+        if field == "recorded_at" {
+            malformed[index].recorded_at = value.as_str().unwrap().to_owned();
+        } else {
+            malformed[index].payload[field] = value;
+        }
+        let result = accepted_lifts_after(&malformed, waiting_seq);
+        assert!(
+            matches!(result, Err(EngineError::Invariant("lift", detail))
+            if detail.contains(message) && detail.contains(&malformed[index].seq.to_string())),
+            "{field} must fail with {message}"
+        );
+    }
+}
+
+#[test]
+fn replay_does_not_authorize_an_unrecorded_later_round_for_a_legacy_lift() {
+    use brokkr_store::ports::{
+        DynJournal, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+
+    let now = stamp("2026-11-01T00:00:00Z");
+    let (dir, mut store, run_id) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        2,
+    )]));
+    let waiting = fold(&store.load(&run_id).unwrap())
+        .unwrap()
+        .waiting
+        .unwrap();
+    let commanded = store
+        .append_next(
+            &run_id,
+            EventType::OperatorCommanded,
+            json!({"command_id": "legacy-lift", "command": "lift", "operator": "alice"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::OperatorAccepted,
+            json!({"command_id": "legacy-lift", "operator": "alice", "reason": "quota raised"}),
+            Some(commanded.event_id),
+            None,
+        )
+        .unwrap();
+    let events = store.load(&run_id).unwrap();
+    let log = FsEventLog::open(dir.path().join("runs")).unwrap();
+    let project = SqliteProjectionStore::open(dir.path().join("index.db")).unwrap();
+    let coord = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
+    let journal: DynJournal = Journal::new(Box::new(log), Box::new(project), Box::new(coord));
+    journal
+        .event_log()
+        .import_run_stream(&run_id, &json!({}), &events)
+        .unwrap();
+    let (effect, waits) = super::read_waits(&events, waiting).unwrap();
+
+    let empty = super::sync_port_lifts(&journal, &run_id, &[], &effect, &waits, now);
+    assert!(matches!(
+        empty,
+        Err(EngineError::Fold(brokkr_core::FoldError::Empty))
+    ));
+    super::sync_port_lifts(&journal, &run_id, &events, &effect, &waits, now).unwrap();
+    let grants = journal
+        .coordination()
+        .effect_lifts(&run_id, &effect)
+        .unwrap();
+    assert_eq!(grants.unconsumed.len(), 0);
+    assert_eq!(grants.answered.len(), 0);
+    assert!(journal
+        .coordination()
+        .is_lift_handled(&run_id, "legacy-lift")
+        .unwrap());
+}

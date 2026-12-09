@@ -11,12 +11,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::EngineStore;
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::EngineMarker;
 use brokkr_core::realms::Boundary;
 use brokkr_core::replay::ReplayBasis;
 use brokkr_protocol::{AttemptOutcome, AttemptReport, Cleanup};
-use brokkr_store::Store;
 use serde_json::{json, Value};
 
 use super::broker::fold::Begun;
@@ -295,7 +295,7 @@ impl Engine {
         // (decision 0034, ruling 6), is the tagged member name the
         // checkpoint rode under, so the refusal lands on that member's
         // report alone.
-        let mut sink = Checkpoints::new(&mut self.store, &mut self.current_cause, attempt);
+        let mut sink = Checkpoints::new(&mut self.store, &mut self.fence.current_cause, attempt);
         let reports: Vec<_> = std::thread::scope(|scope| {
             let (sender, receiver) = checkpoints::arrivals::<(String, Value)>();
             let handles: Vec<_> = (runs.iter().zip(begun))
@@ -555,7 +555,7 @@ fn unspawned(error: &str) -> AttemptReport {
 /// stamped with that member's boundary and structural identity, and
 /// admitted by the kinds that member's own harness declares.
 fn offer_member_checkpoint(
-    sink: &mut Checkpoints<'_, fn(&mut Store)>,
+    sink: &mut Checkpoints<'_, fn(&mut EngineStore)>,
     (runs, calls, tag_prefix): (&[MemberRun], &mut [Calls], &str),
     member: &str,
     mut checkpoint: Value,

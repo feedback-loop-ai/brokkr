@@ -23,16 +23,45 @@ use serde_json::Value;
 
 use crate::{damage, import, Damage, StoreError};
 
+mod lock_io;
+mod tip;
+
+#[cfg(test)]
+pub(super) use lock_io::open_lock_at_with;
+pub(super) use lock_io::open_lock_exclusive;
+use lock_io::{
+    open_create_lock, open_dir_at, open_lock_at, open_manifest_at, open_regular_at,
+    reject_symlink_child,
+};
+#[cfg(test)]
+pub(super) use lock_io::{open_lock_exclusive_with, open_no_symlink_with, open_or_create_lock_at};
+
+use super::append_ops::{validate_append_batch_bounded, BoundedAppendChecks, FirstStarted};
 use super::fs_openat as posix;
 use super::{
-    format_canonical_ndjson, normalize_storage_path, reject_symlink, reject_symlink_path, sync_dir,
-    validate_append_batch, validate_import_stream, validate_manifest, verify_chain_checked,
-    EventLog, RunMetadata,
+    format_canonical_ndjson, lease_text, normalize_storage_path, reject_symlink,
+    reject_symlink_path, sync_dir, validate_append_batch, validate_import_stream,
+    validate_manifest, verify_chain_checked, ClaimLease, EventLog, RunMetadata,
 };
+use tip::{
+    collect_marked, filter_marked, load_verified_tip, merge_marked, persist_marked_members,
+    read_marked_for, read_tip, write_tip_atomic, TipState, TIP_FILE,
+};
+
+#[cfg(test)]
+thread_local! {
+    static FULL_FS_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_full_fs_loads() -> usize {
+    FULL_FS_LOADS.with(std::cell::Cell::take)
+}
 
 const MANIFEST_FILE: &str = "manifest.json";
 const EVENTS_FILE: &str = "events.ndjson";
 const RUN_META_FILE: &str = "run_meta.json";
+const CLAIM_LEASE_FILE: &str = "claim_lease";
 const LOCK_FILE: &str = ".lock";
 const CREATE_LOCK_FILE: &str = ".create.lock";
 const STAGING_PREFIX: &str = ".staging-";
@@ -156,6 +185,59 @@ impl FsEventLog {
         self.create_run_inner(run_id, manifest, Some(metadata))
     }
 
+    fn open_read_run_checked(
+        &self,
+        run_id: &str,
+    ) -> Result<(PathBuf, File, lock_io::RunLock), StoreError> {
+        let (run_dir, run_dir_fd) = self.open_run_dir(run_id)?;
+        let lock = open_lock_at(&run_dir_fd, &run_dir, false)?;
+        let _ = open_manifest_at(&run_dir_fd, &run_dir)?;
+        reject_symlink_child(&run_dir_fd, &run_dir, RUN_META_FILE)?;
+        Ok((run_dir, run_dir_fd, lock))
+    }
+
+    fn read_optional_sidecar(
+        &self,
+        run_id: &str,
+        file_name: &str,
+        check_events: bool,
+    ) -> Result<Option<(PathBuf, Vec<u8>)>, StoreError> {
+        let (run_dir, run_dir_fd) = self.open_run_dir(run_id)?;
+        let _lock = open_lock_at(&run_dir_fd, &run_dir, false)?;
+        let _ = open_manifest_at(&run_dir_fd, &run_dir)?;
+        if check_events {
+            reject_symlink_child(&run_dir_fd, &run_dir, EVENTS_FILE)?;
+        }
+        let path = run_dir.join(file_name);
+        let file = match open_regular_at(&run_dir_fd, file_name, &path, posix::O_RDONLY) {
+            Ok(file) => file,
+            Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                self.verify_root()?;
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        let raw = read_file_bytes(file)?;
+        self.verify_root()?;
+        Ok(Some((path, raw)))
+    }
+
+    fn create_run_dir_checked(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        claim_lease: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.verify_root()?;
+        import::recordable(run_id)?;
+        validate_run_id_segment(run_id)?;
+        validate_manifest(run_id, manifest)?;
+        validate_append_batch(run_id, manifest, &[], (0, ZERO_HASH), envelopes)?;
+        create_run_dir_atomic(&self.root, run_id, manifest, None, claim_lease, envelopes)?;
+        self.verify_root()
+    }
+
     fn create_run_inner(
         &self,
         run_id: &str,
@@ -166,7 +248,7 @@ impl FsEventLog {
         import::recordable(run_id)?;
         validate_run_id_segment(run_id)?;
         validate_manifest(run_id, manifest)?;
-        create_run_dir_atomic(&self.root, run_id, manifest, metadata, &[])?;
+        create_run_dir_atomic(&self.root, run_id, manifest, metadata, None, &[])?;
         self.verify_root()
     }
 
@@ -230,11 +312,67 @@ impl FsEventLog {
         envelopes: &[EventEnvelope],
         before_write: impl FnOnce(),
     ) -> Result<(), StoreError> {
+        self.append_envelopes_with_tip(
+            run_id,
+            expected_head,
+            envelopes,
+            before_write,
+            write_tip_atomic,
+        )
+    }
+
+    pub(super) fn append_envelopes_with_tip(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+        before_write: impl FnOnce(),
+        write_tip: impl FnOnce(&Path, &TipState) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let (run_dir, run_dir_fd) = self.open_run_dir(run_id)?;
         let _lock = open_lock_at(&run_dir_fd, &run_dir, true)?;
         let manifest = read_manifest_at(&run_dir_fd, &run_dir, run_id)?;
-        let existing = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
-        validate_append_batch(run_id, &manifest, &existing, expected_head, envelopes)?;
+        let (mut tip, rebuilt_marked) = match load_verified_tip(&run_dir_fd, &run_dir, run_id)? {
+            Some(tip) => (tip, None),
+            None => {
+                let (existing, raw) =
+                    read_verified_events_with_raw_at(&run_dir_fd, &run_dir, run_id, None)?;
+                (
+                    TipState::from_stream(&existing, &raw),
+                    Some(collect_marked(&existing)),
+                )
+            }
+        };
+        let head_seq = tip.head_seq;
+        let head_hash = tip.head_hash.clone();
+        let mut ctx = (
+            &tip,
+            &run_dir_fd,
+            run_dir.as_path(),
+            rebuilt_marked.as_ref(),
+        );
+        validate_append_batch_bounded(
+            &mut ctx,
+            run_id,
+            &manifest,
+            (head_seq, head_hash.as_str()),
+            expected_head,
+            envelopes,
+            BoundedAppendChecks {
+                existing_terminal: |c, _| Ok(c.0.terminal_status()),
+                first_started: |c, _| Ok(c.0.first_started()),
+                marked_members: |c, id, attempts| match c.3 {
+                    Some(rebuilt) => Ok(filter_marked(rebuilt, attempts)),
+                    None => match read_marked_for(c.1, c.2, attempts)? {
+                        Some(found) => Ok(found),
+                        None => {
+                            let events = read_verified_events_at(c.1, c.2, id)?;
+                            Ok(filter_marked(&collect_marked(&events), attempts))
+                        }
+                    },
+                },
+            },
+        )?;
         if !envelopes.is_empty() {
             let ndjson = format_canonical_ndjson(envelopes)?;
             let events_path = run_dir.join(EVENTS_FILE);
@@ -251,10 +389,34 @@ impl FsEventLog {
                 f.write_all(ndjson.as_bytes())?;
                 f.sync_data()
             })?;
+            let surveyed = rebuilt_marked.is_some()
+                || head_seq == 0
+                || (head_seq == 1 && matches!(tip.first_started(), FirstStarted::Found(_)));
+            tip.advance(envelopes, ndjson.as_bytes());
+            let mut to_persist = rebuilt_marked.unwrap_or_default();
+            merge_marked(&mut to_persist, collect_marked(envelopes));
+            let cache_res =
+                persist_marked_members(&run_dir_fd, &run_dir, &to_persist, surveyed, || {
+                    let all = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
+                    Ok(collect_marked(&all))
+                })
+                .and_then(|()| write_tip(&run_dir, &tip));
+            if let Err(err) = cache_res {
+                return Err(StoreError::ProjectionLag {
+                    run_id: run_id.to_string(),
+                    source: Box::new(err),
+                });
+            }
+        } else if let Some(marked) = rebuilt_marked {
+            persist_marked_members(&run_dir_fd, &run_dir, &marked, true, || {
+                Ok(std::collections::BTreeMap::new())
+            })?;
+            write_tip(&run_dir, &tip)?;
         }
         self.verify_root()
     }
 
+    #[cfg(test)]
     pub(super) fn read_run_events_with(
         &self,
         run_id: &str,
@@ -267,10 +429,6 @@ impl FsEventLog {
         let events = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
         self.verify_root()?;
         Ok(events)
-    }
-
-    fn read_run_events(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
-        self.read_run_events_with(run_id, || {})
     }
 }
 
@@ -302,239 +460,6 @@ fn validate_run_id_segment(run_id: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn non_regular_error(path: &Path) -> StoreError {
-    StoreError::Io(io::Error::other(format!(
-        "refusing non-regular file at '{}'",
-        path.display()
-    )))
-}
-
-pub(super) fn open_no_symlink_with(
-    path: &Path,
-    open: impl FnOnce(&Path) -> io::Result<File>,
-) -> Result<File, StoreError> {
-    let pre = reject_symlink(path)?;
-    if let Some(meta) = &pre {
-        if !meta.is_file() {
-            return Err(non_regular_error(path));
-        }
-    }
-    let file = open(path)?;
-    let post = file.metadata()?;
-    if !post.is_file() {
-        return Err(non_regular_error(path));
-    }
-    let after = reject_symlink(path)?;
-    let same = |meta: &Metadata| (meta.dev(), meta.ino()) == (post.dev(), post.ino());
-    let intact = after.as_ref().is_some_and(same) && pre.as_ref().is_none_or(same);
-    if !intact {
-        return Err(StoreError::Io(io::Error::other("path changed during open")));
-    }
-    Ok(file)
-}
-
-pub(super) fn open_lock_exclusive_with(
-    lock_path: &Path,
-    mut open_rw: impl FnMut(&Path, bool) -> io::Result<File>,
-) -> Result<File, StoreError> {
-    if reject_symlink(lock_path)?.is_some() {
-        return open_no_symlink_with(lock_path, |path| open_rw(path, false));
-    }
-    match open_no_symlink_with(lock_path, |path| open_rw(path, true)) {
-        Ok(file) => Ok(file),
-        Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::AlreadyExists => {
-            open_no_symlink_with(lock_path, |path| open_rw(path, false))
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn open_lock_exclusive(lock_path: &Path) -> Result<File, StoreError> {
-    open_lock_exclusive_with(lock_path, |path, create_new| {
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true);
-        if create_new {
-            opts.create_new(true);
-        }
-        opts.open(path)
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn is_not_dir_or_symlink_dir(err: &io::Error) -> bool {
-    err.raw_os_error() == Some(posix::ELOOP) || err.kind() == io::ErrorKind::NotADirectory
-}
-
-#[cfg(not(target_os = "macos"))]
-fn is_not_dir_or_symlink_dir(err: &io::Error) -> bool {
-    err.kind() == io::ErrorKind::NotADirectory
-}
-
-fn open_dir_at(parent: &File, name: &str, display_path: &Path) -> Result<Option<File>, StoreError> {
-    match posix::open_at(parent, name, posix::O_RDONLY | posix::O_DIRECTORY) {
-        Ok(file) => Ok(Some(file)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) if is_not_dir_or_symlink_dir(&err) => {
-            // Linux returns ENOTDIR (macOS returns ELOOP) for O_DIRECTORY | O_NOFOLLOW on a
-            // symlink; probe anchored to `parent` without O_DIRECTORY to classify symlink vs file.
-            match posix::open_at(parent, name, posix::O_RDONLY | posix::O_NONBLOCK) {
-                Err(probe) if probe.raw_os_error() == Some(posix::ELOOP) => {
-                    Err(StoreError::SymlinkRefused(display_path.to_path_buf()))
-                }
-                _ => Ok(None),
-            }
-        }
-        Err(err) => Err(StoreError::Io(err)),
-    }
-}
-
-fn open_regular_at(
-    dir: &File,
-    name: &str,
-    display_path: &Path,
-    flags: std::os::raw::c_int,
-) -> Result<File, StoreError> {
-    let file = posix::open_at(dir, name, flags | posix::O_NONBLOCK)
-        .map_err(|err| posix::map_err(err, display_path))?;
-    if !file.metadata()?.is_file() {
-        return Err(non_regular_error(display_path));
-    }
-    Ok(file)
-}
-
-fn open_manifest_at(run_dir_fd: &File, run_dir: &Path) -> Result<File, StoreError> {
-    let path = run_dir.join(MANIFEST_FILE);
-    match posix::open_at(
-        run_dir_fd,
-        MANIFEST_FILE,
-        posix::O_RDONLY | posix::O_NONBLOCK,
-    ) {
-        Ok(file) if file.metadata()?.is_file() => Ok(file),
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(posix::map_err(err, &path)),
-        Ok(_) | Err(_) => Err(StoreError::Damaged {
-            journal: path,
-            damage: Damage::MissingManifest,
-        }),
-    }
-}
-
-fn reject_symlink_child(run_dir_fd: &File, run_dir: &Path, name: &str) -> Result<(), StoreError> {
-    let path = run_dir.join(name);
-    match posix::open_at(run_dir_fd, name, posix::O_RDONLY | posix::O_NONBLOCK) {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(posix::map_err(err, &path)),
-    }
-}
-
-fn open_create_lock(lock_path: &Path) -> Result<File, StoreError> {
-    let file = open_lock_exclusive(lock_path)?;
-    file.lock()?;
-    Ok(file)
-}
-
-pub(super) struct RunLock {
-    _primary: File,
-    _fallback: Option<File>,
-}
-
-pub(super) fn open_or_create_lock_at(
-    run_dir_fd: &File,
-    lock_path: &Path,
-) -> Result<File, StoreError> {
-    match open_regular_at(
-        run_dir_fd,
-        LOCK_FILE,
-        lock_path,
-        posix::O_RDWR | posix::O_CREAT | posix::O_EXCL,
-    ) {
-        Ok(file) => Ok(file),
-        Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::AlreadyExists => {
-            open_regular_at(run_dir_fd, LOCK_FILE, lock_path, posix::O_RDWR)
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn open_exclusive_run_lock(
-    run_dir_fd: &File,
-    run_dir: &Path,
-    lock_path: &Path,
-) -> Result<RunLock, StoreError> {
-    match open_regular_at(run_dir_fd, LOCK_FILE, lock_path, posix::O_RDWR) {
-        Ok(primary) => {
-            primary.lock()?;
-            Ok(RunLock {
-                _primary: primary,
-                _fallback: None,
-            })
-        }
-        Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-            // Legacy run directory without `.lock`: serialize against readers
-            // holding `lock_shared()` on `manifest.json` before creating `.lock`
-            // and keep that lock held across creating `.lock` + appending.
-            let fallback = open_manifest_at(run_dir_fd, run_dir)?;
-            fallback.lock()?;
-            let primary = open_or_create_lock_at(run_dir_fd, lock_path)?;
-            primary.lock()?;
-            Ok(RunLock {
-                _primary: primary,
-                _fallback: Some(fallback),
-            })
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn open_lock_at(run_dir_fd: &File, run_dir: &Path, exclusive: bool) -> Result<RunLock, StoreError> {
-    open_lock_at_with(run_dir_fd, run_dir, exclusive, || {})
-}
-
-pub(super) fn open_lock_at_with(
-    run_dir_fd: &File,
-    run_dir: &Path,
-    exclusive: bool,
-    after_manifest_shared: impl FnOnce(),
-) -> Result<RunLock, StoreError> {
-    let lock_path = run_dir.join(LOCK_FILE);
-    if exclusive {
-        return open_exclusive_run_lock(run_dir_fd, run_dir, &lock_path);
-    }
-    match open_regular_at(run_dir_fd, LOCK_FILE, &lock_path, posix::O_RDONLY) {
-        Ok(primary) => {
-            primary.lock_shared()?;
-            Ok(RunLock {
-                _primary: primary,
-                _fallback: None,
-            })
-        }
-        Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-            let manifest = open_manifest_at(run_dir_fd, run_dir)?;
-            manifest.lock_shared()?;
-            after_manifest_shared();
-            // Re-check whether `.lock` appeared while acquiring `manifest.json`;
-            // if so, drop `manifest.json` and switch to `lock_shared()` on `.lock`
-            // so a subsequent writer locking only `.lock` cannot overlap this read.
-            match open_regular_at(run_dir_fd, LOCK_FILE, &lock_path, posix::O_RDONLY) {
-                Ok(lock_file) => {
-                    drop(manifest);
-                    lock_file.lock_shared()?;
-                    Ok(RunLock {
-                        _primary: lock_file,
-                        _fallback: None,
-                    })
-                }
-                Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(RunLock {
-                    _primary: manifest,
-                    _fallback: None,
-                }),
-                Err(err) => Err(err),
-            }
-        }
-        Err(err) => Err(err),
-    }
-}
-
 fn write_new_synced_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     if !bytes.is_empty() {
@@ -548,6 +473,7 @@ fn populate_run_dir(
     staging: &Path,
     manifest: &Value,
     metadata: Option<&RunMetadata>,
+    claim_lease: Option<&str>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     let ndjson = if envelopes.is_empty() {
@@ -556,12 +482,25 @@ fn populate_run_dir(
         format_canonical_ndjson(envelopes)?
     };
     write_new_synced_file(&staging.join(EVENTS_FILE), ndjson.as_bytes())?;
+    let tip = TipState::from_stream(envelopes, ndjson.as_bytes());
+    let initial_marked = collect_marked(envelopes);
+    if !initial_marked.is_empty() {
+        let staging_fd = File::open(staging)?;
+        persist_marked_members(&staging_fd, staging, &initial_marked, true, || {
+            Ok(std::collections::BTreeMap::new())
+        })?;
+    }
+    let tip_bytes = serde_json::to_vec(&tip)?;
+    write_new_synced_file(&staging.join(TIP_FILE), &tip_bytes)?;
     let manifest_bytes = serde_json::to_vec(manifest)?;
     write_new_synced_file(&staging.join(MANIFEST_FILE), &manifest_bytes)?;
     write_new_synced_file(&staging.join(LOCK_FILE), &[])?;
     if let Some(meta) = metadata {
         let meta_bytes = serde_json::to_vec(meta)?;
         write_new_synced_file(&staging.join(RUN_META_FILE), &meta_bytes)?;
+    }
+    if let Some(lease) = claim_lease {
+        write_new_synced_file(&staging.join(CLAIM_LEASE_FILE), lease.as_bytes())?;
     }
     sync_dir(staging)?;
     Ok(())
@@ -572,12 +511,13 @@ fn create_run_dir_atomic(
     run_id: &str,
     manifest: &Value,
     metadata: Option<&RunMetadata>,
+    claim_lease: Option<&str>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     create_run_dir_atomic_with(
         root,
         run_id,
-        |staging| populate_run_dir(staging, manifest, metadata, envelopes),
+        |staging| populate_run_dir(staging, manifest, metadata, claim_lease, envelopes),
         sync_dir,
     )
 }
@@ -667,22 +607,51 @@ fn parse_ndjson_line(
     }
 }
 
-fn read_verified_events_at(
+// A crash can leave complete records followed by one incomplete JSON value.
+// Verify and project the complete records, retaining strict reads everywhere
+// else and never rewriting the damaged stream.
+fn discard_abandoned_tail(raw: &mut Vec<u8>, target: u64, persisted_len: u64) {
+    let last_delimiter = raw.iter().rposition(|&b| b == b'\n');
+    let boundary = last_delimiter.map_or(0, |idx| idx + 1);
+    let tail = &raw[boundary..];
+    if persisted_len > boundary as u64
+        || !tail.starts_with(b"{")
+        || !serde_json::from_slice::<serde::de::IgnoredAny>(tail).is_err_and(|e| e.is_eof())
+    {
+        return;
+    }
+    if std::str::from_utf8(tail).is_err_and(|error| error.error_len().is_some()) {
+        return;
+    }
+    let complete = raw[..boundary].iter().filter(|&&b| b == b'\n').count() as u64;
+    if complete < target {
+        raw.truncate(boundary);
+    }
+}
+
+fn read_verified_events_with_raw_at(
     run_dir_fd: &File,
     run_dir: &Path,
     run_id: &str,
-) -> Result<Vec<EventEnvelope>, StoreError> {
+    abandoned_target: Option<u64>,
+) -> Result<(Vec<EventEnvelope>, Vec<u8>), StoreError> {
+    #[cfg(test)]
+    FULL_FS_LOADS.with(|n| n.set(n.get() + 1));
     let path = run_dir.join(EVENTS_FILE);
-    let raw = read_file_bytes(open_regular_at(
+    let mut raw = read_file_bytes(open_regular_at(
         run_dir_fd,
         EVENTS_FILE,
         &path,
         posix::O_RDONLY,
     )?)?;
-    if raw.is_empty() {
-        return Ok(Vec::new());
+    if let Some(target) = abandoned_target {
+        let persisted_len = read_tip(run_dir_fd, run_dir)?.map_or(0, |tip| tip.events_len);
+        discard_abandoned_tail(&mut raw, target, persisted_len);
     }
-    let content = String::from_utf8(raw).map_err(|err| StoreError::Damaged {
+    if raw.is_empty() {
+        return Ok((Vec::new(), raw));
+    }
+    let content = String::from_utf8(raw.clone()).map_err(|err| StoreError::Damaged {
         journal: path.clone(),
         damage: Damage::MalformedJson {
             detail: err.to_string(),
@@ -703,12 +672,40 @@ fn read_verified_events_at(
         events.push(parse_ndjson_line(&path, run_id, (idx + 1) as i64, line)?);
     }
     verify_chain_checked(run_id, (0, ZERO_HASH), &events)?;
-    Ok(events)
+    Ok((events, raw))
+}
+
+fn read_verified_events_at(
+    run_dir_fd: &File,
+    run_dir: &Path,
+    run_id: &str,
+) -> Result<Vec<EventEnvelope>, StoreError> {
+    read_verified_events_with_raw_at(run_dir_fd, run_dir, run_id, None).map(|(events, _)| events)
 }
 
 impl EventLog for FsEventLog {
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
         self.create_run_inner(run_id, manifest, None)
+    }
+
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.create_run_dir_checked(run_id, manifest, envelopes, None)
+    }
+
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        lease: ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        let token = lease_text(lease.worker, lease.generation);
+        self.create_run_dir_checked(run_id, manifest, envelopes, Some(&token))
     }
 
     fn append_envelopes(
@@ -729,20 +726,57 @@ impl EventLog for FsEventLog {
         self.verify_root()?;
         validate_import_stream(run_id, manifest, envelopes)?;
         validate_run_id_segment(run_id)?;
-        create_run_dir_atomic(&self.root, run_id, manifest, None, envelopes)?;
+        create_run_dir_atomic(&self.root, run_id, manifest, None, None, envelopes)?;
         self.verify_root()
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        let events = self.read_run_events(run_id)?;
-        Ok(events.last().map_or((0, ZERO_HASH.to_string()), |last| {
-            (last.seq, last.event_hash.clone())
-        }))
+        let (run_dir, run_dir_fd, _lock) = self.open_read_run_checked(run_id)?;
+        let head = match load_verified_tip(&run_dir_fd, &run_dir, run_id)? {
+            Some(tip) => (tip.head_seq, tip.head_hash),
+            None => {
+                let events = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
+                events.last().map_or((0, ZERO_HASH.to_string()), |last| {
+                    (last.seq, last.event_hash.clone())
+                })
+            }
+        };
+        self.verify_root()?;
+        Ok(head)
+    }
+
+    fn read_pending_cooldown_stream(
+        &self,
+        run_id: &str,
+        abandoned_target: Option<u64>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let Some(target) = abandoned_target else {
+            return self.read_stream(run_id, 1);
+        };
+        let (run_dir, run_dir_fd, _lock) = self.open_read_run_checked(run_id)?;
+        let (events, _) =
+            read_verified_events_with_raw_at(&run_dir_fd, &run_dir, run_id, Some(target))?;
+        self.verify_root()?;
+        Ok(events)
     }
 
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
-        Ok(self
-            .read_run_events(run_id)?
+        let (run_dir, run_dir_fd, _lock) = self.open_read_run_checked(run_id)?;
+        // Empty-suffix incremental poll (`from_seq > tip.head_seq`, used by
+        // `Journal::load_after` at a verified head) verifies the tail record
+        // (and any post-terminal terminal record) in O(1) without rescanning
+        // already-verified prefix bytes, matching SQLite and PostgreSQL
+        // `WHERE seq >= from_seq` index seeks. Full prefix tamper detection is
+        // performed by `read_stream(run_id, 1)` / `Journal::load_verified`.
+        if let Some(tip) = load_verified_tip(&run_dir_fd, &run_dir, run_id)? {
+            if from_seq > tip.head_seq {
+                self.verify_root()?;
+                return Ok(Vec::new());
+            }
+        }
+        let events = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
+        self.verify_root()?;
+        Ok(events
             .into_iter()
             .filter(|event| event.seq >= from_seq)
             .collect())
@@ -759,24 +793,25 @@ impl EventLog for FsEventLog {
     }
 
     fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
-        let (run_dir, run_dir_fd) = self.open_run_dir(run_id)?;
-        let _lock = open_lock_at(&run_dir_fd, &run_dir, false)?;
-        let _ = open_manifest_at(&run_dir_fd, &run_dir)?;
-        reject_symlink_child(&run_dir_fd, &run_dir, EVENTS_FILE)?;
-        let meta_path = run_dir.join(RUN_META_FILE);
-        let file = match open_regular_at(&run_dir_fd, RUN_META_FILE, &meta_path, posix::O_RDONLY) {
-            Ok(file) => file,
-            Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-                self.verify_root()?;
-                return Ok(None);
-            }
-            Err(err) => return Err(err),
+        let Some((meta_path, raw)) = self.read_optional_sidecar(run_id, RUN_META_FILE, true)?
+        else {
+            return Ok(None);
         };
-        let raw = read_file_bytes(file)?;
-        let meta: RunMetadata =
-            serde_json::from_slice(&raw).map_err(|err| malformed_json_error(&meta_path, &err))?;
-        self.verify_root()?;
-        Ok(Some(meta))
+        serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|err| malformed_json_error(&meta_path, &err))
+    }
+
+    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        let Some((_, raw)) = self.read_optional_sidecar(run_id, CLAIM_LEASE_FILE, false)? else {
+            return Ok(None);
+        };
+        String::from_utf8(raw).map(Some).map_err(|err| {
+            StoreError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("claim_lease is not valid UTF-8: {err}"),
+            ))
+        })
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
