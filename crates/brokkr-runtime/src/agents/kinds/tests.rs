@@ -1319,6 +1319,17 @@ fn l14_builtin_driver_declaring_resume_shape_without_own_shape_fails_closed() {
     }
 }
 
+#[test]
+fn codex_seat_without_an_adapter_declines_a_thread_offer() {
+    let driver = argv(&["{brokkr}", "driver", "codex", "--"]);
+    let seat = DeclaredKinds::of(None).seat(None, &driver);
+    let standing = Standing {
+        boundary: "harness",
+        hands: "none",
+    };
+    assert!(!seat.rejoins(TranscriptKind::CodexThread.label(), Some(standing)));
+}
+
 /// Proposed decision 0056 addendum (2026-12-08): a Codex seat's `codex-thread`
 /// offer is bound strictly to `CODEX_REJOIN_STANDINGS` and each standing's
 /// paired `supported` covering shape (`work-site` vs `boxed-workspace`).
