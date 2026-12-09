@@ -244,23 +244,8 @@ pub fn validate_append_batch_bounded<Ctx>(
     envelopes: &[EventEnvelope],
     checks: BoundedAppendChecks<Ctx>,
 ) -> Result<(), StoreError> {
-    if head.0 != expected_head.0 || head.1 != expected_head.1 {
-        return Err(StoreError::HeadMoved {
-            expected_seq: expected_head.0,
-            found_seq: head.0,
-        });
-    }
-    verify_chain_checked(run_id, expected_head, envelopes)?;
-    let needs_terminal = envelopes
-        .iter()
-        .any(|event| !lawful_after_terminal(event.event_type));
-    let existing_terminal = if needs_terminal {
-        (checks.existing_terminal)(ctx, run_id)?
-    } else {
-        None
-    };
-    refuse_after_terminal_from(run_id, existing_terminal, envelopes)?;
-    validate_started_manifests(run_id, envelopes)?;
+    let probe_terminal = checks.existing_terminal;
+    validate_envelopes(ctx, run_id, head, expected_head, envelopes, probe_terminal)?;
     let incoming_started = first_started_in(envelopes);
     let has_late_started = head.0 > 0 && matches!(incoming_started, FirstStarted::Found(_));
     let needs_seat = seat_record::needs_validation(envelopes);
@@ -280,20 +265,69 @@ pub fn validate_append_batch_bounded<Ctx>(
         seat_record::validate_incoming(&[], &existing, started_version)?;
     }
     if needs_seat {
-        let started_engine = match from_existing {
-            FirstStarted::Found(engine) => engine,
-            FirstStarted::None => match incoming_started {
-                FirstStarted::Found(engine) => engine,
-                FirstStarted::None => None,
-            },
-        };
-        let versions = (
-            SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str)),
-            SeatRecordVersion::of_manifest(started_engine.as_deref()),
+        return validate_seat_records_by_manifest(
+            ctx,
+            run_id,
+            manifest,
+            envelopes,
+            from_existing,
+            incoming_started,
+            checks.marked_members,
         );
-        validate_seat_records_bounded(ctx, run_id, envelopes, versions, checks.marked_members)?;
     }
     Ok(())
+}
+
+/// Check the head fence and envelope rules before probing seat records.
+fn validate_envelopes<Ctx>(
+    ctx: &mut Ctx,
+    run_id: &str,
+    head: (u64, &str),
+    expected_head: (u64, &str),
+    envelopes: &[EventEnvelope],
+    probe_terminal: fn(&mut Ctx, &str) -> Result<Option<Status>, StoreError>,
+) -> Result<(), StoreError> {
+    if head.0 != expected_head.0 || head.1 != expected_head.1 {
+        return Err(StoreError::HeadMoved {
+            expected_seq: expected_head.0,
+            found_seq: head.0,
+        });
+    }
+    verify_chain_checked(run_id, expected_head, envelopes)?;
+    let needs_terminal = envelopes
+        .iter()
+        .any(|event| !lawful_after_terminal(event.event_type));
+    let existing_terminal = if needs_terminal {
+        probe_terminal(ctx, run_id)?
+    } else {
+        None
+    };
+    refuse_after_terminal_from(run_id, existing_terminal, envelopes)?;
+    validate_started_manifests(run_id, envelopes)
+}
+
+/// Read the seat-record versions from the run manifest and the first start.
+fn validate_seat_records_by_manifest<Ctx>(
+    ctx: &mut Ctx,
+    run_id: &str,
+    manifest: &Value,
+    envelopes: &[EventEnvelope],
+    from_existing: FirstStarted,
+    incoming_started: FirstStarted,
+    marked_members: fn(&mut Ctx, &str, &BTreeSet<&str>) -> Result<MarkedMembers, StoreError>,
+) -> Result<(), StoreError> {
+    let started_engine = match from_existing {
+        FirstStarted::Found(engine) => engine,
+        FirstStarted::None => match incoming_started {
+            FirstStarted::Found(engine) => engine,
+            FirstStarted::None => None,
+        },
+    };
+    let versions = (
+        SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str)),
+        SeatRecordVersion::of_manifest(started_engine.as_deref()),
+    );
+    validate_seat_records_bounded(ctx, run_id, envelopes, versions, marked_members)
 }
 
 fn validate_seat_records_bounded<Ctx>(

@@ -168,7 +168,29 @@ impl Seats {
             });
             row.phase = start.phase.clone();
         }
-        for (at, entry) in provenance.iter().enumerate() {
+        self.apply_start_provenance(request, attempt_id, start, sited, seat);
+        for (member, word) in &start.boundary {
+            let row = self.row(
+                request,
+                start.attempt.as_deref(),
+                Member::of(member.as_deref()),
+            );
+            row.boundary = Some((seq, word.clone()));
+        }
+        self.carried(request, start.attempt.as_deref(), seq, &start.carried);
+    }
+
+    /// Apply the remaining start provenance after the seat's own entry.
+    fn apply_start_provenance(
+        &mut self,
+        request: usize,
+        attempt_id: &str,
+        start: &Start,
+        sited: bool,
+        seat: Option<usize>,
+    ) {
+        let seq = start.seq;
+        for (at, entry) in start.provenance.iter().enumerate() {
             if Some(at) == seat {
                 continue;
             }
@@ -197,15 +219,6 @@ impl Seats {
                 (false, _) => {}
             }
         }
-        for (member, word) in &start.boundary {
-            let row = self.row(
-                request,
-                start.attempt.as_deref(),
-                Member::of(member.as_deref()),
-            );
-            row.boundary = Some((seq, word.clone()));
-        }
-        self.carried(request, start.attempt.as_deref(), seq, &start.carried);
     }
 
     /// A start's carried entries: each entry naming a member and an
