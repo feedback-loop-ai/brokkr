@@ -65,7 +65,7 @@ fn hands_less_gate() -> (tempfile::TempDir, Engine, PathBuf, Vec<String>) {
     std::fs::write(layer.join("scripts/gate.sh"), &complete).unwrap();
     pinned.manifest["files"]["scripts/gate.sh"] = json!(sha256_bytes(complete.as_bytes()));
     engine.bundle = pinned;
-    engine.network_prefix = Some(true);
+    engine.site_composer.network_prefix = Some(true);
     let source = dir.path().join("stand-in.sh");
     std::fs::write(&source, "#!/bin/sh\nshift 3\nexec \"$@\"\n").unwrap();
     let stand_in = installed(dir.path(), "brokkr", &source);
@@ -289,7 +289,7 @@ fn boxed_gate() -> (tempfile::TempDir, Engine, PathBuf, Vec<String>) {
     let engine_box = installed(dir.path(), "brokkr-box", &source);
     engine.bundle.executable = Executable(Some(engine_box));
     engine.boundary = Boundary::Namespace;
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     (dir, engine, layer, command)
 }
 

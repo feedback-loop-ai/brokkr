@@ -223,30 +223,33 @@ fn patch_identity(
 /// Append an anchor commit for the run's current journal head. Chains to
 /// the previous anchor when one exists. Returns the commit sha.
 pub fn anchor(store: &Store, repo: &Path, run_id: &str) -> Result<String, AnchorError> {
+    let head = store.head_hash(run_id)?;
+    let journal = store.export_ndjson(run_id)?;
     let events = store.load(run_id)?;
     let boundary = crate::container::manifest_boundary(&events);
-    anchor_with_events(store, repo, run_id, &events, boundary)
+    anchor_verified(head, &journal, &events, repo, run_id, boundary)
 }
 
-pub(crate) fn anchor_under(
-    store: &Store,
+pub(crate) fn anchor_in_store(
+    store: &crate::engine::EngineStore,
     repo: &Path,
     run_id: &str,
     boundary: HandsBoundary,
 ) -> Result<String, AnchorError> {
-    let events = store.load(run_id)?;
-    anchor_with_events(store, repo, run_id, &events, boundary)
-}
-
-fn anchor_with_events(
-    store: &Store,
-    repo: &Path,
-    run_id: &str,
-    events: &[EventEnvelope],
-    boundary: HandsBoundary,
-) -> Result<String, AnchorError> {
-    let (seq, head_hash) = store.head_hash(run_id)?;
+    let head = store.head(run_id)?;
     let journal = store.export_ndjson(run_id)?;
+    let events = store.load(run_id)?;
+    anchor_verified(head, &journal, &events, repo, run_id, boundary)
+}
+
+fn anchor_verified(
+    (seq, head_hash): (u64, String),
+    journal: &str,
+    events: &[EventEnvelope],
+    repo: &Path,
+    run_id: &str,
+    boundary: HandsBoundary,
+) -> Result<String, AnchorError> {
     let repo_head = vouched_head(events);
     let reference = ref_name(run_id);
     let parent = git_under(
@@ -260,7 +263,7 @@ fn anchor_with_events(
         repo,
         boundary,
         &["hash-object", "-w", "--stdin"],
-        Some(&journal),
+        Some(journal),
     )?;
     let tree_entry = format!("100644 blob {blob}\t{run_id}.ndjson\n");
     let tree = git_under(repo, boundary, &["mktree"], Some(&tree_entry))?;

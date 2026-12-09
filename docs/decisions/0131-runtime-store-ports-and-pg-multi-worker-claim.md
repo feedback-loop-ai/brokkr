@@ -3,8 +3,9 @@
 Status: proposed
 Date: 2026-11-30
 
-Built: partial (#1455) — Slice 2A is built: the judged `claim_next` on `CoordinationStore` for the SQLite, split and PostgreSQL backends, and `brokkr queue add`, `list` and `cooldowns` over `--store`; the split claim on `fs:<dir>/queue.db` is not live, since nothing writes `dispatch_holders` there and every claim fails closed as `Superseded`; Slice 2B (that holder write, `Engine`, `launch`, `resume`, the dispatch lock, the seat trees, and the queue's other commands) is not
+Built: built
 Amends: 0128
+Amended by: 0148
 
 ## Context
 

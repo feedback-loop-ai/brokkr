@@ -248,6 +248,7 @@ pub fn brokkr_runtime::admission::measurable() -> core::result::Result<(), brokk
 pub fn brokkr_runtime::admission::pass(&brokkr_store::Store) -> core::result::Result<alloc::vec::Vec<brokkr_runtime::admission::Judged>, brokkr_runtime::admission::AdmissionError>
 pub fn brokkr_runtime::admission::pass_within(&brokkr_store::Store, &brokkr_runtime::admission::Host<'_>) -> core::result::Result<(alloc::vec::Vec<brokkr_runtime::admission::Judged>, alloc::vec::Vec<brokkr_runtime::admission::Reason>), brokkr_runtime::admission::AdmissionError>
 pub fn brokkr_runtime::admission::release(&mut brokkr_store::Store, brokkr_store::queue::EntryId, brokkr_store::queue::Attribution<'_>) -> core::result::Result<brokkr_runtime::admission::Released, brokkr_runtime::admission::AdmissionError>
+pub fn brokkr_runtime::admission::release_in_coordination(&dyn brokkr_store::ports::CoordinationStore, brokkr_store::queue::EntryId, brokkr_store::queue::Attribution<'_>) -> core::result::Result<brokkr_runtime::admission::Released, brokkr_runtime::admission::AdmissionError>
 pub fn brokkr_runtime::admission::runs_undeclared(&std::path::Path) -> core::option::Option<brokkr_runtime::admission::Undeclared>
 pub mod brokkr_runtime::agents
 pub use brokkr_runtime::agents::HandsNotice
@@ -1894,6 +1895,7 @@ pub brokkr_runtime::dispatch::DispatcherError::OtherJournal(core::option::Option
 pub enum brokkr_runtime::dispatch::DriverError
 pub brokkr_runtime::dispatch::DriverError::Launch(brokkr_runtime::launch::LaunchError)
 pub brokkr_runtime::dispatch::DriverError::Log(std::path::PathBuf)
+pub brokkr_runtime::dispatch::DriverError::Places(brokkr_runtime::places::PlacesError)
 pub brokkr_runtime::dispatch::DriverError::Store(brokkr_store::error::StoreError)
 pub brokkr_runtime::dispatch::DriverError::Unnamed
 pub brokkr_runtime::dispatch::DriverError::Unread(std::path::PathBuf)
@@ -1980,9 +1982,34 @@ pub brokkr_runtime::dispatch::Passed::unstarted: alloc::vec::Vec<brokkr_runtime:
 pub brokkr_runtime::dispatch::Passed::waits: alloc::vec::Vec<brokkr_runtime::dispatch::Waiting>
 impl brokkr_runtime::dispatch::Passed
 pub fn brokkr_runtime::dispatch::Passed::waiting(&self) -> usize
+pub struct brokkr_runtime::dispatch::PortDispatcher
+pub brokkr_runtime::dispatch::PortDispatcher::generation: brokkr_store::queue::claim::Generation
+pub brokkr_runtime::dispatch::PortDispatcher::worker: alloc::string::String
+pub struct brokkr_runtime::dispatch::PortPassReport
+pub brokkr_runtime::dispatch::PortPassReport::adopted: alloc::vec::Vec<brokkr_runtime::dispatch::PortStarted>
+pub brokkr_runtime::dispatch::PortPassReport::deferred: usize
+pub brokkr_runtime::dispatch::PortPassReport::generation: brokkr_store::queue::claim::Generation
+pub brokkr_runtime::dispatch::PortPassReport::reclaimed: alloc::vec::Vec<brokkr_runtime::dispatch::PortReclaimed>
+pub brokkr_runtime::dispatch::PortPassReport::reconciled_reclaimed: alloc::vec::Vec<brokkr_store::queue::EntryId>
+pub brokkr_runtime::dispatch::PortPassReport::started: alloc::vec::Vec<brokkr_runtime::dispatch::PortStarted>
+pub struct brokkr_runtime::dispatch::PortPassRequest<'a>
+pub brokkr_runtime::dispatch::PortPassRequest::bound: core::num::nonzero::NonZeroU32
+pub brokkr_runtime::dispatch::PortPassRequest::host: core::option::Option<&'a brokkr_runtime::admission::Host<'a>>
+pub brokkr_runtime::dispatch::PortPassRequest::host_path: std::ffi::os_str::OsString
+pub brokkr_runtime::dispatch::PortPassRequest::local_path: core::option::Option<std::path::PathBuf>
+impl<'a> brokkr_runtime::dispatch::PortPassRequest<'a>
+pub fn brokkr_runtime::dispatch::PortPassRequest<'a>::new(core::option::Option<std::path::PathBuf>, std::ffi::os_str::OsString, core::option::Option<&'a brokkr_runtime::admission::Host<'a>>) -> Self
+pub struct brokkr_runtime::dispatch::PortReclaimed
+pub brokkr_runtime::dispatch::PortReclaimed::entry: brokkr_store::queue::EntryId
+pub brokkr_runtime::dispatch::PortReclaimed::held: bool
+pub brokkr_runtime::dispatch::PortReclaimed::reason: alloc::string::String
+pub struct brokkr_runtime::dispatch::PortStarted
+pub brokkr_runtime::dispatch::PortStarted::entry: brokkr_store::queue::EntryId
+pub brokkr_runtime::dispatch::PortStarted::generation: brokkr_store::queue::claim::Generation
+pub brokkr_runtime::dispatch::PortStarted::run_id: alloc::string::String
 pub struct brokkr_runtime::dispatch::Reaped
 pub brokkr_runtime::dispatch::Reaped::exited: brokkr_runtime::dispatch::Exited
-pub brokkr_runtime::dispatch::Reaped::reads: core::result::Result<brokkr_core::fold::Status, brokkr_runtime::engine::EngineError>
+pub brokkr_runtime::dispatch::Reaped::reads: core::result::Result<brokkr_core::fold::Status, brokkr_runtime::EngineError>
 pub struct brokkr_runtime::dispatch::Reclaimed
 pub brokkr_runtime::dispatch::Reclaimed::claim: brokkr_store::queue::claim::Claim
 pub brokkr_runtime::dispatch::Reclaimed::count: u32
@@ -2025,14 +2052,19 @@ pub brokkr_runtime::dispatch::SweepRefused::report: brokkr_runtime::sweep::Swept
 pub struct brokkr_runtime::dispatch::Waiting
 pub brokkr_runtime::dispatch::Waiting::entry: brokkr_store::queue::EntryId
 pub brokkr_runtime::dispatch::Waiting::reasons: alloc::vec::Vec<brokkr_runtime::admission::Reason>
+pub const brokkr_runtime::dispatch::DEFAULT_PORT_BOUND: core::num::nonzero::NonZeroU32
 pub fn brokkr_runtime::dispatch::dispatched(&std::path::Path) -> bool
 pub fn brokkr_runtime::dispatch::driven(&std::path::Path, brokkr_store::queue::EntryId, i64, std::ffi::os_str::OsString) -> core::result::Result<(brokkr_runtime::launch::LaunchRequest, alloc::string::String), brokkr_runtime::dispatch::DriverError>
 pub fn brokkr_runtime::dispatch::driver_log(&std::path::Path, &str) -> core::result::Result<std::fs::File, brokkr_runtime::dispatch::DriverError>
 pub fn brokkr_runtime::dispatch::driver_log_path(&std::path::Path, &str) -> std::path::PathBuf
 pub fn brokkr_runtime::dispatch::pass_in<S, P, C>(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, &brokkr_runtime::admission::Host<'_>, std::ffi::os_str::OsString, &std::path::Path, brokkr_runtime::dispatch::Seams<S, P, C>, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::dispatch::Passed, alloc::boxed::Box<brokkr_runtime::dispatch::Ended>> where S: core::ops::function::FnMut() -> core::result::Result<(), brokkr_runtime::dispatch::Ending>, P: core::ops::function::FnMut(&brokkr_runtime::dispatch::Spawn) -> core::result::Result<brokkr_runtime::dispatch::Spawned, brokkr_runtime::dispatch::SpawnFailed>, C: core::ops::function::FnMut() -> bool
+pub fn brokkr_runtime::dispatch::port_driver_log(core::option::Option<&std::path::Path>, &brokkr_runtime::launch::QueuedLaunch, &str) -> core::result::Result<std::fs::File, brokkr_runtime::dispatch::DriverError>
+pub fn brokkr_runtime::dispatch::port_pass(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::dispatch::PortPassRequest<'_>, impl core::ops::function::FnMut() -> core::result::Result<brokkr_store::ports::journal::DynJournal, brokkr_store::error::StoreError>, impl core::ops::function::FnMut(&brokkr_runtime::dispatch::PortStarted, brokkr_runtime::engine::Engine) -> core::result::Result<(), brokkr_runtime::launch::LaunchError>, &mut dyn core::ops::function::FnMut(&str)) -> core::result::Result<brokkr_runtime::dispatch::PortPassReport, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::dispatch::port_pass_held(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::dispatch::PortDispatcher, &brokkr_runtime::dispatch::PortPassRequest<'_>, impl core::ops::function::FnMut() -> core::result::Result<brokkr_store::ports::journal::DynJournal, brokkr_store::error::StoreError>, impl core::ops::function::FnMut(&brokkr_runtime::dispatch::PortStarted, brokkr_runtime::engine::Engine) -> core::result::Result<(), brokkr_runtime::launch::LaunchError>, &mut dyn core::ops::function::FnMut(&str)) -> core::result::Result<brokkr_runtime::dispatch::PortPassReport, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::dispatch::reconcile(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher) -> core::result::Result<core::result::Result<alloc::vec::Vec<brokkr_runtime::dispatch::Settled>, brokkr_runtime::dispatch::DispatcherError>, brokkr_store::error::StoreError>
 pub fn brokkr_runtime::dispatch::stand(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, &brokkr_runtime::admission::Host<'_>, &std::ffi::os_str::OsString, &std::path::Path, brokkr_runtime::dispatch::Stand<'_>) -> core::result::Result<brokkr_runtime::dispatch::Stopped, alloc::boxed::Box<brokkr_runtime::dispatch::Ended>>
 pub fn brokkr_runtime::dispatch::take_dispatch(&mut brokkr_store::Store) -> core::result::Result<core::result::Result<brokkr_runtime::dispatch::Dispatcher, brokkr_runtime::dispatch::DispatcherError>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::dispatch::take_port_dispatch(&brokkr_store::ports::journal::DynJournal, core::option::Option<&std::path::Path>) -> core::result::Result<core::result::Result<brokkr_runtime::dispatch::PortDispatcher, brokkr_runtime::dispatch::DispatcherError>, brokkr_store::error::StoreError>
 pub fn brokkr_runtime::dispatch::workspace(&std::path::Path, brokkr_store::queue::EntryId) -> core::result::Result<std::path::PathBuf, brokkr_runtime::dispatch::DriverError>
 pub mod brokkr_runtime::engine
 pub mod brokkr_runtime::engine::artifacts
@@ -2192,8 +2224,11 @@ pub brokkr_runtime::engine::CauseRefusal::Unknown::unknown: brokkr_core::ending:
 pub brokkr_runtime::engine::CauseRefusal::Unknown::verb: brokkr_runtime::Verb
 impl brokkr_runtime::CauseRefusal
 pub fn brokkr_runtime::CauseRefusal::verb(&self) -> brokkr_runtime::Verb
-impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
+impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::EngineError
+pub enum brokkr_runtime::engine::CitedStore<'a>
+pub brokkr_runtime::engine::CitedStore::Journal(&'a brokkr_store::ports::journal::DynJournal)
+pub brokkr_runtime::engine::CitedStore::Sqlite(&'a brokkr_store::Store)
 pub enum brokkr_runtime::engine::CommandWord<'a>
 pub brokkr_runtime::engine::CommandWord::Known(brokkr_core::fold::operator::OperatorCommand)
 pub brokkr_runtime::engine::CommandWord::Unknown(&'a str)
@@ -2284,10 +2319,10 @@ pub brokkr_runtime::engine::EngineError::UnbuiltBoundary::slice: &'static str
 pub brokkr_runtime::engine::EngineError::Unreleased(brokkr_runtime::engine::broker::settlement::Unreleased)
 pub brokkr_runtime::engine::EngineError::Unspelled(brokkr_runtime::engine::input::Unspelled)
 pub brokkr_runtime::engine::EngineError::World(brokkr_runtime::realms::WorldError)
-impl brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::contention(&self) -> core::option::Option<&brokkr_store::error::StoreError>
-impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
+impl brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::contention(&self) -> core::option::Option<&brokkr_store::error::StoreError>
+impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::EngineError
 pub enum brokkr_runtime::engine::ExpectedStateRefusal
 pub brokkr_runtime::engine::ExpectedStateRefusal::CandidateNoComposition
 pub brokkr_runtime::engine::ExpectedStateRefusal::InlineRestrictionNotLowered
@@ -2444,20 +2479,28 @@ pub brokkr_runtime::engine::Engine::feature: alloc::string::String
 pub brokkr_runtime::engine::Engine::repo: std::path::PathBuf
 pub brokkr_runtime::engine::Engine::run_id: alloc::string::String
 pub brokkr_runtime::engine::Engine::secrets_file: core::option::Option<std::path::PathBuf>
-pub brokkr_runtime::engine::Engine::store: brokkr_store::Store
+pub brokkr_runtime::engine::Engine::store: brokkr_runtime::EngineStore
 pub brokkr_runtime::engine::Engine::world: core::option::Option<brokkr_runtime::realms::World>
 impl brokkr_runtime::engine::Engine
-pub fn brokkr_runtime::engine::Engine::drive(&mut self) -> core::result::Result<brokkr_runtime::engine::DriveEnd, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::Engine::drive(&mut self) -> core::result::Result<brokkr_runtime::engine::DriveEnd, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::engine::Engine::entry(&self) -> core::option::Option<&brokkr_core::entry::RunEntry>
 pub fn brokkr_runtime::engine::Engine::mark_capabilities(&self, &str, core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&mut brokkr_runtime::engine::SiteSpawn>, &mut serde_json::value::Value)
-pub fn brokkr_runtime::engine::Engine::resume(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::Engine::resume(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_hands::hands::session::keyed::Keyed>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::set_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
+pub struct brokkr_runtime::engine::EngineStore
+impl brokkr_runtime::EngineStore
+pub fn brokkr_runtime::EngineStore::as_sqlite_mut(&mut self) -> core::option::Option<&mut brokkr_store::Store>
+pub fn brokkr_runtime::EngineStore::export_ndjson(&self, &str) -> core::result::Result<alloc::string::String, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::load(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::load_after(&self, &str, u64, &str) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::error::StoreError>
 pub struct brokkr_runtime::engine::FencedCommand<'a>
 pub brokkr_runtime::engine::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::engine::FencedCommand::command_id: &'a str
@@ -2515,21 +2558,27 @@ pub brokkr_runtime::engine::Unboxed::env: alloc::collections::btree::map::BTreeM
 pub brokkr_runtime::engine::Unboxed::prefix: alloc::vec::Vec<alloc::string::String>
 pub const brokkr_runtime::engine::LAUNCH_RECORD: &str
 pub const brokkr_runtime::engine::OPERATOR_STOP_RULE: &str
-pub fn brokkr_runtime::engine::apply_fenced_operator_command(&mut brokkr_store::Store, &str, &brokkr_runtime::FencedCommand<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::apply_fenced_operator_command(&mut brokkr_store::Store, &str, &brokkr_runtime::FencedCommand<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::engine::compose_site(brokkr_runtime::engine::BuiltBoundary, brokkr_runtime::bundle::SeatClass, alloc::vec::Vec<alloc::string::String>, core::option::Option<&brokkr_protocol::hands_data::spec::HandsSpec>, core::option::Option<&brokkr_runtime::agents::Candidate>, &std::path::Path, (&brokkr_runtime::argv::Executable, &std::path::Path, core::option::Option<&brokkr_protocol::hands_data::sealed::Sealed>), &[std::path::PathBuf], &str, core::option::Option<&brokkr_runtime::engine::Unboxed>) -> brokkr_runtime::engine::SiteSpawn
 pub fn brokkr_runtime::engine::compose_site_at(core::option::Option<&brokkr_runtime::bundle::SiteFacts>, brokkr_runtime::engine::BuiltBoundary, brokkr_runtime::bundle::SeatClass, alloc::vec::Vec<alloc::string::String>, core::option::Option<&brokkr_protocol::hands_data::spec::HandsSpec>, core::option::Option<&brokkr_runtime::agents::Candidate>, &std::path::Path, (&brokkr_runtime::argv::Executable, &std::path::Path, core::option::Option<&brokkr_protocol::hands_data::sealed::Sealed>), &[std::path::PathBuf], &str, core::option::Option<&brokkr_runtime::engine::Unboxed>) -> brokkr_runtime::engine::SiteSpawn
-pub fn brokkr_runtime::engine::conclude(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::conclude(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::conclude_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, core::option::Option<&std::path::Path>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::engine::expected_state(&brokkr_runtime::capabilities::Outcome, core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&brokkr_runtime::bundle::SiteFacts>) -> core::result::Result<brokkr_protocol::native_controls::Expected, brokkr_runtime::engine::ExpectedStateRefusal>
 pub fn brokkr_runtime::engine::git_head(&std::path::Path) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::engine::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
-pub fn brokkr_runtime::engine::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_supersede(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_classify_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_command_in_journal(&brokkr_store::ports::journal::DynJournal, core::option::Option<&std::path::Path>, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_repair_in_journal(&brokkr_store::ports::journal::DynJournal, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_stop_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_supersede(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::operator_supersede_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::engine::result_door(brokkr_core::realms::Boundary, bool, core::option::Option<&brokkr_runtime::bundle::SiteFacts>, core::option::Option<&brokkr_runtime::agents::Candidate>) -> brokkr_runtime::agents::ResultDoor
 pub fn brokkr_runtime::engine::sealed_isolation(core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&brokkr_runtime::bundle::SiteFacts>) -> core::option::Option<brokkr_protocol::native_controls::SealedIsolation>
 pub fn brokkr_runtime::engine::serving_inputs(core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&brokkr_runtime::bundle::SiteFacts>, core::option::Option<brokkr_runtime::bundle::SeatClass>, brokkr_core::realms::Boundary) -> core::result::Result<brokkr_protocol::native_controls::SealedServing, alloc::string::String>
@@ -2585,7 +2634,7 @@ pub brokkr_runtime::launch::LaunchError::ContinuedUnreadable::source: brokkr_cor
 pub brokkr_runtime::launch::LaunchError::DecodeQueued(serde_json::error::Error)
 pub brokkr_runtime::launch::LaunchError::Dispatch(brokkr_core::dispatch::DispatchError)
 pub brokkr_runtime::launch::LaunchError::EncodeQueued(serde_json::error::Error)
-pub brokkr_runtime::launch::LaunchError::Engine(brokkr_runtime::engine::EngineError)
+pub brokkr_runtime::launch::LaunchError::Engine(brokkr_runtime::EngineError)
 pub brokkr_runtime::launch::LaunchError::Entry(brokkr_runtime::bundle::entry::EntryError)
 pub brokkr_runtime::launch::LaunchError::EntryWithDispatch
 pub brokkr_runtime::launch::LaunchError::NoFeature
@@ -2696,9 +2745,12 @@ pub fn brokkr_runtime::launch::compile_on(&std::path::Path, (&std::path::Path, c
 pub fn brokkr_runtime::launch::compile_on_with_crew(&std::path::Path, (&std::path::Path, core::option::Option<&std::path::Path>), core::option::Option<&brokkr_runtime::realms::World>, &std::path::Path, core::option::Option<&brokkr_runtime::bundle::crew::CrewRequest>) -> core::result::Result<brokkr_runtime::bundle::Bundle, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::dispatched_run_state(brokkr_runtime::launch::RunStateSource<'_>, &str, core::option::Option<&std::path::Path>, &std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::operator_retry_members(brokkr_runtime::launch::LaunchRequest, &str, &[alloc::string::String], &str, &str) -> core::result::Result<brokkr_runtime::MemberRetryOutcome, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::operator_retry_members_in_journal(brokkr_runtime::launch::LaunchRequest, &str, &[alloc::string::String], &str, &str, brokkr_store::ports::journal::DynJournal, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::MemberRetryOutcome, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::rerun(brokkr_runtime::launch::LaunchRequest, &str, core::option::Option<brokkr_runtime::realms::World>, core::result::Result<std::path::PathBuf, brokkr_runtime::admission::HostError>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::resume(brokkr_runtime::launch::LaunchRequest, &str) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::resume_in_journal(brokkr_runtime::launch::LaunchRequest, &str, brokkr_store::ports::journal::DynJournal, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::start(brokkr_runtime::launch::LaunchRequest, brokkr_runtime::launch::NewRun, &mut dyn core::ops::function::FnMut(&str)) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
+pub fn brokkr_runtime::launch::start_in_journal(brokkr_runtime::launch::LaunchRequest, brokkr_runtime::launch::NewRun, brokkr_store::ports::journal::DynJournal, core::option::Option<std::path::PathBuf>, &mut dyn core::ops::function::FnMut(&str)) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::start_with_host(brokkr_runtime::launch::LaunchRequest, brokkr_runtime::launch::NewRun, &mut dyn core::ops::function::FnMut(&str), core::result::Result<std::path::PathBuf, brokkr_runtime::admission::HostError>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::launch::LaunchError>
 pub fn brokkr_runtime::launch::started_secrets_store(&[brokkr_core::envelope::EventEnvelope]) -> brokkr_runtime::launch::StartedSecretsStore<'_>
 pub mod brokkr_runtime::places
@@ -2739,6 +2791,8 @@ pub brokkr_runtime::places::PlacesError::NoPlace::cwd: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::NoPlace::root: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::NotADirectory
 pub brokkr_runtime::places::PlacesError::NotADirectory::root: std::path::PathBuf
+pub brokkr_runtime::places::PlacesError::RemoteDispatchedStateInsideTree
+pub brokkr_runtime::places::PlacesError::RemoteDispatchedStateInsideTree::tree: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::ShelfClimbs
 pub brokkr_runtime::places::PlacesError::ShelfClimbs::at: std::path::PathBuf
 pub brokkr_runtime::places::PlacesError::ShelfClimbs::origin: brokkr_runtime::places::Origin
@@ -3096,8 +3150,11 @@ pub brokkr_runtime::CauseRefusal::Unknown::unknown: brokkr_core::ending::Unknown
 pub brokkr_runtime::CauseRefusal::Unknown::verb: brokkr_runtime::Verb
 impl brokkr_runtime::CauseRefusal
 pub fn brokkr_runtime::CauseRefusal::verb(&self) -> brokkr_runtime::Verb
-impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
+impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::EngineError
+pub enum brokkr_runtime::CitedStore<'a>
+pub brokkr_runtime::CitedStore::Journal(&'a brokkr_store::ports::journal::DynJournal)
+pub brokkr_runtime::CitedStore::Sqlite(&'a brokkr_store::Store)
 pub enum brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::CommandWord::Known(brokkr_core::fold::operator::OperatorCommand)
 pub brokkr_runtime::CommandWord::Unknown(&'a str)
@@ -3192,10 +3249,10 @@ pub brokkr_runtime::EngineError::UnbuiltBoundary::slice: &'static str
 pub brokkr_runtime::EngineError::Unreleased(brokkr_runtime::engine::broker::settlement::Unreleased)
 pub brokkr_runtime::EngineError::Unspelled(brokkr_runtime::engine::input::Unspelled)
 pub brokkr_runtime::EngineError::World(brokkr_runtime::realms::WorldError)
-impl brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::contention(&self) -> core::option::Option<&brokkr_store::error::StoreError>
-impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
-pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
+impl brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::contention(&self) -> core::option::Option<&brokkr_store::error::StoreError>
+impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::EngineError
+pub fn brokkr_runtime::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::EngineError
 pub enum brokkr_runtime::FencedCommandOutcome
 pub brokkr_runtime::FencedCommandOutcome::Accepted
 pub brokkr_runtime::FencedCommandOutcome::Accepted::head_hash: alloc::string::String
@@ -3456,20 +3513,28 @@ pub brokkr_runtime::Engine::feature: alloc::string::String
 pub brokkr_runtime::Engine::repo: std::path::PathBuf
 pub brokkr_runtime::Engine::run_id: alloc::string::String
 pub brokkr_runtime::Engine::secrets_file: core::option::Option<std::path::PathBuf>
-pub brokkr_runtime::Engine::store: brokkr_store::Store
+pub brokkr_runtime::Engine::store: brokkr_runtime::EngineStore
 pub brokkr_runtime::Engine::world: core::option::Option<brokkr_runtime::realms::World>
 impl brokkr_runtime::engine::Engine
-pub fn brokkr_runtime::engine::Engine::drive(&mut self) -> core::result::Result<brokkr_runtime::engine::DriveEnd, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::Engine::drive(&mut self) -> core::result::Result<brokkr_runtime::engine::DriveEnd, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::engine::Engine::entry(&self) -> core::option::Option<&brokkr_core::entry::RunEntry>
 pub fn brokkr_runtime::engine::Engine::mark_capabilities(&self, &str, core::option::Option<&brokkr_runtime::agents::Candidate>, core::option::Option<&mut brokkr_runtime::engine::SiteSpawn>, &mut serde_json::value::Value)
-pub fn brokkr_runtime::engine::Engine::resume(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::Engine::resume(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2, core::option::Option<&str>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_hands::hands::session::keyed::Keyed>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::set_container_profile(&mut self, brokkr_protocol::hands_data::container::ContainerProfile)
+pub struct brokkr_runtime::EngineStore
+impl brokkr_runtime::EngineStore
+pub fn brokkr_runtime::EngineStore::as_sqlite_mut(&mut self) -> core::option::Option<&mut brokkr_store::Store>
+pub fn brokkr_runtime::EngineStore::export_ndjson(&self, &str) -> core::result::Result<alloc::string::String, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::load(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::load_after(&self, &str, u64, &str) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::EngineStore::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::error::StoreError>
 pub struct brokkr_runtime::FencedCommand<'a>
 pub brokkr_runtime::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::FencedCommand::command_id: &'a str
@@ -3582,20 +3647,26 @@ pub fn brokkr_runtime::realms::World::try_realm_for_with(&self, &std::path::Path
 pub fn brokkr_runtime::realms::World::verify_crossings(&self, &std::path::Path) -> core::result::Result<(), brokkr_runtime::realms::WorldError>
 pub const brokkr_runtime::ENGINE_VERSION: &str
 pub fn brokkr_runtime::anchor(&brokkr_store::Store, &std::path::Path, &str) -> core::result::Result<alloc::string::String, brokkr_runtime::anchor::AnchorError>
-pub fn brokkr_runtime::apply_fenced_operator_command(&mut brokkr_store::Store, &str, &brokkr_runtime::FencedCommand<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::conclude(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::apply_fenced_operator_command(&mut brokkr_store::Store, &str, &brokkr_runtime::FencedCommand<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::conclude(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::conclude_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, core::option::Option<&std::path::Path>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::fold::RunState, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::delete_keep_refs(&std::path::Path, &str) -> core::result::Result<u64, brokkr_runtime::keep_refs::KeepRefsError>
 pub fn brokkr_runtime::git_head(&std::path::Path) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::list_keep_refs(&std::path::Path) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, brokkr_runtime::keep_refs::KeepRefsError>
 pub fn brokkr_runtime::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
-pub fn brokkr_runtime::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_supersede(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::operator_approve(&mut brokkr_store::Store, &str, &brokkr_runtime::ApproveAsk<'_>, &str) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_classify_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_command_in_journal(&brokkr_store::ports::journal::DynJournal, core::option::Option<&std::path::Path>, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_reject(&mut brokkr_store::Store, &str, &brokkr_runtime::RejectAsk<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_repair_in_journal(&brokkr_store::ports::journal::DynJournal, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_stop_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_supersede(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
+pub fn brokkr_runtime::operator_supersede_in_journal(&brokkr_store::ports::journal::DynJournal, &brokkr_runtime::CitedStore<'_>, &str, &brokkr_runtime::Supersede<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::EngineError>
 pub fn brokkr_runtime::plant_keep_refs(&brokkr_store::Store, &std::path::Path, &str) -> core::result::Result<brokkr_runtime::keep_refs::Planted, brokkr_runtime::keep_refs::KeepRefsError>
 pub fn brokkr_runtime::plant_or_report(&brokkr_store::Store, &std::path::Path, &str) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::report_agent(&brokkr_runtime::Library, &brokkr_runtime::Adapters, &brokkr_runtime::agents::Availability, &str) -> core::result::Result<brokkr_runtime::agents::Report, brokkr_runtime::agents::ResolveError>

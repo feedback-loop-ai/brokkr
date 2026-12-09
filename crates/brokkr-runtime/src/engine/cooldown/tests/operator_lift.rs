@@ -380,7 +380,7 @@ fn mixed_wait_tail_keeps_fence(command: &'static str, args: serde_json::Value) {
         (expected_seq, found_seq),
         (before.last().unwrap().seq, tail[1].seq)
     );
-    assert_eq!(engine.fence, crate::engine::fence::tip_of(before).1);
+    assert_eq!(engine.fence.head, crate::engine::fence::tip_of(before).1);
 }
 
 fn drive_with_peer_tail(
@@ -807,8 +807,8 @@ fn a_peer_park_in_a_lift_tail_keeps_the_armed_fence() {
     agreement::plant(&mut engine.store, &run, &[agreement::requested("effect")]);
     let events = engine.store.load(&run).unwrap();
     let (cause, fence) = crate::engine::fence::tip_of(&events);
-    engine.current_cause = cause;
-    engine.fence = fence.clone();
+    engine.fence.current_cause = cause;
+    engine.fence.head = fence.clone();
     append_peer_command(&mut engine.store, &run, "lift-1", "lift", json!({}));
     engine
         .store
@@ -824,7 +824,7 @@ fn a_peer_park_in_a_lift_tail_keeps_the_armed_fence() {
     engine.advance_fence_over_lifts().unwrap();
 
     assert_eq!(
-        engine.fence, fence,
+        engine.fence.head, fence,
         "a peer park must keep the original fence"
     );
 }

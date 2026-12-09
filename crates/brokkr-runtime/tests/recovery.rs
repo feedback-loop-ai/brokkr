@@ -72,6 +72,8 @@ fn attempt_in_flight_at_restart_parks_indeterminate() {
     // Simulate the journal of a process that died mid-attempt.
     engine
         .store
+        .as_sqlite_mut()
+        .unwrap()
         .append_next(
             &run_id,
             EventType::PhaseEntered,
@@ -82,6 +84,8 @@ fn attempt_in_flight_at_restart_parks_indeterminate() {
         .unwrap();
     engine
         .store
+        .as_sqlite_mut()
+        .unwrap()
         .append_next(
             &run_id,
             EventType::EffectRequested,
@@ -93,6 +97,8 @@ fn attempt_in_flight_at_restart_parks_indeterminate() {
         .unwrap();
     engine
         .store
+        .as_sqlite_mut()
+        .unwrap()
         .append_next(
             &run_id,
             EventType::EffectStarted,
@@ -119,6 +125,8 @@ fn requested_effect_with_stale_input_refuses_to_execute() {
 
     engine
         .store
+        .as_sqlite_mut()
+        .unwrap()
         .append_next(
             &run_id,
             EventType::PhaseEntered,
@@ -130,6 +138,8 @@ fn requested_effect_with_stale_input_refuses_to_execute() {
     // Requested under a digest the rebuilt input cannot match.
     engine
         .store
+        .as_sqlite_mut()
+        .unwrap()
         .append_next(
             &run_id,
             EventType::EffectRequested,

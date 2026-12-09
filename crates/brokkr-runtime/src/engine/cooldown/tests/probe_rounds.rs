@@ -1192,6 +1192,7 @@ fn a_run_that_left_the_effect_sleeps_no_slice() {
         waits: &[],
         known: &known,
         seen_lifts: super::super::lift::LiftWater::Known(0),
+        seen_high: None,
     };
     let stopped = engine
         .wait_in_slices(&mut watch, base() + Duration::seconds(2))

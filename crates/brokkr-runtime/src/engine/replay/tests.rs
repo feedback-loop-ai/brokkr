@@ -71,7 +71,7 @@ fn requested(store: &mut Store, run_id: &str) {
 #[test]
 fn a_turn_reads_only_what_landed_since_the_last() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     started(&mut store, "r1");
     let mut replay = Replay::default();
     assert_eq!(replay.caught_up(&mut store, "r1").unwrap().seq, 2);
@@ -122,7 +122,7 @@ fn plant(store: &Store, run_id: &str, events: &[(EventType, serde_json::Value)])
 #[test]
 fn a_suffix_repair_that_names_a_carried_classify_refolds_the_replay_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     started(&mut store, "r1");
     requested(&mut store, "r1");
     for (event_type, payload) in [
@@ -199,7 +199,7 @@ fn a_suffix_repair_that_names_a_carried_classify_refolds_the_replay_whole() {
 #[test]
 fn a_replay_asked_for_another_run_reads_it_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     started(&mut store, "long");
     requested(&mut store, "long");
     started(&mut store, "short");
@@ -222,7 +222,7 @@ fn a_turn_hands_the_store_the_account_it_caught_up_to() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("forge.db");
     started(&mut Store::open(&path).unwrap(), "r1");
-    let mut store = Store::open(&path).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&path).unwrap());
     requested(&mut store, "r1");
     assert_eq!(lane(&store, "r1").as_deref(), Some("behind"));
 
@@ -242,7 +242,7 @@ fn a_turn_hands_the_store_the_account_it_caught_up_to() {
 #[test]
 fn a_replay_keeps_no_checkpoint_history() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     started(&mut store, "r1");
     requested(&mut store, "r1");
     store

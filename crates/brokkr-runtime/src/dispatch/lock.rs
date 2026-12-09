@@ -24,6 +24,7 @@ use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
+use brokkr_store::ports::{DynJournal, PortLock, PortLockOutcome};
 use brokkr_store::{Generation, Store, StoreError};
 use rustix::fs::{flock, openat, FlockOperation, Mode, OFlags, CWD};
 use uuid::Uuid;
@@ -113,5 +114,66 @@ pub(super) fn take_dispatch_with(
         generation,
         journal,
         _held: held,
+    }))
+}
+
+/// Held dispatch lock for a decoupled port store (`fs:<dir>` or `postgres://`).
+#[derive(Debug)]
+enum PortDispatchLock {
+    File { _held: lock_file::Held },
+    Remote { _held: PortLock },
+}
+
+/// Active dispatcher holding a per-store dispatch lock, a monotonic
+/// `Generation`, and a unique worker lease token (`#1455` Slice 2B).
+#[derive(Debug)]
+pub struct PortDispatcher {
+    pub generation: Generation,
+    pub worker: String,
+    _lock: PortDispatchLock,
+}
+
+/// Acquire a real per-store dispatch lock and monotonic generation for a
+/// decoupled [`DynJournal`]: canonical `flock` on `<canonical_root>.dispatch.lock`
+/// for `fs:<dir>`, or a PostgreSQL session advisory lock via
+/// `CoordinationStore::try_lock_dispatch` for `postgres://`.
+pub fn take_port_dispatch(
+    journal: &DynJournal,
+    local_path: Option<&Path>,
+) -> Result<Result<PortDispatcher, DispatcherError>, StoreError> {
+    let lock = if let Some(path) = local_path {
+        let canonical = crate::run_lock::canonical_lock_root(path);
+        let lock_path = beside(&canonical);
+        let Some(opened) = lock_file::opened(CWD, &lock_path) else {
+            return Ok(Err(DispatcherError::Lock(lock_path)));
+        };
+        let Ok(held) = lock_file::hold(opened) else {
+            let holder = journal.coordination().dispatch_holder()?;
+            return Ok(Err(DispatcherError::Dispatched(canonical, holder)));
+        };
+        PortDispatchLock::File { _held: held }
+    } else {
+        match journal.coordination().try_lock_dispatch()? {
+            PortLockOutcome::Acquired(guard) => PortDispatchLock::Remote { _held: guard },
+            PortLockOutcome::Contended => {
+                let holder = journal.coordination().dispatch_holder()?;
+                return Ok(Err(DispatcherError::Dispatched(
+                    PathBuf::from("postgres"),
+                    holder,
+                )));
+            }
+            PortLockOutcome::LocalFilesystem => {
+                return Ok(Err(DispatcherError::Lock(PathBuf::from(
+                    "missing local store root",
+                ))));
+            }
+        }
+    };
+    let generation = journal.coordination().dispatch_hold(std::process::id())?;
+    let worker = format!("dispatch-{}-{}", std::process::id(), Uuid::new_v4());
+    Ok(Ok(PortDispatcher {
+        generation,
+        worker,
+        _lock: lock,
     }))
 }

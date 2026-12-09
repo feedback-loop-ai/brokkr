@@ -73,7 +73,7 @@ fn a_folder_script_edited_removed_or_added_after_the_compile_refuses_at_spawn() 
     // The probe's answer is pinned, so every host composes the engine's own
     // argv and the untouched spawn fails as the absent engine, never as
     // `unshare` started where the network prefix works.
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let spawn = verify_spawn(&mut engine);
     let scripts = folder.folder().canonicalize().unwrap().join("scripts");
     assert_eq!(spawn.rewalk, Some(scripts.clone()));

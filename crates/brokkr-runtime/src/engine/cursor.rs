@@ -427,7 +427,7 @@ impl Engine {
     pub(super) fn park_after_terminal(&mut self) -> Result<(), EngineError> {
         let mut replay = std::mem::take(&mut self.replay);
         let state = replay.caught_up(&mut self.store, &self.run_id)?;
-        (self.current_cause, self.fence) = super::fence::tip_of(&replay.events);
+        self.fence.arm_from(&replay.events);
         let result = match &state.run {
             brokkr_core::fold::Run::Running(Cursor::Park { reason }) => {
                 self.park_at_cursor(&replay.events, &state, reason.clone())

@@ -9,6 +9,7 @@
 //! own call is proved end to end by
 //! `a_dispatched_driver_is_settled_by_its_broker_calls_before_its_result_is_admitted`.
 
+use brokkr_store::Store;
 use std::cell::{Cell, RefCell};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -199,7 +200,7 @@ impl Site {
     fn fold_between(
         &mut self,
         outcome: AttemptOutcome,
-        between: impl FnMut(&mut Store),
+        between: impl FnMut(&mut EngineStore),
     ) -> AttemptReport {
         let reported = report(outcome, "");
         let (engine, spawn, begun) = (&mut self.engine, &self.spawn, &self.begun);

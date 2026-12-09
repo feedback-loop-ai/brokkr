@@ -122,6 +122,26 @@ pub(super) fn exec_schema(
             .unwrap_or_default();
         return Some(Ok((rows, "SELECT".into())));
     }
+    if norm == "UPDATE brokkr_pg_schema_meta SET version = $2::integer WHERE component = $1 AND version = $3::integer" {
+        let comp = pstr(params, 0);
+        let next = pi64(params, 1);
+        let prev = pi64(params, 2);
+        let affected = if db.schema_meta.get(comp) == Some(&prev) {
+            db.schema_meta.insert(comp.into(), next);
+            1
+        } else {
+            0
+        };
+        return Some(Ok((vec![], format!("UPDATE {affected}"))));
+    }
+    if let Some(rest) = norm.strip_prefix("ALTER TABLE ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if let [table, "ADD", "COLUMN", "IF", "NOT", "EXISTS", column, ..] = parts.as_slice() {
+            db.omit_columns
+                .remove(&((*table).to_string(), (*column).to_string()));
+            return Some(Ok((vec![], "ALTER TABLE".into())));
+        }
+    }
     None
 }
 

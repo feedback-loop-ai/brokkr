@@ -225,9 +225,10 @@ impl Engine {
             .index
             .is_office(phase, crate::phase_name::SHIP)
         {
-            let journal =
-                std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
-            input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
+            if let Some(path) = self.store.local_path() {
+                let journal = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
+            }
         }
     }
 
@@ -557,18 +558,18 @@ impl Engine {
         // to journal. The engine widens no event vocabulary to say
         // something the record already answers.
         let started_here = self.store.started_here(&self.run_id)?;
-        selection.plans = self.site_plans(
+        selection.plans = self.site_plans(super::SitePlanRequest {
             events,
-            at.body,
-            at.seat_name,
-            at.case,
-            at.site_name,
-            at.gate,
-            &selection,
-            &chains,
-            &started,
+            body: at.body,
+            seat_name: at.seat_name,
+            case: at.case,
+            site_name: at.site_name,
+            gate: at.gate,
+            selection: &selection,
+            chains: &chains,
+            started: &started,
             started_here,
-        );
+        });
         if let Some(plan) = &carry {
             let carried = plan.carried();
             if !carried.is_empty() {
@@ -850,3 +851,5 @@ fn driver_label(body: ExecutableBody<'_>) -> String {
 
 #[cfg(test)]
 mod deadline_tests;
+#[cfg(test)]
+mod remote_journal_tests;
