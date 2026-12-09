@@ -1,0 +1,229 @@
+//! Tests for bounded `--version` probe wall-clock deadline, stdout output cap,
+//! process reaping, and relative program resolution (#1240 H1, M2).
+
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind, Read};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rustix::process::{test_kill_process, Pid};
+
+use super::version::{
+    observed_version_bounded, planning_probe_workdir, read_bounded_stdout_with, resolve_program,
+    wait_bounded_exit_with, VersionProbeCommand, VersionProbeLimits,
+};
+use crate::drivers::tests::helpers::{executable, shell_quote};
+
+enum Step {
+    Bytes(Vec<u8>),
+    Err(ErrorKind),
+}
+
+struct MockReader(VecDeque<Step>);
+
+impl Read for MockReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.pop_front() {
+            None => Ok(0),
+            Some(Step::Bytes(data)) => {
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Ok(n)
+            }
+            Some(Step::Err(kind)) => Err(io::Error::new(kind, "injected")),
+        }
+    }
+}
+
+fn pid_exists(raw: i32) -> bool {
+    let pid = Pid::from_raw(raw).expect("positive pid");
+    test_kill_process(pid).is_ok()
+}
+
+#[test]
+fn resolve_program_joins_relative_slash_paths_against_absolute_workdir() {
+    assert_eq!(
+        resolve_program("./stub", "/tmp/seat-dir").as_ref(),
+        Path::new("/tmp/seat-dir/./stub")
+    );
+    assert_eq!(
+        resolve_program("bin/stub", "/tmp/seat-dir").as_ref(),
+        Path::new("/tmp/seat-dir/bin/stub")
+    );
+    assert_eq!(
+        resolve_program("/abs/stub", "/tmp/seat-dir").as_ref(),
+        Path::new("/abs/stub")
+    );
+    assert_eq!(
+        resolve_program("claude", "/tmp/seat-dir").as_ref(),
+        Path::new("claude")
+    );
+    assert_eq!(resolve_program("./stub", "").as_ref(), Path::new("./stub"));
+    assert_eq!(
+        resolve_program("./stub", "rel/dir").as_ref(),
+        Path::new("./stub")
+    );
+    let existing = tempfile::tempdir().unwrap();
+    let existing_wd = existing.path().to_str().unwrap();
+    assert_eq!(planning_probe_workdir("/abs/bin", existing_wd), existing_wd);
+    assert_eq!(planning_probe_workdir("/abs/bin", ""), "");
+    assert_eq!(
+        planning_probe_workdir("/abs/bin", "/no/such/brokkr/dir"),
+        ""
+    );
+    assert_eq!(
+        planning_probe_workdir("./stub", "/no/such/brokkr/dir"),
+        "/no/such/brokkr/dir"
+    );
+}
+
+#[test]
+fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
+    let far = Instant::now() + Duration::from_secs(5);
+    let mut reader = MockReader(VecDeque::from([
+        Step::Err(ErrorKind::Interrupted),
+        Step::Err(ErrorKind::WouldBlock),
+        Step::Bytes(b"2.1.".to_vec()),
+        Step::Bytes(b"336\n".to_vec()),
+    ]));
+    let mut polls = 0usize;
+    let out = read_bounded_stdout_with(
+        &mut reader,
+        |_| {
+            polls += 1;
+            true
+        },
+        far,
+        64,
+    );
+    assert_eq!(out, Some(b"2.1.336\n".to_vec()));
+    assert_eq!(polls, 1);
+
+    // Non-retryable read error returns None.
+    let mut broken = MockReader(VecDeque::from([Step::Err(ErrorKind::BrokenPipe)]));
+    assert_eq!(
+        read_bounded_stdout_with(&mut broken, |_| true, far, 64),
+        None
+    );
+
+    // Output exceeding cap returns None.
+    let mut over = MockReader(VecDeque::from([Step::Bytes(vec![b'x'; 10])]));
+    assert_eq!(read_bounded_stdout_with(&mut over, |_| true, far, 8), None);
+
+    // Expired deadline on WouldBlock returns None immediately without polling.
+    let expired = Instant::now();
+    let mut stalled = MockReader(VecDeque::from([Step::Err(ErrorKind::WouldBlock)]));
+    assert_eq!(
+        read_bounded_stdout_with(
+            &mut stalled,
+            |_| panic!("must not poll past deadline"),
+            expired,
+            64
+        ),
+        None
+    );
+}
+
+#[test]
+fn wait_bounded_exit_with_handles_retry_timeout_and_error() {
+    let ok_status = std::process::Command::new("true").status().unwrap();
+    let mut calls = 0usize;
+    let status = wait_bounded_exit_with(
+        || {
+            calls += 1;
+            if calls == 1 {
+                Ok(None)
+            } else {
+                Ok(Some(ok_status))
+            }
+        },
+        Instant::now() + Duration::from_secs(1),
+    );
+    assert_eq!(status, Some(ok_status));
+    assert_eq!(calls, 2);
+
+    // Expired deadline returns None.
+    let timed_out = wait_bounded_exit_with(|| Ok(None), Instant::now());
+    assert_eq!(timed_out, None);
+
+    // Wait error returns None.
+    let errored = wait_bounded_exit_with(
+        || Err(io::Error::other("wait failed")),
+        Instant::now() + Duration::from_secs(1),
+    );
+    assert_eq!(errored, None);
+}
+
+fn assert_probe_aborts_and_reaps(
+    dir: &Path,
+    name: &str,
+    body: &str,
+    limits: VersionProbeLimits,
+    max_elapsed: Duration,
+) {
+    let workdir = dir.to_str().unwrap();
+    let pid_file = dir.join(format!("{name}.pid"));
+    let script = executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\n{body}\n",
+            shell_quote(&pid_file.to_string_lossy())
+        ),
+    );
+    let started = Instant::now();
+    let res = observed_version_bounded(
+        VersionProbeCommand {
+            command: &[script, "--version".into()],
+            workdir,
+            env: &[],
+            bindings: &[],
+        },
+        limits,
+    );
+    assert_eq!(res, None, "{name}: must abort as unreadable");
+    assert!(
+        started.elapsed() < max_elapsed,
+        "{name}: took {:?}, expected < {max_elapsed:?}",
+        started.elapsed()
+    );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!pid_exists(pid), "{name}: pid {pid} must be reaped");
+}
+
+#[test]
+fn observed_version_bounded_kills_and_reaps_hung_and_over_cap_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    let short_deadline = VersionProbeLimits {
+        deadline: Duration::from_millis(150),
+        output_cap: 1024,
+    };
+    assert_probe_aborts_and_reaps(
+        dir.path(),
+        "hung-probe",
+        "sleep 30",
+        short_deadline,
+        Duration::from_secs(3),
+    );
+    assert_probe_aborts_and_reaps(
+        dir.path(),
+        "chatty-probe",
+        "while true; do printf '0123456789abcdef'; done",
+        VersionProbeLimits {
+            deadline: Duration::from_secs(5),
+            output_cap: 256,
+        },
+        Duration::from_secs(2),
+    );
+    assert_probe_aborts_and_reaps(
+        dir.path(),
+        "eof-hang-probe",
+        "printf '1.2.3\\n'\nexec >&-\nsleep 30",
+        short_deadline,
+        Duration::from_secs(3),
+    );
+}

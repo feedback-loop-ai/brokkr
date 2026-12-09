@@ -430,9 +430,11 @@ fn sealed_isolation_measured_versions_round_trip_and_reject_bad_shape() {
 
     let mut bad = written;
     bad["isolation"]["measured_versions"] = json!("2.1.287");
-    let err = SealedServing::decode(Some(&bad)).unwrap_err();
-    assert!(
-        err.to_string().contains("serving.isolation"),
-        "expected serving.isolation fault, got: {err}"
+    assert_eq!(
+        SealedServing::decode(Some(&bad)),
+        Err(ServingRefusal(FieldFault::new(
+            "serving.isolation",
+            FaultKind::NotIsolationIntent,
+        )))
     );
 }

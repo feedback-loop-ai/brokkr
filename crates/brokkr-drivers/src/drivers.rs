@@ -32,7 +32,7 @@ pub(crate) mod exec;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
@@ -248,10 +248,26 @@ pub(crate) trait HarnessDriver {
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
 
+    /// Pre-spawn refusals that run after planning and before spawning any
+    /// harness child (including `--version`), so no harness process starts for
+    /// a launch main refuses without one (#1240 H2).
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     /// The executable, working directory and environment for the pre-launch
-    /// major-version `--version` check (#1240), or `None` for harnesses that
-    /// run no versioned agent CLI (`exec`).
-    fn version_probe_target<'a>(&self, _plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+    /// major-version `--version` check (#1240 H1), matching the session
+    /// process exactly, or `None` for harnesses that run no versioned agent
+    /// CLI (`exec`).
+    fn version_probe_target<'a>(
+        &self,
+        _plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
         None
     }
 
@@ -414,9 +430,10 @@ fn invoke_driver<D: HarnessDriver>(
     let _version_cache = VersionCacheGuard::enter();
     let probe = run.probe.requested();
     let plan = driver.plan_launch(ctx, probe)?;
+    driver.pre_spawn_check(&plan, ctx)?;
     version_check::check_launch_version(
         driver.provider_name(),
-        driver.version_probe_target(&plan),
+        driver.version_probe_target(&plan, ctx),
         ctx.input,
         probe,
         ctx.bindings,

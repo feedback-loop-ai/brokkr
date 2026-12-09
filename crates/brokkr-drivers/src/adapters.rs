@@ -703,7 +703,7 @@ pub(super) fn harness_command(
     bindings: &[secret::BoundSecret],
 ) -> Result<Command, HarnessCommandRefusal> {
     let (program, args) = command.split_first().ok_or(HarnessCommandRefusal::Empty)?;
-    let mut builder = Command::new(program);
+    let mut builder = Command::new(spawn::resolve_program(program, workdir).as_ref());
     builder
         .args(args)
         .current_dir(if workdir.is_empty() { "." } else { workdir })
@@ -1170,15 +1170,6 @@ impl LaunchHold {
 /// Ask the selected executable which version it is, once, through the
 /// interface that was measured for it (proposed decision 0056 ruling 5).
 ///
-/// Bounded on purpose: one short-lived child, its first line, no shell.
-/// It runs ONLY where resume is actually live — an offer is in hand, or
-/// the shape is enabled and a confirmed root is worth recording — so a
-/// cold invocation of an unmeasured shape spawns exactly what it spawned
-/// before this ruling.
-fn observed_version(command: &[String]) -> Option<String> {
-    spawn::observed_version_in(command, "", &[])
-}
-
 /// What this invocation observed about its own harness, and whether
 /// that observation lets it rejoin.
 pub(crate) struct Qualification {
@@ -1211,6 +1202,7 @@ pub(crate) fn qualify(
     gate: &ResumeGate,
     probe: &[String],
     originating: Option<&str>,
+    (workdir, bindings): (&str, &[secret::BoundSecret]),
 ) -> Qualification {
     let applies_to = match gate {
         ResumeGate::Disabled(reason) => {
@@ -1221,7 +1213,10 @@ pub(crate) fn qualify(
         }
         ResumeGate::Enabled { applies_to } => applies_to,
     };
-    let Some(observed) = observed_version(probe) else {
+    let probe_dir = probe
+        .first()
+        .map_or(workdir, |bin| spawn::planning_probe_workdir(bin, workdir));
+    let Some(observed) = spawn::observed_version_in(probe, probe_dir, &[], bindings) else {
         return Qualification {
             observed: None,
             refusal: Some("unverified-harness"),
@@ -2765,6 +2760,28 @@ impl DshLaunch {
 /// without the member, or an originating root with no recorded digest
 /// declines as `unverified-harness`, ships the cold route and records no
 /// offerable root.
+pub(crate) fn dsh_launch_for_driver(
+    ctx: &crate::drivers::LaunchContext<'_>,
+    probe: bool,
+    major_refusal: &mut Option<crate::drivers::DriverError>,
+) -> Result<DshLaunch, String> {
+    let input = dsh_launch::DshLaunchInput {
+        input: ctx.input,
+        bindings: ctx.bindings,
+        probe,
+        major_refusal: Some(major_refusal),
+    };
+    dsh_launch_resolving(
+        ctx.bin,
+        ctx.seat.raw(),
+        ctx.workdir,
+        ctx.session,
+        input,
+        |home| DshSeams::resolve_declared(ctx.bin, home),
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn dsh_launch(
     bin: &str,
     extra: &[String],
@@ -2780,12 +2797,12 @@ pub(crate) fn dsh_launch(
 /// `dsh_launch` over an injected seam resolver handed the launch's one home,
 /// so the unreadable-seams refusal is a plain test without a DSH home. The
 /// real resolver stays production's only path into a launch.
-fn dsh_launch_resolving(
+fn dsh_launch_resolving<'a, 'm>(
     bin: &str,
     extra: &[String],
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    input: impl Into<dsh_launch::DshLaunchInput<'a, 'm>>,
     resolve: impl FnOnce(&Path) -> Result<DshSeams, CompositeError>,
 ) -> Result<DshLaunch, String> {
     dsh_launch_with(bin, extra, workdir, session, input, |home| {
@@ -2810,14 +2827,16 @@ pub(crate) struct DshArgv {
 /// `dsh_launch` over an injected composite producer, so every drift and
 /// mismatch case is a plain test over synthetic homes.
 #[expect(clippy::excessive_nesting, reason = "baseline 2026-09, #288")]
-fn dsh_launch_with(
+fn dsh_launch_with<'a, 'm>(
     bin: &str,
     extra: &[String],
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    input: impl Into<dsh_launch::DshLaunchInput<'a, 'm>>,
     composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
 ) -> Result<DshLaunch, String> {
+    let mut ctx = input.into();
+    let input = ctx.input;
     let argv = dsh_argv(extra, input, session.is_some())?;
     let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
     // The one home every read below follows, and the child is served from.
@@ -2832,17 +2851,12 @@ fn dsh_launch_with(
     // confines writes, points dsh's sandbox provider at the scoped
     // runner that can reach them. A seat that cannot commit refuses
     // here, before it spends an implementation.
-    let facts = if workdir.is_empty() {
-        GitFacts::default()
-    } else {
-        crate::hands::git_facts(Path::new(workdir))
-    };
     // Read before the resume gate so a hands seat's ONE `--version` read
     // serves both the rows it is served and a resume offer's qualification.
     // The private git store is held for the seat's whole life and promoted
     // afterwards; a hands seat runs no native command and stages no store
     // (#896), and the typed choice keeps a runner's row out of the hands.
-    let selection = dsh_hands::sandbox(bin, workdir, &facts, input)?;
+    let (facts, selection) = dsh_launch::select_dsh_sandbox(bin, workdir, &served, &mut ctx)?;
 
     let mut observed: Option<String> = None;
     let mut digest: Option<String> = None;
@@ -2863,7 +2877,10 @@ fn dsh_launch_with(
                 .and_then(Value::as_str)
                 .filter(|value| recordable_digest(value));
             if let Some(declared) = declared {
-                if let Some(version) = selection.resume_version(bin) {
+                let dsh_env = dsh_launch::dsh_child_env_for(&served, &facts);
+                if let Some(version) =
+                    selection.resume_version(bin, workdir, &dsh_env, ctx.bindings)
+                {
                     observed = Some(version.clone());
                     if &version == applies_to {
                         if let Ok(value) = composite(&home) {
@@ -3075,18 +3092,8 @@ fn spawn_dsh(
     spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
 }
 
-/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
-/// with any numbered git config group the engine inherited closed (#1109),
-/// under the host's identity (decision 0043 ruling 6), and an engine-only
-/// home (U1c2).
-fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
-    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
-    for (key, value) in &launch.facts.identity {
-        env.push((key, value));
-    }
-    env
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_launch::dsh_child_env_for(&launch.home, &launch.facts)
 }
 
 /// The shipped cold route: stdout is `/dev/null` (the headless runner

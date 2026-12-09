@@ -1932,9 +1932,13 @@ major version anywhere in the record refuses the launch before any session
 process starts (except on a probe start, so re-measuring a new major stays
 possible), while an unmeasured same-major version or an unreadable `--version`
 answer still launches without recording anything new. An adapter with no
-declared shapes (`legacy`, `inapplicable`, or none) seals none and spawns no
-`--version` probe, and `dsh`'s own exact-version refusal for hands seats stays
-as it is. After upgrading a harness, measure it again with
+declared shapes (`legacy`, `inapplicable`, or none) seals none and is exempt
+from the major-version guard (spawning no `--version` probe for the major
+guard; `dsh` hands seats still take their own exact-version probe, and live
+resumes still take their resume qualification probe). On `dsh` hands seats, an
+installed binary of another major version receives the shared major-version
+refusal, while a same-major version outside `dsh`'s measured release list still
+receives `dsh`'s exact-version refusal. After upgrading a harness, measure it again with
 `brokkr system probe harness` and update its adapter's shapes before relying on
 them.
 

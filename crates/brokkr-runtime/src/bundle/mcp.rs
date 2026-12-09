@@ -783,10 +783,14 @@ fn sealed(
         (authority.fence.admit(brokers)).map_err(|cause| refused(&cause))?;
         outcomes.push(outcome);
         (authority.fence.admit(verdict.clone())).map_err(|cause| refused(&cause))?;
-        measured_versions.push(
-            site.adapter
-                .map_or_else(Vec::new, |adapter| adapter.mcp.measured_versions()),
-        );
+        measured_versions.push(site.adapter.map_or_else(Vec::new, |adapter| {
+            adapter
+                .mcp
+                .measured_versions()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        }));
         records.push(site.strict);
     }
     Ok(SiteCapabilities {

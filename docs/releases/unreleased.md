@@ -95,8 +95,14 @@ Changes merged since v0.18.0 that the next release's notes carry.
   unreadable `--version` answers continue launching without recording
   anything new; probe starts (`EngineMessage::Start` with `probe` set)
   are never refused so re-measuring a new major stays possible; plans
-  with no measured versions spawn no probe; `dsh`'s own exact-version
-  hands refusal and `doctor`'s output are unchanged.
+  with no measured versions are exempt from the major-version guard
+  (spawning no major-guard probe); the launch `--version` probe runs in
+  the session's exact resolved executable, working directory, staged
+  environment, and bindings after pre-spawn refusals under a 5-second
+  wall-clock deadline and 8 KiB output cap; on `dsh` hands seats another
+  major receives the shared masked refusal while a same-major version
+  outside the allowlist still receives `dsh`'s exact-version refusal;
+  and `doctor`'s output is unchanged.
 
 ## Fixed
 

@@ -48,8 +48,15 @@ impl HarnessDriver for QoderDriver {
         Ok(QoderPlan { _staged, launch })
     }
 
-    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget::bare(&plan.launch.command[0]))
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::in_workdir(
+            &plan.launch.command[0],
+            ctx.workdir,
+        ))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {

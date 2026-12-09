@@ -144,7 +144,7 @@ fn a_hands_seat_qualifies_a_resume_from_its_one_read() {
         observed: "0.2.1-rc.3".into(),
     };
     assert_eq!(
-        selection.resume_version("/nonexistent/dsh"),
+        selection.resume_version("/nonexistent/dsh", "", &[], &[]),
         Some("0.2.1-rc.3".to_string())
     );
 }

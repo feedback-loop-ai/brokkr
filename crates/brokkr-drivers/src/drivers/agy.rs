@@ -52,7 +52,20 @@ impl HarnessDriver for AgyDriver {
         Ok(AgyPlan { prepared, probe })
     }
 
-    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
+    fn pre_spawn_check(
+        &self,
+        plan: &Self::Plan,
+        ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        agy::check_workspace_unconfigured(&plan.prepared)
+            .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
         Some(VersionProbeTarget {
             bin: &plan.prepared.launch.command[0],
             workdir: plan.prepared.workdir(),

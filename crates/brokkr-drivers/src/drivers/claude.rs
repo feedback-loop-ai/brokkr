@@ -118,6 +118,7 @@ impl ClaudeDriver {
         seat: &SeatArgv,
         session: Option<&str>,
         input: &Value,
+        bindings: &[crate::secret::BoundSecret],
         wrapper_digest: Option<String>,
     ) -> Result<LaunchPlan, DriverError> {
         // Decision 0065 rulings 4 and 5, as on the codex path: the engine's
@@ -160,9 +161,12 @@ impl ClaudeDriver {
         let edge = mcp::Edge::new(input);
         let isolated = mcp::isolated(provider, &edge, &composed.extra, session.is_some())?;
         let (gate, resumes) = self.resolve_resume(input, &edge, &isolated);
+        let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
         let inputs = ClaudePlanInputs {
             bin,
             provider,
+            workdir,
+            bindings,
             gate,
             transcript_kind: self.transcript_kind(),
             extra: isolated.argv.as_slice(),
@@ -175,7 +179,6 @@ impl ClaudeDriver {
         // A launch serves only what the final check returns (rebuild units 14
         // and 15): a cold one with no session, a rejoin with the one it
         // rejoins.
-        let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
         let chosen = crate::native_controls::Serving {
             program: bin,
             workdir,
@@ -306,11 +309,35 @@ impl HarnessDriver for ClaudeDriver {
         ctx: &LaunchContext<'_>,
         _probe: bool,
     ) -> Result<Self::Plan, DriverError> {
-        self.launch(ctx.bin, ctx.seat, ctx.session, ctx.input, None)
+        self.launch(
+            ctx.bin,
+            ctx.seat,
+            ctx.session,
+            ctx.input,
+            ctx.bindings,
+            None,
+        )
     }
 
-    fn version_probe_target<'a>(&self, plan: &'a Self::Plan) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget::bare(&plan.command[0]))
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Transcript::resolve(self.transcript_kind())
+            .map(|_| ())
+            .map_err(DriverError::from)
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::in_workdir(
+            &plan.command[0],
+            ctx.workdir,
+        ))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
@@ -404,7 +431,7 @@ fn planned_command(
 ) -> Result<Vec<String>, String> {
     let seat = SeatArgv::parse_for(driver.kind(), extra);
     driver
-        .launch(bin, &seat, session, input, None)
+        .launch(bin, &seat, session, input, &[], None)
         .map(|plan| plan.command)
         .map_err(|error| error.to_string())
 }
@@ -627,6 +654,8 @@ fn claude_is_persistent(provider: &str, extra: &[String]) -> bool {
 struct ClaudePlanInputs<'a> {
     bin: &'a str,
     provider: &'static str,
+    workdir: &'a str,
+    bindings: &'a [crate::secret::BoundSecret],
     gate: ResumeGate,
     transcript_kind: TranscriptKind,
     extra: &'a [String],
@@ -658,8 +687,9 @@ fn build_claude_plan(
 
 fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> LaunchPlan {
     let probe = ArgvBuilder::new(inputs.bin).arg("--version").build();
+    let target = (inputs.workdir, inputs.bindings);
     let Some(session) = session else {
-        let qualification = qualify(&inputs.gate, &probe, None);
+        let qualification = qualify(&inputs.gate, &probe, None, target);
         return build_claude_plan(inputs, None, None, qualification.observed);
     };
     // The gate first, as on the codex and dsh paths: a closed gate names its
@@ -680,6 +710,7 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
         &inputs.gate,
         &probe,
         originating_harness_version(inputs.input),
+        target,
     );
     match qualification.refusal {
         Some(refusal) => build_claude_plan(inputs, None, Some(refusal), qualification.observed),
