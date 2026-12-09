@@ -252,6 +252,7 @@ cell; the row keeps the decision's own status and `Built` state.
 |---|---|
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
+| 0146 | Claimed by the open PR #1609 for "Host-side domain-allowlist and credential-injecting egress proxy", which has not landed on this branch. This story's decision was renumbered to 0147; this row goes when #1609 lands. |
 
 ## How a decision is made
 
