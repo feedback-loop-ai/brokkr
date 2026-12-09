@@ -66,9 +66,11 @@ pub(super) fn git_with_stdin(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| could_not_run(program, args, error))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_bytes);
-    }
+    // `Stdio::piped()` above always hands back a stdin handle. It is
+    // dropped before the wait so git reads end of input.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let _ = stdin.write_all(stdin_bytes);
+    drop(stdin);
     let out = child
         .wait_with_output()
         .map_err(|error| could_not_run(program, args, error))?;

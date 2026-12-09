@@ -87,7 +87,7 @@ impl LinkedPair {
         }
     }
 
-    fn stage(&self, run_id: Option<&str>) -> SeatGitStore {
+    pub(crate) fn stage(&self, run_id: Option<&str>) -> SeatGitStore {
         stage_seat_store_for_box(&self.scope, run_id, BranchPolicy::RequireBranch).unwrap()
     }
 
@@ -98,7 +98,7 @@ impl LinkedPair {
         staged
     }
 
-    fn git_shim(&self, on: &str, action: &str) -> PathBuf {
+    pub(crate) fn git_shim(&self, on: &str, action: &str) -> PathBuf {
         let shim = self.root.join("git-shim");
         std::fs::write(
             &shim,
@@ -136,7 +136,7 @@ impl LinkedPair {
         );
     }
 
-    fn host_rev(&self, reference: &str) -> String {
+    pub(crate) fn host_rev(&self, reference: &str) -> String {
         let out = git_cmd(&self.main, &["rev-parse", "--verify", "--quiet", reference])
             .output()
             .unwrap();

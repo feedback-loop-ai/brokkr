@@ -37,6 +37,17 @@ pub(super) mod deadline;
 mod kill;
 pub(super) use kill::{ProbeDeadline, SpawnDeadline, Unspawned};
 
+/// Why a verify snapshot could not ready its attempt before the driver
+/// started: the snapshot itself, or the private store's resync to it. Both
+/// fail the attempt the same way, with the cause's own words.
+#[derive(Debug, thiserror::Error)]
+enum SnapshotSetup {
+    #[error(transparent)]
+    Snapshot(#[from] crate::snapshot::SnapshotError),
+    #[error(transparent)]
+    Resync(#[from] brokkr_hands::hands::StoreError),
+}
+
 /// One attempt of a requested effect, as [`Engine::execute`] names it
 /// before anything spawns: the effect, the attempt, the seat and the case
 /// its selector chose, the site label it is composed and marked under,
@@ -254,15 +265,10 @@ impl Engine {
         provision: Box<Provision<'_>>,
     ) -> Result<(), EngineError> {
         if let Some(cfg) = snapshot_cfg {
-            match crate::snapshot::run(&self.repo, cfg) {
-                Ok(_) => {
-                    if let Err(err) = self.resync_private_git_after_snapshot() {
-                        return self.record_attempt_setup_failure(at, &err.to_string());
-                    }
-                    self.arm_observation(&at.body, gate_effect, protected, container_ro);
-                }
-                Err(err) => return self.record_snapshot_failure(at, &err),
+            if let Err(err) = self.snapshot_and_resync(cfg) {
+                return self.record_attempt_setup_failure(at, &err.to_string());
             }
+            self.arm_observation(&at.body, gate_effect, protected, container_ro);
         }
         self.provisioned_body(at, input, timed, observed, selection, provision)
     }
@@ -275,11 +281,18 @@ impl Engine {
         self.record_attempt_setup_failure(at, &err.to_string())
     }
 
-    fn resync_private_git_after_snapshot(&mut self) -> Result<(), brokkr_hands::hands::StoreError> {
+    /// Commit the verify snapshot, then bring a staged private store up to
+    /// the commit it made, inside the same directory identities admission
+    /// sealed (decision 0139).
+    fn snapshot_and_resync(
+        &mut self,
+        cfg: &crate::snapshot::SnapshotConfig,
+    ) -> Result<(), SnapshotSetup> {
+        crate::snapshot::run(&self.repo, cfg)?;
         let Some((scope, store)) = self.private_git.as_mut() else {
             return Ok(());
         };
-        store.resync_from_host(scope)
+        Ok(store.resync_from_host(scope)?)
     }
 
     pub(super) fn check_single_gate_private_head(
@@ -691,24 +704,36 @@ impl Engine {
                     plan,
                 )?;
                 deadline.name(&mut run);
-                if self.check_single_gate_private_head(at, &run)? {
-                    return Ok(());
-                }
-                super::private_git::apply_to_single(self.private_git.take(), &mut run);
-                let boundary = self.site_boundary(at.site_name);
-                self.conclude_single_at(
-                    super::effect_replay::SingleTarget {
-                        events: at.events,
-                        site_label: at.site_name,
-                        effect_id: at.effect_id,
-                        attempt_id: at.attempt_id,
-                        boundary,
-                    },
-                    run,
-                    selection,
-                )
+                self.conclude_single_run(at, run, selection)
             }
         }
+    }
+
+    /// Conclude a single seat's finished run: a gate whose private `HEAD`
+    /// moved ends there as indeterminate; otherwise the private store is
+    /// promoted or kept onto the report before the attempt concludes.
+    pub(super) fn conclude_single_run(
+        &mut self,
+        at: &Dispatch<'_>,
+        mut run: super::DriverRun,
+        selection: &Selection,
+    ) -> Result<(), EngineError> {
+        if self.check_single_gate_private_head(at, &run)? {
+            return Ok(());
+        }
+        super::private_git::apply_to_single(self.private_git.take(), &mut run);
+        let boundary = self.site_boundary(at.site_name);
+        self.conclude_single_at(
+            super::effect_replay::SingleTarget {
+                events: at.events,
+                site_label: at.site_name,
+                effect_id: at.effect_id,
+                attempt_id: at.attempt_id,
+                boundary,
+            },
+            run,
+            selection,
+        )
     }
 }
 

@@ -253,7 +253,9 @@ fn plan_updates(
             if baseline.as_deref() == Some(to.as_str()) {
                 continue;
             }
-            let temp_ref = if planned.is_empty() && idx == 0 {
+            // The first update planned takes the seat's own promotion ref;
+            // every later anchor takes a name of its own.
+            let temp_ref = if planned.is_empty() {
                 store.promotion_ref.clone()
             } else {
                 format!("{}-anchor-{idx}", store.promotion_ref)
@@ -574,3 +576,6 @@ fn prepare_merged_index(
         host_index,
     })
 }
+
+#[cfg(test)]
+mod tests;

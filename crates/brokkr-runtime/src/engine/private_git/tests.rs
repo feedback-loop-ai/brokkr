@@ -481,16 +481,22 @@ fn engine_admits_parallel_slice1_sibling_worktrees_with_private_common_and_clean
     assert!(common.is_dir());
 }
 
+/// A boxed engine over a workspace whose `.git` is no gitfile, and its
+/// journal's path.
+fn malformed_gitfile_engine(fx: &LinkedFixture, label: &str) -> (Engine, PathBuf) {
+    let bad_ws = fx.root.join("malformed-ws");
+    std::fs::create_dir_all(&bad_ws).unwrap();
+    std::fs::write(bad_ws.join(".git"), "not-a-gitfile\n").unwrap();
+    let db = fx.root.join(format!("{label}.db"));
+    (fx.boxed_engine(&bad_ws, &db, label), db)
+}
+
 #[test]
 fn engine_refuses_malformed_gitfile_before_starting_boxed_driver() {
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
-    let bad_ws = fx.root.join("malformed-ws");
-    std::fs::create_dir_all(&bad_ws).unwrap();
-    std::fs::write(bad_ws.join(".git"), "not-a-gitfile\n").unwrap();
-    let db_bad = fx.root.join("bad.db");
-    let mut eng_bad = fx.boxed_engine(&bad_ws, &db_bad, "bad");
+    let (mut eng_bad, _) = malformed_gitfile_engine(&fx, "bad");
     let admitted = admit_fixture_work(&mut eng_bad, ["e3", "c1", "work"]);
     assert!(!admitted, "malformed .git must fail closed at admission");
     assert!(eng_bad.private_git.is_none());
@@ -591,13 +597,13 @@ fn sequence_refuses_completion_on_concurrent_host_branch_move() {
     let _ = std::fs::remove_dir_all(kept_s);
 }
 
-fn run_private_panel(
+fn try_private_panel(
     engine: &mut Engine,
     root: &Path,
     [effect, attempt]: [&str; 2],
     class: SeatClass,
     command: Vec<String>,
-) {
+) -> Result<(), crate::engine::EngineError> {
     use crate::bundle::{Aggregate, MemberLaw, PanelMember};
     use crate::engine::panel::PanelAt;
     use crate::engine::tests::run_panel;
@@ -631,7 +637,16 @@ fn run_private_panel(
         10,
         &Selection::default(),
     )
-    .unwrap();
+}
+
+fn run_private_panel(
+    engine: &mut Engine,
+    root: &Path,
+    ids: [&str; 2],
+    class: SeatClass,
+    command: Vec<String>,
+) {
+    try_private_panel(engine, root, ids, class, command).unwrap();
 }
 
 #[test]
@@ -1875,3 +1890,6 @@ fn sequence_with_unproven_cleanup_journals_the_kept_store_and_leaves_its_index_i
     );
     std::fs::remove_dir_all(path).unwrap();
 }
+
+mod gate_head;
+mod settle;

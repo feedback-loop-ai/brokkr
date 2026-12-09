@@ -224,11 +224,25 @@ impl Engine {
     }
 
     /// Settle a sequence's private Git store on non-success / early exit
-    /// (step failure, indeterminate, dialect error, vocabulary refusal).
+    /// (step failure, indeterminate, dialect error, vocabulary refusal), and
+    /// append the kept store's notice to `words`, the step's error or
+    /// reason, when the store is kept.
+    pub(super) fn settle_non_success_sequence_private_git(
+        &mut self,
+        work_ran: bool,
+        all_settled: bool,
+        words: &mut String,
+    ) {
+        if let Some(kept) = self.non_success_kept_store(work_ran, all_settled) {
+            words.push_str("; ");
+            words.push_str(&kept.to_string());
+        }
+    }
+
     /// Promotes settled work-step commits consistently with the single-seat
     /// path, NEVER promotes a gate-only branch move, and preserves the store
     /// intact without reclaiming whenever any step was unsettled.
-    pub(super) fn settle_non_success_sequence_private_git(
+    fn non_success_kept_store(
         &mut self,
         work_ran: bool,
         all_settled: bool,

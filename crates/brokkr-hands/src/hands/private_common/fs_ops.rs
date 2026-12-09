@@ -114,13 +114,11 @@ pub(super) fn reclaim_store_dir(
     let reclaim_err = |err: std::io::Error| StoreError::Reclaim(err.to_string());
     let names = read_dir_names(dir_fd.as_fd()).map_err(reclaim_err)?;
     for name in names {
-        let st = match statat(&dir_fd, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => st,
-            Err(rustix::io::Errno::NOENT) => continue,
-            Err(err) => return Err(StoreError::Reclaim(err.to_string())),
-        };
-        let is_symlink = FileType::from_raw_mode(st.st_mode) == FileType::Symlink;
-        let kept = !is_symlink && KEPT_IN_STORE.contains(&name.to_string_lossy().as_ref());
+        // A name gone since the listing is not kept, and its removal is a
+        // no-op.
+        let kind = entry_type_at(dir_fd.as_fd(), &name).map_err(reclaim_err)?;
+        let kept = kind.is_some_and(|kind| kind != FileType::Symlink)
+            && KEPT_IN_STORE.contains(&name.to_string_lossy().as_ref());
         if !kept {
             remove_entry_at(dir_fd.as_fd(), &name).map_err(reclaim_err)?;
         }
@@ -226,12 +224,8 @@ struct DirFrame {
 /// dropped directory permissions before descending so a `chmod 0000` inside
 /// the box cannot stop reclaim or cleanup.
 pub(super) fn remove_entry_at(parent_fd: BorrowedFd<'_>, name: &OsStr) -> std::io::Result<()> {
-    let st = match statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(st) => st,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+    if entry_type_at(parent_fd, name)? != Some(FileType::Directory) {
+        // A file, a symlink, or a name already gone.
         return unlink_ignore_noent(parent_fd, name, AtFlags::empty());
     }
     let root_fd = open_dir_widen(parent_fd, name)?;
@@ -252,15 +246,7 @@ pub(super) fn remove_entry_at(parent_fd: BorrowedFd<'_>, name: &OsStr) -> std::i
             unlink_ignore_noent(holder, &dir_name, AtFlags::REMOVEDIR)?;
             continue;
         };
-        let child_st = match statat(&frame.fd, child.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => st,
-            Err(rustix::io::Errno::NOENT) => {
-                frames.push(frame);
-                continue;
-            }
-            Err(err) => return Err(err.into()),
-        };
-        if FileType::from_raw_mode(child_st.st_mode) == FileType::Directory {
+        if entry_type_at(frame.fd.as_fd(), &child)? == Some(FileType::Directory) {
             let next_fd = open_dir_widen(frame.fd.as_fd(), &child)?;
             let next_children = read_dir_names(next_fd.as_fd())?;
             frames.push(frame);
@@ -270,11 +256,24 @@ pub(super) fn remove_entry_at(parent_fd: BorrowedFd<'_>, name: &OsStr) -> std::i
                 name_in_parent: child,
             });
         } else {
+            // A file, a symlink, or a name gone since the listing.
             unlink_ignore_noent(frame.fd.as_fd(), &child, AtFlags::empty())?;
             frames.push(frame);
         }
     }
     Ok(())
+}
+
+/// The type of `name` under `parent`, read without following a symlink, or
+/// `None` once the name is gone. Every walk here lists a directory and then
+/// reads each entry, so an entry removed in between is the step's to skip,
+/// never a failure.
+fn entry_type_at(parent: BorrowedFd<'_>, name: &OsStr) -> std::io::Result<Option<FileType>> {
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(Some(FileType::from_raw_mode(st.st_mode))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn open_dir_widen(parent: BorrowedFd<'_>, name: &OsStr) -> std::io::Result<OwnedFd> {
@@ -317,14 +316,11 @@ fn strip_symlinks_subdir(dir_fd: BorrowedFd<'_>, subdir: &OsStr) -> std::io::Res
     let mut pending = vec![root_fd];
     while let Some(cur) = pending.pop() {
         for name in read_dir_names(cur.as_fd())? {
-            let st = match statat(&cur, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => st,
-                Err(rustix::io::Errno::NOENT) => continue,
-                Err(err) => return Err(err.into()),
-            };
-            match FileType::from_raw_mode(st.st_mode) {
-                FileType::Symlink => unlink_ignore_noent(cur.as_fd(), &name, AtFlags::empty())?,
-                FileType::Directory => pending.push(open_dir_widen(cur.as_fd(), &name)?),
+            match entry_type_at(cur.as_fd(), &name)? {
+                Some(FileType::Symlink) => {
+                    unlink_ignore_noent(cur.as_fd(), &name, AtFlags::empty())?;
+                }
+                Some(FileType::Directory) => pending.push(open_dir_widen(cur.as_fd(), &name)?),
                 _ => {}
             }
         }
@@ -500,22 +496,20 @@ fn copy_dir_fd_checked(
         }
         let child_src = src_path.join(&name);
         let child_dst = to.join(&name);
-        let st = match statat(src_fd, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => st,
-            Err(rustix::io::Errno::NOENT) => continue,
-            Err(err) => return Err(StoreError::Staging(err.to_string())),
-        };
-        match FileType::from_raw_mode(st.st_mode) {
-            FileType::Symlink => return Err(StoreError::SymlinkInSource { path: child_src }),
-            FileType::Directory => {
-                if let Some(child_fd) = open_dir_step_nofollow(src_fd, &name, &child_src)? {
-                    copy_dir_fd_checked(child_fd.as_fd(), &child_src, &child_dst, &[])?;
-                }
+        let kind =
+            entry_type_at(src_fd, &name).map_err(|err| StoreError::Staging(err.to_string()))?;
+        match kind {
+            Some(FileType::Symlink) => return Err(StoreError::SymlinkInSource { path: child_src }),
+            Some(FileType::Directory) => {
+                let child_fd = open_dir_step_nofollow(src_fd, &name, &child_src)?;
+                copy_opened_source(child_fd, &child_src, &child_dst)?;
             }
-            FileType::RegularFile => {
+            // A name gone since the listing reads as absent when its leaf
+            // opens, and copies nothing.
+            Some(FileType::RegularFile) | None => {
                 copy_file_at_nofollow(src_fd, &name, &child_src, &child_dst)?;
             }
-            _ => return Err(refuse_non_regular(&child_src)),
+            Some(_) => return Err(refuse_non_regular(&child_src)),
         }
     }
     Ok(())
@@ -548,7 +542,15 @@ pub(super) fn copy_rel_tree_checked(
 /// failure: a repository with every ref packed has no loose `refs/heads`, and
 /// one that is not shallow has no `shallow`.
 pub(crate) fn copy_tree_checked(from: &Path, to: &Path) -> Result<(), StoreError> {
-    let Some(fd) = optional_source(from, open(from, SOURCE_FILE, Mode::empty()))? else {
+    let fd = optional_source(from, open(from, SOURCE_FILE, Mode::empty()))?;
+    copy_opened_source(fd, from, to)
+}
+
+/// Copy one source already opened without following a symlink, a directory
+/// tree or a regular file, into `to`. A source that was absent (`None`)
+/// copies nothing.
+fn copy_opened_source(fd: Option<OwnedFd>, from: &Path, to: &Path) -> Result<(), StoreError> {
+    let Some(fd) = fd else {
         return Ok(());
     };
     match source_type(&fd)? {

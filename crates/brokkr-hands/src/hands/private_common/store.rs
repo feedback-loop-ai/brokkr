@@ -277,14 +277,12 @@ impl SeatGitStore {
     /// directories are checked before either is removed so a refusal on
     /// `trusted` never leaves `store` already gone.
     pub(crate) fn cleanup(mut self) -> Result<(), StoreError> {
-        if let Some(p) = self.store.as_deref() {
-            check_removable_dir(p, self.store_identity, &self.common_dir)?;
-        }
-        if let Some(p) = self.trusted.as_deref() {
-            if let Err(problem) = check_removable_dir(p, self.trusted_identity, &self.common_dir) {
-                self.store.take();
-                return Err(problem);
-            }
+        check_removable_dir(self.store_path(), self.store_identity, &self.common_dir)?;
+        let trusted =
+            check_removable_dir(self.trusted_path(), self.trusted_identity, &self.common_dir);
+        if let Err(problem) = trusted {
+            self.store.take();
+            return Err(problem);
         }
         let store = self
             .store
@@ -1021,3 +1019,6 @@ pub(super) fn ref_object_value(
     )?;
     Ok(run.ok.then_some(run.stdout))
 }
+
+#[cfg(test)]
+mod tests;
