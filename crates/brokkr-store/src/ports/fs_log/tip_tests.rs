@@ -46,6 +46,8 @@ fn terminal_tip_reference_requires_a_complete_terminal_record() {
     assert!(read(end, term));
     assert!(!read(end, TipTerminalRef { seq: 2, ..term }));
     assert!(!read(end - 1, term));
+    assert!(!read(end, TipTerminalRef { seq: 0, ..term }));
+    assert!(!read(0, term));
     for malformed in [b"".as_slice(), b"\xff\n", b"[]\n"] {
         fs::write(&path, malformed).unwrap();
         assert!(!read(end, term), "accepted {malformed:?}");
@@ -102,6 +104,59 @@ fn legacy_terminal_tip_requires_a_linked_annotation_suffix() {
     assert_eq!(read(wrong_prefix.as_bytes(), &unlinked), None);
     assert_eq!(read(b"garbage\n", &head), None);
     assert_eq!(read(b"", &head), None);
+
+    let mut forged = annotation.clone();
+    forged.event_hash = "f".repeat(64);
+    let forged_prefix = format!("{}{}", line(&terminal), line(&forged));
+    let after_forged = event(3, &forged.event_hash, head.event_type, head.payload.clone());
+    assert_eq!(read(forged_prefix.as_bytes(), &after_forged), None);
+
+    let first = event(
+        1,
+        ZERO_HASH,
+        EventType::OperatorCommanded,
+        json!({"command_id": "c0", "command": "stop"}),
+    );
+    let after_first = event(2, &first.event_hash, head.event_type, head.payload.clone());
+    let preceded = format!("garbage\n{}", line(&first));
+    assert_eq!(read(preceded.as_bytes(), &after_first), None);
+}
+
+#[test]
+fn abandoned_tail_is_cut_only_while_incomplete_and_short_of_the_target() {
+    let complete = b"{\"seq\":1}\n".to_vec();
+    let kept = |tail: &[u8], target| {
+        let mut raw = [complete.as_slice(), tail].concat();
+        super::super::discard_abandoned_tail(&mut raw, target, 0);
+        raw.len() - complete.len()
+    };
+    assert_eq!(kept(b"{\"seq\":", 2), 0);
+    assert_eq!(kept(b"{\"seq\":", 1), 7);
+    assert_eq!(kept(b"{\"seq\":2}", 2), 9);
+    assert_eq!(kept(b"{x", 2), 2);
+}
+
+#[test]
+fn marked_reads_skip_a_started_event_without_an_attempt_and_an_empty_marker() {
+    let started = event(
+        1,
+        ZERO_HASH,
+        EventType::EffectStarted,
+        json!({"effect_id": "e"}),
+    );
+    assert_eq!(collect_marked(&[started]), BTreeMap::new());
+
+    let dir = tempfile::tempdir().unwrap();
+    let fd = File::open(dir.path()).unwrap();
+    let markers = dir.path().join(MARKED_DIR);
+    fs::create_dir(&markers).unwrap();
+    fs::write(
+        markers.join(attempt_marker_name("empty")),
+        br#"{"version":2,"members":[]}"#,
+    )
+    .unwrap();
+    let stored = read_marked_for(&fd, dir.path(), &BTreeSet::from(["empty"])).unwrap();
+    assert_eq!(stored, Some(BTreeMap::new()));
 }
 
 #[test]
@@ -152,11 +207,15 @@ fn marker_rebuild_merges_two_attempts_and_keeps_corruption_typed() {
     let first = markers.join(attempt_marker_name("first"));
     fs::write(&first, br#"{"version":1,"members":["incomplete"]}"#).unwrap();
     let mut rebuilt = 0;
-    persist_marked_members(&fd, dir.path(), &marked, false, || {
+    let mut rebuild_all = || {
         rebuilt += 1;
         Ok(previous.clone())
-    })
-    .unwrap();
+    };
+    let basis = MarkedBasis::Batch {
+        surveyed: false,
+        rebuild_all: &mut rebuild_all,
+    };
+    persist_marked_members(&fd, dir.path(), &marked, basis).unwrap();
     assert_eq!(rebuilt, 1);
     let stored = read_marked_for(&fd, dir.path(), &BTreeSet::from(["first", "second"])).unwrap();
     let all = BTreeSet::from(["prior".into(), "added".into()]);

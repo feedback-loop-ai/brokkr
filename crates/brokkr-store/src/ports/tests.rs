@@ -1781,6 +1781,7 @@ mod claim_next;
 mod coverage_edges;
 mod invariants;
 mod slice2b;
+mod slice2b_b10;
 mod slice2b_b7;
 mod slice2b_residuals;
 mod split;

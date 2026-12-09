@@ -45,7 +45,7 @@ use super::{
 };
 use tip::{
     collect_marked, filter_marked, load_verified_tip, merge_marked, persist_marked_members,
-    read_marked_for, read_tip, write_tip_atomic, TipState, TIP_FILE,
+    read_marked_for, read_tip, write_tip_atomic, MarkedBasis, TipState, TIP_FILE,
 };
 
 #[cfg(test)]
@@ -395,11 +395,15 @@ impl FsEventLog {
             tip.advance(envelopes, ndjson.as_bytes());
             let mut to_persist = rebuilt_marked.unwrap_or_default();
             merge_marked(&mut to_persist, collect_marked(envelopes));
-            let cache_res =
-                persist_marked_members(&run_dir_fd, &run_dir, &to_persist, surveyed, || {
-                    let all = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
-                    Ok(collect_marked(&all))
-                })
+            let mut rebuild_all = || {
+                let all = read_verified_events_at(&run_dir_fd, &run_dir, run_id)?;
+                Ok(collect_marked(&all))
+            };
+            let basis = MarkedBasis::Batch {
+                surveyed,
+                rebuild_all: &mut rebuild_all,
+            };
+            let cache_res = persist_marked_members(&run_dir_fd, &run_dir, &to_persist, basis)
                 .and_then(|()| write_tip(&run_dir, &tip));
             if let Err(err) = cache_res {
                 return Err(StoreError::ProjectionLag {
@@ -408,9 +412,7 @@ impl FsEventLog {
                 });
             }
         } else if let Some(marked) = rebuilt_marked {
-            persist_marked_members(&run_dir_fd, &run_dir, &marked, true, || {
-                Ok(std::collections::BTreeMap::new())
-            })?;
+            persist_marked_members(&run_dir_fd, &run_dir, &marked, MarkedBasis::Complete)?;
             write_tip(&run_dir, &tip)?;
         }
         self.verify_root()
@@ -486,9 +488,7 @@ fn populate_run_dir(
     let initial_marked = collect_marked(envelopes);
     if !initial_marked.is_empty() {
         let staging_fd = File::open(staging)?;
-        persist_marked_members(&staging_fd, staging, &initial_marked, true, || {
-            Ok(std::collections::BTreeMap::new())
-        })?;
+        persist_marked_members(&staging_fd, staging, &initial_marked, MarkedBasis::Complete)?;
     }
     let tip_bytes = serde_json::to_vec(&tip)?;
     write_new_synced_file(&staging.join(TIP_FILE), &tip_bytes)?;

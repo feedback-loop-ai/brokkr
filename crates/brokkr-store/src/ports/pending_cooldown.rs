@@ -3,7 +3,7 @@
 //! (decision 0145; `#1455` Slice 2B).
 
 use std::collections::BTreeMap;
-use std::fs::TryLockError;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
 
@@ -227,9 +227,18 @@ pub(super) fn lock_cooldown_append_file(db_path: &Path) -> Result<Option<PortLoc
 }
 
 pub(super) fn try_lock_cooldown_append_file(db_path: &Path) -> Result<PortLockOutcome, StoreError> {
+    try_lock_cooldown_append_file_with(db_path, File::try_lock)
+}
+
+/// [`try_lock_cooldown_append_file`] over the `try_lock` it is handed, so a
+/// test can make the lock call itself fail.
+pub(super) fn try_lock_cooldown_append_file_with(
+    db_path: &Path,
+    try_lock: impl FnOnce(&File) -> Result<(), TryLockError>,
+) -> Result<PortLockOutcome, StoreError> {
     let lock_path = sqlite_sidecar_path(db_path, COOLDOWN_LOCK_SUFFIX);
     let file = open_lock_exclusive(&lock_path)?;
-    match file.try_lock() {
+    match try_lock(&file) {
         Ok(()) => Ok(PortLockOutcome::Acquired(PortLock::new(move || {
             drop(file);
         }))),

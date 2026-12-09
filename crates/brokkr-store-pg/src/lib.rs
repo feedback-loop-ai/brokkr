@@ -60,6 +60,8 @@ mod coord_tests;
 #[cfg(test)]
 mod doctor_tests;
 #[cfg(test)]
+mod mock_sql_tests;
+#[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
 mod slice2b_tests;

@@ -15,7 +15,7 @@ use crate::{NewEntry, QueueRefusal, StoreError};
 
 use super::slice2b_residuals::{open_cooldown_journal, run_started, seal};
 
-fn wait_terminal_ev(
+pub(super) fn wait_terminal_ev(
     run_id: &str,
     seq: u64,
     prev: &str,

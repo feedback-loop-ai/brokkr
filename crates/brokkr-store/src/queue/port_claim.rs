@@ -77,12 +77,13 @@ fn claim_next_bound(
         operator: ask.worker,
         reason: "realm drift latched during port admission",
     };
+    // `screen` latches only entries `queued_in_order` read queued, unlatched
+    // and at their standing pin inside this same IMMEDIATE transaction, so
+    // no latch refusal can arise here and any error fails the claim closed.
+    // `claim_next_never_rejudges_an_entry_latched_before_the_claim` binds
+    // that read.
     for &(entry_id, seen, ref finding) in &screened.latched {
-        match super::beside::latch_in_tx(&tx, entry_id, finding, seen, by) {
-            Ok(()) => {}
-            Err(err) if err.is_benign_latch_refusal() => {}
-            Err(err) => return Err(err),
-        }
+        super::beside::latch_in_tx(&tx, entry_id, finding, seen, by)?;
     }
     let outcome = screened.into_outcome(|pending| mark(&tx, ask, pending))?;
     tx.commit()?;
@@ -230,8 +231,10 @@ pub(crate) fn link_port_claim_mode(
         reason,
     };
     let link_seq = record(&tx, entry, Step::Link.word(), None, by)?;
+    // Without `allow_successor`, `latest_port_claim` has already refused any
+    // claim whose lease is not this worker's, so only a successor differs.
     let same_owner = lease_text(&rec_worker, Generation(rec_gen)) == lease_text(worker, generation);
-    if same_owner || !allow_successor {
+    if same_owner {
         tx.execute(
             "UPDATE queue_claims SET run_id = ?1 WHERE seq = ?2",
             params![run_id, seq],
@@ -405,11 +408,7 @@ pub(crate) fn advance_linked_port_claim(
     if matches!(step, LinkedStep::Spawn) && standing != requested {
         return Err(QueueRefusal::Superseded(generation).into());
     }
-    let spawned: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM queue_commands WHERE entry_id = ?1 AND command = ?2 AND seq > ?3)",
-        params![entry.0, Step::Spawn.word(), claim_seq],
-        |r| r.get(0),
-    )?;
+    let spawned = spawned_since(&tx, entry, claim_seq)?;
     let by = Attribution {
         operator: worker,
         reason,
@@ -452,9 +451,13 @@ pub(crate) fn entry_spawned_conn(conn: &Connection, entry: EntryId) -> Result<bo
     let Some(claim_seq) = claim_seq else {
         return Ok(false);
     };
+    spawned_since(conn, entry, claim_seq)
+}
+
+/// Whether `entry` recorded a `spawn` command after its claim at `claim_seq`.
+fn spawned_since(conn: &Connection, entry: EntryId, claim_seq: i64) -> Result<bool, StoreError> {
     let sql =
         "SELECT EXISTS(SELECT 1 FROM queue_commands WHERE entry_id = ?1 AND command = ?2 AND seq > ?3)";
     let args = params![entry.0, Step::Spawn.word(), claim_seq];
-    let spawned: bool = conn.query_row(sql, args, |r| r.get(0))?;
-    Ok(spawned)
+    Ok(conn.query_row(sql, args, |r| r.get(0))?)
 }

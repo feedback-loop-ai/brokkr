@@ -276,19 +276,31 @@ pub(super) fn read_marked_for(
     Ok(Some(out))
 }
 
+/// What a [`persist_marked_members`] caller holds in its `marked` sets.
+pub(super) enum MarkedBasis<'a> {
+    /// Every member the run has marked for each attempt `marked` names, so a
+    /// missing or legacy marker is replaced by `marked` whole.
+    Complete,
+    /// Only the appended batch's members. When `surveyed`, the run had no
+    /// earlier marker to lose and a missing marker starts empty. Otherwise
+    /// a missing or legacy marker is never recreated from the batch alone:
+    /// `rebuild_all` rebuilds the authoritative member sets from the
+    /// verified stream, so previously checkpointed members cannot disappear
+    /// from validation.
+    Batch {
+        surveyed: bool,
+        rebuild_all: &'a mut dyn FnMut() -> Result<BTreeMap<String, BTreeSet<String>>, StoreError>,
+    },
+}
+
 /// Persist per-attempt marked panel records under `<run-dir>/marked/` in O(1)
-/// per touched attempt, doing zero I/O when `marked` is empty.
-///
-/// When `surveyed` is `false` and an attempt's marker file is missing,
-/// never recreate a partial marker from only the new batch: rebuild the
-/// authoritative marked member sets from the verified stream via `rebuild_all`
-/// so previously checkpointed members cannot disappear from validation.
+/// per touched attempt, doing zero I/O when `marked` is empty; `basis` says
+/// how a missing or legacy marker is filled.
 pub(super) fn persist_marked_members(
     run_dir_fd: &File,
     run_dir: &Path,
     marked: &BTreeMap<String, BTreeSet<String>>,
-    surveyed: bool,
-    mut rebuild_all: impl FnMut() -> Result<BTreeMap<String, BTreeSet<String>>, StoreError>,
+    mut basis: MarkedBasis<'_>,
 ) -> Result<(), StoreError> {
     if marked.is_empty() {
         return Ok(());
@@ -305,10 +317,11 @@ pub(super) fn persist_marked_members(
     for (attempt, members) in marked {
         let name = attempt_marker_name(attempt);
         let path = marked_dir.join(&name);
-        let mut stored = match read_marker_set(&marked_fd, &name, &path)? {
-            MarkerRead::V2(existing) => existing,
-            MarkerRead::Missing if surveyed => BTreeSet::new(),
-            MarkerRead::Missing | MarkerRead::Legacy => {
+        let mut stored = match (read_marker_set(&marked_fd, &name, &path)?, &mut basis) {
+            (MarkerRead::V2(existing), _) => existing,
+            (_, MarkedBasis::Complete)
+            | (MarkerRead::Missing, MarkedBasis::Batch { surveyed: true, .. }) => BTreeSet::new(),
+            (MarkerRead::Missing | MarkerRead::Legacy, MarkedBasis::Batch { rebuild_all, .. }) => {
                 let all = match rebuilt.as_ref() {
                     Some(all) => all,
                     None => rebuilt.insert(rebuild_all()?),

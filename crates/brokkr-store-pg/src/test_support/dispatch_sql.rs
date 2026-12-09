@@ -17,9 +17,6 @@ pub(super) fn exec_dispatch_and_reconcile(
         db.dispatch_holders.insert(gen_id, (pid, started_at));
         return Ok((vec![vec![Some(gen_id.to_string())]], "INSERT 0 1".into()));
     }
-    if norm == "LOCK TABLE brokkr_dispatch_holders IN SHARE MODE" {
-        return Ok((vec![], "LOCK TABLE".into()));
-    }
     if norm == "SELECT MAX(generation) FROM brokkr_dispatch_holders" {
         let max_gen = db
             .dispatch_holders
@@ -187,21 +184,6 @@ fn exec_latches_and_claim_gen(db: &mut MockDb, norm: &str, params: &[Option<Stri
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "SELECT DISTINCT ON (entry_id) entry_id, seq, finding FROM brokkr_queue_latches WHERE released_at IS NULL ORDER BY entry_id ASC, seq DESC" {
-        let mut latest: std::collections::BTreeMap<i64, (i64, String)> = std::collections::BTreeMap::new();
-        for (&seq, row) in &db.queue_latches {
-            if row.7.is_none() {
-                latest.insert(row.0, (seq, row.1.clone()));
-            }
-        }
-        let rows = latest
-            .into_iter()
-            .map(|(eid, (seq, finding))| {
-                vec![Some(eid.to_string()), Some(seq.to_string()), Some(finding)]
-            })
-            .collect();
-        return Ok((rows, "SELECT".into()));
-    }
     if norm == "SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = $1::bigint AND released_at IS NULL ORDER BY seq DESC LIMIT 1" {
         let eid = pi64(params, 0);
         let rows = db
@@ -211,17 +193,6 @@ fn exec_latches_and_claim_gen(db: &mut MockDb, norm: &str, params: &[Option<Stri
             .find(|(_, row)| row.0 == eid && row.7.is_none())
             .map(|(seq, row)| vec![vec![Some(seq.to_string()), Some(row.1.clone())]])
             .unwrap_or_default();
-        return Ok((rows, "SELECT".into()));
-    }
-    if norm == "SELECT entry_id, MAX(seq) FROM brokkr_queue_repins GROUP BY entry_id" {
-        let mut latest: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
-        for (&seq, row) in &db.queue_repins {
-            latest.insert(row.0, seq);
-        }
-        let rows = latest
-            .into_iter()
-            .map(|(eid, seq)| vec![Some(eid.to_string()), Some(seq.to_string())])
-            .collect();
         return Ok((rows, "SELECT".into()));
     }
     if norm == "SELECT MAX(seq) FROM brokkr_queue_repins WHERE entry_id = $1::bigint" {

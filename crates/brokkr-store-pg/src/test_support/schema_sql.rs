@@ -136,15 +136,9 @@ pub(super) fn exec_schema(
     }
     if let Some(rest) = norm.strip_prefix("ALTER TABLE ") {
         let parts: Vec<&str> = rest.split_whitespace().collect();
-        if parts.len() >= 7
-            && parts[1] == "ADD"
-            && parts[2] == "COLUMN"
-            && parts[3] == "IF"
-            && parts[4] == "NOT"
-            && parts[5] == "EXISTS"
-        {
+        if let [table, "ADD", "COLUMN", "IF", "NOT", "EXISTS", column, ..] = parts.as_slice() {
             db.omit_columns
-                .remove(&(parts[0].to_string(), parts[6].to_string()));
+                .remove(&((*table).to_string(), (*column).to_string()));
             return Some(Ok((vec![], "ALTER TABLE".into())));
         }
     }
