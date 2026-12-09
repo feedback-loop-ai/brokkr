@@ -13,10 +13,10 @@
 //! from the fold the engine decided on (decision 0089 ruling 3). The
 //! engine decides on its own fold, never on a summary row (ruling 1).
 
+use super::journal::EngineStore;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{FoldError, RunState};
 use brokkr_core::summary::{Account, Carried};
-use brokkr_store::Store;
 
 use super::EngineError;
 
@@ -40,30 +40,34 @@ impl Replay {
     /// A replay of another run is not continued: it is read whole.
     pub(super) fn caught_up(
         &mut self,
-        store: &mut Store,
+        store: &mut EngineStore,
         run_id: &str,
     ) -> Result<RunState, EngineError> {
-        let account = match self.account.take().filter(|kept| kept.run_id() == run_id) {
-            Some(account) => {
-                let (seq, hash) = account.head();
-                let suffix = store.load_after(run_id, seq, hash)?;
-                let carried = account.onto(&suffix);
-                self.events.extend(suffix);
-                match carried {
-                    Carried::Account(account) => *account,
-                    // A repair in the suffix named events this replay
-                    // already applied: refold the whole journal it holds
-                    // (decision 0108 ruling 4, L7).
-                    Carried::Refold => Account::whole(run_id, &self.events),
+        let (account, delta_start) =
+            match self.account.take().filter(|kept| kept.run_id() == run_id) {
+                Some(account) => {
+                    let prev_len = self.events.len();
+                    let (seq, hash) = account.head();
+                    let suffix = store.load_after(run_id, seq, hash)?;
+                    let carried = account.onto(&suffix);
+                    self.events.extend(suffix);
+                    let next = match carried {
+                        Carried::Account(account) => *account,
+                        // A repair in the suffix named events this replay
+                        // already applied: refold the whole journal it holds
+                        // (decision 0108 ruling 4, L7).
+                        Carried::Refold => Account::whole(run_id, &self.events),
+                    };
+                    (next, prev_len)
                 }
-            }
-            None => {
-                self.events = store.load(run_id)?;
-                Account::whole(run_id, &self.events)
-            }
-        };
+                None => {
+                    self.events = store.load(run_id)?;
+                    (Account::whole(run_id, &self.events), 0)
+                }
+            };
         let account = account.carried();
         let state = account.state().map_err(FoldError::clone)?.clone();
+        store.sync_run_cooldowns(run_id, &self.events[delta_start..])?;
         store.carry(account.clone());
         self.account = Some(account);
         Ok(state)

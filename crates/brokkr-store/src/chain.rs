@@ -265,7 +265,7 @@ impl Store {
         causation_id: Option<String>,
         attempt_id: Option<String>,
     ) -> Result<Chain, StoreError> {
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (chain, settled) = patiently("append", self.patience, &self.path, || {
             chain_once(
                 (conn, carried),
@@ -292,7 +292,7 @@ impl Store {
         payloads: &[Value],
         causation_id: Option<String>,
     ) -> Result<Vec<EventEnvelope>, StoreError> {
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (appended, settled) = patiently("append", self.patience, &self.path, || {
             chain_fenced_once(
                 (conn, carried),

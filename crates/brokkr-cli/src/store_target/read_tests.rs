@@ -1497,6 +1497,8 @@ fn assert_pg_doctor_coordination_errors(server: &MockPgServer, cfg: &brokkr_stor
             None,
             1,
             0,
+            None,
+            None,
         ),
     );
     let mut cd_err_doc = Report::empty();

@@ -21,6 +21,23 @@ pub struct Seen {
     pub(crate) latch: Option<i64>,
 }
 
+impl Seen {
+    /// Construct a [`Seen`] snapshot from the standing pin and latch sequence numbers.
+    pub fn new(pin: Option<i64>, latch: Option<i64>) -> Self {
+        Self { pin, latch }
+    }
+
+    /// The sequence number of the pin standing when the caller read the entry.
+    pub fn pin(&self) -> Option<i64> {
+        self.pin
+    }
+
+    /// The sequence number of the latch standing when the caller read the entry.
+    pub fn latch(&self) -> Option<i64> {
+        self.latch
+    }
+}
+
 /// What a command writes beside a waiting entry, keyed by the command.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Beside {
@@ -95,22 +112,70 @@ fn fenced(
     Err(refusal.into())
 }
 
-pub(super) fn beside_once(
-    conn: &mut Connection,
+pub(super) fn beside_in_tx(
+    tx: &Transaction<'_>,
     entry: EntryId,
     beside: Beside,
     seen: Seen,
     text: &str,
     by: Attribution<'_>,
 ) -> Result<(), StoreError> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    queue_stored(&tx)?;
-    if let Some(refusal) = left_the_queue(entry, standing(&tx, entry)?) {
+    queue_stored(tx)?;
+    if let Some(refusal) = left_the_queue(entry, standing(tx, entry)?) {
         return Err(refusal.into());
     }
-    fenced(&tx, entry, beside, seen)?;
-    let seq = record(&tx, entry, beside.word(), None, by)?;
+    fenced(tx, entry, beside, seen)?;
+    let seq = record(tx, entry, beside.word(), None, by)?;
     tx.execute(beside.insert(), params![seq, entry.0, text])?;
+    Ok(())
+}
+
+pub(super) fn beside_once(
+    conn: &Connection,
+    entry: EntryId,
+    beside: Beside,
+    seen: Seen,
+    text: &str,
+    by: Attribution<'_>,
+) -> Result<(), StoreError> {
+    let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    beside_in_tx(&tx, entry, beside, seen, text, by)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Latch a realm-drift finding on `entry` inside an active write transaction
+/// (used by [`super::port_claim`] to commit latches atomically with `claim_next`).
+pub(super) fn latch_in_tx(
+    tx: &Transaction<'_>,
+    entry: EntryId,
+    finding: &str,
+    seen: Seen,
+    by: Attribution<'_>,
+) -> Result<(), StoreError> {
+    beside_in_tx(tx, entry, Beside::Latch, seen, finding, by)
+}
+
+/// Latch a realm-drift finding on `entry` over `&Connection` (used by
+/// [`crate::ports::CoordinationStore::queue_latch`]).
+pub(crate) fn latch_conn(
+    conn: &Connection,
+    entry: EntryId,
+    finding: &str,
+    seen: Seen,
+    by: Attribution<'_>,
+) -> Result<(), StoreError> {
+    beside_once(conn, entry, Beside::Latch, seen, finding, by)
+}
+
+/// Release `entry`'s standing realm-drift latch by writing its repinned
+/// `payload` over `seen` through an arbitrary `&Connection`.
+pub(crate) fn repin_conn(
+    conn: &Connection,
+    entry: EntryId,
+    payload: &str,
+    seen: Seen,
+    by: Attribution<'_>,
+) -> Result<(), StoreError> {
+    beside_once(conn, entry, Beside::Pin, seen, payload, by)
 }

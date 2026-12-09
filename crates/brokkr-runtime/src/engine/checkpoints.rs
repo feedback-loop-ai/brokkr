@@ -80,7 +80,9 @@ use std::time::Duration;
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::{admit_live, LiveRefusal};
 use brokkr_protocol::{AttemptOutcome, AttemptReport};
-use brokkr_store::{Chain, Rows, SeatRecordError, Store, StoreError};
+use brokkr_store::{Chain, Rows, SeatRecordError, StoreError};
+
+use super::journal::EngineStore;
 use serde_json::Value;
 
 use super::capability_calls::{self, BrokerCheckpoint, SettledEvent, Stamp};
@@ -153,7 +155,7 @@ pub(super) fn within_patiences<T>(
 /// One of the store's two ways to append a chain of events in one
 /// transaction: patiently, or without waiting at all.
 type Append = fn(
-    &mut Store,
+    &mut EngineStore,
     &str,
     EventType,
     Rows<'_, Held>,
@@ -283,8 +285,8 @@ impl Latched {
 /// instant a peer's lock matters; production passes a no-op, and the
 /// contention tests take and release a peer's lock there (the same seam
 /// the fenced operator appends expose).
-pub(super) struct Checkpoints<'a, B: FnMut(&mut Store)> {
-    store: &'a mut Store,
+pub(super) struct Checkpoints<'a, B: FnMut(&mut EngineStore)> {
+    store: &'a mut EngineStore,
     cause: &'a mut Option<String>,
     attempt: Attempt<'a>,
     held: Vec<Held>,
@@ -309,9 +311,9 @@ pub(super) struct Settled {
     stranded: BTreeMap<String, usize>,
 }
 
-impl<'a> Checkpoints<'a, fn(&mut Store)> {
+impl<'a> Checkpoints<'a, fn(&mut EngineStore)> {
     pub(super) fn new(
-        store: &'a mut Store,
+        store: &'a mut EngineStore,
         cause: &'a mut Option<String>,
         attempt: Attempt<'a>,
     ) -> Self {
@@ -319,12 +321,12 @@ impl<'a> Checkpoints<'a, fn(&mut Store)> {
     }
 }
 
-impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
+impl<'a, B: FnMut(&mut EngineStore)> Checkpoints<'a, B> {
     /// A sink calling `between` before each append; `causation_id` chains
     /// through `cause`, so the terminal event names the last checkpoint
     /// that landed.
     pub(super) fn holding(
-        store: &'a mut Store,
+        store: &'a mut EngineStore,
         cause: &'a mut Option<String>,
         attempt: Attempt<'a>,
         between: B,
@@ -383,7 +385,7 @@ impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
             match arrivals.recv_timeout(self.retry) {
                 Ok(arrival) => offer(self, arrival),
                 Err(RecvTimeoutError::Timeout) => {
-                    self.flush(Store::append_chain_without_waiting);
+                    self.flush(|s, r, e, rows, c, a| s.append_chain_mode(false, r, e, rows, c, a));
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -414,7 +416,7 @@ impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
         // What was held before a refused call still lands, tried again on
         // every offer as on the quiet timer.
         if self.refusal.is_some() {
-            self.flush(Store::append_chain_without_waiting);
+            self.flush(|s, r, e, rows, c, a| s.append_chain_mode(false, r, e, rows, c, a));
         }
         if let Some(latched) = &mut self.refusal {
             latched.drop_behind(owner);
@@ -476,7 +478,7 @@ impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
             owner: owner.to_string(),
             checkpoint,
         });
-        self.flush(Store::append_chain_without_waiting);
+        self.flush(|s, r, e, rows, c, a| s.append_chain_mode(false, r, e, rows, c, a));
     }
 
     /// The seat has stopped: journal what is held, within
@@ -488,7 +490,8 @@ impl<'a, B: FnMut(&mut Store)> Checkpoints<'a, B> {
     /// store's words as a bare storage error (#440).
     pub(super) fn settle(mut self) -> Result<Settled, EngineError> {
         let flushed = within_patiences(SETTLING_PATIENCES, || {
-            self.flush(Store::append_chain).map_or(Ok(()), Err)
+            self.flush(|s, r, e, rows, c, a| s.append_chain_mode(true, r, e, rows, c, a))
+                .map_or(Ok(()), Err)
         });
         if flushed.is_err() {
             for held in self.held.drain(..) {
@@ -677,3 +680,55 @@ pub(super) fn carry_settled(
 
 #[cfg(test)]
 mod tests;
+
+/// Classification of how a contended drive turn should settle an in-flight
+/// attempt or park the run (`#288`, decision 0135).
+pub(super) enum ContentionStep {
+    LandHeld {
+        held: HeldOutcome,
+        effect_id: String,
+        attempt_id: String,
+        seat: String,
+    },
+    SettleIndeterminate {
+        attempt_id: String,
+        payload: Value,
+    },
+    ReadyToPark,
+    Unparkable,
+}
+
+impl ContentionStep {
+    /// Decide the recovery step for a contended drive turn given the latest
+    /// folded `state`, any `held` terminal outcome, and the formatted `reason`.
+    pub(super) fn decide(
+        state: &brokkr_core::fold::RunState,
+        held: Option<HeldOutcome>,
+        reason: &str,
+    ) -> Self {
+        match &state.run {
+            brokkr_core::fold::Run::Running(brokkr_core::fold::Cursor::EffectInFlight {
+                effect_id,
+                attempt_id,
+                seat,
+                ..
+            }) => match held.filter(|h| h.attempt_id.as_ref() == Some(attempt_id)) {
+                Some(held) => Self::LandHeld {
+                    held,
+                    effect_id: effect_id.clone(),
+                    attempt_id: attempt_id.clone(),
+                    seat: seat.clone(),
+                },
+                None => Self::SettleIndeterminate {
+                    attempt_id: attempt_id.clone(),
+                    payload: super::payloads::effect_indeterminate(effect_id, attempt_id, reason),
+                },
+            },
+            brokkr_core::fold::Run::Running(
+                brokkr_core::fold::Cursor::Park { .. }
+                | brokkr_core::fold::Cursor::ExecuteEffect { .. },
+            ) => Self::ReadyToPark,
+            _ => Self::Unparkable,
+        }
+    }
+}

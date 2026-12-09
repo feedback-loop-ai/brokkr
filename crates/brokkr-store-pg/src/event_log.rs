@@ -7,12 +7,13 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
-    checked_seq, first_started_of, manifest_meta, record_marked_checkpoint, started_feature_of,
+    checked_seq, extract_cooldowns, first_started_of, lease_text, manifest_meta,
+    record_marked_checkpoint, started_feature_of, validate_append_batch,
     validate_append_batch_bounded, validate_import_stream, validate_manifest, validate_run_id,
-    verify_chain_checked, verify_decoded_head, BoundedAppendChecks, FirstStarted, RunMetadata,
-    VerifiedRun,
+    verify_chain_checked, verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted,
+    RunMetadata, VerifiedRun,
 };
-use brokkr_store::StoreError;
+use brokkr_store::{QueueRefusal, StoreError};
 use serde_json::Value;
 
 use crate::error::{PgError, SQLSTATE_UNIQUE_VIOLATION};
@@ -32,6 +33,9 @@ const LOCK_RUN_MANIFEST_SQL: &str =
 const SELECT_RUN_MANIFEST_SQL: &str = "SELECT manifest_json FROM brokkr_runs WHERE run_id = $1";
 const SELECT_RUN_META_SQL: &str =
     "SELECT feature, created_at, list_order FROM brokkr_runs WHERE run_id = $1";
+const UPDATE_RUN_CLAIM_LEASE_SQL: &str =
+    "UPDATE brokkr_runs SET claim_lease = $2 WHERE run_id = $1";
+const SELECT_RUN_CLAIM_LEASE_SQL: &str = "SELECT claim_lease FROM brokkr_runs WHERE run_id = $1";
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
@@ -104,6 +108,8 @@ const UPDATE_STARTED_META_SQL: &str = "UPDATE brokkr_runs
          feature = CASE WHEN $3 <> '' THEN $3 ELSE feature END
      WHERE run_id = $1";
 const LIST_RUN_IDS_SQL: &str = "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC";
+const LOCK_CLAIM_LEASE_SQL: &str =
+    "SELECT 1 FROM brokkr_queue_entries WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2 FOR UPDATE";
 
 pub(crate) fn create_run(
     client: &mut PgClient,
@@ -118,6 +124,73 @@ pub(crate) fn create_run(
         .and_then(Value::as_str)
         .unwrap_or("");
     insert_run_row(client, run_id, manifest, feature, created_at, None)
+}
+
+pub(crate) fn create_run_with_events(
+    client: &mut PgClient,
+    run_id: &str,
+    manifest: &Value,
+    envelopes: &[EventEnvelope],
+) -> Result<(), StoreError> {
+    create_run_with_events_inner(client, run_id, manifest, envelopes, None)
+}
+
+pub(crate) fn create_run_with_events_fenced(
+    client: &mut PgClient,
+    run_id: &str,
+    manifest: &Value,
+    envelopes: &[EventEnvelope],
+    lease: ClaimLease<'_>,
+) -> Result<(), StoreError> {
+    create_run_with_events_inner(client, run_id, manifest, envelopes, Some(lease))
+}
+
+fn create_run_with_events_inner(
+    client: &mut PgClient,
+    run_id: &str,
+    manifest: &Value,
+    envelopes: &[EventEnvelope],
+    lease: Option<ClaimLease<'_>>,
+) -> Result<(), StoreError> {
+    validate_run_id(run_id)?;
+    validate_manifest(run_id, manifest)?;
+    validate_append_batch(run_id, manifest, &[], (0, ZERO_HASH), envelopes)?;
+    let (manifest_feature, _) = manifest_meta(manifest);
+    let feature = started_feature_of(envelopes).unwrap_or(manifest_feature);
+    let created_at = envelopes
+        .first()
+        .map(|e| e.recorded_at.as_str())
+        .or_else(|| manifest.get("created_at").and_then(Value::as_str))
+        .unwrap_or("");
+    client.in_transaction(
+        |tx| {
+            let encoded_lease = if let Some(lease) = lease {
+                let id_str = lease.entry.0.to_string();
+                let lease_raw = lease_text(lease.worker, lease.generation);
+                let lease_enc = encode_pg_text(&lease_raw).into_owned();
+                let res = tx
+                    .query(
+                        LOCK_CLAIM_LEASE_SQL,
+                        &[Some(id_str.as_str()), Some(lease_enc.as_str())],
+                    )
+                    .map_err(PgError::into_store_error)?;
+                if res.rows.is_empty() {
+                    return Err(QueueRefusal::Superseded(lease.generation).into());
+                }
+                Some(lease_enc)
+            } else {
+                None
+            };
+            insert_run_row(tx, run_id, manifest, feature, created_at, None)?;
+            if let Some(lease_enc) = encoded_lease.as_deref() {
+                tx.query(UPDATE_RUN_CLAIM_LEASE_SQL, &[Some(run_id), Some(lease_enc)])
+                    .map_err(PgError::into_store_error)?;
+            }
+            insert_events(tx, run_id, envelopes)?;
+            Ok(())
+        },
+        PgError::into_store_error,
+    )
 }
 
 pub(crate) fn create_run_with_metadata_order(
@@ -171,9 +244,19 @@ pub(crate) fn append_envelopes(
     run_id: &str,
     expected_head: (u64, &str),
     envelopes: &[EventEnvelope],
+    colocated_coordination: bool,
 ) -> Result<(), StoreError> {
     client.in_transaction(
-        |tx| append_envelopes_tx(tx, run_id, expected_head, envelopes),
+        |tx| {
+            append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
+            if colocated_coordination {
+                let derived = extract_cooldowns(envelopes)?;
+                if !derived.is_empty() {
+                    let _ = crate::coordination::apply_derived_tx(tx, run_id, &derived)?;
+                }
+            }
+            Ok(())
+        },
         PgError::into_store_error,
     )
 }
@@ -286,6 +369,24 @@ pub(crate) fn run_metadata(
         created_at,
         list_order,
     }))
+}
+
+pub(crate) fn run_claim_lease(
+    client: &mut PgClient,
+    run_id: &str,
+) -> Result<Option<String>, StoreError> {
+    let res = client
+        .query(SELECT_RUN_CLAIM_LEASE_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    let Some(row) = res.rows.first() else {
+        return Err(StoreError::RunNotFound(run_id.to_string()));
+    };
+    let Some(raw) = row.get_opt_str(0).map_err(PgError::into_store_error)? else {
+        return Ok(None);
+    };
+    decode_pg_text(raw)
+        .map(Some)
+        .map_err(PgError::into_store_error)
 }
 
 pub(crate) fn list_run_ids(client: &mut PgClient) -> Result<Vec<String>, StoreError> {

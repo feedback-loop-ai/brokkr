@@ -196,3 +196,12 @@ pub(super) fn unstarted(f: &mut fmt::Formatter<'_>, wait: Option<&Wait>, run: &s
         ),
     }
 }
+
+/// Whether `wait` is satisfied by an awaited entry standing in `state` whose
+/// run holds `events` (decision 0071 ruling 5: one wait evaluator across SQLite
+/// and storage-port dispatchers).
+pub(crate) fn wait_holds(wait: Wait, state: EntryState, events: &[EventEnvelope]) -> bool {
+    came_to(state, events)
+        .ok()
+        .is_some_and(|awaited| awaiting(wait, awaited).is_none())
+}

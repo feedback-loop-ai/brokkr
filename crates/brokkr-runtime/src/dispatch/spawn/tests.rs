@@ -154,6 +154,101 @@ fn a_driver_log_in_a_runs_directory_others_may_enter_is_refused() {
     assert!(!log_at(dir.path(), "run").exists());
 }
 
+/// Run `run`'s storage-port driver log for the operated tree `tree`, with
+/// `state` as `XDG_STATE_HOME` and no `HOME`.
+fn port_log(
+    root: Option<&Path>,
+    tree: &Path,
+    run: &str,
+    state: &Path,
+) -> Result<File, DriverError> {
+    port_driver_log_in(root, tree, run, Some(state.as_os_str().to_owned()), None)
+}
+
+/// The permission bits of what `path` names, not following a link.
+fn mode_of(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+}
+
+#[test]
+fn a_port_driver_log_under_an_fs_root_is_opened_as_the_run_lock_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (root, tree, state) = (base.join("store"), base.join("tree"), base.join("state"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&tree).unwrap();
+    let drivers = root.join("drivers");
+    use std::io::Write as _;
+    let mut log = port_log(Some(&root), &tree, "run-1", &state).unwrap();
+    log.write_all(b"one\n").unwrap();
+    let at = drivers.join("run-1.log");
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), "one\n");
+    assert_eq!((mode_of(&drivers), mode_of(&at)), (0o700, 0o600));
+    assert!(!state.exists());
+
+    // A planted link is refused, and nothing is written through it.
+    let elsewhere = base.join("elsewhere");
+    std::fs::write(&elsewhere, "").unwrap();
+    let linked = drivers.join("linked.log");
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+    let refused = port_log(Some(&root), &tree, "linked", &state);
+    assert!(matches!(refused, Err(DriverError::Log(at)) if at == linked));
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
+
+    // So is a drivers directory others may enter.
+    std::fs::set_permissions(&drivers, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = port_log(Some(&root), &tree, "run-2", &state);
+    assert!(matches!(refused, Err(DriverError::Log(at)) if at == drivers.join("run-2.log")));
+    assert!(!drivers.join("run-2.log").exists());
+}
+
+#[test]
+fn a_port_driver_log_with_no_local_root_stands_under_the_state_root_outside_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (tree, state) = (base.join("tree"), base.join("state"));
+    std::fs::create_dir(&tree).unwrap();
+    drop(port_log(None, &tree, "run-1", &state).unwrap());
+    let drivers = state.join("brokkr").join("drivers");
+    let at = drivers.join("run-1.log");
+    assert_eq!((mode_of(&drivers), mode_of(&at)), (0o700, 0o600));
+    assert!(!tree.join(".forge").exists());
+
+    // A state root inside the operated tree is refused before anything is made.
+    let inside = tree.join("state");
+    let refused = port_log(None, &tree, "run-2", &inside).unwrap_err();
+    assert!(matches!(
+        &refused,
+        DriverError::Places(PlacesError::RemoteDispatchedStateInsideTree { tree: at }) if *at == tree
+    ));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "neither XDG_STATE_HOME nor HOME provides a dispatched state directory outside \
+             worktree '{}' (decision 0138 ruling 4)",
+            tree.display()
+        )
+    );
+    assert!(!inside.exists());
+
+    // Neither XDG_STATE_HOME nor HOME refuses with RemoteDispatchedStateInsideTree.
+    let unset = port_driver_log_in(None, &tree, "run-3", None, None).unwrap_err();
+    assert!(matches!(
+        unset,
+        DriverError::Places(PlacesError::RemoteDispatchedStateInsideTree { tree: at }) if at == tree
+    ));
+
+    // A drivers directory resolved to `/` (no parent) is refused by `log_in`.
+    let root_state = base.join("root-state");
+    std::fs::create_dir_all(root_state.join("brokkr")).unwrap();
+    std::os::unix::fs::symlink(Path::new("/"), root_state.join("brokkr").join("drivers")).unwrap();
+    let root_refused = port_log(None, &tree, "run-4", &root_state).unwrap_err();
+    assert!(matches!(
+        root_refused,
+        DriverError::Log(at) if at == Path::new("/run-4.log")
+    ));
+}
+
 /// One entry claimed and its run started and linked, its `spawn` row
 /// written where `spawned`.
 struct Linked {

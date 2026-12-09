@@ -25,6 +25,10 @@ pub(crate) struct DispatchArgs {
     pub(crate) every: u64,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) store: Option<String>,
     #[command(subcommand)]
     pub(crate) command: Option<DispatchCmd>,
 }
@@ -32,9 +36,11 @@ pub(crate) struct DispatchArgs {
 #[derive(clap::Subcommand)]
 pub(crate) enum DispatchCmd {
     /// A queued run's driver: resume the run the entry is linked to under
-    /// the claim, once its `spawn` row has landed. The dispatcher spawns
-    /// it, and a run whose driver is gone is resumed by the same command,
-    /// which a dispatcher's line gives.
+    /// the claim, once its `spawn` row has landed on a SQLite journal; on
+    /// an `fs:` or `postgres://` store, whose `spawn` row is written after
+    /// the driver starts, once the claim alone matches. The dispatcher
+    /// spawns it, and a run whose driver is gone is resumed by the same
+    /// command, which a dispatcher's line gives.
     #[command(hide = true)]
     Drive(DriveArgs),
     /// Set the journal's bound on the refusals counted against one entry
@@ -52,10 +58,14 @@ pub(crate) enum DispatchCmd {
 pub(crate) struct DriveArgs {
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) store: Option<String>,
     /// The queue entry whose run is driven.
     #[arg(long)]
     pub(crate) entry: i64,
-    /// The seq of the claim the entry is linked under.
+    /// The seq of the claim the entry is linked under (SQLite) or dispatch generation (ports).
     #[arg(long)]
     pub(crate) claim: i64,
 }

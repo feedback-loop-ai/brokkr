@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use brokkr_store::ports::{reject_symlink_path, CoordinationStore, SqliteCoordinationStore};
-use brokkr_store::{Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
+use brokkr_store::{Attribution, Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use thiserror::Error;
 
@@ -197,6 +197,27 @@ impl Coordination {
             Self::Postgres(cfg) => with_pg(cfg, PgStore::connect_read_only, |store| {
                 store.active_cooldowns(now)
             }),
+        }
+    }
+
+    /// Release a latched realm-drift hold on `entry` in this coordination store
+    /// (decision 0131 R2; decision 0148).
+    pub(super) fn repin(
+        &self,
+        entry: EntryId,
+        by: Attribution<'_>,
+    ) -> Result<brokkr_runtime::admission::Released> {
+        let release = brokkr_runtime::admission::release_in_coordination;
+        match self {
+            Self::Fs(paths) => {
+                may_hold_a_queue(paths)?;
+                let queue = SqliteCoordinationStore::open(&paths.queue)?;
+                release(&queue, entry, by).map_err(Into::into)
+            }
+            Self::Postgres(cfg) => {
+                let store = connect_pg(cfg, PgStore::connect)?;
+                release(&store, entry, by).map_err(Into::into)
+            }
         }
     }
 }

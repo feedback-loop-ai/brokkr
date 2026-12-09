@@ -25,7 +25,7 @@ use crate::{head_of, summary, Store, StoreError};
 /// before it, and the summary, the seat rows and the indexes judged once
 /// over them all, as `append_next` would leave them one by one.
 pub(crate) fn plant_after(store: &mut Store, run_id: &str, events: Vec<(EventType, Json)>) {
-    let carried = store.carried.clone();
+    let carried = store.carried.borrow().clone();
     let tx = store
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)

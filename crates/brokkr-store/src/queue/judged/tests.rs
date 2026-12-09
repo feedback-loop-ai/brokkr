@@ -1197,6 +1197,7 @@ fn unmapped_quick_check_and_foreign_key_violations_carry_table_and_seq() {
         &mem,
         "custom_child",
         "PRAGMA foreign_key_check(custom_child)",
+        false,
     )
     .unwrap_err();
     assert_eq!(

@@ -249,7 +249,7 @@ fn an_append_with_no_fold_or_one_at_another_head_writes_no_seat_row() {
         EventType::EffectCheckpointed,
         checkpoint(None, 3),
     );
-    assert!(store.carried.is_none());
+    assert!(store.carried.borrow().is_none());
     assert_eq!(head(&store, "r"), before);
     assert_eq!(read_raw(&store, "r"), 2);
     assert_eq!(store.seat_rows("r").unwrap(), SeatRows::Stale);

@@ -282,7 +282,8 @@ impl<'h> Measure<'h> {
         measured: bool,
     ) -> Result<Room, Capacity> {
         let config = self.declared()?;
-        let entry = Entry::measure(launch, &self.journal_path).map_err(Capacity::Unmeasured)?;
+        let entry = Entry::measure(launch, Some(&self.journal_path), Some(&self.journal_path))
+            .map_err(Capacity::Unmeasured)?;
         let cooling = cooling::Leg::Held(&self.cooling);
         let runs = match runs::ceiling(config, self.host.file) {
             Err(Capacity::RunsUndeclared(_)) if measured => Ok(None),
@@ -653,7 +654,7 @@ pub(super) struct Lane {
 
 /// A running run, with what it seats or why its manifest does not say.
 #[derive(Debug)]
-struct Live {
+pub(crate) struct Live {
     run: String,
     seats: Result<Seats, Unmeasurable>,
 }
@@ -670,9 +671,13 @@ struct Entry {
 }
 
 impl Entry {
-    fn measure(launch: &QueuedLaunch, journal: &Path) -> Result<Entry, Unmeasurable> {
+    fn measure(
+        launch: &QueuedLaunch,
+        journal: Option<&Path>,
+        sqlite_journal: Option<&Path>,
+    ) -> Result<Entry, Unmeasurable> {
         let unmeasured = |error| Unmeasurable::Compile(Shared(Arc::new(error)));
-        let bundle = launch.compiled(Some(journal)).map_err(unmeasured)?;
+        let bundle = launch.compiled(sqlite_journal).map_err(unmeasured)?;
         let scratch = launch.scratch_for(journal).map_err(unmeasured)?;
         let digest = bundle.manifest_digest();
         let Seats { lanes, boxed } = Seats::of(bundle.manifest)?;
@@ -736,6 +741,71 @@ fn class(config: &HostConfig, lane: &Lane) -> RouteClass {
     (lane.route.as_ref())
         .and_then(|route| config.providers.get(&lane.provider)?.routes.get(route))
         .map_or(RouteClass::Cloud, |route| route.class)
+}
+
+/// Judge a queued launch candidate against `cooling` and (when `host` is
+/// supplied) the host's declared run/provider/route/boxed ceilings and
+/// free-space floors using the pass's precomputed `live` census (decision 0131
+/// R2; decision 0071 R5).
+pub(crate) fn admit_port_entry(
+    live: &[Live],
+    launch: &QueuedLaunch,
+    cooling_rows: &[brokkr_store::Cooldown],
+    host: Option<&Host<'_>>,
+    journal: Option<&Path>,
+) -> Result<(), Capacity> {
+    let entry = Entry::measure(launch, journal, None).map_err(Capacity::Unmeasured)?;
+    let leg = cooling::Leg::Rows(cooling_rows);
+    let Some(host) = host else {
+        return leg.room(&entry.lanes);
+    };
+    let path = host.file.to_path_buf();
+    let config = match super::read_host(host.file) {
+        Ok(Hosting::Declared(config)) => config,
+        Ok(Hosting::Absent) => return Err(Capacity::Undeclared(path)),
+        Ok(Hosting::Unreadable(kind)) => return Err(Capacity::Unreadable { path, kind }),
+        Err(_) => {
+            return Err(Capacity::Unreadable {
+                path,
+                kind: ErrorKind::Other,
+            })
+        }
+    };
+    let runs = runs::ceiling(&config, host.file).map(Some);
+    let (running, _) = ceilings(&config, live.iter(), &entry.lanes, runs, leg)?;
+    floors(&config, host, entry.scratch.as_deref())?;
+    boxed(&config, &running, entry.boxed)?;
+    Ok(())
+}
+
+/// Measure one running port run's manifest into a [`Live`] census row.
+pub(crate) fn live_run_of(
+    journal: &brokkr_store::ports::DynJournal,
+    run: String,
+) -> Result<Live, brokkr_store::StoreError> {
+    let seats = Seats::of(journal.manifest(&run)?);
+    Ok(Live { run, seats })
+}
+
+/// Read every run of `journal` once and return the ones currently `Running`,
+/// propagating listing, verification, fold, and manifest errors fail-closed
+/// (matching SQLite's `census::census`; decision 0095 ruling 6).
+pub(crate) fn port_live_runs(
+    journal: &brokkr_store::ports::DynJournal,
+) -> Result<Vec<Live>, crate::engine::EngineError> {
+    let mut live = Vec::new();
+    for run in journal.event_log().list_run_ids()? {
+        let events = journal.load_verified(&run)?;
+        if super::awaited::never_started(&events) {
+            continue;
+        }
+        let state = brokkr_core::fold::fold(&events)?;
+        if state.run.status() != brokkr_core::fold::Status::Running {
+            continue;
+        }
+        live.push(live_run_of(journal, run)?);
+    }
+    Ok(live)
 }
 
 #[cfg(test)]

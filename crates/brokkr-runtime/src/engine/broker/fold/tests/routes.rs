@@ -23,7 +23,6 @@ use crate::engine::broker::admission::recheck;
 use crate::engine::broker::admission::tests::{last, Coordinated};
 use crate::engine::broker::settlement::witnessed;
 use crate::engine::checkpoints::{self, Checkpoints};
-use crate::engine::fence::tip_of;
 use crate::engine::panel::MemberRun;
 use crate::engine::tests::{fail_event, state};
 
@@ -111,7 +110,8 @@ fn every_member_is_witnessed_before_any_member_is_read() {
         effect_id: EFFECT,
         attempt_id: ATTEMPT,
     };
-    let settled = Checkpoints::new(&mut engine.store, &mut engine.current_cause, attempt).settle();
+    let settled =
+        Checkpoints::new(&mut engine.store, &mut engine.fence.current_cause, attempt).settle();
     let members = engine.settle_members([EFFECT, ATTEMPT], &runs, reports, settled, "");
     let refused = (members.unwrap().0.into_iter()).map(|(name, report)| (name, report.refused));
     let refused: Vec<_> = refused.collect();
@@ -291,7 +291,7 @@ pub(super) fn restart(site: &mut Site) -> (EventType, Value) {
         stop_rides: false,
     };
     let events = engine.store.load(&run).unwrap();
-    (engine.current_cause, engine.fence) = tip_of(&events);
+    engine.fence.arm_from(&events);
     let current = state(Some("work"), in_flight.clone());
     engine.advance_running(&events, in_flight, current).unwrap();
     last(engine)
