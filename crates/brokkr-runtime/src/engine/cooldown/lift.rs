@@ -302,50 +302,18 @@ pub(super) fn lifts_cover_any(lifts: &Result<SiteLifts, Box<Park>>, held_ends: &
     }
 }
 
-/// A cooled site's current round in `effect_id`'s episode: the latest terminal
-/// wait's `rounds` or any later probe round recorded for that site, read whole
-/// through [`episode_by_site`] without resetting the chain.
+/// A cooled site's current round in `effect_id`'s episode, read from
+/// `source`: the latest terminal wait's `rounds` or any later probe round
+/// recorded for that site, read whole through [`super::episode_by_site_in`]
+/// without resetting the chain.
 pub(in crate::engine) fn current_round(
-    store: &EngineStore,
+    source: super::CooldownSource<'_>,
     run_id: &str,
     events: &[EventEnvelope],
     effect_id: &str,
     wait: &ProviderWait,
 ) -> Result<u64, CooldownError> {
-    let episode = episode_by_site(store, run_id, events, effect_id)?;
-    Ok(round_of(&episode, wait))
-}
-
-pub(in crate::engine) fn current_round_ports(
-    journal: &brokkr_store::ports::DynJournal,
-    run_id: &str,
-    events: &[EventEnvelope],
-    effect_id: &str,
-    wait: &ProviderWait,
-) -> Result<u64, CooldownError> {
-    let episode = super::episode_by_site_in(
-        super::CooldownSource::Ports(journal),
-        run_id,
-        events,
-        effect_id,
-    );
-    let episode = episode?;
-    Ok(round_of(&episode, wait))
-}
-
-pub(in crate::engine) fn current_round_sqlite(
-    store: &brokkr_store::Store,
-    run_id: &str,
-    events: &[EventEnvelope],
-    effect_id: &str,
-    wait: &ProviderWait,
-) -> Result<u64, CooldownError> {
-    let episode = super::episode_by_site_in(
-        super::CooldownSource::Sqlite(store),
-        run_id,
-        events,
-        effect_id,
-    )?;
+    let episode = super::episode_by_site_in(source, run_id, events, effect_id)?;
     Ok(round_of(&episode, wait))
 }
 

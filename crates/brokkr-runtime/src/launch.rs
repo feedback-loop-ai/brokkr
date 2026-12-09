@@ -628,14 +628,17 @@ pub fn operator_retry_members_in_journal(
         Ok(read) => read,
         Err(refused) => return Ok(refused),
     };
-    let mut engine = resumed_with(
+    // Refused on its own line: the exact-coverage gate reads a multi-line
+    // call's `?` edge as its own region.
+    let resumed = resumed_with(
         EngineStore::ports(journal, local_path),
         state,
         request,
         run,
         crate::places::host_secrets_here(),
         Engine::resumed,
-    )?;
+    );
+    let mut engine = resumed?;
     Ok(engine.retry_members(read, names, operator, reason)?)
 }
 

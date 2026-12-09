@@ -848,3 +848,5 @@ fn driver_label(body: ExecutableBody<'_>) -> String {
 
 #[cfg(test)]
 mod deadline_tests;
+#[cfg(test)]
+mod remote_journal_tests;

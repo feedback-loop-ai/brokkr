@@ -1058,6 +1058,36 @@ mod operator_ports_faults {
     }
 
     #[test]
+    fn conclude_of_a_stopped_in_flight_run_surfaces_a_failed_indeterminate_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, _, _) = open_fault_journal(dir.path(), 0, 0, false);
+        seed_in_flight(&journal, "r-io-flight");
+        operator_stop_in_journal(
+            &journal,
+            &CitedStore::Journal(&journal),
+            "r-io-flight",
+            &named_withdrawn(),
+        )
+        .unwrap();
+        let stopped = journal.head("r-io-flight").unwrap();
+
+        let (io_j, _, _) = open_fault_journal(dir.path(), 0, 0, true);
+        let failed = conclude_in_journal(
+            &io_j,
+            &CitedStore::Journal(&io_j),
+            Some(dir.path()),
+            "r-io-flight",
+            &named_withdrawn(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&failed, EngineError::Store(StoreError::Io(err)) if err.to_string() == "injected io"),
+            "{failed:?}"
+        );
+        assert_eq!(journal.head("r-io-flight").unwrap(), stopped);
+    }
+
+    #[test]
     fn conclude_maps_head_moved_and_io_errors_and_stop_never_rejects() {
         let dir = tempfile::tempdir().unwrap();
         let (mv_j, _, on_call) = open_fault_journal(dir.path(), 0, 0, false);

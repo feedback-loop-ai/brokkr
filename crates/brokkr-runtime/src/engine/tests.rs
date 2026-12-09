@@ -3842,7 +3842,7 @@ fn world_over(dir: &Path, repo: &Path, name: &str) -> crate::realms::World {
     crate::realms::World::load(&path).unwrap()
 }
 
-fn world_with_house(dir: &Path, repo: &Path, house: &str) -> crate::realms::World {
+pub(super) fn world_with_house(dir: &Path, repo: &Path, house: &str) -> crate::realms::World {
     std::fs::write(repo.join("HOUSE.md"), house).unwrap();
     let path = dir.join("realms.json");
     std::fs::write(
@@ -3859,7 +3859,7 @@ fn world_with_house(dir: &Path, repo: &Path, house: &str) -> crate::realms::Worl
     crate::realms::World::load(&path).unwrap()
 }
 
-fn engine_in(dir: &Path, world: Option<crate::realms::World>, repo: &Path) -> Engine {
+pub(super) fn engine_in(dir: &Path, world: Option<crate::realms::World>, repo: &Path) -> Engine {
     let store = Store::open(&dir.join("forge.db")).unwrap();
     // Compiled in the realm it is started in, granting nothing: the start
     // fence compares both (decision 0065 ruling 3).

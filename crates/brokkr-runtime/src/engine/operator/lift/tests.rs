@@ -826,3 +826,113 @@ fn replay_does_not_authorize_an_unrecorded_later_round_for_a_legacy_lift() {
         .is_lift_handled(&run_id, "legacy-lift")
         .unwrap());
 }
+
+fn fs_journal(root: &std::path::Path) -> brokkr_store::ports::DynJournal {
+    use brokkr_store::ports::{
+        FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+    Journal::new(
+        Box::new(FsEventLog::open(root.join("runs")).unwrap()),
+        Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
+        Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+    )
+}
+
+#[test]
+fn a_scoped_lift_admits_only_its_own_wait_and_round_and_its_rounds_need_their_wait() {
+    use std::collections::BTreeMap;
+
+    use super::ReplayLiftScope;
+    use super::{parse_lift_scope, round_admitted_for_lift, AcceptedLift, LiftScope};
+
+    let refused = parse_lift_scope(Some(json!({"rounds": {"s": 2}})));
+    assert!(
+        matches!(refused, Err(EngineError::Invariant("lift", ref detail))
+        if detail.starts_with("malformed lift args: missing field `waiting_seq`"))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = fs_journal(dir.path());
+    let lift = AcceptedLift {
+        command_id: "lift-1".into(),
+        operator: "alice".into(),
+        reason: "quota raised".into(),
+        scope: ReplayLiftScope::Scoped(LiftScope {
+            waiting_seq: 7,
+            rounds: BTreeMap::from([("s".to_string(), 2)]),
+            planned_sites: None,
+        }),
+        accepted_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    let admitted = |waiting_seq, rounds| {
+        round_admitted_for_lift(&journal, "run", waiting_seq, "s", rounds, &lift).unwrap()
+    };
+    assert!(admitted(7, 2));
+    assert!(!admitted(8, 2));
+    assert!(!admitted(7, 3));
+}
+
+#[test]
+fn a_port_lift_sync_once_the_wait_has_ended_handles_no_earlier_lift() {
+    let (dir, mut store, run_id) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1,
+    )]));
+    let commanded = store
+        .append_next(
+            &run_id,
+            EventType::OperatorCommanded,
+            json!({"command_id": "lift-1", "command": "lift", "operator": "alice", "args": null}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::OperatorAccepted,
+            json!({"command_id": "lift-1", "operator": "alice", "reason": "quota raised"}),
+            Some(commanded.event_id.clone()),
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::EffectStarted,
+            json!({"effect_id": "eff-1", "attempt_id": "att-2"}),
+            None,
+            Some("att-2".into()),
+        )
+        .unwrap();
+    let events = store.load(&run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().waiting, None);
+    let journal = fs_journal(&dir.path().join("fs"));
+    let manifest = json!({
+        "engine": env!("CARGO_PKG_VERSION"),
+        "feature": "feat",
+        "recipe": "test",
+        "bundle_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    });
+    journal
+        .event_log()
+        .create_run_with_events(&run_id, &manifest, &events)
+        .unwrap();
+
+    super::sync_port_lifts(
+        &journal,
+        &run_id,
+        &events,
+        "eff-1",
+        &[],
+        OffsetDateTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert!(!journal
+        .coordination()
+        .is_lift_handled(&run_id, "lift-1")
+        .unwrap());
+}

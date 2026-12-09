@@ -684,3 +684,41 @@ fn a_projection_lag_keeps_the_pending_marker_until_cooldown_recovery_succeeds() 
     assert_eq!(journal.sync_pending_cooldowns().unwrap(), 1);
     assert_eq!(journal.coordination().pending_cooldown_runs().unwrap(), []);
 }
+
+#[test]
+fn lagged_cooldown_recovery_keeps_the_marker_when_the_suffix_is_unreadable_or_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open_fs_store(dir.path(), true);
+    let run_id = "recovering";
+    start_port_run(&mut store, run_id, "recovering");
+    let first = store.load(run_id).unwrap()[0].clone();
+    let until = OffsetDateTime::now_utc() + time::Duration::minutes(10);
+    let cooling = sonnet_cooling(until);
+    let payload = rate_limit_payload("sonnet", until);
+    append_rate_limit_failed(&mut store, run_id, &first, &payload, &cooling);
+    let failed = store.load(run_id).unwrap()[1].clone();
+    let journal = store.ports_journal().unwrap();
+    journal
+        .coordination()
+        .mark_cooldown_pending(run_id, 2)
+        .unwrap();
+    let ask = FencedAppendAsk {
+        run_id,
+        expected_head: Some((first.seq, &first.event_hash)),
+        event_type: EventType::EffectFailed,
+        payload: &payload,
+        causation_id: Some(&first.event_id),
+        attempt_id: Some("att-1"),
+        clear_at: None,
+        routes: &[],
+        cooling: &cooling,
+    };
+    let pending = || journal.coordination().pending_cooldown_runs().unwrap();
+
+    super::recover_lagged_cooldowns(journal, &ask, (1, "not-the-head".into()));
+    assert_eq!(pending(), [(run_id.into(), 2)]);
+    super::recover_lagged_cooldowns(journal, &ask, (2, failed.event_hash.clone()));
+    assert_eq!(pending(), [(run_id.into(), 2)]);
+    super::recover_lagged_cooldowns(journal, &ask, (1, first.event_hash.clone()));
+    assert_eq!(pending(), []);
+}

@@ -464,7 +464,7 @@ pub(super) struct Episode {
     pub(super) held: BTreeMap<String, HeldEnd>,
 }
 
-pub(super) enum CooldownSource<'a> {
+pub(in crate::engine) enum CooldownSource<'a> {
     Engine(&'a super::EngineStore),
     Sqlite(&'a brokkr_store::Store),
     Ports(&'a brokkr_store::ports::DynJournal),

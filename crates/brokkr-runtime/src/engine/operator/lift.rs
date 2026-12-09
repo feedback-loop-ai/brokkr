@@ -19,10 +19,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{fenced_append, EngineError, Head};
-use crate::engine::cooldown::lift::{
-    answer_recooled, current_round_ports, current_round_sqlite, grant_matches, site_key,
-};
-use crate::engine::cooldown::{sites, CooldownError};
+use crate::engine::cooldown::lift::{answer_recooled, current_round, grant_matches, site_key};
+use crate::engine::cooldown::{sites, CooldownError, CooldownSource};
 
 pub(super) struct LiftAccept<'a> {
     pub(super) run_id: &'a str,
@@ -180,8 +178,8 @@ fn uncovered_round(
     effect_id: &str,
     wait: &ProviderWait,
 ) -> Result<Option<u64>, EngineError> {
-    let round =
-        current_round_sqlite(store, run_id, events, effect_id, wait).map_err(lift_invariant);
+    let source = CooldownSource::Sqlite(store);
+    let round = current_round(source, run_id, events, effect_id, wait).map_err(lift_invariant);
     let rounds = round?;
     let covered = already_covered(store, existing, rounds, wait)?;
     Ok((!covered).then_some(rounds))
@@ -303,11 +301,15 @@ pub(super) fn plan_grants_in_journal(
     let (effect_id, waits) = read_waits(events, waiting_seq).map_err(lift_invariant)?;
     let mut rounds_by_site = BTreeMap::new();
     for wait in &waits {
-        let rounds = current_round_ports(journal, run_id, events, &effect_id, wait)
-            .map_err(lift_invariant)?;
+        let source = CooldownSource::Ports(journal);
+        let rounds =
+            current_round(source, run_id, events, &effect_id, wait).map_err(lift_invariant)?;
         rounds_by_site.insert(site_key(wait).to_string(), rounds);
     }
-    let grants = plan_port_grants_for(
+    // Bound first and refused on its own line, as `uncovered_round` does:
+    // the exact-coverage gate reads a multi-line call's `?` edge as its
+    // own region.
+    let planned = plan_port_grants_for(
         journal,
         run_id,
         events,
@@ -315,7 +317,8 @@ pub(super) fn plan_grants_in_journal(
         &effect_id,
         &waits,
         PortGrantBasis::Captured(&rounds_by_site),
-    )?;
+    );
+    let grants = planned?;
     let planned_sites: BTreeSet<String> = grants.iter().map(|g| g.site.clone()).collect();
     Ok(PlannedPortLift {
         scope: LiftScope {
@@ -377,7 +380,8 @@ fn plan_port_grants_for(
                 .get(site)
                 .expect("every wait site has a captured round"),
             PortGrantBasis::Accepted(lift) => {
-                let current = current_round_ports(journal, run_id, events, effect_id, wait)
+                let source = CooldownSource::Ports(journal);
+                let current = current_round(source, run_id, events, effect_id, wait)
                     .map_err(lift_invariant)?;
                 if !round_admitted_for_lift(journal, run_id, waiting_seq, site, current, lift)? {
                     return Ok(None);
@@ -567,7 +571,8 @@ pub(in crate::engine) fn sync_port_lifts(
             effect_id,
             waits,
             PortGrantBasis::Accepted(&lift),
-        )?;
+        );
+        let planned = planned?;
         if planned.is_empty() {
             journal
                 .coordination()

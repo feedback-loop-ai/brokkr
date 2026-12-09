@@ -179,6 +179,8 @@ impl Engine {
         };
         let run_id = self.run_id.clone();
         if let Some(journal) = self.store.ports_journal() {
+            // Refused on its own line: the exact-coverage gate reads a
+            // multi-line call's `?` edge as its own region.
             let outcome = super::ports::dispatch_command_in_journal(
                 journal,
                 &run_id,
@@ -186,8 +188,8 @@ impl Engine {
                 operator,
                 reason,
                 request.args,
-            )?;
-            return Ok(MemberRetryOutcome::Disposed(outcome));
+            );
+            return Ok(MemberRetryOutcome::Disposed(outcome?));
         }
         let sqlite = self
             .store

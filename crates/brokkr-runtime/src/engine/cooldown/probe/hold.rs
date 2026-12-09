@@ -11,7 +11,7 @@ use brokkr_store::{LiftGrant, ProbeHold, QueueRefusal, StoreError};
 use time::OffsetDateTime;
 
 use super::super::lift::current_round;
-use super::super::park_of;
+use super::super::{park_of, CooldownSource};
 use super::Probe;
 use crate::engine::Engine;
 
@@ -42,7 +42,8 @@ impl Engine {
         now: OffsetDateTime,
         deadline: OffsetDateTime,
     ) -> Option<Probe> {
-        let rounds = match current_round(&self.store, &self.run_id, events, effect_id, wait) {
+        let source = CooldownSource::Engine(&self.store);
+        let rounds = match current_round(source, &self.run_id, events, effect_id, wait) {
             Ok(rounds) => rounds,
             Err(error) => return Some(Probe::Parked(park_of(&error))),
         };

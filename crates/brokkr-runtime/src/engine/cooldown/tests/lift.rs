@@ -1771,3 +1771,27 @@ fn a_grant_for_an_ordinary_site_sharing_a_held_sites_route_still_refuses_held_wa
     r2.drive().unwrap();
     assert_panel_retried_once(dir.path());
 }
+
+/// A journal head that moved since the wait sampled it wakes the wait only
+/// for a new lift: with none standing, the wait sleeps out its remainder.
+#[test]
+fn a_moved_head_without_a_new_lift_keeps_the_wait_sleeping() {
+    own_engine!();
+    let known = super::super::lift::ActiveLifts::empty();
+    let mut fx = HeldLift::new(Probed::Answer, 60, false);
+    let (events, waits) = fx.events_and_waits();
+    let (clock, slept) = super::held_charge::sleeping(&fx.now, Duration::seconds(30), |_, _| {});
+    fx.engine.cooldown.clock = clock;
+    let high = fx.engine.store.high_water(&fx.engine.run_id).unwrap();
+    let mut watch = super::super::lift::SliceWatch {
+        events: &events,
+        effect_id: &fx.effect_id,
+        waits: &waits,
+        known: &known,
+        seen_lifts: super::super::lift::LiftWater::Unknown,
+        seen_high: Some(high - 1),
+    };
+    let woke = fx.engine.wait_in_slices(&mut watch, fx.until).unwrap();
+    assert_eq!(woke, super::super::wait::Slept::Ended);
+    assert_eq!(*slept.lock().unwrap(), 2);
+}

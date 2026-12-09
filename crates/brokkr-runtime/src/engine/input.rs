@@ -343,3 +343,6 @@ fn step_input(step: &SequenceStep, files: &ResultFiles<'_>) -> Value {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

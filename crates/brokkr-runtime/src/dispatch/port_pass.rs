@@ -235,17 +235,23 @@ fn latch_port_realm_drift(journal: &DynJournal, worker: &str) -> Result<(), Stor
             continue;
         };
         if let Some(finding) = crate::admission::port_realm_latch(&entry, &launch) {
-            match journal
+            let latched = journal
                 .coordination()
-                .queue_latch(entry.id, &finding, entry.seen(), by)
-            {
-                Ok(()) => {}
-                Err(err) if err.is_benign_latch_refusal() => {}
-                Err(err) => return Err(err),
-            }
+                .queue_latch(entry.id, &finding, entry.seen(), by);
+            latched_or_lost(latched)?;
         }
     }
     Ok(())
+}
+
+/// A latch the pass lost because its entry left the queue, was claimed or
+/// moved its pin since the pass listed it is no error: the next pass reads
+/// the entry afresh. Any other refusal fails the pass closed.
+pub(super) fn latched_or_lost(latched: Result<(), StoreError>) -> Result<(), StoreError> {
+    match latched {
+        Err(err) if !err.is_benign_latch_refusal() => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// Full backend-agnostic admission judge (decision 0131 R2): enforces waits,

@@ -617,12 +617,13 @@ fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
     );
 }
 
-struct HeadMovedOnce {
+/// An event log whose first append fails with `failure`.
+struct FailsOnce {
     inner: brokkr_store::ports::FsEventLog,
-    fired: std::sync::atomic::AtomicBool,
+    failure: std::sync::Mutex<Option<StoreError>>,
 }
 
-impl brokkr_store::ports::EventLog for HeadMovedOnce {
+impl brokkr_store::ports::EventLog for FailsOnce {
     fn create_run(&self, r: &str, m: &Value) -> Result<(), StoreError> {
         self.inner.create_run(r, m)
     }
@@ -640,11 +641,8 @@ impl brokkr_store::ports::EventLog for HeadMovedOnce {
         expected_head: (u64, &str),
         e: &[brokkr_core::envelope::EventEnvelope],
     ) -> Result<(), StoreError> {
-        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(StoreError::HeadMoved {
-                expected_seq: expected_head.0,
-                found_seq: expected_head.0 + 1,
-            });
+        if let Some(failure) = self.failure.lock().unwrap().take() {
+            return Err(failure);
         }
         self.inner.append_envelopes(r, expected_head, e)
     }
@@ -674,44 +672,60 @@ impl brokkr_store::ports::EventLog for HeadMovedOnce {
     }
 }
 
-#[test]
-fn port_release_in_journal_refuses_when_head_moves() {
+/// Release `Killed`'s restarted run through a fresh `fs:` journal whose
+/// first append fails with `failure`.
+fn released_through(failure: StoreError) -> Result<FencedCommandOutcome, EngineError> {
     use brokkr_store::ports::{
         DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
     };
-    use std::sync::atomic::AtomicBool;
 
-    let mut killed3 = Killed::new(false);
-    killed3.restarted();
-    let ev3 = killed3.engine.store.load(&killed3.engine.run_id).unwrap();
-    let run3 = killed3.engine.run_id.clone();
-    let fs_root3 = killed3.dirs[0].path().join("fs-rel-moved");
-    std::fs::create_dir_all(&fs_root3).unwrap();
-    let log3 = FsEventLog::open(fs_root3.join("runs")).unwrap();
-    log3.create_run_with_events(&run3, &ev3[0].payload["manifest"], &ev3)
+    let mut killed = Killed::new(false);
+    killed.restarted();
+    let events = killed.engine.store.load(&killed.engine.run_id).unwrap();
+    let run = killed.engine.run_id.clone();
+    let fs_root = killed.dirs[0].path().join("fs-rel-fails");
+    std::fs::create_dir_all(&fs_root).unwrap();
+    let log = FsEventLog::open(fs_root.join("runs")).unwrap();
+    log.create_run_with_events(&run, &events[0].payload["manifest"], &events)
         .unwrap();
-    let j3: DynJournal = Journal::new(
-        Box::new(HeadMovedOnce {
-            inner: log3,
-            fired: AtomicBool::new(false),
+    let journal: DynJournal = Journal::new(
+        Box::new(FailsOnce {
+            inner: log,
+            failure: std::sync::Mutex::new(Some(failure)),
         }),
-        Box::new(SqliteProjectionStore::open(fs_root3.join("index.db")).unwrap()),
-        Box::new(SqliteCoordinationStore::open(fs_root3.join("queue.db")).unwrap()),
+        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
+        Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
     );
-    let res_path3 = killed3.at.join("reservation.json");
-    let mut res_val3: Value = serde_json::from_slice(&std::fs::read(&res_path3).unwrap()).unwrap();
-    res_val3["journal"] = json!(fs_root3.to_string_lossy().as_ref());
-    std::fs::write(&res_path3, serde_json::to_vec(&res_val3).unwrap()).unwrap();
-    let moved = {
-        let _stood = Coordinated::at(&killed3.home());
-        crate::engine::operator::operator_command_in_journal(
-            &j3,
-            Some(&fs_root3),
-            &run3,
-            OperatorCommand::Release,
-            "operator",
-            REASON,
-        )
-    };
+    let reservation_path = killed.at.join("reservation.json");
+    let mut reservation: Value =
+        serde_json::from_slice(&std::fs::read(&reservation_path).unwrap()).unwrap();
+    reservation["journal"] = json!(fs_root.to_string_lossy().as_ref());
+    std::fs::write(&reservation_path, serde_json::to_vec(&reservation).unwrap()).unwrap();
+    let _stood = Coordinated::at(&killed.home());
+    crate::engine::operator::operator_command_in_journal(
+        &journal,
+        Some(&fs_root),
+        &run,
+        OperatorCommand::Release,
+        "operator",
+        REASON,
+    )
+}
+
+#[test]
+fn port_release_in_journal_refuses_when_head_moves() {
+    let moved = released_through(StoreError::HeadMoved {
+        expected_seq: 1,
+        found_seq: 2,
+    });
     assert_eq!(unreleased(moved), Unreleased::refused(Refused::Moved));
+}
+
+#[test]
+fn port_release_in_journal_surfaces_a_failed_append() {
+    let failed = released_through(StoreError::Io(std::io::Error::other("disk gone")));
+    assert!(
+        matches!(&failed, Err(EngineError::Store(StoreError::Io(err))) if err.to_string() == "disk gone"),
+        "{failed:?}"
+    );
 }
