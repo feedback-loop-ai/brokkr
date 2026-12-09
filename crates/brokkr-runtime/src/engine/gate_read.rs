@@ -773,7 +773,7 @@ pub(super) fn write_patch_summary(
         current_head,
         *changed_files_total,
     )?;
-    patch_file::write(path, &text)
+    patch_file::write(repo, path, &text)
 }
 
 fn render_patch_summary(

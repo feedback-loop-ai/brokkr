@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::GateReadPatchError;
 
-pub(super) fn write(path: &Path, text: &str) -> Result<(), GateReadPatchError> {
-    let (dir, name) = ensure_patch_dir(path)?;
+pub(super) fn write(repo_root: &Path, path: &Path, text: &str) -> Result<(), GateReadPatchError> {
+    let (dir, name) = ensure_patch_dir(repo_root, path)?;
     let result = publish(&dir, name, text, |file| file.write_all(text.as_bytes()));
     result.map_err(|source| GateReadPatchError::WriteFile {
         path: path.to_path_buf(),
@@ -24,7 +24,10 @@ pub(super) fn write(path: &Path, text: &str) -> Result<(), GateReadPatchError> {
     })
 }
 
-fn ensure_patch_dir(path: &Path) -> Result<(OwnedFd, &OsStr), GateReadPatchError> {
+fn ensure_patch_dir<'a>(
+    repo_root: &Path,
+    path: &'a Path,
+) -> Result<(OwnedFd, &'a OsStr), GateReadPatchError> {
     let parent = path.parent().expect("patch_summary_path always has parent");
     let file_name = path
         .file_name()
@@ -32,22 +35,36 @@ fn ensure_patch_dir(path: &Path) -> Result<(OwnedFd, &OsStr), GateReadPatchError
     let run_local = parent
         .parent()
         .expect("patch_summary_path always has run_local");
-    let run_local_name = run_local.file_name().expect("run_local has a name");
-    let gate_reads_name = parent.file_name().expect("gate-reads has a name");
-    let root_path = run_local.parent().expect("run_local has a parent");
-    // The directories above `run_local` are the host's, spelled by the
-    // operator, and may pass through a link (macOS's `/tmp` is one), so they
-    // are followed. `run_local` and `gate-reads` are the seat-writable
-    // components, and only they refuse a link.
-    let root = open_dir(
+    // Host-owned ancestors above the repository root (or above an external
+    // `run_local`) may pass through a symlink (e.g. macOS `/tmp -> /private/tmp`).
+    // Every component inside `repo_root` (including `.brokkr/state/gate-reads`
+    // in Folder layout) and `run_local`/`gate-reads` itself is seat-writable and
+    // must be walked with `O_NOFOLLOW` (#1091 ar8 T1).
+    let (anchor, rel_tail) = match parent.strip_prefix(repo_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => (repo_root, rel),
+        _ => {
+            let root = run_local.parent().expect("run_local has a parent");
+            (
+                root,
+                parent
+                    .strip_prefix(root)
+                    .expect("parent is under run_local.parent"),
+            )
+        }
+    };
+    let mut cur = open_dir(
         CWD,
-        Path::new(".").join(root_path).as_os_str(),
-        root_path,
+        Path::new(".").join(anchor).as_os_str(),
+        anchor,
         OFlags::empty(),
     )?;
-    let run_local_fd = ensure_child_dir(&root, run_local_name, run_local)?;
-    let gate_reads_fd = ensure_child_dir(&run_local_fd, gate_reads_name, parent)?;
-    Ok((gate_reads_fd, file_name))
+    let mut walked = anchor.to_path_buf();
+    for component in rel_tail.components() {
+        let name = component.as_os_str();
+        walked.push(name);
+        cur = ensure_child_dir(&cur, name, &walked)?;
+    }
+    Ok((cur, file_name))
 }
 
 fn ensure_child_dir(

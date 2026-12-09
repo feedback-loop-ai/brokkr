@@ -16,19 +16,48 @@ fn follows_a_symlinked_ancestor_and_refuses_a_symlinked_run_local() {
     symlink(&outside, &link).unwrap();
     for run_local in [link.join("state"), link.join("intermediate/state")] {
         fs::create_dir_all(run_local.parent().unwrap()).unwrap();
-        write(&patch_summary_path(&run_local, "effect"), "patch contents").unwrap();
+        write(
+            &link,
+            &patch_summary_path(&run_local, "effect"),
+            "patch contents",
+        )
+        .unwrap();
     }
     for landed in ["state", "intermediate/state"] {
         let patch = outside.join(landed).join("gate-reads/effect.patch");
         assert_eq!(fs::read_to_string(patch).unwrap(), "patch contents");
     }
 
+    // Inside a repository root, a symlinked worktree ancestor (`.brokkr` in
+    // Folder layout) is refused with ELOOP/ENOTDIR instead of redirecting out.
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let escape = temp.path().join("escape");
+    fs::create_dir(&escape).unwrap();
+    symlink(&escape, repo.join(".brokkr")).unwrap();
+    let folder_state = repo.join(".brokkr/state");
+    assert!(matches!(
+        write(
+            &repo,
+            &patch_summary_path(&folder_state, "effect"),
+            "patch contents",
+        ),
+        Err(GateReadPatchError::CreateDir { source, .. })
+            if matches!(source.raw_os_error(), Some(code)
+                if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error())
+    ));
+    assert_eq!(fs::read_dir(&escape).unwrap().count(), 0);
+
     let elsewhere = temp.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     let run_local = temp.path().join("run-local");
     symlink(&elsewhere, &run_local).unwrap();
     assert!(matches!(
-        write(&patch_summary_path(&run_local, "effect"), "patch contents"),
+        write(
+            &repo,
+            &patch_summary_path(&run_local, "effect"),
+            "patch contents",
+        ),
         Err(GateReadPatchError::CreateDir { source, .. })
             if matches!(source.raw_os_error(), Some(code)
                 if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error())
@@ -49,8 +78,9 @@ fn refuses_existing_patch_fifo_without_waiting_for_a_writer() {
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let root = temp.path().to_path_buf();
         let _retained = temp;
-        tx.send(write(&path, "patch contents")).unwrap();
+        tx.send(write(&root, &path, "patch contents")).unwrap();
     });
     let result = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(
@@ -65,7 +95,7 @@ fn refuses_existing_patch_fifo_without_waiting_for_a_writer() {
 fn partial_patch_write_leaves_final_name_free_for_retry() {
     let temp = canonical_tempdir();
     let path = patch_summary_path(temp.path(), "effect");
-    let (dir, name) = ensure_patch_dir(&path).unwrap();
+    let (dir, name) = ensure_patch_dir(temp.path(), &path).unwrap();
     let err = publish(&dir, name, "complete patch", |file| {
         assert_eq!(
             path.symlink_metadata().unwrap_err().kind(),
@@ -78,7 +108,7 @@ fn partial_patch_write_leaves_final_name_free_for_retry() {
     assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0);
 
-    write(&path, "complete patch").unwrap();
+    write(temp.path(), &path, "complete patch").unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "complete patch");
 }
 
@@ -86,9 +116,9 @@ fn partial_patch_write_leaves_final_name_free_for_retry() {
 fn retry_reuses_identical_patch_and_refuses_other_contents() {
     let temp = canonical_tempdir();
     let path = patch_summary_path(temp.path(), "effect");
-    write(&path, "complete patch").unwrap();
-    write(&path, "complete patch").unwrap();
-    let err = write(&path, "other contents").unwrap_err();
+    write(temp.path(), &path, "complete patch").unwrap();
+    write(temp.path(), &path, "complete patch").unwrap();
+    let err = write(temp.path(), &path, "other contents").unwrap_err();
     assert!(matches!(err,
         GateReadPatchError::WriteFile { source, .. }
             if source.kind() == io::ErrorKind::AlreadyExists
@@ -111,13 +141,13 @@ fn patch_publisher_reports_filesystem_refusals() {
     };
     let path = patch_summary_path(&temp.path().join(&unnameable), "effect");
     expected_error(
-        write(&path, "patch contents").unwrap_err(),
+        write(temp.path(), &path, "patch contents").unwrap_err(),
         Errno::NAMETOOLONG,
     );
 
     let path = patch_summary_path(temp.path(), &unnameable);
     expected_error(
-        write(&path, "patch contents").unwrap_err(),
+        write(temp.path(), &path, "patch contents").unwrap_err(),
         Errno::NAMETOOLONG,
     );
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0);
