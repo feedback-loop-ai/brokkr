@@ -7,6 +7,14 @@ use std::time::Duration;
 use super::*;
 use crate::engine::gate_read::{patch_summary_path, tests::canonical_tempdir};
 
+/// A directory refused because a link stands where a component was walked.
+fn refused_as_a_link(result: Result<(), GateReadPatchError>) -> bool {
+    matches!(result,
+        Err(GateReadPatchError::CreateDir { source, .. })
+            if matches!(source.raw_os_error(), Some(code)
+                if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error()))
+}
+
 #[test]
 fn follows_a_symlinked_ancestor_and_refuses_a_symlinked_run_local() {
     let temp = canonical_tempdir();
@@ -36,33 +44,51 @@ fn follows_a_symlinked_ancestor_and_refuses_a_symlinked_run_local() {
     fs::create_dir(&escape).unwrap();
     symlink(&escape, repo.join(".brokkr")).unwrap();
     let folder_state = repo.join(".brokkr/state");
-    assert!(matches!(
-        write(
-            &repo,
-            &patch_summary_path(&folder_state, "effect"),
-            "patch contents",
-        ),
-        Err(GateReadPatchError::CreateDir { source, .. })
-            if matches!(source.raw_os_error(), Some(code)
-                if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error())
-    ));
+    assert!(refused_as_a_link(write(
+        &repo,
+        &patch_summary_path(&folder_state, "effect"),
+        "patch contents",
+    )));
     assert_eq!(fs::read_dir(&escape).unwrap().count(), 0);
 
     let elsewhere = temp.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     let run_local = temp.path().join("run-local");
     symlink(&elsewhere, &run_local).unwrap();
-    assert!(matches!(
-        write(
-            &repo,
-            &patch_summary_path(&run_local, "effect"),
-            "patch contents",
-        ),
-        Err(GateReadPatchError::CreateDir { source, .. })
-            if matches!(source.raw_os_error(), Some(code)
-                if code == Errno::LOOP.raw_os_error() || code == Errno::NOTDIR.raw_os_error())
-    ));
+    assert!(refused_as_a_link(write(
+        &repo,
+        &patch_summary_path(&run_local, "effect"),
+        "patch contents",
+    )));
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn a_repo_root_spelled_another_way_still_walks_the_worktree_without_links() {
+    let temp = canonical_tempdir();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    let alias = temp.path().join("alias");
+    symlink(&repo, &alias).unwrap();
+    let escape = temp.path().join("escape");
+    fs::create_dir(&escape).unwrap();
+    let folder_state = repo.join(".brokkr/state");
+    let path = patch_summary_path(&folder_state, "effect");
+    let spellings = [repo.join("sub/.."), alias];
+
+    // The state root is canonical while `--repo` is not: the walk still
+    // starts at the repository, so a seat's `.brokkr` link is refused.
+    symlink(&escape, repo.join(".brokkr")).unwrap();
+    for spelling in &spellings {
+        assert!(refused_as_a_link(write(spelling, &path, "patch contents")));
+    }
+    assert_eq!(fs::read_dir(&escape).unwrap().count(), 0);
+
+    fs::remove_file(repo.join(".brokkr")).unwrap();
+    for spelling in &spellings {
+        write(spelling, &path, "patch contents").unwrap();
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "patch contents");
 }
 
 #[test]

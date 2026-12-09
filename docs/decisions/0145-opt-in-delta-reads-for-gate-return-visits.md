@@ -57,7 +57,11 @@ invariants:
   `<run_local>/gate-reads/<effect_id>.patch` for the first request and
   `<run_local>/gate-reads/<effect_id>-<request_seq>.patch` for a deduplicated
   retry. Both names rebuild from the request journal. Dispatch opens every
-  directory component without following symlinks, writes and syncs a unique
+  directory component inside the repository root, or below an external
+  `run_local`'s parent, without following symlinks; the host-owned ancestors
+  above that anchor (such as macOS `/tmp`) are followed. Whether the patch
+  lies inside the repository is decided by directory identity, not by how
+  the root is spelled. Dispatch then writes and syncs a unique
   staging file, and atomically renames it without replacing the destination.
   It only reuses a regular single-link file with matching bytes. Dispatch
   and resume check the planned HEAD and clean worktree against the armed

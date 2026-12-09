@@ -4,11 +4,11 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    fstat, mkdirat, openat, renameat_with, unlinkat, AtFlags, FileType, Mode, OFlags, RenameFlags,
-    CWD,
+    fstat, mkdirat, openat, renameat_with, stat, unlinkat, AtFlags, FileType, Mode, OFlags,
+    RenameFlags, Stat, CWD,
 };
 use rustix::io::Errno;
 use uuid::Uuid;
@@ -32,39 +32,72 @@ fn ensure_patch_dir<'a>(
     let file_name = path
         .file_name()
         .expect("patch_summary_path always has file name");
-    let run_local = parent
-        .parent()
-        .expect("patch_summary_path always has run_local");
-    // Host-owned ancestors above the repository root (or above an external
-    // `run_local`) may pass through a symlink (e.g. macOS `/tmp -> /private/tmp`).
-    // Every component inside `repo_root` (including `.brokkr/state/gate-reads`
-    // in Folder layout) and `run_local`/`gate-reads` itself is seat-writable and
-    // must be walked with `O_NOFOLLOW` (#1091 ar8 T1).
-    let (anchor, rel_tail) = match parent.strip_prefix(repo_root) {
-        Ok(rel) if !rel.as_os_str().is_empty() => (repo_root, rel),
-        _ => {
-            let root = run_local.parent().expect("run_local has a parent");
-            (
-                root,
-                parent
-                    .strip_prefix(root)
-                    .expect("parent is under run_local.parent"),
-            )
-        }
-    };
-    let mut cur = open_dir(
-        CWD,
-        Path::new(".").join(anchor).as_os_str(),
-        anchor,
-        OFlags::empty(),
-    )?;
-    let mut walked = anchor.to_path_buf();
+    let (mut cur, mut walked, rel_tail) = open_anchor(repo_root, parent)?;
     for component in rel_tail.components() {
         let name = component.as_os_str();
         walked.push(name);
         cur = ensure_child_dir(&cur, name, &walked)?;
     }
     Ok((cur, file_name))
+}
+
+/// Open the directory the walk to `parent` starts from, with the path it is
+/// displayed as and the components still to walk below it.
+///
+/// Host-owned ancestors above the repository root (or above an external
+/// `run_local`) may pass through a symlink (e.g. macOS `/tmp -> /private/tmp`),
+/// so the anchor itself is opened following links. Every component inside
+/// `repo_root` (including `.brokkr/state/gate-reads` in Folder layout) and
+/// `run_local`/`gate-reads` itself is seat-writable and is walked with
+/// `O_NOFOLLOW` (#1088, decision 0145 ruling 8). Whether `parent` lies inside
+/// the repository is decided by directory identity, never by spelling: the
+/// operator's `--repo` text and the canonical state root may name the same
+/// directory differently (`sub/..`, `/tmp` against `/private/tmp`).
+fn open_anchor<'p>(
+    repo_root: &Path,
+    parent: &'p Path,
+) -> Result<(OwnedFd, PathBuf, &'p Path), GateReadPatchError> {
+    let repo = open_dir(
+        CWD,
+        from_cwd(repo_root).as_os_str(),
+        repo_root,
+        OFlags::empty(),
+    )?;
+    let repo_id = in_dir(repo_root, fstat(&repo))?;
+    if let Some(spelling) = repo_spelling_in(parent, &repo_id) {
+        let tail = parent
+            .strip_prefix(spelling)
+            .expect("an ancestor prefixes parent");
+        return Ok((repo, spelling.to_path_buf(), tail));
+    }
+    let run_local = parent
+        .parent()
+        .expect("patch_summary_path always has run_local");
+    let root = run_local.parent().expect("run_local has a parent");
+    let anchor = open_dir(CWD, from_cwd(root).as_os_str(), root, OFlags::empty())?;
+    let tail = parent
+        .strip_prefix(root)
+        .expect("parent is under run_local.parent");
+    Ok((anchor, root.to_path_buf(), tail))
+}
+
+/// The shortest proper ancestor of `parent` naming the directory `repo`
+/// identifies. Shortest first, so the match is found among host-owned
+/// ancestors before any seat-writable component below the repository is
+/// resolved.
+fn repo_spelling_in<'p>(parent: &'p Path, repo: &Stat) -> Option<&'p Path> {
+    let mut ancestors: Vec<&Path> = parent.ancestors().skip(1).collect();
+    ancestors.reverse();
+    ancestors.into_iter().find(|ancestor| {
+        stat(from_cwd(ancestor))
+            .is_ok_and(|found| (found.st_dev, found.st_ino) == (repo.st_dev, repo.st_ino))
+    })
+}
+
+/// `path` as opened from the working directory: an absolute path as itself,
+/// a relative one (the empty path included) under `.`.
+fn from_cwd(path: &Path) -> PathBuf {
+    Path::new(".").join(path)
 }
 
 fn ensure_child_dir(
@@ -86,13 +119,20 @@ fn open_dir(
     display: &Path,
     nofollow: OFlags,
 ) -> Result<OwnedFd, GateReadPatchError> {
-    openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | nofollow | OFlags::CLOEXEC,
-        Mode::empty(),
+    in_dir(
+        display,
+        openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | nofollow | OFlags::CLOEXEC,
+            Mode::empty(),
+        ),
     )
-    .map_err(|err| dir_error(display, err))
+}
+
+/// A directory call's result, its error carried as a [`GateReadPatchError::CreateDir`].
+fn in_dir<T>(display: &Path, result: Result<T, Errno>) -> Result<T, GateReadPatchError> {
+    result.map_err(|err| dir_error(display, err))
 }
 
 fn dir_error(path: &Path, source: Errno) -> GateReadPatchError {
