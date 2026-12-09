@@ -173,7 +173,8 @@ pub enum PatchObservation {
     Complete,
     /// Generated patch exceeded the 256 KiB cap (`delta_bytes_gt`).
     ExceedsMaxBytes,
-    /// Diff contained binary or `-diff` non-text files (`delta_incomplete`).
+    /// Diff contained binary or `-diff` non-text files, or a gitlink on
+    /// either side (`delta_incomplete`).
     IncompleteBinary,
 }
 
@@ -192,8 +193,9 @@ pub enum GitDiffObservation {
         current_head: String,
         worktree_dirty: bool,
     },
-    /// Current HEAD was read, and the worktree has uncommitted tracked,
-    /// non-excluded untracked, `assume-unchanged`, or `skip-worktree` state
+    /// Current HEAD was read, and the worktree has uncommitted tracked state,
+    /// an untracked path no tracked ignore rule hides, or `assume-unchanged`
+    /// or `skip-worktree` state
     /// (decision 0109 rulings 9 and 10).
     WorktreeDirty { current_head: String },
     /// `prior_head` is an ancestor of `current_head` on a clean worktree with
