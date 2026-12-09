@@ -888,12 +888,17 @@ when a seat's capability plan holds `web-search` and admits `search_web`,
 the driver appends `search_web` to the gate's list (both unboxed and
 boxed), with the same `deny_unless_prior_grant` answer and no `--settings`
 rule; any other tool name a plan tries to admit is refused before anything
-is written to the engine's HOME. Each native tool call that runs (or fails
-after the gate admitted it) is journaled as a seat-turn row, and each
-`search_web` call under a granted `web-search` holding is recorded with its
-tool, capability, dialect and call id; its search query and tool arguments
-are not journaled, by the seat record's rule, and MCP calls through
-`call_mcp_tool` are not observed by this reader. Native `web-fetch` cannot be switched on,
+is written to the engine's HOME. A native tool call is journaled as a seat-turn row only once its step reads a
+terminal state (`DONE`, or `ERROR` after the gate admitted it; a call left at
+`ACTIVE`, as `l2-14-kill-group` records, yields no row, and an unadmitted
+`ERROR` yields none), and a `search_web` call is stamped with its tool,
+capability, dialect and call id only under a held `web-search` capability (an
+unheld call, as `web25-01-off-search` records, is refused and yields no
+checkpoint). For a tool step the reader reads `step_type`, `state`,
+`tool_name` (strict string), `conversation_id` and `step_index`, and does not
+read `tool_info`; its search query and tool arguments are not journaled, by
+the seat record's rule, and MCP calls through `call_mcp_tool` are not
+observed by this reader. Native `web-fetch` cannot be switched on,
 because Antigravity CLI 1.5.14 and 1.5.25 give the model no URL-fetching
 tool in print mode (and any unlisted tool call is denied by name). A model
 that holds both search and a shell may still fetch a URL with the shell,
@@ -1969,7 +1974,7 @@ and what such a driver then does is its own.
 | `qoder` (example, not shipped in `adapters/`) | `web-fetch` → `WebFetch`, `web-search` → `WebSearch`; ON is `unsupported`, OFF is the driver's default | The driver always passes `--tools Read Edit Write Glob Grep Bash`, and the record shows that `--tools` with names restricts the built-ins to those names. That the list leaves both web tools out is init's tool list, not a refused live call. Ambient MCP isolation is measured for the cold and replacement shapes without hands ([below](#measured-mcp-isolation)); a boxed shape is not. |
 | `opencode` (example) | `web-fetch` and `web-search` unavailable at level 1 | The engine sets `webfetch` to false and omits the Exa enable switch. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md) |
 | `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The driver launches with `--no-mcp` and the fixed `read,bash,edit,write` tool list. |
-| `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). Each `search_web` call is journaled with its tool, capability, dialect and call id; its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
+| `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). A `search_web` call is stamped with its tool, capability, dialect and call id only once its step reads a terminal state under a held `web-search` capability (an unheld call is refused and yields no checkpoint, and a call left at `ACTIVE` yields no row); `tool_info` is not read, its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
 
 Every "unmeasured" above is the controller's to measure, and
 `brokkr doctor` prints each beside the realm it matters to.
