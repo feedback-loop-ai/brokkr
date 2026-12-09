@@ -3,6 +3,9 @@
 //! retained referenced artifacts, and referenced Git objects/anchors from that
 //! exact snapshot without modifying any live source.
 
+mod seal;
+pub(super) use seal::publish_seal_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -12,13 +15,15 @@ use brokkr_core::canonical::{sha256_bytes, ZERO_HASH};
 use brokkr_core::keep_refs::cited_shas;
 use brokkr_store::backup::{backup as snapshot_journal, parent_of, BackupOptions};
 use brokkr_store::Store;
+use zeroize::Zeroizing;
 
 use super::bundle::{
-    cited_artifact_digests, prepare_empty_dir, private_tempdir_in, publish_noclobber,
-    read_bounded_regular, read_journal_inventory, sync_directory, validate_run_id,
-    write_synced_file, ArtifactEntry, BundleBoundary, BundleError, BundleExclusion, BundleHead,
-    BundleManifest, FileEntry, GitBundleEntry, GitRefEntry, ManifestEntry, ReferenceKind,
-    RetentionScope, UnavailableReason, UnavailableReference, VerificationNotice, ARTIFACTS_DIR,
+    cited_artifact_digests, open_regular_file_with_stat, prepare_empty_dir, private_tempdir_in,
+    publish_noclobber, publish_noclobber_dir_at, read_bounded_into, read_bounded_regular,
+    read_journal_inventory, sync_dir_file, sync_directory, validate_run_id, write_synced_file,
+    ArtifactEntry, BundleBoundary, BundleError, BundleExclusion, BundleHead, BundleManifest,
+    FileEntry, GitBundleEntry, GitRefEntry, ManifestEntry, ManifestVerificationNotice,
+    ReferenceKind, RetentionScope, UnavailableReason, UnavailableReference, ARTIFACTS_DIR,
     ARTIFACT_DIGESTS_DIR, BUNDLE_MANIFEST_FILE, BUNDLE_STAGE_PREFIX, GIT_BUNDLE_FILE,
     GIT_BUNDLE_MAX_BYTES, GIT_DIR, INVENTORY_FILE, MANIFESTS_DIR, MANIFEST_MAX_BYTES,
     RECOVERY_BUNDLE_FORMAT, SNAPSHOT_FILE,
@@ -26,6 +31,9 @@ use super::bundle::{
 use super::git::{
     detect_repo_object_format, git_cmd, git_cmd_os, pin_boundary_anchor, resolve_git_common_dir,
     resolve_git_common_objects_dir, PinnedAnchor,
+};
+use super::signature::{
+    BundleSignature, SignatureError, SigningKey, SigningKeyGuard, BUNDLE_SIGNATURE_FILE,
 };
 
 /// Parameters for creating a versioned recovery bundle.
@@ -37,23 +45,50 @@ pub(crate) struct BundleOptions<'a> {
     pub(crate) artifacts_root: Option<&'a Path>,
     pub(crate) repo: Option<&'a Path>,
     pub(crate) max_artifact_bytes: u64,
+    pub(crate) sign_key: Option<&'a Path>,
+}
+
+/// Take a full recovery bundle into `options.to`, publishing `bundle.json` last,
+/// and returning the optional detached signature when `--sign-key` was provided.
+pub(crate) fn take_bundle_signed(
+    store: &Store,
+    options: BundleOptions<'_>,
+) -> Result<(BundleManifest, Option<BundleSignature>), BundleError> {
+    take_bundle_signed_with(store, options, &mut |_, _| Ok(()))
 }
 
 /// Take a full recovery bundle into `options.to`, publishing `bundle.json` last.
+#[cfg(test)]
 pub(crate) fn take_bundle(
     store: &Store,
     options: BundleOptions<'_>,
 ) -> Result<BundleManifest, BundleError> {
-    take_bundle_with(store, options, &mut publish_noclobber)
+    Ok(take_bundle_signed(store, options)?.0)
 }
 
-/// [`take_bundle`] with an injectable publish function so interruption tests
-/// can stop before `bundle.json` lands (decision 0071 ruling 2 & ruling 9).
+/// [`take_bundle`] with a pre-publish hook run before each noclobber link so
+/// interruption tests can inject failures before `bundle.json` lands
+/// (decision 0071 ruling 2 & ruling 9).
+#[cfg(test)]
 pub(crate) fn take_bundle_with(
     store: &Store,
     options: BundleOptions<'_>,
-    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    before_publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<BundleManifest, BundleError> {
+    Ok(take_bundle_signed_with(store, options, before_publish)?.0)
+}
+
+/// [`take_bundle_signed`] with a pre-publish hook run before each noclobber
+/// link (a no-op in production) so interruption tests can inject failures
+/// before `bundle.json` lands (decision 0071 ruling 2 & ruling 9).
+pub(crate) fn take_bundle_signed_with(
+    store: &Store,
+    options: BundleOptions<'_>,
+    before_publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(BundleManifest, Option<BundleSignature>), BundleError> {
+    // Validate and load the signing key upfront so bad/world-readable keys fail
+    // closed without creating or touching the backup destination directory.
+    let signer = options.sign_key.map(SigningKey::load).transpose()?;
     prepare_empty_dir(options.to)?;
     let stage = private_tempdir_in(options.to, BUNDLE_STAGE_PREFIX)?;
     let stage_journal = stage.path().join("journal");
@@ -79,6 +114,7 @@ pub(crate) fn take_bundle_with(
         options.max_artifact_bytes,
         &citations.artifacts,
         stage.path(),
+        signer.as_ref().map(SigningKey::guard),
         &mut unavailable,
     )?;
     let git = collect_git(
@@ -115,10 +151,16 @@ pub(crate) fn take_bundle_with(
         },
         unavailable_references: unavailable,
         excluded: declared_exclusions(options.artifacts_root.is_some(), options.repo.is_some()),
-        verification: VerificationNotice::integrity_only(),
+        verification: ManifestVerificationNotice::integrity_only(),
     };
-    publish_bundle(stage.path(), options.to, &manifest, publish)?;
-    Ok(manifest)
+    let signature = publish_bundle_signed(
+        stage.path(),
+        options.to,
+        &manifest,
+        signer.as_ref(),
+        before_publish,
+    )?;
+    Ok((manifest, signature))
 }
 
 struct Citations {
@@ -220,6 +262,7 @@ fn collect_artifacts(
     max_artifact_bytes: u64,
     cited: &BTreeMap<String, BTreeSet<String>>,
     stage: &Path,
+    sign_key_guard: Option<&SigningKeyGuard>,
     unavailable: &mut Vec<UnavailableReference>,
 ) -> Result<Vec<ArtifactEntry>, BundleError> {
     let Some(root) = artifacts_root else {
@@ -238,7 +281,7 @@ fn collect_artifacts(
     let mut entries = Vec::new();
     for (sha, runs) in cited {
         let src = digests_dir.join(sha);
-        match read_artifact_candidate(&src, sha, max_artifact_bytes)? {
+        match read_artifact_candidate(&src, sha, max_artifact_bytes, sign_key_guard)? {
             ArtifactCandidate::Captured(bytes) => {
                 std::fs::create_dir_all(&out_dir)?;
                 write_synced_file(&out_dir.join(sha), &bytes)?;
@@ -258,18 +301,45 @@ fn collect_artifacts(
 }
 
 enum ArtifactCandidate {
-    Captured(Vec<u8>),
+    Captured(Zeroizing<Vec<u8>>),
     Unavailable(UnavailableReason),
+}
+
+/// Read candidate artifact bytes into a [`Zeroizing`] buffer after checking
+/// `(dev, ino)` against `--sign-key`, so any separate-inode copy of signing key
+/// material is wiped on drop if the subsequent digest guard refuses it.
+pub(super) fn read_artifact_bytes(
+    src: &Path,
+    max_bytes: u64,
+    sign_key_guard: Option<&SigningKeyGuard>,
+) -> Result<Zeroizing<Vec<u8>>, BundleError> {
+    let (file, stat) = open_regular_file_with_stat(src)?;
+    if sign_key_guard.is_some_and(|guard| guard.matches_identity(stat.identity)) {
+        return Err(SignatureError::SigningKeyInBundlePayload {
+            path: src.to_path_buf(),
+        }
+        .into());
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    read_bounded_into(src, file, max_bytes, &mut bytes)?;
+    Ok(bytes)
 }
 
 fn read_artifact_candidate(
     src: &Path,
     expected_sha: &str,
     max_bytes: u64,
+    sign_key_guard: Option<&SigningKeyGuard>,
 ) -> Result<ArtifactCandidate, BundleError> {
-    match read_bounded_regular(src, max_bytes) {
+    match read_artifact_bytes(src, max_bytes, sign_key_guard) {
         Ok(bytes) => {
             let found = sha256_bytes(&bytes);
+            if sign_key_guard.is_some_and(|guard| guard.matches_digest(&found)) {
+                return Err(SignatureError::SigningKeyInBundlePayload {
+                    path: src.to_path_buf(),
+                }
+                .into());
+            }
             if found != expected_sha {
                 return Err(BundleError::CorruptSourceArtifact {
                     sha256: expected_sha.to_owned(),
@@ -284,6 +354,7 @@ fn read_artifact_candidate(
         Err(BundleError::FileTooLarge { .. }) => Ok(ArtifactCandidate::Unavailable(
             UnavailableReason::ExceedsRetentionScope,
         )),
+        Err(err @ BundleError::Signature(_)) => Err(err),
         Err(err) => Err(BundleError::CorruptSourceArtifact {
             sha256: expected_sha.to_owned(),
             detail: err.to_string(),
@@ -579,14 +650,12 @@ fn declared_exclusions(artifacts_included: bool, git_included: bool) -> Vec<Bund
     excluded
 }
 
-/// Serialize `bundle.json` (enforcing its size bound first), publish all
-/// payload files into `to`, and publish `bundle.json` LAST.
-pub(super) fn publish_bundle(
+fn stage_seal_files(
     stage: &Path,
     to: &Path,
     manifest: &BundleManifest,
-    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(), BundleError> {
+    signer: Option<&SigningKey>,
+) -> Result<(PathBuf, Option<BundleSignature>, Option<PathBuf>), BundleError> {
     let manifest_bytes = serde_json::to_vec_pretty(manifest)?;
     if manifest_bytes.len() as u64 > MANIFEST_MAX_BYTES {
         return Err(BundleError::FileTooLarge {
@@ -596,6 +665,33 @@ pub(super) fn publish_bundle(
     }
     let staged_manifest = stage.join(format!("{BUNDLE_MANIFEST_FILE}.tmp"));
     write_synced_file(&staged_manifest, &manifest_bytes)?;
+    let (signature, staged_sig) = match signer {
+        Some(key) => {
+            let sig = key.sign_manifest(&manifest_bytes);
+            let sig_bytes = sig.to_canonical_bytes()?;
+            // `BundleSignature` has fixed schema/algorithm/hex/base64 lengths (~340 bytes),
+            // well within `SIGNATURE_SIDECAR_MAX_BYTES` (bound by
+            // `signed_sidecar_fits_within_sidecar_byte_bound`).
+            let path = stage.join(format!("{BUNDLE_SIGNATURE_FILE}.tmp"));
+            write_synced_file(&path, &sig_bytes)?;
+            (Some(sig), Some(path))
+        }
+        None => (None, None),
+    };
+    Ok((staged_manifest, signature, staged_sig))
+}
+
+/// Serialize `bundle.json` (enforcing its size bound first), optionally stage
+/// `bundle.json.sig`, publish all payload files into `to`, and publish
+/// `bundle.json` LAST.
+pub(super) fn publish_bundle_signed(
+    stage: &Path,
+    to: &Path,
+    manifest: &BundleManifest,
+    signer: Option<&SigningKey>,
+    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Option<BundleSignature>, BundleError> {
+    let (staged_manifest, signature, staged_sig) = stage_seal_files(stage, to, manifest, signer)?;
     let manifest_paths: Vec<&str> = manifest
         .manifests
         .iter()
@@ -619,17 +715,24 @@ pub(super) fn publish_bundle(
     let (inv_src, inv_dst) = (stage_journal.join(INVENTORY_FILE), to.join(INVENTORY_FILE));
     publish_one(&inv_src, &inv_dst, to, publish)?;
     sync_directory(to)?;
-    let manifest_dst = to.join(BUNDLE_MANIFEST_FILE);
-    publish_one(&staged_manifest, &manifest_dst, to, publish)?;
-    sync_directory(to)?;
-    Ok(())
+    publish_seal_files(
+        &staged_manifest,
+        staged_sig.as_deref(),
+        to,
+        &mut |src_dir, src_name, src_path, dir_fd, name| {
+            publish(src_path, &to.join(name))?;
+            publish_noclobber_dir_at(src_dir, src_name, dir_fd, name)
+        },
+        &mut sync_dir_file,
+    )?;
+    Ok(signature)
 }
 
 fn publish_subdir_entries(
     stage: &Path,
     to: &Path,
     rel_paths: &[&str],
-    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    before_publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), BundleError> {
     let mut dirs_to_sync = BTreeSet::new();
     for rel in rel_paths {
@@ -638,7 +741,7 @@ fn publish_subdir_entries(
         let parent = parent_of(&dst);
         std::fs::create_dir_all(parent)?;
         dirs_to_sync.insert(parent.to_path_buf());
-        publish_one(&src, &dst, to, publish)?;
+        publish_one(&src, &dst, to, before_publish)?;
     }
     for dir in dirs_to_sync {
         sync_directory(&dir)?;
@@ -646,17 +749,21 @@ fn publish_subdir_entries(
     Ok(())
 }
 
+fn map_publish_err(err: std::io::Error, to_root: &Path) -> BundleError {
+    if err.kind() == std::io::ErrorKind::AlreadyExists {
+        BundleError::DestinationNotEmpty(to_root.to_path_buf())
+    } else {
+        BundleError::Io(err)
+    }
+}
+
 fn publish_one(
     src: &Path,
     dst: &Path,
     to_root: &Path,
-    publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    before_publish: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), BundleError> {
-    publish(src, dst).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::AlreadyExists {
-            BundleError::DestinationNotEmpty(to_root.to_path_buf())
-        } else {
-            BundleError::Io(err)
-        }
-    })
+    before_publish(src, dst)
+        .and_then(|()| publish_noclobber(src, dst))
+        .map_err(|err| map_publish_err(err, to_root))
 }

@@ -741,3 +741,342 @@ fn cli_restore_and_restore_drill_refuse_interrupted_bundle_without_legacy_fallba
     );
     assert_eq!(drill_stderr, expected_err);
 }
+
+fn encode_pem_block(label: &str, der: &[u8]) -> String {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN {label}-----\n{b64}\n-----END {label}-----\n")
+}
+
+fn ed25519_pem_pair(seed: [u8; 32]) -> (String, String, String, Vec<u8>) {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use sha2::{Digest, Sha256};
+
+    const PKCS8_V1_PREFIX: [u8; 16] = [
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    const SPKI_PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    let kp = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let pub_raw = kp.public_key().as_ref();
+    let mut pkcs8 = PKCS8_V1_PREFIX.to_vec();
+    pkcs8.extend_from_slice(&seed);
+    let mut spki = SPKI_PREFIX.to_vec();
+    spki.extend_from_slice(pub_raw);
+    let key_id = format!("{:x}", Sha256::digest(pub_raw));
+    (
+        encode_pem_block("PRIVATE KEY", &pkcs8),
+        encode_pem_block("PUBLIC KEY", &spki),
+        key_id,
+        pkcs8,
+    )
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn assert_no_secret_in_tree(root: &Path, needles: &[Vec<u8>]) {
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            assert_no_secret_in_tree(&path, needles);
+        } else if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            for needle in needles {
+                assert!(
+                    !contains_subslice(&bytes, needle),
+                    "private key material leaked into {}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+fn foldable_run_journal(dir: &Path) {
+    let mut store = Store::open(&dir.join("forge.db")).unwrap();
+    import_fixture_run(&mut store, "conclude-already-done-hand-built");
+}
+
+fn write_signing_fixtures(
+    dir: &Path,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    String,
+    [u8; 32],
+    Vec<u8>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let seed_a: [u8; 32] = *b"brokkr-1606-test-signing-seed-01";
+    let seed_b: [u8; 32] = *b"brokkr-1606-test-signing-seed-02";
+    let (priv_a_pem, pub_a_pem, key_id_a, pkcs8_a) = ed25519_pem_pair(seed_a);
+    let (_, pub_b_pem, _, _) = ed25519_pem_pair(seed_b);
+
+    let key_a = dir.join("signing-a.pem");
+    std::fs::write(&key_a, &priv_a_pem).unwrap();
+    std::fs::set_permissions(&key_a, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let open_key = dir.join("signing-open.pem");
+    std::fs::write(&open_key, &priv_a_pem).unwrap();
+    std::fs::set_permissions(&open_key, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let keyring = dir.join("keyring.pem");
+    std::fs::write(
+        &keyring,
+        format!("# rotation keyring\n{pub_b_pem}\n{pub_a_pem}"),
+    )
+    .unwrap();
+    (key_a, open_key, keyring, key_id_a, seed_a, pkcs8_a)
+}
+
+fn run_signed_backup(dir: &Path, key: &Path, to: &Path, db: &Path) -> (String, String, bool) {
+    brokkr(
+        dir,
+        &[
+            "journal",
+            "backup",
+            "--sign-key",
+            key.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    )
+}
+
+fn assert_signed_cli_unverified_status(dir: &Path, bundle_str: &str, verified_total_bytes: u64) {
+    let expected = "integrity-only (unverified signature present)";
+    let (vu_out, vu_err, vu_ok) = brokkr(dir, &["journal", "verify-backup", "--from", bundle_str]);
+    assert!(vu_ok, "{vu_err}");
+    let vu_doc: Value = serde_json::from_str(&vu_out).unwrap();
+    assert_eq!(vu_doc["authenticity_status"], expected);
+    assert_eq!(vu_doc["verification"]["kind"], "integrity-only");
+    assert_eq!(vu_doc["verification"]["authenticated_provenance"], false);
+
+    let (du_out, du_err, du_ok) = brokkr(dir, &["journal", "restore-drill", "--from", bundle_str]);
+    assert!(du_ok, "{du_err}");
+    let du_doc: Value = serde_json::from_str(&du_out).unwrap();
+    assert_eq!(du_doc["authenticity_status"], expected);
+    assert_eq!(du_doc["total_bundle_bytes"], verified_total_bytes);
+}
+
+#[test]
+fn signed_recovery_bundle_cli_round_trip_and_secret_hygiene() {
+    use base64::Engine as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    foldable_run_journal(dir.path());
+    let db = dir.path().join("forge.db");
+    let (key_a, _, keyring, key_id_a, seed_a, pkcs8_a) = write_signing_fixtures(dir.path());
+    let signed_dir = dir.path().join("signed-bundle");
+    let (backup_out, backup_err, backup_ok) =
+        run_signed_backup(dir.path(), &key_a, &signed_dir, &db);
+    assert!(backup_ok, "{backup_err}");
+    assert!(signed_dir.join("bundle.json").is_file());
+    assert!(signed_dir.join("bundle.json.sig").is_file());
+    assert!(
+        backup_err.contains(&format!("signed ed25519 key {key_id_a}")),
+        "{backup_err}"
+    );
+
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(signed_dir.join("bundle.json.sig")).unwrap())
+            .unwrap();
+    assert_eq!(sidecar["schema"], "brokkr.recovery-bundle-signature.v1");
+    assert_eq!(sidecar["algorithm"], "ed25519");
+    assert_eq!(sidecar["key_id"], key_id_a);
+
+    let seed_hex: String = seed_a.iter().map(|b| format!("{b:02x}")).collect();
+    let b64 = &base64::engine::general_purpose::STANDARD;
+    let needles = vec![
+        seed_a.to_vec(),
+        seed_hex.into_bytes(),
+        b64.encode(seed_a).into_bytes(),
+        b64.encode(&pkcs8_a).into_bytes(),
+    ];
+    for needle in &needles {
+        assert!(!contains_subslice(backup_out.as_bytes(), needle));
+        assert!(!contains_subslice(backup_err.as_bytes(), needle));
+        assert!(!contains_subslice(&std::fs::read(&db).unwrap(), needle));
+    }
+    assert_no_secret_in_tree(&signed_dir, &needles);
+
+    let expected_auth = format!("verified (ed25519 key {key_id_a})");
+    let (s_str, k_str) = (signed_dir.to_str().unwrap(), keyring.to_str().unwrap());
+    let (v_out, v_err, v_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "verify-backup",
+            "--from",
+            s_str,
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(v_ok, "{v_err}");
+    let v_doc: Value = serde_json::from_str(&v_out).unwrap();
+    assert_eq!(v_doc["format"], "brokkr.recovery-bundle.v1");
+    assert_eq!(v_doc["runs"], 1);
+    assert_eq!(v_doc["events"], 8);
+    assert_eq!(v_doc["manifests_verified"], 1);
+    assert_eq!(v_doc["artifacts_verified"], 0);
+    assert_eq!(v_doc["git_refs_verified"], 0);
+    assert_eq!(v_doc["authenticity_status"], expected_auth);
+    assert_eq!(v_doc["verification"]["kind"], "verified-ed25519");
+    assert_eq!(v_doc["verification"]["authenticated_provenance"], true);
+
+    let (d_out, d_err, d_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "restore-drill",
+            "--from",
+            s_str,
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(d_ok, "{d_err}");
+    let d_doc: Value = serde_json::from_str(&d_out).unwrap();
+    assert_eq!(d_doc["authenticity_status"], expected_auth);
+    assert!(
+        d_err.contains(&format!("authenticity: {expected_auth}")),
+        "{d_err}"
+    );
+    assert_signed_cli_unverified_status(
+        dir.path(),
+        s_str,
+        d_doc["total_bundle_bytes"].as_u64().unwrap(),
+    );
+
+    let restored_db = dir.path().join("restored-signed.db");
+    let (r_out, r_err, r_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "restore",
+            "--from",
+            s_str,
+            "--to",
+            restored_db.to_str().unwrap(),
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(r_ok, "{r_err}");
+    let r_doc: Value = serde_json::from_str(&r_out).unwrap();
+    assert_eq!(r_doc["authenticity_status"], expected_auth);
+    assert!(restored_db.is_file());
+}
+
+#[test]
+fn signed_recovery_bundle_cli_refuses_open_key_unsigned_and_tampering() {
+    let dir = tempfile::tempdir().unwrap();
+    foldable_run_journal(dir.path());
+    let db = dir.path().join("forge.db");
+    let (key_a, open_key, keyring, _, _, _) = write_signing_fixtures(dir.path());
+    let k_str = keyring.to_str().unwrap();
+
+    let refused_dir = dir.path().join("refused-bundle");
+    let (_, open_stderr, open_ok) = run_signed_backup(dir.path(), &open_key, &refused_dir, &db);
+    assert!(!open_ok, "0644 private key must be refused");
+    assert!(open_stderr.contains("permissions 0644"), "{open_stderr}");
+    assert!(open_stderr.contains("chmod 600"), "{open_stderr}");
+    assert!(!refused_dir.exists());
+
+    let unsigned_dir = dir.path().join("unsigned-bundle");
+    let u_str = unsigned_dir.to_str().unwrap();
+    let (_, u_err, u_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "backup",
+            "--bundle",
+            "--to",
+            u_str,
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert!(u_ok, "{u_err}");
+    assert!(!unsigned_dir.join("bundle.json.sig").exists());
+    let (ud_out, ud_err, ud_ok) =
+        brokkr(dir.path(), &["journal", "restore-drill", "--from", u_str]);
+    assert!(ud_ok, "{ud_err}");
+    let ud_doc: Value = serde_json::from_str(&ud_out).unwrap();
+    assert_eq!(ud_doc["authenticity_status"], "integrity-only (unsigned)");
+    assert_eq!(ud_doc["verification"]["authenticated_provenance"], false);
+    assert!(
+        ud_err.contains("authenticity: integrity-only (unsigned)"),
+        "{ud_err}"
+    );
+
+    let (_, uv_err, uv_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "verify-backup",
+            "--from",
+            u_str,
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(!uv_ok, "unsigned bundle must fail closed with --verify-key");
+    assert!(uv_err.contains("has no bundle.json.sig"), "{uv_err}");
+
+    let signed_dir = dir.path().join("signed-bundle");
+    let (_, sb_err, sb_ok) = run_signed_backup(dir.path(), &key_a, &signed_dir, &db);
+    assert!(sb_ok, "{sb_err}");
+    let mut manifest_bytes = std::fs::read(signed_dir.join("bundle.json")).unwrap();
+    manifest_bytes[0] ^= 0x01;
+    std::fs::write(signed_dir.join("bundle.json"), manifest_bytes).unwrap();
+    let bad_restore_db = dir.path().join("must-stay-absent.db");
+    let (_, tr_err, tr_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "restore",
+            "--from",
+            signed_dir.to_str().unwrap(),
+            "--to",
+            bad_restore_db.to_str().unwrap(),
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(!tr_ok, "tampered bundle.json must fail closed");
+    assert!(tr_err.contains("manifest_sha256"), "{tr_err}");
+    assert!(!bad_restore_db.exists());
+
+    // Single-byte whitespace mutation on `bundle.json.sig` must also fail closed.
+    let ws_dir = dir.path().join("signed-ws-tamper");
+    let (_, wsb_err, wsb_ok) = run_signed_backup(dir.path(), &key_a, &ws_dir, &db);
+    assert!(wsb_ok, "{wsb_err}");
+    let sig_text = std::fs::read_to_string(ws_dir.join("bundle.json.sig")).unwrap();
+    std::fs::write(
+        ws_dir.join("bundle.json.sig"),
+        sig_text.replacen(' ', "\t", 1),
+    )
+    .unwrap();
+    let (_, wsv_err, wsv_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "verify-backup",
+            "--from",
+            ws_dir.to_str().unwrap(),
+            "--verify-key",
+            k_str,
+        ],
+    );
+    assert!(!wsv_ok, "space-to-tab bundle.json.sig must fail closed");
+    assert!(wsv_err.contains("canonical"), "{wsv_err}");
+}

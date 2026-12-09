@@ -365,15 +365,50 @@ and `skipped` inventory with exact byte counts. Unmanaged files, unrelated
 directories, symlinks, and incomplete backups are always skipped rather than
 removed.
 
-**Integrity verification vs. authenticated provenance.** Checksums, SQLite
-`PRAGMA integrity_check`, hash-chained events, pinned manifests, retained
-artifact digests, and bundled Git objects prove *internal consistency* (no
-accidental corruption, truncation, or interrupted write). They do **not**
-provide cryptographically authenticated provenance against an adversary who can
-rewrite the bundle and its inventory together. Both `bundle.json` and the
-`brokkr journal restore-drill` report state this explicitly
-(`verification.kind = "integrity-only"`,
+**Integrity verification vs. authenticated provenance.**
+Checksums, SQLite `PRAGMA integrity_check`, hash-chained events, pinned
+manifests, retained artifact digests, and bundled Git objects prove *internal
+consistency* (no accidental corruption, truncation, or interrupted write). By
+default, unsigned recovery bundles remain integrity-only
+(`authenticity_status = "integrity-only (unsigned)"`,
+`verification.kind = "integrity-only"`,
 `verification.authenticated_provenance = false`).
+
+To authenticate provenance completely offline against an adversary who can
+rewrite backup storage, sign recovery bundles with a detached Ed25519 signature
+sidecar (`bundle.json.sig`, schema `brokkr.recovery-bundle-signature.v1`) and
+verify them against a single public key or multi-key PEM keyring:
+
+```sh
+# Take a signed recovery bundle (`--sign-key` implies `--bundle` and requires mode 0600):
+brokkr journal backup --to /tmp/brokkr-backup --sign-key /path/to/backup-signing.pem
+
+# Verify a recovery bundle offline without restoring to any destination:
+brokkr journal verify-backup --from /tmp/brokkr-backup --verify-key /path/to/backup-keyring.pem
+
+# Run an authenticated offline restore drill (reports `verified (ed25519 key <key_id>)`):
+brokkr journal restore-drill --from /tmp/brokkr-backup --verify-key /path/to/backup-keyring.pem
+
+# Restore only after offline signature and member verification both pass:
+brokkr journal restore --from /tmp/brokkr-backup --to /tmp/restored.db --verify-key /path/to/backup-keyring.pem
+```
+
+`--sign-key` accepts an unencrypted Ed25519 PKCS#8 v1/v2 PEM or DER key (such
+as `openssl genpkey -algorithm ED25519`) or a raw 32-byte seed, refuses
+symlinks, non-regular files, and any group/world permissions
+(`mode & 0o077 != 0`), wraps key-file read buffers, decoded PEM/seed buffers,
+and candidate artifact read buffers in `zeroize::Zeroizing` for drop-time
+zeroization (without claiming zeroization of `ring::Ed25519KeyPair` internals or
+`Vec`/`String` reallocation copies), refuses to collect any retained artifact
+that shares the signing key's `(dev, ino)` identity or whose SHA-256 matches the
+`--sign-key` file bytes, decoded PKCS#8 DER bytes, or decoded 32-byte seed
+(exact-file and decoded-seed copies; it does not scan arbitrary surrounding
+documents for embedded key substrings), and never copies key bytes into the
+bundle, journal, stdout, or stderr. `--verify-key` accepts a raw 32-byte public
+key, raw 44-byte SPKI DER, or a PEM file with one or more `PUBLIC KEY` blocks
+for key rotation, rejecting non-canonical (`y >= 2^255 - 19`), off-curve, and
+all 8 small-order Ed25519 torsion points at load time. Unsigned bundles remain
+100% byte-identical and fail closed when `--verify-key` is supplied.
 
 ## Storage backends, split copies and PostgreSQL
 

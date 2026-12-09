@@ -6,13 +6,13 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use brokkr_core::canonical::{is_sha256_hex, sha256_bytes};
 use brokkr_store::backup::{stream_copy_and_hash, INVENTORY_MAX_BYTES};
 use brokkr_store::ports::sync_dir;
-use rustix::fs::{openat, Mode, OFlags, CWD};
+use rustix::fs::{linkat, openat, statat, unlinkat, AtFlags, Mode, OFlags, Stat, CWD};
 use tempfile::{Builder, TempDir};
 
 use super::{
@@ -129,20 +129,61 @@ fn open_at_mapped(
     }
 }
 
-fn ensure_regular_fd(fd: OwnedFd, full: &Path) -> Result<File, BundleError> {
+/// Unix mode bits and `(dev, ino)` file identity read via `fstat` from an
+/// already-opened regular file descriptor.
+pub(crate) struct RegularFileStat {
+    pub(crate) mode: u32,
+    pub(crate) identity: (u64, u64),
+}
+
+fn ensure_regular_fd_with_stat(
+    fd: OwnedFd,
+    full: &Path,
+) -> Result<(File, RegularFileStat), BundleError> {
     let file = File::from(fd);
-    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return Err(BundleError::NotRegularFile(full.to_path_buf()));
-    }
-    Ok(file)
+    let meta = file
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .ok_or_else(|| BundleError::NotRegularFile(full.to_path_buf()))?;
+    let stat = RegularFileStat {
+        mode: meta.permissions().mode() & 0o7777,
+        identity: (meta.dev(), meta.ino()),
+    };
+    Ok((file, stat))
+}
+
+fn ensure_regular_fd(fd: OwnedFd, full: &Path) -> Result<File, BundleError> {
+    Ok(ensure_regular_fd_with_stat(fd, full)?.0)
+}
+
+/// Open `name` inside `dir_fd` read-only without blocking on FIFOs or
+/// following symlinks, verifying the opened descriptor is a regular file and
+/// returning its Unix permission mode bits and `(dev, ino)` identity from the
+/// opened descriptor.
+pub(crate) fn open_regular_file_at_with_stat(
+    dir_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    full: &Path,
+) -> Result<(File, RegularFileStat), BundleError> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = open_at_mapped(dir_fd, name, full, flags)?;
+    ensure_regular_fd_with_stat(fd, full)
+}
+
+/// Open a path read-only without blocking on FIFOs or following symlinks,
+/// verifying the opened descriptor is a regular file and returning its Unix
+/// permission mode bits and `(dev, ino)` identity from the opened descriptor.
+pub(crate) fn open_regular_file_with_stat(
+    path: &Path,
+) -> Result<(File, RegularFileStat), BundleError> {
+    open_regular_file_at_with_stat(CWD, path.as_os_str(), path)
 }
 
 /// Open a path read-only without blocking on FIFOs or following symlinks,
 /// verifying the opened descriptor is a regular file.
 pub(crate) fn open_regular_file(path: &Path) -> Result<File, BundleError> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let fd = open_at_mapped(CWD, path.as_os_str(), path, flags)?;
-    ensure_regular_fd(fd, path)
+    Ok(open_regular_file_with_stat(path)?.0)
 }
 
 /// Open a relative path under `root`, refusing symbolic links on EVERY
@@ -170,15 +211,32 @@ pub(crate) fn open_regular_under(root: &Path, rel: &str) -> Result<(PathBuf, Fil
     Ok((cur.clone(), ensure_regular_fd(fd, &cur)?))
 }
 
-fn read_bounded_handle(path: &Path, file: File, bound: u64) -> Result<Vec<u8>, BundleError> {
-    let mut bytes = Vec::new();
-    file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
+/// Read at most `bound` bytes from `file` into `bytes`, failing closed with
+/// [`BundleError::FileTooLarge`] when more bytes exist.
+pub(crate) fn read_bounded_into(
+    path: &Path,
+    file: File,
+    bound: u64,
+    bytes: &mut Vec<u8>,
+) -> Result<(), BundleError> {
+    file.take(bound.saturating_add(1)).read_to_end(bytes)?;
     if bytes.len() as u64 > bound {
         return Err(BundleError::FileTooLarge {
             path: path.to_path_buf(),
             bound,
         });
     }
+    Ok(())
+}
+
+/// Read at most `bound` bytes from an already-opened regular file handle.
+pub(crate) fn read_bounded_handle(
+    path: &Path,
+    file: File,
+    bound: u64,
+) -> Result<Vec<u8>, BundleError> {
+    let mut bytes = Vec::new();
+    read_bounded_into(path, file, bound, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -189,32 +247,36 @@ pub(crate) fn read_bounded_regular(path: &Path, bound: u64) -> Result<Vec<u8>, B
     read_bounded_handle(path, file, bound)
 }
 
-/// Read and validate `bundle.json` from `dir`, refusing symlinks, returning
-/// both the parsed manifest and its exact on-disk byte length.
-pub(crate) fn read_bundle_manifest_with_len(
-    dir: &Path,
-) -> Result<(BundleManifest, u64), BundleError> {
+/// Read exact raw bytes of `bundle.json` from `dir`, refusing symlinks,
+/// non-regular files, and manifests exceeding [`MANIFEST_MAX_BYTES`].
+pub(crate) fn read_bundle_manifest_bytes(dir: &Path) -> Result<Vec<u8>, BundleError> {
     let path = dir.join(BUNDLE_MANIFEST_FILE);
-    let bytes = match read_bounded_regular(&path, MANIFEST_MAX_BYTES) {
-        Ok(bytes) => bytes,
+    match read_bounded_regular(&path, MANIFEST_MAX_BYTES) {
+        Ok(bytes) => Ok(bytes),
         Err(BundleError::MissingBundleEntry(_)) => {
-            return Err(BundleError::MissingBundleManifest(dir.to_path_buf()));
+            Err(BundleError::MissingBundleManifest(dir.to_path_buf()))
         }
-        Err(err) => return Err(err),
-    };
-    let manifest: BundleManifest = serde_json::from_slice(&bytes)
+        Err(err) => Err(err),
+    }
+}
+
+/// Parse and validate `bundle.json` from already-read exact bytes.
+pub(crate) fn parse_bundle_manifest(bytes: &[u8]) -> Result<BundleManifest, BundleError> {
+    let manifest: BundleManifest = serde_json::from_slice(bytes)
         .map_err(|source| BundleError::InvalidBundleManifest { source })?;
     if manifest.format != RECOVERY_BUNDLE_FORMAT {
         return Err(BundleError::UnknownBundleFormat {
             found: manifest.format,
         });
     }
-    Ok((manifest, bytes.len() as u64))
+    Ok(manifest)
 }
 
 /// Read and validate `bundle.json` from `dir`, refusing symlinks.
+#[cfg(test)]
 pub(crate) fn read_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleError> {
-    Ok(read_bundle_manifest_with_len(dir)?.0)
+    let bytes = read_bundle_manifest_bytes(dir)?;
+    parse_bundle_manifest(&bytes)
 }
 
 /// Parse already-read bytes of decision 0100's `inventory.json`.
@@ -357,12 +419,110 @@ pub(crate) fn write_synced_file(target: &Path, payload: &[u8]) -> Result<(), Bun
 
 /// Atomically publish `staged` at `destination` without overwriting an existing entry.
 pub(crate) fn publish_noclobber(staged: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(staged, destination)?;
-    std::fs::remove_file(staged).ok();
+    publish_noclobber_at(staged, CWD, destination.as_os_str())
+}
+
+/// Atomically publish `staged` as `name` inside the pinned directory descriptor
+/// `dir_fd` without overwriting an existing entry.
+pub(crate) fn publish_noclobber_at(
+    staged: &Path,
+    dir_fd: BorrowedFd<'_>,
+    name: &OsStr,
+) -> std::io::Result<()> {
+    publish_noclobber_dir_at(CWD, staged.as_os_str(), dir_fd, name)
+}
+
+/// Atomically publish `src_name` from the pinned source directory descriptor
+/// `src_dir` as `dst_name` inside the pinned destination directory descriptor
+/// `dst_dir` without overwriting an existing entry or re-resolving parent paths.
+pub(crate) fn publish_noclobber_dir_at(
+    src_dir: BorrowedFd<'_>,
+    src_name: &OsStr,
+    dst_dir: BorrowedFd<'_>,
+    dst_name: &OsStr,
+) -> std::io::Result<()> {
+    linkat(src_dir, src_name, dst_dir, dst_name, AtFlags::empty()).map_err(std::io::Error::from)?;
+    unlinkat(src_dir, src_name, AtFlags::empty()).ok();
     Ok(())
 }
 
-/// Sync a directory through `brokkr-store`'s single directory-sync helper.
+/// Open `dir` as a pinned directory handle without following a trailing
+/// symbolic link (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
+pub(crate) fn open_dir_no_follow(dir: &Path) -> Result<File, BundleError> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = openat(CWD, dir.as_os_str(), flags, Mode::empty())
+        .map_err(|err| BundleError::Io(std::io::Error::from(err)))?;
+    Ok(File::from(fd))
+}
+
+#[cfg(target_os = "linux")]
+fn stat_identity(stat: &Stat) -> (u64, u64) {
+    (stat.st_dev, stat.st_ino)
+}
+
+#[cfg(target_os = "macos")]
+fn stat_identity(stat: &Stat) -> (u64, u64) {
+    (stat.st_dev as u64, stat.st_ino)
+}
+
+/// Outcome of an inode-guarded `unlinkat` on a pinned directory descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnlinkOutcome {
+    /// Entry was already absent (`ENOENT`); the parent directory still requires
+    /// a sync so an unsynced concurrent unlink cannot revert on power loss.
+    AlreadyAbsent,
+    /// Entry's `(st_dev, st_ino)` belonged to a different file and was spared;
+    /// the parent directory still requires a sync so crash recovery cannot
+    /// resurrect an earlier synced orphan entry.
+    Replaced,
+    /// Entry matched and `unlinkat` succeeded.
+    Unlinked,
+}
+
+/// Unlink `name` directly under the pinned directory descriptor `dir_fd` only
+/// when its `(st_dev, st_ino)` still matches `expected`, pairing
+/// `statat(..., AT_SYMLINK_NOFOLLOW)` with `unlinkat` and propagating any
+/// non-`ENOENT` `statat` or `unlinkat` error.
+///
+/// POSIX and Linux have no atomic `unlink_by_inode` syscall, so this narrows
+/// the race window to a same-directory replacement between `statat` and
+/// `unlinkat` while eliminating parent-path re-resolution and directory-rename
+/// races across publication and rollback. Callers hold an open file descriptor
+/// to the published inode across seal and rollback so POSIX cannot reuse its
+/// `(st_dev, st_ino)` before rollback finishes.
+pub(crate) fn unlink_if_same_at(
+    dir_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    expected: (u64, u64),
+) -> Result<UnlinkOutcome, std::io::Error> {
+    let now = match statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(UnlinkOutcome::AlreadyAbsent),
+        Err(err) => return Err(std::io::Error::from(err)),
+    };
+    if stat_identity(&now) != expected {
+        return Ok(UnlinkOutcome::Replaced);
+    }
+    unlinkat(dir_fd, name, AtFlags::empty()).map_err(std::io::Error::from)?;
+    Ok(UnlinkOutcome::Unlinked)
+}
+
+/// Sync an already-opened directory handle via [`File::sync_all`] (`F_FULLFSYNC`
+/// on macOS, `fsync` on Linux) so published or unlinked entries survive power
+/// loss. macOS may answer `EINVAL` for directory sync; on Linux `EINVAL` is
+/// never suppressed.
+pub(crate) fn sync_dir_file(dir: &File) -> std::io::Result<()> {
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Sync a directory by path through `brokkr-store`'s path-based directory-sync
+/// helper (sibling of [`sync_dir_file`], which syncs an already-opened handle
+/// under the same macOS `EINVAL` rule).
 pub(crate) fn sync_directory(dir: &Path) -> Result<(), BundleError> {
     Ok(sync_dir(dir)?)
 }

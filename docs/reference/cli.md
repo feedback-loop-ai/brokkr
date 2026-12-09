@@ -34,6 +34,7 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr journal restore`](#brokkr-journal-restore): Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
 - [`brokkr journal prune`](#brokkr-journal-prune): Evaluate configurable retention over a directory of Brokkr backups, reporting a dry-run inventory with `--dry-run` or deleting eligible backup directories otherwise
 - [`brokkr journal restore-drill`](#brokkr-journal-restore-drill): Run a repeatable offline restore drill into an isolated directory, verifying runs, manifests, retained artifacts, and bundled Git objects/anchors, and reporting duration, size, and recovery point
+- [`brokkr journal verify-backup`](#brokkr-journal-verify-backup): Verify a recovery bundle (or journal-only backup) offline without writing to any restore destination, optionally checking `bundle.json.sig`
 - [`brokkr journal reindex`](#brokkr-journal-reindex): Rebuild read-model projections from the event log (`index.db` from a filesystem `runs` directory, or PostgreSQL projections via `--store`)
 - [`brokkr journal migrate`](#brokkr-journal-migrate): Migrate all runs from monolithic SQLite (`forge.db`) or local split `fs:<dir>` into a split layout or PostgreSQL (`postgres://<user>@<host>/<db>`), verifying canonical NDJSON and projection parity without modifying the source
 - [`brokkr journal anchor`](#brokkr-journal-anchor): Anchor a run's journal head in refs/forge/&lt;run&gt; (tamper evidence), or verify the existing anchor with --check
@@ -510,6 +511,7 @@ Usage: brokkr journal backup [OPTIONS] --to <TO>
 | `--artifacts-root <ARTIFACTS_ROOT>` |  |  | Artifact root (or run-local directory containing `artifacts/sha256/`) from which retained referenced artifacts are captured (implies `--bundle`) |
 | `--repo <REPO>` |  |  | Git repository from which cited Git objects and `refs/forge/*` anchors are bundled read-only without copying working trees or `.git/config` (implies `--bundle`) |
 | `--max-artifact-bytes <MAX_ARTIFACT_BYTES>` |  |  | Maximum bytes per retained artifact included in a recovery bundle (default 8388608; larger references are recorded as unavailable) |
+| `--sign-key <SIGN_KEY>` |  |  | Ed25519 private key file (PKCS8 PEM/DER or raw 32-byte seed, mode 0600) used to write a detached `bundle.json.sig` signature (implies `--bundle`) |
 
 ## brokkr journal restore
 
@@ -526,6 +528,7 @@ Usage: brokkr journal restore [OPTIONS] --from <FROM> --to <TO>
 | `--manifests-to <MANIFESTS_TO>` |  |  | Optional absent or empty directory to restore pinned run manifests from a recovery bundle |
 | `--artifacts-to <ARTIFACTS_TO>` |  |  | Optional absent or empty directory to restore retained artifacts from a recovery bundle (laid out under `<dir>/artifacts/sha256/<hex>`) |
 | `--repo-to <REPO_TO>` |  |  | Optional absent or empty directory to restore bundled Git objects and `refs/forge/*` refs into a new bare repository |
+| `--verify-key <VERIFY_KEY>` |  |  | Ed25519 public key or multi-key PEM keyring file used to verify the detached `bundle.json.sig` signature offline before restoring |
 
 ## brokkr journal prune
 
@@ -555,6 +558,20 @@ Usage: brokkr journal restore-drill [OPTIONS] --from <FROM>
 | --- | --- | --- | --- |
 | `--from <FROM>` |  |  | The backup or recovery bundle directory to drill offline |
 | `--work-dir <WORK_DIR>` |  |  | Optional absent or empty directory to keep the restored drill outputs; when omitted, a temporary directory is created and removed on exit |
+| `--verify-key <VERIFY_KEY>` |  |  | Ed25519 public key or multi-key PEM keyring file used to verify the detached `bundle.json.sig` signature offline before accepting the drill |
+
+## brokkr journal verify-backup
+
+Verify a recovery bundle (or journal-only backup) offline without writing to any restore destination, optionally checking `bundle.json.sig`
+
+```text
+Usage: brokkr journal verify-backup [OPTIONS] --from <FROM>
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--from <FROM>` |  |  | The backup or recovery bundle directory to verify offline |
+| `--verify-key <VERIFY_KEY>` |  |  | Optional Ed25519 public key or multi-key PEM keyring file used to authenticate the detached `bundle.json.sig` signature offline |
 
 ## brokkr journal reindex
 

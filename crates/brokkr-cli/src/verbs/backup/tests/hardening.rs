@@ -93,6 +93,7 @@ fn expect_repo_case_collision(bundle: &Path, to_path: &Path, repo_to: &Path) -> 
             manifests_to: None,
             artifacts_to: None,
             repo_to: Some(repo_to),
+            verify_key: None,
         },
         &mut || {},
         &mut |_| true,
@@ -331,6 +332,7 @@ fn collection_and_restore_reject_non_monotonic_and_corrupt_ancestor_anchor_chain
             artifacts_root: None,
             repo: Some(&repo),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap_err();
@@ -369,6 +371,7 @@ fn collection_and_restore_reject_non_monotonic_and_corrupt_ancestor_anchor_chain
         manifests_to: None,
         artifacts_to: None,
         repo_to: Some(&dir.path().join("good-chain-repo.git")),
+        verify_key: None,
     })
     .unwrap();
     assert_eq!(ok_restore.git_refs_restored, 1);
@@ -486,6 +489,7 @@ fn restore_and_retention_refuse_duplicate_artifact_and_manifest_entries() {
         manifests_to: None,
         artifacts_to: Some(&out_art),
         repo_to: None,
+        verify_key: None,
     })
     .unwrap_err();
     assert!(
@@ -580,6 +584,7 @@ fn legacy_drill_reads_inventory_once_from_exact_staged_copy() {
     let report = run_restore_drill_with(
         &work,
         Some(&drill_out),
+        None,
         &mut || {
             fs::copy(b1.join(INVENTORY_FILE), work.join(INVENTORY_FILE)).unwrap();
             fs::copy(b1.join(SNAPSHOT_FILE), work.join(SNAPSHOT_FILE)).unwrap();
@@ -611,6 +616,7 @@ fn restore_stages_git_bundle_before_publish_and_rolls_back_on_concurrent_sidecar
             manifests_to: None,
             artifacts_to: None,
             repo_to: Some(&repo_ok),
+            verify_key: None,
         },
         &mut || {
             fs::remove_file(src.join("git/objects.bundle")).unwrap();
@@ -631,6 +637,7 @@ fn restore_stages_git_bundle_before_publish_and_rolls_back_on_concurrent_sidecar
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         },
         &mut || {
             fs::write(&wal_pre, b"concurrent-wal").unwrap();
@@ -1021,8 +1028,9 @@ fn assert_all_staging_modes_0700_0600() {
             artifacts_root: None,
             repo: None,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
-        &mut |staged, dest| {
+        &mut |staged, _dest| {
             if let Some(parent) = staged.parent() {
                 if parent != collect_out {
                     let mut cur = parent;
@@ -1035,7 +1043,7 @@ fn assert_all_staging_modes_0700_0600() {
                     }
                 }
             }
-            super::super::bundle::publish_noclobber(staged, dest)
+            Ok(())
         },
     )
     .unwrap();
@@ -1092,6 +1100,7 @@ fn assert_restore_and_retention_staging_modes(root: &Path, bundle: &Path) {
             manifests_to: None,
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         },
         &mut || {},
         &mut probe_case_insensitive,
@@ -1235,6 +1244,7 @@ fn bundle_drill_reads_bundle_manifest_once_and_never_mismatches_runs() {
     let report1 = run_restore_drill_with(
         &work1,
         Some(&drill1),
+        None,
         &mut || {
             fs::remove_dir_all(&work1).unwrap();
             copy_tree(&b1, &work1);
@@ -1259,7 +1269,7 @@ fn bundle_drill_reads_bundle_manifest_once_and_never_mismatches_runs() {
     let work2 = dir.path().join("work-remove-after");
     copy_tree(&b0, &work2);
     let drill2 = dir.path().join("drill-2");
-    let report2 = run_restore_drill_with(&work2, Some(&drill2), &mut || {}, &mut || {
+    let report2 = run_restore_drill_with(&work2, Some(&drill2), None, &mut || {}, &mut || {
         fs::remove_file(work2.join(BUNDLE_MANIFEST_FILE)).unwrap();
     })
     .unwrap();
@@ -1271,7 +1281,7 @@ fn bundle_drill_reads_bundle_manifest_once_and_never_mismatches_runs() {
     let work3 = dir.path().join("work-swap-db-after");
     copy_tree(&b0, &work3);
     let drill3 = dir.path().join("drill-3");
-    let err = run_restore_drill_with(&work3, Some(&drill3), &mut || {}, &mut || {
+    let err = run_restore_drill_with(&work3, Some(&drill3), None, &mut || {}, &mut || {
         fs::copy(b1.join(SNAPSHOT_FILE), work3.join(SNAPSHOT_FILE)).unwrap();
     })
     .unwrap_err();
@@ -1319,6 +1329,7 @@ fn restore_refuses_case_colliding_outputs_before_publishing_journal() {
             artifacts_root: None,
             repo: Some(&repo),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap();
@@ -1336,6 +1347,7 @@ fn restore_refuses_case_colliding_outputs_before_publishing_journal() {
             manifests_to: Some(&manifests_to),
             artifacts_to: None,
             repo_to: None,
+            verify_key: None,
         },
         &mut || {},
         &mut |dir_probed| {
@@ -1396,19 +1408,21 @@ fn assert_case_collision_repo_and_sensitive_retry(
     assert!(!repo_to.exists());
 
     // 3. Retry on a case-sensitive FS succeeds cleanly on the exact same --to path.
-    let (report, _, _) = restore_bundle_with_seams(
+    let report = restore_bundle_with_seams(
         BundleRestoreOptions {
             from: bundle,
             to: to_path,
             manifests_to: Some(manifests_to),
             artifacts_to: None,
             repo_to: Some(&repo_to),
+            verify_key: None,
         },
         &mut || {},
         &mut |_| false,
         &mut |_| {},
     )
-    .unwrap();
+    .unwrap()
+    .report;
     assert!(to_path.is_file());
     assert_eq!(report.manifests_restored, 2);
     assert_eq!(report.git_refs_restored, 2);
@@ -1456,6 +1470,7 @@ fn consecutive_same_seq_reanchors_pass_backup_restore_and_prune_pinning_tip_near
         manifests_to: None,
         artifacts_to: None,
         repo_to: Some(&repo_to),
+        verify_key: None,
     })
     .unwrap();
     assert_eq!(restored.git_refs_restored, 1);
@@ -1533,6 +1548,7 @@ fn assert_reanchor_prune_and_reversed_refusal(
             artifacts_root: None,
             repo: Some(repo),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap_err();
@@ -1606,6 +1622,7 @@ fn find_case_collision_catches_exact_and_ref_prefix_conflicts() {
             manifests_to: None,
             artifacts_to: None,
             repo_to: Some(&repo_to),
+            verify_key: None,
         },
         &manifest,
         &mut |_| true,
@@ -1710,6 +1727,7 @@ fn take_bundle_rejects_oversized_pinned_manifest_and_matches_inventory_bound() {
             artifacts_root: None,
             repo: None,
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+            sign_key: None,
         },
     )
     .unwrap_err();

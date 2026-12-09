@@ -371,6 +371,7 @@ name = "brokkr-cli"
 version = "0.18.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "boa_engine",
  "brokkr-bridge",
  "brokkr-core",
@@ -390,6 +391,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "ratatui",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",
@@ -400,6 +402,7 @@ dependencies = [
  "thiserror",
  "time",
  "yaml-rust2",
+ "zeroize",
 ]
 
 [[package]]

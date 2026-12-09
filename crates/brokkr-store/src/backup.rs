@@ -315,15 +315,26 @@ fn open_snapshot(source: &Path) -> Result<File, BackupError> {
 /// refusing symlinks and non-regular files on both `inventory.json` and
 /// `journal.db`.
 pub fn verify(from: &Path) -> Result<Backup, BackupError> {
+    Ok(verify_with(from, &mut |_| {})?.0)
+}
+
+/// Workspace-internal verify returning the exact verified `inventory.json`
+/// bytes read once during verification so callers (such as legacy
+/// `verify-backup`) never re-read `from/inventory.json` across a TOCTOU window.
+#[doc(hidden)]
+pub fn verify_returning_inventory_bytes(from: &Path) -> Result<(Backup, Vec<u8>), BackupError> {
     verify_with(from, &mut |_| {})
 }
 
 /// [`verify`] with a seam inspecting the live private staging path before it is
 /// dropped so tests prove `verify` itself stages inside an owner-only `0700`
 /// directory and cleans it up on drop.
-fn verify_with(from: &Path, inspect_stage: &mut dyn FnMut(&Path)) -> Result<Backup, BackupError> {
+fn verify_with(
+    from: &Path,
+    inspect_stage: &mut dyn FnMut(&Path),
+) -> Result<(Backup, Vec<u8>), BackupError> {
     let from = &crate::literal::literal(from)?;
-    let (inventory, _) = inventory::read_inventory(from)?;
+    let (inventory, raw_inventory) = inventory::read_inventory(from)?;
     let file = open_snapshot(&from.join(SNAPSHOT_FILE))?;
     let private_dir = PrivateVerifyDir::create()?;
     let copy_path = private_dir.snapshot_path();
@@ -331,13 +342,16 @@ fn verify_with(from: &Path, inspect_stage: &mut dyn FnMut(&Path)) -> Result<Back
     let (found, sha256) = copy_and_hash(reader, &copy_path, true)?;
     inspect_stage(&copy_path);
     verify_copied_snapshot(&copy_path, found, sha256, &inventory)?;
-    Ok(Backup {
-        to: from.to_path_buf(),
-        bytes: inventory.snapshot.bytes,
-        sha256: inventory.snapshot.sha256,
-        runs: inventory.boundary.runs,
-        events: inventory.boundary.events,
-    })
+    Ok((
+        Backup {
+            to: from.to_path_buf(),
+            bytes: inventory.snapshot.bytes,
+            sha256: inventory.snapshot.sha256,
+            runs: inventory.boundary.runs,
+            events: inventory.boundary.events,
+        },
+        raw_inventory,
+    ))
 }
 
 /// Restore the backup at `from` into the journal path `to`, which no file
@@ -713,6 +727,12 @@ pub fn file_identity(_path: &Path) -> std::io::Result<FileIdentity> {
 
 /// Unlink `path` only when it still names `expected`'s `(dev, ino)`, so a
 /// post-publish rollback never removes a concurrent writer's replacement.
+///
+/// POSIX and Linux have no atomic `unlink_by_inode` syscall, so the `lstat` +
+/// `unlink` pair narrows the race window rather than eliminating it
+/// kernel-atomically; callers that already hold or pin the parent directory fd
+/// (`brokkr-cli`'s `unlink_if_same_at`) further eliminate parent-path symlink
+/// re-resolution races.
 #[cfg(unix)]
 #[doc(hidden)]
 pub fn remove_if_same_file(path: &Path, expected: FileIdentity) {

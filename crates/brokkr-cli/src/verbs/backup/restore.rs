@@ -20,18 +20,19 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use super::bundle::{
-    cited_artifact_digests, parse_journal_inventory, prepare_empty_dir, private_tempdir,
-    private_tempdir_in, read_bundle_manifest, read_bundle_manifest_with_len,
-    stage_verified_file_entry, sync_directory, validate_relative_path, validate_run_id,
-    verify_file_entry, verify_file_entry_streaming, write_synced_file, ArtifactEntry,
-    BundleBoundary, BundleError, BundleExclusion, BundleHead, BundleManifest, FileEntry,
-    GitBundleEntry, GitRefEntry, ManifestEntry, ReferenceKind, UnavailableReference,
-    VerificationNotice, ARTIFACTS_DIR, ARTIFACT_DIGESTS_DIR, GIT_BUNDLE_MAX_BYTES, INVENTORY_FILE,
-    MANIFEST_MAX_BYTES, RECOVERY_BUNDLE_FORMAT, SNAPSHOT_FILE,
+    cited_artifact_digests, parse_bundle_manifest, parse_journal_inventory, prepare_empty_dir,
+    private_tempdir, private_tempdir_in, read_bundle_manifest_bytes, stage_verified_file_entry,
+    sync_directory, validate_relative_path, validate_run_id, verification_for, verify_file_entry,
+    verify_file_entry_streaming, write_synced_file, ArtifactEntry, BundleBoundary, BundleError,
+    BundleExclusion, BundleHead, BundleManifest, FileEntry, GitBundleEntry, GitRefEntry,
+    ManifestEntry, ReferenceKind, UnavailableReference, VerificationNotice, ARTIFACTS_DIR,
+    ARTIFACT_DIGESTS_DIR, GIT_BUNDLE_MAX_BYTES, INVENTORY_FILE, MANIFEST_MAX_BYTES,
+    RECOVERY_BUNDLE_FORMAT, SNAPSHOT_FILE,
 };
 use super::git::{
     detect_bundle_object_format, git_cmd, git_cmd_os, pin_boundary_anchor, PinnedAnchor,
 };
+use super::signature::{probe_unverified_signature, SignatureStatus, VerifyKeyring};
 
 mod destinations;
 pub(crate) use destinations::{
@@ -52,6 +53,7 @@ pub(crate) struct BundleRestoreOptions<'a> {
     pub(crate) manifests_to: Option<&'a Path>,
     pub(crate) artifacts_to: Option<&'a Path>,
     pub(crate) repo_to: Option<&'a Path>,
+    pub(crate) verify_key: Option<&'a Path>,
 }
 
 /// What a verified recovery bundle restore placed.
@@ -66,7 +68,19 @@ pub(crate) struct RestoredBundle {
     pub(crate) git_refs_restored: usize,
     pub(crate) unavailable_references: Vec<UnavailableReference>,
     pub(crate) excluded: Vec<BundleExclusion>,
+    pub(crate) authenticity_status: String,
     pub(crate) verification: VerificationNotice,
+}
+
+/// Full outcome of a verified recovery bundle restore, carrying the verified
+/// manifest, its exact byte length, and optional detached signature outcome so
+/// offline restore drills never re-read `bundle.json` or `bundle.json.sig`.
+#[derive(Debug)]
+pub(crate) struct RestoredBundleOutcome {
+    pub(crate) report: RestoredBundle,
+    pub(crate) manifest: BundleManifest,
+    pub(crate) manifest_bytes: u64,
+    pub(crate) signature: SignatureStatus,
 }
 
 /// Verified Git bundle staged privately in a `0700` temp dir alongside its
@@ -83,6 +97,7 @@ struct StagedGitBundle {
 struct VerifiedFiles {
     manifest: BundleManifest,
     manifest_bytes: u64,
+    signature: SignatureStatus,
     inv_bytes: Vec<u8>,
     manifests: Vec<(String, Vec<u8>)>,
     parsed_manifests: BTreeMap<String, Value>,
@@ -152,16 +167,16 @@ pub(crate) fn restore_bundle_with(
     options: BundleRestoreOptions<'_>,
     before_stage: &mut dyn FnMut(),
 ) -> Result<RestoredBundle, BundleError> {
-    Ok(restore_bundle_with_manifest(options, before_stage)?.0)
+    Ok(restore_bundle_with_manifest(options, before_stage)?.report)
 }
 
-/// [`restore_bundle_with`] also returning the exact parsed [`BundleManifest`]
-/// and its on-disk byte length verified during the single restore pass so
-/// offline drills never re-read `bundle.json` or re-walk `from`.
+/// [`restore_bundle_with`] also returning the exact parsed [`BundleManifest`],
+/// its on-disk byte length, and optional verified signature from the single
+/// restore pass so offline drills never re-read `bundle.json` or `bundle.json.sig`.
 pub(crate) fn restore_bundle_with_manifest(
     options: BundleRestoreOptions<'_>,
     before_stage: &mut dyn FnMut(),
-) -> Result<(RestoredBundle, BundleManifest, u64), BundleError> {
+) -> Result<RestoredBundleOutcome, BundleError> {
     restore_bundle_with_seams(
         options,
         before_stage,
@@ -178,10 +193,10 @@ pub(crate) fn restore_bundle_with_seams(
     before_stage: &mut dyn FnMut(),
     case_probe: &mut dyn FnMut(&Path) -> bool,
     inspect_stage: &mut dyn FnMut(&Path),
-) -> Result<(RestoredBundle, BundleManifest, u64), BundleError> {
+) -> Result<RestoredBundleOutcome, BundleError> {
     check_destinations(&options)?;
     let abs_to = std::path::absolute(options.to)?;
-    let verified = verify_bundle_files(options.from)?;
+    let verified = verify_bundle_files(options.from, options.verify_key)?;
     check_output_case_collisions_with(&options, &verified.manifest, case_probe)?;
     before_stage();
     let parent = parent_of(&abs_to);
@@ -204,6 +219,7 @@ pub(crate) fn restore_bundle_with_seams(
     publish_and_sync_journal(&staged_db, &abs_to, &mut sync_directory)?;
     let (manifests_restored, artifacts_restored, git_refs_restored) =
         publish_optional_outputs(&options, &verified)?;
+    let (verification, authenticity_status) = verification_for(&verified.signature);
     let report = RestoredBundle {
         format: RECOVERY_BUNDLE_FORMAT.into(),
         restored: abs_to.display().to_string(),
@@ -214,9 +230,15 @@ pub(crate) fn restore_bundle_with_seams(
         git_refs_restored,
         unavailable_references: verified.manifest.unavailable_references.clone(),
         excluded: verified.manifest.excluded.clone(),
-        verification: VerificationNotice::integrity_only(),
+        authenticity_status,
+        verification,
     };
-    Ok((report, verified.manifest, verified.manifest_bytes))
+    Ok(RestoredBundleOutcome {
+        report,
+        manifest: verified.manifest,
+        manifest_bytes: verified.manifest_bytes,
+        signature: verified.signature,
+    })
 }
 
 fn publish_optional_outputs(
@@ -261,7 +283,24 @@ pub(crate) fn verify_bundle_for_retention_with(
     from: &Path,
     inspect_stage: &mut dyn FnMut(&Path),
 ) -> Result<BundleManifest, BundleError> {
-    let manifest = read_bundle_manifest(from)?;
+    Ok(verify_bundle_offline_with(from, None, inspect_stage)?.0)
+}
+
+/// Verify a recovery bundle completely offline without writing to any target
+/// destination, optionally authenticating `bundle.json.sig` against `verify_key`.
+pub(crate) fn verify_bundle_offline(
+    from: &Path,
+    verify_key: Option<&Path>,
+) -> Result<(BundleManifest, SignatureStatus), BundleError> {
+    verify_bundle_offline_with(from, verify_key, &mut |_| {})
+}
+
+fn verify_bundle_offline_with(
+    from: &Path,
+    verify_key: Option<&Path>,
+    inspect_stage: &mut dyn FnMut(&Path),
+) -> Result<(BundleManifest, SignatureStatus), BundleError> {
+    let (manifest, _, signature) = load_and_maybe_verify_manifest(from, verify_key)?;
     let inv_bytes = verify_inventory_agreement(from, &manifest)?;
     let verified_manifests = verify_manifests(from, &manifest, false)?;
     verify_artifacts_streaming(from, &manifest.artifacts)?;
@@ -277,7 +316,23 @@ pub(crate) fn verify_bundle_for_retention_with(
         inspect_stage(&git_bundle.bundle_path);
         verify_bundled_anchors(&git_bundle.check_repo, git, &manifest.boundary, &histories)?;
     }
-    Ok(manifest)
+    Ok((manifest, signature))
+}
+
+fn load_and_maybe_verify_manifest(
+    from: &Path,
+    verify_key: Option<&Path>,
+) -> Result<(BundleManifest, u64, SignatureStatus), BundleError> {
+    let keyring = verify_key.map(VerifyKeyring::load).transpose()?;
+    let manifest_raw = read_bundle_manifest_bytes(from)?;
+    let signature = match keyring {
+        Some(ring) => {
+            SignatureStatus::Verified(ring.verify_manifest_signature(from, &manifest_raw)?)
+        }
+        None => probe_unverified_signature(from)?,
+    };
+    let manifest = parse_bundle_manifest(&manifest_raw)?;
+    Ok((manifest, manifest_raw.len() as u64, signature))
 }
 
 /// Copy `from/journal.db` ONCE into `stage_dir` (refusing symlinks and FIFOs)
@@ -296,8 +351,11 @@ fn stage_bundle_snapshot(
 /// Verify `bundle.json`, `inventory.json`, all pinned manifests, all retained
 /// artifacts, and stage/verify the Git bundle before staging `journal.db` or
 /// touching any destination.
-fn verify_bundle_files(from: &Path) -> Result<VerifiedFiles, BundleError> {
-    let (manifest, manifest_bytes) = read_bundle_manifest_with_len(from)?;
+fn verify_bundle_files(
+    from: &Path,
+    verify_key: Option<&Path>,
+) -> Result<VerifiedFiles, BundleError> {
+    let (manifest, manifest_bytes, signature) = load_and_maybe_verify_manifest(from, verify_key)?;
     let inv_bytes = verify_inventory_agreement(from, &manifest)?;
     let verified_manifests = verify_manifests(from, &manifest, true)?;
     let artifacts = verify_artifacts(from, &manifest.artifacts)?;
@@ -308,6 +366,7 @@ fn verify_bundle_files(from: &Path) -> Result<VerifiedFiles, BundleError> {
     Ok(VerifiedFiles {
         manifest,
         manifest_bytes,
+        signature,
         inv_bytes,
         manifests: verified_manifests.raw,
         parsed_manifests: verified_manifests.parsed,

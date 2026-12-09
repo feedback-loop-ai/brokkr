@@ -583,7 +583,7 @@ fn verify_and_restore_use_private_0700_dir_and_refuse_symlinks_and_tampering() {
     {
         use std::os::unix::fs::PermissionsExt;
         let mut observed_dir: Option<PathBuf> = None;
-        let verified = verify_with(&place, &mut |copy_path| {
+        let (verified, _) = verify_with(&place, &mut |copy_path| {
             let dir_path = copy_path.parent().unwrap().to_path_buf();
             let dir_mode = std::fs::symlink_metadata(&dir_path)
                 .unwrap()
