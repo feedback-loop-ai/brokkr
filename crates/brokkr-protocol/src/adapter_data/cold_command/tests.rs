@@ -14,6 +14,7 @@ fn the_four_launched_kinds_alone_have_a_cold_command_reading() {
             (AdapterKind::Codex, Some(ColdCommand::Codex)),
             (AdapterKind::Dsh, Some(ColdCommand::Dsh)),
             (AdapterKind::Qoder, None),
+            (AdapterKind::Opencode, None),
             (AdapterKind::Agy, None),
             (AdapterKind::Exec, None),
         ]

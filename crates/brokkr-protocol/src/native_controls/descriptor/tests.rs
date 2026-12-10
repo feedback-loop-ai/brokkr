@@ -45,7 +45,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     sandbox: None,
 };
 
-const EXPECTED: [Expected; 7] = [
+const EXPECTED: [Expected; 8] = [
     Expected {
         kind: AdapterKind::Claude,
         name: "claude",
@@ -100,6 +100,13 @@ const EXPECTED: [Expected; 7] = [
         kind: AdapterKind::Qoder,
         name: "qoder",
         shape: Some(ServingShape::Qoder),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Opencode,
+        name: "opencode",
+        shape: Some(ServingShape::Opencode),
+        powers: &["web-fetch", "web-search"],
         ..OPAQUE_EXPECTED
     },
     Expected {

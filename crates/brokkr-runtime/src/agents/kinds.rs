@@ -387,7 +387,7 @@ enum V7Rejoin {
 
 fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7Rejoin {
     match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Agy) => V7Rejoin::Closed,
+        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Agy) => V7Rejoin::Closed,
         Some(AdapterKind::Codex) => V7Rejoin::StandingBound,
         None
         | Some(
@@ -456,7 +456,7 @@ fn rejoins_declared_root(
         )
     };
     match driver {
-        Some(AdapterKind::Qoder) => false,
+        Some(AdapterKind::Qoder | AdapterKind::Opencode) => false,
         Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),
