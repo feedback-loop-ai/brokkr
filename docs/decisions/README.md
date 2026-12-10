@@ -254,6 +254,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0157](0157-pi-keeps-and-confirms-sessions.md) | pi keeps and confirms sessions | Adds retained pi transcripts and provider-confirmed exact-path rejoin for pi 1.9.0 unboxed work seats. | proposed | built |
 | [0158](0158-pi-boxes-its-hands.md) | pi boxes its hands | Admits pi in listed boxed offices and requires exactly the engine workspace tool before a boxed turn can answer. | proposed | built |
 | [0159](0159-opencode-kept-sessions.md) | OpenCode keeps a transcript and rejoins its confirmed root | Run-local store, provider-confirmed rejoin and a retained export for local reading. | proposed | built |
+| [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | proposed | built |
 
 ## Numbers without a decision
 

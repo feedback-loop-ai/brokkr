@@ -1,11 +1,17 @@
-//! The provisional opencode driver (decision 0075, levels 1 and 2).
+//! The provisional opencode driver (decisions 0075, 0150, 0159 and 0160).
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::{self, Invocation};
+use crate::hands::{SERVER_NAME, TOOL_NAME};
 use crate::overrides::Override;
 use crate::secret;
 
 pub(crate) mod launch;
 use launch::Plan;
+
+/// opencode joins the MCP server and tool with one underscore.
+pub(crate) fn workspace_tool() -> String {
+    format!("{SERVER_NAME}_{TOOL_NAME}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpencodeDriver;

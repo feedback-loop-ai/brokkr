@@ -11,6 +11,7 @@ use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{Invocation, LaunchTerminal};
 use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
 use crate::drivers::LaunchContext;
+use crate::hands::SERVER_NAME;
 use crate::secret;
 use crate::{PreSessionRefusal, RefusalClass};
 
@@ -44,6 +45,8 @@ pub(crate) enum TurnError {
     SoftDenial,
     #[error("opencode stream ended without a final step_finish with reason stop")]
     Incomplete,
+    #[error("opencode's workspace hands server did not start")]
+    HandsUnavailable,
     #[error("opencode's stderr could not be read to EOF")]
     Stderr,
     #[error("opencode refused launch or exited with code {0}")]
@@ -211,6 +214,9 @@ fn run_turn(
         },
         |fold| fold.finish.is_some(),
     )?;
+    if plan.boxed && hands_unavailable(turn.captured.bytes()) {
+        return Err(TurnError::HandsUnavailable);
+    }
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
     }
@@ -230,6 +236,17 @@ fn run_turn(
         ))),
         Err(error) => Err(error),
     }
+}
+
+/// Classify the captured diagnostic in place. None of its words leave the driver.
+fn hands_unavailable(stderr: &[u8]) -> bool {
+    let text = without_ansi(&String::from_utf8_lossy(stderr));
+    text.lines().any(|line| {
+        line.contains("message=\"server unavailable\"")
+            && line
+                .split_ascii_whitespace()
+                .any(|field| field.strip_prefix("key=") == Some(SERVER_NAME))
+    })
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), TurnError> {

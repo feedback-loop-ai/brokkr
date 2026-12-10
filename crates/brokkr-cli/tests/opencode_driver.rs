@@ -4,6 +4,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use brokkr_protocol::hands_data::HandsSpec;
+use brokkr_protocol::native_controls::{
+    SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers, SealedServing,
+    SERVING_INPUTS,
+};
 use brokkr_protocol::process::{DriverProcess, SpawnEnv};
 use brokkr_protocol::{AttemptOutcome, AttemptReport, Cleanup};
 use serde_json::{json, Value};
@@ -15,17 +20,25 @@ const STREAM: &str =
     include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson");
 const EXPORT: &str =
     include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson");
+const EXPORT_SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+const BOXED_STREAM: &str =
+    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-hands-qwen4max.ndjson");
+const FAILED_STREAM: &str =
+    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-mcp-start-failure.ndjson");
+const FAILED_STDERR: &str =
+    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-mcp-start-failure.stderr");
 
 fn fake(root: &Path) {
     std::fs::write(root.join("charter.md"), "Reply with READY.").unwrap();
     std::fs::write(root.join("stream.ndjson"), STREAM).unwrap();
     std::fs::write(root.join("export.json"), EXPORT).unwrap();
+    std::fs::write(root.join("expected-session"), EXPORT_SESSION).unwrap();
     write_mode(
         &root.join("fake-opencode"),
         br#"#!/bin/sh
 set -eu
 if [ "$1" = export ]; then
-    [ "$2" = ses_d9fd5b642ffexUjTKfosNJTGQB ]
+    [ "$2" = "$(cat expected-session)" ]
     [ "$HOME" = "$(cat engine-home)" ]
     touch did-export
     if [ -f refused-export ]; then exit 7; fi
@@ -38,6 +51,9 @@ fi
 [ -d "$(dirname "$OPENCODE_DB")" ]
 printf '%s' "$HOME" > engine-home
 cat > prompt
+if [ -f run.stderr ] && [ "$3" = --print-logs ]; then
+    cat run.stderr >&2
+fi
 if [ -f fork ]; then
     setsid sh -c 'echo $$ > child.pid; exec sleep 20' </dev/null >/dev/null 2>&1 &
     while [ ! -s child.pid ]; do sleep 0.02; done
@@ -71,18 +87,15 @@ fn driver(root: &Path, effort: &str, deadline: Duration) -> DriverProcess {
 }
 
 fn run(driver: DriverProcess, root: &Path, checkpoint: impl FnMut(&Value)) -> AttemptReport {
-    driver.run_attempt(
-        "test",
-        "effect",
-        "attempt",
-        "work",
-        json!({
-            "feature": "test turn", "phase": "work", "workdir": root,
-            "result_path": root.join("result.json"), "allowed_results": ["complete"],
-            "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
-        }),
-        checkpoint,
-    )
+    driver.run_attempt("test", "effect", "attempt", "work", start(root), checkpoint)
+}
+
+fn start(root: &Path) -> Value {
+    json!({
+        "feature": "test turn", "phase": "work", "workdir": root,
+        "result_path": root.join("result.json"), "allowed_results": ["complete"],
+        "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
+    })
 }
 
 #[test]
@@ -139,6 +152,100 @@ fn fake_opencode_answers_only_after_the_export_agrees() {
             }
             outcome => panic!("unexpected outcome {outcome:?}"),
         }
+    }
+}
+
+fn boxed_start(root: &Path) -> Value {
+    let sealed = SealedServing {
+        dialect: SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        spec: Some(HandsSpec::default()),
+        isolation: SealedIsolation {
+            cold: SealedAssessment::Measured,
+            servers: SealedServers::Hands,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut input = start(root);
+    input["hands"] = json!("boxed");
+    input["boundary"] = json!("namespace");
+    input["artifact_root"] = json!(root.join("artifacts"));
+    input[SERVING_INPUTS] = sealed.value();
+    input
+}
+
+fn fake_boxed(root: &Path, stream: &str, stderr: &str) {
+    fake(root);
+    let first: Value = serde_json::from_str(stream.lines().next().unwrap()).unwrap();
+    let session = first["sessionID"].as_str().unwrap();
+    // The boxed recordings have no export. Pair them with the level 1
+    // export, retargeted to the session and effort this fake serves.
+    let export = EXPORT
+        .replace(EXPORT_SESSION, session)
+        .replace(r#""high""#, r#""low""#);
+    std::fs::write(root.join("stream.ndjson"), stream).unwrap();
+    std::fs::write(root.join("run.stderr"), stderr).unwrap();
+    std::fs::write(root.join("expected-session"), session).unwrap();
+    std::fs::write(root.join("export.json"), export).unwrap();
+}
+
+#[test]
+fn boxed_opencode_checks_startup_before_exporting_the_answer() {
+    let name = "opencode_driver::boxed_opencode_checks_startup_before_exporting_the_answer";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let failure = FAILED_STDERR.replace("key=brokkr-hands ", "key=brokkr ");
+    for (stream, stderr, tool, refused) in [
+        (BOXED_STREAM, "", Some("brokkr-hands_workspace_exec"), false),
+        (FAILED_STREAM, FAILED_STDERR, None, false),
+        (FAILED_STREAM, failure.as_str(), None, true),
+    ] {
+        let (_temp, root) = crate::qoder_driver::root();
+        fake_boxed(&root, stream, stderr);
+        let report = driver(&root, "low", Duration::from_secs(8)).run_attempt(
+            "test",
+            "effect",
+            "attempt",
+            "work",
+            boxed_start(&root),
+            |_| {},
+        );
+        assert_eq!(report.cleanup, Cleanup::Settled);
+        assert_eq!(root.join("did-export").exists(), !refused, "{report:?}");
+        let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
+        assert!(prompt.contains("Your hands are boxed: write the worktree, and this result file, through the `brokkr_workspace` tool."), "{prompt:?}");
+        let call = report
+            .checkpoints
+            .iter()
+            .find(|row| row["step"] == "seat-turn");
+        assert_eq!(call.and_then(|row| row["tool"].as_str()), tool);
+        if refused {
+            assert!(
+                matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+                "{report:?}"
+            );
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode's workspace hands server did not start"),
+                "{report:?}"
+            );
+        } else {
+            let AttemptOutcome::Succeeded { result } = report.outcome else {
+                panic!("boxed turn did not succeed: {report:?}");
+            };
+            assert_eq!(result["result"], "complete");
+        }
+        assert!(!report.stderr.contains("timestamp="), "{}", report.stderr);
+        assert!(
+            !report.stderr.contains("server unavailable"),
+            "{}",
+            report.stderr
+        );
     }
 }
 

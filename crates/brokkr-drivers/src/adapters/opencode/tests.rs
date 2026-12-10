@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::drivers::opencode::launch::Pin;
+use crate::drivers::opencode::launch::{tests::boxed_input, tests::plan_in, Pin};
 
 macro_rules! record {
     ($name:literal, $ext:literal) => {
@@ -68,6 +68,49 @@ fn recorded_ready_turns_end_on_stop() {
         } else {
             assert_eq!(invocation.session_meta.get("total_cost_usd"), None);
         }
+    }
+}
+
+#[test]
+fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
+    let hands = [("brokkr-hands_workspace_exec", "completed")];
+    let refused = [("bash", "error"), ("write", "error"), ("webfetch", "error")];
+    for (rows, model, effort, calls, text) in [
+        (
+            record!("l3-hands-call", "ndjson"), FLASH, "high", hands.as_slice(),
+            "hello-from-hands\n/var/tmp/probe-opencode/work/l3-ws".to_owned(),
+        ),
+        (
+            record!("l3-hands-qwen4max", "ndjson"), QWEN, "low", hands.as_slice(), "2".into(),
+        ),
+        (
+            record!("l3-scripted-native-slip", "ndjson"), FLASH, "high", refused.as_slice(),
+            format!("TOOL RESULTS: {}", ["Model tried to call unavailable tool 'invalid'. Available tools: brokkr-hands_workspace_exec."; 3].join(" | ")),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plan = plan_in(
+            root,
+            root.to_str().unwrap(),
+            &["-m", model, "--variant", effort],
+            &boxed_input(root),
+            None,
+        )
+        .unwrap();
+        let pin = &plan.pin;
+        let mut tools = Vec::new();
+        let turn = fold(rows, pin, &mut |event| {
+            if event.step == Step::SeatTurn {
+                tools.push(event.row.clone());
+            }
+        }).unwrap();
+        turn.ended(0, b"").unwrap();
+        let expected: Vec<_> = calls.iter().map(|(tool, status)| {
+            json!({"step":"seat-turn", "tool": tool, "status": status})
+        }).collect();
+        assert_eq!(tools, expected);
+        assert_eq!(answer(turn, pin, &[]).answer, Some(json!(text)));
     }
 }
 

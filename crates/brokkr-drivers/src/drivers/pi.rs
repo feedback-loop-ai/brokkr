@@ -409,7 +409,7 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
     if !composed.managed.is_empty() {
         return Err(LaunchError::Arguments.into());
     }
-    let hands = match mcp::pi_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
+    let hands = match mcp::boxed_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
         Some((command, args)) => Hands::Boxed { command, args },
         // isolated checks the sealed set against the boundary, and pi_hands
         // rejects boxed intent without an admitted hands set.

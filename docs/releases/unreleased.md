@@ -14,6 +14,11 @@ Changes merged since v0.18.0 that the next release's notes carry.
   work and review offices. The driver checks the exported model and effort
   before accepting a completed turn.
 
+- **Boxed hands for opencode** (#1655). Listed provisional work and
+  review offices can use the engine's workspace tool with native
+  opencode tools disabled. The driver refuses a reported hands-server
+  startup failure before it accepts a turn.
+
 - **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
   `brokkr driver pi` and the example adapter serve four pinned models
   in listed work offices. For unboxed seats the driver loads the Bash

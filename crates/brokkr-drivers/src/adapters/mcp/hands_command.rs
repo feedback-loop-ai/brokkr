@@ -1,5 +1,5 @@
-//! Pi's hands selection (decision 0158) and the shared binding for
-//! harnesses that carry the boxed server command in their own configuration.
+//! Hands selection and binding for harnesses that carry the boxed server
+//! command in their own configuration (decisions 0158 and 0160).
 
 use std::path::Path;
 
@@ -10,9 +10,9 @@ use super::{
 };
 use crate::native_controls::SealedBoundary;
 
-/// Serve pi the box's hands when the sealed standing and isolation admit
+/// Serve the box's hands when the sealed standing and isolation admit
 /// them. An input marked boxed without those admissions refuses launch.
-pub(crate) fn pi_hands(
+pub(crate) fn boxed_hands(
     provider: &'static str,
     edge: &Edge<'_>,
     isolated: &Isolated,
@@ -26,7 +26,7 @@ pub(crate) fn pi_hands(
         sealed.filter(|sealed| sealed.dialect.stands.is_some_and(SealedBoundary::boxes))
     {
         // The standing fence may let an unmeasured shape through without
-        // building its configuration. That never serves a boxed pi seat.
+        // building its configuration. That never serves a boxed seat.
         let admitted = isolated.isolation.as_ref().ok_or(refused.clone())?;
         if admitted.servers != SealedServers::Hands {
             return Err(refused);

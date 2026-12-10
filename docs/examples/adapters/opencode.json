@@ -134,6 +134,50 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
         }
+      },
+      {
+        "invocation": "cold",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "1.19.6",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-08-engine-carriage-cold started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, Level 3: l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused bash, write and webfetch. This measures tool denial in opencode."
+        },
+        "store_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
+        },
+        "process_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure process reads through the box."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "1.19.6",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-09-engine-carriage-replacement started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, Level 3: l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused bash, write and webfetch. This measures tool denial in opencode."
+        },
+        "store_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
+        },
+        "process_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure process reads through the box."
+        }
       }
     ]
   },
@@ -145,19 +189,19 @@
           "webfetch"
         ],
         "on": {
-          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
         },
         "off": {
-          "default": "docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "default": "Level 3 offers only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow). For level 1, docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
         },
         "restrictions": {
-          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
         },
         "evidence": {
           "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
           "scope": "tools: {\"webfetch\": false} removes webfetch from the request",
           "limitations": [
-            "Unboxed level 1; shell commands have their own authority."
+            "Level 1 shell commands have their own authority. The Level 3 capture turns offer only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow)."
           ]
         }
       },
@@ -167,26 +211,26 @@
           "websearch"
         ],
         "on": {
-          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
         },
         "off": {
-          "default": "docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "default": "Level 3 offers only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow). For level 1, docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
         },
         "restrictions": {
-          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
         },
         "evidence": {
           "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
           "scope": "websearch (Exa, behind OPENCODE_ENABLE_EXA)",
           "limitations": [
-            "Unboxed level 1; shell commands have their own authority."
+            "Level 1 shell commands have their own authority. The Level 3 capture turns offer only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow)."
           ]
         }
       }
     }
   },
   "hands": {
-    "unsupported": "Level 1 runs unboxed. docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+    "workspace": []
   },
   "resume": {
     "work-site": {
