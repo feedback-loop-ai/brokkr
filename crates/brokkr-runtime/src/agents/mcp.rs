@@ -20,7 +20,7 @@
 //! ever reach a seat. The loader in `load.rs` reads the file; this module
 //! is handed the parsed value and reads nothing else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use brokkr_protocol::adapter_data::{AdapterKind, StrictCause};
@@ -200,6 +200,20 @@ pub enum McpSupport {
 }
 
 impl McpSupport {
+    /// Distinct `measured_on.version` values across all declared MCP shapes,
+    /// in deterministic `BTreeSet` order (#1240; decision 0071 ruling 5).
+    /// Empty for `Legacy`, `Inapplicable`, or declared adapters with no shapes.
+    #[doc(hidden)]
+    pub fn measured_versions(&self) -> BTreeSet<&str> {
+        match self {
+            McpSupport::Declared { shapes, .. } => shapes
+                .values()
+                .map(|measurement| measurement.version.as_str())
+                .collect(),
+            McpSupport::Legacy { .. } | McpSupport::Inapplicable { .. } => BTreeSet::new(),
+        }
+    }
+
     /// Whether this provider can load an engine-written MCP server: what a
     /// legacy or inapplicable declaration reads as on every isolation axis.
     fn carriage(&self) -> McpAxis {
