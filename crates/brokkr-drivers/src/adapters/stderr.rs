@@ -165,6 +165,14 @@ pub(crate) struct CapturedStderr {
 }
 
 impl CapturedStderr {
+    #[cfg(test)]
+    pub(crate) fn for_test(end: StderrEnd) -> Self {
+        Self {
+            bytes: Vec::new(),
+            end,
+        }
+    }
+
     /// The raw bytes the reader kept, before masking or redaction.
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes

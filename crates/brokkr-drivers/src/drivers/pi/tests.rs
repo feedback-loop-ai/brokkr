@@ -1,8 +1,11 @@
+use std::os::unix::ffi::OsStrExt;
+
 use serde_json::{json, Value};
 
 use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::adapters::step::Emitted;
+use crate::adapters::stream_turn::Turn;
 use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, strings};
 
 macro_rules! recording {
@@ -281,6 +284,19 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
         let (invocation, _) = synthetic(&stdout).drive((FLASH, "high"), &[binding]);
         assert_eq!(words(&invocation.unwrap()), expected);
     }
+    let duplicate = format!("{{\"type\":\"session\"}}\n{READY}");
+    let (invocation, _) = synthetic(&duplicate).drive((FLASH, "high"), &[]);
+    assert_eq!(
+        words(&invocation.unwrap()),
+        "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"
+    );
+    let non_zero = Replay {
+        exit: "3",
+        ..synthetic(READY)
+    };
+    let (invocation, _) = non_zero.drive((FLASH, "high"), &[]);
+    assert_eq!(words(&invocation.unwrap()), "launch_refused: pi exited 3");
+
     let ready_without_answer = READY.replace("\"READY\"", "\"\"");
     let (invocation, _) = synthetic(&ready_without_answer).drive((FLASH, "high"), &[]);
     assert_eq!(
@@ -316,6 +332,11 @@ fn a_refusal_after_tool_work_supersedes_delivered_work() {
 
 #[test]
 fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
+    use crate::drivers::Driver;
+    let driver = Driver::of(AdapterKind::Pi);
+    assert_eq!(driver.binary_override(), Override::PiBin);
+    assert_eq!(driver.driver_name(), "pi");
+    assert_eq!(driver.provider_name(), "pi");
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
     let input = json!({"scratch_dir": dir.path().join("scratch")});
@@ -387,6 +408,7 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
         vec![MODEL_FLAG, "deepseek/model:high"],
         vec![MODEL_FLAG, "deepseek"],
         vec![MODEL_FLAG, "a/b/c"],
+        vec![MODEL_FLAG, "/model"],
     ] {
         assert!(matches!(
             Controls::read(&seat(&args)),
@@ -403,6 +425,19 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
             Err(LaunchError::Arguments)
         ));
     }
+    let too_long = format!("deepseek/{}", "a".repeat(75));
+    assert!(matches!(
+        Controls::read(&seat(&[MODEL_FLAG, &too_long])),
+        Err(LaunchError::Pin)
+    ));
+    let pin = seat(&[MODEL_FLAG, FLASH]);
+    let invalid_path = std::ffi::OsStr::from_bytes(b"\xff");
+    assert!(matches!(
+        Controls::read(&pin)
+            .unwrap()
+            .command("unused", Path::new(invalid_path)),
+        Err(LaunchError::Unnamed)
+    ));
     let input = json!({});
     let seat = seat(&[MODEL_FLAG, FLASH]);
     let mut ctx = launch_ctx("unused", &seat, "", &input);
@@ -442,6 +477,104 @@ cat stdout
     assert_eq!(
         std::fs::read_to_string(dir.path().join("prompt")).unwrap(),
         ctx.prompt
+    );
+}
+
+#[test]
+fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
+    use crate::adapters::spawn::Unstarted;
+    use crate::adapters::stderr::{CapturedStderr, StderrEnd};
+
+    for (unread, end, reason) in [
+        (
+            true,
+            StderrEnd::Eof,
+            "stream_unmeasured: pi's stdout did not carry a complete JSONL turn",
+        ),
+        (
+            false,
+            StderrEnd::Incomplete,
+            "stream_unconfirmed: pi's stderr did not reach EOF",
+        ),
+    ] {
+        let turn = Turn {
+            exit_code: 0,
+            clean: true,
+            unread,
+            captured: CapturedStderr::for_test(end),
+        };
+        let mut fold = fold::Fold::new(FLASH, "high");
+        for line in READY.lines() {
+            fold.read(line.as_bytes(), &[], &mut |_| {});
+        }
+        let invocation = fold.finish(turn, &[]).unwrap();
+        assert_eq!(words(&invocation), reason);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_str().unwrap();
+    let input = json!({"scratch_dir": dir.path()});
+    let binary = executable(dir.path(), "dropped-prompt", "#!/bin/sh\nexit 0\n");
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let mut ctx = launch_ctx(&binary, &seat, workdir, &input);
+    let prompt = "a".repeat(2 * 1024 * 1024);
+    ctx.prompt = &prompt;
+    assert!(matches!(
+        invoke_kind(AdapterKind::Pi, &ctx, false),
+        Err(DriverError::Unstarted(Unstarted::Prompt(error))) if error.kind() == io::ErrorKind::BrokenPipe
+    ));
+}
+
+#[test]
+fn sealed_hands_or_extra_native_flags_cannot_reach_pi() {
+    use crate::adapter_data::ServingShape;
+    use crate::native_controls::{
+        RebuildRefusal, SealedAssessment, SealedBoundary, SealedServing, Serving, SERVING_INPUTS,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pin = strings(&[MODEL_FLAG, FLASH]);
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &pin);
+    let mut input = json!({"scratch_dir": dir.path()});
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    input[SERVING_INPUTS] = sealed.value();
+    let ctx = launch_ctx("unused", &seat, "", &input);
+    assert!(PiDriver.plan_launch(&ctx, false).is_ok());
+
+    sealed.dialect.stands = Some(SealedBoundary::Namespace);
+    sealed.spec = Some(crate::hands::HandsSpec::default());
+    sealed.isolation.servers = SealedServers::Hands;
+    input[SERVING_INPUTS] = sealed.value();
+    let ctx = launch_ctx("unused", &seat, "", &input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::Mcp(McpRefusal::NotSealed { provider: "pi" }))
+    ));
+
+    let mut input = json!({"native_controls": null});
+    let ctx = launch_ctx("unused", &seat, "", &input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::LaunchComposition(_))
+    ));
+    input["native_controls"] = json!({
+        "inventory": "known", "provider": "pi", "harness": "pi",
+        "on": [], "off": [], "argv": ["--approve"], "guards": [],
+    });
+    input["launch_arguments"] = json!({"authored": pin, "managed": []});
+    let ctx = launch_ctx("unused", &seat, "", &input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::PiLaunch(LaunchError::Arguments))
+    ));
+
+    let composed = crate::adapters::composed_launch(PROVIDER, &pin, &input).unwrap();
+    assert_eq!(composed.extra, pin);
+    assert_eq!(composed.managed, strings(&["--approve"]));
+    assert_eq!(
+        crate::adapters::serving_command(ServingShape::Pi, &Serving::default(), &composed, None),
+        Err(RebuildRefusal::UnmodelledPi)
     );
 }
 
