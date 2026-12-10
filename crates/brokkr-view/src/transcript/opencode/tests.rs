@@ -1,14 +1,20 @@
+use std::path::Path;
+
 use super::*;
 use crate::transcript::{project as project_snapshot, BlockKind, Snapshot, TranscriptKind};
 
-const TOOLS: &str = include_str!(
-    "../../../../../docs/evidence/adapters/opencode-cli-1-19/session-export-tools-turn.ndjson"
-);
-const RESUMED: &str = include_str!(
-    "../../../../../docs/evidence/adapters/opencode-cli-1-19/session-export-resumed.ndjson"
-);
-const KILLED: &str =
-    include_str!("../../../../../docs/evidence/adapters/opencode-cli-1-19/killed-turn.ndjson");
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decision 0089 slice 4, #753: a test reads the repository recording it names"
+)]
+fn recording(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/opencode-cli-1-19")
+            .join(name),
+    )
+    .expect("an OpenCode recording")
+}
 
 fn project_bytes(bytes: &[u8]) -> Projection {
     project_snapshot(
@@ -23,7 +29,7 @@ fn project_bytes(bytes: &[u8]) -> Projection {
 
 #[test]
 fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
-    let resumed = project_bytes(RESUMED.as_bytes());
+    let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
     assert_eq!(resumed.unavailable, None);
     assert_eq!(resumed.turns.len(), 10);
     assert_eq!(resumed.turns[0].role, "user");
@@ -35,7 +41,7 @@ fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
     );
     assert_eq!(warm.blocks[1].kind, BlockKind::Reasoning);
     assert_eq!(warm.blocks[2], Block::text("PELICAN"));
-    let tools = project_bytes(TOOLS.as_bytes());
+    let tools = project_bytes(recording("session-export-tools-turn.ndjson").as_bytes());
     let blocks = &tools.turns[1].blocks;
     assert!(blocks
         .iter()
@@ -48,8 +54,9 @@ fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
 
 #[test]
 fn opencode_export_projects_interrupted_tools_without_a_result() {
-    let mut export: Value = serde_json::from_str(TOOLS).unwrap();
-    let killed: Value = serde_json::from_str(KILLED.trim()).unwrap();
+    let mut export: Value =
+        serde_json::from_str(&recording("session-export-tools-turn.ndjson")).unwrap();
+    let killed: Value = serde_json::from_str(recording("killed-turn.ndjson").trim()).unwrap();
     // The recording describes the unfinished database state, but contains no
     // export of that session. Build the described message around its recorded
     // step-start using the shape of the recorded tools export.
