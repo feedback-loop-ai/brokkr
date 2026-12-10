@@ -632,11 +632,17 @@ fn assert_refused_ending_work_boundary(
     let (tool_drive, tool_started, tool_kept) = drive_declared(cid, tool_stream, stderr, code);
     let (den_drive, den_started, den_kept) = drive_declared(cid, denied_stream, stderr, code);
 
+    let want_typed = crate::PreSessionRefusal::from_parts(
+        crate::RefusalClass::Other,
+        want_refusal.to_string(),
+        None,
+        None,
+    );
     let ans_drive = ans_drive.map(drop);
     let Err(Ended::Late(ans_late)) = ans_drive else {
         panic!("{label} answered drive: expected Ended::Late, got {ans_drive:?}");
     };
-    assert_eq!(ans_late.words(), want_refusal, "{label} answered refusal");
+    assert_eq!(ans_late, want_typed, "{label} answered refusal");
     let tool_drive = tool_drive.map(drop);
     let Err(Ended::Late(tool_late)) = tool_drive else {
         panic!("{label} tool drive: expected Ended::Late, got {tool_drive:?}");
@@ -672,20 +678,33 @@ fn assert_refused_ending_work_boundary(
         "{label} tool full keep"
     );
 
-    let (den_status, den_err, den_refusal) =
-        ended(&den_msgs).expect("denied-only emits before-start failure result");
+    let (den_status, den_err, den_refusal) = den_msgs
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Result {
+                status,
+                error,
+                refusal,
+                ..
+            } => Some((*status, error.as_deref(), refusal.as_ref())),
+            _ => None,
+        })
+        .expect("denied-only emits before-start failure result");
     assert_eq!(
         den_status,
         crate::ResultStatus::Failed,
         "{label} denied status"
     );
+    let want_attributed = want_typed
+        .attributed("agy", None)
+        .expect("agy refusal attribution is valid");
     assert_eq!(
-        den_refusal.as_deref(),
-        Some(want_refusal),
-        "{label} denied refusal"
+        den_refusal,
+        Some(&want_attributed),
+        "{label} denied typed refusal"
     );
     assert!(
-        den_err.as_deref().is_some_and(|e| e.contains(want_refusal)),
+        den_err.is_some_and(|e| e.contains(want_refusal)),
         "{label} denied error: {den_err:?}"
     );
     assert!(
