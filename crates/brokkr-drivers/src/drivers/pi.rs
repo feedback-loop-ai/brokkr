@@ -166,7 +166,10 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
     let composed = crate::adapters::composed_launch(PROVIDER, ctx.seat.raw(), ctx.input).map_err(
         |reason| DriverError::LaunchComposition(secret::mask_projected(&reason, ctx.bindings)),
     )?;
-    if composed.extra != ctx.seat.raw() || !composed.managed.is_empty() {
+    // Opaque composition preserves the authored and managed input
+    // arguments in order, as sealed_hands_or_extra_native_flags_cannot_reach_pi
+    // asserts. Only additional native argv can change the plan.
+    if !composed.managed.is_empty() {
         return Err(LaunchError::Arguments.into());
     }
     Ok(())
