@@ -1,9 +1,11 @@
 use super::*;
 use crate::transcript::{project, Snapshot, TranscriptKind};
 
-fn recorded_session(name: &str) -> String {
-    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/evidence");
-    std::fs::read_to_string(docs.join("adapters/pi-cli-1-9/sessions").join(name)).unwrap()
+const RESUME_SESSION: &str =
+    "../../docs/evidence/adapters/pi-cli-1-9/sessions/resume-session.jsonl";
+
+fn recorded_session(path: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
 }
 
 fn fold(text: &str, overflow: bool) -> Projection {
@@ -19,7 +21,7 @@ fn fold(text: &str, overflow: bool) -> Projection {
 
 #[test]
 fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
-    let resume = fold(&recorded_session("resume-session.jsonl"), false);
+    let resume = fold(&recorded_session(RESUME_SESSION), false);
     assert_eq!(
         (
             resume.unavailable,
@@ -39,7 +41,10 @@ fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
             Block::text("NOTED"),
         ],
     );
-    let l3 = fold(&recorded_session("l3-session.jsonl"), false);
+    let l3 = fold(
+        &recorded_session("../../docs/evidence/adapters/pi-cli-1-9/sessions/l3-session.jsonl"),
+        false,
+    );
     assert_eq!(
         (l3.unavailable, l3.unrecognized_records, l3.skipped_lines),
         (None, 0, 0)
@@ -62,7 +67,12 @@ fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
 
 #[test]
 fn a_killed_pi_session_shows_the_aborted_call_and_assistant_message() {
-    let killed = fold(&recorded_session("killed-turn-session.jsonl"), false);
+    let killed = fold(
+        &recorded_session(
+            "../../docs/evidence/adapters/pi-cli-1-9/sessions/killed-turn-session.jsonl",
+        ),
+        false,
+    );
     assert_eq!(
         (
             killed.unavailable,
@@ -96,7 +106,7 @@ fn a_killed_pi_session_shows_the_aborted_call_and_assistant_message() {
 
 #[test]
 fn unknown_pi_entries_and_branches_are_visible_and_bad_rows_are_skipped() {
-    let resume = recorded_session("resume-session.jsonl");
+    let resume = recorded_session(RESUME_SESSION);
     let text = format!("{}\n{}", resume.trim_end(), concat!(
         "{\"type\":\"future\",\"id\":\"branch\",\"parentId\":\"bfac456a\"}\n",
         "{\"type\":\"message\",\"id\":\"extra\",\"parentId\":\"branch\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"future\"},{\"type\":\"thinking\",\"thinking\":\"reason\"}]}}\n",
