@@ -200,7 +200,7 @@ impl<'a> AgyFold<'a> {
     }
 
     /// Whether any `seat-turn` row (an answer's or a tool call's) has been
-    /// emitted for the seat (proposed decision 0145 ruling 2).
+    /// emitted for the seat (proposed decision 0150 ruling 2).
     pub(super) fn worked(&self) -> bool {
         self.worked
     }
