@@ -1425,10 +1425,9 @@ fn codex_rejoin_standings_bind_engine_offers_strictly() {
 
 #[test]
 fn opencode_only_offers_the_declared_unboxed_work_site_root() {
-    let example: Value = serde_json::from_str(include_str!(
-        "../../../../../docs/examples/adapters/opencode.json"
-    ))
-    .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/opencode.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let command = argv(&["{brokkr}", "driver", "opencode", "--"]);
     let kinds = loaded_from(&[example]).seat(Some("opencode"), &command);
     let unboxed = Some(Standing {
