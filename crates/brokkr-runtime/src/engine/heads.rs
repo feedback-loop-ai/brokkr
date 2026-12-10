@@ -216,7 +216,9 @@ impl Engine {
     fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
-        crate::container::snapshot_for_ro_guard(&workdir, &excludes)
+        let state = Path::new(crate::places::FOLDER).join(crate::places::STATE);
+        let ledger = crate::places::ledger_path(&state, &self.run_id);
+        crate::container::snapshot_for_ro_guard(&workdir, &excludes, Some(&ledger))
     }
 
     /// Begin an effect: every earlier observation is spent, the effect's

@@ -266,3 +266,55 @@ fn codex_driver_mismatched_rejoin_fails_closed_on_prior_usage_baseline() {
         assert!(row.get("output_tokens").is_none());
     }
 }
+
+#[test]
+fn container_codex_replaces_cold_and_rejoined_sandbox_without_changing_namespace() {
+    use brokkr_hands::hands::{ContainerProfile, CONTAINER_SERVE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = versioned_codex(dir.path(), "0.166.0");
+    let workdir = dir.path().to_str().unwrap();
+    for class in ["read-only", "workspace-write"] {
+        let extra = strings(&["--model", "gpt-6.2-sol", "--sandbox", class]);
+        let mut input =
+            resume_input_standing(CODEX_SHAPE, "0.166.0", "not applicable", "none", workdir);
+        input["secrets_file"] = json!("/outside/store.env");
+        for session in [None, Some("thread-abc-123")] {
+            let lead: &[&str] = if session.is_some() {
+                &[&bin, "exec", "resume", "--json"]
+            } else {
+                &[&bin, "exec", "--json", "-C", workdir]
+            };
+            let tail = strings(&[
+                "--model",
+                "gpt-6.2-sol",
+                "--ignore-user-config",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+            ]);
+            let end = session.map_or_else(Vec::new, |id| strings(&[id, "-"]));
+            let bound = Bound {
+                workdir,
+                store: Some("/outside/store.env"),
+            };
+            let profile = crate::native_controls::grammar::rendered(class, bound).unwrap();
+            assert_eq!(
+                codex_command(&bin, &extra, workdir, session, &input).unwrap(),
+                [strings(lead), profile, tail.clone(), end.clone()].concat(),
+            );
+            let mut container = input.clone();
+            container[CONTAINER_SERVE] = json!(ContainerProfile::default().sealed_serve(None));
+            let mut lead = strings(lead);
+            lead.insert(
+                if session.is_some() { 3 } else { 2 },
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+            );
+            assert_eq!(
+                codex_command(&bin, &extra, workdir, session, &container).unwrap(),
+                [lead, tail, end].concat(),
+            );
+        }
+    }
+}

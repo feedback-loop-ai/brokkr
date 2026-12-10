@@ -450,7 +450,7 @@ pub(crate) fn codex_launch_and_cold_seat(
     let edge = mcp::Edge::new(input);
     let isolated = mcp::isolated("codex", &edge, &composed.extra, session.is_some())
         .map_err(|refusal| refusal.at_launch())?;
-    let (argv, store) = (isolated.argv.as_slice(), codex::store(input));
+    let (argv, store) = (isolated.argv.as_slice(), codex::profile_store(input));
     let cold = codex_cold(bin, argv, workdir, store, &composed.managed);
     let mut plan = rejoin::plan(rejoin::PlanInput {
         bin,
@@ -479,7 +479,12 @@ pub(crate) fn codex_launch_and_cold_seat(
         &edge,
         chosen(session.as_deref()),
     )?;
-    let cold = served("codex", cold, extra, &edge, chosen(None))?;
+    let mut cold = served("codex", cold, extra, &edge, chosen(None))?;
+    if mcp::sealed_container(input).is_some() {
+        plan.command = codex::outer_container_command(plan.command);
+        cold = codex::outer_container_command(cold);
+        plan.sandbox = plan.rejoining.as_ref().map(|_| "danger-full-access".into());
+    }
     Ok((plan, cold))
 }
 

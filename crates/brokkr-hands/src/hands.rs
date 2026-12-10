@@ -61,16 +61,17 @@ mod session;
 mod snapshot;
 pub use container::{
     container_environment, detect_outer_container, execute_container, run_container,
-    validate_container_hands, ContainerEnvInput, ContainerHandsError, ContainerHandsPolicy,
+    validate_container_hands, validate_container_store, ContainerEnvInput, ContainerHandsError,
+    ContainerHandsPolicy,
 };
 pub use evidence::UNPROTECTED_EVIDENCE;
 #[cfg(test)]
 use git::parse_git_dirs;
-pub use git::{git_command_for, git_facts, GitFacts};
+pub use git::{git_command_for, git_facts, git_facts_for, safe_directory_value, GitFacts};
 use git::{git_dirs, git_identity};
 pub use snapshot::{
-    snapshot_workspace, snapshot_workspace_excluding, SnapshotError, TreeMutation,
-    WorkspaceSnapshot,
+    snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_ledger,
+    SnapshotError, TreeMutation, WorkspaceSnapshot,
 };
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};

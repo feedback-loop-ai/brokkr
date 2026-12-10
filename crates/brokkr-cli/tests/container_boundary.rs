@@ -1595,3 +1595,5 @@ fn container_hands_serve_executes_workspace_tool_and_refuses_without_network_att
         "expected MCP workspace call output; stdout={stdout}"
     );
 }
+
+mod trial_tests;

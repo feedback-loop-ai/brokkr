@@ -109,6 +109,13 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Fixed
 
+- **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
+  Seat harnesses and engine Git reads trust the exact checkout. Container
+  startup leaves an absent secrets store untouched, and the read-only
+  tree check permits the active run's ledger and its directory entry.
+  Codex runs with its sandbox off and approvals never under the outer
+  container, with read-only seats still covered by the tree check.
+
 - **Prevent cumulative `turn.completed.usage` double-counting on `codex exec resume`**
   (proposed decision 0056 addendum of 2026-12-08): `codex-cli 0.166.0` and
   `0.174.0` emit session-cumulative `total_token_usage` in `turn.completed.usage`

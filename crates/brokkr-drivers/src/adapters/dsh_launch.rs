@@ -586,6 +586,53 @@ fn probe_command(
     harness_command(&command, workdir, &dsh_child_env(launch), bindings)
 }
 
+/// The Git facts and optional scoped environment for a dsh child.
+pub(super) fn git_context(workdir: &str, input: &Value) -> (GitFacts, Option<String>) {
+    use crate::hands::{git_facts_for, HandsBoundary};
+    if workdir.is_empty() {
+        return (GitFacts::default(), None);
+    }
+    let path = Path::new(workdir);
+    match mcp::sealed_container(input) {
+        Some(_) => (
+            git_facts_for(path, HandsBoundary::Container),
+            Some(crate::hands::environment::seat_git_environment_for(path).1),
+        ),
+        None => (git_facts_for(path, HandsBoundary::Namespace), None),
+    }
+}
+
+/// Spawn one dsh child with the given stdout disposition, and drain its
+/// stderr on a thread so a chatty session cannot deadlock the fold.
+pub(super) fn spawn_dsh(
+    command: &[String],
+    workdir: &str,
+    stdout: Stdio,
+    launch: &DshLaunch,
+    bindings: &[secret::BoundSecret],
+) -> Result<(Spawned, StderrCapture), String> {
+    let env = dsh_child_env(launch);
+    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
+}
+
+/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
+/// with any numbered git config group the engine inherited closed (#1109),
+/// under the host's identity (decision 0043 ruling 6), and an engine-only
+/// home (U1c2).
+pub(super) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
+    let (key, plain) = seat_git_environment();
+    let mut env = vec![
+        inherited_git_group_closed(),
+        (key, launch.git_config.as_deref().unwrap_or(plain)),
+    ];
+    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
+    for (key, value) in &launch.facts.identity {
+        env.push((key, value));
+    }
+    env
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -599,6 +646,7 @@ mod tests {
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
         DshLaunch {
+            git_config: None,
             command: vec!["/nonexistent/dsh".to_string()],
             rejoining: None,
             refusal: None,
