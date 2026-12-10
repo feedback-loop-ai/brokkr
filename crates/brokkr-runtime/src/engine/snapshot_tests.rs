@@ -528,7 +528,10 @@ fn snapshot_preflight_refuses_filter_and_merge_before_arming_span_and_lock_in_st
 #[test]
 fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_completes() {
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
-    let wt = std::fs::canonicalize(dir.path()).unwrap().join("linked-wt");
+    // Canonical, so the secrets store's configured path leads to itself
+    // where the temporary directory is reached through a link (macOS `/var`).
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let wt = root.join("linked-wt");
     git_ok(
         &repo,
         &[
@@ -548,8 +551,8 @@ fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_comple
         compiled.sites.entry(seat.into()).or_default().hands =
             crate::bundle::HandsState::Hands(brokkr_hands::hands::HandsSpec::default());
     }
-    let mut engine = start_engine(compiled, &dir.path().join("linked-snap.db"), &wt);
-    let secrets = dir.path().join("linked-snap-secrets.env");
+    let mut engine = start_engine(compiled, &root.join("linked-snap.db"), &wt);
+    let secrets = root.join("linked-snap-secrets.env");
     std::fs::write(&secrets, "").unwrap();
     engine.pin_kept_store(secrets.clone(), secrets, false);
     let engine = drive_started(engine);
