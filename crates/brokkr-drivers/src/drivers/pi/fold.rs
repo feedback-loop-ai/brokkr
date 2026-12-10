@@ -15,10 +15,12 @@ use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
+use super::session::{Header, IdentityMismatch, Start};
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event {
-    Session,
+    Session(Header),
     MessageEnd {
         message: Message,
     },
@@ -128,6 +130,12 @@ enum Refusal {
     UnknownOption,
     #[error("launch_refused: pi exited {0}")]
     Exit(i32),
+    #[error("resume_refused: pi reported that it would create a new session")]
+    Create,
+    #[error("resume_refused: pi did not find the offered session")]
+    UnknownSession,
+    #[error(transparent)]
+    Identity(#[from] IdentityMismatch),
     #[error("stream_unmeasured: pi's stdout did not carry a complete JSONL turn")]
     Stream,
     #[error("stream_unconfirmed: pi's stderr did not reach EOF")]
@@ -155,20 +163,24 @@ enum Position {
 pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
+    start: Option<&'a Start>,
+    pub(super) header: Option<Header>,
     position: Position,
     usage: Usage,
     messages: u64,
     answer: String,
     final_message: bool,
     worked: bool,
-    refusal: Option<PreSessionRefusal>,
+    refusal: Option<Refusal>,
 }
 
 impl<'a> Fold<'a> {
-    pub(super) fn new(pin: &'a str, effort: &'a str) -> Self {
+    pub(super) fn new(pin: &'a str, effort: &'a str, start: Option<&'a Start>) -> Self {
         Self {
             pin,
             effort,
+            start,
+            header: None,
             position: Position::Opening,
             usage: Usage::default(),
             messages: 0,
@@ -183,11 +195,14 @@ impl<'a> Fold<'a> {
         self.messages > 0
     }
 
+    pub(super) fn stream_refused(&self) -> bool {
+        self.refusal.is_some()
+    }
+
     pub(super) fn read(
         &mut self,
         bytes: &[u8],
-        bindings: &[BoundSecret],
-        emit: &mut dyn FnMut(&Emitted),
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
     ) -> Line {
         let folded = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::Stream)
@@ -195,16 +210,26 @@ impl<'a> Fold<'a> {
         match folded {
             Ok(()) => Line::Read,
             Err(refusal) => {
-                self.refusal = Some(refusal.masked(bindings));
+                self.refusal = Some(refusal);
                 Line::Unsettled
             }
         }
     }
 
-    fn event(&mut self, event: Event, emit: &mut dyn FnMut(&Emitted)) -> Result<(), Refusal> {
+    fn event(
+        &mut self,
+        event: Event,
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
+    ) -> Result<(), Refusal> {
         match (&self.position, event) {
-            (Position::Opening, Event::Session) => self.position = Position::Active,
-            (Position::Opening | Position::Settled, _) | (_, Event::Session) => {
+            (Position::Opening, Event::Session(header)) => {
+                if let Some(start) = self.start {
+                    start.check(&header)?;
+                }
+                self.header = Some(header);
+                self.position = Position::Active;
+            }
+            (Position::Opening | Position::Settled, _) | (_, Event::Session(_)) => {
                 return Err(Refusal::Stream);
             }
             (_, Event::MessageEnd { message }) => {
@@ -297,11 +322,19 @@ impl<'a> Fold<'a> {
         Ok(())
     }
 
-    fn tool(&mut self, step: Step, mut row: Value, emit: &mut dyn FnMut(&Emitted)) {
+    fn tool(
+        &mut self,
+        step: Step,
+        mut row: Value,
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
+    ) {
         self.worked = true;
         row["model"] = json!(self.pin);
         row["effort"] = json!(self.effort);
-        emit(&Emitted::new(step, row));
+        emit(
+            self.header.as_ref().filter(|_| self.observed()),
+            &Emitted::new(step, row),
+        );
     }
 
     fn stderr_refusal(&self, turn: &Turn) -> Option<Refusal> {
@@ -317,10 +350,22 @@ impl<'a> Fold<'a> {
             };
             return Some(Refusal::SignedOut(key));
         }
+        if self.rejoining() {
+            if observed.said("No project session found with id") {
+                return Some(Refusal::Create);
+            }
+            if observed.said("No session found matching") {
+                return Some(Refusal::UnknownSession);
+            }
+        }
         if observed.said("Unknown option") {
             return Some(Refusal::UnknownOption);
         }
         None
+    }
+
+    fn rejoining(&self) -> bool {
+        self.start.and_then(Start::rejoining).is_some()
     }
 
     fn end_refusal(&self, turn: &Turn) -> Option<Refusal> {
@@ -367,11 +412,19 @@ impl<'a> Fold<'a> {
         turn: Turn,
         bindings: &[BoundSecret],
     ) -> Result<Invocation, DriverError> {
-        let refusal = self.refusal.clone().or_else(|| {
-            self.end_refusal(&turn)
-                .map(|refusal| refusal.masked(bindings))
-        });
-        if let Some(late) = refusal.as_ref().filter(|_| self.worked) {
+        let rejoining = self.rejoining();
+        let meta = self.meta();
+        let end = self.end_refusal(&turn);
+        let refusal = match end {
+            Some(Refusal::Create) => end,
+            _ => self.refusal.or(end),
+        };
+        let definitive = matches!(refusal, Some(Refusal::Identity(_)));
+        let refusal = refusal.map(|refusal| refusal.masked(bindings));
+        if let Some(late) = refusal
+            .as_ref()
+            .filter(|_| definitive || self.worked || rejoining)
+        {
             // The shared pre-session refusal path cannot classify a seat
             // that already emitted work. Reject any result file it wrote.
             return Err(DriverError::PiTurn(late.clone()));
@@ -381,7 +434,7 @@ impl<'a> Fold<'a> {
         } else {
             (
                 turn.exit_code,
-                self.meta(),
+                meta,
                 Some(json!({
                     "text": secret::mask_projected(&self.answer, bindings)
                 })),

@@ -788,7 +788,7 @@ pub(crate) fn run_cli(
 /// closed vocabulary. Constructed only from an observation of the
 /// harness naming its own session, never from what we asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RootSession {
+pub(crate) struct RootSession {
     kind: &'static str,
     id: String,
     harness_version: String,
@@ -797,7 +797,12 @@ struct RootSession {
 }
 
 impl RootSession {
-    fn new(kind: &'static str, id: String, harness_version: String, persistent: bool) -> Self {
+    pub(crate) fn new(
+        kind: &'static str,
+        id: String,
+        harness_version: String,
+        persistent: bool,
+    ) -> Self {
         Self {
             kind,
             id,
@@ -887,7 +892,7 @@ impl LaunchPlan {
 
 /// What an observed root did to a launch that was waiting for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
+pub(crate) enum Confirmation {
     /// The provider named the exact root we offered: this is a rejoin.
     Resumed,
     /// A fresh session opened and named itself. Cold — even when the
@@ -990,7 +995,7 @@ impl LaunchHold {
     /// Shared by [`Self::confirm`] and drivers whose `persistent` flag and
     /// transcript address are only settled after the turn finishes keeping
     /// its files (`agy`, #1227).
-    fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
+    pub(crate) fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
         if let Some(outcome) = self.outcome {
             // The root is latched: a later, different root is a
             // delegated child or a second session, never a correction of
@@ -1021,7 +1026,7 @@ impl LaunchHold {
 
     /// Publish a launch whose `root_session` and `transcript` address were
     /// settled after the turn finished keeping its state (`agy`, #1227).
-    fn publish_settled(
+    pub(crate) fn publish_settled(
         &mut self,
         root: Option<RootSession>,
         address: Option<Value>,
@@ -1088,7 +1093,7 @@ impl LaunchHold {
     /// Build the exact `harness-started` row [`Self::publish`] emits, shared
     /// with preflight masking checks so the check judges the same row that is
     /// published (decision 0071 ruling 5).
-    fn build_launch_row(
+    pub(crate) fn build_launch_row(
         &self,
         resumed: bool,
         root: Option<&RootSession>,
@@ -1143,7 +1148,7 @@ impl LaunchHold {
 
     /// Retract a published root using the existing non-persistent root record.
     /// The newest owner then prevents a later offer from using the launch row.
-    fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
+    pub(crate) fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
         self.outcome = Some(Confirmation::Mismatch);
         if let Some(root) = &mut self.confirmed {
             root.persistent = false;
@@ -3647,7 +3652,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
-/// before it. Claude, Lanetally, Codex, Dsh and Agy pass it to their launch;
+/// before it. Claude, Lanetally, Codex, Dsh, Agy and Pi pass it to their launch;
 /// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(

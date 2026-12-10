@@ -1422,3 +1422,41 @@ fn codex_rejoin_standings_bind_engine_offers_strictly() {
     assert!(!unmeasured_work.rejoins_by_legacy(work_harness));
     assert!(!unmeasured_work.rejoins_by_legacy(work_inline));
 }
+
+#[test]
+fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
+    use brokkr_core::seat::PI_TRANSCRIPT_KIND;
+    let argv = argv(&["{brokkr}", "driver", "pi", "--"]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/pi.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some("pi"), &argv);
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    assert!(loaded.declares(Member::Transcript, PI_TRANSCRIPT_KIND));
+    assert!(loaded.declares(Member::RootSession, PI_TRANSCRIPT_KIND));
+    assert!(loaded.rejoins(PI_TRANSCRIPT_KIND, unboxed));
+    assert!(!loaded.rejoins(PI_TRANSCRIPT_KIND, None));
+    for boundary in ["namespace", "not applicable"] {
+        assert!(!loaded.rejoins(
+            PI_TRANSCRIPT_KIND,
+            Some(Standing {
+                boundary,
+                hands: "boxed"
+            })
+        ));
+    }
+    let mut renamed = example;
+    let shape = renamed["resume"]
+        .as_object_mut()
+        .unwrap()
+        .remove(PI_REJOIN_SHAPE)
+        .unwrap();
+    renamed["resume"]["other"] = shape;
+    renamed["record_kinds"]["resume_shape"] = json!(["other"]);
+    renamed["mcp"]["shapes"][2]["invocation"]["resume"] = json!("other");
+    let renamed = loaded_from(&[renamed]).seat(Some("pi"), &argv);
+    assert!(!renamed.rejoins(PI_TRANSCRIPT_KIND, unboxed));
+}

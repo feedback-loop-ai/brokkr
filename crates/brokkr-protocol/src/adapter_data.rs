@@ -73,6 +73,12 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     ),
 ];
 
+/// Pi's measured print-mode resume shape for unboxed work.
+pub const PI_REJOIN_SHAPE: &str = "print-work-site";
+
+/// Private driver input carrying pi's engine-owned run-local scratch path.
+pub const PI_SESSION_ROOT: &str = "pi_session_root";
+
 /// The four site standings recognized for a `claude` rejoin through the driver
 /// (#226; decision 0056 addendum; decision 0075 rule R6).
 ///

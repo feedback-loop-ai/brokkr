@@ -1,0 +1,48 @@
+# 0152 — pi keeps and confirms sessions
+
+Status: proposed
+Date: 2026-12-10
+Built: built
+Extends: 0151
+
+## Context
+
+The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md) shows that the
+same ID can identify different sessions in different working directories.
+It also shows that an exact session file path opens the original session
+under its original working directory. Pi retains messages and tool results
+in a version 3 JSONL tree, including records it writes when a tool is
+interrupted.
+
+## Rulings
+
+1. **The engine chooses the store.** A cold visit uses a private session
+   directory under run-local scratch and an assigned ID. Pi must name the
+   ID on stdout and leave exactly one matching file with the same header.
+   The cold creation warning is expected.
+   **Enforcement binding:** the pi driver replay and store tests exercise
+   the assigned ID, the explicit store flag and the exact filename match.
+2. **The provider confirms a rejoin.** A matching, declared pi 1.9.0
+   unboxed work seat opens the offered file by exact path. Pi must repeat
+   its kept ID, creation timestamp and working directory. A creation warning
+   or unresolved path fails the seat. The isolated argv and completed
+   assistant checks apply on every visit. An interrupted visit can be
+   rejoined once the root has been confirmed and recorded.
+   **Enforcement binding:** the adapter declares the measured standing and
+   the driver refuses differing identities, new-session warnings and
+   substituted models or thinking levels.
+3. **Inspection reads the retained locator.** The declared kind
+   `pi-session` carries a basename relative to its recorded home. The
+   reader shows retained messages and tools in file order, marks branches,
+   and displays unknown entries. The common local reader bounds the
+   snapshot and opens the file under the recorded home without following
+   a symbolic link at the locator.
+   **Enforcement binding:** view replay tests cover the recorded
+   sessions and the CLI test exercises an outside path and a symlink.
+
+## Consequences
+
+The existing seat-record fields carry the declared kind and address.
+A project setting cannot override the explicit session directory.
+The driver retains the store across visits. Rejoin qualification uses
+the Linux pi 1.9.0 measurements in the adapter's unboxed work shape.

@@ -9,6 +9,7 @@ pub enum Kind {
     CodexThread,
     DshSession,
     AgyConversation,
+    PiSession,
     None,
 }
 
@@ -19,6 +20,7 @@ impl Kind {
             Kind::CodexThread => "codex-thread",
             Kind::DshSession => "dsh-session",
             Kind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
+            Kind::PiSession => brokkr_core::seat::PI_TRANSCRIPT_KIND,
             Kind::None => "none",
         }
     }

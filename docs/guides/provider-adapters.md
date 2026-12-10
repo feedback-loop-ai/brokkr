@@ -625,8 +625,7 @@ Level 1 adds an adapter and `brokkr driver pi`. Copy the
 adapters directory. `brokkr init` leaves it to the operator to install.
 List the review or implement office under `provisional_offices` in
 `realms.json`. All four models are provisional. A gate or a site that
-requires boxed hands refuses the seat. The driver uses `--no-session`,
-so every launch starts a fresh turn.
+requires boxed hands refuses the seat.
 
 | Alias | Pinned model |
 | --- | --- |
@@ -643,8 +642,7 @@ a private agent directory for the launch. The fixed cold flags disable
 project approval, ambient extensions, MCP, skills, prompt templates and
 themes. pi still reads its usual agent context files from the working
 directory up to the filesystem root. These include AGENTS.md and
-CLAUDE.md. pi may still read the project settings for a session path.
-With `--no-session` it keeps no session there.
+CLAUDE.md.
 
 The engine loads its Bash allow-gate on every launch. Every command
 segment must start with a granted prefix, such as `cargo` or
@@ -667,8 +665,27 @@ Token counts are summed across assistant messages. Cost is shown as
 “not reported” because pi computes its dollar figure from its local
 catalogue and the token-plan prices there are zero.
 
-The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md) covers the
-headless turn and ambient MCP isolation on Linux.
+Level 2 keeps pi's JSONL session under the run's engine-owned scratch
+directory. The driver always passes an explicit `--session-dir` so project
+settings cannot redirect the store. A cold visit creates an ID and passes it
+with `--session-id`. The ID becomes a root only after pi names it on stdout
+and the store contains exactly one matching session file with the same header.
+The creation warning on that cold visit is expected.
+
+A qualifying unboxed work seat on pi 1.9.0 can rejoin its own kept session.
+The driver passes `--session` with the exact file path. The same ID can
+exist in sessions created from different working directories, so pi must
+repeat the kept ID, creation timestamp and working directory on stdout.
+A creation warning on a rejoin refuses it. Completed assistant messages
+still have to confirm the pinned model and thinking level, even on a
+rejoin that omits the system message. A kept session can rejoin after an
+interrupted turn, and the new answer has to pass the same checks.
+
+The journal keeps the transcript's location. Select the seat in
+`brokkr inspect` to read its retained turns, including tool results and
+any aborted messages that pi wrote to the file. The
+[pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md) covers these session
+behaviors and MCP isolation on Linux.
 
 ### Antigravity CLI, a trusted harness
 

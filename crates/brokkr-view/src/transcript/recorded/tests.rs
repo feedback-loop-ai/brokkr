@@ -84,7 +84,10 @@ fn project_message(
             "type": "response_item",
             "payload": {"type": "message", "role": role, "content": parts("output_text")},
         }),
-        TranscriptKind::DshSession | TranscriptKind::AgyConversation | TranscriptKind::None => {
+        TranscriptKind::DshSession
+        | TranscriptKind::AgyConversation
+        | TranscriptKind::PiSession
+        | TranscriptKind::None => {
             panic!("unexpected reader {kind:?}")
         }
     };

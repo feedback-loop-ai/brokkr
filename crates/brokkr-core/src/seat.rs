@@ -251,6 +251,32 @@ pub const TRANSCRIPT_SOURCE_CAP: u64 = 33_554_432;
 /// 0071 ruling 5).
 pub const AGY_TRANSCRIPT_KIND: &str = "agy-conversation";
 
+/// Recorded transcript and root kind declared by pi's adapter.
+pub const PI_TRANSCRIPT_KIND: &str = "pi-session";
+
+/// The measured pi session-id syntax, bounded by the seat record.
+pub fn is_pi_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() <= 80
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// A complete basename in pi's flat session store, with its exact session ID.
+pub fn pi_session_file_id(name: &str) -> Option<&str> {
+    let (prefix, id) = name.strip_suffix(".jsonl")?.rsplit_once('_')?;
+    (!prefix.is_empty()
+        && name.len() <= 80
+        && !name.contains('/')
+        && !name.contains('\\')
+        && is_clean_transcript_path(name)
+        && is_pi_session_id(id))
+    .then_some(id)
+}
+
 /// Basename of a kept Antigravity CLI conversation transcript file under
 /// `<home>/<uuid>/`: one home shared by `brokkr-protocol`'s keeper and
 /// `brokkr-cli`'s local-transcript discovery (#1227, decision 0071 ruling 5).

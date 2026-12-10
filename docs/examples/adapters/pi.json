@@ -111,6 +111,30 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
         }
+      },
+      {
+        "invocation": {
+          "resume": "print-work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "pi",
+          "binary": "pi",
+          "version": "1.9.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2), iso-16 and iso-17: session creation and rejoin with the cold isolation flags started no planted MCP sentinel."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        }
       }
     ]
   },
@@ -120,11 +144,19 @@
   "hands": {
     "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
   },
+  "record_kinds": {
+    "transcript": "pi-session",
+    "root_session": "pi-session",
+    "resume_shape": [
+      "print-work-site"
+    ]
+  },
   "resume": {
     "print-work-site": {
-      "status": "unsupported",
+      "status": "supported",
       "identity": {
-        "unknown": "The level-1 driver has no persistent session."
+        "version": "1.9.0",
+        "applies_to": "1.9.0"
       },
       "classes": [
         "work"
@@ -133,7 +165,15 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "docs/evidence/adapters/pi-cli-1-9.md, Sessions: \"`--no-session` keeps nothing.\""
+      "evidence": {
+        "interface": "docs/evidence/adapters/pi-cli-1-9.md, Sessions (level 2), resume-cold, resume-by-path-other-cwd and resume-unknown-session (pi 1.9.0, Linux)",
+        "restrictions": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2), iso-16 and iso-17 (pi 1.9.0, Linux): no planted MCP sentinel started when creating or resuming a session with the cold isolation flags",
+        "root": "docs/evidence/adapters/pi-cli-1-9.md, Sessions (level 2), resume-warm, resume-by-path-other-cwd, resume-other-cwd-session-id and killed-turn-resume: only the original session repeats the id, creation timestamp and cwd",
+        "accounting": "docs/evidence/adapters/pi-cli-1-9.md, Sessions (level 2), resume-warm: stdout carries only the new messages. The resume-by-path-other-cwd and killed-turn-resume streams carry the current assistant messages and their usage"
+      },
+      "limitations": [
+        "Measured on Linux with pi 1.9.0 in unboxed print mode; boxed rejoin and macOS are unmeasured"
+      ]
     }
   }
 }

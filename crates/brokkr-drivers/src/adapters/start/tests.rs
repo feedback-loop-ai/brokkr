@@ -59,10 +59,7 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(
-        silent,
-        [AdapterKind::Qoder, AdapterKind::Exec, AdapterKind::Pi]
-    );
+    assert_eq!(silent, [AdapterKind::Qoder, AdapterKind::Exec]);
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -118,14 +115,15 @@ fn the_same_exec_start_with_no_resume_spawns_its_command() {
 #[test]
 fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
     let receivers = declaring(true);
-    let five = [
+    let expected = [
         AdapterKind::Claude,
         AdapterKind::Lanetally,
         AdapterKind::Codex,
         AdapterKind::Dsh,
         AdapterKind::Agy,
+        AdapterKind::Pi,
     ];
-    assert_eq!(receivers, five);
+    assert_eq!(receivers, expected);
     for kind in receivers {
         let correlation = ("effect".to_string(), "attempt".to_string());
         let held = reoffered(kind, &OfferState::None, true, correlation, Some(HANDLE));

@@ -222,7 +222,7 @@ pub(super) fn harness_command_in(
 /// handling (`process::spawned::output` through [`budgeted_output_with`]) as
 /// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
 /// 0056 ruling 5, #1227, #1572).
-pub(super) fn observed_version_in(
+pub(crate) fn observed_version_in(
     command: &[String],
     workdir: &str,
     env: &[(&str, &str)],
