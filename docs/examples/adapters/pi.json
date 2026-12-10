@@ -65,7 +65,7 @@
   },
   "mcp": {
     "carriage": {
-      "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2): \"pi has no per-run MCP config flag\"; the level-1 launch uses `--no-mcp`."
+      "measured": "Pi 1.9.0, Linux: iso-19 and iso-20 used direct exposure in an engine agent directory mcp.json and the engine sentinel answered; iso-21 repeated the launch (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3; capture-proxy.log)."
     },
     "shapes": [
       {
@@ -111,6 +111,50 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
         }
+      },
+      {
+        "invocation": "cold",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "pi",
+          "binary": "pi",
+          "version": "1.9.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "Pi 1.9.0: iso-19 and iso-20 started only the engine sentinel under L3. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
+        },
+        "native_write": {
+          "measured": "With --no-builtin-tools, iso-20 and iso-21 declared only engine tools (capture-proxy.log); l3-native-slip-attempt used workspace_exec when asked to use bash and write (docs/evidence/adapters/pi-cli-1-9.md, Level 3). The sentinel was unboxed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "pi",
+          "binary": "pi",
+          "version": "1.9.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "Pi 1.9.0: iso-21 started only the engine sentinel under L3. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
+        },
+        "native_write": {
+          "measured": "With --no-builtin-tools, iso-20 and iso-21 declared only engine tools (capture-proxy.log); l3-native-slip-attempt used workspace_exec when asked to use bash and write (docs/evidence/adapters/pi-cli-1-9.md, Level 3). The sentinel was unboxed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        }
       }
     ]
   },
@@ -118,7 +162,7 @@
     "known": {}
   },
   "hands": {
-    "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+    "workspace": []
   },
   "resume": {
     "print-work-site": {

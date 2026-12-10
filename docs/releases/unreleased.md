@@ -6,10 +6,15 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 - **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
   `brokkr driver pi` and the example adapter serve four pinned models
-  in listed unboxed work offices. The driver always loads the Bash
-  allow-gate, checks the served model and thinking level, and refuses
+  in listed work offices. For unboxed seats the driver loads the Bash
+  allow-gate. It checks the served model and thinking level, and refuses
   provider errors even when pi exits zero. It records provider tokens
   and leaves cost unreported.
+
+- **Boxed hands for pi** ([#1651](https://github.com/feedback-loop-ai/brokkr/issues/1651)).
+  A listed office at a boxing site uses the engine's workspace tool.
+  The driver disables pi's built-in tools and refuses the turn unless
+  pi declares exactly the engine workspace tool.
 
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).

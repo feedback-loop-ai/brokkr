@@ -54,10 +54,13 @@ use crate::transcript::{DshHome, DshHomeError};
 
 mod admit;
 mod agy;
+mod hands_command;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;
 pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
+use hands_command::boxed_command;
+pub(crate) use hands_command::pi_hands;
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it
@@ -175,7 +178,7 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
 /// place a launch reads it.
 /// The engine's MCP `document` written at `path`, as the qoder launch's
 /// private file and the agy launch's HOME hold it: its one writer (#1200).
-pub(super) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
+pub(crate) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
     std::fs::write(path, document.to_string())
 }
 
@@ -256,23 +259,7 @@ fn dsh_hands_at(
     if sealed_servers(sealed) != SealedServers::Hands {
         return Ok(None);
     }
-    let reach = sealed_reach(input);
-    // The set's own check of what can be served exactly, every path UTF-8,
-    // which a set of the hands has whenever its spec is sealed.
-    let hands = hands_transport(sealed, (brokkr, workdir), input, &reach)
-        .filter(|hands| hands.expand(&[]).is_some())
-        .ok_or(McpRefusal::Unbindable)?;
-    let container = sealed_container(input);
-    let options =
-        ServeOptions::for_container(hands_boundary_of(sealed.dialect.stands), container.as_ref());
-    let args = serve_args_encoded_with(
-        hands.workdir,
-        hands.artifacts,
-        hands.sealed,
-        hands.spec,
-        options,
-    );
-    Ok(Some((brokkr.to_string_lossy().into_owned(), args)))
+    boxed_command(&edge, sealed, workdir, brokkr, McpRefusal::Unbindable).map(Some)
 }
 
 /// Rebuild units 14 and 15 (operator ruling 2 of 2026-09-23; design D6):

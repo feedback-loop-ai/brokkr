@@ -150,14 +150,25 @@ exit "$(cat recording.exit)"
 }
 
 fn drive(fake: &Path, start: &[u8]) -> Vec<Value> {
-    let mut driver =
-        crate::built::brokkr(["driver", "pi", "--", "--model", "deepseek/deepseek-flash"])
-            .env("BROKKR_PI_BIN", fake)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+    drive_with_effort(fake, start, "high")
+}
+
+fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
+    let mut driver = crate::built::brokkr([
+        "driver",
+        "pi",
+        "--",
+        "--model",
+        "deepseek/deepseek-flash",
+        "--thinking",
+        effort,
+    ])
+    .env("BROKKR_PI_BIN", fake)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
     driver.stdin.take().unwrap().write_all(start).unwrap();
     let out = driver.wait_with_output().unwrap();
     assert_eq!(
@@ -171,4 +182,78 @@ fn drive(fake: &Path, start: &[u8]) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+#[test]
+fn pi_driver_runs_boxed_with_the_workspace_named_in_the_prompt() {
+    use brokkr_protocol::native_controls::{
+        SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
+        SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
+    };
+
+    let (_temp, root) = root();
+    let fake = root.join("fake-pi");
+    write_mode(
+        &fake,
+        br#"#!/bin/sh
+set -eu
+[ -r "${6}/mcp.json" ]
+cat > prompt
+printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
+cat recording.ndjson
+"#,
+        0o755,
+    );
+    let sealed = SealedServing {
+        spec: Some(Default::default()),
+        dialect: SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..SealedDialect::default()
+        },
+        isolation: SealedIsolation {
+            servers: SealedServers::Hands,
+            cold: SealedAssessment::Measured,
+            ..SealedIsolation::default()
+        },
+        pins: Vec::new(),
+    };
+    let mut start: Value = serde_json::from_slice(&start_message(&root, "pi")).unwrap();
+    start["input"][SERVING_INPUTS] = sealed.value();
+    start["input"][ARTIFACT_ROOT] = json!(root);
+    start["input"]["hands"] = json!("boxed");
+    start["input"]["boundary"] = json!("namespace");
+
+    // Rebind the recorded sentinel names to the production server's
+    // declaration. The fold tests read the original lab streams in place.
+    let recording = include_str!(
+        "../../../docs/evidence/adapters/pi-cli-1-9/iso-20-l3-engine-mcp-proxy.ndjson"
+    );
+    let stdout: String = recording
+        .lines()
+        .map(|line| {
+            let line = line.replace(
+                "mcp__engine_hands__workspace_exec",
+                "mcp__brokkr__workspace",
+            );
+            let mut row: Value = serde_json::from_str(&line).unwrap();
+            if let Some(tools) = row["message"]["toolsAdded"].as_array_mut() {
+                tools.retain(|tool| tool["name"] != "mcp__engine_hands__engine_ping");
+            }
+            format!("{row}\n")
+        })
+        .collect();
+    std::fs::write(root.join("recording.ndjson"), stdout).unwrap();
+    let messages = drive_with_effort(&fake, format!("{start}\n").as_bytes(), "off");
+    let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(result["result"]["model"], "deepseek/deepseek-flash");
+    let tool = messages
+        .iter()
+        .find(|message| message["data"]["step"] == "item-completed")
+        .unwrap();
+    assert_eq!(tool["data"]["tool"], "mcp__brokkr__workspace");
+    assert_eq!(tool["data"]["is_error"], false);
+    let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
+    assert!(prompt.contains("Your hands are boxed:"));
+    assert!(prompt.contains("through the `mcp__brokkr__workspace` tool"));
 }

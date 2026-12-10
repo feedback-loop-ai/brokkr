@@ -45,9 +45,17 @@ enum Event {
 #[serde(tag = "role", rename_all = "camelCase")]
 enum Message {
     Assistant(Box<Assistant>),
-    System,
+    System {
+        #[serde(rename = "toolsAdded", default)]
+        tools_added: Vec<DeclaredTool>,
+    },
     User,
     ToolResult,
+}
+
+#[derive(Deserialize)]
+struct DeclaredTool {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +142,8 @@ enum Refusal {
     Stderr,
     #[error("answer_missing: pi completed no assistant answer")]
     NoAnswer,
+    #[error("hands_unconfirmed: pi declared tools [{declared}], expected [{expected}]")]
+    HandsUnconfirmed { declared: String, expected: String },
 }
 
 impl Refusal {
@@ -152,10 +162,51 @@ enum Position {
     Settled,
 }
 
+struct BoxedTools<'a> {
+    expected: &'a [&'a str],
+    confirmed: bool,
+}
+
+impl BoxedTools<'_> {
+    fn verify(&mut self, event: &Event) -> Result<(), Refusal> {
+        match event {
+            Event::MessageEnd {
+                message: Message::System { tools_added },
+            } => {
+                let names = tools_added.iter().map(|tool| tool.name.as_str());
+                if !names.clone().eq(self.expected.iter().copied()) {
+                    return Err(self.refused(&names.collect::<Vec<_>>().join(", ")));
+                }
+                self.confirmed = true;
+            }
+            Event::MessageEnd {
+                message: Message::Assistant(_),
+            }
+            | Event::ToolExecutionStart { .. }
+            | Event::ToolExecutionEnd { .. }
+            | Event::AgentSettled { aborted: false }
+                if !self.confirmed =>
+            {
+                return Err(self.refused(""));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn refused(&self, declared: &str) -> Refusal {
+        Refusal::HandsUnconfirmed {
+            declared: declared.into(),
+            expected: self.expected.join(", "),
+        }
+    }
+}
+
 pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
     position: Position,
+    boxed_tools: Option<BoxedTools<'a>>,
     usage: Usage,
     messages: u64,
     answer: String,
@@ -165,11 +216,19 @@ pub(super) struct Fold<'a> {
 }
 
 impl<'a> Fold<'a> {
-    pub(super) fn new(pin: &'a str, effort: &'a str) -> Self {
+    pub(super) fn new(
+        pin: &'a str,
+        effort: &'a str,
+        expected_tools: Option<&'a [&'a str]>,
+    ) -> Self {
         Self {
             pin,
             effort,
             position: Position::Opening,
+            boxed_tools: expected_tools.map(|expected| BoxedTools {
+                expected,
+                confirmed: false,
+            }),
             usage: Usage::default(),
             messages: 0,
             answer: String::new(),
@@ -202,6 +261,9 @@ impl<'a> Fold<'a> {
     }
 
     fn event(&mut self, event: Event, emit: &mut dyn FnMut(&Emitted)) -> Result<(), Refusal> {
+        if let Some(boxed) = &mut self.boxed_tools {
+            boxed.verify(&event)?;
+        }
         match (&self.position, event) {
             (Position::Opening, Event::Session) => self.position = Position::Active,
             (Position::Opening | Position::Settled, _) | (_, Event::Session) => {
