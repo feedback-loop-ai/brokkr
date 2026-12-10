@@ -45,7 +45,7 @@ impl Transcript {
                 Kind::ClaudeSession => claude_home_from(operator_home),
                 Kind::CodexThread => codex_home_from(std::env::var_os("CODEX_HOME"), operator_home),
                 Kind::DshSession => dsh_home(),
-                Kind::AgyConversation => None,
+                Kind::AgyConversation | Kind::OpencodeSession => None,
                 Kind::None => Some(PathBuf::new()),
             },
         )
@@ -71,6 +71,12 @@ impl Transcript {
     pub(crate) fn agy(home: PathBuf, locator: &str) -> Self {
         let mut transcript = Transcript::at(Kind::AgyConversation, home);
         transcript.locator = locator.chars().take(LOCATOR_LIMIT).collect();
+        transcript
+    }
+
+    pub(crate) fn opencode(home: PathBuf, locator: String) -> Self {
+        let mut transcript = Transcript::at(Kind::OpencodeSession, home);
+        transcript.locator = locator;
         transcript
     }
 

@@ -213,6 +213,7 @@ pub(super) fn step_driver_input(
         input["spec_dialect"] = seat_input["spec_dialect"].clone();
     }
     copy_secret_binding_facts(&mut input, seat_input);
+    super::panel::copy_opencode_scratch(&mut input, seat_input);
     if !seat_input["scratch_dir"].is_null() {
         input["scratch_dir"] = seat_input["scratch_dir"].clone();
     }

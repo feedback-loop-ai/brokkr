@@ -221,6 +221,7 @@ impl Engine {
                 self.marks()
                     .member_dialect(&member.name, seat_input, &mut input);
                 copy_secret_binding_facts(&mut input, seat_input);
+                copy_opencode_scratch(&mut input, seat_input);
                 self.marks()
                     .site(&label, gate, selection.get(&site), &mut input);
                 let hands = self.hands_for(&label);
@@ -644,6 +645,12 @@ pub(super) fn outcome_over(
     }
     AttemptOutcome::Succeeded {
         result: join.aggregate_results(&member_results),
+    }
+}
+
+pub(super) fn copy_opencode_scratch(input: &mut Value, seat_input: &Value) {
+    if let Some(scratch) = seat_input.get("durable_scratch_dir") {
+        input["durable_scratch_dir"] = scratch.clone();
     }
 }
 

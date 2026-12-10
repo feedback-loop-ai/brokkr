@@ -145,6 +145,12 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
         TranscriptKind::CodexThread => discover_codex(&root, home, reference, &mut lookup),
         TranscriptKind::DshSession => discover_dsh(&root, home, reference, &mut lookup),
         TranscriptKind::AgyConversation => discover_agy(&root, home, reference, &mut lookup),
+        TranscriptKind::OpencodeSession => admit_plain_child(
+            &root,
+            home,
+            brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE,
+            &mut lookup,
+        ),
         TranscriptKind::None => {}
     }
     lookup.resolve(reference.kind)

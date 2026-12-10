@@ -1,4 +1,4 @@
-//! The provisional opencode driver (decision 0075, level 1).
+//! The provisional opencode driver (decision 0075, levels 1 and 2).
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::{self, Invocation};
 use crate::overrides::Override;
@@ -23,6 +23,10 @@ impl HarnessDriver for OpencodeDriver {
 
     fn provider_name(&self) -> &'static str {
         "opencode"
+    }
+
+    fn supports_resume(&self) -> bool {
+        true
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<Plan, DriverError> {

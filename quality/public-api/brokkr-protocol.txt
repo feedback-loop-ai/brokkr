@@ -128,6 +128,7 @@ pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::CodexThread
 pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
 pub brokkr_protocol::adapter_data::TranscriptKind::None
+pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 impl brokkr_protocol::adapter_data::TranscriptKind
 pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::VersionCompatibility
@@ -159,6 +160,7 @@ pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING: ((&str, &str), &str)
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
@@ -1128,6 +1130,7 @@ pub brokkr_protocol::Cleanup::Unresolved
 pub brokkr_protocol::Cleanup::Unresolved::reason: brokkr_protocol::process::Unsettled
 pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
+pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
 impl brokkr_protocol::DeclaredTranscriptKind
 pub fn brokkr_protocol::DeclaredTranscriptKind::is_agy_conversation(&self) -> bool

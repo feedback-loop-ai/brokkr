@@ -1422,3 +1422,29 @@ fn codex_rejoin_standings_bind_engine_offers_strictly() {
     assert!(!unmeasured_work.rejoins_by_legacy(work_harness));
     assert!(!unmeasured_work.rejoins_by_legacy(work_inline));
 }
+
+#[test]
+fn opencode_only_offers_the_declared_unboxed_work_site_root() {
+    let example: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/examples/adapters/opencode.json"
+    ))
+    .unwrap();
+    let command = argv(&["{brokkr}", "driver", "opencode", "--"]);
+    let kinds = loaded_from(&[example]).seat(Some("opencode"), &command);
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let namespace = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    assert!(kinds.rejoins("opencode-session", unboxed));
+    assert!(!kinds.rejoins("opencode-session", namespace));
+    assert!(!kinds.rejoins("opencode-session", None));
+    assert!(!kinds.rejoins_by_legacy(unboxed));
+    assert_eq!(
+        kinds.declared_transcript_kind(),
+        Some(brokkr_protocol::DeclaredTranscriptKind::OpencodeSession)
+    );
+}

@@ -6,12 +6,19 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING;
+use brokkr_protocol::DeclaredTranscriptKind;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapters::{self, mcp};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::native_controls::SealedServers;
+
+mod store;
+pub(crate) use store::Store;
+
+const VERSION: &str = "1.19.6";
 
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
 const CATALOG: &[u8] = include_bytes!("catalog-pin.json");
@@ -25,8 +32,16 @@ const MODEL_EFFORTS: &[(&str, &[&str])] = &[
 
 #[derive(Debug, Error)]
 pub(crate) enum LaunchError {
-    #[error("opencode level 1 does not resume a session")]
+    #[error("opencode cannot rejoin: unsupported-resume for this session")]
     Resume,
+    #[error("opencode cannot rejoin: unverified-harness")]
+    Version,
+    #[error("opencode cannot rejoin: the owned session store address differs")]
+    Target,
+    #[error(transparent)]
+    TranscriptKind(#[from] brokkr_protocol::InvalidDeclaredTranscriptKind),
+    #[error(transparent)]
+    RootKind(#[from] brokkr_protocol::InvalidDeclaredRootSessionKind),
     #[error("opencode needs an explicit -m provider/model and --variant effort")]
     MissingPin,
     #[error("opencode model '{0}' is outside the pinned catalog")]
@@ -164,6 +179,10 @@ impl<'a> Config<'a> {
 }
 
 pub(crate) struct Plan {
+    pub(crate) store: Store,
+    pub(crate) transcript: bool,
+    pub(crate) qualify: bool,
+    pub(crate) offered: Option<String>,
     _engine: tempfile::TempDir,
     pub(crate) env: BTreeMap<String, OsString>,
     pub(crate) directory: PathBuf,
@@ -174,48 +193,34 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn build(ctx: &LaunchContext<'_>, managed: &Path) -> Result<Self, LaunchError> {
-        if ctx.session.is_some() {
-            return Err(LaunchError::Resume);
-        }
         check_managed(managed)?;
         let model = ctx.seat.model.as_deref().ok_or(LaunchError::MissingPin)?;
         let effort = ctx.seat.effort.as_deref().ok_or(LaunchError::MissingPin)?;
         let pin = Pin::new(model, effort)?;
-        check_composition(ctx)?;
+        let resume_isolated = check_composition(ctx)?;
         let grants = bash_grants(&ctx.seat.passthrough)?;
-        let directory = if ctx.workdir.is_empty() {
-            std::env::current_dir()?
-        } else {
-            fs::canonicalize(ctx.workdir)?
-        };
+        let transcript = DeclaredTranscriptKind::read_from(ctx.input)?
+            == Some(DeclaredTranscriptKind::OpencodeSession);
+        let qualify = transcript && resume_qualified(ctx, resume_isolated)?;
+        let scratch = |key| ctx.input.get(key).and_then(serde_json::Value::as_str);
+        let (scratch, engine) =
+            stage(scratch("durable_scratch_dir").or_else(|| scratch("scratch_dir")))?;
+        let (store, directory) = session_directory(ctx, scratch.as_deref(), qualify)?;
         let instructions = directory.join("AGENTS.md");
         let config = Config::new(
             &pin,
             &grants,
             present(&instructions)?.then_some(instructions.as_path()),
         );
-        let scratch = ctx
-            .input
-            .get("scratch_dir")
-            .and_then(serde_json::Value::as_str);
-        let engine = stage(scratch)?;
-        let env = environment(engine.path(), &config)?;
+        let mut env = environment(engine.path(), &config)?;
+        env.insert("OPENCODE_DB", store.database().into());
         let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
-        let argv = ArgvBuilder::new(ctx.bin)
-            .args([
-                "run",
-                "--pure",
-                "--format",
-                "json",
-                "--title",
-                "Brokkr",
-                "-m",
-                model,
-                "--variant",
-                effort,
-            ])
-            .build();
+        let argv = argv(ctx, model, effort, &directory)?;
         Ok(Self {
+            store,
+            transcript,
+            qualify,
+            offered: ctx.session.map(str::to_owned),
             _engine: engine,
             env,
             directory,
@@ -226,7 +231,75 @@ impl Plan {
     }
 }
 
-fn check_composition(ctx: &LaunchContext<'_>) -> Result<(), LaunchError> {
+fn resume_qualified(ctx: &LaunchContext<'_>, isolated: bool) -> Result<bool, LaunchError> {
+    use adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
+    let (standing, shape) = OPENCODE_REJOIN_STANDING;
+    let declared = DeclaredTranscriptKind::read_root_session_from(ctx.input)?
+        == Some(DeclaredTranscriptKind::OpencodeSession);
+    let qualified = declared
+        && isolated
+        && standing_markers(ctx.input) == Some(standing)
+        && matches!(resume_gate(ctx.input, shape), ResumeGate::Enabled { applies_to } if applies_to == VERSION);
+    Ok(qualified)
+}
+
+fn session_directory(
+    ctx: &LaunchContext<'_>,
+    scratch: Option<&Path>,
+    qualified: bool,
+) -> Result<(Store, PathBuf), LaunchError> {
+    if let Some(id) = ctx.session {
+        if !qualified {
+            return Err(LaunchError::Resume);
+        }
+        let version = ctx
+            .input
+            .pointer("/resume_context/originating_harness_version");
+        if version.and_then(serde_json::Value::as_str) != Some(VERSION) {
+            return Err(LaunchError::Version);
+        }
+        let store = Store::rejoin(ctx, id, scratch)?;
+        let directory = adapters::opencode::kept_directory(&store, id)?;
+        return Ok((store, directory));
+    }
+    let directory = if ctx.workdir.is_empty() {
+        std::env::current_dir()?
+    } else {
+        fs::canonicalize(ctx.workdir)?
+    };
+    Ok((Store::cold(scratch)?, directory))
+}
+
+fn argv(
+    ctx: &LaunchContext<'_>,
+    model: &str,
+    effort: &str,
+    directory: &Path,
+) -> Result<Vec<String>, LaunchError> {
+    let mut argv = ArgvBuilder::new(ctx.bin).args([
+        "run",
+        "--pure",
+        "--format",
+        "json",
+        "--title",
+        "Brokkr",
+        "-m",
+        model,
+        "--variant",
+        effort,
+    ]);
+    if let Some(id) = ctx.session {
+        let directory = directory.to_str().ok_or(LaunchError::Target)?;
+        argv = argv.args(["-s", id, "--dir", directory]);
+    }
+    Ok(argv.build())
+}
+
+pub(crate) fn measured_version() -> &'static str {
+    VERSION
+}
+
+fn check_composition(ctx: &LaunchContext<'_>) -> Result<bool, LaunchError> {
     let provider = "opencode";
     let extra = ctx.seat.raw();
     let composed =
@@ -239,13 +312,13 @@ fn check_composition(ctx: &LaunchContext<'_>) -> Result<(), LaunchError> {
             [composed.extra, composed.managed].concat().join(" "),
         ));
     }
-    mcp::isolated(provider, &edge, extra, false)?;
+    let isolated = mcp::isolated(provider, &edge, extra, ctx.session.is_some())?;
     if let Some(Ok(sealed)) = edge.sealed() {
         if sealed.isolation.servers != SealedServers::Empty {
             return Err(mcp::McpRefusal::NotSealed { provider }.into());
         }
     }
-    Ok(())
+    Ok(isolated.resumes_sealed(provider, OPENCODE_REJOIN_STANDING.1))
 }
 
 fn child_environment(
@@ -312,15 +385,18 @@ fn present(path: &Path) -> Result<bool, LaunchError> {
     }
 }
 
-fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
+fn stage(scratch: Option<&str>) -> Result<(Option<PathBuf>, tempfile::TempDir), std::io::Error> {
     let builder = tempfile::Builder::new()
         .prefix("brokkr-opencode-")
         .to_owned();
-    let engine = match scratch {
-        Some(dir) => {
+    let scratch = scratch
+        .map(|dir| {
             fs::create_dir_all(dir)?;
-            builder.tempdir_in(fs::canonicalize(dir)?)?
-        }
+            fs::canonicalize(dir)
+        })
+        .transpose()?;
+    let engine = match &scratch {
+        Some(dir) => builder.tempdir_in(dir)?,
         None => builder.tempdir()?,
     };
     for name in ["config/opencode", "data", "cache", "state", "tmp"] {
@@ -329,7 +405,7 @@ fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
     let config_mode = fs::Permissions::from_mode(0o555);
     fs::set_permissions(engine.path().join("config/opencode"), config_mode)?;
     fs::write(engine.path().join("catalog.json"), CATALOG)?;
-    Ok(engine)
+    Ok((scratch, engine))
 }
 
 fn environment(

@@ -142,7 +142,10 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     // brokkr-core: historical journal/transcript markers.
     (
         "crates/brokkr-core/src/seat.rs",
-        &["literal \"agy-conversation\""],
+        &[
+            "literal \"agy-conversation\"",
+            "literal \"opencode-session\"",
+        ],
     ),
     (
         "crates/brokkr-core/src/seat/meter.rs",
@@ -162,9 +165,11 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-view/src/transcript.rs",
+        &["LegacyProvenance::Claude", "LegacyProvenance::LaneTally"],
+    ),
+    (
+        "crates/brokkr-view/src/transcript/kind.rs",
         &[
-            "LegacyProvenance::Claude",
-            "LegacyProvenance::LaneTally",
             "literal \"claude-session\"",
             "literal \"claude-session\"",
             "literal \"codex-thread\"",
@@ -262,7 +267,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-runtime/src/engine/input.rs",
-        &["literal \"codex\""],
+        &["literal \"codex\"", "literal \"opencode\""],
     ),
     (
         "crates/brokkr-runtime/src/engine/resume/legacy.rs",

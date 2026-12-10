@@ -200,7 +200,7 @@ fn export_confirms_the_session_model_and_every_assistant_effort() {
     ));
     assert!(matches!(
         export::verify(EXPORT.as_bytes(), "ses_other", &high),
-        Err(TurnError::Export)
+        Err(TurnError::ExportSession)
     ));
     let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
     edited["messages"][1]["info"]["variant"] = json!("low");
@@ -311,4 +311,87 @@ fn opencode_has_no_reconstructed_serving_command() {
         ),
         Err(RebuildRefusal::UnmodelledOpencode)
     );
+}
+
+const RESUME_ID: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
+const RESUME_EXPORT: &str = record!("session-export-resumed", "ndjson");
+
+fn history_export(count: usize) -> Value {
+    let mut export: Value = serde_json::from_str(RESUME_EXPORT).unwrap();
+    export["messages"].as_array_mut().unwrap().truncate(count);
+    export
+}
+
+fn read_history(value: &Value) -> Result<export::Export, TurnError> {
+    export::Export::read(&serde_json::to_vec(value).unwrap(), RESUME_ID)
+}
+
+#[test]
+fn recorded_opencode_cold_requires_stable_session_and_export() {
+    let mut default = pin(FLASH, "high");
+    default.effort = "default".into();
+    let rows = record!("resume-cold", "ndjson");
+    let cold = fold(rows, &default, &mut |_| {}).unwrap();
+    cold.ended(0, b"").unwrap();
+    assert_eq!(cold.session, RESUME_ID);
+    let mut bytes = history_export(2);
+    let export = read_history(&bytes).unwrap();
+    export.verify_pin(&default).unwrap();
+    export
+        .verify_turn(export.directory(), None, cold.finished_part.as_ref())
+        .unwrap();
+
+    let different = rows.replacen(RESUME_ID, "ses_other", 1);
+    assert!(matches!(
+        fold(&different, &default, &mut |_| {}),
+        Err(TurnError::Session)
+    ));
+    bytes["info"]["id"] = json!("ses_other");
+    assert!(matches!(
+        read_history(&bytes),
+        Err(TurnError::ExportSession)
+    ));
+}
+
+#[test]
+fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
+    let mut default = pin(FLASH, "high");
+    default.effort = "default".into();
+    let warm = fold(record!("resume-warm", "ndjson"), &default, &mut |_| {}).unwrap();
+    let exit: i32 = record!("resume-warm", "exit").trim().parse().unwrap();
+    warm.ended(exit, b"").unwrap();
+    assert_eq!(warm.session, RESUME_ID);
+    assert_eq!(warm.answer, "PELICAN");
+    let before = read_history(&history_export(2)).unwrap();
+    let mut bytes = history_export(4);
+    let after = read_history(&bytes).unwrap();
+    after.verify_pin(&default).unwrap();
+    let verify = |export: &export::Export| {
+        export.verify_turn(
+            before.directory(),
+            Some(&before),
+            warm.finished_part.as_ref(),
+        )
+    };
+    verify(&after).unwrap();
+    assert!(matches!(verify(&before), Err(TurnError::ExportTurn)));
+    assert!(matches!(
+        after.verify_turn(
+            before.directory(),
+            Some(&after),
+            warm.finished_part.as_ref()
+        ),
+        Err(TurnError::ExportTurn)
+    ));
+    bytes["info"]["directory"] = json!("/elsewhere");
+    assert!(matches!(
+        verify(&read_history(&bytes).unwrap()),
+        Err(TurnError::ExportDirectory)
+    ));
+    bytes["messages"][3]["info"]["variant"] = json!("low");
+    assert!(matches!(
+        read_history(&bytes).unwrap().verify_pin(&default),
+        Err(TurnError::Substitution { expected, served })
+            if expected == "deepseek/deepseek-flash (default)" && served == "deepseek/deepseek-flash (low)"
+    ));
 }
