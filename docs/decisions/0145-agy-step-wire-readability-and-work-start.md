@@ -45,12 +45,16 @@ In #1620 (follow-up to #1269 slice 2), three findings on the Antigravity CLI
    row and does not count as work. Both `concluded()`/`judged()` (turning a
    refusal behind work into `Ended::Late` and aligning keep-for-rejoin with the
    shared adapter's `step::begins_work`) and `observed_outcome()` (absorbing
-   prompt `BrokenPipe` on exit 0 into `Failure::Unended` under decision 0133
-   ruling 4) read that one `worked()` fact. Enforcement binding:
+   prompt `BrokenPipe` on exit 0 under decision 0133 ruling 4 so `concluded()`
+   judges the stream normally — yielding `Failure::Unended` when exit 0 ends
+   with no `result` row and no refusal or fault, or classifying a present
+   `result` such as a signed-out error as `Ended::Late` behind work, rather
+   than `Unstarted::Prompt`) read that one `worked()` fact. Enforcement binding:
    `crates/brokkr-drivers/src/adapters/agy/fold.rs` and
    `crates/brokkr-drivers/src/adapters/agy/tests/web_search.rs`.
 3. **Unchanged boundaries.** What a `seat-turn` row carries, the call
-   identifier, terminal-state emission, gate-denied `DONE` command rows
+   identifier, terminal-state emission, commands `agy` itself denied whose
+   `DONE` step emits a row before `result.denied_actions` fails the turn
    (#1620 item 2), all other harnesses, frozen contracts, and public APIs do
    not change.
 
