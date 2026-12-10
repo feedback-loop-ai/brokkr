@@ -1,4 +1,4 @@
-# 0148 — A provisional opencode driver
+# 0150 — A provisional opencode driver
 
 Status: proposed
 Date: 2026-12-10
