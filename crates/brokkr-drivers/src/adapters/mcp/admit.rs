@@ -7,7 +7,10 @@
 
 use std::path::Path;
 
-use super::{hands_transport, Edge, Invocation, Isolated, ServingShape, StrictCause};
+use super::{
+    bound_hands, engine_executable, hands_transport, sealed_reach, Edge, Invocation, Isolated,
+    McpRefusal, ServingShape, StrictCause,
+};
 use crate::hands::Sealed;
 use crate::native_controls::{SealedAssessment, SealedIsolation, SealedServers, Transport};
 
@@ -116,4 +119,35 @@ impl Isolated {
             _ => None,
         }
     }
+}
+
+/// The opencode hands command must bind an admitted set even while the
+/// shared fence would let an unmeasured shape use its prior launch.
+pub(crate) fn opencode_hands(
+    edge: &Edge<'_>,
+    isolated: &Isolated,
+    workdir: &str,
+) -> Result<Option<Vec<String>>, McpRefusal> {
+    let boxed = edge
+        .sealed()
+        .and_then(|sealed| sealed.as_ref().ok())
+        .filter(|sealed| sealed.isolation.servers == SealedServers::Hands);
+    if let Some(sealed) = boxed {
+        let brokkr = engine_executable();
+        let reach = sealed_reach(edge.input);
+        let hands = isolated.admitted_hands(edge, (&brokkr, workdir), &reach);
+        let refusal = McpRefusal::NotSealed {
+            provider: "opencode",
+        };
+        let (program, args) = bound_hands(edge.input, sealed, hands, refusal)?;
+        return Ok(Some(
+            crate::drivers::ArgvBuilder::new(program).args(args).build(),
+        ));
+    }
+    if edge.input.get("hands").and_then(serde_json::Value::as_str) == Some("boxed") {
+        return Err(McpRefusal::NotSealed {
+            provider: "opencode",
+        });
+    }
+    Ok(None)
 }

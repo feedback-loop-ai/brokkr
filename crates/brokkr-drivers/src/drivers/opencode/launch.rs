@@ -11,7 +11,9 @@ use thiserror::Error;
 
 use crate::adapters::{self, mcp};
 use crate::drivers::{ArgvBuilder, LaunchContext};
-use crate::native_controls::SealedServers;
+use crate::hands::SERVER_NAME;
+
+use super::workspace_tool;
 
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
 const CATALOG: &[u8] = include_bytes!("catalog-pin.json");
@@ -103,13 +105,49 @@ enum Permission {
 }
 
 #[derive(Serialize)]
-struct Permissions<'a> {
+struct NativePermissions<'a> {
     #[serde(rename = "*")]
     other: Permission,
     bash: BTreeMap<&'a str, Permission>,
     external_directory: Permission,
     doom_loop: Permission,
     read: BTreeMap<&'static str, Permission>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Permissions<'a> {
+    Native(NativePermissions<'a>),
+    Boxed(BoxedPermissions),
+}
+
+#[derive(Serialize)]
+struct BoxedPermissions {
+    #[serde(rename = "*")]
+    other: Permission,
+    #[serde(flatten)]
+    tools: BTreeMap<String, Permission>,
+    external_directory: Permission,
+    doom_loop: Permission,
+}
+
+#[derive(Serialize)]
+struct LocalServer {
+    #[serde(rename = "type")]
+    kind: Local,
+    command: Vec<String>,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Local {
+    Local,
+}
+
+enum Hands<'a> {
+    Native(Vec<&'a str>),
+    Boxed(Vec<String>),
 }
 
 #[derive(Serialize)]
@@ -130,15 +168,53 @@ struct Config<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<[&'a Path; 1]>,
     permission: Permissions<'a>,
-    tools: BTreeMap<&'static str, bool>,
+    tools: BTreeMap<String, bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp: Option<BTreeMap<&'static str, LocalServer>>,
     snapshot: bool,
 }
 
 impl<'a> Config<'a> {
-    fn new(pin: &'a Pin, grants: &[&'a str], instructions: Option<&'a Path>) -> Self {
+    fn new(pin: &'a Pin, hands: Hands<'a>, instructions: Option<&'a Path>) -> Self {
         use Permission::{Allow, Deny};
-        let mut bash = BTreeMap::from([("*", Deny)]);
-        bash.extend(grants.iter().map(|&glob| (glob, Allow)));
+        let (permission, tools, mcp) = match hands {
+            Hands::Native(grants) => {
+                let mut bash = BTreeMap::from([("*", Deny)]);
+                bash.extend(grants.into_iter().map(|glob| (glob, Allow)));
+                let permission = Permissions::Native(NativePermissions {
+                    other: Allow,
+                    bash,
+                    external_directory: Deny,
+                    doom_loop: Deny,
+                    read: BTreeMap::from([("*", Allow), ("*.env", Deny), ("*.env.*", Deny)]),
+                });
+                (
+                    permission,
+                    BTreeMap::from([("webfetch".into(), false)]),
+                    None,
+                )
+            }
+            Hands::Boxed(command) => {
+                let permission = Permissions::Boxed(BoxedPermissions {
+                    other: Deny,
+                    tools: BTreeMap::from([(workspace_tool(), Allow)]),
+                    external_directory: Deny,
+                    doom_loop: Deny,
+                });
+                let tools =
+                    BTreeMap::from([("*".into(), false), (format!("{SERVER_NAME}_*"), true)]);
+                let server = LocalServer {
+                    kind: Local::Local,
+                    command,
+                    enabled: true,
+                };
+                (
+                    permission,
+                    tools,
+                    Some(BTreeMap::from([(SERVER_NAME, server)])),
+                )
+            }
+        };
         Self {
             enabled_providers: [&pin.provider],
             provider: BTreeMap::from([(
@@ -150,14 +226,9 @@ impl<'a> Config<'a> {
                 },
             )]),
             instructions: instructions.map(|path| [path]),
-            permission: Permissions {
-                other: Allow,
-                bash,
-                external_directory: Deny,
-                doom_loop: Deny,
-                read: BTreeMap::from([("*", Allow), ("*.env", Deny), ("*.env.*", Deny)]),
-            },
-            tools: BTreeMap::from([("webfetch", false)]),
+            permission,
+            tools,
+            mcp,
             snapshot: false,
         }
     }
@@ -170,6 +241,7 @@ pub(crate) struct Plan {
     pub(crate) managed: PathBuf,
     pub(crate) argv: Vec<String>,
     pub(crate) pin: Pin,
+    pub(crate) boxed: bool,
 }
 
 impl Plan {
@@ -181,8 +253,8 @@ impl Plan {
         let model = ctx.seat.model.as_deref().ok_or(LaunchError::MissingPin)?;
         let effort = ctx.seat.effort.as_deref().ok_or(LaunchError::MissingPin)?;
         let pin = Pin::new(model, effort)?;
-        check_composition(ctx)?;
-        let grants = bash_grants(&ctx.seat.passthrough)?;
+        let hands = planned_hands(ctx)?;
+        let boxed = matches!(hands, Hands::Boxed(_));
         let directory = if ctx.workdir.is_empty() {
             std::env::current_dir()?
         } else {
@@ -191,7 +263,7 @@ impl Plan {
         let instructions = directory.join("AGENTS.md");
         let config = Config::new(
             &pin,
-            &grants,
+            hands,
             present(&instructions)?.then_some(instructions.as_path()),
         );
         let scratch = ctx
@@ -201,10 +273,11 @@ impl Plan {
         let engine = stage(scratch)?;
         let env = environment(engine.path(), &config)?;
         let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
+        let logs = boxed.then_some("--print-logs");
         let argv = ArgvBuilder::new(ctx.bin)
+            .args(["run", "--pure"])
+            .args(logs)
             .args([
-                "run",
-                "--pure",
                 "--format",
                 "json",
                 "--title",
@@ -222,16 +295,29 @@ impl Plan {
             managed: managed.into(),
             argv,
             pin,
+            boxed,
         })
     }
 }
 
-fn check_composition(ctx: &LaunchContext<'_>) -> Result<(), LaunchError> {
+fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<Hands<'a>, LaunchError> {
+    let edge = mcp::Edge::new(ctx.input);
+    let isolated = check_composition(ctx, &edge)?;
+    let grants = bash_grants(&ctx.seat.passthrough)?;
+    match mcp::opencode_hands(&edge, &isolated, ctx.workdir)? {
+        Some(command) => Ok(Hands::Boxed(command)),
+        None => Ok(Hands::Native(grants)),
+    }
+}
+
+fn check_composition(
+    ctx: &LaunchContext<'_>,
+    edge: &mcp::Edge<'_>,
+) -> Result<mcp::Isolated, LaunchError> {
     let provider = "opencode";
     let extra = ctx.seat.raw();
     let composed =
         adapters::composed_launch(provider, extra, ctx.input).map_err(LaunchError::Composition)?;
-    let edge = mcp::Edge::new(ctx.input);
     // Opaque composition keeps the verified authored and fragment argv
     // intact. opencode_composition_keeps_the_verified_argv binds that invariant.
     if !composed.managed.is_empty() {
@@ -239,13 +325,7 @@ fn check_composition(ctx: &LaunchContext<'_>) -> Result<(), LaunchError> {
             [composed.extra, composed.managed].concat().join(" "),
         ));
     }
-    mcp::isolated(provider, &edge, extra, false)?;
-    if let Some(Ok(sealed)) = edge.sealed() {
-        if sealed.isolation.servers != SealedServers::Empty {
-            return Err(mcp::McpRefusal::NotSealed { provider }.into());
-        }
-    }
-    Ok(())
+    Ok(mcp::isolated(provider, edge, extra, false)?)
 }
 
 fn child_environment(
@@ -358,4 +438,4 @@ fn environment(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

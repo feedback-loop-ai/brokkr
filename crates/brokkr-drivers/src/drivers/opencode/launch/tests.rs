@@ -3,7 +3,9 @@ use serde_json::{json, Value};
 use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::drivers::SeatArgv;
-use crate::native_controls::{SealedAssessment, SealedBoundary, SealedServing, SERVING_INPUTS};
+use crate::native_controls::{
+    SealedAssessment, SealedBoundary, SealedServers, SealedServing, SERVING_INPUTS,
+};
 
 const MODEL: &str = "alibaba-token-plan/qwen4-max";
 const EFFORT: &str = "high";
@@ -13,7 +15,7 @@ fn plan(root: &Path, args: &[&str], session: Option<&str>) -> Result<Plan, Launc
     plan_in(root, root.to_str().unwrap(), args, &input, session)
 }
 
-fn plan_in(
+pub(crate) fn plan_in(
     root: &Path,
     workdir: &str,
     args: &[&str],
@@ -116,7 +118,15 @@ fn launch_with_grants_and_instructions() {
 fn launch_without_grants_or_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
-    assert_eq!(config(&launch), golden_config());
+    assert_eq!(
+        launch.env["OPENCODE_CONFIG_CONTENT"],
+        concat!(
+            r#"{"enabled_providers":["alibaba-token-plan"],"#,
+            r#""provider":{"alibaba-token-plan":{"options":{"baseURL":"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"}}},"#,
+            r#""permission":{"*":"allow","bash":{"*":"deny"},"external_directory":"deny","doom_loop":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"}},"#,
+            r#""tools":{"webfetch":false},"snapshot":false}"#
+        )
+    );
     let expected = [
         "HOME",
         "OPENCODE_CONFIG_CONTENT",
@@ -316,29 +326,78 @@ fn opencode_composition_keeps_the_verified_argv() {
     ));
 }
 
+pub(crate) fn boxed_input(root: &Path) -> Value {
+    let sealed = SealedServing {
+        dialect: crate::native_controls::SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        spec: Some(crate::hands::HandsSpec::default()),
+        isolation: crate::native_controls::SealedIsolation {
+            cold: SealedAssessment::Measured,
+            servers: SealedServers::Hands,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    json!({
+        "hands": "boxed", "boundary": "namespace",
+        "artifact_root": root.join("artifacts"), SERVING_INPUTS: sealed.value()
+    })
+}
+
 #[test]
-fn opencode_admits_only_a_sealed_empty_server_set() {
+fn opencode_boxed_launch_carries_only_the_workspace_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let workdir = root.to_str().unwrap();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let input = boxed_input(root);
+    let mut unboxed = SealedServing::default();
+    unboxed.isolation.cold = SealedAssessment::Measured;
+    let input_without_hands = json!({SERVING_INPUTS: unboxed.value()});
+    let native = plan_in(root, workdir, &args, &input_without_hands, None).unwrap();
+    let mut boxed_args = args.to_vec();
+    boxed_args.extend([GRANTS_FLAG, "cargo *"]);
+    let boxed = plan_in(root, workdir, &boxed_args, &input, None).unwrap();
+    let mut argv = native.argv;
+    argv.insert(3, "--print-logs".into());
+    assert_eq!(boxed.argv, argv);
+    let command = crate::hands::serve_args_encoded_with(
+        root,
+        &root.join("artifacts"),
+        &crate::hands::Sealed::default(),
+        &crate::hands::HandsSpec::default(),
+        Default::default(),
+    );
+    let executable = std::env::current_exe().unwrap();
+    let command = ArgvBuilder::new(executable.to_str().unwrap())
+        .args(command)
+        .build();
+    let mut expected = golden_config();
+    expected["mcp"] = json!({"brokkr": {"type": "local", "command": command, "enabled": true}});
+    expected["tools"] = json!({"*": false, "brokkr_*": true});
+    expected["permission"] = json!({
+        "*": "deny", "brokkr_workspace": "allow", "external_directory": "deny", "doom_loop": "deny"
+    });
+    let config_bytes = boxed.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap();
+    assert!(config_bytes.contains(r#""permission":{"*":"deny","brokkr_workspace":"allow""#));
+    assert_eq!(config(&boxed), expected);
+}
+
+#[test]
+fn opencode_boxed_launch_refuses_to_fall_back_to_native_tools() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let args = ["-m", MODEL, "--variant", EFFORT];
-    let mut sealed = SealedServing::default();
-    sealed.isolation.cold = SealedAssessment::Measured;
-    let input = json!({SERVING_INPUTS: sealed.value()});
-    assert_eq!(
-        plan_in(root, root.to_str().unwrap(), &args, &input, None)
-            .unwrap()
-            .argv[1],
-        "run"
-    );
-
-    sealed.spec = Some(crate::hands::HandsSpec::default());
-    sealed.dialect.stands = Some(SealedBoundary::Namespace);
-    sealed.isolation.servers = SealedServers::Hands;
-    let input = json!({SERVING_INPUTS: sealed.value()});
-    assert!(matches!(
-        plan_in(root, root.to_str().unwrap(), &args, &input, None),
-        Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
-            provider: "opencode"
-        }))
-    ));
+    let mut unmeasured = boxed_input(root);
+    unmeasured[SERVING_INPUTS]["isolation"]["cold"] = json!("unmeasured");
+    for input in [json!({"hands":"boxed"}), unmeasured] {
+        assert!(matches!(
+            plan_in(root, root.to_str().unwrap(), &args, &input, None),
+            Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
+                provider: "opencode"
+            }))
+        ));
+    }
 }

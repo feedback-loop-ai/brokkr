@@ -56,7 +56,7 @@ mod admit;
 mod agy;
 mod qoder;
 use admit::admit;
-pub(crate) use admit::admits;
+pub(crate) use admit::{admits, opencode_hands};
 pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
 pub(super) use qoder::qoder_set;
 
@@ -257,11 +257,20 @@ fn dsh_hands_at(
         return Ok(None);
     }
     let reach = sealed_reach(input);
-    // The set's own check of what can be served exactly, every path UTF-8,
-    // which a set of the hands has whenever its spec is sealed.
-    let hands = hands_transport(sealed, (brokkr, workdir), input, &reach)
+    let hands = hands_transport(sealed, (brokkr, workdir), input, &reach);
+    bound_hands(input, sealed, hands, McpRefusal::Unbindable).map(Some)
+}
+
+/// Bind the local MCP command from the engine's exact serving facts.
+fn bound_hands(
+    input: &Value,
+    sealed: &SealedServing,
+    hands: Option<Transport<'_>>,
+    refusal: McpRefusal,
+) -> Result<(String, Vec<String>), McpRefusal> {
+    let hands = hands
         .filter(|hands| hands.expand(&[]).is_some())
-        .ok_or(McpRefusal::Unbindable)?;
+        .ok_or(refusal)?;
     let container = sealed_container(input);
     let options =
         ServeOptions::for_container(hands_boundary_of(sealed.dialect.stands), container.as_ref());
@@ -272,7 +281,7 @@ fn dsh_hands_at(
         hands.spec,
         options,
     );
-    Ok(Some((brokkr.to_string_lossy().into_owned(), args)))
+    Ok((hands.brokkr.to_string_lossy().into_owned(), args))
 }
 
 /// Rebuild units 14 and 15 (operator ruling 2 of 2026-09-23; design D6):

@@ -9,6 +9,11 @@ Changes merged since v0.18.0 that the next release's notes carry.
   work and review offices. The driver checks the exported model and effort
   before accepting a completed turn.
 
+- **Boxed hands for opencode** (#1655). Listed provisional work and
+  review offices can use the engine's workspace tool with native
+  opencode tools disabled. The driver refuses a reported hands-server
+  startup failure before it accepts a turn.
+
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
   Each native tool call of an `agy` seat that runs (or fails after the gate
