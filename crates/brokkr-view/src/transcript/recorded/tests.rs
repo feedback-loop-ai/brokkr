@@ -87,6 +87,7 @@ fn project_message(
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
         | TranscriptKind::PiSession
+        | TranscriptKind::OpencodeSession
         | TranscriptKind::None => {
             panic!("unexpected reader {kind:?}")
         }

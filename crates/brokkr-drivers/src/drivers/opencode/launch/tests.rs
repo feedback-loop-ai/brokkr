@@ -120,6 +120,7 @@ fn launch_without_grants_or_instructions() {
     let expected = [
         "HOME",
         "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DB",
         "OPENCODE_DISABLE_AUTOUPDATE",
         "OPENCODE_DISABLE_CLAUDE_CODE",
         "OPENCODE_DISABLE_EXTERNAL_SKILLS",

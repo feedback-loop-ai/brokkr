@@ -1796,7 +1796,7 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
             Override::OpencodeBin,
             "opencode-cli",
             "opencode",
-            false,
+            true,
             false,
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
         ),

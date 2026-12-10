@@ -110,6 +110,30 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
         }
+      },
+      {
+        "invocation": {
+          "resume": "work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "1.19.6",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-10 started no servers; iso-11 started the configured engine server alone; iso-12 was the positive control."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+        }
       }
     ]
   },
@@ -166,9 +190,10 @@
   },
   "resume": {
     "work-site": {
-      "status": "unsupported",
+      "status": "supported",
       "identity": {
-        "unknown": "docs/evidence/adapters/opencode-cli-1-19.md, The served model reads “opencode export <id> gives info.model”."
+        "version": "1.19.6",
+        "applies_to": "1.19.6"
       },
       "classes": [
         "work"
@@ -177,7 +202,23 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "Level 1 uses the private store for export only. docs/evidence/adapters/opencode-cli-1-19.md, Store reads “One SQLite file, $XDG_DATA_HOME/opencode/opencode.db”."
+      "evidence": {
+        "interface": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-warm rejoins with -s; resume-other-cwd-dir-flag exits from another directory when the session directory is passed.",
+        "restrictions": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-10 and iso-11 with engine HOME and XDG directories, --pure and project configuration disabled.",
+        "root": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-cold and resume-warm carry the same sessionID; session-export-resumed records the same id and directory after both turns in the persistent OPENCODE_DB store.",
+        "accounting": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-warm emits its own step_finish usage, while session-export-resumed keeps the assistant messages for both visits."
+      },
+      "limitations": [
+        "Measured on Linux without Brokkr hands. macOS and boxed rejoins are unmeasured.",
+        "The continuity recordings use deepseek/deepseek-flash at its default effort. pin-export-qwen4max measures explicit high effort in session and assistant data on a cold turn."
+      ]
     }
+  },
+  "record_kinds": {
+    "transcript": "opencode-session",
+    "root_session": "opencode-session",
+    "resume_shape": [
+      "work-site"
+    ]
   }
 }

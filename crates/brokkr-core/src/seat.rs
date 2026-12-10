@@ -277,6 +277,21 @@ pub fn pi_session_file_id(name: &str) -> Option<&str> {
     .then_some(id)
 }
 
+/// Adapter-declared kind of a kept OpenCode export and its session root.
+pub const OPENCODE_TRANSCRIPT_KIND: &str = "opencode-session";
+
+/// The export file beside the engine-owned OpenCode session database.
+pub const OPENCODE_TRANSCRIPT_FILE: &str = "session-export.json";
+
+/// Whether the OpenCode identifier fits the lossless seat-record root field.
+pub fn is_opencode_session_id(id: &str) -> bool {
+    id.strip_prefix("ses_").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && id.len() <= 80
+            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
 /// Basename of a kept Antigravity CLI conversation transcript file under
 /// `<home>/<uuid>/`: one home shared by `brokkr-protocol`'s keeper and
 /// `brokkr-cli`'s local-transcript discovery (#1227, decision 0071 ruling 5).

@@ -4,6 +4,11 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Added
 
+- **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
+  seats can rejoin their confirmed session on the measured 1.19.6 shape.
+  The local transcript reader shows messages, reasoning and tool state
+  from the retained export.
+
 - **Provisional opencode seats** (#1653). The example adapter and
   `brokkr driver opencode` serve four explicitly pinned models in listed
   work and review offices. The driver checks the exported model and effort

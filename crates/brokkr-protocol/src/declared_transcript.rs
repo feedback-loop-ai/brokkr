@@ -31,6 +31,7 @@ pub struct InvalidDeclaredRootSessionKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredTranscriptKind {
     AgyConversation,
+    OpencodeSession,
     Other(String),
 }
 
@@ -44,6 +45,8 @@ impl DeclaredTranscriptKind {
         }
         if word == Kind::AgyConversation.label() {
             Ok(Self::AgyConversation)
+        } else if word == Kind::OpencodeSession.label() {
+            Ok(Self::OpencodeSession)
         } else {
             Ok(Self::Other(word.to_string()))
         }
@@ -53,6 +56,7 @@ impl DeclaredTranscriptKind {
     fn as_str(&self) -> &str {
         match self {
             Self::AgyConversation => Kind::AgyConversation.label(),
+            Self::OpencodeSession => Kind::OpencodeSession.label(),
             Self::Other(word) => word.as_str(),
         }
     }

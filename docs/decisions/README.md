@@ -253,6 +253,8 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0154](0154-opt-in-delta-reads-for-gate-return-visits.md) | Opt-in delta reads for gate return visits (Slice 1) | For #1088 Slice 1, amending decision 0109: adds opt-in `gate_read` seat policy (`mode: "delta"`, `delta_files_gt`, `delta_touches` with compile-time glob validation) on non-security all-gate seats (refusing work seats and security-class seats at compile time with typed `CompileError::GateRead`), pure `brokkr-core::gate_read` planning over closed fail-closed triggers (`first_visit`, `missing_prior_head`, `unreadable_git`, `ancestor_lost`, `worktree_dirty` across prior and current visits, `delta_touches`, `delta_files_gt`, `delta_incomplete`, `delta_bytes_gt`), optional `gate-read/v1` journal provenance on `effect/requested`, hardened exact `since_head..HEAD` Git diff observation (no mutable-ref base filtering; `assume-unchanged`/`skip-worktree` cleanliness and submodule gitlink visibility), complete non-truncated `<= 256 KiB` symlink-refusing patch summaries, dispatch/resume/armed-span freshness enforcement (including post-snapshot re-arm and sequence gate steps), stage-scoped chain isolation (#1585), escaped `## Gate read` prompt rendering, and separated `full` vs `delta` analytics in `brokkr runs inspect` and `brokkr stats analytics`. | proposed | built |
 | [0157](0157-pi-keeps-and-confirms-sessions.md) | pi keeps and confirms sessions | Adds retained pi transcripts and provider-confirmed exact-path rejoin for pi 1.9.0 unboxed work seats. | proposed | built |
 | [0158](0158-pi-boxes-its-hands.md) | pi boxes its hands | Admits pi in listed boxed offices and requires exactly the engine workspace tool before a boxed turn can answer. | proposed | built |
+| [0150](0150-opencode-provisional-driver.md) | A provisional opencode driver | Level 1 with engine-owned configuration and a pinned catalog, export confirmation, and no retained session. | proposed | built |
+| [0151](0151-opencode-kept-sessions.md) | OpenCode keeps a transcript and rejoins its confirmed root | Run-local store, provider-confirmed rejoin and a retained export for local reading. | proposed | built |
 
 ## Numbers without a decision
 
@@ -264,6 +266,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 | 0155 | Allocated to the open #1620 work (agy's tool-call journaling leftovers), which has not landed on this branch. This row goes when #1620's decision lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
+| 0149 | Claimed by #1656, which has not landed on this branch. Decision 0150 was renumbered to leave this number for that proposal. |
 
 ## How a decision is made
 

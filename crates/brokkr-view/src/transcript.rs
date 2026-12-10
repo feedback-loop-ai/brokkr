@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Transcript;
+use kind::locator_matches_kind;
+pub use kind::TranscriptKind;
 use recorded::Role;
 
 /// The public document version the command serializes.
@@ -35,9 +37,6 @@ pub const DSH_HEADER_CAP: usize = 65_536;
 
 /// Every examined entry in one lookup counts against this bound.
 pub const DISCOVERY_LIMIT: usize = 10_000;
-
-mod kind;
-pub use kind::TranscriptKind;
 
 /// The five closed block kinds. They serialize as the wire strings the
 /// shipped Claude response already used, plus the three this change
@@ -264,20 +263,6 @@ pub fn validate_common(reference: &Transcript) -> Result<ValidReference, Unavail
     })
 }
 
-/// The locator language one supported kind requires. `None` has no
-/// locator language and is refused before this point; spelling that arm
-/// as a plain refusal keeps the table total without an unreachable panic.
-fn locator_matches_kind(kind: TranscriptKind, locator: &str) -> bool {
-    match kind {
-        TranscriptKind::ClaudeSession => valid_claude_id(locator),
-        TranscriptKind::CodexThread => valid_codex_id(locator),
-        TranscriptKind::DshSession => valid_dsh_locator(locator),
-        TranscriptKind::AgyConversation => brokkr_core::seat::is_agy_uuid(locator),
-        TranscriptKind::PiSession => brokkr_core::seat::pi_session_file_id(locator).is_some(),
-        TranscriptKind::None => false,
-    }
-}
-
 /// Select the effective reference before validating it. A present
 /// common reference always wins, even when refused, and suppresses every
 /// legacy fallback. Only an absent common reference with eligible
@@ -394,6 +379,7 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
         | TranscriptKind::PiSession => {
+        | TranscriptKind::OpencodeSession => {
             path.map(|path| format!("full session: path {}", portable_display_literal(path)))
         }
         TranscriptKind::None => None,
@@ -921,6 +907,7 @@ pub fn project(kind: TranscriptKind, snapshot: &Snapshot<'_>) -> Projection {
         TranscriptKind::DshSession => project_dsh(&admitted, &mut projection),
         TranscriptKind::AgyConversation => agy::project(&admitted, &mut projection),
         TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
+        TranscriptKind::OpencodeSession => opencode::project(&admitted, &mut projection),
         TranscriptKind::None => {}
     }
     projection
@@ -1643,6 +1630,8 @@ fn codex_completed_item(item: &Value) -> RowOutcome<CodexBlock> {
 
 mod agy;
 mod dsh_versions;
+mod kind;
+mod opencode;
 mod pi;
 mod recorded;
 use dsh_versions::DshVersion;

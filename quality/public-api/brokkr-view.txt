@@ -88,6 +88,7 @@ pub brokkr_view::transcript::TranscriptKind::CodexThread
 pub brokkr_view::transcript::TranscriptKind::DshSession
 pub brokkr_view::transcript::TranscriptKind::None
 pub brokkr_view::transcript::TranscriptKind::PiSession
+pub brokkr_view::transcript::TranscriptKind::OpencodeSession
 impl brokkr_view::transcript::TranscriptKind
 pub fn brokkr_view::transcript::TranscriptKind::as_str(self) -> &'static str
 pub fn brokkr_view::transcript::TranscriptKind::parse(&str) -> core::option::Option<brokkr_view::transcript::TranscriptKind>

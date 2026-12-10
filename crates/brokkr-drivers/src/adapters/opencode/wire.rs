@@ -69,6 +69,8 @@ pub(super) enum FinishReason {
 #[derive(Deserialize)]
 pub(super) struct Finish {
     pub(super) reason: FinishReason,
+    #[serde(flatten)]
+    pub(super) identity: super::export::FinishedPart,
     tokens: Tokens,
     cost: f64,
 }

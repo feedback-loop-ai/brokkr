@@ -154,6 +154,12 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
             lookup.note_entry();
             admit_plain_child(&root, home, &reference.locator, &mut lookup);
         }
+        TranscriptKind::OpencodeSession => admit_plain_child(
+            &root,
+            home,
+            brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE,
+            &mut lookup,
+        ),
         TranscriptKind::None => {}
     }
     lookup.resolve(reference.kind)

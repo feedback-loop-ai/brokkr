@@ -145,7 +145,11 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     // brokkr-core: historical journal/transcript markers.
     (
         "crates/brokkr-core/src/seat.rs",
-        &["literal \"agy-conversation\"", "literal \"pi-session\""],
+        &[
+            "literal \"agy-conversation\"",
+            "literal \"opencode-session\"",
+            "literal \"pi-session\"",
+        ],
     ),
     (
         "crates/brokkr-core/src/seat/meter.rs",
@@ -272,7 +276,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-runtime/src/engine/input.rs",
-        &["literal \"codex\""],
+        &["literal \"codex\"", "literal \"opencode\""],
     ),
     (
         "crates/brokkr-runtime/src/engine/resume/legacy.rs",

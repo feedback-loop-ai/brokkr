@@ -236,7 +236,7 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         assert!(matches!(
             OpencodeDriver.plan_launch(&resumed, false),
             Err(DriverError::MaskedOpencode(words))
-                if words == "opencode level 1 does not resume a [secret:REDACT]"
+                if words == "opencode cannot rejoin: unsupported-resume for this [secret:REDACT]"
         ));
 
         let bindings = [binding("REDACT", "unreadable")];
