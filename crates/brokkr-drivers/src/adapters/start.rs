@@ -1,8 +1,11 @@
 //! Whether a seat may start (#372, #355): the refusals that come before any
 //! launch, and so before an `accepted` could be sent.
 
-use serde_json::Value;
+use brokkr_protocol::seat_input::SiteInput;
+use serde::Deserialize;
+use serde_json::{json, Value};
 
+use super::probe::{self, ProbeRequest};
 use super::{render_prompt, AdapterKind, OfferState, PendingOffer, StartRefusal, OFFER_LIMIT};
 use crate::native_controls::{SealedServers, SealedServing, SERVING_INPUTS};
 use crate::overrides::OverrideError;
@@ -100,22 +103,112 @@ pub(super) fn reoffered(
     }
 }
 
-/// The prompt a seat starts on, or why it launches nothing: a start with
-/// no correlation (#372), an override that cannot be read (#355), or a
-/// model seat whose charter cannot be read.
+/// One `start`, read once before anything launches (#346): the attempt it
+/// correlates, whether it is a probe, the key an exec driver echoes, and
+/// its input, typed where the run loop reads it.
+pub(super) struct SeatStart {
+    pub(super) effect_id: String,
+    pub(super) attempt_id: String,
+    pub(super) probe: bool,
+    pub(super) idempotency_key: Option<String>,
+    /// The input as the engine sent it: the prompt, the bindings and each
+    /// launch read it through their own types.
+    pub(super) input: Value,
+    pub(super) site: SiteInput,
+}
+
+/// A `start`'s fields as they arrive, each optional so that a missing one
+/// is refused by name rather than read as empty.
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    effect_id: Option<String>,
+    #[serde(default)]
+    attempt_id: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    input: Option<Value>,
+}
+
+/// Why a start was not read.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum Unread {
+    #[error(transparent)]
+    Probe(#[from] ProbeRequest),
+    #[error(transparent)]
+    Start(#[from] StartRefusal),
+}
+
+/// A start that launches nothing, and the ids its refusal is reported
+/// under: each as the start named it, empty where it named none, since a
+/// result's ids are text on the frozen wire.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Unstarted {
+    pub(super) effect_id: String,
+    pub(super) attempt_id: String,
+    pub(super) refusal: Unread,
+}
+
+impl SeatStart {
+    /// The start `message` names, or why it launches nothing, in the order
+    /// the refusals have always been met: a malformed probe marker (decision
+    /// 0103 ruling 4(a)), a missing correlation (#372), then an input whose
+    /// typed fields are not text. An absent input is an empty one.
+    pub(super) fn read(message: &Value) -> Result<SeatStart, Unstarted> {
+        let Named {
+            effect_id,
+            attempt_id,
+            idempotency_key,
+            input,
+        } = Named::deserialize(message).map_err(|_| Unstarted {
+            effect_id: String::new(),
+            attempt_id: String::new(),
+            refusal: StartRefusal::Malformed("start").into(),
+        })?;
+        let refuse = |refusal: Unread| Unstarted {
+            effect_id: effect_id.clone().unwrap_or_default(),
+            attempt_id: attempt_id.clone().unwrap_or_default(),
+            refusal,
+        };
+        let probe = probe::requested(message).map_err(|probe| refuse(probe.into()))?;
+        let named_id = |id: &Option<String>, field| match id.as_deref() {
+            Some(id) if !id.is_empty() => Ok(id.to_string()),
+            _ => Err(refuse(StartRefusal::MissingCorrelation(field).into())),
+        };
+        let effect = named_id(&effect_id, "effect_id")?;
+        let attempt = named_id(&attempt_id, "attempt_id")?;
+        let input = input.unwrap_or_else(|| json!({}));
+        let site = SiteInput::deserialize(&input)
+            .map_err(|_| refuse(StartRefusal::Malformed("input").into()))?;
+        Ok(SeatStart {
+            effect_id: effect,
+            attempt_id: attempt,
+            probe,
+            idempotency_key,
+            input,
+            site,
+        })
+    }
+}
+
+impl Unstarted {
+    /// Report the refusal: `result: failed`, with no `accepted` and no
+    /// checkpoint, decision 0053's failure to start.
+    pub(super) fn refused(self, send: &mut impl FnMut(crate::Body)) {
+        let error = self.refusal.to_string();
+        probe::refused_start(send, self.effect_id, self.attempt_id, error);
+    }
+}
+
+/// The prompt a seat starts on, or why it launches nothing: an override
+/// that cannot be read (#355), or a model seat whose charter cannot be
+/// read.
 pub(super) fn start_prompt(
-    effect_id: &str,
-    attempt_id: &str,
     gate: Result<(), OverrideError>,
     input: &Value,
     kind: AdapterKind,
 ) -> Result<String, StartRefusal> {
-    if effect_id.is_empty() {
-        return Err(StartRefusal::MissingCorrelation("effect_id"));
-    }
-    if attempt_id.is_empty() {
-        return Err(StartRefusal::MissingCorrelation("attempt_id"));
-    }
     gate.map_err(StartRefusal::Override)?;
     render_prompt(input, kind)
 }
@@ -129,6 +222,44 @@ pub(crate) fn serve_io(
     output: impl std::io::Write,
 ) -> std::io::Result<()> {
     super::serve_with(kind, extra, input, output, super::tests::unconfined)
+}
+
+/// [`super::run_started`] over a start not yet read, as the suites drive it.
+#[cfg(test)]
+pub(super) fn run_seat_with(
+    kind: AdapterKind,
+    gate: Result<(), OverrideError>,
+    start: &Value,
+    send: &mut impl FnMut(crate::Body),
+    invoke: impl FnOnce(
+        &str,
+        &SeatStart,
+        &[crate::secret::BoundSecret],
+        &mut dyn FnMut(&super::Emitted),
+    ) -> Result<super::Invocation, String>,
+) {
+    match SeatStart::read(start) {
+        Ok(start) => super::run_started(kind, gate, start, send, invoke),
+        Err(unstarted) => unstarted.refused(send),
+    }
+}
+
+/// [`super::run_seat`] over a start not yet read, as the suites drive it.
+#[cfg(test)]
+pub(super) fn run_seat_unread(
+    kind: AdapterKind,
+    extra: &[String],
+    start: &Value,
+    session: Option<&str>,
+    send: &mut impl FnMut(crate::Body),
+) -> bool {
+    match SeatStart::read(start) {
+        Ok(start) => super::run_seat(kind, extra, start, session, send),
+        Err(unstarted) => {
+            unstarted.refused(send);
+            true
+        }
+    }
 }
 
 /// The `hello` and the `start` of `effect`/`attempt` on seat `work` that

@@ -11,7 +11,7 @@ use crate::RefusalClass;
 /// they hand it.
 fn exec_start(start: &Value) -> Vec<Body> {
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Exec, &[], start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Exec, &[], start, None, &mut |body| {
         messages.push(body)
     });
     messages
@@ -240,7 +240,7 @@ fn masked_claude_refusal(
     }
     let extra = ["--model".to_string(), "featherless:qwen/qwen3".to_string()];
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         messages.push(body)
     });
     let Body::Result {

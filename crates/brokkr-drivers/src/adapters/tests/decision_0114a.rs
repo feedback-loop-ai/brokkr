@@ -90,7 +90,7 @@ impl Stream {
             &self.start,
             &mut |body| driven.bodies.push(body),
             |prompt, input, bindings, emit| {
-                let invocation = invoke(prompt, input, bindings, &mut |item: &Emitted| {
+                let invocation = invoke(prompt, &input.input, bindings, &mut |item: &Emitted| {
                     driven.emitted.push((item.step, item.row.clone()));
                     emit(item);
                 });
