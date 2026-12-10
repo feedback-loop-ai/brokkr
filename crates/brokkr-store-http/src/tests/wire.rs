@@ -1,0 +1,241 @@
+//! The wire forms: every typed refusal through JSON and back as itself,
+//! and every value a form cannot hold refused at decode.
+
+use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::fold::Status;
+use brokkr_store::ports::Judgement;
+use brokkr_store::{
+    EntryId, EntryState, Generation, ManifestRefusal, QueueRefusal, RoundAppend, StartRefusal,
+    StoreError, UnwrittenHold, Wait,
+};
+
+use super::{http_refusal, shown};
+use crate::wire::{
+    Text, WireEntryState, WireError, WireJudgement, WireRoundAppend, WireStartRefusal,
+};
+use crate::HttpStoreError;
+
+/// `err` sent and read back by `op`'s client.
+fn round_trip(err: StoreError) -> StoreError {
+    let json = serde_json::to_string(&WireError::from(err)).unwrap();
+    serde_json::from_str::<WireError>(&json)
+        .unwrap()
+        .into_store("op")
+}
+
+fn hold() -> Box<UnwrittenHold> {
+    Box::new(UnwrittenHold {
+        run_id: "r".into(),
+        provider: "p".into(),
+        route: "q".into(),
+    })
+}
+
+fn typed_refusals() -> Vec<StoreError> {
+    let mut all = vec![
+        StoreError::RunNotFound("r".into()),
+        StoreError::RunExists("r".into()),
+        StoreError::HeadMoved {
+            expected_seq: 1,
+            found_seq: 2,
+        },
+        StoreError::Clock { now: "x".into() },
+        StoreError::ProjectionLag {
+            run_id: "r".into(),
+            source: Box::new(StoreError::UnknownHead { seq: 3 }),
+        },
+        StoreError::UnknownHead { seq: 3 },
+        StoreError::RowBeforeChain {
+            run_id: "r".into(),
+            seq: -1,
+        },
+        StoreError::AppendConflict { seq: 4 },
+        StoreError::DivergentEventLog { run_id: "r".into() },
+        StoreError::RunIdTooLong { length: 999 },
+        StoreError::RunIdUnnameable("r\\n".into()),
+        StoreError::UnsafeRunId("../r".into()),
+        StoreError::SchemaMismatch { found: 9 },
+        StoreError::AlreadyAcknowledged {
+            run_id: "r".into(),
+            seq: 5,
+        },
+    ];
+    for status in [
+        Status::Running,
+        Status::AwaitingOperator,
+        Status::Completed,
+        Status::Stopped,
+    ] {
+        all.push(StoreError::AfterTerminal {
+            run_id: "r".into(),
+            status,
+            event_type: EventType::PhaseEntered,
+        });
+    }
+    for chain in [
+        ChainError::SeqGap {
+            seq: 2,
+            expected: 1,
+        },
+        ChainError::BrokenChain {
+            seq: 2,
+            prev_seq: 1,
+        },
+        ChainError::BadHash { seq: 2 },
+        ChainError::BadSchemaVersion { seq: 2, found: 9 },
+        ChainError::ForeignRun { seq: 2 },
+        ChainError::SeqOverflow { after: 2 },
+    ] {
+        all.push(StoreError::Chain(chain));
+    }
+    for reason in [
+        ManifestRefusal::NotAnObject,
+        ManifestRefusal::EngineNotString,
+        ManifestRefusal::FeatureNotString,
+        ManifestRefusal::BundleNameNotString,
+    ] {
+        all.push(StoreError::InvalidManifest {
+            run_id: "r".into(),
+            reason,
+        });
+    }
+    all.extend(queue_refusals().into_iter().map(StoreError::Queue));
+    all
+}
+
+fn queue_refusals() -> Vec<QueueRefusal> {
+    let id = EntryId(7);
+    vec![
+        QueueRefusal::UnknownEntry(id),
+        QueueRefusal::UnknownWait(id),
+        QueueRefusal::DuplicateWait(id),
+        QueueRefusal::AlreadyHeld(id),
+        QueueRefusal::NotHeld(id),
+        QueueRefusal::Held(id),
+        QueueRefusal::Claimed {
+            entry: id,
+            run: "r".into(),
+        },
+        QueueRefusal::Dropped(id),
+        QueueRefusal::Unstarted(id),
+        QueueRefusal::RunTaken {
+            run: "r".into(),
+            entry: id,
+        },
+        QueueRefusal::PinMoved { entry: id },
+        QueueRefusal::Unmeasured { entry: id },
+        QueueRefusal::Launching(id),
+        QueueRefusal::InFlight(id),
+        QueueRefusal::BlankWorker,
+        QueueRefusal::Reentered,
+        QueueRefusal::Superseded(Generation(3)),
+        QueueRefusal::Unseen(id),
+        QueueRefusal::SchemaMismatch { found: 2 },
+        QueueRefusal::StartHeld(hold()),
+        QueueRefusal::ProbeHoldUnstorable(hold()),
+        QueueRefusal::ProbeHoldContended(hold()),
+        QueueRefusal::LiftUnstorable,
+        QueueRefusal::LiftAlreadyConsumed { lift: 8 },
+    ]
+}
+
+#[test]
+fn every_typed_refusal_is_read_back_as_itself() {
+    for err in typed_refusals() {
+        let expected = shown(&err);
+        assert_eq!(shown(&round_trip(err)), expected);
+    }
+}
+
+#[test]
+fn contention_is_read_back_as_contention_on_the_clients_operation() {
+    let err = round_trip(StoreError::Contended {
+        operation: "server side",
+        waited_ms: u128::MAX,
+    });
+    assert!(err.is_contention());
+    assert!(matches!(
+        err,
+        StoreError::Contended {
+            operation: "op",
+            waited_ms
+        } if waited_ms == u128::from(u64::MAX)
+    ));
+}
+
+#[test]
+fn a_refusal_with_no_wire_form_is_read_back_as_its_text() {
+    for err in [
+        StoreError::Io(std::io::Error::other("disk")),
+        StoreError::Queue(QueueRefusal::LiftTime { seq: 4 }),
+    ] {
+        let text = err.to_string();
+        let back = round_trip(err);
+        assert!(matches!(
+            http_refusal(&back),
+            Some(HttpStoreError::Remote { op: "op", message }) if *message == text
+        ));
+        assert_eq!(
+            back.to_string(),
+            format!("io: the store refused op: {text}")
+        );
+    }
+}
+
+#[test]
+fn every_entry_state_refusal_and_judgement_is_read_back_as_itself() {
+    let states = [
+        EntryState::Queued,
+        EntryState::Held,
+        EntryState::Launching,
+        EntryState::Claimed {
+            run: "r".into(),
+            merged: true,
+        },
+        EntryState::Dropped,
+    ];
+    for state in states {
+        let wire: WireEntryState =
+            serde_json::from_str(&serde_json::to_string(&WireEntryState::from(&state)).unwrap())
+                .unwrap();
+        assert_eq!(EntryState::from(wire), state);
+    }
+    for refusal in [
+        StartRefusal::Crossing,
+        StartRefusal::Compile,
+        StartRefusal::Unboxable,
+    ] {
+        assert_eq!(StartRefusal::from(WireStartRefusal::from(refusal)), refusal);
+    }
+    for append in [RoundAppend::Written, RoundAppend::NoTable] {
+        assert_eq!(RoundAppend::from(WireRoundAppend::from(append)), append);
+    }
+    for judgement in [
+        Judgement::Admit,
+        Judgement::Defer,
+        Judgement::Latch("f".into()),
+    ] {
+        assert_eq!(
+            Judgement::from(WireJudgement::from(judgement.clone())),
+            judgement
+        );
+    }
+}
+
+#[test]
+fn a_value_a_wire_form_cannot_hold_is_refused_at_decode() {
+    let wait: Text<Wait> = serde_json::from_str("\"3:completed\"").unwrap();
+    assert_eq!(serde_json::to_string(&wait).unwrap(), "\"3:completed\"");
+    assert!(serde_json::from_str::<Text<Wait>>("\"3:never\"").is_err_and(|e| e.is_data()));
+    let refusal = serde_json::from_str::<crate::body::FenceReq>(
+        r#"{"routes": [], "now": 999999999999999999999999999999}"#,
+    )
+    .unwrap_err();
+    assert!(refusal.is_data(), "{refusal}");
+    let unknown =
+        serde_json::from_str::<crate::body::RunReq>(r#"{"run_id": "r", "more": 1}"#).unwrap_err();
+    assert!(
+        unknown.to_string().starts_with("unknown field `more`"),
+        "{unknown}"
+    );
+}

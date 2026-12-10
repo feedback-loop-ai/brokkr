@@ -1,0 +1,365 @@
+//! The event log and the projections over HTTP, each step beside the same
+//! step on a journal reached directly.
+
+use brokkr_core::canonical::ZERO_HASH;
+use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::fold::Status;
+use brokkr_store::ports::{ClaimLease, EventLog, RunMetadata};
+use brokkr_store::{ManifestRefusal, NewEntry, StoreError};
+use serde_json::json;
+
+use crate::body::ShippedRun;
+use crate::op::{LogOp, Op};
+use crate::server::dispatch::dispatch;
+use crate::server::http::Status as Http;
+use crate::server::shipped::ShippedLog;
+use crate::server::{Leases, Reply};
+use crate::wire::WireError;
+use crate::HttpStoreError;
+
+use super::{
+    http_refusal, journal, manifest, next, outcome, over_http, parity, sealed, shown, start,
+    started, Dyn, Local, Served,
+};
+use crate::Scope;
+
+#[test]
+fn a_run_is_created_appended_and_read_back_as_directly() {
+    let read = parity(|j: &Dyn<'_>| {
+        let first = start(j, "run-a");
+        let second = next(
+            &first,
+            EventType::PhaseEntered,
+            json!({"phase": "implement"}),
+        );
+        let log = j.event_log();
+        log.append_envelopes(
+            "run-a",
+            (1, &first.event_hash),
+            std::slice::from_ref(&second),
+        )
+        .unwrap();
+        j.projections()
+            .apply_envelopes(
+                "run-a",
+                Some(&manifest("feat")),
+                &[first.clone(), second.clone()],
+            )
+            .unwrap();
+        (
+            log.head("run-a").unwrap(),
+            log.read_stream("run-a", 2).unwrap().len(),
+            log.read_pending_cooldown_stream("run-a", None)
+                .unwrap()
+                .len(),
+            log.manifest("run-a").unwrap(),
+            log.run_metadata("run-a").unwrap(),
+            log.run_claim_lease("run-a").unwrap(),
+            log.list_run_ids().unwrap(),
+            j.projections().list_runs().unwrap().len(),
+            second.event_hash,
+        )
+    });
+    assert_eq!(read.0, (2, read.8.clone()));
+    assert_eq!((read.1, read.2), (1, 2));
+    assert_eq!(read.6, vec!["run-a".to_string()]);
+}
+
+#[test]
+fn an_append_over_a_moved_head_is_refused_as_head_moved() {
+    let refused = parity(|j: &Dyn<'_>| {
+        let first = start(j, "run-h");
+        let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+        let log = j.event_log();
+        log.append_envelopes(
+            "run-h",
+            (1, &first.event_hash),
+            std::slice::from_ref(&second),
+        )
+        .unwrap();
+        let again = next(&first, EventType::PhaseEntered, json!({"phase": "b"}));
+        outcome(log.append_envelopes("run-h", (1, &first.event_hash), &[again]))
+    });
+    assert_eq!(
+        refused,
+        Err("HeadMoved: head moved: expected seq 1, found 2".to_string())
+    );
+}
+
+fn append_after_terminal(j: &Dyn<'_>) -> StoreError {
+    let first = start(j, "run-t");
+    let done = next(&first, EventType::RunCompleted, json!({}));
+    let log = j.event_log();
+    log.append_envelopes("run-t", (1, &first.event_hash), std::slice::from_ref(&done))
+        .unwrap();
+    let late = next(&done, EventType::PhaseEntered, json!({"phase": "a"}));
+    log.append_envelopes("run-t", (2, &done.event_hash), &[late])
+        .unwrap_err()
+}
+
+#[test]
+fn an_append_after_a_terminal_event_is_refused_as_after_terminal() {
+    let _shown = parity(|j: &Dyn<'_>| shown(&append_after_terminal(j)));
+    let refused = over_http(append_after_terminal);
+    assert!(matches!(
+        refused,
+        StoreError::AfterTerminal {
+            status: Status::Completed,
+            event_type: EventType::PhaseEntered,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_broken_chain_is_refused_by_the_server_before_the_backend_sees_it() {
+    let served = Served::start();
+    let http = served.client(Scope::Admin);
+    let j = journal(&http);
+    let first = start(&j, "run-c");
+    let mut forged = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+    forged.payload = json!({"phase": "forged"});
+    let err = j
+        .event_log()
+        .append_envelopes("run-c", (1, &first.event_hash), &[forged])
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Chain(ChainError::BadHash { seq: 2 })
+    ));
+    let gap = sealed("run-g", 2, ZERO_HASH, EventType::RunStarted, json!({}));
+    let err = j
+        .event_log()
+        .create_run_with_events("run-g", &manifest("f"), std::slice::from_ref(&gap))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Chain(ChainError::SeqGap {
+            seq: 2,
+            expected: 1
+        })
+    ));
+    let err = j
+        .event_log()
+        .import_run_stream("run-g", &manifest("f"), &[gap])
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Chain(ChainError::SeqGap {
+            seq: 2,
+            expected: 1
+        })
+    ));
+    assert_eq!(
+        j.event_log().list_run_ids().unwrap(),
+        vec!["run-c".to_string()]
+    );
+}
+
+#[test]
+fn the_log_refuses_what_it_refuses_directly() {
+    let refused = parity(|j: &Dyn<'_>| {
+        let log = j.event_log();
+        let first = start(j, "run-x");
+        (
+            outcome(log.create_run("run-x", &manifest("f"))),
+            outcome(log.create_run_with_events("run-x", &manifest("f"), &[first])),
+            outcome(log.head("absent")),
+            outcome(log.manifest("absent")),
+            outcome(log.create_run("run-m", &json!({"engine": 7}))),
+        )
+    });
+    assert_eq!(
+        refused.0,
+        Err("RunExists: run 'run-x' already exists".to_string())
+    );
+    assert_eq!(
+        refused.3,
+        Err("RunNotFound: run 'absent' not found".to_string())
+    );
+    let local = Local::new();
+    let err = local
+        .ports
+        .create_run("run-m", &json!({"engine": 7}))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::InvalidManifest {
+            reason: ManifestRefusal::EngineNotString,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_run_is_imported_and_a_bare_run_created_as_directly() {
+    let read = parity(|j: &Dyn<'_>| {
+        let log = j.event_log();
+        let m = manifest("imported");
+        let first = started("run-i", &m);
+        let done = next(&first, EventType::RunCompleted, json!({}));
+        log.import_run_stream("run-i", &m, &[first, done]).unwrap();
+        log.create_run("run-bare", &manifest("bare")).unwrap();
+        (
+            log.head("run-i").unwrap().0,
+            log.head("run-bare").unwrap(),
+            log.run_metadata("run-bare")
+                .unwrap()
+                .map(|meta: RunMetadata| meta.feature),
+        )
+    });
+    assert_eq!(read.0, 2);
+    assert_eq!(read.1, (0, ZERO_HASH.to_string()));
+}
+
+#[test]
+fn a_run_created_under_a_claim_lease_records_the_lease() {
+    let lease = parity(|j: &Dyn<'_>| {
+        let c = j.coordination();
+        let generation = c.dispatch_hold(7).unwrap();
+        let new = NewEntry {
+            payload: "{}",
+            priority: 0,
+            waits: &[],
+        };
+        let id = c.enqueue(&new, "2026-12-10T00:00:00Z").unwrap();
+        let ask = brokkr_store::ports::ClaimRequest {
+            worker: "w",
+            generation,
+            now: "2026-12-10T00:00:01Z",
+        };
+        c.claim_next(&ask, &mut |_| brokkr_store::ports::Judgement::Admit)
+            .unwrap();
+        let m = manifest("fenced");
+        let lease = ClaimLease {
+            entry: id,
+            worker: "w",
+            generation,
+        };
+        j.event_log()
+            .create_run_with_events_fenced("run-f", &m, &[started("run-f", &m)], lease)
+            .unwrap();
+        j.event_log().run_claim_lease("run-f").unwrap()
+    });
+    assert_eq!(lease, Some("1:w".to_string()));
+}
+
+#[test]
+fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
+    let rebuilt = parity(|j: &Dyn<'_>| {
+        let first = start(j, "run-r");
+        let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+        j.event_log()
+            .append_envelopes("run-r", (1, &first.event_hash), &[second])
+            .unwrap();
+        let events = j.projections().rebuild_from(j.event_log()).unwrap();
+        (events, j.projections().list_runs().unwrap())
+    });
+    assert_eq!(rebuilt.0, 2);
+    assert_eq!(rebuilt.1.len(), 1);
+}
+
+/// The server's own refusal of `body` at `op` over `ports`.
+fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> WireError {
+    let reply = dispatch(
+        ports,
+        &Leases::default(),
+        Op::Log(op),
+        body.to_string().as_bytes(),
+    );
+    let Reply::Whole(Http::Conflict, body) = reply else {
+        panic!("not a store refusal");
+    };
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[test]
+fn the_server_verifies_a_chain_before_any_backend_sees_it() {
+    let local = Local::new();
+    let shipped = ShippedLog::new(Vec::new());
+    let ports = crate::Ports {
+        event_log: &shipped,
+        projections: &local.ports,
+        coordination: &local.ports,
+    };
+    let m = manifest("f");
+    let first = started("run-v", &m);
+    let mut forged = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+    forged.payload = json!({"phase": "forged"});
+    let append = |envelope: &brokkr_core::envelope::EventEnvelope| {
+        json!({"run_id": "run-v", "head_seq": 1, "head_hash": first.event_hash,
+               "envelopes": [envelope], "fence": null})
+    };
+    let bad = refused_at(ports, LogOp::AppendEnvelopes, append(&forged));
+    assert_eq!(
+        bad,
+        WireError::from(StoreError::Chain(ChainError::BadHash { seq: 2 }))
+    );
+    let shipped_write = WireError::from(StoreError::from(HttpStoreError::ShippedLogWrite));
+    let good = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+    assert_eq!(
+        refused_at(ports, LogOp::AppendEnvelopes, append(&good)),
+        shipped_write
+    );
+    let gap = sealed("run-v", 2, ZERO_HASH, EventType::RunStarted, json!({}));
+    for op in [LogOp::CreateRunWithEvents, LogOp::ImportRunStream] {
+        let body = json!({"run_id": "run-v", "manifest": m, "envelopes": [gap]});
+        let refused = refused_at(ports, op, body);
+        let gap = ChainError::SeqGap {
+            seq: 2,
+            expected: 1,
+        };
+        assert_eq!(refused, WireError::from(StoreError::Chain(gap)));
+    }
+    let fenced = json!({"stream": {"run_id": "run-v", "manifest": m, "envelopes": [gap]},
+                        "lease": {"entry": 1, "worker": "w", "generation": 1}});
+    let refused = refused_at(ports, LogOp::CreateRunWithEventsFenced, fenced);
+    let gap = ChainError::SeqGap {
+        seq: 2,
+        expected: 1,
+    };
+    assert_eq!(refused, WireError::from(StoreError::Chain(gap)));
+}
+
+#[test]
+fn the_shipped_log_reads_its_runs_and_refuses_every_write() {
+    let m = manifest("f");
+    let first = started("run-s", &m);
+    let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
+    let shipped = ShippedLog::new(vec![
+        ShippedRun {
+            run_id: "run-s".into(),
+            manifest: m.clone(),
+            metadata: None,
+            events: vec![first.clone(), second.clone()],
+        },
+        ShippedRun {
+            run_id: "run-e".into(),
+            manifest: m.clone(),
+            metadata: None,
+            events: Vec::new(),
+        },
+    ]);
+    assert_eq!(
+        shipped.head("run-s").unwrap(),
+        (2, second.event_hash.clone())
+    );
+    assert_eq!(shipped.head("run-e").unwrap(), (0, ZERO_HASH.to_string()));
+    assert_eq!(shipped.read_stream("run-s", 2).unwrap().len(), 1);
+    assert!(
+        matches!(shipped.manifest("absent"), Err(StoreError::RunNotFound(run)) if run == "absent")
+    );
+    let writes = [
+        shipped.create_run("x", &m),
+        shipped.create_run_with_events("x", &m, &[]),
+        shipped.append_envelopes("run-s", (2, &second.event_hash), &[]),
+        shipped.import_run_stream("x", &m, &[]),
+    ];
+    for write in writes {
+        let err = write.unwrap_err();
+        assert!(matches!(
+            http_refusal(&err),
+            Some(HttpStoreError::ShippedLogWrite)
+        ));
+    }
+}
