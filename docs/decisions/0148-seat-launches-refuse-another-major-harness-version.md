@@ -1,4 +1,4 @@
-# 0145 — Seat launches refuse an installed harness of another major version
+# 0148 — Seat launches refuse an installed harness of another major version
 
 Status: proposed
 Date: 2026-12-09

@@ -1,4 +1,4 @@
-//! Pre-launch harness major-version check (#1240; proposed decision 0145;
+//! Pre-launch harness major-version check (#1240; proposed decision 0148;
 //! decision 0071 ruling 5).
 //!
 //! One check shared by every model harness driver: reads the sealed adapter
