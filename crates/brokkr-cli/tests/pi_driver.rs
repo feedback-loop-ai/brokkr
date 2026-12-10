@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::Path;
 use std::process::Stdio;
 
 use serde_json::{json, Value};
@@ -9,19 +10,7 @@ use crate::qoder_driver::{root, write_mode};
 #[test]
 fn pi_driver_uses_the_binary_override_and_refuses_exit_zero_provider_errors() {
     let (_temp, root) = root();
-    let fake = root.join("fake-pi");
-    write_mode(
-        &fake,
-        br#"#!/bin/sh
-set -eu
-cat > prompt
-[ -r "${21}" ]
-printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
-cat recording.ndjson
-exit "$(cat recording.exit)"
-"#,
-        0o755,
-    );
+    let fake = fake_pi(&root);
     let ready = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.ndjson");
     let refused = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/bad-key.ndjson");
     let ready_exit = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.exit");
@@ -32,36 +21,11 @@ exit "$(cat recording.exit)"
     ] {
         std::fs::write(root.join("recording.ndjson"), recording).unwrap();
         std::fs::write(root.join("recording.exit"), exit).unwrap();
-        let mut driver =
-            crate::built::brokkr(["driver", "pi", "--", "--model", "deepseek/deepseek-flash"])
-                .env("BROKKR_PI_BIN", &fake)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-        driver
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&start_message(&root, "pi"))
-            .unwrap();
-        let out = driver.wait_with_output().unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = std::str::from_utf8(&out.stdout).unwrap();
-        let messages: Vec<Value> = stdout
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let messages = drive(&fake, &start_message(&root, "pi"));
         let result = messages
             .iter()
             .find(|msg| msg["type"] == "result")
-            .unwrap_or_else(|| panic!("{stdout}"));
+            .unwrap_or_else(|| panic!("{messages:?}"));
         assert_eq!(result["status"], expected, "{result}");
         assert!(std::fs::read_to_string(root.join("prompt"))
             .unwrap()
@@ -82,4 +46,129 @@ exit "$(cat recording.exit)"
             );
         }
     }
+}
+
+#[test]
+fn pi_driver_masks_tool_checkpoints_once_before_bounding_the_target() {
+    let (_temp, root) = root();
+    let fake = fake_pi(&root);
+    let token = format!("bound-{}-end", "abcdefghij".repeat(9));
+    let store = root.join("bindings.env");
+    write_mode(
+        &store,
+        format!(
+            "PLACEHOLDER_WORD=secret\nTOOL_TOKEN={token}\nQUOTED=escaped\"value\nFIELD=target\n"
+        )
+        .as_bytes(),
+        0o600,
+    );
+    let mut start: Value = serde_json::from_slice(&start_message(&root, "pi")).unwrap();
+    start["input"]["secrets"] = json!(["PLACEHOLDER_WORD", "TOOL_TOKEN", "QUOTED"]);
+    start["input"]["secrets_file"] = json!(store);
+
+    let recording =
+        include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.ndjson");
+    let (session, rest) = recording.split_once('\n').unwrap();
+    let tool_start = json!({
+        "type": "tool_execution_start", "toolCallId": token, "toolName": "write",
+        "args": {"path": format!(r#"/work/{token}/escaped\"value/{}"#, "x".repeat(80))}
+    });
+    let tool_end = json!({
+        "type": "tool_execution_end", "toolCallId": token, "toolName": "write",
+        "isError": false
+    });
+    let multiline = json!({
+        "type": "tool_execution_start", "toolCallId": "read-2", "toolName": "read",
+        "args": {"path": "/work/file\nsecond line"}
+    });
+    std::fs::write(
+        root.join("recording.ndjson"),
+        format!("{session}\n{tool_start}\n{tool_end}\n{multiline}\n{rest}"),
+    )
+    .unwrap();
+    std::fs::write(root.join("recording.exit"), "0\n").unwrap();
+
+    let messages = drive(&fake, format!("{start}\n").as_bytes());
+    let checkpoints: Vec<_> = messages
+        .iter()
+        .filter(|message| message["type"] == "checkpoint")
+        .map(|message| &message["data"])
+        .filter(|row| {
+            matches!(
+                row["step"].as_str(),
+                Some("item-started" | "item-completed")
+            )
+        })
+        .collect();
+    assert_eq!(
+        checkpoints,
+        [
+            &json!({
+                "step": "item-started", "tool_use_id": "[secret:TOOL_TOKEN]", "tool": "write",
+                "target": format!("/work/[secret:TOOL_TOKEN]/[secret:QUOTED]/{}", "x".repeat(38)),
+                "model": "deepseek/deepseek-flash", "effort": "high"
+            }),
+            &json!({
+                "step": "item-completed", "tool_use_id": "[secret:TOOL_TOKEN]", "tool": "write",
+                "is_error": false, "model": "deepseek/deepseek-flash", "effort": "high"
+            }),
+            &json!({
+                "step": "item-started", "tool_use_id": "read-2", "tool": "read",
+                "target": "/work/file", "model": "deepseek/deepseek-flash", "effort": "high"
+            }),
+        ]
+    );
+
+    start["input"]["secrets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("FIELD"));
+    let messages = drive(&fake, format!("{start}\n").as_bytes());
+    let row = &messages
+        .iter()
+        .find(|message| message["data"]["step"] == "item-started")
+        .unwrap()["data"];
+    assert_eq!(row.get("target"), None);
+    assert_eq!(row.get("[secret:FIELD]"), Some(&Value::Null));
+}
+
+fn fake_pi(root: &Path) -> std::path::PathBuf {
+    let fake = root.join("fake-pi");
+    write_mode(
+        &fake,
+        br#"#!/bin/sh
+set -eu
+cat > prompt
+[ -r "${21}" ]
+printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
+cat recording.ndjson
+exit "$(cat recording.exit)"
+"#,
+        0o755,
+    );
+    fake
+}
+
+fn drive(fake: &Path, start: &[u8]) -> Vec<Value> {
+    let mut driver =
+        crate::built::brokkr(["driver", "pi", "--", "--model", "deepseek/deepseek-flash"])
+            .env("BROKKR_PI_BIN", fake)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+    driver.stdin.take().unwrap().write_all(start).unwrap();
+    let out = driver.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }

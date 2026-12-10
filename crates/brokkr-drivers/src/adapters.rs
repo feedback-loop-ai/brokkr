@@ -146,7 +146,9 @@ use claude_fold::ClaudeFold;
 use codex_fold::fold_codex_row;
 use dsh_stderr::redact_dsh_reasoning;
 pub(crate) use mcp::served;
-use probe::{seat_row, ProbeAnswer};
+#[cfg(test)]
+use probe::seat_row;
+use probe::{seat_checkpoint, ProbeAnswer};
 #[cfg(test)]
 use refusal::claude_refusal;
 #[cfg(test)]
@@ -3812,7 +3814,7 @@ fn run_seat_with(
             return;
         }
         let starts = begins_work(data.step);
-        let row = seat_row(kind, &bindings, &data.row);
+        let row = seat_checkpoint(kind, &bindings, data);
         if began_work || starts {
             began_work = true;
             probe::accept_and_flush(
