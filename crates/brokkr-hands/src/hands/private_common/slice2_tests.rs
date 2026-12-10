@@ -499,12 +499,16 @@ fn cleanup_enforces_inode_containment_and_handles_locked_subdirs() {
 
     let staged = pair.stage(None);
     let path = staged.store_path().to_path_buf();
-    std::fs::remove_dir_all(&path).unwrap();
+    let displaced = path.with_extension("displaced");
+    // Keep the original inode allocated while creating the replacement dir so
+    // ext4/tmpfs cannot recycle the same inode number for `path`.
+    std::fs::rename(&path, &displaced).unwrap();
     std::fs::create_dir(&path).unwrap();
     let err = staged.cleanup().unwrap_err();
     assert!(matches!(err, StoreError::UnsafeCleanup { path: ref p, .. } if p == &path));
     assert!(path.is_dir());
     std::fs::remove_dir_all(&path).unwrap();
+    std::fs::remove_dir_all(&displaced).unwrap();
 
     let staged = pair.stage(None);
     let path = staged.store_path().to_path_buf();
