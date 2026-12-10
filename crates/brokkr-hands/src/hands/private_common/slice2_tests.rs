@@ -504,8 +504,16 @@ fn cleanup_enforces_inode_containment_and_handles_locked_subdirs() {
     // ext4/tmpfs cannot recycle the same inode number for `path`.
     std::fs::rename(&path, &displaced).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let err = staged.cleanup().unwrap_err();
-    assert!(matches!(err, StoreError::UnsafeCleanup { path: ref p, .. } if p == &path));
+    let expected = staged.store_identity;
+    let meta = std::fs::symlink_metadata(&path).unwrap();
+    let found = (meta.dev(), meta.ino());
+    assert_eq!(
+        staged.cleanup().unwrap_err(),
+        StoreError::UnsafeCleanup {
+            path: path.clone(),
+            reason: CleanupReason::IdentityChanged { expected, found },
+        }
+    );
     assert!(path.is_dir());
     std::fs::remove_dir_all(&path).unwrap();
     std::fs::remove_dir_all(&displaced).unwrap();
