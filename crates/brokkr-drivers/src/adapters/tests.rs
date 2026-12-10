@@ -8214,6 +8214,20 @@ fn a_delegated_sub_session_never_becomes_the_one_the_seat_reports() {
             "the seat's own session is {seat}, not {delegated}"
         );
     }
+    // A root holding only a delegated session has no session of the
+    // seat's own, whatever order `read_dir` yields entries in.
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir
+        .path()
+        .join("root/--project--/delegated")
+        .join(DSH_TRANSCRIPT);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(
+        &transcript,
+        b"{\"type\":\"session\",\"id\":\"delegated\",\"delegationDepth\":1}\n",
+    )
+    .unwrap();
+    assert_eq!(find_dsh_transcript(&dir.path().join("root"), None), None);
 }
 
 #[test]
