@@ -18,10 +18,10 @@ use brokkr_hands::hands::{
     stage_seat_store_for_box, validate_linked_scope, BranchPolicy, GitFacts, GitScope, KeptStore,
     Promotion, ScopeRefusal, SeatGitStore, StoreError,
 };
-use brokkr_protocol::Cleanup;
+use brokkr_protocol::{AttemptOutcome, Cleanup};
 use thiserror::Error;
 
-use super::{AttemptOutcome, DriverRun, Engine, EngineError};
+use super::{DriverRun, Engine, EngineError};
 
 /// Why a boxed attempt's private Git common directory could not be staged.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

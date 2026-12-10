@@ -8,6 +8,7 @@ use brokkr_core::envelope::{EventEnvelope, EventType, EVENT_SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
+use crate::ports::sqlite_probes::{load_marked_members, read_prior_seat_events, HAS_RUN_STARTED};
 use crate::queue::insert_cooldowns;
 use crate::{
     head_of, now_rfc3339, patiently, seat_record, summary, terminal, CooldownAppend, Cooling,
@@ -30,6 +31,12 @@ pub(crate) fn fence(
     payload: &Value,
     seq: u64,
 ) -> Result<Result<(), SeatRecordError>, StoreError> {
+    if event_type == EventType::RunStarted {
+        if seq > 1 {
+            return fence_late_started(tx, run_id, payload);
+        }
+        return Ok(Ok(()));
+    }
     let record = seat_record::record_of(event_type, payload);
     let settled = seat_record::settled_of(event_type, payload)
         .next()
@@ -37,62 +44,68 @@ pub(crate) fn fence(
     if record.is_none() && !settled {
         return Ok(Ok(()));
     }
-    // Which contract this run writes under is settled once, at
-    // `run/started`, and `runs.manifest` is immutable by trigger — so the
-    // engine named there is the same answer the export and verify sweeps
-    // reach through the journal, read here inside the same transaction
-    // the row would be sealed in. SQLite extracts the one string, so the
-    // manifest is not parsed whole under the lock on every record (#354).
-    let engine: Option<String> = tx
-        .query_row(ENGINE_OF_RUN, params![run_id], |r| r.get(0))
+    // Judge incoming seat records against the strict intersection of
+    // `runs.manifest`'s `engine` and the first `run/started` event's
+    // `/manifest/engine` (falling back to `V1` when no `run/started` row
+    // exists yet, matching `version_of_events`, `export_ndjson`, and
+    // `ports::validate_seat_records`), read in one SQLite statement so an
+    // absent or mismatched `run/started` cannot admit records at append that
+    // `export_ndjson` later refuses forever (#354). A `run/started` arriving
+    // at `seq > 1` still re-validates already-sealed rows in
+    // `fence_late_started`.
+    let (manifest_engine, started_engine): (Option<String>, Option<String>) = tx
+        .prepare_cached(&ENGINE_OF_RUN)?
+        .query_row(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
-        .flatten();
-    let version = SeatRecordVersion::of_manifest(engine.as_deref());
-    if let Some(Err(refusal)) =
-        record.map(|record| seat_record::validate_seat_record(record, seq, version))
-    {
-        return Ok(Err(refusal));
-    }
-    let marked = match settled {
-        true => marked_members(tx, run_id, payload)?,
-        false => BTreeSet::new(),
+        .unwrap_or((None, None));
+    let manifest_version = SeatRecordVersion::of_manifest(manifest_engine.as_deref());
+    let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
+    let marked = if settled {
+        let attempt = payload["attempt_id"].as_str().unwrap_or_default();
+        load_marked_members(tx, run_id, &BTreeSet::from([attempt]))?
+            .remove(attempt)
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
     };
-    Ok(seat_record::validate_settled(
-        (event_type, payload),
-        &marked,
-        seq,
-        version,
-    ))
+    for version in manifest_version.intersection(started_version) {
+        if let Some(Err(refusal)) =
+            record.map(|record| seat_record::validate_seat_record(record, seq, version))
+        {
+            return Ok(Err(refusal));
+        }
+        if let Err(refusal) =
+            seat_record::validate_settled((event_type, payload), &marked, seq, version)
+        {
+            return Ok(Err(refusal));
+        }
+    }
+    Ok(Ok(()))
 }
 
-/// Every checkpoint payload of one attempt of a run, read from its
-/// journal: where the fence finds the engine's member markers.
-const CHECKPOINTS_OF_ATTEMPT: &str = "SELECT json_extract(envelope, '$.payload') FROM events
-     WHERE run_id = ?1 AND json_extract(envelope, '$.type') = 'effect/checkpointed'
-       AND json_extract(envelope, '$.payload.attempt_id') = ?2";
-
-/// The members the engine's own markers settled in `payload`'s attempt,
-/// read inside the fence's transaction, so the append fence judges a
-/// settled member's payload by the mark export and verify read (fix round
-/// 0109a1r6, W3).
-fn marked_members(
+/// When a `run/started` event lands at `seq > 1` with no earlier `run/started`
+/// in the journal, it becomes the event `export_ndjson` reads for the run's
+/// seat-record contract; validate already-sealed seat records against that
+/// version before admitting it.
+fn fence_late_started(
     tx: &Connection,
     run_id: &str,
     payload: &Value,
-) -> Result<BTreeSet<String>, StoreError> {
-    let attempt = payload["attempt_id"].as_str().unwrap_or_default();
-    let mut statement = tx.prepare_cached(CHECKPOINTS_OF_ATTEMPT)?;
-    let rows = statement.query_map(params![run_id, attempt], |row| row.get::<_, String>(0))?;
-    let mut marked = BTreeSet::new();
-    for row in rows {
-        let checkpointed: Value = serde_json::from_str(&row?)?;
-        if let Some(member) =
-            seat_record::marked_member(EventType::EffectCheckpointed, &checkpointed)
-        {
-            marked.insert(member.to_owned());
-        }
+) -> Result<Result<(), SeatRecordError>, StoreError> {
+    let already_started: bool = tx
+        .prepare_cached(&HAS_RUN_STARTED)?
+        .query_row(params![run_id], |r| r.get(0))?;
+    if already_started {
+        return Ok(Ok(()));
     }
-    Ok(marked)
+    let started_version =
+        SeatRecordVersion::of_manifest(payload.pointer("/manifest/engine").and_then(Value::as_str));
+    let existing = read_prior_seat_events(tx, run_id)?;
+    Ok(seat_record::validate_incoming(
+        &[],
+        &existing,
+        started_version,
+    ))
 }
 
 /// The one insert every append seals its row with, prepared through the
@@ -205,6 +218,39 @@ fn chain_once<T>(
     Ok((chain, settled))
 }
 
+fn chain_fenced_once(
+    (conn, carried): (&mut Connection, Option<&summary::Carried>),
+    run_id: &str,
+    expected_head: Option<(u64, &str)>,
+    event_type: EventType,
+    payloads: &[Value],
+    causation_id: Option<String>,
+) -> Result<(Vec<EventEnvelope>, summary::Settled), StoreError> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let found = head_of(&tx, run_id)?;
+    if let Some((expected_seq, expected_hash)) = expected_head {
+        if found.0 != expected_seq || found.1 != expected_hash {
+            return Err(StoreError::HeadMoved {
+                expected_seq,
+                found_seq: found.0,
+            });
+        }
+    }
+    let mut head = found.clone();
+    let mut cause = causation_id;
+    let mut appended = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        fence(&tx, run_id, event_type, payload, head.0 + 1)??;
+        let event = seal_and_insert(&tx, run_id, head, event_type, payload.clone(), cause, None)?;
+        head = (event.seq, event.event_hash.clone());
+        cause = Some(event.event_id.clone());
+        appended.push(event);
+    }
+    let settled = summary::judge(&tx, carried, (found.0, &found.1), &appended)?;
+    tx.commit()?;
+    Ok((appended, settled))
+}
+
 impl Store {
     /// Append one event of `event_type` per row, in order, in one
     /// transaction: the first caused by `causation_id`, each next one by
@@ -219,7 +265,7 @@ impl Store {
         causation_id: Option<String>,
         attempt_id: Option<String>,
     ) -> Result<Chain, StoreError> {
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (chain, settled) = patiently("append", self.patience, &self.path, || {
             chain_once(
                 (conn, carried),
@@ -232,6 +278,33 @@ impl Store {
         })?;
         self.settle((run_id, chain.appended.len()), settled);
         Ok(chain)
+    }
+
+    /// Atomically append every payload of `event_type` in one `Immediate`
+    /// transaction fenced on `expected_head` (decision 0029, proposed decision
+    /// 0147). If the head moved or any row is refused, the entire transaction
+    /// rolls back and zero events are written.
+    pub fn append_envelopes_if_head(
+        &mut self,
+        run_id: &str,
+        expected_head: Option<(u64, &str)>,
+        event_type: EventType,
+        payloads: &[Value],
+        causation_id: Option<String>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
+        let (appended, settled) = patiently("append", self.patience, &self.path, || {
+            chain_fenced_once(
+                (conn, carried),
+                run_id,
+                expected_head,
+                event_type,
+                payloads,
+                causation_id.clone(),
+            )
+        })?;
+        self.settle((run_id, appended.len()), settled);
+        Ok(appended)
     }
 
     /// [`Store::append_chain`], spending none of this store's patience: a

@@ -10,6 +10,7 @@ use brokkr_hands::hands::HandsSpec;
 use serde_json::json;
 
 use super::*;
+use crate::engine::capability_tests::provision_tests::survey_tests::installed;
 use crate::engine::tests::{engine, member, panel_input, set_site_hands, single_body};
 use crate::engine::Selection;
 
@@ -92,7 +93,7 @@ fn unboxed_scratch_without_engine_home_has_no_root_to_record() {
 #[test]
 fn the_row_lands_before_the_tree() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let root = made_root(&engine);
     // A file where the tree would go: the row's append has already
     // happened by the time `create_dir_all` fails.
@@ -123,7 +124,7 @@ fn the_row_lands_before_the_tree() {
 fn a_panel_of_two_unboxed_members_writes_one_row() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.boundary = Boundary::Open;
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     for label in ["review:left", "review:right"] {
         set_site_hands(&mut engine.bundle, label, HandsSpec::default());
     }
@@ -149,7 +150,7 @@ fn a_panel_of_two_unboxed_members_writes_one_row() {
 fn a_sequence_of_two_unboxed_steps_writes_one_row() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.boundary = Boundary::Open;
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     for label in ["review:a", "review:b"] {
         set_site_hands(&mut engine.bundle, label, HandsSpec::default());
     }
@@ -178,7 +179,7 @@ fn a_sequence_of_two_unboxed_steps_writes_one_row() {
 fn a_refused_record_makes_no_tree_and_names_the_record() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.boundary = Boundary::Open;
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let root = root(&engine);
     engine
         .store
@@ -211,7 +212,7 @@ fn a_refused_record_makes_no_tree_and_names_the_record() {
 #[test]
 fn a_boxed_dispatch_and_a_site_with_no_hands_write_no_row() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let _boxed = engine.compose_at(
         None,
         ids(),
@@ -229,7 +230,7 @@ fn a_boxed_dispatch_and_a_site_with_no_hands_write_no_row() {
 #[test]
 fn an_unknown_queue_version_makes_the_tree_with_no_row() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let journal = engine.store.path().to_path_buf();
     let peer = rusqlite::Connection::open(&journal).unwrap();
     peer.execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
@@ -272,7 +273,7 @@ fn umask_role() {
     };
     let umask = rustix::fs::RawMode::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let scratch = root(&engine);
     assert!(!scratch.exists(), "the attempt's parents are absent");
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
@@ -372,7 +373,7 @@ fn the_unboxed_trees_anchor_and_directories_are_owner_only_under_umask_000() {
 fn a_run_states_root_others_may_write_refuses_the_unboxed_scratch() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let state = engine.keyed().unwrap().path();
     engine.keyed().unwrap().anchor().unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -465,7 +466,7 @@ fn a_private_directory_left_group_writable_refuses() {
 fn a_wider_leaf_standing_in_the_attempts_tree_refuses_and_is_kept_as_it_stands() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
     unboxed(&mut engine, ids(), &HandsSpec::default()).expect("a 0700 tree is re-entered");
     let home = root(&engine).join(ATTEMPT).join("home");
@@ -499,7 +500,7 @@ fn changed_at_checked(engine: &mut Engine, step: Box<dyn FnOnce()>, tmp: &Path) 
 #[test]
 fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let tmp = root(&engine).join(ATTEMPT).join("tmp");
     let other = engine.keyed().unwrap().path().join("other");
     for linked in [false, true] {
@@ -544,7 +545,7 @@ fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
 fn a_tmp_widened_in_place_after_the_check_refuses_the_unboxed_spawn() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let tmp = root(&engine).join(ATTEMPT).join("tmp");
     let at = tmp.clone();
     let widen = move || {
@@ -593,10 +594,8 @@ fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, Pat
 /// HOME and TMPDIR it used while those directories still stand.
 #[test]
 fn a_link_after_layout_discovery_moves_no_unboxed_dispatch_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     engine.boundary = Boundary::Open;
     set_site_hands(&mut engine.bundle, "work", HandsSpec::default());
     let dir = dir.path().canonicalize().unwrap();
@@ -608,10 +607,10 @@ fn a_link_after_layout_discovery_moves_no_unboxed_dispatch_scratch() {
     engine.state = crate::places::state_of(&nested).unwrap();
     assert_eq!(engine.state.as_ref(), Some(&state));
 
-    let recorder = dir.join("record-environment");
+    let source = dir.join("record-environment.sh");
     let env_log = nested.join("env.log");
     std::fs::write(
-        &recorder,
+        &source,
         r#"#!/bin/sh
 test -d "$HOME" && test -d "$TMPDIR" || exit 2
 printf '%s\n' "$HOME" "$TMPDIR" > env.log
@@ -619,7 +618,8 @@ exit 1
 "#,
     )
     .unwrap();
-    std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Copied in by a child and renamed, never exec'd as written (ETXTBSY).
+    let recorder = installed(&dir, "record-environment", &source);
     let work = engine.bundle.seats.get_mut("work").unwrap();
     work.body = single_body(vec![
         recorder.to_str().unwrap().into(),
@@ -666,7 +666,7 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
         (at_attempt.as_str(), at_attempt.as_str()),
     ] {
         let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
-        engine.network_prefix = Some(false);
+        engine.site_composer.network_prefix = Some(false);
         engine.keyed().unwrap().anchor().unwrap();
         let link = engine.keyed().unwrap().path().join(linked);
         let (_outside, tree) = outside_tree(&link, target);
@@ -721,7 +721,7 @@ fn the_protocols_run_state_names_are_the_engines() {
 #[test]
 fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
     let (_dir, mut eng) = engine(single_body(vec!["driver".into()]));
-    eng.network_prefix = Some(false);
+    eng.site_composer.network_prefix = Some(false);
     let spec = HandsSpec {
         network: false,
         binds: Vec::new(),
@@ -798,7 +798,7 @@ fn model_seat_fixture(boundary: Boundary) -> (tempfile::TempDir, Engine, Vec<Str
     };
     let (dir, mut eng) = engine(single_body(model_cmd.clone()));
     eng.boundary = boundary;
-    eng.network_prefix = Some(false);
+    eng.site_composer.network_prefix = Some(false);
     (dir, eng, model_cmd, capped)
 }
 
@@ -1089,7 +1089,6 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
     use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let raw_empty = dir.path().join(OsStr::from_bytes(b"bad-\xff-empty"));
@@ -1099,10 +1098,15 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
     for d in [&raw_empty, &raw_bin, &good_bin, &fail_bin] {
         std::fs::create_dir_all(d).unwrap();
     }
+    let sources = dir.path().join("sources");
+    std::fs::create_dir(&sources).unwrap();
+    // Written beside, then copied in by a child and renamed: the probe
+    // never execs a file this process held open for writing, which a
+    // sibling test's fork could still hold (ETXTBSY).
     let install = |bin: &std::path::Path, code: u8| {
-        let path = bin.join("unshare");
-        std::fs::write(&path, format!("#!/bin/sh\nexit {code}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let source = sources.join(format!("exit-{code}.sh"));
+        std::fs::write(&source, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        installed(bin, "unshare", &source);
     };
     install(&good_bin, 0);
     install(&fail_bin, 1);
@@ -1128,10 +1132,10 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
 
     // Exercise Engine::network_narrowing dispatch for both `Some(env_os)` and `None`.
     let (_ed1, mut eng_os) = engine(single_body(vec!["driver".into()]));
-    eng_os.network_prefix = None;
+    eng_os.site_composer.network_prefix = None;
     assert!(eng_os.network_narrowing(&BTreeMap::new(), Some(&ok_env), 1000, 1000));
 
     let (_ed2, mut eng_utf8) = engine(single_body(vec!["driver".into()]));
-    eng_utf8.network_prefix = None;
+    eng_utf8.site_composer.network_prefix = None;
     assert!(!eng_utf8.network_narrowing(&BTreeMap::new(), None, 1000, 1000));
 }

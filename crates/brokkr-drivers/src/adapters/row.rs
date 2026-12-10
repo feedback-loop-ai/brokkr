@@ -16,6 +16,7 @@ use crate::PreSessionRefusal;
 
 pub(crate) struct Row<'a> {
     raw: &'a Value,
+    raw_line: Option<&'a str>,
     bindings: &'a [BoundSecret],
     fallback: Option<&'a Value>,
 }
@@ -31,9 +32,27 @@ impl<'a> Row<'a> {
     pub(crate) fn new(raw: &'a Value, bindings: &'a [BoundSecret]) -> Self {
         Self {
             raw,
+            raw_line: None,
             bindings,
             fallback: None,
         }
+    }
+
+    pub(crate) fn with_raw_line(
+        raw: &'a Value,
+        raw_line: &'a str,
+        bindings: &'a [BoundSecret],
+    ) -> Self {
+        Self {
+            raw,
+            raw_line: Some(raw_line),
+            bindings,
+            fallback: None,
+        }
+    }
+
+    pub(super) fn raw_line(&self) -> Option<&'a str> {
+        self.raw_line
     }
 
     /// A Codex machine field falls back to the nested error only when
@@ -177,6 +196,24 @@ impl<'a> Row<'a> {
         )
     }
 
+    pub(super) fn entries(
+        &self,
+        path: &str,
+    ) -> Option<impl Iterator<Item = (String, Row<'a>)> + 'a> {
+        let bindings = self.bindings;
+        Some(
+            self.value(path)?
+                .as_object()?
+                .iter()
+                .map(move |(key, value)| {
+                    (
+                        secret::mask_text(key.as_bytes(), bindings),
+                        Row::new(value, bindings),
+                    )
+                }),
+        )
+    }
+
     fn string(&self, path: &str) -> Option<&'a str> {
         self.value(path)?.as_str()
     }
@@ -226,6 +263,13 @@ pub(crate) struct CapturedId {
 }
 
 impl CapturedId {
+    /// Whether this announced session identity is non-empty, shared by
+    /// [`crate::adapters::LaunchHold::observe`] and Codex usage confirmation
+    /// so both latch on the exact same event (decision 0071 ruling 5).
+    pub(super) fn is_non_empty(&self) -> bool {
+        !self.ident.is_offered("")
+    }
+
     fn read(row: &Row<'_>, path: &str) -> Option<Self> {
         Some(Self {
             ident: row.ident(path)?,
@@ -236,6 +280,14 @@ impl CapturedId {
     pub(super) fn init(row: &Row<'_>) -> Option<Self> {
         row.is_init()
             .then(|| Self::read(row, "/session_id"))
+            .flatten()
+    }
+
+    /// DSH `0.2.2-rc.5` native `--json` session event:
+    /// `{"type":"session","sessionId":"session-..."}`.
+    pub(super) fn dsh_native_session(row: &Row<'_>) -> Option<Self> {
+        row.is("/type", "session")
+            .then(|| Self::read(row, "/sessionId"))
             .flatten()
     }
 

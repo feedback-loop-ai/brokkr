@@ -24,9 +24,6 @@
 //! (`crate::adapters::x()`). One name is also a protocol module's own
 //! submodule, `process::tree`: it is the hands' only where its path starts
 //! at a crate root ([`SHADOWED`]).
-//!
-//! One edge is allowed, by name: the deprecated `hands::mcp_config`
-//! forward, until the release that removes it ([`ALLOWED_EDGE`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -52,7 +49,7 @@ const PROTOCOL: [&str; 12] = [
 
 /// The modules `brokkr-hands` holds, by their path under its `src/`, none of
 /// which comes back here.
-const HANDS: [&str; 5] = ["hands", "protected", "secret", "broker", "tree"];
+const HANDS: [&str; 6] = ["hands", "protected", "secret", "broker", "tree", "egress"];
 
 /// The modules `brokkr-drivers` holds, none of which comes back here.
 const DRIVERS: [&str; 8] = [
@@ -79,7 +76,7 @@ const SHADOWED: &str = "tree";
 
 /// The modules the scan finds a use of: the drivers, the grammar and the
 /// hands.
-const NAMED: [&str; 14] = [
+const NAMED: [&str; 15] = [
     "adapters",
     "dsh_sandbox",
     "transcript",
@@ -94,16 +91,8 @@ const NAMED: [&str; 14] = [
     "secret",
     "broker",
     SHADOWED,
+    "egress",
 ];
-
-/// The one use of [`GRAMMAR`] a hands module is allowed: the deprecated
-/// forward of `hands::mcp_config` to the builder that moved into it, in this
-/// file and on this line alone, removed with release 0.17.0.
-const ALLOWED_EDGE: (&str, &str, &str) = (
-    "hands/deprecated.rs",
-    GRAMMAR,
-    "brokkr_protocol::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)",
-);
 
 /// The named module `name` is, where it is one.
 fn named(name: &str) -> Option<&'static str> {
@@ -445,13 +434,6 @@ fn depth(src: &Path, file: &Path) -> usize {
     }
 }
 
-/// Whether the use at `line` of `text` in `file` is the one edge allowed.
-fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
-    let (path, allowed, spelled) = ALLOWED_EDGE;
-    let spelled_here = text.lines().nth(line - 1).map(str::trim);
-    file.ends_with(path) && module == allowed && spelled_here.is_some_and(|l| l.contains(spelled))
-}
-
 /// This crate's `src/` and the hands' beside it.
 fn roots() -> (PathBuf, PathBuf) {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -469,18 +451,12 @@ fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
     let modules = stays.into_iter().chain(moved);
     let mut read = 0;
     let mut refusals = Vec::new();
-    let mut edge = 0;
     for (src, module, reader) in modules.chain([(&hands, "lib", HANDS[0])]) {
         for file in sources(src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
             for (line, used) in named_uses(&text, depth(src, &file)) {
-                if !refused(reader, used) {
-                    continue;
-                }
-                if allowed(&file, &text, line, used) {
-                    edge += 1;
-                } else {
+                if refused(reader, used) {
                     refusals.push(format!("{}:{line} names `{used}`", file.display()));
                 }
             }
@@ -490,8 +466,6 @@ fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
     // `process` alone are dozens of files.
     assert!(read > 50, "the scan read only {read} files");
     assert_eq!(refusals, Vec::<String>::new());
-    // The allowed edge is held, not forgotten: it is there until removed.
-    assert_eq!(edge, 1, "the allowed edge is spelled once, where it is");
 }
 
 /// No module escapes the scan by being listed nowhere, and no driver module
@@ -780,25 +754,4 @@ fn use_trees_name_the_first_segment_of_every_path_they_spell() {
     assert_eq!(heads("a::b as c;"), ["a"]);
     assert_eq!(heads("crate::{a, b,};"), ["a", "b"]);
     assert_eq!(heads("self::*;"), Vec::<String>::new());
-}
-
-#[test]
-fn only_the_one_named_edge_is_allowed() {
-    let (path, module, spelled) = ALLOWED_EDGE;
-    let text = format!("    {spelled}\n");
-    let file = Path::new("/src/hands").join(Path::new(path).file_name().unwrap());
-    assert!(allowed(&file, &text, 1, module));
-    assert!(!allowed(&file, &text, 1, "adapters"));
-    assert!(!allowed(
-        &file,
-        "    crate::native_controls::other()\n",
-        1,
-        module
-    ));
-    assert!(!allowed(
-        Path::new("/src/hands/sealed.rs"),
-        &text,
-        1,
-        module
-    ));
 }

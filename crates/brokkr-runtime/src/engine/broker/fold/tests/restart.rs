@@ -11,6 +11,7 @@
 //! ([`Engine::drive_once`]) where the journal shows the attempt in flight,
 //! or as [`restart`] does.
 
+use brokkr_store::Store;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,7 +28,7 @@ use crate::engine::broker::admission::{
     amend, recheck, Conflict, Reservation, Unadmitted, Unknown, Witnessed, RESERVATION,
 };
 use crate::engine::broker::settlement::{ended, spawning, Driver, Unreleased};
-use crate::engine::fence::{tests::after_the_fold, tip_of};
+use crate::engine::fence::tests::after_the_fold;
 use crate::engine::operator::conclude_as;
 use crate::engine::panel::MemberRun;
 use crate::engine::tests::fail_event;
@@ -345,7 +346,7 @@ fn a_peer_that_moves_the_journal_refuses_the_restarts_end() {
             let engine = &mut site.engine;
             engine.held = None;
             let events = engine.store.load(&engine.run_id).unwrap();
-            (engine.current_cause, engine.fence) = tip_of(&events);
+            engine.fence.arm_from(&events);
             peer();
             engine.restarted(&events, &effect, ATTEMPT)
         };

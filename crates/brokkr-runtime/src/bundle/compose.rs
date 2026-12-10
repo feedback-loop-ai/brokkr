@@ -541,7 +541,7 @@ impl TableRead {
 /// ("`bundle.json` anatomy"), in its order. Any other key at a root, a
 /// capability word included, was once retained and ignored, compiling and
 /// confining nothing, so the root is closed rather than a list of refused words.
-const ROOT_KEYS: [&str; 12] = [
+const ROOT_KEYS: [&str; 13] = [
     "name",
     "description",
     "cost",
@@ -554,6 +554,7 @@ const ROOT_KEYS: [&str; 12] = [
     "override",
     "remove",
     "outline",
+    "approvals",
 ];
 
 /// Refuse any key outside [`ROOT_KEYS`] at the root of one layer, and a

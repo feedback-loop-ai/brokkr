@@ -21,6 +21,7 @@
 
 mod acknowledge;
 pub(super) mod analytics;
+pub(super) mod approval;
 pub(super) mod backup;
 pub(super) mod delivery;
 pub(super) mod dispatch;

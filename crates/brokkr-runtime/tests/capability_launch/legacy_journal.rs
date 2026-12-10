@@ -60,7 +60,7 @@ const UNRECORDED: [&str; 6] = [
 /// The contract this engine's line writes: v8 since decision 0075 ruling
 /// 2 drew it at v7's line, and both keep v6's checkpoint unchanged but
 /// for v8's two open kinds.
-const V8: &str = "contracts/seat-record.v8.schema.json";
+const V8: &str = "contracts/seat-record.v9.schema.json";
 
 /// The version the fake harness reports, and the fixture assessment
 /// qualifies against.
@@ -744,7 +744,7 @@ fn every_site_shape_journals_its_legacy_native_rows_through_export_and_verify() 
         }
     }
     exports_and_verifies(&engine.store, &run_id, events.len(), Status::Completed);
-    fences_the_attribution_group(&mut engine.store, &run_id);
+    fences_the_attribution_group(engine.store.as_sqlite_mut().unwrap(), &run_id);
 }
 
 /// The matrix compiled and driven to completion under a canonicalised
@@ -769,7 +769,7 @@ fn driven(observing: Option<&str>) -> (tempfile::TempDir, PathBuf, Engine) {
         );
         parks += 1;
         let outcome = brokkr_runtime::operator_command(
-            &mut engine.store,
+            engine.store.as_sqlite_mut().unwrap(),
             &engine.run_id,
             brokkr_core::fold::OperatorCommand::Retry,
             "operator",
@@ -792,7 +792,12 @@ fn driven(observing: Option<&str>) -> (tempfile::TempDir, PathBuf, Engine) {
 
 /// The run exports all `count` of its events and the export verifies
 /// offline to the run's `status`.
-fn exports_and_verifies(store: &Store, run_id: &str, count: usize, status: Status) {
+fn exports_and_verifies(
+    store: &brokkr_runtime::engine::EngineStore,
+    run_id: &str,
+    count: usize,
+    status: Status,
+) {
     let exported = store.export_ndjson(run_id).unwrap();
     assert_eq!(exported.lines().count(), count);
     let verified = brokkr_store::verify_export(&exported).unwrap();

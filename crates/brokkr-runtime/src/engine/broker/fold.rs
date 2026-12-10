@@ -56,7 +56,9 @@ use brokkr_hands::broker::ledger::{recover, Disposition, Failure, Invalid, Outco
 use brokkr_hands::broker::{Inventory, Pin, Plan};
 use brokkr_protocol::native_controls::{SealedBroker, SealedServers};
 use brokkr_protocol::{AttemptReport, Cleanup};
-use brokkr_store::{SeatRecordError, Store, StoreError};
+use brokkr_store::{SeatRecordError, StoreError};
+
+use crate::engine::journal::{AppendAsk, EngineStore};
 use rustix::fs::Dir;
 use serde::Deserialize;
 use thiserror::Error;
@@ -194,7 +196,7 @@ impl Engine {
         if brokers(spawn).is_empty() {
             return Ok(None);
         }
-        Ok(Some(Begun(self.store.head_hash(&self.run_id)?)))
+        Ok(Some(Begun(self.store.head(&self.run_id)?)))
     }
 
     /// `report`, the report of the driver that has just ended of the
@@ -241,7 +243,7 @@ impl Engine {
     /// engine does not hold reads no evidence, which is then unbound; one
     /// that witnessed any driver of the attempt unresolved reads none
     /// either, since that driver's broker may still be writing.
-    pub(super) fn fold_with<B: FnMut(&mut Store)>(
+    pub(super) fn fold_with<B: FnMut(&mut EngineStore)>(
         &mut self,
         ids: [&str; 2],
         spawn: &SiteSpawn,
@@ -267,7 +269,7 @@ impl Engine {
     /// each only on the head it was judged on ([`confirmed`]), with
     /// `between` run before each try, each read through [`settled_calls`];
     /// none, and unbound, where the engine holds no lease.
-    fn tally<B: FnMut(&mut Store)>(
+    fn tally<B: FnMut(&mut EngineStore)>(
         &mut self,
         [effect_id, attempt_id]: [&str; 2],
         which: Brokers<'_>,
@@ -279,7 +281,11 @@ impl Engine {
             effect_id,
             attempt_id,
         };
-        let (store, cause, fence) = (&mut self.store, &mut self.current_cause, &mut self.fence);
+        let (store, cause, fence) = (
+            &mut self.store,
+            &mut self.fence.current_cause,
+            &mut self.fence.head,
+        );
         let mut append = |rows| {
             let journal = (&mut *store, &mut *cause, &mut *fence);
             let rows = attempt.settled(rows);
@@ -436,7 +442,7 @@ type Unjournaled<'r> = (Vec<&'r SettledEvent>, (u64, String));
 /// The journal an engine appends an attempt's calls to: its store, the
 /// cause its next event names, and its fence (decision 0029).
 type Journal<'a> = (
-    &'a mut Store,
+    &'a mut EngineStore,
     &'a mut Option<String>,
     &'a mut Option<(u64, String)>,
 );
@@ -464,7 +470,7 @@ type Journal<'a> = (
 /// appended, a disarmed one stays so ([`each`]). `between` runs before
 /// every read, as a sink's does, and a lock that outlasts the settlement
 /// strands what is left. No rows ask nothing.
-fn confirmed<B: FnMut(&mut Store)>(
+fn confirmed<B: FnMut(&mut EngineStore)>(
     journal: Journal<'_>,
     (attempt, begun): (&Attempt<'_>, &(u64, String)),
     rows: &[SettledEvent],
@@ -510,7 +516,7 @@ fn confirmed<B: FnMut(&mut Store)>(
 /// an event that is none of them, or, past `begun` where the fence is
 /// disarmed, one the attempt's own record never holds ([`foreign`]).
 fn unread<'r>(
-    store: &Store,
+    store: &EngineStore,
     attempt: &Attempt<'_>,
     ((seq, hash), fence): (&(u64, String), &Option<(u64, String)>),
     rows: &'r [SettledEvent],
@@ -587,9 +593,14 @@ fn each(
 ) -> Result<Landing, StoreError> {
     let (run, event) = (attempt.run_id, EventType::EffectCheckpointed);
     for row in pending {
-        let (id, payload) = (Some(attempt.attempt_id.to_string()), row.payload());
-        let appended =
-            store.append_next_if_head(run, head.0, &head.1, event, payload, cause.clone(), id);
+        let appended = store.append_checked(AppendAsk {
+            run_id: run,
+            expected_head: Some((head.0, &head.1)),
+            event_type: event,
+            payload: row.payload(),
+            causation_id: cause.as_deref(),
+            attempt_id: Some(attempt.attempt_id),
+        });
         let appended = match appended {
             Ok(appended) => appended,
             Err(StoreError::SeatRecord(refusal)) => return Ok(Landing::Refused(refusal)),

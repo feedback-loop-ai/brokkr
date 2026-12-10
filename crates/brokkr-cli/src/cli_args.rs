@@ -4,6 +4,8 @@
 //! stack before parsing or walking any bundle. Args delegates the finite
 //! command tree one verb at a time, without increasing the process stack.
 
+mod approval;
+pub(crate) use approval::ApprovalOperatorArgs;
 mod compile;
 pub(super) use compile::CompileArgs;
 mod dispatch;
@@ -22,10 +24,6 @@ pub(crate) use queue::{
     QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
     QueueShowArgs,
 };
-mod moved;
-#[cfg(test)]
-pub(crate) use moved::old_spellings;
-pub(crate) use moved::respelled;
 mod secrets;
 pub(super) use secrets::SecretsCmd;
 mod tree;
@@ -220,6 +218,10 @@ pub(super) struct RunArgs {
     pub(super) entry: EntryArgs,
     #[command(flatten)]
     pub(super) launch: LaunchArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// On a terminal, print the plain lines and the summary instead of
     /// opening the run view. Off a terminal they always print.
     #[arg(long)]
@@ -269,6 +271,10 @@ pub(super) struct ResumeArgs {
     pub(super) run: String,
     #[command(flatten)]
     pub(super) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// The repository the resumed run operates on. Without it, the
     /// engine gets no repository override and works in the current
     /// directory.
@@ -315,6 +321,10 @@ pub(super) struct ConcludeArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
     /// Why the run is closed, recorded with the stop conclusion.
     #[arg(long)]
     pub(super) reason: String,
@@ -356,7 +366,9 @@ pub(super) struct OperatorArgs {
     /// the run folds again as it ended, the tail kept and never applied;
     /// "settle" records that a quarantined run's writers are proven ended,
     /// so its worktree is released; "acknowledge" lists a quarantined run
-    /// under older until its journal moves.
+    /// under older until its journal moves; "approve" records a digest-bound,
+    /// single-use operator approval for the current candidate; "reject"
+    /// records a rejection of the current candidate or revokes --approval-id.
     // Decisions 0047, 0064 and 0108 and #511 rule these commands.
     pub(super) command: String,
     /// Why the operator issued the command, recorded with it.
@@ -394,7 +406,13 @@ pub(super) struct OperatorArgs {
     /// and classify, the map a citation into another hearth is read
     /// through.
     #[command(flatten)]
+    pub(super) approval: ApprovalOperatorArgs,
+    #[command(flatten)]
     pub(super) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(super) store: Option<String>,
 }
 
 #[derive(clap::Args)]

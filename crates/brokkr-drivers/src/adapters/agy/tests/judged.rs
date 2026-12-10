@@ -10,7 +10,7 @@ use super::*;
 use fold::Event;
 
 /// `value` bound to the seat as `name`, whatever its length: the store is
-/// written by hand, so a value `brokkr secrets set` would refuse as short
+/// written by hand, so a value `brokkr system secrets set` would refuse as short
 /// is bound too.
 pub(super) fn bound(name: &str, value: &str) -> secret::BoundSecret {
     evidence_binding(name, value.as_bytes())

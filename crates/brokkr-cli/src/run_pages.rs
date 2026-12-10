@@ -130,7 +130,8 @@ fn whole(store: &Store, run: &str, now: &str) -> Result<Viewed, StoreError> {
     let folded = fold(&events);
     let state = folded.as_ref().ok();
     let waits = RunWaits::read(store, run, now, &events, state)?;
-    let view = RunView::from_events(&events, state, waits.painted);
+    let view =
+        RunView::from_events(&events, state, waits.painted).with_approvals_at(&events, state, now);
     Ok(Viewed {
         view,
         folded,
@@ -233,10 +234,13 @@ fn composed(
     };
     let Frame { trail, state, .. } = frame;
     let folded = Ok(*state);
-    Ok(view.map(|view| Viewed {
-        view,
-        folded,
-        rows: Rows::Trail(trail),
+    Ok(view.map(|view| {
+        let view = view.with_approvals_at(&trail, folded.as_ref().ok(), now);
+        Viewed {
+            view,
+            folded,
+            rows: Rows::Trail(trail),
+        }
     }))
 }
 
@@ -264,6 +268,7 @@ pub(crate) struct Shown {
     head: Opened,
     asked: Console,
     read: Held,
+    now: String,
 }
 
 /// What the console holds of its run between frames.
@@ -283,6 +288,7 @@ impl Shown {
     }
 
     fn refresh_waits(&mut self, reader: Reader, now: &str) -> Result<(), StoreError> {
+        self.now = now.to_string();
         let waits = match &mut self.read {
             Held::Paged(frame, _) => &mut frame.waits,
             Held::Whole(_, _, waits) => waits,
@@ -296,7 +302,10 @@ impl Shown {
     pub(crate) fn view(&self) -> RunView {
         match &self.read {
             Held::Paged(frame, checkpoints) => {
-                let mut view = frame.view().expect("a frame composed when it was read");
+                let mut view = frame
+                    .view()
+                    .expect("a frame composed when it was read")
+                    .with_approvals_at(&frame.trail, Some(&frame.state), &self.now);
                 for participant in &mut view.participants {
                     let page = checkpoints.get(&participant.key);
                     let shown = page.into_iter().flat_map(|page| &page.rows);
@@ -306,6 +315,7 @@ impl Shown {
             }
             Held::Whole(events, state, waits) => {
                 RunView::from_events(events, state.as_deref(), waits.painted.clone())
+                    .with_approvals_at(events, state.as_deref(), &self.now)
             }
         }
     }
@@ -647,6 +657,7 @@ fn read_at(
             head: at,
             asked,
             read,
+            now: reading.now.to_string(),
         },
         loaded,
     ))

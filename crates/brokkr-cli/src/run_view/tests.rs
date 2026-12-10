@@ -265,6 +265,7 @@ fn stopped_runs(dir: &Path, runs: &[&str]) -> (PathBuf, PathBuf) {
 fn resumed(dir: &Path, run: &str, no_view: bool, viewer: &Viewer) -> ExitCode {
     let (staged, db) = (dir.join("viewed-hands-free"), dir.join("forge.db"));
     let args = ResumeArgs {
+        store: None,
         delivery: crate::DeliveryArgs {
             secrets_file: Some(dir.join("secrets.env")),
             ..bundled(staged)
@@ -290,6 +291,7 @@ fn resume_on_a_terminal_drives_beside_its_view_whichever_way_it_closes() {
     let viewing = |console| Viewer {
         terminal: on_a_terminal,
         console,
+        console_port: super::console_port,
         interrupt: counted,
     };
     let stopped = ExitCode::from(3);
@@ -346,6 +348,7 @@ fn watch_on_a_terminal_is_the_run_view_and_exits_as_its_frames_would() {
     let viewer = Viewer {
         terminal: on_a_terminal,
         console: watched_view,
+        console_port: super::console_port,
         interrupt: refused,
     };
     let watch = |run: &str, once: bool, no_view: bool| {
@@ -359,4 +362,162 @@ fn watch_on_a_terminal_is_the_run_view_and_exits_as_its_frames_would() {
     assert_eq!(watch("running", false, true), ExitCode::from(1));
     let named = |run: &str| (Some(run.to_string()), run.to_string());
     assert_eq!(*WATCHED.lock().unwrap(), [named("ended"), named("running")]);
+}
+
+static PORT_OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn port_holding(
+    _: &crate::store_target::journal::PortTarget,
+    run: String,
+    watched: Watched,
+) -> Result<Closed> {
+    if let Watched::Driven(ended) = watched {
+        while ended.get().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    PORT_OPENED.lock().unwrap().push(run);
+    Ok(Closed::Ended)
+}
+
+/// `brokkr resume --store fs:<dir>` on an interactive terminal opens the port
+/// run view (`console_port`), and skips it with `--no-view` (`#1455` Slice 2B).
+#[test]
+fn port_resume_on_a_terminal_opens_port_view_unless_no_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_root = dir.path().join("fs-view");
+    let fs_spec = format!("fs:{}", fs_root.display());
+    let target = crate::store_target::journal::PortTarget::Fs(fs_root.clone());
+    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
+    let staged = stage_hands_free_fast(dir.path(), "viewed-port-hands-free", false);
+    let agents = workspace().join("agents");
+    let compiled = Bundle::compile_with(&staged, &agents, &workspace().join("adapters")).unwrap();
+    let charters = brokkr_runtime::bundle::charters_intact(&compiled).unwrap();
+    let manifest = compiled.manifest;
+    for run_id in ["fs-view-open", "fs-view-plain"] {
+        let e1 = journal
+            .start_run(
+                run_id,
+                &manifest,
+                brokkr_store::ports::NewEvent {
+                    event_type: brokkr_core::envelope::EventType::RunStarted,
+                    payload: serde_json::json!({
+                        "feature": run_id,
+                        "manifest": manifest,
+                        "charters": charters,
+                    }),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-06T00:00:01Z",
+                },
+            )
+            .unwrap();
+        let _ = journal
+            .append_event(
+                run_id,
+                brokkr_store::ports::NewEvent {
+                    event_type: brokkr_core::envelope::EventType::RunStopped,
+                    payload: serde_json::json!({"reason": "stopped for test"}),
+                    causation_id: Some(&e1.event_id),
+                    attempt_id: None,
+                    ts: "2026-12-06T00:00:02Z",
+                },
+            )
+            .unwrap();
+    }
+    drop(journal);
+
+    let viewer = Viewer {
+        terminal: on_a_terminal,
+        console: holding,
+        console_port: port_holding,
+        interrupt: refused,
+    };
+    let run_resume = |run: &str, no_view: bool| {
+        delivery::resume(
+            &workspace(),
+            ResumeArgs {
+                run: run.to_string(),
+                repo: None,
+                delivery: crate::DeliveryArgs {
+                    bundle: Some(staged.clone()),
+                    recipe: None,
+                    recipes_dir: None,
+                    secrets_file: Some(dir.path().join("secrets.env")),
+                    crew: None,
+                    seat: Vec::new(),
+                },
+                journal: crate::JournalArgs {
+                    realms: None,
+                    db: None,
+                },
+                store: Some(fs_spec.clone()),
+                no_view,
+            },
+            &viewer,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(run_resume("fs-view-open", false), ExitCode::from(3));
+    assert_eq!(run_resume("fs-view-plain", true), ExitCode::from(3));
+    let seen: Vec<String> = PORT_OPENED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|id| id.starts_with("fs-view-"))
+        .cloned()
+        .collect();
+    assert_eq!(seen, vec!["fs-view-open".to_string()]);
+}
+
+#[test]
+fn tui_source_port_and_console_port_read_decoupled_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_root = dir.path().join("fs-src");
+    let target = crate::store_target::journal::PortTarget::Fs(fs_root.clone());
+    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
+    let m = serde_json::json!({"schema_version": "run-manifest/v14", "feature": "view-feat"});
+    let _ = journal
+        .start_run(
+            "run-src-1",
+            &m,
+            brokkr_store::ports::NewEvent {
+                event_type: brokkr_core::envelope::EventType::RunStarted,
+                payload: serde_json::json!({"feature": "view-feat", "manifest": m}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-06T00:00:01Z",
+            },
+        )
+        .unwrap();
+    drop(journal);
+
+    let mut source = crate::tui_read::tui_source_port(target.clone(), "run-src-1".into());
+    let ask = |force: bool| crate::tui::Ask {
+        run: Some("run-src-1"),
+        subject: None,
+        run_level: true,
+        force,
+        fleet: false,
+        tab: 0,
+        window: crate::tui::Window::default(),
+        live_rows: 20,
+        live_offset: 0,
+    };
+    let first = source(ask(false)).unwrap().expect("initial refresh");
+    assert_eq!(first.runs.runs.len(), 1);
+    assert_eq!(first.runs.runs[0].run_id, "run-src-1");
+    assert!(first.run.is_some());
+    assert!(source(ask(false)).unwrap().is_none());
+    assert!(source(ask(true)).unwrap().is_some());
+
+    let mut missing = crate::tui_read::tui_source_port(target.clone(), "missing-run".into());
+    assert!(missing(ask(false)).is_err());
+
+    let err = super::console_port(&target, "run-src-1".into(), Watched::Console).unwrap_err();
+    assert!(
+        err.to_string().contains("needs a terminal"),
+        "unexpected console_port error: {err:#}"
+    );
 }

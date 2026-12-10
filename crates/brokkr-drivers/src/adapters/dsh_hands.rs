@@ -378,13 +378,34 @@ impl Selection {
 /// installed release is one they were measured on. Any other seat's rows
 /// are the scoped runner's a linked worktree needs, under the mode
 /// `DSH_PERMISSION_MODE` names, exactly as before (decision 0054).
+/// Resolve whether `input` declares boxed hands for `dsh`, before any version
+/// probe runs so the resume standing gate can evaluate fail-closed first.
+pub(super) fn resolve_hands_server(
+    workdir: &str,
+    input: &Value,
+) -> Result<Option<(String, Vec<String>)>, Refusal> {
+    mcp::dsh_hands(input, workdir).map_err(Refusal::Unbound)
+}
+
+#[cfg(test)]
 pub(super) fn sandbox(
     bin: &str,
     workdir: &str,
     facts: &GitFacts,
     input: &Value,
 ) -> Result<Selection, Refusal> {
-    let Some((command, args)) = mcp::dsh_hands(input, workdir).map_err(Refusal::Unbound)? else {
+    let hands_server = resolve_hands_server(workdir, input)?;
+    sandbox_with_hands(bin, workdir, facts, input, hands_server)
+}
+
+pub(super) fn sandbox_with_hands(
+    bin: &str,
+    workdir: &str,
+    facts: &GitFacts,
+    input: &Value,
+    hands_server: Option<(String, Vec<String>)>,
+) -> Result<Selection, Refusal> {
+    let Some((command, args)) = hands_server else {
         let mode = std::env::var("DSH_PERMISSION_MODE").unwrap_or_default();
         let staged = dsh_sandbox_row_for(workdir, facts, &mode).map_err(Refusal::Runner)?;
         return Ok(Selection::Runner(staged.map(Box::new)));

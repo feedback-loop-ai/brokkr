@@ -31,6 +31,9 @@ pub(super) fn accepted_arguments(command: &str) -> &'static str {
         "stop" | brokkr_core::ending::CLASSIFY => {
             "--run, --cause, --reason, --by-run, --by-realm, --by-ref, --realms and --db"
         }
+        crate::verbs::approval::APPROVE | crate::verbs::approval::REJECT => {
+            "--run, --reason, --action, --risk-tier, --commit, --tree, --bundle-digest, --policy-digest, --expires-at, --approval-id, --approver, --realms and --db"
+        }
         _ => "--run, --reason, --realms and --db",
     }
 }
@@ -45,7 +48,17 @@ pub(super) fn retry(
     let escape = journal.db.is_some();
     let named = (journal.journal(workspace)?, escape);
     let (run, request) = resolved(workspace, requested, args.delivery, named, args.repo)?;
-    match launch::operator_retry_members(request, &run, &args.member, &operator_name(), reason)? {
+    let outcome =
+        launch::operator_retry_members(request, &run, &args.member, &operator_name(), reason)?;
+    report_outcome(outcome, &run, None)
+}
+
+pub(super) fn report_outcome(
+    outcome: MemberRetryOutcome,
+    run: &str,
+    store_flag: Option<&str>,
+) -> Result<ExitCode> {
+    match outcome {
         MemberRetryOutcome::FoldRefused(refusal) => {
             eprintln!("{}", brokkr_view::member_retry_refusal(refusal.word()));
             Ok(Exit::Failed.into())
@@ -54,7 +67,9 @@ pub(super) fn retry(
             eprintln!("{refusal}");
             Ok(Exit::Failed.into())
         }
-        MemberRetryOutcome::Disposed(outcome) => disposition(outcome, "retry", &run),
+        MemberRetryOutcome::Disposed(outcome) => {
+            super::disposition_with_store(outcome, "retry", run, store_flag)
+        }
     }
 }
 

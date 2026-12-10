@@ -4,12 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use brokkr_core::approval::{policy_digest_from_manifest, ApprovalGateRule};
 use brokkr_core::canonical::sha256_hex;
 use brokkr_core::chain::{
     ChainManifestRecord, ChainStageRecord, JunctionSelection, JunctionTarget, RecipeOutline,
 };
 use brokkr_core::crew::{CrewBindingRecord, CrewManifestRecord};
 use brokkr_core::policy::{stage_prefixed, ChainStageMachine, Machine};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::outline::resolve_chain_outline;
@@ -39,6 +41,20 @@ pub(super) struct MergedState {
     pub(super) protected_phases: Vec<String>,
     pub(super) stage_records: Vec<ChainStageRecord>,
     pub(super) top_crew_bindings: BTreeMap<String, CrewBindingRecord>,
+    pub(super) approvals: BTreeMap<String, ApprovalGateRule>,
+    pub(super) stage_policies: Vec<StagePolicyPin>,
+}
+
+#[derive(Serialize)]
+pub(super) struct StagePolicyPin {
+    pub(super) id: String,
+    pub(super) continue_on: Option<String>,
+    pub(super) policy_digest: String,
+}
+
+#[derive(Serialize)]
+struct ChainPolicyTable<'a> {
+    stages: &'a [StagePolicyPin],
 }
 
 impl MergedState {
@@ -55,6 +71,8 @@ impl MergedState {
             protected_phases: Vec::new(),
             stage_records: Vec::with_capacity(stage_capacity),
             top_crew_bindings: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            stage_policies: Vec::with_capacity(stage_capacity),
         }
     }
 }
@@ -207,6 +225,16 @@ pub(super) fn seal_chain_bundle(
     manifest["chain"] =
         serde_json::to_value(&chain_record).expect("chain manifest record serializes");
     super::super::replay::pin_manifest(&merged.sites, &mut manifest);
+    if !merged.approvals.is_empty() {
+        for phase in merged.approvals.keys() {
+            super::super::approval::check_phase_name(phase)?;
+        }
+        let chain_policy = serde_json::to_value(&ChainPolicyTable {
+            stages: &merged.stage_policies,
+        })
+        .expect("chain policy table serializes");
+        super::super::approval::pin_manifest(&merged.approvals, &chain_policy, &mut manifest);
+    }
 
     let crew_record = top_crew.map(|top_crew| {
         let base_recipe_digest = base_recipe_digest_of(&manifest, Some(&chain_record));
@@ -254,6 +282,7 @@ pub(super) fn seal_chain_bundle(
         },
         crew_record,
         dialect_prompts: merged.dialect_prompts,
+        approvals: merged.approvals,
     })
 }
 
@@ -392,6 +421,7 @@ pub(super) struct MergedBundleSummary {
     pub(super) phases: Vec<String>,
     pub(super) protected_phases: Vec<String>,
     pub(super) nested_stages: Vec<ChainStageRecord>,
+    pub(super) stage_policy_digest: String,
 }
 
 pub(super) fn merge_stages(
@@ -409,6 +439,11 @@ pub(super) fn merge_stages(
             &stage.top_level_sites,
             &mut state,
         )?;
+        state.stage_policies.push(StagePolicyPin {
+            id: stage.id.clone(),
+            continue_on: stage.continue_on.clone(),
+            policy_digest: summary.stage_policy_digest,
+        });
         state.stage_records.push(ChainStageRecord {
             id: stage.id,
             recipe: stage.recipe,
@@ -469,6 +504,11 @@ pub(super) fn merge_instance_bundle(
             .dialect_prompts
             .insert(stage_prefixed(prefix, &phase), prompt);
     }
+    for (phase, rule) in bundle.approvals {
+        state.approvals.insert(stage_prefixed(prefix, &phase), rule);
+    }
+    let stage_policy_digest =
+        policy_digest_from_manifest(&bundle.manifest).unwrap_or_else(|_| stage_digest.clone());
     for (role, pins) in bundle.charters {
         state.charters.entry(role).or_default().extend(pins);
     }
@@ -512,6 +552,7 @@ pub(super) fn merge_instance_bundle(
         phases: stage_phases,
         protected_phases: stage_protected,
         nested_stages,
+        stage_policy_digest,
     })
 }
 

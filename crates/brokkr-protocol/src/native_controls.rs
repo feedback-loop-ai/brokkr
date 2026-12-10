@@ -1598,7 +1598,7 @@ pub struct Serving<'a> {
     pub output: Option<&'a str>,
     pub session: Option<&'a str>,
     pub overlay: Option<&'a str>,
-    pub stream: bool,
+    pub stream: Option<crate::adapter_data::DshStreamMode>,
     pub prompt: Option<&'a str>,
     pub hands: Option<Transport<'a>>,
     pub brokers: &'a [SealedBroker],

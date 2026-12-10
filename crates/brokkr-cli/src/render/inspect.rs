@@ -2,7 +2,7 @@
 //! from the run's summary and its ruling (#288): each is a list of lines
 //! the readout prints in the order it always has.
 
-use brokkr_view::{GateFinding, GateRecord, Ruling, Standing, Summary};
+use brokkr_view::{ApprovalsView, GateFinding, GateRecord, Ruling, Standing, Summary};
 
 use super::ending::{cited, code, painted_as};
 use super::{push_line, tint, Safe, Style};
@@ -196,3 +196,20 @@ fn finding_line(phase: &str, finding: &GateFinding) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Digest-bound operator approval summary lines painted from the view model.
+pub(super) fn approval_lines(out: &mut String, approvals: &ApprovalsView) {
+    let mut painted = 0usize;
+    for approval in &approvals.entries {
+        let prefix = if painted == 0 { "appr  " } else { "      " };
+        push_line(
+            out,
+            &format!("{prefix}{}", Safe::new(&approval.line).as_str()),
+        );
+        painted += 1;
+    }
+    if let Some(error) = &approvals.error {
+        let prefix = if painted == 0 { "appr  " } else { "      " };
+        push_line(out, &format!("{prefix}{}", Safe::new(&error.line).as_str()));
+    }
+}

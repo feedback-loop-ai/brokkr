@@ -3,6 +3,7 @@
 
 use super::*;
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::findings::EngineMarker;
 use brokkr_core::EventType;
 use serde_json::{json, Value};
 
@@ -21,6 +22,36 @@ fn started(engine: &str) -> EventEnvelope {
         EventType::RunStarted,
         json!({"feature": "f", "manifest": {"engine": engine}}),
     )
+}
+
+#[test]
+fn seat_candidate_kinds_match_incoming_validation() {
+    // Offer all record shapes to every event type, including a marked
+    // panel member so failure and indeterminate results are validated.
+    let marker = EngineMarker::MemberFinished.record(json!({
+        "member": "a", "outcome": "succeeded"
+    }));
+    let existing = [event(
+        1,
+        EventType::EffectCheckpointed,
+        json!({"attempt_id": "panel", "checkpoint": marker}),
+    )];
+    let payload = json!({
+        "attempt_id": "panel",
+        "checkpoint": null,
+        "result": null,
+        "settled_members": {"a": null}
+    });
+    let validated: Vec<_> = EventType::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let incoming = [event(2, kind, payload.clone())];
+            validate_incoming(&existing, &incoming, SeatRecordVersion::V9)
+                .err()
+                .map(|_| kind)
+        })
+        .collect();
+    assert_eq!(validated, crate::ports::SEAT_CANDIDATE_KINDS);
 }
 
 /// Each version validates against the contract it names: the schema it
@@ -202,7 +233,7 @@ fn the_version_is_the_one_the_runs_engine_wrote() {
     // argument, so a release-candidate of 1.0.0 reads v8.
     assert_eq!(
         SeatRecordVersion::of_engine("1.0.0-rc.1"),
-        SeatRecordVersion::V8
+        SeatRecordVersion::V9
     );
     assert_eq!(
         SeatRecordVersion::of_engine("0.10.0"),

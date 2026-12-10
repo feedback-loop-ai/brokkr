@@ -707,12 +707,28 @@ pub(super) fn manifest_hands_spec(spec: &brokkr_hands::hands::HandsSpec) -> Valu
 
 /// Attach optional manifest extensions (`crew` and `replay`) once the base
 /// manifest and sites are assembled, keeping `bundle.rs` within its line ceiling.
+pub(super) struct Extensions {
+    pub(super) crew_record: Option<brokkr_core::crew::CrewManifestRecord>,
+    pub(super) approvals: BTreeMap<String, brokkr_core::approval::ApprovalGateRule>,
+    pub(super) charters: super::CharterPins,
+}
+
 pub(super) fn pin_extensions(
     crew: Option<&super::crew::ResolvedCrew>,
     sites: &BTreeMap<String, super::SiteFacts>,
+    resolved: &compose::Resolved,
+    machine: &Machine,
     manifest: &mut Value,
-) -> Option<brokkr_core::crew::CrewManifestRecord> {
+) -> Result<Extensions, CompileError> {
+    resolved.check_leaf(manifest["files"].as_object().expect("manifest files"))?;
     let crew_record = super::crew::bind::pin_crew_manifest(crew, manifest);
     super::replay::pin_manifest(sites, manifest);
-    crew_record
+    let approvals = super::approval::parse_gates(&resolved.document, machine)?;
+    super::approval::pin_manifest(&approvals, &resolved.table, manifest);
+    let charters = charter_pins(sites);
+    Ok(Extensions {
+        crew_record,
+        approvals,
+        charters,
+    })
 }

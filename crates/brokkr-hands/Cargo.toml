@@ -41,6 +41,12 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
+# Direct edges to TLS and zeroization crates already in Cargo.lock (pulled by
+# ureq); zero new registry packages are added (proposed decision 0146, #1609).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.15.1"
+webpki-roots = "1.0.10"
+zeroize = { version = "1.9.0", default-features = false, features = ["alloc"] }
 
 # Moved with the sandbox from brokkr-protocol, at the versions it takes:
 # `rustix` for the handles a box is mounted from and the broker's ledger,

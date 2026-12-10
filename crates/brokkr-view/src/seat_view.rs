@@ -205,9 +205,7 @@ pub(crate) fn row_of(
             Some("no applied effort recorded for this checkpoint"),
         ),
         usage: cell_of(
-            token_usage(std::iter::once(checkpoint))
-                .as_ref()
-                .map(|usage| usage_text(usage, "")),
+            checkpoint_usage_text(checkpoint),
             Some("no token usage recorded for this checkpoint"),
         ),
         target: cell_of(
@@ -251,3 +249,25 @@ pub fn page_rows(
 
 #[cfg(test)]
 mod tests;
+
+/// Format a checkpoint's token usage, appending secondary models when
+/// `model_usage` records more than one model.
+fn checkpoint_usage_text(checkpoint: &Value) -> Option<String> {
+    let mut text = token_usage(std::iter::once(checkpoint))
+        .as_ref()
+        .map(|usage| usage_text(usage, ""));
+    let models: Vec<&str> = checkpoint
+        .get("model_usage")
+        .and_then(Value::as_object)
+        .filter(|map| map.len() > 1)
+        .map(|map| map.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    if !models.is_empty() {
+        let suffix = format!("models {}", models.join(", "));
+        text = Some(match text {
+            Some(base) => format!("{base} · {suffix}"),
+            None => suffix,
+        });
+    }
+    text
+}

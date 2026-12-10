@@ -35,15 +35,18 @@ pub use agents::{
 pub use anchor::{anchor, verify as verify_anchor, AnchorError};
 pub use bundle::compose::Ancestor;
 pub use bundle::{
-    Aggregate, Bundle, CompileError, Invocation, PanelMember, Seat, SeatBody, SeatClass,
-    SequenceStep, StepBody, ENGINE_VERSION,
+    Aggregate, ApprovalCompileError, Bundle, CompileError, Invocation, PanelMember, Seat, SeatBody,
+    SeatClass, SequenceStep, StepBody, ENGINE_VERSION,
 };
 pub use engine::{
-    apply_fenced_operator_command, conclude, git_head, named_cause, operator_classify,
-    operator_command, operator_repair, operator_settle, operator_stop, operator_supersede,
-    CarryRefusal, Cause, CauseRefusal, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError,
-    FencedCommand, FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named, Repair, Settle,
-    SettleRefusal, Supersede, UnprovenWhy, Verb,
+    apply_fenced_operator_command, conclude, conclude_in_journal, git_head, named_cause,
+    operator_approve, operator_classify, operator_classify_in_journal, operator_command,
+    operator_command_in_journal, operator_reject, operator_repair, operator_repair_in_journal,
+    operator_settle, operator_stop, operator_stop_in_journal, operator_supersede,
+    operator_supersede_in_journal, ApprovalOpRefusal, ApproveAsk, CarryRefusal, Cause,
+    CauseRefusal, CitedStore, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError,
+    EngineStore, FencedCommand, FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named,
+    RejectAsk, Repair, Settle, SettleRefusal, Supersede, UnprovenWhy, Verb,
 };
 pub use keep_refs::{
     delete as delete_keep_refs, list as list_keep_refs, plant as plant_keep_refs, plant_or_report,

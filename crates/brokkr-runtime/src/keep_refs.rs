@@ -176,17 +176,6 @@ pub fn plant(store: &Store, repo: &Path, run_id: &str) -> Result<Planted, KeepRe
     plant_with_events(repo, run_id, &events, boundary)
 }
 
-pub(crate) fn plant_under(
-    store: &Store,
-    repo: &Path,
-    run_id: &str,
-    boundary: HandsBoundary,
-) -> Result<Planted, KeepRefsError> {
-    usable(run_id)?;
-    let events = store.load(run_id)?;
-    plant_with_events(repo, run_id, &events, boundary)
-}
-
 fn plant_with_events(
     repo: &Path,
     run_id: &str,
@@ -209,6 +198,30 @@ fn plant_with_events(
     })
 }
 
+pub(crate) fn plant_or_report_in_store(
+    store: &crate::engine::EngineStore,
+    repo: &Path,
+    run_id: &str,
+    boundary: HandsBoundary,
+) -> Option<String> {
+    let res = usable(run_id)
+        .and_then(|()| store.load(run_id).map_err(KeepRefsError::from))
+        .and_then(|events| plant_with_events(repo, run_id, &events, boundary));
+    report_planted(run_id, res)
+}
+
+fn report_planted(run_id: &str, res: Result<Planted, KeepRefsError>) -> Option<String> {
+    match res {
+        Ok(planted) if planted.absent.is_empty() => None,
+        Ok(planted) => Some(format!(
+            "keep-ref gap for {run_id}: {} cited object(s) are not in this repository: {}",
+            planted.absent.len(),
+            planted.absent.join(", "),
+        )),
+        Err(error) => Some(format!("keep-ref gap for {run_id}: {error}")),
+    }
+}
+
 /// Plant at a run's conclusion: best-effort, never fatal, and never
 /// silent about what it could not keep. Returns the line the caller
 /// should print — a planting failure, or the citations this repository
@@ -219,27 +232,6 @@ fn plant_with_events(
 /// gap, and never fails a run that has already ended.
 pub fn plant_or_report(store: &Store, repo: &Path, run_id: &str) -> Option<String> {
     report_planted(run_id, plant(store, repo, run_id))
-}
-
-pub(crate) fn plant_or_report_under(
-    store: &Store,
-    repo: &Path,
-    run_id: &str,
-    boundary: HandsBoundary,
-) -> Option<String> {
-    report_planted(run_id, plant_under(store, repo, run_id, boundary))
-}
-
-fn report_planted(run_id: &str, result: Result<Planted, KeepRefsError>) -> Option<String> {
-    match result {
-        Ok(planted) if planted.absent.is_empty() => None,
-        Ok(planted) => Some(format!(
-            "keep-ref gap for {run_id}: {} cited object(s) are not in this repository: {}",
-            planted.absent.len(),
-            planted.absent.join(", "),
-        )),
-        Err(error) => Some(format!("keep-ref gap for {run_id}: {error}")),
-    }
 }
 
 /// One listed line — `<prefix>/<run-id>/<sha> <objectname>` — read as

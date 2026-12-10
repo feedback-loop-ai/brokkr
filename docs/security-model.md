@@ -314,7 +314,7 @@ takes its harness's SIGINT or SIGTERM as the session's end and closes
 its ledger, as Claude Code 2.1.316 ends every MCP server (U9b1e, #955
 3bb0e566c). With both, the controller's check on Claude Code 2.1.316
 saw a real seat holding a brokered grant complete its run, the call
-settled `succeeded` and its response read back through `brokkr inspect
+settled `succeeded` and its response read back through `brokkr runs inspect
 --capability-call`, also with the native `web-search` granted beside
 it (`evidence/U9b1d.md`, `evidence/U9b1e.md`). The suites' harness is a
 deterministic fixture: it proves the engine's path, and a real
@@ -426,7 +426,7 @@ answered retained call, the response's digest. Those checkpoints are
 therefore late: they appear when the attempt settles, not as the call
 happens. A retained response proves what the server answered and the
 broker prepared, never that the harness or the model received it.
-`brokkr inspect --run <run> --capability-call <id>` prints the call and
+`brokkr runs inspect --run <run> --capability-call <id>` prints the call and
 the verified bytes, and `--json` both. The budgets are fixed: 256 MiB
 of retained responses per attempt, shared equally by its retaining
 plans with an 8 MiB floor, so more than 32 retaining slots refuse;
@@ -450,7 +450,7 @@ nothing at stake, an unboxed writer is admitted as before (operator
 ruling of 2026-10-29; `engine/broker/exclusion.rs`).
 
 **Retiring a historical root.** An operator retires one historical root,
-once its evidence is archived or given up, with `brokkr evidence retire
+once its evidence is archived or given up, with `brokkr journal evidence retire
 --root <dir> (--archived-to <dir> | --discarded) --reason <words>`
 (decision 0105). The verb runs under the admission lock and checks there,
 before anything is written, that the root has a historical record and no
@@ -508,7 +508,7 @@ be retired again. A superseded record that does not read refuses with CR2's
 cause, and a history whose last sequence has no next refuses with its own
 typed cause rather than overflowing.
 
-`brokkr evidence list` prints every root's path, whether it still exists,
+`brokkr journal evidence list` prints every root's path, whether it still exists,
 its digest count and bytes, its retirement and its superseded history. One
 root whose own evidence cannot be read still prints its row with that
 problem, and the verb exits non-zero only after every row is printed;
@@ -526,8 +526,8 @@ corrupt, chosen by the response's own recorded time against `retired_at`; a
 response retained after the last retirement reads as live evidence. Nothing
 here offers a way to read archived bytes back.
 
-**Readouts write nothing.** `brokkr evidence list`, `brokkr doctor` and
-`brokkr inspect` never create the admission lock: where it is absent
+**Readouts write nothing.** `brokkr journal evidence list`, `brokkr doctor` and
+`brokkr runs inspect` never create the admission lock: where it is absent
 nothing has ever been written under the coordination root, so there is no
 record to read. Every test that reaches a coordination root gives itself
 its own `HOME` and `XDG_STATE_HOME`.
@@ -537,7 +537,7 @@ may retain evidence gives itself its own state home and never the host's:
 its own `HOME`, where this build resolves the coordination root under
 `~/.local/state/brokkr/capabilities`, and its own `XDG_STATE_HOME` for the
 tools that read one. A historical root left under a temporary directory is
-the run's own that way, and `brokkr evidence list` and `brokkr doctor`
+the run's own that way, and `brokkr journal evidence list` and `brokkr doctor`
 print each root's path, so it is easy to see and retire. No check keys on
 where a path lies: a heuristic over temporary directories is not a
 security property (decision 0105 ruling 6).
@@ -552,7 +552,7 @@ record this build cannot read refuses rather than being guessed at:
 "the protected inventory holds an unknown participant at '<path>'", or
 one in another build's format, which names concluding its run with the
 build that wrote it. A survivor not proven settled keeps its
-reservation; `brokkr operator release` is the operator's attestation
+reservation; `brokkr runs operator release` is the operator's attestation
 for a run whose attempts ended with no such proof.
 
 **Quiesce older writers before you rely on this.** An engine older than
@@ -718,7 +718,7 @@ Bundles and journals carry secret **names** only (decision 0012).
 
 - **The store** is `.brokkr/state/secrets.env` in the repository's
   folder, a recipe library's `.forge/secrets.env` beside the workdir, or
-  the file `--secrets-file` names (decision 0083). `brokkr secrets set` reads a value from stdin
+  the file `--secrets-file` names (decision 0083). `brokkr system secrets set` reads a value from stdin
   and writes the store `0600`, and a store whose permissions are broader
   is refused on read. Names match `[A-Z][A-Z0-9_]*`. `PATH`, `IFS`,
   `BASH_ENV`, `ENV`, `NODE_OPTIONS` and every `LD_`, `DYLD_` and `BROKKR_`

@@ -21,7 +21,9 @@ use uuid::Uuid;
 use super::{EngineError, OPERATOR_STOP_RULE};
 use crate::run_lock::{self, RunLockError};
 
+mod approval;
 mod classify;
+pub use approval::{operator_approve, operator_reject, ApprovalOpRefusal, ApproveAsk, RejectAsk};
 mod conclusion;
 mod disposition;
 mod ending;
@@ -29,6 +31,7 @@ pub(super) mod lift;
 mod retry;
 use disposition::{disposed, Commanded, Disposition};
 pub use retry::MemberRetryOutcome;
+mod ports;
 mod receipt;
 mod release;
 mod repair;
@@ -40,6 +43,11 @@ pub use conclusion::ConcludeRefusal;
 #[cfg(test)]
 pub(super) use ending::tests::{conclude_as, conclude_racing_as, stop_as, stop_racing_as};
 pub use ending::{named_cause, operator_stop, Cause, CauseRefusal, Flag, Named, Verb};
+pub use ports::{
+    conclude_in_journal, operator_classify_in_journal, operator_command_in_journal,
+    operator_repair_in_journal, operator_stop_in_journal, operator_supersede_in_journal,
+    CitedStore,
+};
 #[cfg(test)]
 pub(super) use release::released_racing;
 pub use repair::{operator_repair, Repair};
@@ -96,6 +104,34 @@ fn fenced_append(
     store.append_next_if_head(
         run_id, head.seq, &head.hash, event_type, payload, cause, attempt_id,
     )
+}
+
+/// Journal an annotation against the deciding head and verify it reads back.
+fn append_annotation(
+    store: &mut Store,
+    run_id: &str,
+    head: &Head,
+    command: &str,
+    operator: &str,
+    args: impl serde::Serialize,
+) -> Result<EventEnvelope, EngineError> {
+    let payload = super::payloads::into_value(&super::payloads::OperatorCommandedPayload {
+        command_id: &Uuid::new_v4().to_string(),
+        command,
+        operator,
+        args,
+    });
+    let event = fenced_append(
+        store,
+        run_id,
+        head,
+        &head.event_id,
+        EventType::OperatorCommanded,
+        payload,
+        None,
+    )?;
+    read_back(store, run_id)?;
+    Ok(event)
 }
 
 /// The proof every verb takes before it answers: what it just wrote

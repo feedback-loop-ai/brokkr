@@ -50,3 +50,14 @@ fn the_binding_frame_has_one_sender_and_one_receiver() {
     let received = production_calls(&["exec_", "confined("].concat());
     assert_eq!(received, [(receiver, "served".to_string())]);
 }
+
+#[test]
+fn append_egress_header_has_exactly_one_production_call_site() {
+    // Proposed decision 0146 (amending decision 0012): the second controlled
+    // plaintext egress is called at most once in all production code — inside
+    // the host-side egress request serializer, writing only into a
+    // `Zeroizing<Vec<u8>>` dropped right after socket write.
+    let serializer = PathBuf::from("brokkr-hands/src/egress/http.rs");
+    let calls = production_calls(&["append_egress", "_header("].concat());
+    assert_eq!(calls, [(serializer, "build_outbound_head".to_string())]);
+}

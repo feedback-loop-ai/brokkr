@@ -1,5 +1,232 @@
 # produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
 pub mod brokkr_core
+pub mod brokkr_core::approval
+pub enum brokkr_core::approval::ApprovalAction
+pub brokkr_core::approval::ApprovalAction::CapabilityActivation
+pub brokkr_core::approval::ApprovalAction::GateClearance
+pub brokkr_core::approval::ApprovalAction::Ship
+impl brokkr_core::approval::ApprovalAction
+pub const fn brokkr_core::approval::ApprovalAction::as_str(self) -> &'static str
+pub fn brokkr_core::approval::ApprovalAction::parse(&str) -> core::option::Option<brokkr_core::approval::ApprovalAction>
+impl core::fmt::Display for brokkr_core::approval::ApprovalAction
+pub fn brokkr_core::approval::ApprovalAction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_core::approval::ApprovalGateProblemCode
+pub brokkr_core::approval::ApprovalGateProblemCode::CandidateDrift
+pub brokkr_core::approval::ApprovalGateProblemCode::DirtyWorktree
+pub brokkr_core::approval::ApprovalGateProblemCode::HandoffCandidateDrift
+pub brokkr_core::approval::ApprovalGateProblemCode::MissingWitness
+pub brokkr_core::approval::ApprovalGateProblemCode::NoCommit
+pub enum brokkr_core::approval::ApprovalRecord
+pub brokkr_core::approval::ApprovalRecord::Consume(brokkr_core::approval::ApprovalConsumption)
+pub brokkr_core::approval::ApprovalRecord::Grant(brokkr_core::approval::ApprovalGrant)
+pub brokkr_core::approval::ApprovalRecord::Reject(brokkr_core::approval::ApprovalRejection)
+pub brokkr_core::approval::ApprovalRecord::Revoke(brokkr_core::approval::ApprovalRevocation)
+impl brokkr_core::approval::ApprovalRecord
+pub fn brokkr_core::approval::ApprovalRecord::approval_id(&self) -> &brokkr_core::approval::ApprovalId
+pub fn brokkr_core::approval::ApprovalRecord::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub enum brokkr_core::approval::ApprovalRefusal
+pub brokkr_core::approval::ApprovalRefusal::AlreadyConsumed
+pub brokkr_core::approval::ApprovalRefusal::AlreadyConsumed::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::AlreadyRevoked
+pub brokkr_core::approval::ApprovalRefusal::AlreadyRevoked::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::DuplicateApprovalId
+pub brokkr_core::approval::ApprovalRefusal::DuplicateApprovalId::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::Expired
+pub brokkr_core::approval::ApprovalRefusal::Expired::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::Expired::expires_at: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::Expired::now: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::InvalidApprovalId
+pub brokkr_core::approval::ApprovalRefusal::InvalidApprovalId::value: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::InvalidDigest
+pub brokkr_core::approval::ApprovalRefusal::InvalidDigest::field: &'static str
+pub brokkr_core::approval::ApprovalRefusal::InvalidDigest::value: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::InvalidField
+pub brokkr_core::approval::ApprovalRefusal::InvalidField::detail: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::InvalidField::field: &'static str
+pub brokkr_core::approval::ApprovalRefusal::InvalidQuorum
+pub brokkr_core::approval::ApprovalRefusal::InvalidQuorum::required: u32
+pub brokkr_core::approval::ApprovalRefusal::InvalidTimestamp
+pub brokkr_core::approval::ApprovalRefusal::InvalidTimestamp::field: &'static str
+pub brokkr_core::approval::ApprovalRefusal::InvalidTimestamp::value: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::MalformedRecord
+pub brokkr_core::approval::ApprovalRefusal::MalformedRecord::detail: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::QuorumNotMet
+pub brokkr_core::approval::ApprovalRefusal::QuorumNotMet::expected: alloc::boxed::Box<brokkr_core::approval::ApprovalScope>
+pub brokkr_core::approval::ApprovalRefusal::QuorumNotMet::required: u32
+pub brokkr_core::approval::ApprovalRefusal::QuorumNotMet::valid_distinct: u32
+pub brokkr_core::approval::ApprovalRefusal::Rejected
+pub brokkr_core::approval::ApprovalRefusal::Rejected::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::Revoked
+pub brokkr_core::approval::ApprovalRefusal::Revoked::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::ScopeMismatch
+pub brokkr_core::approval::ApprovalRefusal::ScopeMismatch::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::ScopeMismatch::expected: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::ScopeMismatch::field: brokkr_core::approval::ScopeField
+pub brokkr_core::approval::ApprovalRefusal::ScopeMismatch::found: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::ScopeRejected
+pub brokkr_core::approval::ApprovalRefusal::ScopeRejected::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRefusal::ScopeRejected::approver_id: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::ScopeRejected::reason: alloc::string::String
+pub brokkr_core::approval::ApprovalRefusal::UnknownApprovalId
+pub brokkr_core::approval::ApprovalRefusal::UnknownApprovalId::approval_id: brokkr_core::approval::ApprovalId
+pub enum brokkr_core::approval::ApprovalStatus
+pub brokkr_core::approval::ApprovalStatus::Active
+pub brokkr_core::approval::ApprovalStatus::Consumed
+pub brokkr_core::approval::ApprovalStatus::Consumed::consumed_at: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Consumed::phase: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Expired
+pub brokkr_core::approval::ApprovalStatus::Expired::expires_at: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Invalidated
+pub brokkr_core::approval::ApprovalStatus::Invalidated::expected: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Invalidated::field: brokkr_core::approval::ScopeField
+pub brokkr_core::approval::ApprovalStatus::Invalidated::found: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Rejected
+pub brokkr_core::approval::ApprovalStatus::Rejected::reason: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Revoked
+pub brokkr_core::approval::ApprovalStatus::Revoked::reason: alloc::string::String
+pub brokkr_core::approval::ApprovalStatus::Revoked::revoker_id: alloc::string::String
+pub enum brokkr_core::approval::EntryLifecycle
+pub brokkr_core::approval::EntryLifecycle::Consumed
+pub brokkr_core::approval::EntryLifecycle::Consumed::consumed_at: alloc::string::String
+pub brokkr_core::approval::EntryLifecycle::Consumed::phase: alloc::string::String
+pub brokkr_core::approval::EntryLifecycle::Granted
+pub brokkr_core::approval::EntryLifecycle::Rejected
+pub brokkr_core::approval::EntryLifecycle::Rejected::reason: alloc::string::String
+pub brokkr_core::approval::EntryLifecycle::Revoked
+pub brokkr_core::approval::EntryLifecycle::Revoked::reason: alloc::string::String
+pub brokkr_core::approval::EntryLifecycle::Revoked::revoker_id: alloc::string::String
+pub enum brokkr_core::approval::RiskTier
+pub brokkr_core::approval::RiskTier::High
+pub brokkr_core::approval::RiskTier::Low
+pub brokkr_core::approval::RiskTier::Medium
+impl brokkr_core::approval::RiskTier
+pub const fn brokkr_core::approval::RiskTier::as_str(self) -> &'static str
+pub fn brokkr_core::approval::RiskTier::parse(&str) -> core::option::Option<brokkr_core::approval::RiskTier>
+impl core::fmt::Display for brokkr_core::approval::RiskTier
+pub fn brokkr_core::approval::RiskTier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_core::approval::ScopeField
+pub brokkr_core::approval::ScopeField::Action
+pub brokkr_core::approval::ScopeField::BundleDigest
+pub brokkr_core::approval::ScopeField::CandidateCommit
+pub brokkr_core::approval::ScopeField::CandidateTree
+pub brokkr_core::approval::ScopeField::PolicyDigest
+pub brokkr_core::approval::ScopeField::RiskTier
+pub brokkr_core::approval::ScopeField::RunId
+impl brokkr_core::approval::ScopeField
+pub const fn brokkr_core::approval::ScopeField::as_str(self) -> &'static str
+impl core::fmt::Display for brokkr_core::approval::ScopeField
+pub fn brokkr_core::approval::ScopeField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_core::approval::ApprovalConsumption
+pub brokkr_core::approval::ApprovalConsumption::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalConsumption::consumed_at: alloc::string::String
+pub brokkr_core::approval::ApprovalConsumption::note: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalConsumption::phase: alloc::string::String
+pub brokkr_core::approval::ApprovalConsumption::scope: brokkr_core::approval::ApprovalScope
+impl brokkr_core::approval::ApprovalConsumption
+pub fn brokkr_core::approval::ApprovalConsumption::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalEntry
+pub brokkr_core::approval::ApprovalEntry::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalEntry::approver: brokkr_core::approval::ApproverIdentity
+pub brokkr_core::approval::ApprovalEntry::lifecycle: brokkr_core::approval::EntryLifecycle
+pub brokkr_core::approval::ApprovalEntry::recorded_seq: u64
+pub brokkr_core::approval::ApprovalEntry::scope: brokkr_core::approval::ApprovalScope
+impl brokkr_core::approval::ApprovalEntry
+pub fn brokkr_core::approval::ApprovalEntry::evaluate_status(&self, core::option::Option<&brokkr_core::approval::ApprovalScope>, core::option::Option<i128>) -> brokkr_core::approval::ApprovalStatus
+pub fn brokkr_core::approval::ApprovalEntry::expires_at(&self) -> core::option::Option<&str>
+pub struct brokkr_core::approval::ApprovalGateProblemEvidence
+pub brokkr_core::approval::ApprovalGateProblemEvidence::code: brokkr_core::approval::ApprovalGateProblemCode
+pub brokkr_core::approval::ApprovalGateProblemEvidence::observed_commit: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalGateProblemEvidence::observed_tree: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalGateProblemEvidence::phase: alloc::string::String
+pub brokkr_core::approval::ApprovalGateProblemEvidence::verified_commit: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalGateProblemEvidence::verified_tree: core::option::Option<alloc::string::String>
+pub struct brokkr_core::approval::ApprovalGateRule
+pub brokkr_core::approval::ApprovalGateRule::action: brokkr_core::approval::ApprovalAction
+pub brokkr_core::approval::ApprovalGateRule::required_approvals: u32
+pub brokkr_core::approval::ApprovalGateRule::risk_tier: brokkr_core::approval::RiskTier
+impl brokkr_core::approval::ApprovalGateRule
+pub fn brokkr_core::approval::ApprovalGateRule::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalGrant
+pub brokkr_core::approval::ApprovalGrant::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalGrant::approver: brokkr_core::approval::ApproverIdentity
+pub brokkr_core::approval::ApprovalGrant::expires_at: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalGrant::note: core::option::Option<alloc::string::String>
+pub brokkr_core::approval::ApprovalGrant::scope: brokkr_core::approval::ApprovalScope
+impl brokkr_core::approval::ApprovalGrant
+pub fn brokkr_core::approval::ApprovalGrant::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalId(_)
+impl brokkr_core::approval::ApprovalId
+pub fn brokkr_core::approval::ApprovalId::as_str(&self) -> &str
+pub fn brokkr_core::approval::ApprovalId::new(impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, brokkr_core::approval::ApprovalRefusal>
+impl core::fmt::Display for brokkr_core::approval::ApprovalId
+pub fn brokkr_core::approval::ApprovalId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_core::approval::ApprovalId
+pub fn brokkr_core::approval::ApprovalId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_core::approval::ApprovalLedger
+impl brokkr_core::approval::ApprovalLedger
+pub fn brokkr_core::approval::ApprovalLedger::consume_quorum(&mut self, &brokkr_core::approval::ApprovalScope, u32, &str, &str, core::option::Option<alloc::string::String>) -> core::result::Result<alloc::vec::Vec<brokkr_core::approval::ApprovalConsumption>, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::entries(&self) -> &[brokkr_core::approval::ApprovalEntry]
+pub fn brokkr_core::approval::ApprovalLedger::evaluate_quorum(&self, &brokkr_core::approval::ApprovalScope, u32, &str) -> core::result::Result<brokkr_core::approval::QuorumMet, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::fold_events(&[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<Self, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::fold_events_with_prefix(&[brokkr_core::envelope::EventEnvelope]) -> (Self, core::option::Option<(u64, brokkr_core::approval::ApprovalRefusal)>)
+pub fn brokkr_core::approval::ApprovalLedger::get(&self, &brokkr_core::approval::ApprovalId) -> core::option::Option<&brokkr_core::approval::ApprovalEntry>
+pub fn brokkr_core::approval::ApprovalLedger::record_consume(&mut self, brokkr_core::approval::ApprovalConsumption, u64) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::record_grant(&mut self, brokkr_core::approval::ApprovalGrant, u64) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::record_reject(&mut self, brokkr_core::approval::ApprovalRejection, u64) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApprovalLedger::record_revoke(&mut self, brokkr_core::approval::ApprovalRevocation, u64) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalParkEvidence
+pub brokkr_core::approval::ApprovalParkEvidence::phase: alloc::string::String
+pub brokkr_core::approval::ApprovalParkEvidence::refusal: alloc::string::String
+pub brokkr_core::approval::ApprovalParkEvidence::required_approvals: u32
+pub brokkr_core::approval::ApprovalParkEvidence::scope: brokkr_core::approval::ApprovalScope
+pub brokkr_core::approval::ApprovalParkEvidence::valid_distinct: u32
+pub struct brokkr_core::approval::ApprovalRejection
+pub brokkr_core::approval::ApprovalRejection::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRejection::approver: brokkr_core::approval::ApproverIdentity
+pub brokkr_core::approval::ApprovalRejection::reason: alloc::string::String
+pub brokkr_core::approval::ApprovalRejection::scope: brokkr_core::approval::ApprovalScope
+impl brokkr_core::approval::ApprovalRejection
+pub fn brokkr_core::approval::ApprovalRejection::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalRevocation
+pub brokkr_core::approval::ApprovalRevocation::approval_id: brokkr_core::approval::ApprovalId
+pub brokkr_core::approval::ApprovalRevocation::approver: brokkr_core::approval::ApproverIdentity
+pub brokkr_core::approval::ApprovalRevocation::reason: alloc::string::String
+impl brokkr_core::approval::ApprovalRevocation
+pub fn brokkr_core::approval::ApprovalRevocation::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApprovalScope
+pub brokkr_core::approval::ApprovalScope::action: brokkr_core::approval::ApprovalAction
+pub brokkr_core::approval::ApprovalScope::bundle_digest: alloc::string::String
+pub brokkr_core::approval::ApprovalScope::candidate_commit: alloc::string::String
+pub brokkr_core::approval::ApprovalScope::candidate_tree: alloc::string::String
+pub brokkr_core::approval::ApprovalScope::policy_digest: alloc::string::String
+pub brokkr_core::approval::ApprovalScope::risk_tier: brokkr_core::approval::RiskTier
+pub brokkr_core::approval::ApprovalScope::run_id: alloc::string::String
+impl brokkr_core::approval::ApprovalScope
+pub fn brokkr_core::approval::ApprovalScope::mismatch(&self, &brokkr_core::approval::ApprovalScope) -> core::option::Option<(brokkr_core::approval::ScopeField, alloc::string::String, alloc::string::String)>
+pub fn brokkr_core::approval::ApprovalScope::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::ApproverIdentity
+pub brokkr_core::approval::ApproverIdentity::approver_id: alloc::string::String
+pub brokkr_core::approval::ApproverIdentity::source: core::option::Option<alloc::string::String>
+impl brokkr_core::approval::ApproverIdentity
+pub fn brokkr_core::approval::ApproverIdentity::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<Self, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::ApproverIdentity::validate(&self) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub struct brokkr_core::approval::JournalCandidate
+pub brokkr_core::approval::JournalCandidate::commit: alloc::string::String
+pub brokkr_core::approval::JournalCandidate::expected_scope: core::option::Option<brokkr_core::approval::ApprovalScope>
+pub brokkr_core::approval::JournalCandidate::tree: alloc::string::String
+pub struct brokkr_core::approval::ManifestApprovals
+pub brokkr_core::approval::ManifestApprovals::gates: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::approval::ApprovalGateRule>
+pub brokkr_core::approval::ManifestApprovals::policy_digest: alloc::string::String
+pub struct brokkr_core::approval::QuorumMet
+pub brokkr_core::approval::QuorumMet::selected_approval_ids: alloc::vec::Vec<brokkr_core::approval::ApprovalId>
+pub const brokkr_core::approval::APPROVAL_COMMAND: &str
+pub const brokkr_core::approval::MAX_PHASE_BYTES: usize
+pub fn brokkr_core::approval::check_nonblank(&'static str, &str, usize) -> core::result::Result<(), brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::latest_candidate_from_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<brokkr_core::approval::JournalCandidate>
+pub fn brokkr_core::approval::manifest_approvals(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_core::approval::ManifestApprovals>, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::parse_rfc3339_nanos(&'static str, &str) -> core::result::Result<i128, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::policy_digest_from_manifest(&serde_json::value::Value) -> core::result::Result<alloc::string::String, brokkr_core::approval::ApprovalRefusal>
+pub fn brokkr_core::approval::read_event(&brokkr_core::envelope::EventEnvelope) -> core::option::Option<core::result::Result<brokkr_core::approval::ApprovalRecord, brokkr_core::approval::ApprovalRefusal>>
 pub mod brokkr_core::canonical
 pub const brokkr_core::canonical::ZERO_HASH: &str
 pub fn brokkr_core::canonical::is_sha256_hex(&str) -> bool
@@ -259,6 +486,113 @@ pub const brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2: &str
 pub fn brokkr_core::dispatch::build_run_manifest_v2(&serde_json::value::Value, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<serde_json::value::Value, brokkr_core::dispatch::DispatchError>
 pub fn brokkr_core::dispatch::bundle_manifest_from_run(&serde_json::value::Value) -> core::result::Result<serde_json::value::Value, brokkr_core::dispatch::DispatchError>
 pub fn brokkr_core::dispatch::dispatch_from_run(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_core::dispatch::DispatchEnvelopeV2>, brokkr_core::dispatch::DispatchError>
+pub mod brokkr_core::egress
+pub enum brokkr_core::egress::EgressDecision
+pub brokkr_core::egress::EgressDecision::Allowed
+pub brokkr_core::egress::EgressDecision::Allowed::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressDecision::Allowed::status: u16
+pub brokkr_core::egress::EgressDecision::Allowed::target: brokkr_core::egress::EgressTarget
+pub brokkr_core::egress::EgressDecision::Denied
+pub brokkr_core::egress::EgressDecision::Denied::reason: brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDecision::Denied::target: core::option::Option<brokkr_core::egress::EgressTarget>
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::reason: brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDecision::UpstreamFailedAfterEgress::target: brokkr_core::egress::EgressTarget
+pub enum brokkr_core::egress::EgressDenyReason
+pub brokkr_core::egress::EgressDenyReason::BlockedIpLiteral
+pub brokkr_core::egress::EgressDenyReason::BlockedResolvedIp
+pub brokkr_core::egress::EgressDenyReason::BodyTooLarge
+pub brokkr_core::egress::EgressDenyReason::CleartextCredentialRefused
+pub brokkr_core::egress::EgressDenyReason::ConcurrencyLimitReached
+pub brokkr_core::egress::EgressDenyReason::DnsResolutionFailed
+pub brokkr_core::egress::EgressDenyReason::HeadersTooLarge
+pub brokkr_core::egress::EgressDenyReason::HostNotAllowed
+pub brokkr_core::egress::EgressDenyReason::InvalidHost
+pub brokkr_core::egress::EgressDenyReason::InvalidPlaceholder
+pub brokkr_core::egress::EgressDenyReason::MalformedRequest
+pub brokkr_core::egress::EgressDenyReason::MethodNotAllowed
+pub brokkr_core::egress::EgressDenyReason::PathNotAllowed
+pub brokkr_core::egress::EgressDenyReason::PortNotAllowed
+pub brokkr_core::egress::EgressDenyReason::RawCredentialRejected
+pub brokkr_core::egress::EgressDenyReason::ResponseTooLarge
+pub brokkr_core::egress::EgressDenyReason::UnexpectedPlaceholder
+pub brokkr_core::egress::EgressDenyReason::UpstreamConnectFailed
+pub brokkr_core::egress::EgressDenyReason::UpstreamProtocolError
+pub brokkr_core::egress::EgressDenyReason::UpstreamTlsFailed
+impl brokkr_core::egress::EgressDenyReason
+pub fn brokkr_core::egress::EgressDenyReason::http_status(self) -> &'static str
+pub enum brokkr_core::egress::EgressPolicyError
+pub brokkr_core::egress::EgressPolicyError::DuplicatePathPrefix
+pub brokkr_core::egress::EgressPolicyError::DuplicatePort
+pub brokkr_core::egress::EgressPolicyError::DuplicatePort::port: u16
+pub brokkr_core::egress::EgressPolicyError::EmptyMethods
+pub brokkr_core::egress::EgressPolicyError::EmptyPathPrefixes
+pub brokkr_core::egress::EgressPolicyError::EmptyPorts
+pub brokkr_core::egress::EgressPolicyError::ForbiddenHeaderName
+pub brokkr_core::egress::EgressPolicyError::InvalidCredentialScheme
+pub brokkr_core::egress::EgressPolicyError::InvalidHeaderName
+pub brokkr_core::egress::EgressPolicyError::InvalidHost
+pub brokkr_core::egress::EgressPolicyError::InvalidJson(serde_json::error::Error)
+pub brokkr_core::egress::EgressPolicyError::InvalidPathPrefix
+pub brokkr_core::egress::EgressPolicyError::InvalidPlaceholderToken
+pub brokkr_core::egress::EgressPolicyError::InvalidSecretName
+pub brokkr_core::egress::EgressPolicyError::IpLiteralNotAllowed
+pub brokkr_core::egress::EgressPolicyError::NonCanonicalHost
+pub brokkr_core::egress::EgressPolicyError::ReservedSecretName
+pub brokkr_core::egress::EgressPolicyError::WildcardNotAllowed
+pub brokkr_core::egress::EgressPolicyError::ZeroPort
+pub enum brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::HttpMethod::Delete
+pub brokkr_core::egress::HttpMethod::Get
+pub brokkr_core::egress::HttpMethod::Head
+pub brokkr_core::egress::HttpMethod::Options
+pub brokkr_core::egress::HttpMethod::Patch
+pub brokkr_core::egress::HttpMethod::Post
+pub brokkr_core::egress::HttpMethod::Put
+impl brokkr_core::egress::HttpMethod
+pub fn brokkr_core::egress::HttpMethod::as_str(self) -> &'static str
+pub fn brokkr_core::egress::HttpMethod::parse(&str) -> core::option::Option<Self>
+pub struct brokkr_core::egress::CredentialBinding
+pub brokkr_core::egress::CredentialBinding::header_name: alloc::string::String
+pub brokkr_core::egress::CredentialBinding::placeholder_token: core::option::Option<alloc::string::String>
+pub brokkr_core::egress::CredentialBinding::scheme: core::option::Option<alloc::string::String>
+pub brokkr_core::egress::CredentialBinding::secret_name: alloc::string::String
+pub struct brokkr_core::egress::EgressPolicy
+pub brokkr_core::egress::EgressPolicy::rules: alloc::vec::Vec<brokkr_core::egress::EgressRule>
+impl brokkr_core::egress::EgressPolicy
+pub fn brokkr_core::egress::EgressPolicy::canonical_digest(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::canonical_json(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::evaluate(&self, &brokkr_core::egress::EgressRequest<'_>) -> core::result::Result<brokkr_core::egress::RuleMatch<'_>, brokkr_core::egress::EgressDenyReason>
+pub fn brokkr_core::egress::EgressPolicy::parse_json(&str) -> core::result::Result<Self, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::validate(&self) -> core::result::Result<(), brokkr_core::egress::EgressPolicyError>
+pub struct brokkr_core::egress::EgressRequest<'a>
+pub brokkr_core::egress::EgressRequest::host: &'a str
+pub brokkr_core::egress::EgressRequest::method: brokkr_core::egress::HttpMethod
+pub brokkr_core::egress::EgressRequest::path: &'a str
+pub brokkr_core::egress::EgressRequest::port: u16
+pub struct brokkr_core::egress::EgressRule
+pub brokkr_core::egress::EgressRule::credential: core::option::Option<brokkr_core::egress::CredentialBinding>
+pub brokkr_core::egress::EgressRule::host: alloc::string::String
+pub brokkr_core::egress::EgressRule::methods: core::option::Option<alloc::collections::btree::set::BTreeSet<brokkr_core::egress::HttpMethod>>
+pub brokkr_core::egress::EgressRule::path_prefixes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_core::egress::EgressRule::ports: alloc::vec::Vec<u16>
+pub struct brokkr_core::egress::EgressTarget
+pub brokkr_core::egress::EgressTarget::host: alloc::string::String
+pub brokkr_core::egress::EgressTarget::port: u16
+impl brokkr_core::egress::EgressTarget
+pub fn brokkr_core::egress::EgressTarget::sanitized(&str, u16) -> Self
+pub struct brokkr_core::egress::RuleMatch<'a>
+pub brokkr_core::egress::RuleMatch::normalized_host: alloc::string::String
+pub brokkr_core::egress::RuleMatch::rule: &'a brokkr_core::egress::EgressRule
+pub brokkr_core::egress::RuleMatch::rule_index: usize
+pub fn brokkr_core::egress::is_blocked_egress_ipv4_octets([u8; 4]) -> bool
+pub fn brokkr_core::egress::is_blocked_egress_ipv6_segments([u16; 8]) -> bool
+pub fn brokkr_core::egress::is_http_token(&str) -> bool
+pub fn brokkr_core::egress::is_numeric_ipv4_spelling(&str) -> bool
+pub fn brokkr_core::egress::is_private_or_local_ipv4_octets([u8; 4]) -> bool
+pub fn brokkr_core::egress::is_private_or_local_ipv6_segments([u16; 8]) -> bool
+pub fn brokkr_core::egress::is_valid_secret_name(&str) -> bool
 pub mod brokkr_core::ending
 pub enum brokkr_core::ending::Citation
 pub brokkr_core::ending::Citation::Ref(alloc::string::String)
@@ -1550,6 +1884,7 @@ pub mod brokkr_core::seat::meter
 pub enum brokkr_core::seat::meter::Metering
 pub brokkr_core::seat::meter::Metering::Session
 pub brokkr_core::seat::meter::Metering::Settled
+pub brokkr_core::seat::meter::Metering::SettledTiers
 pub brokkr_core::seat::meter::Metering::Turns
 impl brokkr_core::seat::meter::Metering
 pub fn brokkr_core::seat::meter::Metering::at(i64) -> core::option::Option<brokkr_core::seat::meter::Metering>
@@ -1560,9 +1895,15 @@ pub fn brokkr_core::seat::meter::Meter::counted(&self, brokkr_core::seat::meter:
 pub fn brokkr_core::seat::meter::Meter::of(&serde_json::value::Value) -> brokkr_core::seat::meter::Meter
 pub fn brokkr_core::seat::meter::Meter::turn(&self) -> bool
 pub fn brokkr_core::seat::meter::Meter::usage(&self) -> core::option::Option<&brokkr_core::seat::TokenUsage>
+pub struct brokkr_core::seat::meter::OpeningTracker
+impl brokkr_core::seat::meter::OpeningTracker
+pub fn brokkr_core::seat::meter::OpeningTracker::generation(&self, &str, core::option::Option<&str>) -> brokkr_core::seat::meter::Opening
+pub fn brokkr_core::seat::meter::OpeningTracker::start(&mut self, &str, &brokkr_core::envelope::EventEnvelope)
+pub fn brokkr_core::seat::meter::add_usage(&mut brokkr_core::seat::TokenUsage, &brokkr_core::seat::TokenUsage)
 pub fn brokkr_core::seat::meter::counted(brokkr_core::seat::meter::Metering, bool, bool, core::option::Option<brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
 pub fn brokkr_core::seat::meter::once<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a mut brokkr_core::seat::meter::Meter>)
 pub fn brokkr_core::seat::meter::sum_usage(impl core::iter::traits::iterator::Iterator<Item = brokkr_core::seat::TokenUsage>) -> core::option::Option<brokkr_core::seat::TokenUsage>
+pub type brokkr_core::seat::meter::Opening = (u64, bool)
 pub mod brokkr_core::seat::row
 pub enum brokkr_core::seat::row::Datum
 pub brokkr_core::seat::row::Datum::Integer(i64)
@@ -1613,7 +1954,7 @@ pub brokkr_core::seat::row::SeatFacts::usage: core::option::Option<brokkr_core::
 pub brokkr_core::seat::row::SeatFacts::usage_aggregated: bool
 pub struct brokkr_core::seat::row::SeatRow
 impl brokkr_core::seat::row::SeatRow
-pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 91]
+pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 101]
 pub fn brokkr_core::seat::row::SeatRow::data(&self) -> alloc::vec::Vec<brokkr_core::seat::row::Datum>
 pub fn brokkr_core::seat::row::SeatRow::of_data(alloc::vec::Vec<brokkr_core::seat::row::Datum>) -> core::option::Option<brokkr_core::seat::row::SeatRow>
 pub fn brokkr_core::seat::row::costs(&[brokkr_core::seat::row::SeatRow]) -> (alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::seat::SeatCost>, f64)
@@ -1629,6 +1970,8 @@ pub brokkr_core::seat::BoundaryEntry::word: alloc::string::String
 pub struct brokkr_core::seat::SeatCost
 pub struct brokkr_core::seat::TokenUsage
 pub brokkr_core::seat::TokenUsage::cache_read_tokens: core::option::Option<u64>
+pub brokkr_core::seat::TokenUsage::cache_write_1h_tokens: core::option::Option<u64>
+pub brokkr_core::seat::TokenUsage::cache_write_5m_tokens: core::option::Option<u64>
 pub brokkr_core::seat::TokenUsage::cache_write_tokens: core::option::Option<u64>
 pub brokkr_core::seat::TokenUsage::input_tokens: core::option::Option<u64>
 pub brokkr_core::seat::TokenUsage::output_tokens: core::option::Option<u64>

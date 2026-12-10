@@ -19,6 +19,7 @@ use self::read::PortReadError;
 use crate::render::Safe;
 
 mod doctor;
+pub(crate) mod journal;
 pub(crate) mod read;
 
 #[cfg(test)]

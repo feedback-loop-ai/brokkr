@@ -32,7 +32,6 @@ use clap::{Arg, ArgAction, Command, CommandFactory, Parser};
 use crate::exit::Exit;
 use crate::Cli;
 
-mod flat;
 mod hands_tests;
 #[path = "../tests/support/records.rs"]
 mod records;
@@ -330,11 +329,9 @@ fn reference() -> String {
          literally and refuses `latest`. Every verb also takes clap's own `-h`/`--help`, \
          and `brokkr` itself `-V`/`--version`; the tables leave them out.\n\n\
          The verbs nest under fourteen roots: decision 0113's twelve, \
-         decision 0119's `completions` and decision 0116's `orders`. Every old flat \
-         name, such as \
-         `brokkr inspect` for `brokkr runs inspect` or `brokkr verify-run` for \
-         `brokkr journal verify`, still parses as a hidden alias until 0.17, \
-         and says its new spelling on stderr. Internal engine verbs (`driver`, \
+         decision 0119's `completions` and decision 0116's `orders`. The flat \
+         root names 0.16 to 0.18 kept as hidden aliases no longer parse. \
+         Internal engine verbs (`driver`, \
          `hands`, `bridge`, `broker`, `fake-driver`) are hidden from this page; \
          the `brokkr hands` argument contract is documented in \
          [hands.md](hands.md).\n\n"
@@ -1184,12 +1181,10 @@ fn refusal(line: &str) -> Option<String> {
 const NO_SUBCOMMAND: &str = "a `brokkr` with no subcommand, which prints its help and fails";
 
 /// Why clap refuses one `brokkr` command, or nothing when it parses.
-/// `--help` and `--version` stop clap's parse but are valid lines. An old
-/// flat spelling is respelled first, as the binary respells it, so a doc
-/// still written in one parses until 0.17 (decision 0113 ruling 4).
+/// `--help` and `--version` stop clap's parse but are valid lines.
 fn clap_refusal(argv: &[String]) -> Option<String> {
     use clap::error::ErrorKind;
-    match Cli::try_parse_from(crate::cli_args::respelled(argv).0) {
+    match Cli::try_parse_from(argv) {
         Ok(_) => None,
         Err(error)
             if matches!(
@@ -1780,7 +1775,7 @@ fn a_documented_command_that_clap_refuses_is_named() {
     assert_eq!(refusal("brokkr --version"), None);
     assert_eq!(
         refusal("brokkr runs operator --action supersede --run r --reason why"),
-        Some("error: unexpected argument '--action' found".to_string())
+        Some("error: the following required arguments were not provided:".to_string())
     );
     assert_eq!(
         refusal("brokkr runs inspect --run $(x)"),

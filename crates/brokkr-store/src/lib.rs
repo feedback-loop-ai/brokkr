@@ -196,7 +196,7 @@ pub struct Store {
     /// The writer's account of the run it appends to, which each append
     /// carries over what it seals and writes the run's summary from
     /// ([`Store::carry`]; decision 0089 ruling 3).
-    carried: Option<summary::Carried>,
+    carried: std::cell::RefCell<Option<summary::Carried>>,
     /// What the tests' binding holds this store to when it drops.
     #[cfg(any(test, feature = "test-support"))]
     binding: test_support::Binding,
@@ -257,16 +257,35 @@ fn create_run_once(conn: &mut Connection, row: &Row<'_>) -> Result<summary::List
     Ok(listed)
 }
 
-/// The `engine` a run's manifest names, or NULL where it names none: a
-/// manifest that is not JSON, or whose `engine` is not a string, names
-/// none, as the whole-manifest parse this replaced read it. `CASE` runs
-/// only the branch it takes, so `json_each` never meets invalid JSON,
-/// which it would raise on. Of two `engine` keys the LAST answers, as
-/// serde reads it at export; `json_extract` would answer the first.
-const ENGINE_OF_RUN: &str = "SELECT CASE WHEN json_valid(manifest) THEN
-         (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(manifest)
-          WHERE key = 'engine' ORDER BY id DESC LIMIT 1)
-     END FROM runs WHERE run_id = ?1";
+/// The `engine` strings that govern a run's seat-record contract at the
+/// append fence: `runs.manifest`'s `engine` and the first `run/started`
+/// event's `/manifest/engine` (ordered by `seq ASC`), read in one SQLite
+/// statement. A manifest or envelope that is not JSON, or whose `engine` is
+/// not a string, answers `NULL`, as serde reads it at export. `CASE` runs
+/// only the branch it takes, so `json_each` and `json_extract` never meet
+/// invalid JSON. Of duplicate `runs.manifest` `engine` keys the LAST
+/// answers, as serde reads it at export (`events.envelope` is serialized
+/// from a Rust `EventEnvelope` with unique `BTreeMap` keys).
+static ENGINE_OF_RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT
+         CASE WHEN json_valid(manifest) THEN
+             (SELECT CASE type WHEN 'text' THEN atom END FROM json_each(manifest)
+              WHERE key = 'engine' ORDER BY id DESC LIMIT 1)
+         END,
+         (SELECT CASE WHEN json_valid(envelope) THEN
+             CASE json_type(envelope, '$.payload.manifest.engine') WHEN 'text' THEN
+                 json_extract(envelope, '$.payload.manifest.engine')
+             END
+          END
+          FROM events
+          WHERE run_id = ?1
+            AND {}
+          ORDER BY seq ASC LIMIT 1)
+     FROM runs WHERE run_id = ?1",
+        ports::sqlite_probes::started_predicate()
+    )
+});
 
 /// The hash of a run's event at a seq (NULL where it has none) and its
 /// lowest seq, one primary-key seek each; no row for a run the journal lacks.
@@ -383,7 +402,7 @@ impl Store {
             conn,
             path: path.to_path_buf(),
             patience: BUSY_TIMEOUT,
-            carried: None,
+            carried: std::cell::RefCell::new(None),
             #[cfg(any(test, feature = "test-support"))]
             binding: Default::default(),
             #[cfg(test)]
@@ -445,7 +464,7 @@ impl Store {
             create_run_once(conn, &row)
         })?;
         // Whoever creates a run holds its fold: the run with no event.
-        self.carried = Some(summary::Carried {
+        *self.carried.get_mut() = Some(summary::Carried {
             account: Account::empty(run_id),
             listed: Some(listed),
         });
@@ -615,7 +634,7 @@ impl Store {
         event: CooldownAppend<'_>,
         cooldowns: &[Cooling],
     ) -> Result<Landed, StoreError> {
-        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (conn, carried) = (&mut self.conn, self.carried.get_mut().as_ref());
         let (landed, settled) = patiently("append", self.patience, &self.path, || {
             chain::append_once((conn, carried), &event, cooldowns, &|_| Ok(()))
         })?;

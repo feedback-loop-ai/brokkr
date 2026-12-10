@@ -73,7 +73,7 @@ use crate::engine::{Engine, EngineError};
 
 mod attestation;
 mod stands;
-pub(in crate::engine) use attestation::attested;
+pub(in crate::engine) use attestation::{attested, attested_with};
 pub(in crate::engine) mod release;
 pub(in crate::engine) use stands::reservation_stands;
 
@@ -798,4 +798,14 @@ fn reachable(path: &Path, writers: &[&Writing]) -> bool {
     ];
     targets.extend(path.parent().map(Path::to_path_buf));
     targets.iter().any(|target| reaches(writers, target))
+}
+
+/// Open the host's broker reservation root for settlement attestation.
+pub(in crate::engine) fn open_root() -> Result<Root, Unreleased> {
+    let observed = super::observed();
+    observed
+        .home
+        .as_deref()
+        .and_then(observed.open)
+        .ok_or_else(|| Unreleased::standing(super::admission::Unknown::Root.into()))
 }

@@ -201,6 +201,13 @@ pub struct Latch {
     pub finding: String,
 }
 
+impl Latch {
+    /// Construct a [`Latch`] from an external storage port backend.
+    pub fn new(seq: i64, finding: String) -> Self {
+        Self { seq, finding }
+    }
+}
+
 /// A new entry.
 #[derive(Debug, Clone, Copy)]
 pub struct NewEntry<'a> {

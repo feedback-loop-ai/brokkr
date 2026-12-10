@@ -353,7 +353,7 @@ fn in_flight_engine(mut engine: Engine) -> Engine {
 }
 
 /// The attempt's sink, calling `between` before every append it tries.
-fn sink<B: FnMut(&mut Store)>(engine: &mut Engine, between: B) -> Checkpoints<'_, B> {
+fn sink<B: FnMut(&mut EngineStore)>(engine: &mut Engine, between: B) -> Checkpoints<'_, B> {
     let attempt = checkpoints::Attempt {
         run_id: &engine.run_id,
         effect_id: "effect-1",
@@ -361,7 +361,7 @@ fn sink<B: FnMut(&mut Store)>(engine: &mut Engine, between: B) -> Checkpoints<'_
     };
     Checkpoints::holding(
         &mut engine.store,
-        &mut engine.current_cause,
+        &mut engine.fence.current_cause,
         attempt,
         between,
     )
@@ -408,7 +408,7 @@ fn checkpoints_held_behind_a_peers_lock_land_in_order_once_it_lets_go() {
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let retake = {
         let (peer, calls, db) = (peer.clone(), calls.clone(), db.clone());
-        move |_: &mut Store| {
+        move |_: &mut EngineStore| {
             calls.set(calls.get() + 1);
             // The fourth append: `d` rides behind the three held.
             if calls.get() == 4 {
@@ -435,7 +435,7 @@ fn checkpoints_held_behind_a_peers_lock_land_in_order_once_it_lets_go() {
     assert_eq!(landed(&engine), ["a", "b", "c", "d"]);
     let events = engine.store.load(&engine.run_id).unwrap();
     assert_eq!(
-        engine.current_cause.as_deref(),
+        engine.fence.current_cause.as_deref(),
         Some(events.last().unwrap().event_id.as_str())
     );
     assert!(matches!(
@@ -454,7 +454,7 @@ fn two_held_then_settled(
     let mut engine = in_flight(dir.path());
     let calls = std::cell::Cell::new(0);
     let mut holder = Some(write_lock_on(&dir.path().join("realm.db")));
-    let between = |_: &mut Store| {
+    let between = |_: &mut EngineStore| {
         calls.set(calls.get() + 1);
         if calls.get() == release {
             holder.take();
@@ -600,7 +600,7 @@ fn a_quiet_seats_held_checkpoint_lands_on_the_retry_timer_without_waiting() {
         let _ = quiet.recv_timeout(bound);
     });
     let calls = std::cell::Cell::new(0);
-    let between = |_: &mut Store| {
+    let between = |_: &mut EngineStore| {
         calls.set(calls.get() + 1);
         // The offer, then one retry the lock refuses, then the one it lets in.
         if calls.get() == 3 {
@@ -687,12 +687,12 @@ fn uncalled((member, record): (&'static str, Value)) -> Offer {
 fn ended_around_a_lock<R>(
     held: impl IntoIterator<Item = Offer>,
     after: impl IntoIterator<Item = Offer>,
-    end: impl FnOnce(Checkpoints<'_, fn(&mut Store)>) -> R,
+    end: impl FnOnce(Checkpoints<'_, fn(&mut EngineStore)>) -> R,
 ) -> (tempfile::TempDir, Engine, R) {
     let dir = tempfile::tempdir().unwrap();
     let mut engine = in_flight(dir.path());
     let holder = write_lock_on(&dir.path().join("realm.db"));
-    let quiet: fn(&mut Store) = |_| {};
+    let quiet: fn(&mut EngineStore) = |_| {};
     let mut checkpoints = sink(&mut engine, quiet);
     for (member, record, call) in held {
         checkpoints.offer(member, record, call);
@@ -742,7 +742,7 @@ fn a_refusal_counts_what_was_held_behind_it_against_the_other_members() {
             .into(),
     };
     let refused = AttemptOutcome::Failed {
-        error: "seat record at journal seq 6 violates contracts/seat-record.v8.schema.json at /"
+        error: "seat record at journal seq 6 violates contracts/seat-record.v9.schema.json at /"
             .into(),
     };
     let members = ["one", "two", "three", "four"];
@@ -1660,7 +1660,7 @@ fn a_held_result_the_fence_refuses_settles_the_attempt_indeterminate() {
                 "effect_id": "effect-1",
                 "attempt_id": "attempt-1",
                 "reason": "the journal refused the result a peer's lock had held back: seat \
-                           record at journal seq 5 violates contracts/seat-record.v8.schema.json \
+                           record at journal seq 5 violates contracts/seat-record.v9.schema.json \
                            at /; seat reach is not proven to be its worktree (seat has no boxed \
                            hands in the pinned manifest), so automatic retry is refused to avoid \
                            repeating external side effects",
@@ -1697,7 +1697,7 @@ fn a_held_result_the_fence_refuses_preserves_retryable_failed_for_worktree_only_
                 "effect_id": "effect-1",
                 "attempt_id": "attempt-1",
                 "error": "the journal refused the result a peer's lock had held back: seat \
-                          record at journal seq 5 violates contracts/seat-record.v8.schema.json \
+                          record at journal seq 5 violates contracts/seat-record.v9.schema.json \
                           at /",
                 "replay": {
                     "basis": "worktree_only_failure"

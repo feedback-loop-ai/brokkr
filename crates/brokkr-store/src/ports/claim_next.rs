@@ -10,7 +10,7 @@
 
 use time::OffsetDateTime;
 
-use crate::{Cooldown, EntryId, EntryState, Generation, QueueRefusal, StoreError, Wait};
+use crate::{Cooldown, EntryId, EntryState, Generation, QueueRefusal, Seen, StoreError, Wait};
 
 use super::parse_clock;
 
@@ -47,15 +47,21 @@ pub struct ClaimCandidate<'a> {
     pub waits: &'a [Awaited],
     /// Every provider cool-down in force at the claim's instant.
     pub cooling: &'a [Cooldown],
+    /// The exact pin/latch revision read for this candidate inside the claim transaction.
+    pub seen: Seen,
 }
 
 /// A judge's word on one candidate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Judgement {
     /// The entry may start now: claim it.
     Admit,
     /// The entry waits: leave it queued and offer the next.
     Defer,
+    /// The entry drifted from its pinned realm map: durably latch it inside the
+    /// claim transaction against the exact `Seen` revision read for this
+    /// candidate and offer the next pending entry.
+    Latch(String),
 }
 
 /// An entry as a backend read it pending, before any claim.
@@ -66,6 +72,7 @@ pub struct Pending {
     pub payload: String,
     pub added_at: String,
     pub waits: Vec<Awaited>,
+    pub seen: Seen,
 }
 
 /// The entry a claim took, and the lease it took it under.
@@ -106,6 +113,9 @@ pub type After = Option<(i64, EntryId)>;
 pub struct Screened {
     pub admitted: Option<Pending>,
     pub judged: u32,
+    /// Candidates the judge marked with [`Judgement::Latch`], carrying the exact
+    /// [`Seen`] revision observed inside the claim transaction.
+    pub latched: Vec<(EntryId, Seen, String)>,
 }
 
 /// Refuse a request whose worker is blank or whose instant is no RFC 3339
@@ -126,6 +136,7 @@ impl Pending {
             added_at: &self.added_at,
             waits: &self.waits,
             cooling,
+            seen: self.seen,
         }
     }
 
@@ -153,19 +164,28 @@ pub fn screen(
 ) -> Result<Screened, StoreError> {
     let mut after = None;
     let mut judged = 0u32;
+    let mut latched = Vec::new();
     while let Some(pending) = next(after)? {
         judged += 1;
-        if judge(&pending.candidate(cooling)) == Judgement::Admit {
-            return Ok(Screened {
-                admitted: Some(pending),
-                judged,
-            });
+        match judge(&pending.candidate(cooling)) {
+            Judgement::Admit => {
+                return Ok(Screened {
+                    admitted: Some(pending),
+                    judged,
+                    latched,
+                });
+            }
+            Judgement::Defer => {}
+            Judgement::Latch(finding) => {
+                latched.push((pending.id, pending.seen, finding));
+            }
         }
         after = Some((pending.priority, pending.id));
     }
     Ok(Screened {
         admitted: None,
         judged,
+        latched,
     })
 }
 

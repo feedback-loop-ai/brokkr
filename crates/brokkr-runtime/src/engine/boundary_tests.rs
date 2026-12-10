@@ -2896,7 +2896,7 @@ fn a_run_that_recorded_no_bindings_is_refused_even_by_a_bundle_that_binds_none()
 fn the_network_probe_is_asked_once_and_remembered() {
     let (_dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
     let spec = HandsSpec::default();
-    engine.network_prefix = Some(true);
+    engine.site_composer.network_prefix = Some(true);
     let (uid, gid) = brokkr_hands::hands::ids();
     let ids = AttemptIds::new("effect", "11111111-1111-4111-8111-111111111111");
     let first = super::seat_tree::unboxed(&mut engine, ids, &spec).unwrap();
@@ -2909,18 +2909,18 @@ fn the_network_probe_is_asked_once_and_remembered() {
     assert!(Path::new(&first.env["TMPDIR"])
         .ends_with(Path::new("11111111-1111-4111-8111-111111111111").join("tmp")));
     assert!(Path::new(&first.env["HOME"]).is_dir());
-    engine.network_prefix = Some(false);
+    engine.site_composer.network_prefix = Some(false);
     let second = super::seat_tree::unboxed(&mut engine, ids, &spec).unwrap();
     assert!(second.prefix.is_empty());
     // With no answer remembered the probe runs once, in the dispatch's
     // environment, and the answer is kept for the next dispatch.
-    engine.network_prefix = None;
+    engine.site_composer.network_prefix = None;
     let probed = super::seat_tree::unboxed(&mut engine, ids, &spec).unwrap();
-    let answer = engine.network_prefix;
+    let answer = engine.site_composer.network_prefix;
     assert_eq!(answer.is_some(), cfg!(target_os = "linux"));
     assert_eq!(probed.prefix.is_empty(), !answer.unwrap_or(false));
     let again = super::seat_tree::unboxed(&mut engine, ids, &spec).unwrap();
-    assert_eq!(engine.network_prefix, answer);
+    assert_eq!(engine.site_composer.network_prefix, answer);
     assert_eq!(again.prefix, probed.prefix);
 }
 
@@ -4031,15 +4031,16 @@ fn an_invalid_boundary_record_fails_at_append_without_writing_the_result() {
     // one of decision 0046's five words under any of these versions, and the invalid value stays
     // out of the diagnostic.
     let refusal = "seat record at journal seq 2 violates \
-                   contracts/seat-record.v8.schema.json at /";
+                   contracts/seat-record.v9.schema.json at /";
     assert_eq!(failed.payload["error"], refusal, "{failed:?}");
-    use brokkr_store::SeatRecordVersion::{V4, V5, V6, V7, V8};
+    use brokkr_store::SeatRecordVersion::{V4, V5, V6, V7, V8, V9};
     for (version, contract) in [
         (V4, "contracts/seat-record.v4.schema.json"),
         (V5, "contracts/seat-record.v5.schema.json"),
         (V6, "contracts/seat-record.v6.schema.json"),
         (V7, "contracts/seat-record.v7.schema.json"),
         (V8, "contracts/seat-record.v8.schema.json"),
+        (V9, "contracts/seat-record.v9.schema.json"),
     ] {
         let record = json!({"result":"complete", "model":"m", "boundary":"chroot"});
         let path = "/".to_string();

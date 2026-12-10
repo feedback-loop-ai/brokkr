@@ -538,6 +538,18 @@ fn ended(error: StoreError) -> Ending {
     }
 }
 
+/// Shared counted `StartRefusal` classifier for port dispatchers, reusing
+/// `class`'s exhaustive decision 0110 ruling 2 table (decision 0071 ruling 5).
+pub(super) fn counted_refusal(error: LaunchError) -> Option<StartRefusal> {
+    match error {
+        LaunchError::DecodeQueued(_) => Some(StartRefusal::Compile),
+        other => match class(other) {
+            Class::Counted(refusal, _) => Some(refusal),
+            _ => None,
+        },
+    }
+}
+
 /// A `LaunchError`'s disposal class (decision 0110 ruling 2's table).
 fn class(error: LaunchError) -> Class {
     match error {
@@ -652,6 +664,8 @@ fn engine_class(error: EngineError) -> Class {
         | EngineError::SupersedeRefused(_)
         | EngineError::RepairRefused(_)
         | EngineError::SettleRefused(_)
+        | EngineError::ApprovalRefused(_)
+        | EngineError::PinnedApprovalPolicy(_)
         | EngineError::ClassifyRefused(_)
         | EngineError::CauseRefused(_)
         | EngineError::JournalMoved { .. }

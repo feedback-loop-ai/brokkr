@@ -67,6 +67,32 @@ pub(super) fn profiled_rejoin(program: &str, off: bool) -> Vec<String> {
     argv
 }
 
+/// The rejoin of a boxed `read-only` Codex seat on `gpt-6.2-astra` at
+/// `high`, on `program`: the `read-only` profile denying the store, the
+/// pins, the box's expanded MCP hands pairs (after `--sandbox read-only`),
+/// the isolation options, web search switched off, then the offered thread
+/// and the stdin positional.
+pub(super) fn boxed_rejoin(program: &str, hands: &[String]) -> Vec<String> {
+    assert_eq!(hands[..2], ["--sandbox", "read-only"]);
+    let lead = owned(&[program, "exec", "resume", "--json"]);
+    let pins = owned(&[
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "--model",
+        "gpt-6.2-astra",
+    ]);
+    [
+        lead,
+        profile("read-only").to_vec(),
+        pins,
+        hands[2..].to_vec(),
+        owned(&ISOLATING),
+        owned(&OFF),
+        owned(&[THREAD, "-"]),
+    ]
+    .concat()
+}
+
 /// What an unboxed `workspace-write` Codex seat with harness hands is
 /// served when offered [`profiled_rejoin`]'s thread, web search switched
 /// off where `off`. On Linux, its cold replacement: U1d3 recorded that

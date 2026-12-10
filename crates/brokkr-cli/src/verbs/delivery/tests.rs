@@ -56,6 +56,7 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
     let dispatched = run(
         ws,
         RunArgs {
+            store: None,
             entry: Default::default(),
             launch: LaunchArgs {
                 delivery: missing(),
@@ -91,6 +92,7 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
     let resumed = resume(
         ws,
         ResumeArgs {
+            store: None,
             delivery: missing(),
             run: "absent".into(),
             journal: journal(),
@@ -187,6 +189,7 @@ fn classifying(
     by_ref: Option<&str>,
 ) -> OperatorArgs {
     OperatorArgs {
+        store: None,
         member: crate::cli_args::MemberRetryArgs::default(),
         run: "held".into(),
         command: "classify".into(),
@@ -198,6 +201,7 @@ fn classifying(
         by_realm: by_realm.map(str::to_string),
         by_ref: by_ref.map(str::to_string),
         journal: at(db),
+        approval: Default::default(),
     }
 }
 
@@ -475,6 +479,7 @@ fn ending_args(
         ..classifying(db, cause, by_run, by_realm, by_ref)
     };
     let conclude = ConcludeArgs {
+        store: None,
         run: run.into(),
         reason: stop.reason.clone(),
         cause: stop.cause.clone(),
@@ -659,6 +664,7 @@ fn a_typed_lift_command_is_refused_with_the_word_list() {
     let err = operator(
         dir.path(),
         OperatorArgs {
+            store: None,
             run: "any-run".into(),
             command: "lift".into(),
             reason: "quota raised".into(),
@@ -673,6 +679,7 @@ fn a_typed_lift_command_is_refused_with_the_word_list() {
                 realms: None,
                 db: Some(dir.path().join("never-created.db")),
             },
+            approval: Default::default(),
         },
     )
     .unwrap_err();
@@ -680,7 +687,7 @@ fn a_typed_lift_command_is_refused_with_the_word_list() {
     assert!(
         text.contains(
             "operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
-             'settle' or 'acknowledge'"
+             'settle', 'approve', 'reject' or 'acknowledge'"
         ),
         "{text}"
     );

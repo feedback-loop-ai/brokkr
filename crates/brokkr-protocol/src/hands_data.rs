@@ -17,6 +17,7 @@ mod spec_refusal;
 mod state_key;
 
 pub use bind_refusal::BindRefusal;
+pub use brokkr_core::egress::{self, is_valid_secret_name as valid_name};
 pub use container::{
     is_harness_home_env, is_proxy_env, is_valid_harness_home_value, is_valid_proxy_value,
     ContainerProfile, ContainerProfileError, EnvAllowlist, HandsBoundary, HandsBoundaryError,
@@ -37,13 +38,3 @@ pub use state_key::{layout_of, StateKey, Unkeyed, RUN_STATE_ANCHORS};
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
 pub const SERVER_NAME: &str = "brokkr";
 pub const TOOL_NAME: &str = "workspace";
-
-/// The name grammar of a bound secret (decision 0012): `[A-Z][A-Z0-9_]*`.
-pub fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_uppercase() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}

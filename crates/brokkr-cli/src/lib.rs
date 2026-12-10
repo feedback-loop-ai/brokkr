@@ -100,7 +100,7 @@ enum Cmd {
     Compare(CompareArgs),
     Grouped(GroupedCmd),
     Conclude(ConcludeArgs),
-    Operator(OperatorArgs),
+    Operator(Box<OperatorArgs>),
     Queue {
         command: QueueCmd,
     },
@@ -279,9 +279,24 @@ fn finish(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> ExitCode {
 /// The one clock read that keeps the derivation pure: `brokkr-view` has
 /// no clock, so `now` arrives as a parameter.
 fn now_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .expect("the clock formats as RFC 3339")
+    format_rfc3339_fixed(time::OffsetDateTime::now_utc())
+}
+
+/// Format an `OffsetDateTime` in UTC RFC 3339 with fixed 9-digit fractional
+/// seconds (30 bytes) so trailing zero nanoseconds do not vary `String`
+/// heap length across consecutive reads.
+fn format_rfc3339_fixed(at: time::OffsetDateTime) -> String {
+    let utc = at.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second(),
+        utc.nanosecond(),
+    )
 }
 
 /// One `watch` frame: clear-and-home on a tty, an appended timestamped
@@ -606,19 +621,14 @@ pub(crate) fn safe_lines(text: &str) -> String {
 /// preserve that separator. It is not a user-facing command and never
 /// appears in `--help`.
 ///
-/// An old flat spelling is respelled before the parse and says its new
-/// one on stderr first (decision 0113 ruling 4). A shell's completion
-/// request is answered before either, and exits (decision 0119 ruling 2).
+/// A shell's completion request is answered before either, and exits
+/// (decision 0119 ruling 2).
 pub fn main() -> ExitCode {
     completion::answer_if_asked();
     if let Some(args) = dsh_sandbox_runner_args() {
         return dsh_sandbox_runner(args);
     }
-    let (argv, moved) = respelled(std::env::args_os());
-    if let Some(moved) = moved {
-        eprintln!("{moved}");
-    }
-    match Cli::try_parse_from(argv).map(run) {
+    match Cli::try_parse_from(std::env::args_os()).map(run) {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => report(&e),
         Err(usage) => Exit::of_parse(&usage).into(),
@@ -1250,7 +1260,7 @@ fn run_with(
         Cmd::Resume(args) => delivery::resume(workspace, args, &run_view::PRODUCTION),
         Cmd::Rerun(args) => delivery::rerun(workspace, args),
         Cmd::Conclude(args) => delivery::conclude(workspace, args),
-        Cmd::Operator(args) => delivery::operator(workspace, args),
+        Cmd::Operator(args) => delivery::operator(workspace, *args),
         Cmd::Queue { command } => queue::queue(workspace, command),
         Cmd::Inspect(args) => readouts::inspect(workspace, args, &mut std::io::stdout()),
         Cmd::Transcript(TranscriptArgs {

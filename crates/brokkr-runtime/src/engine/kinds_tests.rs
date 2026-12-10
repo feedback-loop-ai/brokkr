@@ -1,7 +1,7 @@
 //! Decision 0075 ruling 2's binding: a fixture harness no code names,
 //! `trellis`, declares its transcript and root session kinds in its
 //! adapter's `record_kinds`, seats a turn through the engine on a fake
-//! driver, and its seat records are appended under seat-record v8, verify,
+//! driver, and its seat records are appended under seat-record v9, verify,
 //! export, verify offline and render. A kind its own harness does not
 //! declare — another fixture's, `arbor`'s, loaded beside it, or a built-in
 //! driver's — is refused at append wherever the record names it, naming
@@ -272,8 +272,9 @@ fn seated_as(
     );
     let mut engine = Engine::start(store, bundle, "trellis", Some(repo)).unwrap();
     engine.drive().unwrap();
-    let events = engine.store.load(&engine.run_id).unwrap();
-    (engine.store, engine.run_id, events)
+    let run_id = engine.run_id.clone();
+    let events = engine.store.load(&run_id).unwrap();
+    (engine.into_store(), run_id, events)
 }
 
 fn seated(dir: &Path, visits: &[Visit]) -> (Store, String, Vec<EventEnvelope>) {
@@ -319,7 +320,7 @@ fn cells(events: &[EventEnvelope]) -> Vec<(String, Option<String>)> {
 fn a_harness_no_code_names_seats_records_verifies_exports_and_renders() {
     assert_eq!(
         SeatRecordVersion::of_engine(ENGINE_VERSION),
-        SeatRecordVersion::V8
+        SeatRecordVersion::V9
     );
     let dir = tempfile::tempdir().unwrap();
     let visits = once(checkpoint(TRAIL, THREAD, "t-1", "tr-1"), complete(TRAIL));
@@ -625,7 +626,7 @@ fn target_over(
 /// ruling R35).
 struct Journal {
     _dir: tempfile::TempDir,
-    store: Store,
+    store: super::EngineStore,
     cause: Option<String>,
     open: Option<String>,
 }
@@ -633,28 +634,34 @@ struct Journal {
 impl Journal {
     fn new() -> Journal {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        let mut store =
+            super::EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
+        let manifest = json!({"files": {}, "engine": ENGINE_VERSION});
         store
-            .create_run(
+            .create_run("run", "feature", "test", &manifest)
+            .unwrap();
+        let requested = json!({"effect_id": "effect", "seat": "work"});
+        store
+            .append_next(
                 "run",
-                "feature",
-                "test",
-                &json!({"files": {}, "engine": ENGINE_VERSION}),
+                EventType::RunStarted,
+                json!({"feature": "feature", "manifest": manifest}),
+                None,
+                None,
             )
             .unwrap();
-        for (kind, payload) in [
-            (
-                EventType::RunStarted,
-                json!({"feature": "feature", "manifest": {}}),
-            ),
-            (EventType::PhaseEntered, json!({"phase": "work"})),
-            (
-                EventType::EffectRequested,
-                json!({"effect_id": "effect", "seat": "work"}),
-            ),
-        ] {
-            store.append_next("run", kind, payload, None, None).unwrap();
-        }
+        store
+            .append_next(
+                "run",
+                EventType::PhaseEntered,
+                json!({"phase": "work"}),
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .append_next("run", EventType::EffectRequested, requested, None, None)
+            .unwrap();
         let (cause, open) = (None, None);
         Journal {
             _dir: dir,

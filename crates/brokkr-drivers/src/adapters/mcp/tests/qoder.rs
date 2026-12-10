@@ -53,7 +53,7 @@ fn qoder_is_a_serving_shape_whose_measured_assessment_is_admitted() {
     };
     let serving = crate::native_controls::Serving::default();
     assert_eq!(
-        crate::adapters::serving_command(ServingShape::Qoder, &serving, &composed),
+        crate::adapters::serving_command(ServingShape::Qoder, &serving, &composed, None),
         Err(crate::native_controls::RebuildRefusal::UnmodelledQoder)
     );
 }

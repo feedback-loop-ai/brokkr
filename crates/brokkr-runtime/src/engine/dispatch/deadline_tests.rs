@@ -753,11 +753,7 @@ fn slow_attempt(dir: &Path, seat: u64, floor: Option<u64>) -> Words {
     terminal(&engine, EventType::EffectIndeterminate, "reason")
 }
 
-/// A slow-driver attempt whose provisioning spends `spent` seconds of its
-/// budget (a stand-in, so the test need not broker a real plan), and the
-/// protocol's words for the driver's deadline.
-fn spent_attempt(dir: &Path, timeout: u64, spent: u64) -> Words {
-    let mut engine = attempt(dir, None, silent_driver(dir), timeout);
+fn execute_requested(engine: &mut Engine, provision: Box<super::Provision<'_>>) {
     // The start turn enters the phase; the next requests the effect. The
     // turn after that would execute it, so stop at the request.
     engine.drive_once().unwrap();
@@ -778,19 +774,92 @@ fn spent_attempt(dir: &Path, timeout: u64, spent: u64) -> Words {
             &effect_id,
             "work",
             Instant::now(),
-            Box::new(
-                |_: &mut Engine,
-                 _: [&str; 3],
-                 _: &mut Selection,
-                 (_, bound): (Instant, &mut Duration),
-                 _: crate::engine::broker::Observed| {
-                    *bound = bound.saturating_sub(Duration::from_secs(spent));
-                    Ok(true)
-                },
-            ),
+            provision,
         )
         .unwrap();
+}
+
+/// A slow-driver attempt whose provisioning spends some of its budget.
+fn spent_attempt(dir: &Path, timeout: u64, spent: u64) -> Words {
+    let mut engine = attempt(dir, None, silent_driver(dir), timeout);
+    execute_requested(
+        &mut engine,
+        Box::new(|_, _, _, (_, bound), _| {
+            *bound = bound.saturating_sub(Duration::from_secs(spent));
+            Ok(true)
+        }),
+    );
     terminal(&engine, EventType::EffectIndeterminate, "reason")
+}
+
+#[test]
+fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
+    use brokkr_core::approval::{ApprovalAction, ApprovalGateProblemCode, ApprovalScope, RiskTier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = attempt(dir.path(), None, failed_driver(dir.path()), PATIENT);
+    std::fs::write(engine.repo.join(".gitignore"), "/.forge/\n").unwrap();
+    crate::engine::tests::git_commit(&engine.repo, "approved");
+    let crate::engine::worktree::GitCandidate::Present { head: commit, tree } =
+        crate::engine::worktree::git_candidate(&engine.repo)
+    else {
+        panic!("expected committed git candidate");
+    };
+    engine.approvals.target = Some(crate::engine::approval::ApprovedTarget {
+        phase: "work".into(),
+        scope: ApprovalScope {
+            run_id: engine.run_id.clone(),
+            action: ApprovalAction::GateClearance,
+            risk_tier: RiskTier::High,
+            candidate_commit: commit.clone(),
+            candidate_tree: tree.clone(),
+            bundle_digest: engine.bundle.manifest_digest(),
+            policy_digest: "0".repeat(64),
+        },
+    });
+
+    execute_requested(
+        &mut engine,
+        Box::new(|engine, _, _, _, _| {
+            std::fs::write(engine.repo.join("approved.txt"), "edited during provision").unwrap();
+            Ok(true)
+        }),
+    );
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let problem = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .and_then(crate::engine::approval::handoff_problem_of);
+    let problem = problem.expect("provisioning drift must settle the attempt before launch");
+    assert_eq!(problem.code, ApprovalGateProblemCode::HandoffCandidateDrift);
+    assert_eq!(problem.verified_commit.as_deref(), Some(commit.as_str()));
+    assert_eq!(problem.verified_tree.as_deref(), Some(tree.as_str()));
+    assert!(!dir.path().join("failed-driver.sh.log").exists());
+
+    // Matching commit with mismatched tree OID also refuses before driver launch.
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut engine2 = attempt(dir2.path(), None, failed_driver(dir2.path()), PATIENT);
+    std::fs::write(engine2.repo.join(".gitignore"), "/.forge/\n").unwrap();
+    crate::engine::tests::git_commit(&engine2.repo, "approved-tree-mismatch");
+    let crate::engine::worktree::GitCandidate::Present { head: commit2, .. } =
+        crate::engine::worktree::git_candidate(&engine2.repo)
+    else {
+        panic!("expected committed git candidate");
+    };
+    engine2.approvals.target = Some(crate::engine::approval::ApprovedTarget {
+        phase: "work".into(),
+        scope: ApprovalScope {
+            run_id: engine2.run_id.clone(),
+            action: ApprovalAction::GateClearance,
+            risk_tier: RiskTier::High,
+            candidate_commit: commit2,
+            candidate_tree: "0".repeat(40),
+            bundle_digest: engine2.bundle.manifest_digest(),
+            policy_digest: "0".repeat(64),
+        },
+    });
+    execute_requested(&mut engine2, Box::new(|_, _, _, _, _| Ok(true)));
+    assert!(!dir2.path().join("failed-driver.sh.log").exists());
 }
 
 /// One normally failing attempt against the host path `host`, and the

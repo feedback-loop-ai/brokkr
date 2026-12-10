@@ -32,6 +32,91 @@ Changes merged since v0.18.0 that the next release's notes carry.
   restriction prerequisite is missing, such as the MCP isolation row on a
   supported `namespace` standing.
 
+- **Seat-record v9 cache-write tiers and bounded per-model `model_usage`
+  accounting** ([#1557](https://github.com/feedback-loop-ai/brokkr/issues/1557)):
+  Tagged `v0.17.0` and `v0.18.0` both wrote `seat-record/v8`. Under the
+  operator's `2026-12-06` ruling, engine-line dispatch selects
+  `contracts/seat-record.v9.schema.json` for `0.17` and later, with `0.16`
+  listed as the last whole line to write `v8` and its reader kept through
+  `0.19`. Integer-encoded `v8` records remain valid. Strict `u64` count
+  decoding on `0.17`+ refuses JSON float-encoded integer counts such as
+  `5.0` from custom `exec` scripts. Pre-`0.17` lines use non-strict
+  `v1`..`v8`. The new schema adds optional
+  `cache_write_5m_tokens` and `cache_write_1h_tokens` subsets of
+  `cache_write_tokens` (enforcing
+  `cache_write_5m_tokens + cache_write_1h_tokens <= cache_write_tokens` and
+  refusing orphan tiers) and bounded per-model `model_usage` (1..=16 valid
+  model entries with per-model tokens and `cost_usd`). The Claude stream
+  fold now records 5m/1h cache-write tiers, preserves multi-model subagent
+  `modelUsage`, diffs resumed `total_cost_usd` and `modelUsage` against
+  pre-launch `cost-state` once across queued results, and fails closed
+  (omitting unattributable cumulative `total_cost_usd` / `model_usage`
+  while keeping incremental `result.usage`) when a resumed launch has no
+  valid `cost-state` baseline or a regressed counter. `brokkr stats costs`,
+  `brokkr runs compare`, and SQLite `seat_summary` carry both
+  the cache-write tiers and the full per-model `model_usage` token and cost
+  breakdown when present; `brokkr-view` seat checkpoint rows render cache-write
+  tiers and append the model names (`models ...`) when `model_usage` records
+  more than one model (omitting the suffix for a single-model map); SQLite
+  `event_index` and `brokkr-view` usage totals carry the cache-write tier
+  fields.
+
+- **Boxed Codex resume (`boxed-workspace`) and `codex-cli 0.166.0` qualification**
+  (proposed decision 0056 addendum of 2026-12-08): `brokkr_protocol::adapter_data`
+  now defines `CodexRejoinStanding` and `CODEX_REJOIN_STANDINGS` binding
+  `("harness", "none")` and `("not applicable", "none")` to `work-site` and
+  `("namespace", "boxed")` to `boxed-workspace`. `adapters/codex.json` pins both
+  shapes to `codex-cli 0.166.0` with all four MCP/confinement axes measured on
+  Linux (`docs/evidence/adapters/codex-resume-0-166.md`, recording `0.174.0`
+  beside it) and `-c web_search="disabled"` measured on resume. Boxed Codex
+  rejoins require sealed serving inputs, sealed `namespace` boxed hands, the
+  `read-only` sandbox class, and verified engine-origin `Origin::Hands`
+  provenance for the three `mcp_servers.brokkr.*` `-c` pairs; `codex_resume_blocker`
+  stays unchanged for all non-hands tokens and `check_final` / `serving_command`
+  rebuilds the exact boxed `exec resume` command.
+
+- **Native `dsh 0.2.2-rc.5` `--json --session-id` session resume (`headless-boxed` and `headless-work`)**
+  (proposed decision 0056 addendum of 2026-12-08, `docs/evidence/adapters/dsh-resume-0-2-2.md`):
+  `brokkr driver dsh` now supports native `0.2.2-rc.5` headless session resume
+  via `DshStreamMode::NativeJson` (`--json`, `--session-id <id>`, and
+  `--approval-policy never`, preserving inherited `DSH_PERMISSION_MODE` per
+  decision 0054 ruling 2) bound to the typed standing table `DshRejoinStanding`
+  / `DSH_REJOIN_STANDINGS` and shared `plain_dsh_session_id` grammar in
+  `brokkr-protocol` (`HeadlessBoxedNamespace` -> `headless-boxed`,
+  `HeadlessWork` -> `headless-work`). Each visit stages a brand-new empty
+  engine-only `DSH_HOME` (cleaned up on drop for warm visits while retaining
+  Visit 1's transcript-owning home), validates the originating retained
+  `session.v4.jsonl` root under `ENGINE_HOMES` with symlink/TOCTOU `(dev, ino)`
+  protection, enforces `originating_boundary` (no cross-standing rejoin),
+  gates warm spawn on the pre-spawn census and continues post-confirmation
+  sibling-root censusing through exit, keeps 102-row `--dump-config` composition gating
+  (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled)
+  and post-run `startup_gate` active on cold and warm boxed launches, and
+  refuses seat-authored `--session-id`, `--permission-mode`,
+  `--approval-policy`, `--add-dir`, and `--json` before any provider work. The
+  legacy `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route remains intact
+  when `identity.wrapper_digest` is declared. `adapters/dsh.json` pins
+  `headless-boxed` (all four MCP confinement axes `measured`) and
+  `headless-work` (`store_read: unsupported`) to `0.2.2-rc.5` on Linux.
+  Both require an explicit `deepseek-official/deepseek-flash` pin on the
+  built-in route, and `headless-work` also admits `dashscope/qwen4-max` with
+  the byte-identical measured overlay. Non-Linux hosts and unlisted routes
+  decline cold with `resume_refusal: "restrictions-unavailable"`. An absent or
+  different model pin on an admitted route or an unverified overlay declines
+  with `unverified-harness`.
+
 ## Changed
 
 ## Fixed
+
+- **Prevent cumulative `turn.completed.usage` double-counting on `codex exec resume`**
+  (proposed decision 0056 addendum of 2026-12-08): `codex-cli 0.166.0` and
+  `0.174.0` emit session-cumulative `total_token_usage` in `turn.completed.usage`
+  during `codex exec resume --json`. `CodexDriver` now snapshots the unique
+  pre-resume rollout's last `token_count` `total_token_usage` via a bounded,
+  non-symlink-following walk under `CODEX_HOME/sessions`, subtracts the prior
+  baseline with strict `u64` `checked_sub` across every counter on each resumed
+  `turn.completed`, advances the baseline after each accepted turn, fails closed
+  (emitting no token counts) on missing, duplicate, symlinked, oversize,
+  malformed, or regressing data, and resets to `Cold` on a rejected rejoin's
+  cold replacement.

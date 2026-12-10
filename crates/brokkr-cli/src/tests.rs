@@ -397,11 +397,12 @@ fn run_in(workspace: &std::path::Path, cli: Cli) -> Result<ExitCode> {
 /// one word, one reason and one journal. The supersede-only arguments
 /// are absent, which is what any `retry` or `stop` invocation carries.
 fn operator(run: &str, command: &str, reason: &str, db: &std::path::Path) -> Cmd {
-    Cmd::Operator(operator_args(run, command, reason, db))
+    Cmd::Operator(Box::new(operator_args(run, command, reason, db)))
 }
 
 fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -> OperatorArgs {
     OperatorArgs {
+        store: None,
         member: crate::cli_args::MemberRetryArgs::default(),
         run: run.to_string(),
         command: command.to_string(),
@@ -413,6 +414,7 @@ fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -
         cause: (command == "stop").then(|| "operator-stopped".into()),
         by_ref: None,
         journal: at(db),
+        approval: Default::default(),
     }
 }
 
@@ -1043,6 +1045,7 @@ fn run_dispatch_refuses_io_and_json_then_accepts_a_verified_envelope() {
     let bundle_path = stage_hands_free_fast(dir.path(), "fast-hands-free", false);
     let dispatched = |bundle: &std::path::Path, dispatch| {
         Cmd::Run(RunArgs {
+            store: None,
             entry: Default::default(),
             launch: LaunchArgs {
                 delivery: DeliveryArgs {
@@ -3009,6 +3012,7 @@ fn resume_concludes_an_accepted_but_unconcluded_operator_stop_and_exits_three() 
         run_in(
             &workspace(),
             cli(Cmd::Resume(ResumeArgs {
+                store: None,
                 delivery: DeliveryArgs {
                     secrets_file: Some(dir.path().join("secrets.env")),
                     ..bundled(bundle_path.clone())
@@ -4012,6 +4016,7 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     let refusal = run_in(
         &root,
         cli(Cmd::Run(RunArgs {
+            store: None,
             entry: Default::default(),
             launch: LaunchArgs {
                 delivery: bundled(root.join("recipes/triage")),
@@ -4030,17 +4035,15 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
 
     let resume_db = dir.path().join("resume.db");
     running_store(&resume_db, "resume-missing-bundle");
-    assert!(run_in(
-        &root,
-        cli(Cmd::Resume(ResumeArgs {
-            delivery: bundled(dir.path().join("missing-bundle")),
-            run: "resume-missing-bundle".into(),
-            journal: at(&resume_db),
-            repo: None,
-            no_view: true,
-        })),
-    )
-    .is_err());
+    let resume = ResumeArgs {
+        store: None,
+        delivery: bundled(dir.path().join("missing-bundle")),
+        run: "resume-missing-bundle".into(),
+        journal: at(&resume_db),
+        repo: None,
+        no_view: true,
+    };
+    assert!(run_in(&root, cli(Cmd::Resume(resume))).is_err());
 }
 /// `brokkr runs seats` (decision 0046 ruling 3; design DD11): a thin verb
 /// over `inspect`'s own view, opening the journal by the same route and
@@ -4143,12 +4146,12 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     let db = dir.path().join("forge.db");
     held_and_shipped(&db);
     let cited = |findings: Vec<u64>, by_run: Option<&str>, by_seq: Option<u64>| {
-        Cmd::Operator(OperatorArgs {
+        Cmd::Operator(Box::new(OperatorArgs {
             findings,
             by_run: by_run.map(str::to_string),
             by_seq,
             ..operator_args("held", "supersede", "both residuals fixed and shipped", &db)
-        })
+        }))
     };
 
     // Ruling 2's refusals first, so the success below is proved to be
@@ -4178,7 +4181,8 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     // A realm the world does not name is refused before any journal is
     // opened: a citation nobody can follow back is not a citation.
     let mut elsewhere = cited(vec![6], Some("later"), Some(6));
-    if let Cmd::Operator(OperatorArgs { by_realm, .. }) = &mut elsewhere {
+    if let Cmd::Operator(args) = &mut elsewhere {
+        let OperatorArgs { by_realm, .. } = args.as_mut();
         *by_realm = Some("no-such-realm".into());
     }
     let refusal = run_in(unmapped(), cli(elsewhere)).unwrap_err().to_string();
@@ -4238,7 +4242,7 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
     assert_eq!(
         run_in(
             workspace.path(),
-            cli(Cmd::Operator(OperatorArgs {
+            cli(Cmd::Operator(Box::new(OperatorArgs {
                 findings: vec![6],
                 by_run: Some("later".into()),
                 by_seq: Some(6),
@@ -4248,7 +4252,7 @@ fn the_supersede_verb_records_one_annotation_and_refuses_the_rest() {
                     db: None,
                 },
                 ..operator_args("held", "supersede", "closed next door", &db)
-            })),
+            }))),
         )
         .unwrap(),
         ExitCode::SUCCESS,

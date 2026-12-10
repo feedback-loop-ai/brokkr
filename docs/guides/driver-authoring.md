@@ -233,11 +233,21 @@ What a driver has to do to participate:
   or expired session is not the attempt's fault: start cold, journal the
   refusal, and carry on.
 - **Journal this attempt's spend, not the session's.** A harness that
-  restores its session's running cost on a resume reports it inside
-  every result after it. Claude Code writes the session's cost to its
+  restores its session's running cost and per-model breakdown on a resume
+  reports both cumulatively inside every `result` after it. Claude Code
+  writes the session's cumulative `totalCostUSD` and `modelUsage` to its
   transcript as a `cost-state` record and restores the newest one on
-  `--resume`. The claude driver reads that record before it launches
-  and subtracts it, so the earlier attempt's cost is not counted twice.
+  `--resume`. The claude driver reads that record before it launches and
+  subtracts it once from the latest cumulative `result` (never summing
+  cumulative `modelUsage` across queued results). On a resumed launch, it
+  fails closed by omitting both `total_cost_usd` and `model_usage` when
+  the prior `cost-state` record is absent, ambiguous, corrupt, or lacks a
+  valid `totalCostUSD` (or when cumulative `total_cost_usd` regresses);
+  when `totalCostUSD` reconciles cleanly while `modelUsage` is malformed,
+  incomplete (such as an unlisted model when `hasUnknownModelCost` is not
+  absent/`false`), or regressed, only `model_usage` is omitted and the
+  independently verified `total_cost_usd` delta is retained. Incremental
+  `result.usage` tokens stay intact in both cases.
 
 What the ENGINE checks before it offers you anything (decision 0030
 ruling 4, generalised by proposed decision 0056 rulings 1 and 2). Every
@@ -543,9 +553,21 @@ derivation for free:
 | `cache_read_tokens` | A reported subset of `input_tokens` | No — shown beside it |
 | `reasoning_output_tokens` | A reported subset of `output_tokens` | No — shown beside it |
 | `cache_write_tokens` | Neither an input nor an output; its own axis | No — shown beside it |
+| `cache_write_5m_tokens` | The 5-minute ephemeral subset of `cache_write_tokens` | No — shown beside it |
+| `cache_write_1h_tokens` | The 1-hour ephemeral subset of `cache_write_tokens` | No — shown beside it |
+
+`cache_write_5m_tokens` and `cache_write_1h_tokens` are absent when zero,
+never appear without `cache_write_tokens`, and satisfy
+`cache_write_5m_tokens + cache_write_1h_tokens <= cache_write_tokens`
+(dropped fail-closed by the driver fold if a stream reports inconsistent
+tier sums). Finishing checkpoints and results may also carry bounded
+per-model `model_usage` (at most 16 `$defs/model` keys, each with
+optional positive token counts and non-negative finite `cost_usd`) when
+the harness reports secondary or subagent model spend beside the primary
+model.
 
 So `total_tokens` is exactly `input_tokens + output_tokens`, and the
-three subset/adjacent fields are displayed and never re-added. A surface
+subset/adjacent fields are displayed and never re-added. A surface
 that summed a subset a second time would inflate the figure the wager
 compares seats on, which is why the rule lives here rather than in each
 surface.

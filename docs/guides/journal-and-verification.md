@@ -510,3 +510,36 @@ verbs, `operator`, `stats` and the engine loop (Slice 2B of
 Migration is optional. The
 [command reference](../reference/cli.md#brokkr-journal-migrate) lists
 each command's flags.
+
+## Digest-bound, single-use operator approvals
+
+When a recipe declares an opt-in `"approvals"` gate on a working phase (such
+as `ship`), the engine checks the run's approval ledger before starting any
+seat attempt for that phase (proposed decision
+[0147](../decisions/0147-digest-bound-single-use-operator-approvals.md)).
+Each approval binds the exact `run_id`, `action`, `candidate_commit`,
+`candidate_tree`, `bundle_digest`, `policy_digest`, and `risk_tier`, counts
+distinct `approver_id`s toward `required_approvals`, expires at
+`now >= expires_at`, and is consumed exactly once in the append-only journal
+as an additive `operator/commanded` annotation (`command: "approval"`).
+
+If no valid quorum exists for the live clean candidate, the engine parks
+before running the phase and records the expected digests in `run/parked`.
+Record an approval (optionally asserting exact digests so a moved candidate
+is refused before writing) or reject/revoke one locally:
+
+```sh
+brokkr runs operator approve --run latest --reason "verified candidate approved" --commit 0123456789abcdef0123456789abcdef01234567
+brokkr runs operator reject --run latest --reason "needs another pass"
+brokkr runs inspect --run latest
+```
+
+Any change to the candidate commit, tree, bundle, or policy automatically
+invalidates earlier grants (`invalidated` in `brokkr runs inspect` and
+`RunView.approvals`). Every attempt of a gated phase consumes its approval
+quorum (including an attempt that fails before completing work), so retrying a
+gated phase requires a fresh approval; consuming an approval a second time
+fails closed. Local `--approver` / `$USER` identifiers provide audit
+attribution and unauthenticated local distinctness (case-folded ASCII with
+leading/trailing whitespace refused); cryptographic signer verification via an
+external verification layer (such as Handfest) is a follow-up layer.
