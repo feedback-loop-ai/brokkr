@@ -3,21 +3,32 @@ use serde_json::{json, Value};
 use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::drivers::SeatArgv;
+use crate::native_controls::{SealedAssessment, SealedBoundary, SealedServing, SERVING_INPUTS};
 
 const MODEL: &str = "alibaba-token-plan/qwen4-max";
 const EFFORT: &str = "high";
 
 fn plan(root: &Path, args: &[&str], session: Option<&str>) -> Result<Plan, LaunchError> {
+    let input = json!({"scratch_dir": root.join("scratch")});
+    plan_in(root, root.to_str().unwrap(), args, &input, session)
+}
+
+fn plan_in(
+    root: &Path,
+    workdir: &str,
+    args: &[&str],
+    input: &Value,
+    session: Option<&str>,
+) -> Result<Plan, LaunchError> {
     let extra: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
     let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
-    let input = json!({"scratch_dir": root.join("scratch")});
     Plan::build(
         &LaunchContext {
             bin: "opencode",
             seat: &seat,
             prompt: "Reply READY",
-            workdir: root.to_str().unwrap(),
-            input: &input,
+            workdir,
+            input,
             session,
             bindings: &[],
             idempotency_key: None,
@@ -207,8 +218,13 @@ fn pin_and_grants_only_admit_the_seat_controls() {
         plan(root, &[pin.as_slice(), &["--auto"]].concat(), None),
         Err(LaunchError::Options(words)) if words == "--auto"
     ));
+    assert!(matches!(
+        plan(root, &[pin.as_slice(), &["--auto", "cargo *"]].concat(), None),
+        Err(LaunchError::Options(words)) if words == "--auto cargo *"
+    ));
     for glob in [
         "*",
+        "cargo  test *",
         "cargo *; touch *",
         "cargo * && touch *",
         "cargo $(touch) *",
@@ -228,4 +244,101 @@ fn product_catalog_equals_the_controller_pin() {
             "../../../../../../docs/evidence/adapters/opencode-cli-1-19/catalog-pin.json"
         )
     );
+}
+
+#[test]
+fn opencode_defaults_to_the_current_workdir_and_stages_without_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = plan_in(
+        dir.path(),
+        "",
+        &["-m", MODEL, "--variant", EFFORT],
+        &json!({}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(launch.directory, std::env::current_dir().unwrap());
+    assert_eq!(
+        Path::new(&launch.env["HOME"]).parent(),
+        Some(std::env::temp_dir().as_path())
+    );
+}
+
+#[test]
+fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let managed = root.join("managed");
+    fs::write(&managed, "").unwrap();
+    assert!(matches!(
+        plan(root, &args, None),
+        Err(LaunchError::ConfigCheck(file, error))
+            if file == managed.join("opencode.json") && error.kind() == std::io::ErrorKind::NotADirectory
+    ));
+    fs::remove_file(managed).unwrap();
+    fs::write(root.join("scratch"), "").unwrap();
+    assert!(matches!(
+        plan(root, &args, None),
+        Err(LaunchError::Stage(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+}
+
+#[test]
+fn opencode_composition_keeps_the_verified_argv() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let authored = ["-m", MODEL, "--variant", EFFORT];
+    let fragment = [GRANTS_FLAG, "cargo *"];
+    let args = [authored.as_slice(), fragment.as_slice()].concat();
+    let raw = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let mut input = json!({
+        "native_controls": {
+            "inventory": "known", "provider": "opencode", "harness": "opencode",
+            "on": [], "off": ["web-fetch", "web-search"], "guards": [], "argv": []
+        },
+        "launch_arguments": {"authored": authored, "managed": fragment},
+        "scratch_dir": root.join("scratch")
+    });
+    let composed = adapters::composed_launch("opencode", &raw, &input).unwrap();
+    assert_eq!(composed.extra, raw);
+    assert_eq!(composed.managed, Vec::<String>::new());
+    let launch = plan_in(root, root.to_str().unwrap(), &args, &input, None).unwrap();
+    assert_eq!(
+        config(&launch)["permission"]["bash"],
+        json!({"*":"deny","cargo *":"allow"})
+    );
+
+    input["native_controls"]["argv"] = json!(["--auto"]);
+    assert!(matches!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None),
+        Err(LaunchError::Options(words)) if words == format!("-m {MODEL} --variant {EFFORT} {GRANTS_FLAG} cargo * --auto")
+    ));
+}
+
+#[test]
+fn opencode_admits_only_a_sealed_empty_server_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    let input = json!({SERVING_INPUTS: sealed.value()});
+    assert_eq!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None)
+            .unwrap()
+            .argv[1],
+        "run"
+    );
+
+    sealed.spec = Some(crate::hands::HandsSpec::default());
+    sealed.dialect.stands = Some(SealedBoundary::Namespace);
+    sealed.isolation.servers = SealedServers::Hands;
+    let input = json!({SERVING_INPUTS: sealed.value()});
+    assert!(matches!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None),
+        Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
+            provider: "opencode"
+        }))
+    ));
 }

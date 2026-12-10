@@ -1735,7 +1735,7 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
 }
 
 #[test]
-fn all_seven_drivers_cover_driver_dispatch_methods_exhaustively() {
+fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
     let cases = [
         (
             AdapterKind::Claude,
@@ -1787,6 +1787,15 @@ fn all_seven_drivers_cover_driver_dispatch_methods_exhaustively() {
             Override::QoderBin,
             "qoder-cli",
             "qoder",
+            false,
+            false,
+            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+        ),
+        (
+            AdapterKind::Opencode,
+            Override::OpencodeBin,
+            "opencode-cli",
+            "opencode",
             false,
             false,
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
