@@ -37,7 +37,7 @@ flowchart TB
     cli --> runtime & view & bridge & core & store & store-pg & protocol & hands & drivers
     runtime --> core & store & protocol & hands
     view --> core
-    bridge --> core & store & runtime
+    bridge --> core & store & runtime & protocol
     store --> core
     store-pg --> core & store
     protocol --> core
