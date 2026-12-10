@@ -49,10 +49,12 @@ fn ensure_patch_dir<'a>(
 /// so the anchor itself is opened following links. Every component inside
 /// `repo_root` (including `.brokkr/state/gate-reads` in Folder layout) and
 /// `run_local`/`gate-reads` itself is seat-writable and is walked with
-/// `O_NOFOLLOW` (#1088, decision 0145 ruling 8). Whether `parent` lies inside
-/// the repository is decided by directory identity, never by spelling: the
-/// operator's `--repo` text and the canonical state root may name the same
-/// directory differently (`sub/..`, `/tmp` against `/private/tmp`).
+/// `O_NOFOLLOW` (#1088, decision 0145 ruling 3 and its amendment of 0109
+/// ruling 8). Whether `parent` lies inside the repository is decided by
+/// directory identity, never by spelling: the operator's `--repo` text and the
+/// canonical state root may name the same directory differently (`sub/..`,
+/// `/tmp` against `/private/tmp`). Only `run_local`'s parent and its ancestors
+/// are identified, so `run_local` itself is never resolved through a link.
 fn open_anchor<'p>(
     repo_root: &Path,
     parent: &'p Path,
@@ -64,16 +66,16 @@ fn open_anchor<'p>(
         OFlags::empty(),
     )?;
     let repo_id = in_dir(repo_root, fstat(&repo))?;
-    if let Some(spelling) = repo_spelling_in(parent, &repo_id) {
+    let run_local = parent
+        .parent()
+        .expect("patch_summary_path always has run_local");
+    let root = run_local.parent().expect("run_local has a parent");
+    if let Some(spelling) = repo_spelling_in(root, &repo_id) {
         let tail = parent
             .strip_prefix(spelling)
             .expect("an ancestor prefixes parent");
         return Ok((repo, spelling.to_path_buf(), tail));
     }
-    let run_local = parent
-        .parent()
-        .expect("patch_summary_path always has run_local");
-    let root = run_local.parent().expect("run_local has a parent");
     let anchor = open_dir(CWD, from_cwd(root).as_os_str(), root, OFlags::empty())?;
     let tail = parent
         .strip_prefix(root)
@@ -81,12 +83,12 @@ fn open_anchor<'p>(
     Ok((anchor, root.to_path_buf(), tail))
 }
 
-/// The shortest proper ancestor of `parent` naming the directory `repo`
+/// The shortest of `root` and its ancestors naming the directory `repo`
 /// identifies. Shortest first, so the match is found among host-owned
 /// ancestors before any seat-writable component below the repository is
-/// resolved.
-fn repo_spelling_in<'p>(parent: &'p Path, repo: &Stat) -> Option<&'p Path> {
-    let mut ancestors: Vec<&Path> = parent.ancestors().skip(1).collect();
+/// resolved; `run_local` lies below `root` and is never resolved here.
+fn repo_spelling_in<'p>(root: &'p Path, repo: &Stat) -> Option<&'p Path> {
+    let mut ancestors: Vec<&Path> = root.ancestors().collect();
     ancestors.reverse();
     ancestors.into_iter().find(|ancestor| {
         stat(from_cwd(ancestor))

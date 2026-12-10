@@ -92,6 +92,36 @@ fn a_repo_root_spelled_another_way_still_walks_the_worktree_without_links() {
 }
 
 #[test]
+fn a_link_back_to_the_repository_is_refused_not_taken_as_the_repository() {
+    let temp = canonical_tempdir();
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+
+    // An external `run_local` linked to the repository is refused, never
+    // identified as the repository the walk may start from.
+    let runs = temp.path().join("runs");
+    fs::create_dir(&runs).unwrap();
+    let run_local = runs.join("run-local");
+    symlink(&repo, &run_local).unwrap();
+    assert!(refused_as_a_link(write(
+        &repo,
+        &patch_summary_path(&run_local, "effect"),
+        "patch contents",
+    )));
+
+    // A Folder-layout `.brokkr` linked back to the repository: the shortest
+    // spelling is matched first, so the walk starts at the repository and
+    // refuses the link instead of starting at it.
+    symlink(&repo, repo.join(".brokkr")).unwrap();
+    assert!(refused_as_a_link(write(
+        &repo,
+        &patch_summary_path(&repo.join(".brokkr/state"), "effect"),
+        "patch contents",
+    )));
+    assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
+}
+
+#[test]
 fn refuses_existing_patch_fifo_without_waiting_for_a_writer() {
     let temp = canonical_tempdir();
     let path = patch_summary_path(temp.path(), "effect");
