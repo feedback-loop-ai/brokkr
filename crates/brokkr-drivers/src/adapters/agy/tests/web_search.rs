@@ -713,19 +713,39 @@ fn assert_refused_ending_work_boundary(
     );
 }
 
+const WORK_BOUNDARY_CHILD: &str = "BROKKR_TEST_AGY_WORK_BOUNDARY_CHILD";
+
+fn run_refused_ending_work_boundary_cases(refused_endings: &[(&str, &str, &str, i32, String)]) {
+    const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let (init, answer_step, ran_tool, denied_tool) = work_boundary_lines(CID);
+    for (label, end_row, stderr, code, want_refusal) in refused_endings {
+        let build = |step: &str| match end_row.is_empty() {
+            true => format!("{init}\n{step}\n"),
+            false => format!("{init}\n{step}\n{end_row}\n"),
+        };
+        let (answered_stream, tool_stream, denied_stream) =
+            (build(answer_step), build(&ran_tool), build(&denied_tool));
+        assert_refused_ending_work_boundary(
+            CID,
+            label,
+            (&answered_stream, &tool_stream, &denied_stream),
+            (stderr, *code, want_refusal),
+        );
+    }
+}
+
 /// F3 through the driver: a tool call that ran before the first answer counts
 /// as work begun, matching an answered turn across `concluded()`,
-/// `lost::refusal_to_start`, keep-for-rejoin publication, and `run_seat` for
-/// every refused ending the driver knows (print timeout and signed-out). A
-/// denied tool step emits no row and keeps the before-the-start outcome.
+/// `lost::refusal_to_start`, keep-for-rejoin publication, and `run_seat` —
+/// including the rendered late-refusal reason words printed at the shared
+/// adapter boundary (`lost::invocation_failed`) — for every refused ending the
+/// driver knows (print timeout and signed-out). A denied tool step emits no row
+/// and keeps the before-the-start outcome.
 #[test]
 fn tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool_stays_before_start(
 ) {
-    const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
-    let (init, answer_step, ran_tool, denied_tool) = work_boundary_lines(CID);
     let timeout_result = r#"{"event":"result","result":{"status":"ERROR","response":""}}"#;
     let signed_out_result = r#"{"event":"result","result":{"status":"ERROR","response":"","error":"authentication failed or timed out"}}"#;
-
     let refused_endings = [
         (
             "print-timeout",
@@ -750,20 +770,53 @@ fn tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool
         ),
     ];
 
-    for (label, end_row, stderr, code, want_refusal) in refused_endings {
-        let build = |step: &str| match end_row.is_empty() {
-            true => format!("{init}\n{step}\n"),
-            false => format!("{init}\n{step}\n{end_row}\n"),
-        };
-        let (answered_stream, tool_stream, denied_stream) =
-            (build(answer_step), build(&ran_tool), build(&denied_tool));
-        assert_refused_ending_work_boundary(
-            CID,
-            label,
-            (&answered_stream, &tool_stream, &denied_stream),
-            (stderr, code, &want_refusal),
-        );
+    if std::env::var_os(WORK_BOUNDARY_CHILD).is_some() {
+        run_refused_ending_work_boundary_cases(&refused_endings);
+        return;
     }
+
+    let test_name = concat!(
+        module_path!(),
+        "::tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool_stays_before_start"
+    )
+    .strip_prefix("brokkr_drivers::")
+    .unwrap();
+    let child = {
+        let _env = crate::env_guard::EnvGuard::lock();
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .env(WORK_BOUNDARY_CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");
+
+    // Each refused ending runs `run_seat` for answered, tool-before-answer,
+    // then denied-only; answered and tool-before-answer must each print the
+    // exact rendered late-refusal reason through `lost::invocation_failed`,
+    // while denied-only emits a before-start `Body::Result::Failed`.
+    const LOST_SUFFIX: &str = "; the command was spawned, so no result is sent";
+    let expected_lost: Vec<String> = refused_endings
+        .iter()
+        .flat_map(|(_, _, _, _, want_refusal)| {
+            let line = format!("{want_refusal}{LOST_SUFFIX}");
+            [line.clone(), line]
+        })
+        .collect();
+    let actual_lost: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.ends_with(LOST_SUFFIX))
+        .collect();
+    assert_eq!(actual_lost, expected_lost, "stderr:\n{stderr}");
 }
 
 /// F3 through `observed_outcome()`: a tool call that emitted a `seat-turn` row
