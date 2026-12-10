@@ -370,6 +370,25 @@ pub(crate) struct Prepared {
     workdir: String,
 }
 
+impl Prepared {
+    /// The resolved working directory the agy child and its `--version` probe
+    /// run in.
+    pub(crate) fn workdir(&self) -> &str {
+        &self.workdir
+    }
+
+    /// The engine-owned environment (`HOME`, `PWD`, `AGY_CLI_DISABLE_AUTO_UPDATE`)
+    /// passed to both the agy `--version` probe and the session child
+    /// (decision 0071 ruling 5).
+    pub(crate) fn owned_env(&self) -> [(&str, &str); 3] {
+        [
+            (HOME, self.home.path()),
+            (PWD, self.workdir.as_str()),
+            (AUTO_UPDATE, NO_UPDATE),
+        ]
+    }
+}
+
 fn prepared(
     bin: &str,
     extra: &[String],
@@ -442,6 +461,13 @@ fn prepared_with(
     })
 }
 
+/// Refuse a configured workspace before any harness child (including
+/// `--version`) spawns (#1240 H2).
+pub(crate) fn check_workspace_unconfigured(prepared: &Prepared) -> Result<(), Ended> {
+    home::unconfigured(&prepared.workdir)?;
+    Ok(())
+}
+
 pub(crate) fn invoke_prepared(
     prepared: &Prepared,
     mode: StartMode<'_>,
@@ -473,11 +499,7 @@ fn invoke_with(
     emit: &mut impl FnMut(&Emitted),
     on_restore: &mut dyn FnMut(rejoin::CopyPoint<'_>),
 ) -> Result<Invocation, Ended> {
-    let owned = [
-        (HOME, prepared.home.path()),
-        (PWD, prepared.workdir.as_str()),
-        (AUTO_UPDATE, NO_UPDATE),
-    ];
+    let owned = prepared.owned_env();
     let line = stdin_line(prompt);
     home::unconfigured(&prepared.workdir)?;
     let planned = restore::plan_launch_with(prepared, mode, input, &owned, bindings, on_restore);

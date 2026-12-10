@@ -33,8 +33,11 @@ use crate::native_controls::{
 use super::{
     dsh_rejoin_standing, dsh_session_file_v4, owned_dsh_root_engine_with, qualify_launch,
     read_sequence, stream_transcript_name, DshStoreError, OwnedDshTargetError, QualifyContext,
-    MEASURED_DASHSCOPE,
+    VersionProbeTarget, MEASURED_DASHSCOPE,
 };
+
+#[cfg(target_os = "linux")]
+mod version_guard_tests;
 
 fn make_dir_0700(path: &Path) {
     std::fs::DirBuilder::new()
@@ -200,6 +203,7 @@ fn sealed_serving(stands: Option<SealedBoundary>, resume_measured: bool) -> Valu
             replacement: SealedAssessment::Measured,
             resume: [(standing.shape().into(), assessment)].into(),
             fence: SealedFence::Lifted,
+            measured_versions: Vec::new(),
         },
     }
     .value()
@@ -535,7 +539,8 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
     let input = warm_input(dir.path(), WORK, dir.path());
 
     let op_ctx = QualifyContext {
-        bin: shim_ok.to_str().unwrap(),
+        version: &VersionProbeTarget::in_workdir(shim_ok.to_str().unwrap(), ""),
+        bindings: &[],
         home: dir.path(),
         session: Some("session-1"),
         input: &input,
@@ -566,7 +571,7 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
     );
 
     let drift_ctx = QualifyContext {
-        bin: shim_drift.to_str().unwrap(),
+        version: &VersionProbeTarget::in_workdir(shim_drift.to_str().unwrap(), ""),
         ..ok_ctx
     };
     let drift = qualify_launch(&drift_ctx, Some(WORK), &gate, |_| panic!("no composite"));
@@ -579,7 +584,7 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
     for (ctx, standing) in [
         (
             QualifyContext {
-                bin: missing.to_str().unwrap(),
+                version: &VersionProbeTarget::in_workdir(missing.to_str().unwrap(), ""),
                 ..ok_ctx
             },
             Some(WORK),
@@ -1936,7 +1941,8 @@ fn qualify_native_case(
         applies_to: "0.2.2-rc.5".into(),
     };
     let ctx = QualifyContext {
-        bin: shim.to_str().unwrap(),
+        version: &VersionProbeTarget::in_workdir(shim.to_str().unwrap(), ""),
+        bindings: &[],
         home: shim.parent().unwrap(),
         session: Some(SESSION),
         input,

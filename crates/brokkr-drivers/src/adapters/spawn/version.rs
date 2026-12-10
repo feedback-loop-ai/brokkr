@@ -1,0 +1,298 @@
+//! Bounded, per-launch cached `--version` probe for harness drivers (#1240;
+//! proposed decision 0149).
+//!
+//! Every launch-time `--version` probe goes through [`observed_version_in`] so:
+//! - it uses the exact same command builder, resolved executable, working
+//!   directory, staged environment, bound secrets, and credential removals as
+//!   the session process;
+//! - it enforces the active CPU budget and Linux CPU affinity mask fail-closed
+//!   through [`run_with_cpu_budget`];
+//! - it enforces a wall-clock deadline ([`VERSION_PROBE_DEADLINE`]) and stdout
+//!   output cap ([`VERSION_PROBE_OUTPUT_CAP`]), closing stdout and killing and
+//!   reaping the probe child via [`crate::adapters::stop_harness`] on any breach
+//!   so a hung or runaway `--version` never hangs a launch;
+//! - within one [`VersionCacheGuard`] scope, repeated probes for the same
+//!   launch context reuse the single observed answer without spawning twice.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read};
+use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use super::cpu::{budget_with_affinity, run_with_cpu_budget};
+use super::{harness_command_in, set_nonblocking, Spawned};
+use crate::adapters::lost;
+use crate::hands::cpu::{CpuBudget, CpuBudgetError};
+use crate::secret;
+
+/// Wall-clock bound for a launch-time `--version` probe (#1240 M2). Matches
+/// `brokkr doctor`'s `VERSION_BOUND`; a probe still running past this bound is
+/// killed, reaped, and treated as an unreadable version answer.
+pub(crate) const VERSION_PROBE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Maximum stdout bytes kept from a launch-time `--version` probe (#1240 M2).
+/// A probe writing past this cap is killed, reaped, and treated as unreadable.
+pub(crate) const VERSION_PROBE_OUTPUT_CAP: usize = 8192;
+
+/// Poll slice while waiting for non-blocking `--version` stdout readiness.
+const PROBE_POLL_SLICE: Duration = Duration::from_millis(50);
+
+/// Poll interval while waiting for a closed-stdout probe child to exit.
+const PROBE_EXIT_POLL: Duration = Duration::from_millis(5);
+
+/// Wall-clock deadline and stdout byte cap for one bounded `--version` probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VersionProbeLimits {
+    pub(crate) deadline: Duration,
+    pub(crate) output_cap: usize,
+}
+
+impl VersionProbeLimits {
+    pub(crate) const DEFAULT: Self = Self {
+        deadline: VERSION_PROBE_DEADLINE,
+        output_cap: VERSION_PROBE_OUTPUT_CAP,
+    };
+}
+
+/// Complete launch-context inputs for one bounded `--version` probe (decision
+/// 0071 ruling 10).
+pub(crate) struct VersionProbeCommand<'a> {
+    pub(crate) command: &'a [String],
+    pub(crate) workdir: &'a str,
+    pub(crate) env: &'a [(&'a str, &'a str)],
+    pub(crate) bindings: &'a [secret::BoundSecret],
+}
+
+/// Resolve a relative program path containing `/` against an absolute
+/// `workdir` so Linux and macOS resolve relative overrides identically against
+/// the seat's working directory rather than the driver's cwd (#1240 H1).
+/// Working directory for planning-time `--version` probes (`qualify`,
+/// `dsh_launch_with_gate`). Real launches always
+/// pass an existing seat working directory and use it verbatim; pure planning
+/// tests that supply a synthetic nonexistent workdir (e.g. `"/w"`) alongside
+/// an absolute fixture binary fall back to `""` (`"."`), never for a relative
+/// or `PATH`-looked-up executable (#1240 H1).
+pub(crate) fn planning_probe_workdir<'a>(bin: &str, workdir: &'a str) -> &'a str {
+    if !workdir.is_empty() && !Path::new(workdir).is_dir() && Path::new(bin).is_absolute() {
+        ""
+    } else {
+        workdir
+    }
+}
+
+pub(crate) fn resolve_program<'a>(program: &'a str, workdir: &str) -> Cow<'a, Path> {
+    let path = Path::new(program);
+    let base = Path::new(workdir);
+    if base.is_absolute() && path.is_relative() && program.contains('/') {
+        return Cow::Owned(base.join(path));
+    }
+    Cow::Borrowed(path)
+}
+
+type VersionCacheKey = (Vec<String>, String, Vec<(String, String)>, Vec<String>);
+type VersionCache = BTreeMap<VersionCacheKey, Option<String>>;
+
+thread_local! {
+    /// Per-launch cache for [`observed_version_in`] (#1240). Active only while
+    /// a [`VersionCacheGuard`] is held on this thread, so a launch that probes
+    /// its harness binary both for a driver-specific check (resume
+    /// qualification, `dsh` hands selection, `agy` root/rejoin) and for the
+    /// shared major-version guard runs `--version` once, never twice.
+    static VERSION_CACHE: RefCell<Option<VersionCache>> = const { RefCell::new(None) };
+}
+
+/// Scoped per-launch cache guard for [`observed_version_in`] (#1240). Restores
+/// the prior thread-local slot on drop (including unwind).
+pub(crate) struct VersionCacheGuard {
+    prior: Option<VersionCache>,
+}
+
+impl VersionCacheGuard {
+    pub(crate) fn enter() -> Self {
+        let prior = VERSION_CACHE.with(|slot| slot.borrow_mut().replace(BTreeMap::new()));
+        Self { prior }
+    }
+}
+
+impl Drop for VersionCacheGuard {
+    fn drop(&mut self) {
+        VERSION_CACHE.with(|slot| *slot.borrow_mut() = self.prior.take());
+    }
+}
+
+/// Ask a harness binary for its version through the exact session command
+/// builder, CPU-budget/affinity door, wall-clock deadline, output cap, and
+/// per-launch cache (#1240; proposed decision 0149).
+pub(crate) fn observed_version_in(
+    command: &[String],
+    workdir: &str,
+    env: &[(&str, &str)],
+    bindings: &[secret::BoundSecret],
+) -> Option<String> {
+    let key: VersionCacheKey = (
+        command.to_vec(),
+        workdir.to_string(),
+        env.iter()
+            .map(|&(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        bindings.iter().map(|b| b.name().to_string()).collect(),
+    );
+    let cached = VERSION_CACHE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|map| map.get(&key).cloned())
+    });
+    if let Some(answer) = cached {
+        return answer;
+    }
+    let answer = observed_version_with(
+        VersionProbeCommand {
+            command,
+            workdir,
+            env,
+            bindings,
+        },
+        VersionProbeLimits::DEFAULT,
+        CpuBudget::detect,
+        budget_with_affinity,
+    );
+    VERSION_CACHE.with(|slot| {
+        if let Some(map) = slot.borrow_mut().as_mut() {
+            map.insert(key, answer.clone());
+        }
+    });
+    answer
+}
+
+#[cfg(test)]
+pub(crate) fn observed_version_bounded(
+    target: VersionProbeCommand<'_>,
+    limits: VersionProbeLimits,
+) -> Option<String> {
+    observed_version_with(target, limits, CpuBudget::detect, budget_with_affinity)
+}
+
+/// Closure seam for [`observed_version_in`] accepting explicit probe limits,
+/// CPU-budget detection, and affinity hooks so fail-closed and bound tests
+/// need not mutate process-global `BROKKR_MAX_CPUS` or wait 5 seconds.
+pub(crate) fn observed_version_with(
+    target: VersionProbeCommand<'_>,
+    limits: VersionProbeLimits,
+    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
+    with_affinity: impl FnOnce(
+        &CpuBudget,
+        &mut dyn FnMut() -> std::io::Result<Spawned>,
+    ) -> Result<std::io::Result<Spawned>, CpuBudgetError>,
+) -> Option<String> {
+    lost::observing(|| {
+        let mut builder =
+            harness_command_in(target.command, target.workdir, target.env, target.bindings).ok()?;
+        // Stay in the caller's process group, matching `spawn_harness` and
+        // `budgeted_output`: an engine-side `process::attempts` tracker treats
+        // any direct child outside the engine's process group as an adopted
+        // orphan/stray and reaps its zombie out from under `child.try_wait()`.
+        // On breach, `collect_bounded_version` drops stdout and kills and reaps
+        // the direct child via `stop_harness` without waiting for descendants
+        // (which, in a real driver, remain inside the driver's own tree).
+        builder
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = run_with_cpu_budget(
+            builder,
+            detect,
+            with_affinity,
+            crate::process::spawned::spawn,
+        )
+        .ok()?;
+        collect_bounded_version(&mut child, limits)
+    })
+}
+
+fn collect_bounded_version(child: &mut Spawned, limits: VersionProbeLimits) -> Option<String> {
+    let mut stdout = child.stdout.take().expect("piped");
+    set_nonblocking(stdout.as_fd());
+    let deadline = Instant::now() + limits.deadline;
+    let fd = stdout.as_raw_fd();
+    let wait_readable = |slice: Duration| {
+        let ms = slice.as_millis().min(50) as i32;
+        poll_stdout_readable(fd, ms)
+    };
+    let bytes = read_bounded_stdout_with(&mut stdout, wait_readable, deadline, limits.output_cap);
+    drop(stdout);
+    let Some(bytes) = bytes else {
+        let _ = crate::adapters::stop_harness(child);
+        return None;
+    };
+    let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
+        let _ = crate::adapters::stop_harness(child);
+        return None;
+    };
+    if !status.success() {
+        return None;
+    }
+    crate::adapters::parse_observed_version(&bytes)
+}
+
+fn poll_stdout_readable(fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid single-element pollfd for the duration of `poll`.
+    unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 }
+}
+
+pub(super) fn read_bounded_stdout_with(
+    reader: &mut impl Read,
+    mut wait_readable: impl FnMut(Duration) -> bool,
+    deadline: Instant,
+    output_cap: usize,
+) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Some(buf),
+            Ok(n) => {
+                if buf.len() + n > output_cap {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                let _ = wait_readable(remaining.min(PROBE_POLL_SLICE));
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+pub(super) fn wait_bounded_exit_with(
+    mut try_wait: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
+    deadline: Instant,
+) -> Option<ExitStatus> {
+    loop {
+        match try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                std::thread::sleep(remaining.min(PROBE_EXIT_POLL));
+            }
+            Err(_) => return None,
+        }
+    }
+}
