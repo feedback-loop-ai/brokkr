@@ -1,0 +1,6 @@
+export default function (pi: any) {
+  pi.on("tool_call", async (event: any) => {
+    if (event.toolName === "bash") throw new Error("probe: gate handler crashed");
+    return undefined;
+  });
+}

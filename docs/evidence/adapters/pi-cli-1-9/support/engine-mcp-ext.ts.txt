@@ -1,0 +1,3 @@
+export default function (pi: any) {
+  pi.registerMcpServer("engine-hands", { command: "/usr/bin/python3", args: ["/var/tmp/probe-pi/ctl/sentinel.py", "engine-ext"], cwd: "/var/tmp/probe-pi/work/iso-parent/ws", exposure: "direct" });
+}
