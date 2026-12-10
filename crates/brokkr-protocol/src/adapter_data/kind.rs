@@ -15,6 +15,8 @@ pub enum AdapterKind {
     /// it (#1227 slices 3 and 4, #1492, rules R5 and R6).
     Agy,
     Exec,
+    /// A provisional, unboxed harness with no gate or resume surface (#1649).
+    Pi,
 }
 
 impl AdapterKind {
@@ -35,6 +37,7 @@ impl AdapterKind {
         Self::Qoder,
         Self::Agy,
         Self::Exec,
+        Self::Pi,
     ];
 
     /// The word `brokkr driver <word>` names this kind by.

@@ -166,7 +166,7 @@ pub(crate) struct CapturedStderr {
 
 impl CapturedStderr {
     /// The raw bytes the reader kept, before masking or redaction.
-    pub(super) fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 

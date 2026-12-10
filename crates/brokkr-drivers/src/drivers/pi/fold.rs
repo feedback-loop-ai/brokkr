@@ -1,0 +1,417 @@
+//! Typed projections of pi's JSONL turn. Only completed assistant messages
+//! contribute identity, answer text and usage. Delta and summary rows repeat
+//! these data, so they are read through without contributing them.
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::adapters::escapes::plain_evidence;
+use crate::adapters::refusal::bounded_wire_line;
+use crate::adapters::stderr::StderrEnd;
+use crate::adapters::step::{Emitted, Step};
+use crate::adapters::stream_turn::{Line, Observed, Turn, STOPPED_AT_REFUSAL};
+use crate::adapters::{Invocation, LaunchTerminal};
+use crate::drivers::DriverError;
+use crate::secret::{self, BoundSecret};
+use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event {
+    Session,
+    MessageEnd {
+        message: Message,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolExecutionStart {
+        tool_call_id: String,
+        tool_name: String,
+        args: ToolArgs,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolExecutionEnd {
+        tool_call_id: String,
+        tool_name: String,
+        is_error: bool,
+    },
+    AgentSettled {
+        aborted: bool,
+    },
+    #[serde(other)]
+    Informational,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "role", rename_all = "camelCase")]
+enum Message {
+    Assistant(Box<Assistant>),
+    System,
+    User,
+    ToolResult,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Assistant {
+    provider: String,
+    model: String,
+    response_model: Option<String>,
+    thinking_level: String,
+    stop_reason: StopReason,
+    error_message: Option<String>,
+    usage: Usage,
+    content: Vec<Block>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StopReason {
+    Stop,
+    ToolUse,
+    Error,
+    Aborted,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Block {
+    Text {
+        text: String,
+    },
+    Thinking,
+    ToolCall,
+    #[serde(other)]
+    Informational,
+}
+
+#[derive(Deserialize)]
+struct ToolArgs {
+    path: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    #[serde(default)]
+    reasoning: u64,
+}
+
+impl Usage {
+    fn add(&mut self, other: Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+enum Refusal {
+    #[error("api_error: pi refused the turn: {0}")]
+    Provider(String),
+    #[error("aborted: pi aborted the turn")]
+    Aborted,
+    #[error("model_substituted: the seat pinned '{pin}' and pi served '{served}'")]
+    Model { pin: String, served: String },
+    #[error("effort_substituted: the seat requested '{asked}' and pi served '{served}'")]
+    Effort { asked: String, served: String },
+    #[error("effort_refused: pi reported Invalid thinking level")]
+    InvalidThinking,
+    #[error("not_logged_in: pi found no API key; set {0}")]
+    SignedOut(&'static str),
+    #[error("launch_refused: pi reported Unknown option")]
+    UnknownOption,
+    #[error("launch_refused: pi exited {0}")]
+    Exit(i32),
+    #[error("stream_unmeasured: pi's stdout did not carry a complete JSONL turn")]
+    Stream,
+    #[error("stream_unconfirmed: pi's stderr did not reach EOF")]
+    Stderr,
+    #[error("answer_missing: pi completed no assistant answer")]
+    NoAnswer,
+}
+
+impl Refusal {
+    fn masked(self, bindings: &[BoundSecret]) -> PreSessionRefusal {
+        let words = plain_evidence(self.to_string().as_bytes(), bindings);
+        let words = secret::mask_projected(&words, bindings);
+        let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
+        PreSessionRefusal::from_parts(RefusalClass::Other, words, None, None)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Position {
+    Opening,
+    Active,
+    Settled,
+}
+
+pub(super) struct Fold<'a> {
+    pin: &'a str,
+    effort: &'a str,
+    position: Position,
+    usage: Usage,
+    messages: u64,
+    answer: String,
+    final_message: bool,
+    worked: bool,
+    refusal: Option<PreSessionRefusal>,
+}
+
+impl<'a> Fold<'a> {
+    pub(super) fn new(pin: &'a str, effort: &'a str) -> Self {
+        Self {
+            pin,
+            effort,
+            position: Position::Opening,
+            usage: Usage::default(),
+            messages: 0,
+            answer: String::new(),
+            final_message: false,
+            worked: false,
+            refusal: None,
+        }
+    }
+
+    pub(super) fn observed(&self) -> bool {
+        self.messages > 0
+    }
+
+    pub(super) fn read(
+        &mut self,
+        bytes: &[u8],
+        bindings: &[BoundSecret],
+        emit: &mut dyn FnMut(&Emitted),
+    ) -> Line {
+        let folded = serde_json::from_slice(bytes)
+            .map_err(|_| Refusal::Stream)
+            .and_then(|event| self.event(event, bindings, emit));
+        match folded {
+            Ok(()) => Line::Read,
+            Err(refusal) => {
+                self.refusal = Some(refusal.masked(bindings));
+                Line::Unsettled
+            }
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: Event,
+        bindings: &[BoundSecret],
+        emit: &mut dyn FnMut(&Emitted),
+    ) -> Result<(), Refusal> {
+        match (&self.position, event) {
+            (Position::Opening, Event::Session) => self.position = Position::Active,
+            (Position::Opening | Position::Settled, _) | (_, Event::Session) => {
+                return Err(Refusal::Stream);
+            }
+            (_, Event::MessageEnd { message }) => {
+                if let Message::Assistant(assistant) = message {
+                    self.assistant(*assistant)?;
+                }
+            }
+            (
+                _,
+                Event::ToolExecutionStart {
+                    tool_call_id,
+                    tool_name,
+                    args,
+                },
+            ) => {
+                let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
+                if let Some(path) = args.path {
+                    row["target"] = json!(bounded_wire_line(
+                        &secret::mask_projected(&path, bindings),
+                        80
+                    ));
+                }
+                self.tool(Step::ItemStarted, row, bindings, emit);
+            }
+            (
+                _,
+                Event::ToolExecutionEnd {
+                    tool_call_id,
+                    tool_name,
+                    is_error,
+                },
+            ) => {
+                let row =
+                    json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
+                self.tool(Step::ItemCompleted, row, bindings, emit);
+            }
+            (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
+            (_, Event::AgentSettled { aborted: false }) => self.position = Position::Settled,
+            (_, Event::Informational) => {}
+        }
+        Ok(())
+    }
+
+    fn assistant(&mut self, message: Assistant) -> Result<(), Refusal> {
+        match message.stop_reason {
+            StopReason::Error => {
+                return Err(Refusal::Provider(
+                    message.error_message.unwrap_or("provider error".into()),
+                ));
+            }
+            StopReason::Aborted => {
+                return Err(Refusal::Provider(
+                    message
+                        .error_message
+                        .unwrap_or("assistant message aborted".into()),
+                ));
+            }
+            StopReason::Stop | StopReason::ToolUse => {}
+        }
+        let served = format!("{}/{}", message.provider, message.model);
+        if served != self.pin {
+            return Err(Refusal::Model {
+                pin: self.pin.into(),
+                served,
+            });
+        }
+        if let Some(response) = message
+            .response_model
+            .filter(|response| response != &message.model)
+        {
+            return Err(Refusal::Model {
+                pin: self.pin.into(),
+                served: format!("{}/{response}", message.provider),
+            });
+        }
+        if message.thinking_level != self.effort {
+            return Err(Refusal::Effort {
+                asked: self.effort.into(),
+                served: message.thinking_level,
+            });
+        }
+        self.final_message = matches!(message.stop_reason, StopReason::Stop);
+        self.answer = message
+            .content
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Text { text } => Some(text),
+                Block::Thinking | Block::ToolCall | Block::Informational => None,
+            })
+            .collect();
+        self.usage.add(message.usage);
+        self.messages = self.messages.saturating_add(1);
+        Ok(())
+    }
+
+    fn tool(
+        &mut self,
+        step: Step,
+        mut row: Value,
+        bindings: &[BoundSecret],
+        emit: &mut dyn FnMut(&Emitted),
+    ) {
+        self.worked = true;
+        row["model"] = json!(self.pin);
+        row["effort"] = json!(self.effort);
+        secret::mask_json(&mut row, bindings);
+        emit(&Emitted::new(step, row));
+    }
+
+    fn stderr_refusal(&self, turn: &Turn) -> Option<Refusal> {
+        let observed = Observed::of(turn.captured.bytes());
+        if observed.said("Invalid thinking level") {
+            return Some(Refusal::InvalidThinking);
+        }
+        if observed.said("No API key found for") {
+            let key = if self.pin.starts_with("qwen-token-plan/") {
+                "QWEN_TOKEN_PLAN_TEAM_API_KEY"
+            } else {
+                "DEEPSEEK_API_KEY"
+            };
+            return Some(Refusal::SignedOut(key));
+        }
+        if observed.said("Unknown option") {
+            return Some(Refusal::UnknownOption);
+        }
+        None
+    }
+
+    fn end_refusal(&self, turn: &Turn) -> Option<Refusal> {
+        if let Some(refusal) = self.stderr_refusal(turn) {
+            return Some(refusal);
+        }
+        if !turn.clean {
+            return Some(Refusal::Exit(turn.exit_code));
+        }
+        if turn.unread || self.position != Position::Settled {
+            return Some(Refusal::Stream);
+        }
+        if !matches!(turn.captured.end(), StderrEnd::Eof) {
+            return Some(Refusal::Stderr);
+        }
+        if !self.final_message || self.answer.trim().is_empty() {
+            return Some(Refusal::NoAnswer);
+        }
+        None
+    }
+
+    fn meta(&self) -> Map<String, Value> {
+        Map::from_iter([
+            (
+                "transcript".into(),
+                crate::transcript::Transcript::none().value(),
+            ),
+            ("model".into(), json!(self.pin)),
+            ("effort".into(), json!(self.effort)),
+            ("num_turns".into(), json!(self.messages)),
+            ("input_tokens".into(), json!(self.usage.input)),
+            ("output_tokens".into(), json!(self.usage.output)),
+            ("cache_read_tokens".into(), json!(self.usage.cache_read)),
+            ("cache_write_tokens".into(), json!(self.usage.cache_write)),
+            (
+                "reasoning_output_tokens".into(),
+                json!(self.usage.reasoning),
+            ),
+        ])
+    }
+
+    pub(super) fn finish(
+        self,
+        turn: Turn,
+        bindings: &[BoundSecret],
+    ) -> Result<Invocation, DriverError> {
+        let refusal = self.refusal.clone().or_else(|| {
+            self.end_refusal(&turn)
+                .map(|refusal| refusal.masked(bindings))
+        });
+        if let Some(late) = refusal.as_ref().filter(|_| self.worked) {
+            // The shared pre-session refusal path cannot classify a seat
+            // that already emitted work. Reject any result file it wrote.
+            return Err(DriverError::PiTurn(late.clone()));
+        }
+        let (exit_code, session_meta, answer) = if refusal.is_some() {
+            (STOPPED_AT_REFUSAL, Map::new(), None)
+        } else {
+            (
+                turn.exit_code,
+                self.meta(),
+                Some(json!({
+                    "text": secret::mask_projected(&self.answer, bindings)
+                })),
+            )
+        };
+        Ok(Invocation {
+            exit_code,
+            session_meta,
+            notes: String::new(),
+            stderr: turn.captured.evidence(|raw| plain_evidence(raw, bindings)),
+            state: None,
+            refusal,
+            answer,
+            launch: LaunchTerminal::Cold,
+            result_exists: None,
+        })
+    }
+}

@@ -531,6 +531,7 @@ fn inapplicable(wire: InapplicableWire, driver: &[String]) -> Result<McpSupport,
             | AdapterKind::Codex
             | AdapterKind::Dsh
             | AdapterKind::Qoder
+            | AdapterKind::Pi
             | AdapterKind::Agy,
         )
         | None => Err(McpError::ModelHarness(harness.to_string())),
