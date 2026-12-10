@@ -5,7 +5,9 @@
 //!
 //! One transaction reads the cool-downs in force, then walks the pending
 //! entries in dispatch order one locked row at a time, keyset-paged past
-//! each entry the judge defers. A row another worker's claim has locked is
+//! each entry the judge defers. Dispatch order is decision 0152's: the
+//! realms take turns ([`Turns`]), each walking its own pending entries in
+//! its own order. A row another worker's claim has locked is
 //! skipped, never waited on; the rows this claim locked are released when it
 //! commits, so a deferred entry is out of reach of other workers only for
 //! the length of this claim.
@@ -17,10 +19,15 @@ use brokkr_store::ports::{
     lease_text, screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge,
     Pending,
 };
-use brokkr_store::{Attribution, EntryId, QueueRefusal, Seen, StoreError, Wait};
+use brokkr_store::{
+    turn_order, Attribution, EntryId, QueueRefusal, RealmTurn, Seen, StoreError, Turns, Wait,
+};
 
 use crate::config::PgConfig;
-use crate::coordination::{cooldowns_at, decode_entry_state, parse_wait_on, queue_latch_in_tx};
+use crate::coordination::{
+    claim_marks, cooldowns_at, decode_entry_state, decoded_opt_col, parse_wait_on,
+    queue_latch_in_tx,
+};
 use crate::error::PgError;
 use crate::lock_client;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -85,13 +92,14 @@ impl CoordinationClient {
     }
 }
 
-/// The next pending entry after the keyset `($1, $2)` (priority, id), or the
-/// first when both are null: locked for this transaction, rows another
-/// transaction holds skipped.
+/// The next pending entry of realm `$3` after the keyset `($1, $2)`
+/// (priority, id), or its first when both are null: locked for this
+/// transaction, rows another transaction holds skipped.
 const NEXT_PENDING_SQL: &str = "SELECT id, payload, priority, added_at,
             (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = brokkr_queue_entries.id)
      FROM brokkr_queue_entries
      WHERE status = 'pending'
+       AND realm IS NOT DISTINCT FROM $3
        AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)
        AND ($1::bigint IS NULL OR priority < $1::bigint
             OR (priority = $1::bigint AND id > $2::bigint))
@@ -107,8 +115,16 @@ const IN_FLIGHT_SQL: &str = "SELECT id FROM brokkr_queue_entries
      WHERE status = 'launching' AND run_id IS NULL AND claimed_by = $1
      ORDER BY id ASC
      LIMIT 1";
+/// Each realm with an entry waiting, and its oldest: the realms a claim
+/// walks by turns, as the listing places them (decision 0152 ruling 4).
+const WAITING_REALMS_SQL: &str = "SELECT realm, MIN(id) FROM brokkr_queue_entries
+     WHERE status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')
+     GROUP BY realm";
+/// The claim writes its realm's next turn mark, one past every mark
+/// written, which no reclaim or hold clears.
 const MARK_CLAIMED_SQL: &str = "UPDATE brokkr_queue_entries
-     SET status = 'launching', claimed_by = $2, claimed_at = $3
+     SET status = 'launching', claimed_by = $2, claimed_at = $3,
+         claim_mark = (SELECT COALESCE(MAX(claim_mark), 0) + 1 FROM brokkr_queue_entries)
      WHERE id = $1::bigint";
 
 fn claim_next(
@@ -131,7 +147,10 @@ fn claim_in(
 ) -> Result<ClaimOutcome, StoreError> {
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
-    let screened = screen(|after| next_pending(tx, after), &cooling, judge)?;
+    let mut turns = Turns::new(realm_turns(tx)?);
+    let place = |pending: &Pending| (pending.priority, pending.id);
+    let next = |_| turns.next(|realm, after| next_pending(tx, realm, after), place);
+    let screened = screen(next, &cooling, judge)?;
     let by = Attribution {
         operator: ask.worker,
         reason: "realm drift latched during port admission",
@@ -165,11 +184,35 @@ fn refuse_a_second_start(tx: &mut PgClient, lease: &str) -> Result<(), StoreErro
     Err(QueueRefusal::InFlight(EntryId(id)).into())
 }
 
-fn next_pending(tx: &mut PgClient, after: After) -> Result<Option<Pending>, StoreError> {
+/// The realms with an entry waiting, in turn order.
+fn realm_turns(tx: &mut PgClient) -> Result<Vec<Option<String>>, StoreError> {
+    let marks = claim_marks(tx)?;
+    let res = tx
+        .query(WAITING_REALMS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut turns = Vec::with_capacity(res.rows.len());
+    for row in &res.rows {
+        let realm = decoded_opt_col(row, 0)?;
+        turns.push(RealmTurn {
+            last_claim: marks.get(&realm).copied(),
+            realm,
+            oldest: EntryId(row.get_i64(1).map_err(PgError::into_store_error)?),
+        });
+    }
+    Ok(turn_order(turns))
+}
+
+fn next_pending(
+    tx: &mut PgClient,
+    realm: Option<&str>,
+    after: After,
+) -> Result<Option<Pending>, StoreError> {
     let keyset = after.map(|(priority, id)| (priority.to_string(), id.0.to_string()));
+    let realm = realm.map(encode_pg_text);
     let params = [
         keyset.as_ref().map(|(priority, _)| priority.as_str()),
         keyset.as_ref().map(|(_, id)| id.as_str()),
+        realm.as_deref(),
     ];
     let res = tx
         .query(NEXT_PENDING_SQL, &params)

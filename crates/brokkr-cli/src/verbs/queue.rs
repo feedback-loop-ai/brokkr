@@ -4,7 +4,9 @@
 //! change an entry, and `merged` records that its work merged, each
 //! journaled with its reason; `list` reads it, with
 //! admission's verdict on each entry that waits, and `judge` shows the
-//! same once it has latched the realm drift admission finds. Nothing here
+//! same once it has latched the realm drift admission finds. `list`,
+//! `judge` and `move` cover the active realm's queue unless told
+//! otherwise ([`scope`], decision 0152 ruling 7). Nothing here
 //! starts a run.
 
 use std::ffi::OsString;
@@ -21,16 +23,18 @@ use brokkr_store::{Attribution, EntryState, NewEntry, QueueCommand, Wait};
 use serde::Serialize;
 
 use self::port::{journal_only, route, Route};
+use self::scope::RealmScope;
 use super::delivery::{new_run, operator_name};
 use crate::cli_args::{
     JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
-    QueueShowArgs,
+    QueueMoveArgs, QueueShowArgs,
 };
 use crate::render::Safe;
 use crate::{open_journal, Access, Exit, Invocation};
 
 mod cooldowns;
 mod port;
+mod scope;
 
 /// Run one queue command.
 pub(crate) fn queue(workspace: &Path, command: QueueCmd) -> Result<ExitCode> {
@@ -40,10 +44,7 @@ pub(crate) fn queue(workspace: &Path, command: QueueCmd) -> Result<ExitCode> {
         QueueCmd::List(args) => list(workspace, args, out, &mut std::io::stderr()),
         QueueCmd::Cooldowns(args) => cooldowns::cooldowns(workspace, args, out),
         QueueCmd::Judge(args) => judge(workspace, args, out, &mut std::io::stderr()),
-        QueueCmd::Move(args) => {
-            let command = QueueCommand::Move { to: args.to };
-            change(workspace, args.entry, command, &mut std::io::stderr())
-        }
+        QueueCmd::Move(args) => move_within(workspace, args, &mut std::io::stderr()),
         QueueCmd::Hold(args) => change(workspace, args, QueueCommand::Hold, &mut std::io::stderr()),
         QueueCmd::Release(args) => change(
             workspace,
@@ -199,7 +200,39 @@ fn change(
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let (entry, reason, mut store) = open_entry_journal(workspace, args)?;
-    let place = attributed(&reason, |by| store.queue_command(entry, command, by))?;
+    command_in(&mut store, (entry, &reason), command, stderr)
+}
+
+/// `brokkr queue move`: [`change`]'s move, of an entry in the realm the
+/// command covers alone (decision 0152 ruling 7). An entry's realm is
+/// fixed once queued, so the realm read here is the one the move acts in.
+fn move_within(
+    workspace: &Path,
+    QueueMoveArgs {
+        entry: args,
+        to,
+        scope,
+    }: QueueMoveArgs,
+    stderr: &mut impl Write,
+) -> Result<ExitCode> {
+    let journal = journal_only(args.journal, args.backend.store.as_deref())?;
+    let (journal, _, world) = invoked_target(workspace, journal)?;
+    let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
+    let mut store = open_journal(&journal, Access::Append)?;
+    scope.admits(args.entry, store.queue_entry(args.entry)?.realm)?;
+    let command = QueueCommand::Move { to };
+    command_in(&mut store, (args.entry, &args.reason), command, stderr)
+}
+
+/// Carry out `command` on `entry` in `store`, for its reason, and say what
+/// it did on `stderr`.
+fn command_in(
+    store: &mut brokkr_store::Store,
+    (entry, reason): (brokkr_store::EntryId, &str),
+    command: QueueCommand,
+    stderr: &mut impl Write,
+) -> Result<ExitCode> {
+    let place = attributed(reason, |by| store.queue_command(entry, command, by))?;
     let said = match command {
         // Priority orders first, so the place held can be other than the
         // place asked for: say the one the command journaled.
@@ -268,7 +301,11 @@ fn list(
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let QueueListArgs { journal, json } = list;
+    let QueueListArgs {
+        journal,
+        scope,
+        json,
+    } = list;
     let named = route(
         workspace,
         journal.realms.as_deref(),
@@ -278,7 +315,12 @@ fn list(
     let coordination = match named {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal };
-            return list_journal(workspace, QueueListArgs { journal, json }, out, stderr);
+            let list = QueueListArgs {
+                journal,
+                scope,
+                json,
+            };
+            return list_journal(workspace, list, out, stderr);
         }
         Route::Port(coordination) => coordination,
     };
@@ -294,7 +336,13 @@ fn list(
          journal only",
         coordination.label()
     )?;
-    show(&entries, &[], json, out, stderr)
+    show(
+        &entries,
+        &[],
+        (json, &RealmScope::named(&scope)),
+        out,
+        stderr,
+    )
 }
 
 /// A queue entry of a storage backend as the listing carries it: its
@@ -318,39 +366,50 @@ fn unjudged(entry: brokkr_store::QueueEntry) -> Result<Judged> {
 /// shown, and not latched. Each unstarted run is named on `stderr`.
 fn list_journal(
     workspace: &Path,
-    QueueListArgs { journal, json }: QueueListArgs,
+    QueueListArgs {
+        journal,
+        scope,
+        json,
+    }: QueueListArgs,
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let (journal, journals) = admission_target(workspace, journal)?;
+    let (journal, journals, world) = invoked_target(workspace, journal)?;
+    let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
     let store = open_journal(&journal, Access::Read)?;
     let (entries, unstarted) =
         on_this_host(&journals, |host| Ok(admission::pass_within(&store, host)?))?;
-    show(&entries, &unstarted, json, out, stderr)
+    show(&entries, &unstarted, (json, &scope), out, stderr)
 }
 
 /// `brokkr queue judge`: admission's writing pass ([`admission::judge`]),
 /// which latches the realm drift it finds, journaled with the reason, and
-/// then the listing `list` shows.
+/// then the listing `list` shows. The pass judges every realm's queue, as
+/// the dispatcher's does; the listing covers the scope `list`'s does.
 fn judge(
     workspace: &Path,
     QueueJudgeArgs {
         reason,
-        list: QueueListArgs { journal, json },
+        list: QueueListArgs {
+            journal,
+            scope,
+            json,
+        },
         backend,
     }: QueueJudgeArgs,
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let journal = journal_only(journal, backend.store.as_deref())?;
-    let (journal, journals) = admission_target(workspace, journal)?;
+    let (journal, journals, world) = invoked_target(workspace, journal)?;
+    let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
     let mut store = open_journal(&journal, Access::Append)?;
     let (entries, unstarted) = on_this_host(&journals, |host| {
         attributed(&reason, |by| {
             admission::judge_within(&mut store, host, by).map_err(anyhow::Error::from)
         })
     })?;
-    show(&entries, &unstarted, json, out, stderr)
+    show(&entries, &unstarted, (json, &scope), out, stderr)
 }
 
 /// Resolve the queue's journal and the journals it must size entries
@@ -359,13 +418,23 @@ pub(super) fn admission_target(
     workspace: &Path,
     args: JournalArgs,
 ) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let (journal, journals, _) = invoked_target(workspace, args)?;
+    Ok((journal, journals))
+}
+
+/// [`admission_target`], and the world the invocation read, which a
+/// queue verb's scope resolves the active realm in.
+fn invoked_target(
+    workspace: &Path,
+    args: JournalArgs,
+) -> Result<(PathBuf, Vec<PathBuf>, Option<brokkr_runtime::World>)> {
     let invoked = Invocation::inspect(workspace, args.realms, args.db)?.announce();
     let journals = invoked
         .world
         .iter()
         .flat_map(|world| world.hearths().into_iter().map(|hearth| hearth.journal))
         .collect();
-    Ok((invoked.journal, journals))
+    Ok((invoked.journal, journals, invoked.world))
 }
 
 /// Do `act` on this machine as admission measures it (decision 0068
@@ -422,17 +491,24 @@ fn on_the_host_at<T>(
 
 /// Write the queue to `out`, as a table or as `--json`, once each
 /// unstarted run the pass named beside it is named on `stderr`: the seam a
-/// test reads to pin what the binary prints.
+/// test reads to pin what the binary prints. Only the entries of the realms
+/// `scope` covers are written, each labelled with its realm where the
+/// listing covers more than one ([`RealmScope::labels`]).
 fn show(
     entries: &[Judged],
     unstarted: &[Reason],
-    json: bool,
+    (json, scope): (bool, &RealmScope),
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     write!(stderr, "{}", named(unstarted))?;
-    let rows = rows(entries);
-    paint(out, json, &rows, || table(&rows))
+    if let Some(note) = scope.note() {
+        writeln!(stderr, "{}", Safe::new(&note).as_str())?;
+    }
+    let mut rows = rows(entries);
+    rows.retain(|row| scope.holds(row.realm));
+    let labelled = scope.labels(rows.iter().map(|row| row.realm));
+    paint(out, json, &rows, || table(&rows, labelled))
 }
 
 /// Write a queue readout to `out`: `rows` as `--json` emits them, or the
@@ -456,8 +532,12 @@ fn paint(
 /// brokkr-view (decision 0071 ruling 7).
 #[derive(Serialize)]
 struct Row<'a> {
+    /// Its place in its realm's queue (decision 0152 ruling 3).
     place: Option<u32>,
     entry: i64,
+    /// The realm whose queue it waits in; absent for one with no realm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    realm: Option<&'a str>,
     state: &'static str,
     run: Option<&'a str>,
     priority: i64,
@@ -576,6 +656,7 @@ fn rows(entries: &[Judged]) -> Vec<Row<'_>> {
              }| Row {
                 place: entry.position,
                 entry: entry.id.0,
+                realm: entry.realm.as_deref(),
                 state: entry.state.word(),
                 run: entry.state.run(),
                 priority: entry.priority,
@@ -589,8 +670,9 @@ fn rows(entries: &[Judged]) -> Vec<Row<'_>> {
         .collect()
 }
 
-/// The listing as an operator reads it: one aligned line per entry.
-fn table(rows: &[Row<'_>]) -> String {
+/// The listing as an operator reads it: one aligned line per entry, its
+/// realm in a column of its own when `labelled`, `-` for none.
+fn table(rows: &[Row<'_>], labelled: bool) -> String {
     if rows.is_empty() {
         return "the queue is empty\n".to_string();
     }
@@ -605,7 +687,7 @@ fn table(rows: &[Row<'_>]) -> String {
         "FEATURE",
         "ADMISSION",
     ];
-    let mut lines = vec![header.map(Safe::new)];
+    let mut lines = vec![labelled_line(header.map(Safe::new), "REALM", labelled)];
     for row in rows {
         let dash = || "-".to_string();
         let waits: Vec<String> = row.waits.iter().map(ToString::to_string).collect();
@@ -626,19 +708,34 @@ fn table(rows: &[Row<'_>]) -> String {
             row.launch.feature.clone(),
             row.admission.as_ref().map_or_else(dash, AdmissionRow::cell),
         ];
-        lines.push(cells.map(|cell| Safe::new(&cell)));
+        let realm = row.realm.unwrap_or("-");
+        lines.push(labelled_line(
+            cells.map(|cell| Safe::new(&cell)),
+            realm,
+            labelled,
+        ));
     }
     aligned(&lines)
 }
 
+/// A table line, with `realm` after its entry when `labelled`.
+fn labelled_line<const N: usize>(cells: [Safe; N], realm: &str, labelled: bool) -> Vec<Safe> {
+    let mut line = Vec::from(cells);
+    if labelled {
+        line.insert(2, Safe::new(realm));
+    }
+    line
+}
+
 /// Lines of cells set in aligned columns, two spaces apart, each line's
 /// trailing blanks trimmed: the one layout every queue table shares.
-fn aligned<const N: usize>(lines: &[[Safe; N]]) -> String {
-    let widths: Vec<usize> = (0..N)
+fn aligned<L: AsRef<[Safe]>>(lines: &[L]) -> String {
+    let columns = lines.first().map_or(0, |line| line.as_ref().len());
+    let widths: Vec<usize> = (0..columns)
         .map(|column| {
             lines
                 .iter()
-                .map(|line| line[column].width())
+                .map(|line| line.as_ref()[column].width())
                 .max()
                 .unwrap_or(0)
         })
@@ -647,6 +744,7 @@ fn aligned<const N: usize>(lines: &[[Safe; N]]) -> String {
         .iter()
         .map(|line| {
             let padded: Vec<String> = line
+                .as_ref()
                 .iter()
                 .zip(&widths)
                 .map(|(cell, width)| cell.padded(*width))
@@ -658,5 +756,7 @@ fn aligned<const N: usize>(lines: &[[Safe; N]]) -> String {
 
 #[cfg(test)]
 mod port_tests;
+#[cfg(test)]
+mod realm_tests;
 #[cfg(test)]
 mod tests;

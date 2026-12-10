@@ -64,6 +64,8 @@ mod mock_sql_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
+mod realm_tests;
+#[cfg(test)]
 mod slice2b_tests;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]

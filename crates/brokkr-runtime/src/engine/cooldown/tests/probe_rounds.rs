@@ -738,7 +738,10 @@ fn a_probe_refusal_parks_when_its_declaration_journal_or_episode_cannot_read() {
     let (dir, mut engine) = engine_with_wait(2, OffsetDateTime::now_utc() + LONG_WAIT, 60);
     rusqlite::Connection::open(dir.path().join("forge.db"))
         .unwrap()
-        .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
+        .execute(
+            "UPDATE meta SET value = '10' WHERE key = 'queue_schema'",
+            [],
+        )
         .unwrap();
     parked(&mut engine, "rounds cannot be read");
 

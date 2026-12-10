@@ -533,3 +533,43 @@ fn held_world_realm_name_reads_typed_selection_without_panicking() {
         None
     );
 }
+
+/// Decision 0152 ruling 1: the store reads an entry's realm from the
+/// launch alone, so its reader is held to every map this encoding writes.
+#[test]
+fn the_stores_realm_reader_reads_the_realm_every_encoded_launch_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_work, work) = working();
+    let operated = LaunchRequest {
+        workspace: work,
+        repo: Some(dir.path().to_path_buf()),
+        ..request(recipe())
+    };
+    let maps = [
+        (
+            RunMap::Named(world_named(dir.path(), "alpha")),
+            Some("alpha"),
+        ),
+        (
+            RunMap::Ambient(world_named(dir.path(), "beta")),
+            Some("beta"),
+        ),
+        (RunMap::Unmapped, None),
+    ];
+    for (map, selected) in maps {
+        let run = NewRun {
+            entry: None,
+            feature: "queue it".into(),
+            map,
+            dispatch: None,
+            claim: None,
+        };
+        let queued = QueuedLaunch::of(&operated, &run).unwrap();
+        let held = match &queued.map {
+            MapSource::Ambient(held) | MapSource::Named(held) => held.realm_name(),
+            MapSource::Unmapped => None,
+        };
+        let read = brokkr_store::realm_of_payload(&queued.encode().unwrap());
+        assert_eq!((held, read.as_deref()), (selected, selected));
+    }
+}

@@ -22,7 +22,7 @@ mod queue;
 pub(crate) use member_retry::MemberRetryArgs;
 pub(crate) use queue::{
     QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
-    QueueShowArgs,
+    QueueMoveArgs, QueueScopeArgs, QueueShowArgs,
 };
 mod secrets;
 pub(super) use secrets::SecretsCmd;

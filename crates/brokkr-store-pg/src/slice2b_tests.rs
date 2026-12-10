@@ -1095,7 +1095,7 @@ fn verify_pg_lift_unstorable_and_pending_noop(store: &PgStore, config: &PgConfig
 }
 
 #[test]
-fn pg_schema_v3_migrates_cleanly_to_v4_and_refuses_read_only_before_upgrade() {
+fn pg_schema_v3_migrates_cleanly_to_current_and_refuses_read_only_before_upgrade() {
     use crate::PgError;
     let srv = MockPgServer::start();
     {
@@ -1125,13 +1125,13 @@ fn pg_schema_v3_migrates_cleanly_to_v4_and_refuses_read_only_before_upgrade() {
         Some(&3)
     );
 
-    // Read-write open runs the idempotent v3 -> v4 ALTER TABLE migration and bumps meta to 4.
+    // Read-write open runs the idempotent v3 -> v4 ALTER TABLE migration and bumps meta to 5 (decision 0152).
     let store = PgStore::connect(&srv.config()).unwrap();
     {
         let db = srv.db.lock().unwrap();
-        assert_eq!(db.schema_meta.get("event_log"), Some(&4));
-        assert_eq!(db.schema_meta.get("projection"), Some(&4));
-        assert_eq!(db.schema_meta.get("coordination"), Some(&4));
+        assert_eq!(db.schema_meta.get("event_log"), Some(&5));
+        assert_eq!(db.schema_meta.get("projection"), Some(&5));
+        assert_eq!(db.schema_meta.get("coordination"), Some(&5));
         assert!(db.omit_columns.is_empty());
     }
 

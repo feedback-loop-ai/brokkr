@@ -1230,3 +1230,44 @@ fn repin_releases_latched_entry_over_fs_and_postgres_stores() {
         );
     }
 }
+
+/// Decision 0152 ruling 7 over a backend: `--realm` scopes the listing to
+/// one realm's queue, and a listing of more than one realm labels each
+/// entry; the working directory resolves no realm here, as no map is read.
+#[test]
+fn an_fs_listing_is_scoped_by_realm_and_labels_every_realm_it_covers() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+    super::realm_tests::map_two_realms(ws);
+    add(ws, &target, "first", &[]);
+    add(ws, &target, "second", &["--repo", "beta"]);
+    let leading = |printed: &str| -> Vec<Vec<String>> {
+        let words = |line: &str| {
+            line.split_whitespace()
+                .take(4)
+                .map(str::to_string)
+                .collect()
+        };
+        printed.lines().map(words).collect()
+    };
+    let (every, _) = list_of(ws, &["--store", &target]);
+    assert_eq!(
+        leading(&every),
+        [
+            ["PLACE", "ENTRY", "REALM", "STATE"],
+            ["1", "1", "alpha", "queued"],
+            ["1", "2", "beta", "queued"],
+        ]
+    );
+    let (beta, said) = list_of(ws, &["--store", &target, "--realm", "beta"]);
+    assert_eq!(
+        leading(&beta),
+        [
+            ["PLACE", "ENTRY", "STATE", "PRIORITY"],
+            ["1", "2", "queued", "0"]
+        ]
+    );
+    let notice = unjudged_notice(&format!("fs:{}", store.display()));
+    let note = "realm beta's queue; --all-realms lists every realm's\n";
+    assert_eq!(said, notice + note);
+}

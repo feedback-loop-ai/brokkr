@@ -1,5 +1,7 @@
 //! The queue verb's arguments (decision 0068 ruling 1).
 
+use std::path::PathBuf;
+
 use super::{JournalArgs, LaunchArgs};
 
 /// The queue's operator commands (decision 0068 ruling 1). Each one that
@@ -11,11 +13,13 @@ pub(crate) enum QueueCmd {
     /// dispatcher.
     #[command(group(clap::ArgGroup::new("delivery").args(["bundle", "recipe"])))]
     Add(Box<QueueAddArgs>),
-    /// The queue in order (priority, higher first, then place): each
-    /// waiting entry's place, state, priority,
+    /// The queue in order (the realms taking turns, each realm's entries
+    /// by priority, higher first, then place): each
+    /// waiting entry's place in its realm, state, priority,
     /// waits, launch and admission (admissible, or why it waits or is
-    /// held), then the entries that started a run, with it. `--json`
-    /// emits the view model for scripts.
+    /// held), then the entries that started a run, with it. Only the
+    /// active realm's queue unless `--all-realms`. `--json` emits the view
+    /// model for scripts.
     List(QueueShowArgs),
     /// The provider cool-downs in force now: each provider and route that
     /// admission holds back, until when, and why. `--json` emits them for
@@ -26,10 +30,12 @@ pub(crate) enum QueueCmd {
     /// operator re-pins, re-queues or drops it, whatever the map comes to.
     /// Each latch is journaled with the reason.
     Judge(QueueJudgeArgs),
-    /// Put an entry at another place in the queue, among the entries of
-    /// its own priority: priority always wins, so a place above a higher
-    /// priority or below a lower one leaves it first or last among its
-    /// own. Says the place it holds after.
+    /// Put an entry at another place in its realm's queue, among the
+    /// entries of its own priority: priority always wins, so a place above
+    /// a higher priority or below a lower one leaves it first or last among
+    /// its own. Says the place it holds after. An entry of a realm other
+    /// than the active one is refused unless `--realm` names it or
+    /// `--all-realms`.
     Move(QueueMoveArgs),
     /// Keep an entry in its place, not to be started until released.
     Hold(QueueEntryArgs),
@@ -121,9 +127,29 @@ pub(crate) struct QueueCooldownsArgs {
 pub(crate) struct QueueListArgs {
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    #[command(flatten)]
+    pub(crate) scope: QueueScopeArgs,
     /// Emit the view model verbatim — this is what scripts read.
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+/// Which realms' queues a queue verb covers (decision 0152 ruling 7): the
+/// active realm's by default, resolved from `--realm`, else the realm the
+/// repository at `--repo` (else the working directory) is in the map;
+/// every realm where none resolves, or with `--all-realms`.
+#[derive(clap::Args, Default)]
+#[group(skip)]
+pub(crate) struct QueueScopeArgs {
+    /// The realm whose queue this covers, by its name in the map.
+    #[arg(long, value_name = "NAME", conflicts_with = "all_realms")]
+    pub(crate) realm: Option<String>,
+    /// The repository whose realm's queue this covers.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["realm", "all_realms"])]
+    pub(crate) repo: Option<PathBuf>,
+    /// Cover every realm's queue, each entry labelled with its realm.
+    #[arg(long)]
+    pub(crate) all_realms: bool,
 }
 
 #[derive(clap::Args)]
@@ -146,6 +172,8 @@ pub(crate) struct QueueMoveArgs {
     /// The place to put it at, from 1, as `brokkr queue list` shows it.
     #[arg(long)]
     pub(crate) to: u32,
+    #[command(flatten)]
+    pub(crate) scope: QueueScopeArgs,
 }
 
 #[derive(clap::Args)]

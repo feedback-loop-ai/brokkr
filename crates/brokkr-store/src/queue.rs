@@ -22,6 +22,13 @@
 //! ([`Seen`]). Priority and
 //! waits are operator data, stored and listed here; the queue's order
 //! reads priority first, and admission weighs the waits.
+//!
+//! Each entry belongs to the logical queue of the realm its launch
+//! selected (decision 0152): its place is its place in that realm's
+//! queue, a move reorders that queue alone, and the realms take turns in
+//! the order the queue is listed and claimed in ([`fair`]).
+
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -32,11 +39,13 @@ mod claim;
 mod cooldown;
 mod driven;
 mod entry;
+mod fair;
 mod holder;
 mod judged;
 use judged::Backend;
 mod lift;
 mod port_claim;
+mod realm;
 mod refusal;
 mod schema_refusal;
 pub(crate) mod storage;
@@ -65,6 +74,7 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub use fair::{dispatch_order, turn_order, RealmTurn, Turns};
 pub(crate) use holder::{hold_conn, holder_now};
 pub(crate) use lift::{
     effect_lifts_coordination, effect_lifts_journal, grant_lifts_conn, is_lift_handled_conn,
@@ -80,6 +90,7 @@ pub(crate) use port_claim::{
     fail_port_claim, link_port_claim_mode, reclaim_port_claim, reconcile_reclaim_port_claim,
     LinkedStep,
 };
+pub use realm::realm_of_payload;
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
     NotNullColumn, ProbePairMismatch, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
@@ -162,6 +173,10 @@ pub struct QueueEntry {
     /// The realm-drift hold latched on it since it was last re-pinned,
     /// the latest one; `None` when none stands.
     pub latch: Option<Latch>,
+    /// The realm whose logical queue it waits in, as its launch selected
+    /// it when it was queued; `None` for one queued with no realm
+    /// (decision 0152 rulings 1 and 2).
+    pub realm: Option<String>,
 }
 
 impl QueueEntry {
@@ -186,7 +201,15 @@ impl QueueEntry {
             pin: None,
             added_at,
             latch: None,
+            realm: None,
         }
+    }
+
+    /// The entry, in the logical queue of `realm`: how an external storage
+    /// port backend sets the realm it read (decision 0152 ruling 1).
+    pub fn with_realm(mut self, realm: Option<String>) -> Self {
+        self.realm = realm;
+        self
     }
 
     /// Record the standing pin sequence number read by an external storage port
@@ -251,14 +274,36 @@ fn exists(
     Ok(tx.query_row(query, [key], |_| Ok(())).optional()?.is_some())
 }
 
-/// The queue's one order (decision 0068 ruling 2, and the operator's
+/// A realm's one order (decision 0068 ruling 2, and the operator's
 /// ruling on #1191: "`queue move` orders entries within one priority, and
 /// priority always wins"): priority, higher first, then place, then id.
 /// Every read of the queue sorts by it, every write of the places writes
 /// them in it, and every read gives each waiting entry its place in it,
 /// so a queue journaled before this order, its places still arrival's,
-/// lists and moves by the same places.
+/// lists and moves by the same places. A place is one within the entry's
+/// own realm (decision 0152 ruling 3), so the entries of one realm, read
+/// in this order, are that realm's queue in its order.
 const ORDER: &str = "priority DESC, position, entry_id";
+
+/// The realm column a stored version holds: version 9's, or none before
+/// it, where every entry stands in the one queue of entries with no realm.
+fn realm_column(stored: Stored) -> &'static str {
+    match stored {
+        Stored::V9 => "realm",
+        Stored::V1
+        | Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7
+        | Stored::V8 => "NULL",
+    }
+}
+
+/// The column a write reads: every write follows the migration to this
+/// binary's version.
+const REALM: &str = "realm";
 
 /// The completer's page of waiting entries ([`Store::queue_waiting`]):
 /// unclaimed rows in either waiting standing, newest first, within a limit.
@@ -266,20 +311,25 @@ const WAITING_SQL: &str = "SELECT entry_id, state FROM queue_entries
      WHERE run_id IS NULL AND state IN (?1, ?2)
      ORDER BY entry_id DESC LIMIT ?3";
 
-/// A waiting entry and the priority that orders it first.
-type Waiting = (EntryId, i64);
+/// A waiting entry, the priority that orders it first, and the realm whose
+/// queue it waits in.
+type Waiting = (EntryId, i64, Option<String>);
 
-/// The entries in the queue's order: queued, held and launching, since a
+/// The entries in each realm's order: queued, held and launching, since a
 /// claimed entry keeps its place until it is linked. Every unclaimed
 /// entry's state is read as a [`Standing`], so one this brokkr does not
-/// know refuses the command rather than being placed.
-fn waiting(conn: &Connection) -> Result<Vec<Waiting>, StoreError> {
+/// know refuses the command rather than being placed. `realm` is the
+/// column [`realm_column`] names.
+fn waiting(conn: &Connection, realm: &str) -> Result<Vec<Waiting>, StoreError> {
     let query = format!(
-        "SELECT entry_id, state, priority FROM queue_entries
+        "SELECT entry_id, state, priority, {realm} FROM queue_entries
          WHERE run_id IS NULL ORDER BY {ORDER}"
     );
     let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(Waiting, Standing)> {
-        Ok(((EntryId(row.get(0)?), row.get(2)?), row.get(1)?))
+        Ok((
+            (EntryId(row.get(0)?), row.get(2)?, row.get(3)?),
+            row.get(1)?,
+        ))
     };
     let mut statement = conn.prepare(&query)?;
     let unclaimed = (statement.query_map([], read)?).collect::<Result<Vec<_>, _>>()?;
@@ -290,17 +340,29 @@ fn waiting(conn: &Connection) -> Result<Vec<Waiting>, StoreError> {
         .collect())
 }
 
-/// The place `entry` holds in `order`, from 1.
+/// The place `entry` holds in its realm's queue in `order`, from 1; one
+/// `order` does not hold is placed after every entry it holds.
 fn place_in(order: &[Waiting], entry: EntryId) -> u32 {
-    order.iter().take_while(|(id, _)| *id != entry).count() as u32 + 1
+    let realm = order
+        .iter()
+        .find(|(id, ..)| *id == entry)
+        .map(|(_, _, realm)| realm);
+    let before = order.iter().take_while(|(id, ..)| *id != entry);
+    before
+        .filter(|(_, _, other)| realm.is_none_or(|realm| other == realm))
+        .count() as u32
+        + 1
 }
 
-/// Write the queue's order back as places from 1.
+/// Write each realm's order back as places from 1.
 fn renumber(tx: &Transaction<'_>, order: &[Waiting]) -> Result<(), StoreError> {
-    for (place, (entry, _)) in (1u32..).zip(order) {
+    let mut places: HashMap<&Option<String>, u32> = HashMap::new();
+    for (entry, _, realm) in order {
+        let place = places.entry(realm).or_insert(0);
+        *place += 1;
         tx.execute(
             "UPDATE queue_entries SET position = ?1 WHERE entry_id = ?2",
-            params![place, entry.0],
+            params![*place, entry.0],
         )?;
     }
     Ok(())
@@ -312,7 +374,7 @@ fn leave_order(tx: &Transaction<'_>, entry: EntryId) -> Result<(), StoreError> {
         "UPDATE queue_entries SET position = NULL WHERE entry_id = ?1",
         params![entry.0],
     )?;
-    renumber(tx, &waiting(tx)?)
+    renumber(tx, &waiting(tx, REALM)?)
 }
 
 fn set_standing(
@@ -403,16 +465,27 @@ pub(crate) fn add_at(
     let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     queue_stored(&tx)?;
     admit_waits(&tx, new.waits)?;
-    let end = waiting(&tx)?.len() as u32 + 1;
+    let realm = realm_of_payload(new.payload);
+    let end = (waiting(&tx, REALM)?.iter())
+        .filter(|(_, _, other)| *other == realm)
+        .count() as u32
+        + 1;
     tx.execute(
-        "INSERT INTO queue_entries (payload, priority, added_at, state, position)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![new.payload, new.priority, now, Standing::Queued.word(), end],
+        "INSERT INTO queue_entries (payload, priority, added_at, state, position, realm)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            new.payload,
+            new.priority,
+            now,
+            Standing::Queued.word(),
+            end,
+            realm
+        ],
     )?;
     let entry = EntryId(tx.last_insert_rowid());
-    // Added at the end, it stands last among its own priority; the
-    // renumber writes that place.
-    let order = waiting(&tx)?;
+    // Added at the end of its realm's queue, it stands last among its own
+    // priority there; the renumber writes that place.
+    let order = waiting(&tx, REALM)?;
     renumber(&tx, &order)?;
     let place = place_in(&order, entry);
     for wait in new.waits {
@@ -469,22 +542,32 @@ fn apply(
     }
 }
 
-/// Move `entry` toward place `to` among the waiting entries, refusing a
-/// place past either end, and say the place it holds after. Priority
-/// still orders first: the entry moves only among those of its own
-/// priority, so a place across a priority's edge leaves it at that edge.
+/// Move `entry` toward place `to` among the waiting entries of its own
+/// realm, refusing a place past either end of that realm's queue, and say
+/// the place it holds after. No other realm's place moves (decision 0152
+/// ruling 3). Priority still orders first: the entry moves only among
+/// those of its own priority, so a place across a priority's edge leaves
+/// it at that edge.
 fn move_entry(tx: &Transaction<'_>, entry: EntryId, to: u32) -> Result<u32, StoreError> {
-    let order = waiting(tx)?;
+    let order = waiting(tx, REALM)?;
+    // `admit` moves only a waiting entry, so its realm is read from the
+    // order it waits in.
+    let realm = (order.iter())
+        .find(|(id, ..)| *id == entry)
+        .and_then(|(_, _, realm)| realm.clone());
+    let order: Vec<Waiting> = (order.into_iter())
+        .filter(|(_, _, other)| *other == realm)
+        .collect();
     let last = order.len() as u32;
     if to == 0 || to > last {
         return Err(QueueRefusal::PastTheEnds { entry, to, last }.into());
     }
     let (moved, mut order): (Vec<Waiting>, Vec<Waiting>) =
-        order.into_iter().partition(|(id, _)| *id == entry);
+        order.into_iter().partition(|(id, ..)| *id == entry);
     let at = to as usize - 1;
     order.splice(at..at, moved);
     // Stable, so the move's order within each priority stands.
-    order.sort_by_key(|(_, priority)| std::cmp::Reverse(*priority));
+    order.sort_by_key(|(_, priority, _)| std::cmp::Reverse(*priority));
     renumber(tx, &order)?;
     Ok(place_in(&order, entry))
 }
@@ -511,11 +594,14 @@ fn entries(
         | Stored::V5
         | Stored::V6
         | Stored::V7
-        | Stored::V8 => (PINNED_PAYLOAD, PINNED_SEQ, true),
+        | Stored::V8
+        | Stored::V9 => (PINNED_PAYLOAD, PINNED_SEQ, true),
         Stored::V1 => ("payload", "NULL", false),
     };
+    let realm = realm_column(stored);
     let mut entries = conn.prepare(&format!(
-        "SELECT entry_id, position, state, run_id, priority, {payload}, added_at, {pin}, {MERGED}
+        "SELECT entry_id, position, state, run_id, priority, {payload}, added_at, {pin}, {MERGED},
+            {realm}
          FROM queue_entries WHERE {filter}
          ORDER BY position IS NULL, {ORDER}"
     ))?;
@@ -531,13 +617,14 @@ fn entries(
                 pin: row.get(7)?,
                 waits: Vec::new(),
                 latch: None,
+                realm: row.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     between();
     let mut waits = conn.prepare(WAITS)?;
     let mut latches = latched.then(|| conn.prepare(STANDING_LATCH)).transpose()?;
-    let order = waiting(conn)?;
+    let order = waiting(conn, realm)?;
     for entry in &mut listed {
         entry.position = entry.position.map(|_| place_in(&order, entry.id));
         if let Some(latches) = &mut latches {
@@ -562,16 +649,35 @@ pub(crate) fn list_in_tx(
     conn: &Connection,
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
-    match queue_stored(conn)? {
-        Some(stored) => entries(
-            conn,
-            stored,
-            "state != ?1",
-            &Standing::Dropped.word(),
-            between,
-        ),
-        None => Ok(Vec::new()),
-    }
+    let Some(stored) = queue_stored(conn)? else {
+        return Ok(Vec::new());
+    };
+    let listed = entries(
+        conn,
+        stored,
+        "state != ?1",
+        &Standing::Dropped.word(),
+        between,
+    )?;
+    Ok(dispatch_order(listed, &last_claims(conn, stored)?))
+}
+
+/// Each realm's latest claim, by the seq of its `claim` command: the mark
+/// its turn is taken by (decision 0152 ruling 4).
+fn last_claims(
+    conn: &Connection,
+    stored: Stored,
+) -> Result<BTreeMap<Option<String>, i64>, StoreError> {
+    let realm = realm_column(stored);
+    let query = format!(
+        "SELECT {realm}, MAX(command.seq) FROM queue_commands AS command
+         JOIN queue_entries USING (entry_id)
+         WHERE command.command = ?1 GROUP BY {realm}"
+    );
+    let mut statement = conn.prepare(&query)?;
+    let claim = claim::Step::Claim.word();
+    let rows = statement.query_map([claim], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// One entry under one read snapshot, its place read in the same state as

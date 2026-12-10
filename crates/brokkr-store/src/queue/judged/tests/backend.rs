@@ -313,11 +313,16 @@ fn queue_db_refuses_storage_class_utf8_seq_and_unknown_schema_by_name() {
     ));
 
     let (coord, raw) = open_coord(&dir, "unknown-schema.db");
-    raw.execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
-        .unwrap();
+    raw.execute(
+        "UPDATE meta SET value = '10' WHERE key = 'queue_schema'",
+        [],
+    )
+    .unwrap();
     assert!(matches!(
         coord.active_cooldowns(&read_at),
-        Err(StoreError::Queue(QueueRefusal::SchemaMismatch { found: 9 }))
+        Err(StoreError::Queue(QueueRefusal::SchemaMismatch {
+            found: 10
+        }))
     ));
 }
 

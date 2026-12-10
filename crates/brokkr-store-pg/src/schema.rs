@@ -2,6 +2,7 @@
 //! and lossless PostgreSQL `TEXT` NUL escaping.
 
 mod encoding;
+mod realms;
 pub(crate) use encoding::{decode_pg_text, encode_pg_text, jsonb_param};
 
 use std::collections::BTreeMap;
@@ -13,8 +14,12 @@ use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 use crate::wire::PgClient;
 use crate::PgError;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
-const PREVIOUS_SCHEMA_VERSION: i64 = 3;
+/// Version 5 adds each queue entry's realm and claim mark (decision 0152).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+/// v0.17.0's schema, before version 4's additive columns.
+const SCHEMA_VERSION_V3: i64 = 3;
+/// The schema before decision 0152's per-realm queues.
+const SCHEMA_VERSION_V4: i64 = 4;
 
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokschm"`)
 /// serializing concurrent first-open schema initialization.
@@ -460,12 +465,16 @@ const COORDINATION_TABLES: &[TableSpec] = &[
             col!("run_id", Text, true, ""),
             col!("added_at", Text, false, ""),
             col!("spawned_at", Text, true, ""),
+            col!("realm", Text, true, ""),
+            col!("claim_mark", BigInt, true, ""),
         ],
         checks: &[],
         table_constraints: &[],
         indexes: &[
             "CREATE INDEX IF NOT EXISTS brokkr_queue_entries_dispatch_idx
             ON brokkr_queue_entries (status, priority DESC, id ASC)",
+            realms::REALM_INDEX,
+            realms::CLAIM_MARK_INDEX,
         ],
     },
     TableSpec {
@@ -620,7 +629,7 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
     for table in all_tables.clone() {
         tx.query(&table.create_table_sql(), &[])?;
     }
-    migrate_v3_if_present(tx, kind)?;
+    migrate_older_if_present(tx, kind)?;
     for table in all_tables.clone() {
         verify_table_columns(tx, table)?;
         verify_table_checks(tx, table)?;
@@ -839,21 +848,28 @@ fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
-fn migrate_v3_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+/// Bring a version 3 or 4 component to [`CURRENT_SCHEMA_VERSION`], each
+/// step additive and idempotent; any other version is left for the version
+/// check to refuse.
+fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     let component = kind.component();
     let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
     let Some(found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
         return Ok(());
     };
-    if found == PREVIOUS_SCHEMA_VERSION {
+    if found != SCHEMA_VERSION_V3 && found != SCHEMA_VERSION_V4 {
+        return Ok(());
+    }
+    if found == SCHEMA_VERSION_V3 {
         for sql in kind.v3_to_v4_alters() {
             tx.query(sql, &[])?;
         }
-        let target = CURRENT_SCHEMA_VERSION.to_string();
-        let prev = PREVIOUS_SCHEMA_VERSION.to_string();
-        let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
-        tx.query(BUMP_SCHEMA_META_SQL, &params)?;
     }
+    realms::v4_to_v5(tx, kind)?;
+    let target = CURRENT_SCHEMA_VERSION.to_string();
+    let prev = found.to_string();
+    let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
+    tx.query(BUMP_SCHEMA_META_SQL, &params)?;
     Ok(())
 }
 

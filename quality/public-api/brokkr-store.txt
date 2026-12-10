@@ -1524,12 +1524,14 @@ pub brokkr_store::QueueEntry::latch: core::option::Option<brokkr_store::Latch>
 pub brokkr_store::QueueEntry::payload: alloc::string::String
 pub brokkr_store::QueueEntry::position: core::option::Option<u32>
 pub brokkr_store::QueueEntry::priority: i64
+pub brokkr_store::QueueEntry::realm: core::option::Option<alloc::string::String>
 pub brokkr_store::QueueEntry::state: brokkr_store::EntryState
 pub brokkr_store::QueueEntry::waits: alloc::vec::Vec<brokkr_store::Wait>
 impl brokkr_store::QueueEntry
 pub fn brokkr_store::QueueEntry::new(brokkr_store::EntryId, core::option::Option<u32>, brokkr_store::EntryState, i64, alloc::vec::Vec<brokkr_store::Wait>, alloc::string::String, alloc::string::String) -> Self
 pub fn brokkr_store::QueueEntry::seen(&self) -> brokkr_store::Seen
 pub fn brokkr_store::QueueEntry::set_pin(&mut self, core::option::Option<i64>)
+pub fn brokkr_store::QueueEntry::with_realm(self, core::option::Option<alloc::string::String>) -> Self
 pub struct brokkr_store::QueueSchemaDrift
 pub brokkr_store::QueueSchemaDrift::drift: brokkr_store::SchemaDriftKind
 pub brokkr_store::QueueSchemaDrift::kind: brokkr_store::SchemaObjectKind
@@ -1537,6 +1539,10 @@ pub brokkr_store::QueueSchemaDrift::object: alloc::string::String
 pub brokkr_store::QueueSchemaDrift::table: &'static str
 impl core::fmt::Display for brokkr_store::QueueSchemaDrift
 pub fn brokkr_store::QueueSchemaDrift::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_store::RealmTurn
+pub brokkr_store::RealmTurn::last_claim: core::option::Option<i64>
+pub brokkr_store::RealmTurn::oldest: brokkr_store::EntryId
+pub brokkr_store::RealmTurn::realm: core::option::Option<alloc::string::String>
 pub struct brokkr_store::Redactor
 impl brokkr_store::Redactor
 pub fn brokkr_store::Redactor::document(&mut self, &serde_json::value::Value) -> serde_json::value::Value
@@ -1758,6 +1764,10 @@ pub brokkr_store::TreeSweep::kind: brokkr_store::Swept
 pub brokkr_store::TreeSweep::path: std::path::PathBuf
 pub brokkr_store::TreeSweep::removed_at: i64
 pub brokkr_store::TreeSweep::seq: i64
+pub struct brokkr_store::Turns
+impl brokkr_store::Turns
+pub fn brokkr_store::Turns::new(alloc::vec::Vec<core::option::Option<alloc::string::String>>) -> brokkr_store::Turns
+pub fn brokkr_store::Turns::next<T, E>(&mut self, impl core::ops::function::FnMut(core::option::Option<&str>, brokkr_store::ports::After) -> core::result::Result<core::option::Option<T>, E>, impl core::ops::function::Fn(&T) -> (i64, brokkr_store::EntryId)) -> core::result::Result<core::option::Option<T>, E>
 pub struct brokkr_store::Unended
 pub brokkr_store::Unended::recipe: alloc::string::String
 pub brokkr_store::Unended::run: alloc::string::String
@@ -1796,10 +1806,13 @@ pub const brokkr_store::RUN_ID_MAX: usize
 pub fn brokkr_store::canonical_worktree_path(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_store::WorktreeRefusal>
 pub fn brokkr_store::claim_stands(brokkr_store::Claim, brokkr_store::Generation, &str) -> impl core::ops::function::FnMut(&rusqlite::transaction::Transaction<'_>) -> core::result::Result<(), brokkr_store::StoreError> + '_
 pub fn brokkr_store::decode_worktree_row(&str, alloc::string::String, alloc::string::String, alloc::string::String, &str, &str, alloc::string::String) -> core::result::Result<brokkr_store::TreeRecord, brokkr_store::WorktreeRefusal>
+pub fn brokkr_store::dispatch_order(alloc::vec::Vec<brokkr_store::QueueEntry>, &alloc::collections::btree::map::BTreeMap<core::option::Option<alloc::string::String>, i64>) -> alloc::vec::Vec<brokkr_store::QueueEntry>
 pub fn brokkr_store::keyed(i64, alloc::string::String) -> brokkr_store::Keyed
 pub fn brokkr_store::place_of(&brokkr_store::Paged) -> (i64, &str)
+pub fn brokkr_store::realm_of_payload(&str) -> core::option::Option<alloc::string::String>
 pub fn brokkr_store::redact_export(&str) -> core::result::Result<alloc::string::String, serde_json::error::Error>
 pub fn brokkr_store::resolve_worktree_by_path<C>(&mut C, &std::path::Path, impl core::ops::function::FnMut(&mut C, &str) -> core::result::Result<core::option::Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>, impl core::ops::function::FnMut(&mut C) -> core::result::Result<alloc::vec::Vec<brokkr_store::TreeRecord>, brokkr_store::StoreError>) -> core::result::Result<core::option::Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>
+pub fn brokkr_store::turn_order(alloc::vec::Vec<brokkr_store::RealmTurn>) -> alloc::vec::Vec<core::option::Option<alloc::string::String>>
 pub fn brokkr_store::validate_new_worktree(&brokkr_store::NewTreeRecord<'_>) -> core::result::Result<alloc::string::String, brokkr_store::WorktreeRefusal>
 pub fn brokkr_store::validate_seat_record(&serde_json::value::Value, u64, brokkr_store::SeatRecordVersion) -> core::result::Result<(), brokkr_store::SeatRecordError>
 pub fn brokkr_store::verified_events(&str) -> core::result::Result<(alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_core::fold::RunState), brokkr_store::VerifyError>
