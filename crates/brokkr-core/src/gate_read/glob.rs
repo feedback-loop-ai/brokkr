@@ -95,9 +95,8 @@ impl DeltaGlob {
 
     /// Whether repository-relative `path` matches this glob.
     pub fn matches(&self, path: &str) -> bool {
-        if path.is_empty() || path.starts_with('/') || path.ends_with('/') {
-            return false;
-        }
+        // An empty path, a leading or trailing `/` and `//` all split into an
+        // empty part, so this one check refuses every one of those shapes.
         let parts: Vec<&str> = path.split('/').collect();
         if parts.iter().any(|part| part.is_empty()) {
             return false;
@@ -207,7 +206,10 @@ fn match_segments(pattern: &[Segment], path: &[&str]) -> bool {
     for (idx, seg) in pattern.iter().enumerate() {
         let mut next = vec![false; n + 1];
         match seg {
-            Segment::GlobStar if idx == last && pattern.len() > 1 => {
+            // A trailing `**` needs at least one segment (`a/**` does not match
+            // `a`). For a lone `**` this arm and the next agree on every
+            // non-empty path, and `matches` never passes an empty one.
+            Segment::GlobStar if idx == last => {
                 let mut seen = false;
                 for j in 0..n {
                     seen = seen || dp[j];

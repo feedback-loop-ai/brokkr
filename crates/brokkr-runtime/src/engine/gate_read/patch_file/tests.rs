@@ -208,3 +208,25 @@ fn patch_publisher_reports_filesystem_refusals() {
     );
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_repo_root_that_cannot_be_opened_is_refused_as_that_directory() {
+    let temp = canonical_tempdir();
+    let not_a_dir = temp.path().join("file");
+    fs::write(&not_a_dir, "not a directory").unwrap();
+    let run_local = temp.path().join("run-local");
+    let path = patch_summary_path(&run_local, "effect");
+    for (repo_root, errno) in [
+        (temp.path().join("missing"), Errno::NOENT),
+        (not_a_dir, Errno::NOTDIR),
+    ] {
+        match write(&repo_root, &path, "patch contents").unwrap_err() {
+            GateReadPatchError::CreateDir { path, source } => {
+                assert_eq!(path, repo_root);
+                assert_eq!(source.raw_os_error(), Some(errno.raw_os_error()));
+            }
+            other => panic!("unexpected patch error: {other}"),
+        }
+    }
+    assert!(!run_local.exists());
+}

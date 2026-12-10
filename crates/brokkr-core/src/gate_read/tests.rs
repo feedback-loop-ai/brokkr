@@ -120,6 +120,55 @@ fn glob_matching_covers_wildcards_globstar_classes_and_boundaries() {
 }
 
 #[test]
+fn glob_class_edges_and_malformed_paths_are_pinned() {
+    for pattern in ["[a-", "x[a-"] {
+        assert_eq!(
+            DeltaGlob::parse(pattern),
+            Err(GlobError::UnclosedClass),
+            "{pattern}"
+        );
+    }
+    // (glob, path, matches): a range after a literal prefix, a one-character
+    // range, and the path shapes refused by the empty-part check alone.
+    let cases = [
+        ("abc[x-z]", "abcy", true),
+        ("abc[x-z]", "abcw", false),
+        ("[a-a]", "a", true),
+        ("[a-a]", "b", false),
+        ("**", "a", true),
+        ("**", "", false),
+        ("**", "/a", false),
+        ("**", "a/", false),
+        ("**", "a//b", false),
+    ];
+    for (glob, path, expected) in cases {
+        let parsed = DeltaGlob::parse(glob).unwrap();
+        assert_eq!(parsed.matches(path), expected, "{glob} on {path:?}");
+    }
+}
+
+#[test]
+fn gate_read_input_truncation_flag_is_strictly_greater_than_listed() {
+    for (total, truncated) in [(1, false), (2, true)] {
+        let plan = GateReadPlan::Delta {
+            since_head: HEAD_A.into(),
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/lib.rs".into()],
+            changed_files_total: total,
+            standing_findings: Vec::new(),
+        };
+        let GateReadInput::Delta {
+            changed_files_truncated,
+            ..
+        } = plan.to_input("/tmp/e1.patch".into())
+        else {
+            panic!("a delta plan projects a delta input");
+        };
+        assert_eq!(changed_files_truncated, truncated, "total {total}");
+    }
+}
+
+#[test]
 fn policy_deserialization_and_validation() {
     let full: GateReadPolicy = serde_json::from_value(json!({"mode": "full"})).unwrap();
     assert!(!full.is_delta());
