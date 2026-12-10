@@ -1115,14 +1115,20 @@ fn codex_states() -> Vec<Generated> {
 fn dsh_states() -> Vec<Generated> {
     let lead = argv(&["dsh", "--profile", "headless", "--patch", DSH_OVERLAY]);
     let stream = ["--output-format", "stream-json"];
+    let legacy = Some(crate::adapter_data::DshStreamMode::LegacyPlugin);
     let mut states: Vec<Generated> = [
-        ("cold", Vec::new(), None, false),
-        ("new", argv(&[&stream[..], &["--new"]].concat()), None, true),
+        ("cold", Vec::new(), None, None),
+        (
+            "new",
+            argv(&[&stream[..], &["--new"]].concat()),
+            None,
+            legacy,
+        ),
         (
             "rejoin",
             argv(&[&stream[..], &["--session", "session-1"]].concat()),
             Some("session-1"),
-            true,
+            legacy,
         ),
     ]
     .into_iter()
@@ -1570,7 +1576,7 @@ fn mutations(state: &Generated, expected: &[String]) -> Vec<(String, Vec<String>
     };
     if harness == "dsh" {
         let last = expected.len() - 1;
-        let streamed = state.serving.stream;
+        let streamed = state.serving.stream.is_some();
         for (what, at) in [("alter the prompt", last), ("alter the overlay", 4)] {
             let mut command = expected.to_vec();
             command[at].push('x');
