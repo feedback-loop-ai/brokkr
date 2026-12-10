@@ -604,7 +604,7 @@ fn codex_final_check_refuses_dsh_only_serving_inputs() {
         Serving {
             program: "codex",
             workdir: "/w",
-            stream: true,
+            stream: Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
             ..Serving::default()
         },
         Serving {

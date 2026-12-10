@@ -462,13 +462,7 @@ fn dsh_read_offered_store(
     {
         observation.census = Some(super::tests::dsh_census_display(&sessions));
     }
-    let Ok(file) = dsh_only_header(&sessions, offered) else {
-        return DshDisposition::Refused;
-    };
-    if file_identity(file).ok().as_ref() != Some(&baseline.offered_file) {
-        return DshDisposition::Refused;
-    }
-    if !dsh_census_within(&sessions, &baseline.entries) {
+    if !dsh_offered_census_holds(&sessions, offered, baseline) {
         return DshDisposition::Refused;
     }
     let native = transcript_name == DSH_TRANSCRIPT_V4;
@@ -491,7 +485,25 @@ fn dsh_read_offered_store(
     if last < baseline.first_seq {
         return DshDisposition::Refused;
     }
-    match (last > baseline.first_seq, named_the_offer) {
+    dsh_offer_ruling(last > baseline.first_seq, named_the_offer, live_native)
+}
+
+/// The census half of the required-store rule: exactly one depth-zero
+/// header names the offer, it is the very file the baseline admitted, and
+/// no session stands beside the ones the baseline held.
+fn dsh_offered_census_holds(sessions: &DshCensus, offered: &str, baseline: &DshBaseline) -> bool {
+    let Ok(file) = dsh_only_header(sessions, offered) else {
+        return false;
+    };
+    file_identity(file).ok().as_ref() == Some(&baseline.offered_file)
+        && dsh_census_within(sessions, &baseline.entries)
+}
+
+/// The ruling on an offered file whose census holds and whose sequence
+/// did not fall below the baseline: whether it moved past the baseline,
+/// and whether the harness named the offer.
+fn dsh_offer_ruling(advanced: bool, named_the_offer: bool, live_native: bool) -> DshDisposition {
+    match (advanced, named_the_offer) {
         (false, _) => DshDisposition::Pending,
         (true, true) => DshDisposition::Confirmed,
         (true, false) if live_native => DshDisposition::Pending,

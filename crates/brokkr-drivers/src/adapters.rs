@@ -2525,55 +2525,135 @@ fn dsh_depth_zero_sessions_reading_for(
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
 ) -> Result<DshCensus, DshStoreError> {
     let root = std::fs::canonicalize(root).map_err(|_| DshStoreError::RootUnreadable)?;
-    let mut found = Vec::new();
-    let mut visited = 0usize;
-    let charge = |visited: &mut usize| -> Result<(), DshStoreError> {
-        *visited += 1;
-        if *visited > budget {
+    let mut walk = DshStoreWalk {
+        root,
+        budget,
+        visited: 0,
+        filename,
+        read_dir,
+        found: Vec::new(),
+    };
+    for project in walk.listing(&walk.root)? {
+        let project = walk.charged(project)?;
+        walk.project(&project)?;
+    }
+    Ok(walk.found)
+}
+
+/// The level a walked path stands at under the retained root, which names
+/// the refusals its containment rule answers with.
+#[derive(Clone, Copy)]
+enum DshStoreLevel {
+    Project,
+    Session,
+    File,
+}
+
+impl DshStoreLevel {
+    /// The refusals for an unreadable path, a path that escapes the owned
+    /// root, and a path of the wrong kind, in that order.
+    fn refusals(self) -> [DshStoreError; 3] {
+        match self {
+            Self::Project => [
+                DshStoreError::ProjectUnreadable,
+                DshStoreError::ProjectEscape,
+                DshStoreError::ProjectNotDirectory,
+            ],
+            Self::Session => [
+                DshStoreError::SessionUnreadable,
+                DshStoreError::SessionEscape,
+                DshStoreError::SessionNotDirectory,
+            ],
+            Self::File => [
+                DshStoreError::FileUnreadable,
+                DshStoreError::FileEscape,
+                DshStoreError::FileNotRegular,
+            ],
+        }
+    }
+
+    /// Whether a canonical path is of the kind this level holds: a
+    /// directory for a project or a session, a regular file for the store.
+    fn holds(self, path: &std::path::Path) -> bool {
+        match self {
+            Self::Project | Self::Session => path.is_dir(),
+            Self::File => path.is_file(),
+        }
+    }
+}
+
+/// One walk of a canonical retained root: the enumeration budget it charges
+/// every directory entry against, and every depth-zero session found so far.
+struct DshStoreWalk<'a> {
+    root: std::path::PathBuf,
+    budget: usize,
+    visited: usize,
+    filename: &'a str,
+    read_dir: &'a dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
+    found: DshCensus,
+}
+
+impl DshStoreWalk<'_> {
+    /// The entries of one admitted directory.
+    fn listing(&self, dir: &std::path::Path) -> Result<SessionDirEntries, DshStoreError> {
+        (self.read_dir)(dir).map_err(|_| DshStoreError::RootUnreadable)
+    }
+
+    /// One directory entry, charged against the enumeration budget.
+    fn charged(
+        &mut self,
+        entry: std::io::Result<std::fs::DirEntry>,
+    ) -> Result<std::path::PathBuf, DshStoreError> {
+        let entry = entry.map_err(|_| DshStoreError::RootUnreadable)?;
+        self.visited += 1;
+        if self.visited > self.budget {
             return Err(DshStoreError::EnumerationBudget);
         }
+        Ok(entry.path())
+    }
+
+    /// The canonical path, admitted only under the owned root and only of
+    /// the kind its level holds.
+    fn admit(
+        &self,
+        path: &std::path::Path,
+        level: DshStoreLevel,
+    ) -> Result<std::path::PathBuf, DshStoreError> {
+        let [unreadable, escape, wrong_kind] = level.refusals();
+        let admitted = std::fs::canonicalize(path).map_err(|_| unreadable)?;
+        if !admitted.starts_with(&self.root) {
+            return Err(escape);
+        }
+        if !level.holds(&admitted) {
+            return Err(wrong_kind);
+        }
+        Ok(admitted)
+    }
+
+    /// Every session under one project directory.
+    fn project(&mut self, project: &std::path::Path) -> Result<(), DshStoreError> {
+        let project_dir = self.admit(project, DshStoreLevel::Project)?;
+        for session in self.listing(&project_dir)? {
+            let session = self.charged(session)?;
+            self.session(&session)?;
+        }
         Ok(())
-    };
-    let projects = read_dir(&root).map_err(|_| DshStoreError::RootUnreadable)?;
-    for project in projects {
-        let project = project.map_err(|_| DshStoreError::RootUnreadable)?;
-        charge(&mut visited)?;
-        let project_dir =
-            std::fs::canonicalize(project.path()).map_err(|_| DshStoreError::ProjectUnreadable)?;
-        if !project_dir.starts_with(&root) {
-            return Err(DshStoreError::ProjectEscape);
-        }
-        if !project_dir.is_dir() {
-            return Err(DshStoreError::ProjectNotDirectory);
-        }
-        let sessions = read_dir(&project_dir).map_err(|_| DshStoreError::RootUnreadable)?;
-        for session in sessions {
-            let session = session.map_err(|_| DshStoreError::RootUnreadable)?;
-            charge(&mut visited)?;
-            let session_dir = std::fs::canonicalize(session.path())
-                .map_err(|_| DshStoreError::SessionUnreadable)?;
-            if !session_dir.starts_with(&root) {
-                return Err(DshStoreError::SessionEscape);
-            }
-            if !session_dir.is_dir() {
-                return Err(DshStoreError::SessionNotDirectory);
-            }
-            let candidate = std::fs::canonicalize(session_dir.join(filename))
-                .map_err(|_| DshStoreError::FileUnreadable)?;
-            if !candidate.starts_with(&root) {
-                return Err(DshStoreError::FileEscape);
-            }
-            if !candidate.is_file() {
-                return Err(DshStoreError::FileNotRegular);
-            }
-            match dsh_stored_session(&candidate) {
-                None => return Err(DshStoreError::HeaderUnreadable),
-                Some(DshStoredSession::Delegated) => {}
-                Some(DshStoredSession::DepthZero(id)) => found.push((id, candidate)),
+    }
+
+    /// One session directory's stored file, recorded when its header names
+    /// a depth-zero session.
+    fn session(&mut self, session: &std::path::Path) -> Result<(), DshStoreError> {
+        let session_dir = self.admit(session, DshStoreLevel::Session)?;
+        let candidate = self.admit(&session_dir.join(self.filename), DshStoreLevel::File)?;
+        match dsh_stored_session(&candidate) {
+            None => Err(DshStoreError::HeaderUnreadable),
+            Some(DshStoredSession::Delegated) => Ok(()),
+            Some(DshStoredSession::DepthZero(id)) => {
+                self.found.push((id, candidate));
+                Ok(())
             }
         }
     }
-    Ok(found)
 }
 
 /// Every stored depth-zero session under a retained root, read through

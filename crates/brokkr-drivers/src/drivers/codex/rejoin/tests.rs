@@ -532,7 +532,7 @@ fn serving_command_shares_boxed_codex_rebuild_and_dsh_guard_and_typed_refusals()
     // DSH-only serving choices are refused even on a boxed Codex rejoin.
     for dsh_serving in [
         Serving {
-            stream: true,
+            stream: Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
             ..serving
         },
         Serving {

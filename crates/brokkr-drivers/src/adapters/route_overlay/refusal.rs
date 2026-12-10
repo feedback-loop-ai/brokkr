@@ -85,14 +85,6 @@ impl From<Overlay> for Refused {
     }
 }
 
-/// The launch refusal is still text in `adapters.rs` (decision 0065 slice
-/// two holds that file), so the conversion is the boundary's.
-impl From<Refused> for String {
-    fn from(refused: Refused) -> Self {
-        refused.to_string()
-    }
-}
-
 /// Why the binding, the file or its bytes are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(in crate::adapters) enum Overlay {

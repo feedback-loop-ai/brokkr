@@ -43,6 +43,44 @@ impl DshFoldState<'_> {
     }
 }
 
+/// What a finished attempt leaves: the hands startup gate's ruling on
+/// it, then the seat's commits promoted out of the private store. Every
+/// refusal before the promotion keeps the store and names it (decision
+/// 0054 ruling 5).
+fn dsh_promoted(
+    attempt: Result<DshRun, String>,
+    hands: Option<dsh_hands::Hands>,
+    staged: Option<(String, dsh_sandbox::GitScope, dsh_sandbox::SeatGitStore)>,
+) -> Result<Invocation, String> {
+    let DshRun {
+        mut invocation,
+        startup,
+    } = match attempt {
+        Ok(run) => run,
+        Err(problem) => return Err(dsh_failure_before_promotion(problem, staged)),
+    };
+    if let Some(hands) = hands {
+        if let Err(refusal) =
+            dsh_hands::startup_gate(startup, &mut invocation.session_meta, hands.mode)
+        {
+            return Err(dsh_failure_before_promotion(refusal.to_string(), staged));
+        }
+    }
+    // The seat wrote its objects and moved its branch inside the private
+    // common directory the driver staged; the shared repository was
+    // read-only to it throughout. This is where the ONE ref the worktree
+    // owns crosses over, outside every box (decision 0054 ruling 5). A
+    // promotion that cannot happen is a driver failure with the store's
+    // path in it, never a silent loss of the seat's commits.
+    if let Some((_, scope, store)) = staged {
+        if let Some(promotion) = dsh_sandbox::promote_seat_commits(store, &scope)? {
+            invocation.stderr.push_str(&promotion.summary());
+            invocation.stderr.push('\n');
+        }
+    }
+    Ok(invocation)
+}
+
 /// `invoke_dsh_launch` with this ONE invocation's observer of the
 /// confirmation's completed observations, spawning exactly `command`.
 /// Production watches nothing; a test reads here exactly what the watcher
@@ -128,32 +166,7 @@ pub(crate) fn invoke_dsh_launch_observed(
             emit,
         )
     };
-    let DshRun {
-        mut invocation,
-        startup,
-    } = match attempt {
-        Ok(run) => run,
-        Err(problem) => return Err(dsh_failure_before_promotion(problem, staged)),
-    };
-    if let Some(hands) = launch.hands {
-        if let Err(refusal) =
-            dsh_hands::startup_gate(startup, &mut invocation.session_meta, hands.mode)
-        {
-            return Err(dsh_failure_before_promotion(refusal.to_string(), staged));
-        }
-    }
-    // The seat wrote its objects and moved its branch inside the private
-    // common directory the driver staged; the shared repository was
-    // read-only to it throughout. This is where the ONE ref the worktree
-    // owns crosses over, outside every box (decision 0054 ruling 5). A
-    // promotion that cannot happen is a driver failure with the store's
-    // path in it, never a silent loss of the seat's commits.
-    if let Some((_, scope, store)) = staged {
-        if let Some(promotion) = dsh_sandbox::promote_seat_commits(store, &scope)? {
-            invocation.stderr.push_str(&promotion.summary());
-            invocation.stderr.push('\n');
-        }
-    }
+    let mut invocation = dsh_promoted(attempt, launch.hands, staged)?;
     // The qualified route's launch row was held until the harness named
     // its root, or until the invocation ended without one (`finish` is a
     // no-op once a confirmation has already published).
@@ -415,26 +428,9 @@ fn invoke_dsh_stream_json(
     } = call;
     let (mut child, stderr_thread) =
         spawn_dsh(command, &launch.workdir, Stdio::piped(), launch, bindings)?;
-    let stdout = child.stdout.take().expect("piped");
+    let reads = read_stdout_lines(child.stdout.take().expect("piped"));
     let mut turns = 0u64;
     let mut tail = DshTail::default();
-    let (lines, reads) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout).lines() {
-            let failed = line.is_err();
-            if lines.send(line).is_err() {
-                return;
-            }
-            // A line the reader could not return ends stdout here, after
-            // sending it: the thread returns, dropping the pipe, so a
-            // child that keeps writing meets a closed stdout instead of
-            // filling a channel nothing reads (#430 M1; decision 0103
-            // ruling 4(a)).
-            if failed {
-                return;
-            }
-        }
-    });
     let mut state = DshStreamState {
         mode,
         launch,
@@ -468,14 +464,7 @@ fn invoke_dsh_stream_json(
             DshPass::Exited(code) => break code,
         }
     };
-    let ending = if stopped && lost::by_signal(status) {
-        DshStreamLine::ProbeStopped
-    } else if status == 0 {
-        DshStreamLine::End
-    } else {
-        DshStreamLine::FailedExit
-    };
-    state.settle(ending, emit, observer);
+    state.settle(dsh_stream_ending(stopped, status), emit, observer);
     if !stopped {
         state.drain(emit);
     }
@@ -489,6 +478,43 @@ fn invoke_dsh_stream_json(
         answer,
         bindings,
     )
+}
+
+/// The child's stdout, read line by line on its own thread so the
+/// transcript is polled on every pass whether stdout speaks or not.
+fn read_stdout_lines(
+    stdout: std::process::ChildStdout,
+) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
+    let (lines, reads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let failed = line.is_err();
+            if lines.send(line).is_err() {
+                return;
+            }
+            // A line the reader could not return ends stdout here, after
+            // sending it: the thread returns, dropping the pipe, so a
+            // child that keeps writing meets a closed stdout instead of
+            // filling a channel nothing reads (#430 M1; decision 0103
+            // ruling 4(a)).
+            if failed {
+                return;
+            }
+        }
+    });
+    reads
+}
+
+/// How the stream-json exchange ended: a probe the driver stopped by
+/// signal, a clean exit, or a failed one.
+fn dsh_stream_ending(stopped: bool, status: i32) -> DshStreamLine {
+    if stopped && lost::by_signal(status) {
+        DshStreamLine::ProbeStopped
+    } else if status == 0 {
+        DshStreamLine::End
+    } else {
+        DshStreamLine::FailedExit
+    }
 }
 
 /// Why a launch is refused before any row names its home or any child

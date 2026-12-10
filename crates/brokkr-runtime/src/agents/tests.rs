@@ -2881,26 +2881,25 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     // Claude's Linux-qualified 2.1.336 `boxed-workspace` and `work-site` shapes
     // are pinned in `crates/brokkr-runtime/tests/claude_resume_agents.rs`.
     // The Lanetally rejoin below stays `unmeasured`.
-    for (provider, shape) in [("lanetally", "wrapper-work-site")] {
-        let entry = adapters
-            .adapter(provider)
-            .unwrap()
-            .resume
-            .shape(shape)
-            .unwrap_or_else(|| panic!("{provider} declares {shape}"));
-        assert_eq!(
-            entry.status,
-            ResumeStatus::Unmeasured,
-            "{provider} is not enabled by the Codex ruling"
-        );
-        assert!(
-            entry
-                .reason
-                .as_deref()
-                .is_some_and(|why| why.contains("main does not perform")),
-            "{provider} names its non-shipping disposition"
-        );
-    }
+    let (provider, shape) = ("lanetally", "wrapper-work-site");
+    let entry = adapters
+        .adapter(provider)
+        .unwrap()
+        .resume
+        .shape(shape)
+        .unwrap_or_else(|| panic!("{provider} declares {shape}"));
+    assert_eq!(
+        entry.status,
+        ResumeStatus::Unmeasured,
+        "{provider} is not enabled by the Codex ruling"
+    );
+    assert!(
+        entry
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("main does not perform")),
+        "{provider} names its non-shipping disposition"
+    );
     let dsh = adapters.adapter("dsh").unwrap();
     for shape in ["headless-boxed", "headless-work"] {
         let entry = dsh.resume.shape(shape).unwrap();

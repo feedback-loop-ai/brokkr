@@ -301,44 +301,49 @@ pub(super) fn read_sequence(file: std::fs::File, event_budget: u64) -> Option<Ds
         return None;
     }
     let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    // The header is the first row and stays inside the header budget. It
+    // names the session and carries no `seq`; it is not part of the
+    // current-work boundary. A missing or cut header, or one that is not a
+    // session row, has no usable sequence reading.
+    let read = read_row(&mut reader, DSH_HEADER_LIMIT, &mut line)?;
+    if read == 0 || line.last() != Some(&b'\n') {
+        return None;
+    }
+    let header = serde_json::from_slice::<Value>(&line).ok()?;
+    if !Row::new(&header, &[]).is("/type", "session") {
+        return None;
+    }
+    read_event_sequence(reader, event_budget)
+}
+
+/// One row of at most `budget` bytes into `line`, answering how many bytes
+/// it read; `None` when the reader fails.
+fn read_row(reader: &mut impl BufRead, budget: u64, line: &mut Vec<u8>) -> Option<usize> {
+    line.clear();
+    reader.take(budget).read_until(b'\n', line).ok()
+}
+
+/// The highest `seq` among the event rows after the header: every row is
+/// a whole event bounded by `budget`, and a short unterminated last event
+/// is an incomplete suffix.
+fn read_event_sequence(mut reader: impl BufRead, budget: u64) -> Option<DshSequence> {
     let mut last = 0u64;
     let mut line = Vec::new();
-    // The header is the first row and stays inside the header budget;
-    // every row after it is a whole event bounded by the file budget.
-    let mut budget = DSH_HEADER_LIMIT;
-    let mut first = true;
     loop {
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take(budget)
-            .read_until(b'\n', &mut line)
-            .ok()?;
+        let read = read_row(&mut reader, budget, &mut line)?;
         if read == 0 {
-            break;
+            return Some(DshSequence::Complete(last));
         }
-        // A short unterminated event is an incomplete suffix. A cut
-        // header or a row at its budget has no usable sequence reading.
+        // A row at its budget has no usable sequence reading.
         if line.last() != Some(&b'\n') {
-            return (!first && (read as u64) < budget).then_some(DshSequence::Partial(last));
+            return ((read as u64) < budget).then_some(DshSequence::Partial(last));
         }
         let event = serde_json::from_slice::<Value>(&line).ok()?;
-        let row = Row::new(&event, &[]);
-        if first {
-            // The header names the session and carries no `seq`; it is not
-            // part of the current-work boundary.
-            if !row.is("/type", "session") {
-                return None;
-            }
-            first = false;
-            budget = event_budget;
-            continue;
-        }
-        if let Some(seq) = dsh_row_seq(&row).ok()? {
+        if let Some(seq) = dsh_row_seq(&Row::new(&event, &[])).ok()? {
             last = last.max(seq);
         }
     }
-    (!first).then_some(DshSequence::Complete(last))
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
