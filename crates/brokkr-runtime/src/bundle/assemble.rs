@@ -196,10 +196,38 @@ fn compile_seat(
     let (agent_seat, body, sequence_gate) = compiler.parse_seat_body(at, phase, raw, shape)?;
     apply_verify_snapshot(compiler, snapshot);
     let unhired = unhired?;
-    // The dialect wrapper is applied after this loop, once every
-    // authoring owner is registered (design D10 F2). Record the
-    // agent hands the wrapped seat resolved so the synthetic
-    // validator's hands law sees the same site it always did.
+    record_wrapped_verify_hands(phase, raw, wrapped_verify, &agent_seat, verify_agent_hands)?;
+    judge_seat_driver(compiler, at, phase, raw, &body, &agent_seat, wrapped_verify)?;
+    let limits = seat_limits(phase, raw, &agent_seat)?;
+    let limits = super::crew::bind::apply_seat_limits(limits, compiler.crew.as_ref(), phase);
+    let inputs = match &agent_seat {
+        Some(_) => seat_inputs(machine, phase, raw, &agent_seat)?,
+        None => unhired,
+    };
+    let gate = sequence_gate.unwrap_or_else(|| body.assess());
+    let gate_read = super::gate_read::parse_seat_gate_read(phase, raw, &gate, &results, &body)?;
+    Ok(Seat {
+        gate,
+        results,
+        limits,
+        inputs,
+        secrets,
+        body,
+        gate_read,
+    })
+}
+
+/// The dialect wrapper is applied after the seat loop, once every
+/// authoring owner is registered (design D10 F2). Record the agent hands
+/// the wrapped seat resolved so the synthetic validator's hands law sees
+/// the same site it always did.
+fn record_wrapped_verify_hands(
+    phase: &str,
+    raw: &Value,
+    wrapped_verify: Option<&Command>,
+    agent_seat: &Option<ResolvedSeat>,
+    verify_agent_hands: &mut Option<HandsSpec>,
+) -> Result<(), CompileError> {
     if phase == phase_name::VERIFY && wrapped_verify.is_some() {
         super::replay::refuse_deduplicates(
             phase,
@@ -208,21 +236,7 @@ fn compile_seat(
         )?;
         *verify_agent_hands = agent_seat.as_ref().and_then(resolved_hands);
     }
-    judge_seat_driver(compiler, at, phase, raw, &body, &agent_seat, wrapped_verify)?;
-    let limits = seat_limits(phase, raw, &agent_seat)?;
-    let limits = super::crew::bind::apply_seat_limits(limits, compiler.crew.as_ref(), phase);
-    let inputs = match &agent_seat {
-        Some(_) => seat_inputs(machine, phase, raw, &agent_seat)?,
-        None => unhired,
-    };
-    Ok(Seat {
-        gate: sequence_gate.unwrap_or_else(|| body.assess()),
-        results,
-        limits,
-        inputs,
-        secrets,
-        body,
-    })
+    Ok(())
 }
 
 /// Attach an opted-in verify snapshot config to every verify seat site.

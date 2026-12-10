@@ -212,6 +212,7 @@ pub(super) fn step_driver_input(
     if carries_spec_dialect && !seat_input["spec_dialect"].is_null() {
         input["spec_dialect"] = seat_input["spec_dialect"].clone();
     }
+    super::gate_read::forward_input(&mut input, seat_input);
     copy_secret_binding_facts(&mut input, seat_input);
     if !seat_input["scratch_dir"].is_null() {
         input["scratch_dir"] = seat_input["scratch_dir"].clone();
@@ -364,6 +365,13 @@ impl Engine {
         let is_gate = at.step.class == SeatClass::Gate;
         let step_ro = self.container_step_is_read_only(is_gate, &at.label, &at.step.body);
         self.begin_step_span(is_gate, step_ro);
+        if is_gate {
+            self.observe_active_gate_read_cleanliness();
+            if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Step) {
+                self.abort_gate_read_ids(run.effect_id, run.attempt_id, &refusal.to_string())?;
+                return Ok(StepVerdict::Ended);
+            }
+        }
         let mut ran = match &at.step.body {
             StepBody::Invocation(Invocation::Single { command, .. }) => {
                 self.single_step(run, at, command)?

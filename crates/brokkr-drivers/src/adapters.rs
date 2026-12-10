@@ -41,6 +41,7 @@ mod dsh_overlay;
 pub(crate) mod dsh_stderr;
 pub(crate) mod escapes;
 mod final_check;
+mod gate_read;
 pub(crate) mod lost;
 pub(crate) mod mcp;
 pub(crate) mod probe;
@@ -299,6 +300,9 @@ pub enum StartRefusal {
     /// only its retired spelling is set.
     #[error("seat refused to start: {0}")]
     Override(OverrideError),
+    /// The seat input's `gate_read` payload failed typed parsing.
+    #[error("seat refused to start: invalid gate_read input: {0}")]
+    InvalidGateRead(String),
 }
 
 /// The seat's charter text. A model kind must be able to read it. An exec
@@ -414,8 +418,9 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
              writing the file counts as producing no result.",
         )
     };
+    let gate_read = gate_read::section(input)?;
     Ok(format!(
-        "{role}{house}{dialect}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
+        "{role}{house}{dialect}{gate_read}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
          phase's only seat)\nWorking directory: {workdir}\n\nRun context \
          (journal-derived, read-only):\n```json\n{context}\n```\n\n## Result contract \
          — MANDATORY\n\nWhen your work is finished, {asked}:\n\n    {result_path}\n\nwith the shape:\n\n    {{\"result\": \
@@ -431,6 +436,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
         role = role,
         house = house,
         dialect = dialect,
+        gate_read = gate_read,
         feature = get("feature"),
         phase = get("phase"),
         workdir = get("workdir"),

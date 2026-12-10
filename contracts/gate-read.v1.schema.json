@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/gate-read.v1.json",
+  "title": "Forge gate read provenance v1 (an additive payload extension at event_schema 1)",
+  "description": "Minted under accepted decision 0109 ruling 8 (Slice 1 shape amended by proposed decision 0149, #1088 Slice 1): the optional, absent-by-default `gate_read` payload field on `effect/requested` for gate seats opting into delta return reads. Legal at event_schema 1 under the additive extension rule in contracts/README.md: optional, absent on non-adopting runs, published here as a numbered extension schema, and never read by fold.",
+  "type": "object",
+  "properties": {
+    "gate_read": {
+      "$ref": "#/definitions/gate_read"
+    }
+  },
+  "definitions": {
+    "commit_id": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "finding_key": {
+      "type": "object",
+      "required": ["site", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "site": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        }
+      }
+    },
+    "gate_read": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["mode", "trigger"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "full" },
+            "trigger": {
+              "enum": [
+                "first_visit",
+                "missing_prior_head",
+                "unreadable_git",
+                "ancestor_lost",
+                "worktree_dirty",
+                "delta_files_gt",
+                "delta_touches",
+                "delta_bytes_gt",
+                "delta_incomplete"
+              ]
+            },
+            "since_head": { "$ref": "#/definitions/commit_id" },
+            "current_head": { "$ref": "#/definitions/commit_id" },
+            "worktree_dirty": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "mode",
+            "since_head",
+            "current_head",
+            "changed_files",
+            "changed_files_total",
+            "standing_findings"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "delta" },
+            "since_head": { "$ref": "#/definitions/commit_id" },
+            "current_head": { "$ref": "#/definitions/commit_id" },
+            "changed_files": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "changed_files_total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "standing_findings": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/finding_key" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

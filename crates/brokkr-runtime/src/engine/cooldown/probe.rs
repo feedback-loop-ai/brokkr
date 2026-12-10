@@ -183,7 +183,13 @@ impl Engine {
         selection: &Selection,
     ) -> Result<Result<AdmittedProbe, Probe>, EngineError> {
         let phase = phase_of(state, "probe without a phase")?;
-        let input = self.seat_input(state, &phase, effect_id)?;
+        let gate_read_plan =
+            match super::super::gate_read::plan_for_existing_effect(events, &phase, effect_id) {
+                Ok(plan) => plan,
+                Err(err) => return Ok(Err(Probe::Parked(Park::ruled(err.to_string())))),
+            };
+        let input =
+            self.seat_input_with_gate_read(state, &phase, effect_id, gate_read_plan.as_ref())?;
         let attempt = match grant {
             Some(grant) => grant.probe.clone(),
             None => Uuid::new_v4().to_string(),

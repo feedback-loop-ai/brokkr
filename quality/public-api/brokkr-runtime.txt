@@ -1239,6 +1239,7 @@ pub brokkr_runtime::bundle::CompileError::Charter(brokkr_runtime::agents::charte
 pub brokkr_runtime::bundle::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::bundle::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
+pub brokkr_runtime::bundle::CompileError::GateRead(brokkr_runtime::bundle::GateReadCompileError)
 pub brokkr_runtime::bundle::CompileError::Invalid(alloc::string::String)
 pub brokkr_runtime::bundle::CompileError::Io(core::io::error::Error)
 pub brokkr_runtime::bundle::CompileError::Json(serde_json::error::Error)
@@ -1306,6 +1307,15 @@ pub brokkr_runtime::bundle::ExecutableBody::Sequence::steps: &'a [brokkr_runtime
 pub enum brokkr_runtime::bundle::GateAssessment
 pub brokkr_runtime::bundle::GateAssessment::AllGate
 pub brokkr_runtime::bundle::GateAssessment::ContainsWork(brokkr_runtime::bundle::WorkSite)
+pub enum brokkr_runtime::bundle::GateReadCompileError
+pub brokkr_runtime::bundle::GateReadCompileError::Invalid
+pub brokkr_runtime::bundle::GateReadCompileError::Invalid::detail: alloc::string::String
+pub brokkr_runtime::bundle::GateReadCompileError::Invalid::phase: alloc::string::String
+pub brokkr_runtime::bundle::GateReadCompileError::NotGateSeat
+pub brokkr_runtime::bundle::GateReadCompileError::NotGateSeat::phase: alloc::string::String
+pub brokkr_runtime::bundle::GateReadCompileError::SecurityClassSeat
+pub brokkr_runtime::bundle::GateReadCompileError::SecurityClassSeat::phase: alloc::string::String
+pub brokkr_runtime::bundle::GateReadCompileError::SecurityClassSeat::reason: &'static str
 pub enum brokkr_runtime::bundle::HandsState
 pub brokkr_runtime::bundle::HandsState::Hands(brokkr_protocol::hands_data::spec::HandsSpec)
 pub brokkr_runtime::bundle::HandsState::NoHands
@@ -1461,6 +1471,7 @@ pub brokkr_runtime::bundle::RouteCredentialSite::variable: alloc::string::String
 pub struct brokkr_runtime::bundle::Seat
 pub brokkr_runtime::bundle::Seat::body: brokkr_runtime::bundle::SeatBody
 pub brokkr_runtime::bundle::Seat::gate: brokkr_runtime::bundle::GateAssessment
+pub brokkr_runtime::bundle::Seat::gate_read: core::option::Option<brokkr_core::gate_read::GateReadPolicy>
 pub brokkr_runtime::bundle::Seat::inputs: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::bundle::Seat::limits: brokkr_runtime::bundle::Limits
 pub brokkr_runtime::bundle::Seat::results: alloc::vec::Vec<alloc::string::String>
@@ -3169,6 +3180,7 @@ pub brokkr_runtime::CompileError::Charter(brokkr_runtime::agents::charter_data::
 pub brokkr_runtime::CompileError::ComposedPolicy(alloc::boxed::Box<brokkr_core::policy::PolicyError>, alloc::string::String)
 pub brokkr_runtime::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
+pub brokkr_runtime::CompileError::GateRead(brokkr_runtime::bundle::GateReadCompileError)
 pub brokkr_runtime::CompileError::Invalid(alloc::string::String)
 pub brokkr_runtime::CompileError::Io(core::io::error::Error)
 pub brokkr_runtime::CompileError::Json(serde_json::error::Error)
@@ -3588,6 +3600,7 @@ pub brokkr_runtime::Repair::reason: &'a str
 pub struct brokkr_runtime::Seat
 pub brokkr_runtime::Seat::body: brokkr_runtime::bundle::SeatBody
 pub brokkr_runtime::Seat::gate: brokkr_runtime::bundle::GateAssessment
+pub brokkr_runtime::Seat::gate_read: core::option::Option<brokkr_core::gate_read::GateReadPolicy>
 pub brokkr_runtime::Seat::inputs: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::Seat::limits: brokkr_runtime::bundle::Limits
 pub brokkr_runtime::Seat::results: alloc::vec::Vec<alloc::string::String>

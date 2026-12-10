@@ -11,7 +11,13 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 67] = [
+const FROZEN: [(&str, &str); 68] = [
+    // Decision 0109 ruling 8 (#1088 Slice 1; proposed decision 0149) adds
+    // `gate-read.v1` as an optional additive payload extension at event_schema 1.
+    (
+        "contracts/gate-read.v1.schema.json",
+        "cb19c17bde63938311350b75a55f2b4b61dc8662399d9b2c86958a4fc9227b3a",
+    ),
     // Decision 0006's 2026-10-11 addendum (#434; decision 0140) adds
     // `driver-replay.v1`, `effect-replay.v1`, and `run-manifest.v15` beside v14.
     (

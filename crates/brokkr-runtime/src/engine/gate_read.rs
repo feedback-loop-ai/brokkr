@@ -1,0 +1,818 @@
+//! Runtime Git observation, seat-input projection, and complete patch summary
+//! delivery for opt-in gate delta return reads (decision 0109; proposed
+//! decision 0149; #1088 Slice 1).
+//!
+//! All decision logic lives in pure `brokkr_core::gate_read`; this module
+//! performs the Git reads (always `--no-renames`, `--literal-pathspecs`,
+//! `-c core.attributesFile=/dev/null`, and `-c diff.ignoreSubmodules=none`,
+//! never filtering against spoofable mutable branch refs, refusing dirty /
+//! `assume-unchanged` / `skip-worktree` worktrees and incomplete/oversized
+//! diffs), hydrates journaled records on recovery without re-running Git, and
+//! materializes complete, request-scoped patch summaries under
+//! `<run_local>/gate-reads/` without following symlinks.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use brokkr_core::envelope::{EventEnvelope, EventType};
+use brokkr_core::gate_read::{
+    is_commit_id, plan_gate_read, prior_verdict, GateReadMode, GateReadPlan, GateReadPolicy,
+    GateReadRecord, GateReadRecordError, GitDiffObservation, PatchObservation,
+};
+use serde_json::Value;
+use thiserror::Error;
+
+mod dispatch;
+mod patch_file;
+
+use super::input::{spelled, RunPath, Unspelled};
+
+use crate::snapshot::{
+    apply_git_hardening, git_in_worktree, refuse_active_content_filters, run_with_stdin,
+    verify_repository,
+};
+
+/// Fail-closed dispatch refusal when a journaled delta `gate_read` plan no
+/// longer matches the live worktree HEAD or cleanliness (decision 0109;
+/// decision 0071 ruling 8).
+#[derive(Debug, Error)]
+pub(super) enum GateReadDispatchRefusal {
+    #[error(
+        "delta gate_read planned for HEAD {planned}, but live worktree HEAD is {observed}; \
+         refusing stale delta dispatch (decision 0109)"
+    )]
+    HeadMoved { planned: String, observed: String },
+    #[error(
+        "delta gate_read planned for clean HEAD {planned}, but worktree is now dirty or \
+         unreadable; refusing stale delta dispatch (decision 0109)"
+    )]
+    WorktreeDirty { planned: String },
+    #[error(
+        "delta gate_read planned for HEAD {planned}, but armed gate span read {observed}; \
+         refusing stale delta dispatch (decision 0109)"
+    )]
+    ArmedHeadMoved { planned: String, observed: String },
+}
+
+/// Active opt-in gate-read state for the currently dispatched attempt, spent
+/// by its terminal event or abandoned span alongside [`super::Engine::covering`].
+#[derive(Debug, Clone)]
+pub(super) struct ActiveGateRead {
+    /// Planned delta HEAD to verify against armed effect/step spans (`None` on `Full`).
+    pub(super) planned_delta_head: Option<String>,
+    /// True measured worktree cleanliness observed for this opting visit
+    /// (`true` if dirty at request or dispatch/arm; stamped on `covered.dirty`).
+    pub(super) worktree_dirty: bool,
+}
+
+impl ActiveGateRead {
+    pub(super) fn from_plan(plan: &GateReadPlan) -> Self {
+        match plan {
+            GateReadPlan::Delta { current_head, .. } => Self {
+                planned_delta_head: Some(current_head.clone()),
+                worktree_dirty: false,
+            },
+            GateReadPlan::Full { worktree_dirty, .. } => Self {
+                planned_delta_head: None,
+                worktree_dirty: *worktree_dirty,
+            },
+        }
+    }
+}
+
+/// Subdirectory under `<run_local>` where delta patch summaries live.
+pub(super) const GATE_READS_DIR: &str = "gate-reads";
+
+/// Maximum byte size of a complete delta patch summary (256 KiB). Diffs
+/// exceeding this cap trigger a full read (`delta_bytes_gt`) instead of
+/// truncating a delta patch.
+pub(super) const MAX_PATCH_BYTES: usize = 262_144;
+
+/// Typed fail-closed error when materializing a delta patch summary fails
+/// (decision 0071 ruling 8).
+#[derive(Debug, Error)]
+pub(super) enum GateReadPatchError {
+    #[error("failed to create gate-read patch directory '{}': {source}", path.display())]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "git diff failed while building delta patch for {since_head}..{current_head}: {detail}"
+    )]
+    GitDiff {
+        since_head: String,
+        current_head: String,
+        detail: String,
+    },
+    #[error("delta patch for {since_head}..{current_head} is incomplete: {reason}")]
+    IncompleteDelta {
+        since_head: String,
+        current_head: String,
+        reason: &'static str,
+    },
+    #[error("failed to write gate-read patch '{}': {source}", path.display())]
+    WriteFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Deterministic patch summary path for `effect_id` under `run_local`.
+pub(super) fn patch_summary_path(run_local: &Path, effect_id: &str) -> PathBuf {
+    run_local
+        .join(GATE_READS_DIR)
+        .join(format!("{effect_id}.patch"))
+}
+
+/// A request's plan and stable path scope. Deduplicated retries carry a new
+/// request sequence even when they reuse the effect identifier.
+#[derive(Debug)]
+pub(super) struct GateReadRequest {
+    pub(super) plan: GateReadPlan,
+    retry_seq: Option<u64>,
+}
+
+impl GateReadRequest {
+    pub(super) fn new(
+        plan: GateReadPlan,
+        before: &[EventEnvelope],
+        effect_id: &str,
+        seq: u64,
+    ) -> Self {
+        Self {
+            plan,
+            retry_seq: before
+                .iter()
+                .any(|event| is_effect_request(event, effect_id))
+                .then_some(seq),
+        }
+    }
+
+    pub(super) fn patch_path(&self, run_local: &Path, effect_id: &str) -> PathBuf {
+        match self.retry_seq {
+            Some(seq) => patch_summary_path(run_local, &format!("{effect_id}-{seq}")),
+            None => patch_summary_path(run_local, effect_id),
+        }
+    }
+}
+
+fn is_effect_request(event: &EventEnvelope, effect_id: &str) -> bool {
+    event.event_type == EventType::EffectRequested
+        && event.payload.get("effect_id").and_then(Value::as_str) == Some(effect_id)
+}
+
+/// Compute a fresh [`GateReadPlan`] at `effect/requested` time for an opting
+/// gate seat.
+pub(super) fn plan_for_request(
+    repo: &Path,
+    safe_directory: bool,
+    events: &[EventEnvelope],
+    phase: &str,
+    policy: &GateReadPolicy,
+) -> GateReadPlan {
+    let prior = prior_verdict(events, phase);
+    let prior_head = prior
+        .as_ref()
+        .and_then(|v| v.head.as_deref())
+        .filter(|h| is_commit_id(h));
+    let git = observe_git_diff(repo, prior_head, safe_directory);
+    plan_gate_read(policy, prior.as_ref(), git)
+}
+
+/// Reconstruct the journaled [`GateReadPlan`] for an already-requested
+/// `effect_id` purely from `events` (zero Git calls on recovery/execution).
+/// Scans from the latest `effect/requested` for `effect_id` so retried
+/// deduplicated effects read the fresh plan. Fails closed if malformed.
+pub(super) fn plan_for_existing_effect(
+    events: &[EventEnvelope],
+    phase: &str,
+    effect_id: &str,
+) -> Result<Option<GateReadRequest>, GateReadRecordError> {
+    let Some(index) = events
+        .iter()
+        .rposition(|event| is_effect_request(event, effect_id))
+    else {
+        return Ok(None);
+    };
+    let event = &events[index];
+    let Some(record) = GateReadRecord::read(&event.payload)? else {
+        return Ok(None);
+    };
+    let before = &events[..index];
+    let prior = prior_verdict(before, phase);
+    let plan = GateReadPlan::from_record(&record, prior.as_ref());
+    Ok(Some(GateReadRequest::new(
+        plan, before, effect_id, event.seq,
+    )))
+}
+
+/// Project `plan` into structured `input["gate_read"]` metadata using the
+/// single shared typed [`brokkr_core::gate_read::GateReadInput`] struct
+/// (decision 0071 rulings 3 and 5). A delta names its patch, and a patch path
+/// no text can name is refused, never spelled lossily as another file; a full
+/// read names no patch.
+pub(super) fn attach_input(
+    input: &mut Value,
+    plan: &GateReadPlan,
+    patch_path: &Path,
+) -> Result<(), Unspelled> {
+    let patch_path = match plan.mode() {
+        GateReadMode::Full => String::new(),
+        GateReadMode::Delta => spelled(patch_path, RunPath::GateReadPatch)?.to_owned(),
+    };
+    let typed = plan.to_input(patch_path);
+    input["gate_read"] =
+        serde_json::to_value(typed).expect("GateReadInput serialization is infallible");
+    Ok(())
+}
+
+/// Forward `gate_read` metadata from a seat input to a panel member or
+/// sequence step input when present.
+pub(super) fn forward_input(target: &mut Value, seat_input: &Value) {
+    if !seat_input["gate_read"].is_null() {
+        target["gate_read"] = seat_input["gate_read"].clone();
+    }
+}
+
+/// Hardened Git command: disables repo hooks, fsmonitor, and replace refs so
+/// host-side delta reads never execute repository-configured scripts.
+fn git_cmd(repo: &Path, safe_directory: bool) -> Command {
+    if safe_directory {
+        return git_in_worktree(repo);
+    }
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo);
+    cmd.env_remove("GIT_INDEX_FILE");
+    apply_git_hardening(&mut cmd);
+    cmd
+}
+
+/// Observe repository HEAD, worktree cleanliness (on every visit including
+/// `first_visit`), ancestry from `prior_head`, exact commit-to-commit changed
+/// file list (`prior_head..HEAD`), and complete bounded patch status.
+pub(super) fn observe_git_diff(
+    repo: &Path,
+    prior_head: Option<&str>,
+    safe_directory: bool,
+) -> GitDiffObservation {
+    let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
+    observe_git_diff_with(
+        prior_head,
+        observe_worktree(repo, safe_directory, true),
+        run_git,
+        |args| read_bounded_patch(git_cmd(repo, safe_directory).args(args)).ok(),
+    )
+}
+
+/// Whether `repo` is clean of tracked edits, non-`.forge` untracked files,
+/// `assume-unchanged` entries, and `skip-worktree` entries.
+pub(super) fn is_worktree_clean(repo: &Path, safe_directory: bool) -> bool {
+    observe_worktree(repo, safe_directory, true) == WorktreeState::Clean
+}
+
+/// Filter preflight must precede Git's first worktree inspection. In particular,
+/// disabling global attributes still leaves repository attributes active.
+fn observe_worktree(repo: &Path, safe_directory: bool, allow_forge: bool) -> WorktreeState {
+    if refuse_active_content_filters(repo).is_err() {
+        return WorktreeState::Unreadable;
+    }
+    let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
+    let check_ignore = |stdin: &[u8]| {
+        let mut cmd = git_cmd(repo, safe_directory);
+        cmd.args(CHECK_IGNORE_ARGS);
+        run_with_stdin(cmd, stdin).ok()
+    };
+    worktree_state(&run_git, check_ignore, allow_forge, |gitlinks| {
+        observe_submodules(repo, safe_directory, &run_git, gitlinks)
+    })
+}
+
+/// `check-ignore` naming, for each `-z` path on stdin, the rule that decides
+/// it, a path no rule matches included (`-n`), with user configuration's
+/// exclude file switched off.
+const CHECK_IGNORE_ARGS: [&str; 7] = [
+    "-c",
+    "core.excludesFile=/dev/null",
+    "check-ignore",
+    "-v",
+    "-n",
+    "-z",
+    "--stdin",
+];
+
+/// Inspect populated submodules individually so each one's filter preflight
+/// runs before Git inspects that worktree.
+fn observe_submodules(
+    repo: &Path,
+    safe_directory: bool,
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    gitlinks: Vec<&[u8]>,
+) -> WorktreeState {
+    if gitlinks.is_empty() {
+        return WorktreeState::Clean;
+    }
+    let Some(top) = git_stdout(run_git, &["rev-parse", "--show-toplevel"]) else {
+        return WorktreeState::Unreadable;
+    };
+    let top = repo.join(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
+    for path in gitlinks {
+        let submodule = top.join(OsStr::from_bytes(path));
+        match submodule.join(".git").symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return WorktreeState::Unreadable,
+            Ok(_) => {}
+        }
+        if verify_repository(&submodule).is_err() {
+            return WorktreeState::Unreadable;
+        }
+        let state = observe_worktree(&submodule, safe_directory, false);
+        if state != WorktreeState::Clean {
+            return state;
+        }
+    }
+    WorktreeState::Clean
+}
+
+/// Closure seam for [`observe_git_diff`] (decision 0071 ruling 2).
+fn observe_git_diff_with(
+    prior_head: Option<&str>,
+    wt: WorktreeState,
+    run_git: impl Fn(&[&str]) -> Option<Output>,
+    read_patch: impl Fn(&[&str]) -> Option<Vec<u8>>,
+) -> GitDiffObservation {
+    let current_head = git_commit_output(&run_git, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let worktree_dirty = wt != WorktreeState::Clean;
+    let Some(since_head) = prior_head else {
+        return GitDiffObservation::HeadOnly {
+            current_head,
+            worktree_dirty,
+        };
+    };
+    let Some(current_head) = current_head else {
+        return GitDiffObservation::Unreadable;
+    };
+    match is_ancestor(&run_git, since_head, &current_head) {
+        Ancestry::Yes => {}
+        Ancestry::No => {
+            return GitDiffObservation::AncestorLost {
+                current_head,
+                worktree_dirty,
+            };
+        }
+        Ancestry::Unreadable => return GitDiffObservation::Unreadable,
+    }
+    match wt {
+        WorktreeState::Clean => {}
+        WorktreeState::Dirty => return GitDiffObservation::WorktreeDirty { current_head },
+        WorktreeState::Unreadable => return GitDiffObservation::Unreadable,
+    }
+    let Some((changed_files, has_binary)) = diff_numstat(&run_git, since_head, &current_head)
+    else {
+        return GitDiffObservation::Unreadable;
+    };
+    let Some(has_gitlink) = diff_has_gitlink(&run_git, since_head, &current_head) else {
+        return GitDiffObservation::Unreadable;
+    };
+    let Some(patch) = observe_patch(
+        &read_patch,
+        since_head,
+        &current_head,
+        &changed_files,
+        has_binary || has_gitlink,
+    ) else {
+        return GitDiffObservation::Unreadable;
+    };
+    GitDiffObservation::Delta {
+        current_head,
+        changed_files,
+        patch,
+    }
+}
+
+/// `incomplete` holds when the set has a binary entry or a gitlink, neither
+/// of which a text patch can carry.
+fn observe_patch(
+    read_patch: &impl Fn(&[&str]) -> Option<Vec<u8>>,
+    since_head: &str,
+    current_head: &str,
+    changed_files: &[String],
+    incomplete: bool,
+) -> Option<PatchObservation> {
+    if incomplete {
+        return Some(PatchObservation::IncompleteBinary);
+    }
+    if changed_files.is_empty() {
+        return Some(PatchObservation::Complete);
+    }
+    let bytes = read_patch(&diff_patch_args(since_head, current_head))?;
+    Some(classify_patch_bytes(&bytes))
+}
+
+enum Ancestry {
+    Yes,
+    No,
+    Unreadable,
+}
+
+fn is_ancestor(run_git: &impl Fn(&[&str]) -> Option<Output>, since: &str, head: &str) -> Ancestry {
+    let Some(out) = run_git(&["merge-base", "--is-ancestor", since, head]) else {
+        return Ancestry::Unreadable;
+    };
+    match out.status.code() {
+        Some(0) => Ancestry::Yes,
+        Some(1) => Ancestry::No,
+        _ => Ancestry::Unreadable,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeState {
+    Clean,
+    Dirty,
+    Unreadable,
+}
+
+/// Use status for tracked edits, then admit an untracked path only under a
+/// tracked ignore rule (decision 0109 ruling 9, the untracked rule). Every
+/// untracked entry is listed with no ignore rule applied (`--directory`
+/// collapses a wholly untracked directory to one entry), and `check-ignore`
+/// names the rule that ignores each, so an untracked `.gitignore`, the
+/// repository's `info/exclude` and user configuration hide nothing.
+fn worktree_state(
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    check_ignore: impl FnOnce(&[u8]) -> Option<Output>,
+    allow_forge: bool,
+    submodules: impl FnOnce(Vec<&[u8]>) -> WorktreeState,
+) -> WorktreeState {
+    let Some(status) = git_stdout(
+        run_git,
+        &[
+            "-c",
+            "core.attributesFile=/dev/null",
+            "status",
+            "--ignore-submodules=dirty",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+        ],
+    ) else {
+        return WorktreeState::Unreadable;
+    };
+    if !status.is_empty() {
+        return WorktreeState::Dirty;
+    }
+    let Some(index) = git_stdout(
+        run_git,
+        &["ls-files", "-v", "--stage", "-z", "--full-name", "--", ":/"],
+    ) else {
+        return WorktreeState::Unreadable;
+    };
+    if classify_ls_files_v_z(&index) != WorktreeState::Clean {
+        return WorktreeState::Dirty;
+    }
+    let Some(untracked) = git_stdout(
+        run_git,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--directory",
+            "--no-empty-directory",
+            "--full-name",
+            "--",
+            ":/",
+        ],
+    ) else {
+        return WorktreeState::Unreadable;
+    };
+    let state = untracked_state(&untracked, &index, allow_forge, check_ignore);
+    if state != WorktreeState::Clean {
+        return state;
+    }
+    submodules(gitlink_paths(&index).collect())
+}
+
+fn gitlink_paths(index: &[u8]) -> impl Iterator<Item = &[u8]> {
+    index.split(|&byte| byte == 0).filter_map(|record| {
+        let entry = record.strip_prefix(b"H 160000 ")?;
+        let tab = entry.iter().position(|&b| b == b'\t')?;
+        Some(&entry[tab + 1..])
+    })
+}
+
+/// Clean when every untracked entry, the engine's own top-level `.forge`
+/// aside where `allow_forge`, is ignored by a tracked rule. Each entry goes to
+/// `check-ignore` as a top-relative `:(top)` pathspec.
+fn untracked_state(
+    untracked: &[u8],
+    index: &[u8],
+    allow_forge: bool,
+    check_ignore: impl FnOnce(&[u8]) -> Option<Output>,
+) -> WorktreeState {
+    let mut stdin = Vec::new();
+    let mut entries = 0;
+    for entry in untracked.split(|&byte| byte == 0) {
+        if entry.is_empty()
+            || (allow_forge && (entry == b".forge" || entry.starts_with(b".forge/")))
+        {
+            continue;
+        }
+        stdin.extend_from_slice(b":(top)");
+        stdin.extend_from_slice(entry);
+        stdin.push(0);
+        entries += 1;
+    }
+    if entries == 0 {
+        return WorktreeState::Clean;
+    }
+    let Some(out) = check_ignore(&stdin) else {
+        return WorktreeState::Unreadable;
+    };
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return WorktreeState::Unreadable;
+    }
+    let tracked = index
+        .split(|&byte| byte == 0)
+        .filter_map(|record| Some(&record[record.iter().position(|&b| b == b'\t')? + 1..]))
+        .collect();
+    classify_ignore_records(&out.stdout, entries, &tracked)
+}
+
+/// Each `-z` record is `source, line, pattern, path`, one per entry in order.
+/// An entry is admitted only when its source is a tracked path and its pattern
+/// is not a negation: a path matching `!keep.log` prints its record yet is not
+/// ignored, and a path no rule matches prints an empty source.
+fn classify_ignore_records(
+    stdout: &[u8],
+    entries: usize,
+    tracked: &BTreeSet<&[u8]>,
+) -> WorktreeState {
+    let mut fields = stdout.split(|&byte| byte == 0);
+    for _ in 0..entries {
+        let (Some(source), Some(_), Some(pattern), Some(_)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return WorktreeState::Unreadable;
+        };
+        if pattern.starts_with(b"!") || !tracked.contains(source) {
+            return WorktreeState::Dirty;
+        }
+    }
+    match (fields.next(), fields.next()) {
+        (Some([]), None) => WorktreeState::Clean,
+        _ => WorktreeState::Unreadable,
+    }
+}
+
+fn classify_ls_files_v_z(stdout: &[u8]) -> WorktreeState {
+    for record in stdout.split(|&byte| byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        if record.len() < 3 || record[0] != b'H' || record[1] != b' ' {
+            return WorktreeState::Dirty;
+        }
+    }
+    WorktreeState::Clean
+}
+
+fn git_stdout(run_git: &impl Fn(&[&str]) -> Option<Output>, args: &[&str]) -> Option<Vec<u8>> {
+    let out = run_git(args)?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn git_text_output(run_git: &impl Fn(&[&str]) -> Option<Output>, args: &[&str]) -> Option<String> {
+    let text = String::from_utf8(git_stdout(run_git, args)?)
+        .ok()?
+        .trim()
+        .to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn git_commit_output(
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    args: &[&str],
+) -> Option<String> {
+    git_text_output(run_git, args).filter(|sha| is_commit_id(sha))
+}
+
+fn diff_numstat(
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    a: &str,
+    b: &str,
+) -> Option<(Vec<String>, bool)> {
+    let stdout = git_stdout(run_git, &diff_listing_args("--numstat", a, b))?;
+    let mut paths = Vec::new();
+    let mut has_binary = false;
+    for entry in stdout.split(|&byte| byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let mut fields = entry.splitn(3, |&byte| byte == b'\t');
+        let added = fields.next()?;
+        let deleted = fields.next()?;
+        let raw_path = fields.next()?;
+        if added == b"-" || deleted == b"-" {
+            has_binary = true;
+        }
+        let path = std::str::from_utf8(raw_path).ok()?;
+        if path.is_empty() {
+            return None;
+        }
+        paths.push(path.to_string());
+    }
+    paths.sort();
+    paths.dedup();
+    Some((paths, has_binary))
+}
+
+/// The commit-to-commit listing in `format`, under the same hardening as the
+/// patch: no renames, no attribute or submodule configuration that hides an
+/// entry, and paths as literal bytes.
+fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 15] {
+    [
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.ignoreSubmodules=none",
+        "--literal-pathspecs",
+        "diff",
+        "--ignore-submodules=none",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        format,
+        "-z",
+        a,
+        b,
+        "--",
+    ]
+}
+
+/// Whether any entry of the set has the gitlink mode `160000` on either side
+/// (decision 0109 ruling 9, completeness rule 4): a submodule pointer is a
+/// commit id in another repository, and no patch carries its text. Each `-z`
+/// raw record is its `:<old mode> <new mode> ...` header then one path;
+/// anything else is unreadable.
+fn diff_has_gitlink(
+    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    a: &str,
+    b: &str,
+) -> Option<bool> {
+    let stdout = git_stdout(run_git, &diff_listing_args("--raw", a, b))?;
+    let mut records = stdout.split(|&byte| byte == 0);
+    let mut gitlink = false;
+    while let Some(header) = records.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let mut modes = header.strip_prefix(b":")?.splitn(3, |&byte| byte == b' ');
+        let (Some(old), Some(new)) = (modes.next(), modes.next()) else {
+            return None;
+        };
+        records.next().filter(|path| !path.is_empty())?;
+        gitlink |= old == b"160000" || new == b"160000";
+    }
+    Some(gitlink)
+}
+
+fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 17] {
+    [
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.ignoreSubmodules=none",
+        "-c",
+        "diff.submodule=short",
+        "--literal-pathspecs",
+        "diff",
+        "--ignore-submodules=none",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--stat",
+        "--patch",
+        since_head,
+        current_head,
+        "--",
+    ]
+}
+
+#[derive(Debug, Error)]
+enum PatchReadError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("exit status {0}")]
+    Git(std::process::ExitStatus),
+}
+
+/// Bound both readers to one byte beyond the limit. Stderr has no pipe to
+/// fill while stdout is read. Always reap the child, including on read failure.
+fn read_bounded_patch(cmd: &mut Command) -> Result<Vec<u8>, PatchReadError> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take().expect("piped git stdout");
+    let mut bytes = Vec::new();
+    let read = stdout
+        .take(MAX_PATCH_BYTES as u64 + 1)
+        .read_to_end(&mut bytes);
+    if !matches!(read, Ok(0..=MAX_PATCH_BYTES)) {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    if read? > MAX_PATCH_BYTES || status.success() {
+        Ok(bytes)
+    } else {
+        Err(PatchReadError::Git(status))
+    }
+}
+
+fn classify_patch_bytes(bytes: &[u8]) -> PatchObservation {
+    if bytes.len() > MAX_PATCH_BYTES {
+        return PatchObservation::ExceedsMaxBytes;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return PatchObservation::IncompleteBinary;
+    };
+    if text.lines().any(is_git_binary_notice) {
+        return PatchObservation::IncompleteBinary;
+    }
+    PatchObservation::Complete
+}
+
+fn is_git_binary_notice(line: &str) -> bool {
+    (line.starts_with("Binary files ") && line.ends_with(" differ")) || line == "GIT binary patch"
+}
+
+/// Materialize a complete, non-truncated patch summary file for a `Delta` plan
+/// at `path`, refusing symlinks in its path and publishing only a complete file.
+pub(super) fn write_patch_summary(
+    repo: &Path,
+    safe_directory: bool,
+    plan: &GateReadPlan,
+    path: &Path,
+) -> Result<(), GateReadPatchError> {
+    let GateReadPlan::Delta {
+        since_head,
+        current_head,
+        changed_files_total,
+        ..
+    } = plan
+    else {
+        return Ok(());
+    };
+    let text = render_patch_summary(
+        repo,
+        safe_directory,
+        since_head,
+        current_head,
+        *changed_files_total,
+    )?;
+    patch_file::write(repo, path, &text)
+}
+
+fn render_patch_summary(
+    repo: &Path,
+    safe_directory: bool,
+    since_head: &str,
+    current_head: &str,
+    changed_files_total: usize,
+) -> Result<String, GateReadPatchError> {
+    if changed_files_total == 0 {
+        return Ok(format!(
+            "# Empty delta: no changed files between {since_head} and {current_head}\n"
+        ));
+    }
+    let bytes = read_bounded_patch(
+        git_cmd(repo, safe_directory).args(diff_patch_args(since_head, current_head)),
+    )
+    .map_err(|err| GateReadPatchError::GitDiff {
+        since_head: since_head.to_string(),
+        current_head: current_head.to_string(),
+        detail: err.to_string(),
+    })?;
+    match classify_patch_bytes(&bytes) {
+        PatchObservation::Complete => {
+            Ok(String::from_utf8(bytes).expect("classify_patch_bytes verified valid UTF-8"))
+        }
+        PatchObservation::ExceedsMaxBytes => Err(GateReadPatchError::IncompleteDelta {
+            since_head: since_head.to_string(),
+            current_head: current_head.to_string(),
+            reason: "generated diff exceeds 256 KiB cap",
+        }),
+        PatchObservation::IncompleteBinary => Err(GateReadPatchError::IncompleteDelta {
+            since_head: since_head.to_string(),
+            current_head: current_head.to_string(),
+            reason: "generated diff contains binary or non-text changes",
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

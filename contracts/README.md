@@ -1421,3 +1421,21 @@ also record an optional `checkout` string on `run/started` naming the
 operated checkout path (absent on direct runs and never read by `fold`), so
 read-only inspection over event-only port stores resolves external per-run
 state alongside `secrets_store` and `queue_entry` (decision 0138 ruling 4).
+
+## Gate read provenance (decision 0109 ruling 8; amended by proposed decision 0149)
+
+Accepted decision 0109 ruling 8 mints `gate-read/v1` as an optional,
+absent-by-default additive payload extension at `event_schema: 1` (never read
+by `fold`), with Slice 1's compact `gate_read` payload shape amended by
+proposed decision 0149:
+
+| Contract | File | Consumers |
+|---|---|---|
+| Gate read provenance | `gate-read.v1.schema.json` | brokkr-core (`gate_read`), brokkr-runtime (`engine/gate_read.rs`), brokkr-view (`gate_reads.rs`) |
+
+`gate-read/v1` publishes the optional `gate_read` object on `effect/requested`
+for gate seats opting into delta return reads, recording `mode` (`full` or
+`delta`), the closed whole-read `trigger` and optional `worktree_dirty` boolean
+on `full`, `since_head`/`current_head`, bounded `changed_files` and
+`changed_files_total`, and `standing_findings` `(site, id)` references on
+`delta`. Absent on non-adopting runs.
