@@ -39,6 +39,12 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
             child.env("BROKKR_QODER_BIN", qoder(dir, shim));
             vec!["-m".to_string(), "Fast".to_string()]
         }
+        AdapterKind::Opencode => {
+            child.env("BROKKR_OPENCODE_BIN", opencode(dir, shim));
+            ["-m", "alibaba-token-plan/qwen4-max", "--variant", "high"]
+                .map(String::from)
+                .into()
+        }
         AdapterKind::Agy => {
             // Init and result, and no folded turn: a refusal behind a turn
             // agy folded is sent no result (#1200 K8), and this test reads
@@ -297,4 +303,26 @@ fn an_exec_state_spawn_failure_after_a_silent_validator_names_no_validator_stder
         lines[0].ends_with("; the command was spawned, so no result is sent"),
         "{stderr}"
     );
+}
+
+fn opencode(dir: &Path, shim: &Path) -> PathBuf {
+    const STREAM: &str = include_str!(
+        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson"
+    );
+    const EXPORT: &str = include_str!(
+        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson"
+    );
+    let rows = dir.join("opencode-rows");
+    let export = dir.join("opencode-export");
+    std::fs::write(&rows, STREAM).unwrap();
+    std::fs::write(&export, EXPORT).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+if [ "$1" = export ]; then cat '{}'; else cat '{}'; exec '{}'; fi
+"#,
+        export.display(),
+        rows.display(),
+        shim.display()
+    );
+    executable(dir, "opencode", &body)
 }

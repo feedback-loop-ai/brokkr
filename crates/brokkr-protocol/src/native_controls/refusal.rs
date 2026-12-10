@@ -245,6 +245,9 @@ pub enum RebuildRefusal {
     /// Qoder has no modelled grammar to read back.
     #[error("a qoder command, which no modelled grammar reads back")]
     UnmodelledQoder,
+    /// The opencode driver delivers its controls in engine-owned configuration.
+    #[error("an opencode command, which no modelled grammar reads back")]
+    UnmodelledOpencode,
     /// Agy has no modelled grammar to read back.
     #[error("an agy command, which no modelled grammar reads back")]
     UnmodelledAgy,

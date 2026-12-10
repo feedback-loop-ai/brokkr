@@ -1,0 +1,2 @@
+15:07:37 start global pid=1009197 ppid=1009052 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --pure --format json --title iso -m capture/m Reply with exactly READY
+15:07:37 start homedot pid=1009198 ppid=1009052 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --pure --format json --title iso -m capture/m Reply with exactly READY

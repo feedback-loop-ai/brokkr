@@ -1,0 +1,24 @@
+timestamp=2026-12-10T12:58:59.242Z level=INFO run=12907df6 message="creating instance" directory=/var/tmp/probe-opencode/work/title
+timestamp=2026-12-10T12:58:59.251Z level=INFO run=12907df6 message=fromDirectory directory=/var/tmp/probe-opencode/work/title
+timestamp=2026-12-10T12:58:59.273Z level=INFO run=12907df6 message=bootstrapping directory=/var/tmp/probe-opencode/work/title
+timestamp=2026-12-10T12:58:59.279Z level=INFO run=12907df6 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/config.json
+timestamp=2026-12-10T12:58:59.279Z level=INFO run=12907df6 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/opencode.json
+timestamp=2026-12-10T12:58:59.279Z level=INFO run=12907df6 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T12:58:59.358Z level=INFO run=12907df6 message="all LSPs are disabled"
+timestamp=2026-12-10T12:58:59.358Z level=INFO run=12907df6 message="all formatters are disabled"
+timestamp=2026-12-10T12:58:59.358Z level=INFO run=12907df6 message=init
+timestamp=2026-12-10T12:58:59.510Z level=INFO run=12907df6 message=created id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7 slug=curious-rocket version=1.19.6 projectID=global directory=/var/tmp/probe-opencode/work/title path=var/tmp/probe-opencode/work/title workspaceID=undefined parentID=undefined title=probe agent=undefined model=undefined metadata=undefined permission="[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]" cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1796907539510 time.updated=1796907539510
+timestamp=2026-12-10T12:58:59.520Z level=INFO run=12907df6 message="event connected"
+timestamp=2026-12-10T12:58:59.550Z level=INFO run=12907df6 message=loop session.id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7 step=0
+timestamp=2026-12-10T12:59:00.068Z level=INFO run=12907df6 message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T12:59:00.074Z level=INFO run=12907df6 message=init count=1
+timestamp=2026-12-10T12:59:00.109Z level=INFO run=12907df6 message="watcher backend" directory=/var/tmp/probe-opencode/work/title platform=linux backend=inotify
+timestamp=2026-12-10T12:59:00.112Z level=INFO run=12907df6 message="project copy refresh started" projectID=global
+timestamp=2026-12-10T12:59:00.113Z level=INFO run=12907df6 message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T12:59:00.134Z level=INFO run=12907df6 message="booting location services" directory=/var/tmp/probe-opencode/work/title workspaceID=undefined
+timestamp=2026-12-10T12:59:00.476Z level=INFO run=12907df6 message=process session.id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7 messageID=msg_260091e5c001mOfwdzs7tnZXNm
+timestamp=2026-12-10T12:59:00.478Z level=INFO run=12907df6 message=stream providerID=deepseek modelID=deepseek-flash session.id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7 small=false agent=build mode=primary
+timestamp=2026-12-10T12:59:00.485Z level=INFO run=12907df6 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=deepseek llm.model=deepseek-flash
+timestamp=2026-12-10T12:59:01.188Z level=INFO run=12907df6 message=loop session.id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7 step=1
+timestamp=2026-12-10T12:59:01.188Z level=INFO run=12907df6 message="exiting loop" session.id=ses_d9ff6e3c9ffe5MSpe7IRgnLTj7
+timestamp=2026-12-10T12:59:01.191Z level=INFO run=12907df6 message="disposing instance" directory=/var/tmp/probe-opencode/work/title

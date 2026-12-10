@@ -35,6 +35,7 @@ pub(super) fn apply(
         | AdapterKind::Lanetally
         | AdapterKind::Codex
         | AdapterKind::Dsh
+        | AdapterKind::Opencode
         | AdapterKind::Qoder
         | AdapterKind::Agy => true,
     };

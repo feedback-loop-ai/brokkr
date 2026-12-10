@@ -1,0 +1,8 @@
+[91m[1mError: [0mConfig file at OPENCODE_CONFIG_CONTENT is not valid JSON(C):
+--- JSONC Input ---
+{"provider":{"capture":{"npm":"@ai-sdk/openai-compatible","name":"capture","options":{"baseURL":"http://127.0.0.1:47811/v1","apiKey":"none"},"models":{"m":{"name":"m","tool_call":true}}},"tools":{"webfetch":false}}
+--- Errors ---
+CloseBraceExpected at line 1, column 215
+   Line 1: {"provider":{"capture":{"npm":"@ai-sdk/openai-compatible","name":"capture","options":{"baseURL":"http://127.0.0.1:47811/v1","apiKey":"none"},"models":{"m":{"name":"m","tool_call":true}}},"tools":{"webfetch":false}}
+                                                                                                                                                                                                                                ^
+--- End ---

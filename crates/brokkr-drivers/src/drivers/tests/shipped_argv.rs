@@ -498,6 +498,7 @@ fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
             AdapterKind::Dsh => assert_dsh_argv(dir.path(), workdir, &log),
             AdapterKind::Agy => assert_agy_argv(dir.path(), &work, workdir, &log),
             AdapterKind::Qoder => assert_qoder_argv(dir.path(), workdir, &log),
+            AdapterKind::Opencode => {} // The example is not shipped in any recipe.
         }
     }
 }

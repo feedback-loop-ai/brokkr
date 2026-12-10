@@ -9,6 +9,8 @@ pub enum AdapterKind {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder,
+    /// A provisional, unboxed harness with no resume or gate admission.
+    Opencode,
     /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
     /// except where its site boxes its hands (level 3, #1224). An unboxed or
     /// boxed work seat rejoins the conversation it kept when the engine offers
@@ -33,6 +35,7 @@ impl AdapterKind {
         Self::Codex,
         Self::Dsh,
         Self::Qoder,
+        Self::Opencode,
         Self::Agy,
         Self::Exec,
     ];

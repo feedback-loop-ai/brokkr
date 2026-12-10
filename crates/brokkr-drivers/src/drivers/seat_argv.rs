@@ -77,6 +77,14 @@ impl SlotGrammar {
                 effort_form: ValueForm::SeparateOnly,
                 extra: ExtraSlot::None,
             }),
+            AdapterKind::Opencode => Some(Self {
+                long_model: None,
+                model_form: ValueForm::SeparateOnly,
+                short_model: ShortModel::Separate("-m"),
+                effort_flag: "--variant",
+                effort_form: ValueForm::SeparateOnly,
+                extra: ExtraSlot::None,
+            }),
             // Agy admits only separate `--model <model>` and `--effort <level>`
             // (`adapters/agy.rs` CONTROLS).
             AdapterKind::Agy => Some(Self {
