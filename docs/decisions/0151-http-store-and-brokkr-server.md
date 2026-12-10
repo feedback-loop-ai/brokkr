@@ -1,0 +1,189 @@
+# 0151 — An HTTP+JSON storage backend and the thin authenticated server that serves one
+
+Status: proposed
+Date: 2026-12-10
+
+Built: partial (#1463) — Slice 1 (the crate, the client and the server); Slice 2 wires `--store https://…` and `brokkr serve`
+
+## Context
+
+Decision 0128 split the journal behind three synchronous storage ports,
+`EventLog`, `ProjectionStore` and `CoordinationStore`, and decision 0148
+made every runtime path reach them, over `sqlite:`, `fs:` and
+`postgres://`. Each of those backends needs the caller to reach the store's
+own files or its database: a worker on another machine has no way to a
+journal but a shared filesystem or a database login of its own.
+
+#1463 asks for a store a remote worker reaches over HTTPS with a token,
+and for the server that serves an existing backend that way. The
+alternatives weighed:
+
+- **An async HTTP stack** (hyper, axum, reqwest). Rejected: the ports are
+  synchronous (decision 0128 ruling 1), and an async runtime would be the
+  workspace's first, for one adapter.
+- **gRPC or a bespoke binary protocol.** Rejected: new code generation and
+  new dependencies, and no operator can read a request with `curl`.
+- **A thin HTTP/1.1 + JSON contract over `ureq`**, already linked for
+  `brokkr-bridge`, with a server on `std::net` and `httparse`, already in
+  the lockfile under `ureq`. Chosen: no new third-party crate, no async
+  runtime, and every request a closed JSON body.
+
+The ports carry three things a request cannot: closures (the claim's
+judge, the route fence's append, the cool-down sync's loader), lock guards
+whose lifetime is the holder's, and a log handed in by reference to rebuild
+a projection from. Each needs a rule for how it crosses the wire without
+weakening the fence it carries.
+
+## Rulings
+
+### Ruling 1 — One crate, both sides, above the store
+
+`crates/brokkr-store-http` holds the synchronous `HttpStore` client, which
+implements all three ports, and the `Server` that serves any backend of
+them. It depends on `brokkr-core` and `brokkr-store` only, and on `ureq`,
+`url`, `httparse`, `serde`, `sha2`, `thiserror` and `time`, each already in
+the lockfile; the crate count moves by the crate itself. Nothing in the
+binary links it until Slice 2, so it is `publish = false` until then.
+
+Enforcement: the workspace manifest, `deny.toml`'s one-way graph (the crate
+is a named wrapper of `brokkr-core`, `brokkr-store`, `ureq` and `time`), and
+`quality/crate-count.json`, which `crates/brokkr-runtime/tests/budgets.rs`
+holds the lockfile to.
+
+### Ruling 2 — The `/v1` contract maps one operation to one port method
+
+Every port method is one `POST /v1/<port>/<name>` (`event-log`,
+`projection`, `queue`, `cooldown`, `lift`, `lock`), its arguments one closed
+JSON body (`deny_unknown_fields`) and its result one JSON value. The table
+of operations, with each path and scope, is written once and read by both
+sides. A port type `brokkr-store` gives no serde is mirrored field for
+field with a total conversion each way; an instant travels as whole Unix
+nanoseconds and a wait as its `ENTRY:CONDITION` text, so a value that does
+not convert back is refused at decode. A rebuild ships the caller's
+verified log whole and the server rebuilds from it, read-only. A change to
+a body, a path or a meaning is a `/v2`, never an edit of `/v1`.
+
+Answers: `200` with the result; `409` with a typed store refusal (ruling
+3); `400` for a body or request that does not read; `401`, `403`, `404`,
+`405`, `411`, `413`, `431` and `503` for the request itself, each with a
+`{"refusal": "…"}` body.
+
+Enforcement: `op.rs`'s table, the closed bodies of `body.rs` and the wire
+forms of `wire.rs`, held by the crate's parity tests, which run each
+operation over HTTP beside the same call on a journal reached directly and
+require the same result.
+
+### Ruling 3 — A store refusal crosses as itself
+
+The refusals a caller branches on travel typed and are rebuilt as the same
+`StoreError`: `RunNotFound`, `RunExists`, `HeadMoved`, `AfterTerminal`,
+`Contended`, `Clock`, `ProjectionLag`, the chain's refusals, an invalid
+manifest, `UnknownHead`, `RowBeforeChain`, `AppendConflict`,
+`DivergentEventLog`, the run-id refusals, `SchemaMismatch`,
+`AlreadyAcknowledged`, and the queue's entry, claim, route-fence and lift
+refusals. `Contended` keeps its wait and names the client's own operation,
+so `is_contention` answers over HTTP as it does locally. Any other refusal
+travels as its text and is rebuilt as `HttpStoreError::Remote` inside
+`StoreError::Io`: still an error, never a success. Transport, status and
+decode failures are `HttpStoreError` variants carried the same way, and a
+caller reads one by downcasting, never by its text.
+
+Enforcement: the wire round-trip tests, which send every carried variant
+through JSON and back and compare variant and text.
+
+### Ruling 4 — Closures and locks cross without loosening their fences
+
+1. **The judged claim.** The server offers the queue as a claim reads it,
+   every candidate deferred so nothing is written; the client judges it;
+   the server then claims, and honours each judgement only while the
+   candidate it offers inside the claim's own transaction is, whole, the
+   one judged at that place. From the first that is not, every candidate
+   is deferred and the answer is unsettled; the client judges again. A
+   queue that moves under eight rounds ends as `StoreError::Contended`.
+2. **The route fence.** While a fenced append's closure runs, a fence
+   stands for its run on the calling thread, and each append the closure
+   makes to that run through the store carries it: the server checks the
+   routes clear and appends inside the backend's own fence, in one step,
+   reading peers' pending cool-downs from its own event log. A closure that
+   returns success without appending through the store is refused
+   (`FenceUnused`); a fence never applies on another thread.
+3. **The cool-down sync** runs on the server, over its own event log.
+4. **Locks are held by their connection.** An acquired lock is answered
+   with a first line on a connection the server keeps open, and released
+   when that connection closes, by the client dropping its `PortLock` or
+   by its death. A backend whose run and dispatch locks are local files
+   has them held by name in the server, which is its remote clients' one
+   way to it.
+5. **Probe holds** are refused as PostgreSQL refuses them
+   (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
+   elsewhere is not ended through one (`ProbeHoldUnserved`).
+
+Enforcement: the claim tests (a moved queue judged again; a growing queue
+ending contended), the fence tests over split stores (clear routes written,
+cooling routes refused `StartHeld` as directly, a bypassing closure
+refused, a fence not leaking to another thread), and the lock tests
+(contention, release on drop, busy).
+
+### Ruling 5 — Scoped bearer tokens and a bounded, fail-closed server
+
+Each configured token carries a scope: `read` (queries), `worker` (a
+driver's or dispatcher's work: run appends and reads, claims and their
+steps, cool-downs, lift grants, locks) or `admin` (everything, the
+operator's `enqueue`, `repin`, `import-run-stream` and `rebuild-from`
+among it), each covering the ones below it. The server compares the
+SHA-256 of a presented token with every configured digest in time that does
+not depend on where they differ, and checks the token before the path and
+the scope, so a caller without one learns nothing of the contract. A
+request is one POST with exactly one `Content-Length` and at most one
+`Authorization`, never chunked, its head at most 16 KiB and its body at
+most the configured bound (64 MiB by default); a request that does not
+arrive within the read wait (30 s) is dropped, and connections past the
+bound (64) are answered busy. Before any backend sees an append or a new
+stream, the server verifies its hash chain from the expected head or from
+the start, and the backend then makes every check it makes for a local
+caller, the `expected_head` fence among them.
+
+Enforcement: the HTTP tests (each refusal by its status, each scope by
+what it reaches), and the test that a chain is refused before a backend
+that would refuse any write is reached.
+
+### Ruling 6 — Transport security and the token's hygiene
+
+`https://` is the store's scheme. Cleartext `http://` is refused unless
+the host is loopback (`127.0.0.0/8`, `[::1]`, `localhost`). A store URL
+never carries credentials, a query or a fragment. The client follows no
+redirect and reads no proxy from the environment, so the token goes to the
+store's own host and nowhere else. Under decision 0012 the token travels
+only in the `Authorization` header: it has no `Display`, its `Debug` reads
+`Token(<redacted>)`, and no refusal, log line or URL of either side holds
+it. The secret's name is `BROKKR_STORE_TOKEN`; Slice 2 resolves it. The
+server serves the plain HTTP it is given a listener for, so in Slice 1 it
+is reached over loopback or behind a TLS terminator.
+
+Enforcement: the endpoint tests (each refused URL, the redacted `Debug` of
+the token and of the store).
+
+### Ruling 7 — Slice 2 wires it
+
+Slice 2 adds `--store https://…` (and loopback `http://`) to the store
+selector, with the token resolved as `BROKKR_STORE_TOKEN` through decision
+0012's resolver; adds `brokkr serve` as a `Cmd` variant serving a selected
+store with scoped tokens, TLS and the journal's dispatch lock held while it
+serves, so no local dispatcher runs beside its clients; and adds the crate
+to the release workflow's publish list, dropping `publish = false`.
+Judgment-guidance: no binding until Slice 2 lands.
+
+## Consequences
+
+- A remote worker reaches any backend (SQLite, split stores, PostgreSQL)
+  through one contract, with the same typed refusals it would get locally.
+- A co-located SQLite journal (`OwnedSqlitePorts`) cannot run a fenced
+  append's closure inside its coordination transaction, over HTTP as
+  directly; the fence works over split stores and PostgreSQL. Monolithic
+  SQLite callers keep `Store::append_clear`.
+- The server serializes requests on one backend lock; locks and their
+  connections stand beside it. A half-open connection holds its lock as a
+  dead PostgreSQL session would until the kernel ends it.
+- A lock the server holds by name does not contend with a local process
+  taking the same journal's file lock; ruling 7's `brokkr serve` closes
+  that by holding the journal while it serves.

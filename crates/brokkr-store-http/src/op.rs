@@ -1,0 +1,356 @@
+//! The `/v1` contract's operations: one per storage-port method, each at
+//! `/v1/<port>/<name>` and each needing one [`Scope`] (decision 0151
+//! rulings 1 and 5). Client and server both read this table, so a path
+//! or a scope is written once (decision 0071 ruling 5).
+
+use crate::Scope;
+
+/// One operation of the contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Op {
+    Log(LogOp),
+    Projection(ProjectionOp),
+    Claim(ClaimOp),
+    Entry(EntryOp),
+    Cooldown(CooldownOp),
+    Lift(LiftOp),
+    Lock(LockOp),
+}
+
+/// [`brokkr_store::ports::EventLog`]'s methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogOp {
+    CreateRun,
+    CreateRunWithEvents,
+    CreateRunWithEventsFenced,
+    AppendEnvelopes,
+    ImportRunStream,
+    Head,
+    ReadStream,
+    ReadPendingCooldownStream,
+    Manifest,
+    RunMetadata,
+    RunClaimLease,
+    ListRunIds,
+}
+
+/// [`brokkr_store::ports::ProjectionStore`]'s methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectionOp {
+    ApplyEnvelopes,
+    ListRuns,
+    RebuildFrom,
+}
+
+/// The dispatcher's queue methods of
+/// [`brokkr_store::ports::CoordinationStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimOp {
+    ClaimCandidates,
+    ClaimNext,
+    DispatchHold,
+    DispatchHolder,
+    ClaimLeaseStands,
+    LinkPort,
+    ReclaimPort,
+    FailPort,
+    ReconcileLink,
+    ReconcileReclaim,
+    AdoptPort,
+    SpawnPort,
+}
+
+/// The queue entry methods of [`brokkr_store::ports::CoordinationStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryOp {
+    Enqueue,
+    ListQueue,
+    QueueEntry,
+    Latch,
+    Repin,
+    ClaimGeneration,
+    ClaimLease,
+    Spawned,
+}
+
+/// The cool-down methods of [`brokkr_store::ports::CoordinationStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CooldownOp {
+    ActiveCooldowns,
+    ApplyCooldowns,
+    ApplyCooldownsCounted,
+    CooldownRounds,
+    CooldownHeldRounds,
+    AppendRound,
+    EndProbe,
+    SettleProbeHolds,
+    MarkPending,
+    MarkPendingWriter,
+    ClearPendingWriter,
+    SyncPending,
+    ClearPending,
+    PendingRuns,
+}
+
+/// The cool-down lift methods of
+/// [`brokkr_store::ports::CoordinationStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiftOp {
+    EffectLifts,
+    LiftHighWater,
+    GrantLifts,
+    MarkLiftHandled,
+    IsLiftHandled,
+}
+
+/// The lock methods of [`brokkr_store::ports::CoordinationStore`], each
+/// held for as long as its connection stands (decision 0151 ruling 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockOp {
+    Run,
+    Dispatch,
+    CooldownAppend,
+}
+
+impl Op {
+    /// Every operation, in the table's order.
+    fn all() -> impl Iterator<Item = Op> {
+        let log = LogOp::ALL.into_iter().map(Op::Log);
+        let projection = ProjectionOp::ALL.into_iter().map(Op::Projection);
+        let claim = ClaimOp::ALL.into_iter().map(Op::Claim);
+        let entry = EntryOp::ALL.into_iter().map(Op::Entry);
+        let cooldown = CooldownOp::ALL.into_iter().map(Op::Cooldown);
+        let lift = LiftOp::ALL.into_iter().map(Op::Lift);
+        let lock = LockOp::ALL.into_iter().map(Op::Lock);
+        log.chain(projection)
+            .chain(claim)
+            .chain(entry)
+            .chain(cooldown)
+            .chain(lift)
+            .chain(lock)
+    }
+
+    /// The operation at contract path `path`, if any.
+    pub(crate) fn parse(path: &str) -> Option<Op> {
+        Op::all().find(|op| op.path() == path)
+    }
+
+    /// The port segment of the operation's path.
+    fn port(self) -> &'static str {
+        match self {
+            Op::Log(_) => "event-log",
+            Op::Projection(_) => "projection",
+            Op::Claim(_) | Op::Entry(_) => "queue",
+            Op::Cooldown(_) => "cooldown",
+            Op::Lift(_) => "lift",
+            Op::Lock(_) => "lock",
+        }
+    }
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            Op::Log(op) => op.spec(),
+            Op::Projection(op) => op.spec(),
+            Op::Claim(op) => op.spec(),
+            Op::Entry(op) => op.spec(),
+            Op::Cooldown(op) => op.spec(),
+            Op::Lift(op) => op.spec(),
+            Op::Lock(op) => op.spec(),
+        }
+    }
+
+    /// The operation's name, as its path ends and its refusals name it.
+    pub(crate) fn name(self) -> &'static str {
+        self.spec().0
+    }
+
+    /// The scope a token needs to call it.
+    pub(crate) fn scope(self) -> Scope {
+        self.spec().1
+    }
+
+    /// Its contract path, `/v1/<port>/<name>`.
+    pub(crate) fn path(self) -> String {
+        format!("/v1/{}/{}", self.port(), self.name())
+    }
+}
+
+impl LogOp {
+    const ALL: [LogOp; 12] = [
+        LogOp::CreateRun,
+        LogOp::CreateRunWithEvents,
+        LogOp::CreateRunWithEventsFenced,
+        LogOp::AppendEnvelopes,
+        LogOp::ImportRunStream,
+        LogOp::Head,
+        LogOp::ReadStream,
+        LogOp::ReadPendingCooldownStream,
+        LogOp::Manifest,
+        LogOp::RunMetadata,
+        LogOp::RunClaimLease,
+        LogOp::ListRunIds,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            LogOp::CreateRun => ("create-run", Scope::Worker),
+            LogOp::CreateRunWithEvents => ("create-run-with-events", Scope::Worker),
+            LogOp::CreateRunWithEventsFenced => ("create-run-with-events-fenced", Scope::Worker),
+            LogOp::AppendEnvelopes => ("append-envelopes", Scope::Worker),
+            LogOp::ImportRunStream => ("import-run-stream", Scope::Admin),
+            LogOp::Head => ("head", Scope::Read),
+            LogOp::ReadStream => ("read-stream", Scope::Read),
+            LogOp::ReadPendingCooldownStream => ("read-pending-cooldown-stream", Scope::Read),
+            LogOp::Manifest => ("manifest", Scope::Read),
+            LogOp::RunMetadata => ("run-metadata", Scope::Read),
+            LogOp::RunClaimLease => ("run-claim-lease", Scope::Read),
+            LogOp::ListRunIds => ("list-run-ids", Scope::Read),
+        }
+    }
+}
+
+impl ProjectionOp {
+    const ALL: [ProjectionOp; 3] = [
+        ProjectionOp::ApplyEnvelopes,
+        ProjectionOp::ListRuns,
+        ProjectionOp::RebuildFrom,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            ProjectionOp::ApplyEnvelopes => ("apply-envelopes", Scope::Worker),
+            ProjectionOp::ListRuns => ("list-runs", Scope::Read),
+            ProjectionOp::RebuildFrom => ("rebuild-from", Scope::Admin),
+        }
+    }
+}
+
+impl ClaimOp {
+    const ALL: [ClaimOp; 12] = [
+        ClaimOp::ClaimCandidates,
+        ClaimOp::ClaimNext,
+        ClaimOp::DispatchHold,
+        ClaimOp::DispatchHolder,
+        ClaimOp::ClaimLeaseStands,
+        ClaimOp::LinkPort,
+        ClaimOp::ReclaimPort,
+        ClaimOp::FailPort,
+        ClaimOp::ReconcileLink,
+        ClaimOp::ReconcileReclaim,
+        ClaimOp::AdoptPort,
+        ClaimOp::SpawnPort,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            ClaimOp::ClaimCandidates => ("claim-candidates", Scope::Worker),
+            ClaimOp::ClaimNext => ("claim-next", Scope::Worker),
+            ClaimOp::DispatchHold => ("dispatch-hold", Scope::Worker),
+            ClaimOp::DispatchHolder => ("dispatch-holder", Scope::Read),
+            ClaimOp::ClaimLeaseStands => ("claim-lease-stands", Scope::Read),
+            ClaimOp::LinkPort => ("link-port", Scope::Worker),
+            ClaimOp::ReclaimPort => ("reclaim-port", Scope::Worker),
+            ClaimOp::FailPort => ("fail-port", Scope::Worker),
+            ClaimOp::ReconcileLink => ("reconcile-link", Scope::Worker),
+            ClaimOp::ReconcileReclaim => ("reconcile-reclaim", Scope::Worker),
+            ClaimOp::AdoptPort => ("adopt-port", Scope::Worker),
+            ClaimOp::SpawnPort => ("spawn-port", Scope::Worker),
+        }
+    }
+}
+
+impl EntryOp {
+    const ALL: [EntryOp; 8] = [
+        EntryOp::Enqueue,
+        EntryOp::ListQueue,
+        EntryOp::QueueEntry,
+        EntryOp::Latch,
+        EntryOp::Repin,
+        EntryOp::ClaimGeneration,
+        EntryOp::ClaimLease,
+        EntryOp::Spawned,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            EntryOp::Enqueue => ("enqueue", Scope::Admin),
+            EntryOp::ListQueue => ("list-queue", Scope::Read),
+            EntryOp::QueueEntry => ("entry", Scope::Read),
+            EntryOp::Latch => ("latch", Scope::Worker),
+            EntryOp::Repin => ("repin", Scope::Admin),
+            EntryOp::ClaimGeneration => ("claim-generation", Scope::Read),
+            EntryOp::ClaimLease => ("claim-lease", Scope::Read),
+            EntryOp::Spawned => ("spawned", Scope::Read),
+        }
+    }
+}
+
+impl CooldownOp {
+    const ALL: [CooldownOp; 14] = [
+        CooldownOp::ActiveCooldowns,
+        CooldownOp::ApplyCooldowns,
+        CooldownOp::ApplyCooldownsCounted,
+        CooldownOp::CooldownRounds,
+        CooldownOp::CooldownHeldRounds,
+        CooldownOp::AppendRound,
+        CooldownOp::EndProbe,
+        CooldownOp::SettleProbeHolds,
+        CooldownOp::MarkPending,
+        CooldownOp::MarkPendingWriter,
+        CooldownOp::ClearPendingWriter,
+        CooldownOp::SyncPending,
+        CooldownOp::ClearPending,
+        CooldownOp::PendingRuns,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            CooldownOp::ActiveCooldowns => ("active", Scope::Read),
+            CooldownOp::ApplyCooldowns => ("apply", Scope::Worker),
+            CooldownOp::ApplyCooldownsCounted => ("apply-counted", Scope::Worker),
+            CooldownOp::CooldownRounds => ("rounds", Scope::Read),
+            CooldownOp::CooldownHeldRounds => ("held-rounds", Scope::Read),
+            CooldownOp::AppendRound => ("append-round", Scope::Worker),
+            CooldownOp::EndProbe => ("end-probe", Scope::Worker),
+            CooldownOp::SettleProbeHolds => ("settle-probe-holds", Scope::Worker),
+            CooldownOp::MarkPending => ("mark-pending", Scope::Worker),
+            CooldownOp::MarkPendingWriter => ("mark-pending-writer", Scope::Worker),
+            CooldownOp::ClearPendingWriter => ("clear-pending-writer", Scope::Worker),
+            CooldownOp::SyncPending => ("sync-pending", Scope::Worker),
+            CooldownOp::ClearPending => ("clear-pending", Scope::Worker),
+            CooldownOp::PendingRuns => ("pending-runs", Scope::Read),
+        }
+    }
+}
+
+impl LiftOp {
+    const ALL: [LiftOp; 5] = [
+        LiftOp::EffectLifts,
+        LiftOp::LiftHighWater,
+        LiftOp::GrantLifts,
+        LiftOp::MarkLiftHandled,
+        LiftOp::IsLiftHandled,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            LiftOp::EffectLifts => ("effect-lifts", Scope::Read),
+            LiftOp::LiftHighWater => ("high-water", Scope::Read),
+            LiftOp::GrantLifts => ("grant", Scope::Worker),
+            LiftOp::MarkLiftHandled => ("mark-handled", Scope::Worker),
+            LiftOp::IsLiftHandled => ("is-handled", Scope::Read),
+        }
+    }
+}
+
+impl LockOp {
+    const ALL: [LockOp; 3] = [LockOp::Run, LockOp::Dispatch, LockOp::CooldownAppend];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            LockOp::Run => ("run", Scope::Worker),
+            LockOp::Dispatch => ("dispatch", Scope::Worker),
+            LockOp::CooldownAppend => ("cooldown-append", Scope::Worker),
+        }
+    }
+}

@@ -46,6 +46,8 @@ flowchart TB
   end
   drivers -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]
+  store-http[("brokkr-store-http<br/>HTTP storage backend and its server")]
+  store-http --> core & store
 ```
 
 Every edge is a declared dependency, every `[dependencies]` entry between

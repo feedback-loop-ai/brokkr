@@ -524,6 +524,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "brokkr-store-http"
+version = "0.18.0"
+dependencies = [
+ "brokkr-core",
+ "brokkr-store",
+ "httparse",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "brokkr-store-pg"
 version = "0.18.0"
 dependencies = [

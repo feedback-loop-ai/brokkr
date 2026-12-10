@@ -4,6 +4,7 @@ members = [
     "crates/brokkr-core",
     "crates/brokkr-store",
     "crates/brokkr-store-pg",
+    "crates/brokkr-store-http",
     "crates/brokkr-protocol",
     "crates/brokkr-hands",
     "crates/brokkr-drivers",
