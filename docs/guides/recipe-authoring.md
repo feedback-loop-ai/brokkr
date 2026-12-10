@@ -1240,13 +1240,16 @@ and covers Linux `bwrap` only. `work-site` declares
 `boundaries: ["not applicable"]` and `hands: "none"` and uses a Linux
 `mcp.shapes` resume row.
 
-The remaining warm-reforge shapes include `adapters/dsh.json`'s
-`headless-work` (`"status": "unmeasured"`), and Claude's unqualified
-`container` and non-Linux `work-site` standings. These still launch
+On Linux, `adapters/dsh.json` qualifies `headless-boxed` under a sealed
+namespace and unboxed `headless-work` at `identity.applies_to: "0.2.2-rc.5"`.
+Both admit `deepseek-official/deepseek-flash` on the built-in route.
+`headless-work` also admits `dashscope/qwen4-max` with its measured overlay.
+DSH retries outside the measured host, route or model scope start cold.
+
+Unqualified standings (such as Claude's `container` and non-Linux
+`work-site` standings, or LaneTally's `wrapper-work-site`) still launch
 returned `implement` visits cold with `context.returned_from`. The
 unbuilt macOS `seatbelt` boundary refuses boxed runs before launch.
-`#226` tracks Claude resume qualification. `#1557` tracks per-model
-usage deltas and cache-write tier accounting.
 Diff-only re-review (`#1088` — measured `$0.022–$0.027` in `9–13s` in
 Dev Rev 4) and automated before/after reforge benchmarking (`#1386`) are
 likewise pending follow-ups and introduce no recipe or policy keys

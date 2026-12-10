@@ -1461,7 +1461,7 @@ fn a_linked_worktree_runner_is_not_a_hands_launch() {
             launch.hands, None,
             "a runner's overlay row is not a hands selection"
         );
-        assert_eq!(launch.stream_json, stream);
+        assert_eq!(launch.stream_mode.is_some(), stream);
         let mut expected = super::super::dsh_transcript_row(&launch.root).unwrap();
         expected.push_str(row);
         expected.push_str(crate::fixtures_tests::OFF_ROW);

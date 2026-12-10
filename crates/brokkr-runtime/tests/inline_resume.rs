@@ -13,7 +13,8 @@
 //! The shipped Claude 2.1.336 `boxed-workspace` and `work-site` assessments
 //! are carried on the inline gate seat in `recipes/preflight`.
 //! `classes: ["work"]` excludes that gate from resume offers.
-//! The shipped DSH `headless-work` shape stays `unmeasured`.
+//! The shipped DSH 0.2.2-rc.5 `headless-work` assessment is carried on
+//! `recipes/research-dsh`'s inline `researcher` seat.
 
 use std::path::PathBuf;
 
@@ -68,10 +69,10 @@ fn the_shipped_inline_codex_work_seats_carry_the_preserved_assessment() {
     }
 }
 
-/// Unqualified shipped shapes stay `unmeasured` at inline sites (so the
-/// driver declines as `unsupported-resume`), while Claude's qualified
-/// 2.1.336 shapes are carried truthfully on preflight's inline site (where
-/// `classes: ["work"]` never covers a gate-class seat).
+/// Preflight's inline judge carries Claude's Linux-qualified 2.1.336 shapes
+/// (where `classes: ["work"]` never covers a gate-class seat), and
+/// Research DSH's inline researcher carries DSH's Linux-qualified 0.2.2-rc.5
+/// `headless-work` shape.
 #[test]
 fn the_other_shipped_shapes_carry_their_measured_status_at_inline_sites() {
     let preflight = compile("recipes/preflight");
@@ -108,7 +109,11 @@ fn the_other_shipped_shapes_carry_their_measured_status_at_inline_sites() {
         .get("researcher")
         .expect("recipes/research-dsh: seat 'researcher' is inline");
     assert_eq!(
-        dsh_assessment["headless-work"]["status"], "unmeasured",
-        "recipes/research-dsh must stay disabled: {dsh_assessment}"
+        dsh_assessment["headless-work"]["status"], "supported",
+        "recipes/research-dsh must carry DSH's qualified headless-work shape: {dsh_assessment}"
+    );
+    assert_eq!(
+        dsh_assessment["headless-work"]["identity"]["applies_to"], "0.2.2-rc.5",
+        "recipes/research-dsh headless-work identity: {dsh_assessment}"
     );
 }

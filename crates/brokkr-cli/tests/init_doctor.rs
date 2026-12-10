@@ -666,7 +666,11 @@ fn dshs_replacement_cites_d06_and_pass_8_on_its_ambient_axis_alone() {
 /// 2026-10-28).
 #[test]
 fn the_shipped_dsh_work_seats_read_their_replacement_measured() {
-    let work: &[&str] = &["cold none measured", "replacement none measured"];
+    let work: &[&str] = &[
+        "cold none measured",
+        "replacement none measured",
+        "headless-work none measured",
+    ];
     let implement = [("implement dsh", work)];
     let gpt_flash = [
         "design:positions:simplicity",

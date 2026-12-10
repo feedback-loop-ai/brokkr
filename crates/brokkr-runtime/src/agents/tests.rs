@@ -2853,7 +2853,7 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     // harness/none AND inline/not-applicable rejoins as `supported`; both
     // identity fields now name the proof-exercised 0.154.0, with 0030's
     // historical 0.148.0 measurement and the earlier 0.153.4 applicability
-    // retained in evidence.
+    // retained in evidence. Claude and DSH are qualified on Linux.
     let codex_resume = adapters.adapter("codex").unwrap().resume.shape("work-site");
     let codex_resume = codex_resume.expect("codex declares work-site");
     assert_eq!(codex_resume.status, ResumeStatus::Supported);
@@ -2880,37 +2880,38 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     }
     // Claude's Linux-qualified 2.1.336 `boxed-workspace` and `work-site` shapes
     // are pinned in `crates/brokkr-runtime/tests/claude_resume_agents.rs`.
-    // The DSH and Lanetally rejoins below stay `unmeasured`.
-    for (provider, shape) in [("dsh", "headless-work"), ("lanetally", "wrapper-work-site")] {
-        let entry = adapters
-            .adapter(provider)
-            .unwrap()
-            .resume
-            .shape(shape)
-            .unwrap_or_else(|| panic!("{provider} declares {shape}"));
-        assert_eq!(
-            entry.status,
-            ResumeStatus::Unmeasured,
-            "{provider} is not enabled by the Codex ruling"
-        );
-        assert!(
-            entry
-                .reason
-                .as_deref()
-                .is_some_and(|why| why.contains("main does not perform")),
-            "{provider} names its non-shipping disposition"
-        );
-    }
-    match &adapters
-        .adapter("dsh")
+    // The Lanetally rejoin below stays `unmeasured`.
+    let (provider, shape) = ("lanetally", "wrapper-work-site");
+    let entry = adapters
+        .adapter(provider)
         .unwrap()
         .resume
-        .shape("headless-work")
-        .unwrap()
-        .identity
-    {
-        ResumeIdentity::Measured { wrapper_digest, .. } => assert!(wrapper_digest.is_none()),
-        other => panic!("dsh stays a measured identity: {other:?}"),
+        .shape(shape)
+        .unwrap_or_else(|| panic!("{provider} declares {shape}"));
+    assert_eq!(
+        entry.status,
+        ResumeStatus::Unmeasured,
+        "{provider} is not enabled by the Codex ruling"
+    );
+    assert!(
+        entry
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("main does not perform")),
+        "{provider} names its non-shipping disposition"
+    );
+    let dsh = adapters.adapter("dsh").unwrap();
+    for shape in ["headless-boxed", "headless-work"] {
+        let entry = dsh.resume.shape(shape).unwrap();
+        assert_eq!(entry.status, ResumeStatus::Supported);
+        assert_eq!(
+            entry.identity,
+            ResumeIdentity::Measured {
+                version: "0.2.2-rc.5".into(),
+                applies_to: "0.2.2-rc.5".into(),
+                wrapper_digest: None,
+            }
+        );
     }
 
     let library = Library::load(&root.join("agents")).expect("the shipped library loads");
