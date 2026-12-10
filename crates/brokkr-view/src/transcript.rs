@@ -36,40 +36,8 @@ pub const DSH_HEADER_CAP: usize = 65_536;
 /// Every examined entry in one lookup counts against this bound.
 pub const DISCOVERY_LIMIT: usize = 10_000;
 
-/// The closed transcript-kind vocabulary.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TranscriptKind {
-    ClaudeSession,
-    CodexThread,
-    DshSession,
-    AgyConversation,
-    None,
-}
-
-impl TranscriptKind {
-    /// The kind a recorded `kind` string names, or `None` when unlisted.
-    pub fn parse(word: &str) -> Option<TranscriptKind> {
-        match word {
-            "claude-session" => Some(TranscriptKind::ClaudeSession),
-            "codex-thread" => Some(TranscriptKind::CodexThread),
-            "dsh-session" => Some(TranscriptKind::DshSession),
-            brokkr_core::seat::AGY_TRANSCRIPT_KIND => Some(TranscriptKind::AgyConversation),
-            "none" => Some(TranscriptKind::None),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TranscriptKind::ClaudeSession => "claude-session",
-            TranscriptKind::CodexThread => "codex-thread",
-            TranscriptKind::DshSession => "dsh-session",
-            TranscriptKind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
-            TranscriptKind::None => "none",
-        }
-    }
-}
+mod kind;
+pub use kind::TranscriptKind;
 
 /// The five closed block kinds. They serialize as the wire strings the
 /// shipped Claude response already used, plus the three this change
@@ -305,6 +273,7 @@ fn locator_matches_kind(kind: TranscriptKind, locator: &str) -> bool {
         TranscriptKind::CodexThread => valid_codex_id(locator),
         TranscriptKind::DshSession => valid_dsh_locator(locator),
         TranscriptKind::AgyConversation => brokkr_core::seat::is_agy_uuid(locator),
+        TranscriptKind::PiSession => brokkr_core::seat::pi_session_file_id(locator).is_some(),
         TranscriptKind::None => false,
     }
 }
@@ -422,7 +391,9 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
                 reference.locator
             ))
         }
-        TranscriptKind::DshSession | TranscriptKind::AgyConversation => {
+        TranscriptKind::DshSession
+        | TranscriptKind::AgyConversation
+        | TranscriptKind::PiSession => {
             path.map(|path| format!("full session: path {}", portable_display_literal(path)))
         }
         TranscriptKind::None => None,
@@ -949,6 +920,7 @@ pub fn project(kind: TranscriptKind, snapshot: &Snapshot<'_>) -> Projection {
         TranscriptKind::CodexThread => project_codex(&admitted, &mut projection),
         TranscriptKind::DshSession => project_dsh(&admitted, &mut projection),
         TranscriptKind::AgyConversation => agy::project(&admitted, &mut projection),
+        TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
         TranscriptKind::None => {}
     }
     projection
@@ -1671,6 +1643,7 @@ fn codex_completed_item(item: &Value) -> RowOutcome<CodexBlock> {
 
 mod agy;
 mod dsh_versions;
+mod pi;
 mod recorded;
 use dsh_versions::DshVersion;
 

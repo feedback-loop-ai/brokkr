@@ -60,10 +60,24 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
         AdapterKind::Pi => {
             use crate::drivers::pi::tests::{FLASH, READY};
-            child.env("BROKKR_PI_BIN", prefixed(dir, shim, READY, "pi"));
+            child.env("BROKKR_PI_BIN", pi(dir, shim, READY));
             pinned(FLASH)
         }
     }
+}
+
+fn pi(dir: &Path, shim: &Path, rows: &str) -> PathBuf {
+    std::fs::write(dir.join("pi-stdout"), rows).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+sed "1s/\"id\":\"[^\"]*\"/\"id\":\"$7\"/" pi-stdout > "$5/retained_$7.jsonl"
+cat "$5/retained_$7.jsonl"
+exec '{}'
+"#,
+        shim.display()
+    );
+    executable(dir, "pi", &body)
 }
 
 /// A Qoder CLI that prints its recorded tool-less turn's init, assistant

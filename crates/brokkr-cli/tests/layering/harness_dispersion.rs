@@ -145,7 +145,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     // brokkr-core: historical journal/transcript markers.
     (
         "crates/brokkr-core/src/seat.rs",
-        &["literal \"agy-conversation\""],
+        &["literal \"agy-conversation\"", "literal \"pi-session\""],
     ),
     (
         "crates/brokkr-core/src/seat/meter.rs",
@@ -165,9 +165,11 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-view/src/transcript.rs",
+        &["LegacyProvenance::Claude", "LegacyProvenance::LaneTally"],
+    ),
+    (
+        "crates/brokkr-view/src/transcript/kind.rs",
         &[
-            "LegacyProvenance::Claude",
-            "LegacyProvenance::LaneTally",
             "literal \"claude-session\"",
             "literal \"claude-session\"",
             "literal \"codex-thread\"",
@@ -178,6 +180,10 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     // brokkr-runtime: adapter-data, bundle-compile, MCP-policy, exec dispatch,
     // and capability-call replay boundary.
+    (
+        "crates/brokkr-runtime/src/engine/site_composer.rs",
+        &["AdapterKind::Pi"],
+    ),
     (
         "crates/brokkr-runtime/src/agents/kinds.rs",
         ALL_ADAPTER_KINDS_TWICE,

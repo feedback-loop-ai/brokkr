@@ -18,7 +18,8 @@
 use std::collections::BTreeMap;
 
 use brokkr_protocol::adapter_data::{
-    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, PI_REJOIN_SHAPE,
+    REJOIN_SEAT_CLASS,
 };
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
@@ -458,7 +459,12 @@ fn rejoins_declared_root(
         )
     };
     match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Pi) => false,
+        Some(AdapterKind::Qoder | AdapterKind::Opencode) => false,
+        Some(AdapterKind::Pi) => {
+            standing.boundary == "not applicable"
+                && standing.hands == "none"
+                && rejoin.shape(PI_REJOIN_SHAPE).is_some_and(covers)
+        }
         Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),

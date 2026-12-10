@@ -96,7 +96,9 @@ fn source(kind: TranscriptKind) -> Vec<u8> {
         TranscriptKind::CodexThread => ("", codex_row),
         TranscriptKind::DshSession => ("{\"type\":\"session\",\"version\":0}\n", dsh_row),
         TranscriptKind::AgyConversation => ("", agy_row),
-        TranscriptKind::None => panic!("the `None` kind names no transcript to measure"),
+        TranscriptKind::PiSession | TranscriptKind::None => {
+            panic!("the `None` kind names no transcript to measure")
+        }
     };
     let cap = usize::try_from(SOURCE_CAP).expect("the cap fits in memory");
     let mut text = String::with_capacity(cap);
