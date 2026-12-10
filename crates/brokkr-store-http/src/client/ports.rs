@@ -1,0 +1,297 @@
+//! [`HttpStore`]'s event log and projection ports, the judged claim, and
+//! the request forms its coordination port shares: each method one call of
+//! the `/v1` contract, its arguments and result in their wire forms.
+
+use std::time::Instant;
+
+use brokkr_core::envelope::EventEnvelope;
+use brokkr_store::ports::{
+    read_verified_log, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge, Judgement,
+    PortLockOutcome, ProjectionStore, RunMetadata,
+};
+use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
+use serde_json::Value;
+
+use super::{HttpStore, Locked};
+use crate::body::{
+    AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
+    LeaseReq, LinkReq, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq, ShippedRun,
+    StepReq, StreamReq,
+};
+use crate::op::{ClaimOp, LogOp, Op, ProjectionOp};
+use crate::wire::{OwnedCandidate, WireCandidate, WireJudgement};
+
+/// How many times a judged claim is offered a queue that moved before it
+/// ends as contended.
+const CLAIM_ROUNDS: u32 = 8;
+
+fn stream(run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> StreamReq {
+    StreamReq {
+        run_id: run_id.to_string(),
+        manifest: manifest.clone(),
+        envelopes: envelopes.to_vec(),
+    }
+}
+
+pub(super) fn run(run_id: &str) -> RunReq {
+    RunReq {
+        run_id: run_id.to_string(),
+    }
+}
+
+pub(super) fn lease(entry: EntryId, worker: &str, generation: Generation) -> LeaseReq {
+    LeaseReq {
+        entry: entry.0,
+        worker: worker.to_string(),
+        generation: generation.0,
+    }
+}
+
+pub(super) fn step(entry: EntryId, worker: &str, generation: Generation, reason: &str) -> StepReq {
+    StepReq {
+        lease: lease(entry, worker, generation),
+        reason: reason.to_string(),
+    }
+}
+
+pub(super) fn beside(entry: EntryId, text: &str, seen: Seen, by: Attribution<'_>) -> BesideReq {
+    BesideReq {
+        entry: entry.0,
+        text: text.to_string(),
+        seen: seen.into(),
+        operator: by.operator.to_string(),
+        reason: by.reason.to_string(),
+    }
+}
+
+pub(super) fn entry(id: EntryId) -> EntryReq {
+    EntryReq { entry: id.0 }
+}
+
+pub(super) fn port_lock(locked: Locked) -> PortLockOutcome {
+    match locked {
+        Locked::Acquired(lock) => PortLockOutcome::Acquired(lock),
+        Locked::Contended => PortLockOutcome::Contended,
+        Locked::Unneeded => PortLockOutcome::LocalFilesystem,
+    }
+}
+
+impl EventLog for HttpStore {
+    fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
+        let req = ManifestReq {
+            run_id: run_id.to_string(),
+            manifest: manifest.clone(),
+        };
+        self.call(Op::Log(LogOp::CreateRun), &req)
+    }
+
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.call(
+            Op::Log(LogOp::CreateRunWithEvents),
+            &stream(run_id, manifest, envelopes),
+        )
+    }
+
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        claim: ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        let req = FencedCreateReq {
+            stream: stream(run_id, manifest, envelopes),
+            lease: lease(claim.entry, claim.worker, claim.generation),
+        };
+        self.call(Op::Log(LogOp::CreateRunWithEventsFenced), &req)
+    }
+
+    fn append_envelopes(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        let req = AppendReq {
+            run_id: run_id.to_string(),
+            head_seq: expected_head.0,
+            head_hash: expected_head.1.to_string(),
+            envelopes: envelopes.to_vec(),
+            fence: self.fence_for(run_id),
+        };
+        self.call(Op::Log(LogOp::AppendEnvelopes), &req)
+    }
+
+    fn import_run_stream(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.call(
+            Op::Log(LogOp::ImportRunStream),
+            &stream(run_id, manifest, envelopes),
+        )
+    }
+
+    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.call(Op::Log(LogOp::Head), &run(run_id))
+    }
+
+    fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
+        let req = ReadReq {
+            run_id: run_id.to_string(),
+            from_seq,
+        };
+        self.call(Op::Log(LogOp::ReadStream), &req)
+    }
+
+    fn read_pending_cooldown_stream(
+        &self,
+        run_id: &str,
+        abandoned_target: Option<u64>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let req = PendingReadReq {
+            run_id: run_id.to_string(),
+            abandoned_target,
+        };
+        self.call(Op::Log(LogOp::ReadPendingCooldownStream), &req)
+    }
+
+    fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
+        self.call(Op::Log(LogOp::Manifest), &run(run_id))
+    }
+
+    fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
+        self.call(Op::Log(LogOp::RunMetadata), &run(run_id))
+    }
+
+    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        self.call(Op::Log(LogOp::RunClaimLease), &run(run_id))
+    }
+
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.call(Op::Log(LogOp::ListRunIds), &Empty {})
+    }
+}
+
+impl ProjectionStore for HttpStore {
+    fn apply_envelopes(
+        &self,
+        run_id: &str,
+        manifest: Option<&Value>,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        let req = ApplyReq {
+            run_id: run_id.to_string(),
+            manifest: manifest.cloned(),
+            envelopes: envelopes.to_vec(),
+        };
+        self.call(Op::Projection(ProjectionOp::ApplyEnvelopes), &req)
+    }
+
+    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        self.call(Op::Projection(ProjectionOp::ListRuns), &Empty {})
+    }
+
+    /// Ship `log`'s verified runs whole, and rebuild the served projection
+    /// from them on the server.
+    fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
+        let runs = read_verified_log(log)?
+            .into_iter()
+            .map(|run| ShippedRun {
+                run_id: run.run_id,
+                manifest: run.manifest,
+                metadata: run.metadata,
+                events: run.events,
+            })
+            .collect();
+        self.call(
+            Op::Projection(ProjectionOp::RebuildFrom),
+            &RebuildReq { runs },
+        )
+    }
+}
+
+/// Each candidate the server offered, in its order, judged by `judge`
+/// until one is admitted.
+fn judge_all(
+    candidates: Vec<WireCandidate>,
+    judge: Judge<'_>,
+) -> Vec<(WireCandidate, WireJudgement)> {
+    let mut judged = Vec::new();
+    for wire in candidates {
+        let owned = OwnedCandidate::from(wire.clone());
+        let judgement = judge(&owned.candidate());
+        let admitted = judgement == Judgement::Admit;
+        judged.push((wire, judgement.into()));
+        if admitted {
+            break;
+        }
+    }
+    judged
+}
+
+impl HttpStore {
+    /// A judged claim over HTTP (decision 0151 ruling 4): the server
+    /// offers the queue as a claim would read it, the client judges it,
+    /// and the server claims only while what it offers inside the claim's
+    /// own transaction is, entry for entry, what was judged. A queue that
+    /// moved between the two is offered again, and one that moves under
+    /// every round ends as [`StoreError::Contended`].
+    /// One step on a claimed entry under its lease.
+    pub(super) fn claim_step(&self, op: ClaimOp, step: StepReq) -> Result<(), StoreError> {
+        self.call(Op::Claim(op), &step)
+    }
+
+    /// A claimed entry's link to its run, as `op` writes it.
+    pub(super) fn link(&self, op: ClaimOp, step: StepReq, run_id: &str) -> Result<(), StoreError> {
+        let req = LinkReq {
+            step,
+            run_id: run_id.to_string(),
+        };
+        self.call(Op::Claim(op), &req)
+    }
+
+    pub(super) fn claim_judged(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        let started = Instant::now();
+        let ask = AskReq::of(ask);
+        for _ in 0..CLAIM_ROUNDS {
+            let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+            let req = ClaimReq {
+                ask: ask.clone(),
+                judged: judge_all(candidates, &mut *judge),
+            };
+            let reply: ClaimReply = self.call(Op::Claim(ClaimOp::ClaimNext), &req)?;
+            if reply.settled {
+                return Ok(reply.outcome.into());
+            }
+        }
+        Err(StoreError::Contended {
+            operation: "claim_next",
+            waited_ms: started.elapsed().as_millis(),
+        })
+    }
+}
+
+/// The refusal of a probe hold, which no HTTP store takes: the one a
+/// PostgreSQL store gives, so the probe is not dispatched.
+pub(super) fn unstorable(hold: &brokkr_store::ProbeHold<'_>) -> StoreError {
+    let unwritten = brokkr_store::UnwrittenHold {
+        run_id: hold.run_id.to_string(),
+        provider: hold.provider.to_string(),
+        route: hold.route.to_string(),
+    };
+    StoreError::Queue(brokkr_store::QueueRefusal::ProbeHoldUnstorable(Box::new(
+        unwritten,
+    )))
+}

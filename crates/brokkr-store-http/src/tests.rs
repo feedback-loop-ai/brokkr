@@ -1,0 +1,298 @@
+//! The HTTP store's tests: a [`Server`] over a SQLite journal on a
+//! loopback port, reached by [`HttpStore`] clients of each scope, beside a
+//! twin journal reached directly, so every behaviour over HTTP is checked
+//! against the same behaviour without it.
+
+use std::fmt::Debug;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use brokkr_core::envelope::{EventEnvelope, EventType};
+use brokkr_store::ports::{
+    CoordinationStore, EventLog, FsEventLog, Journal, NewEvent, OwnedSqlitePorts, ProjectionStore,
+    SqliteCoordinationStore, SqliteProjectionStore,
+};
+use brokkr_store::{Store, StoreError};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+use crate::{HttpStore, HttpStoreError, Ports, Scope, Server, ServerConfig, Token};
+
+mod cooldowns;
+mod endpoint;
+mod events;
+mod http;
+mod locks;
+mod queue;
+mod wire;
+
+/// The secret of each scope's token.
+fn secret(scope: Scope) -> String {
+    format!("{scope:?}-token-0123456789").to_lowercase()
+}
+
+pub(crate) fn token(scope: Scope) -> Token {
+    Token::new(secret(scope)).unwrap()
+}
+
+/// A configuration admitting one token of each scope.
+fn config() -> ServerConfig {
+    ServerConfig::new(
+        [Scope::Read, Scope::Worker, Scope::Admin]
+            .into_iter()
+            .map(|scope| (scope, token(scope)))
+            .collect(),
+    )
+}
+
+/// A fresh SQLite journal's ports, in a directory kept with them.
+pub(crate) struct Local {
+    pub(crate) ports: OwnedSqlitePorts,
+    _dir: TempDir,
+}
+
+impl Local {
+    pub(crate) fn new() -> Local {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("forge.db")).unwrap();
+        Local {
+            ports: OwnedSqlitePorts::new(store),
+            _dir: dir,
+        }
+    }
+}
+
+/// A server over a fresh SQLite journal, serving on a loopback port until
+/// dropped.
+pub(crate) struct Served {
+    pub(crate) addr: SocketAddr,
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    serving: Option<JoinHandle<()>>,
+}
+
+/// Split stores, each port its own file: an event log of files, a
+/// projection index and a coordination queue.
+pub(crate) struct Split {
+    log: FsEventLog,
+    projections: SqliteProjectionStore,
+    coordination: SqliteCoordinationStore,
+    _dir: TempDir,
+}
+
+impl Split {
+    pub(crate) fn new() -> Split {
+        let dir = tempfile::tempdir().unwrap();
+        Split {
+            log: FsEventLog::open(dir.path().join("runs")).unwrap(),
+            projections: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
+            coordination: SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
+            _dir: dir,
+        }
+    }
+
+    pub(crate) fn journal(&self) -> Dyn<'_> {
+        Journal::new(&self.log, &self.projections, &self.coordination)
+    }
+}
+
+fn split_ports(split: &Split) -> Ports<'_> {
+    Ports {
+        event_log: &split.log,
+        projections: &split.projections,
+        coordination: &split.coordination,
+    }
+}
+
+impl Served {
+    pub(crate) fn start() -> Served {
+        Served::with(config())
+    }
+
+    pub(crate) fn with(config: ServerConfig) -> Served {
+        let local = Local::new();
+        let path = local._dir.path().join("forge.db");
+        let server = Server::new(local.ports, config).unwrap();
+        Served::serving(server, local._dir, path)
+    }
+
+    /// A server over split stores.
+    pub(crate) fn split() -> Served {
+        let split = Split::new();
+        let path = split._dir.path().join("queue.db");
+        let server = Server::with_ports(split, split_ports, config()).unwrap();
+        Served::serving(server, (), path)
+    }
+
+    fn serving<B: Send + 'static>(
+        server: Server<B>,
+        kept: impl Send + 'static,
+        path: PathBuf,
+    ) -> Served {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let serving = thread::spawn(move || {
+            server.serve(&listener, &stopping);
+            drop(kept);
+        });
+        Served {
+            addr,
+            path,
+            stop,
+            serving: Some(serving),
+        }
+    }
+
+    /// The served journal's ports on a connection of the test's own.
+    pub(crate) fn beside(&self) -> OwnedSqlitePorts {
+        OwnedSqlitePorts::new(Store::open(&self.path).unwrap())
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    pub(crate) fn client(&self, scope: Scope) -> HttpStore {
+        HttpStore::connect(&self.url(), token(scope)).unwrap()
+    }
+
+    /// The raw answer to `request`, written whole on a fresh connection.
+    pub(crate) fn raw(&self, request: &[u8]) -> String {
+        let mut stream = TcpStream::connect(self.addr).unwrap();
+        stream.write_all(request).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        self.serving.take().unwrap().join().unwrap();
+    }
+}
+
+/// The three ports of one store, as a [`Journal`] reads them.
+pub(crate) type Dyn<'a> =
+    Journal<&'a dyn EventLog, &'a dyn ProjectionStore, &'a dyn CoordinationStore>;
+
+pub(crate) fn journal<T: EventLog + ProjectionStore + CoordinationStore>(ports: &T) -> Dyn<'_> {
+    Journal::new(ports, ports, ports)
+}
+
+/// Run `scenario` over HTTP and directly, each on a fresh journal, and
+/// require the same result of both.
+pub(crate) fn parity<T: Debug + PartialEq>(scenario: impl Fn(&Dyn<'_>) -> T) -> T {
+    let served = Served::start();
+    let http = served.client(Scope::Admin);
+    let local = Local::new();
+    let over_http = scenario(&journal(&http));
+    let direct = scenario(&journal(&local.ports));
+    assert_eq!(over_http, direct);
+    over_http
+}
+
+/// Run `scenario` over HTTP alone, on a fresh journal.
+pub(crate) fn over_http<T>(scenario: impl Fn(&Dyn<'_>) -> T) -> T {
+    let served = Served::start();
+    let http = served.client(Scope::Admin);
+    scenario(&journal(&http))
+}
+
+/// Run `scenario` over HTTP to split stores and on split stores reached
+/// directly, and require the same result of both.
+pub(crate) fn split_parity<T: Debug + PartialEq>(scenario: impl Fn(&Dyn<'_>) -> T) -> T {
+    let served = Served::split();
+    let http = served.client(Scope::Admin);
+    let split = Split::new();
+    let over_http = scenario(&journal(&http));
+    let direct = scenario(&split.journal());
+    assert_eq!(over_http, direct);
+    over_http
+}
+
+/// A store error by its variant's name and its text, so two errors compare.
+pub(crate) fn shown(err: &StoreError) -> String {
+    let variant = format!("{err:?}");
+    let name = variant.split(['(', ' ', '{']).next().unwrap().to_string();
+    format!("{name}: {err}")
+}
+
+/// A result by its value or its shown error.
+pub(crate) fn outcome<T: Debug>(result: Result<T, StoreError>) -> Result<String, String> {
+    result
+        .map(|value| format!("{value:?}"))
+        .map_err(|err| shown(&err))
+}
+
+/// The HTTP refusal an HTTP store error carries, if it carries one.
+pub(crate) fn http_refusal(err: &StoreError) -> Option<&HttpStoreError> {
+    match err {
+        StoreError::Io(io) => io.get_ref()?.downcast_ref::<HttpStoreError>(),
+        _ => None,
+    }
+}
+
+pub(crate) fn manifest(feature: &str) -> Value {
+    json!({"engine": "0.18.0", "feature": feature, "bundle_name": "fast"})
+}
+
+/// A sealed event of `run_id` at `seq` after `prev`.
+pub(crate) fn sealed(
+    run_id: &str,
+    seq: u64,
+    prev: &str,
+    event_type: EventType,
+    payload: Value,
+) -> EventEnvelope {
+    NewEvent {
+        event_type,
+        payload,
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-10T00:00:01Z",
+    }
+    .seal(run_id, seq, format!("ev-{run_id}-{seq}"), prev)
+}
+
+/// `run/started` for `run_id`, carrying `manifest`.
+pub(crate) fn started(run_id: &str, manifest: &Value) -> EventEnvelope {
+    let payload = json!({"feature": manifest["feature"], "manifest": manifest});
+    sealed(
+        run_id,
+        1,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::RunStarted,
+        payload,
+    )
+}
+
+/// The event after `prev` in its run.
+pub(crate) fn next(prev: &EventEnvelope, event_type: EventType, payload: Value) -> EventEnvelope {
+    sealed(
+        &prev.run_id,
+        prev.seq + 1,
+        &prev.event_hash,
+        event_type,
+        payload,
+    )
+}
+
+/// Start `run_id` through `j`'s event log and projections.
+pub(crate) fn start(j: &Dyn<'_>, run_id: &str) -> EventEnvelope {
+    let m = manifest("feat");
+    let first = started(run_id, &m);
+    j.event_log()
+        .create_run_with_events(run_id, &m, std::slice::from_ref(&first))
+        .unwrap();
+    first
+}

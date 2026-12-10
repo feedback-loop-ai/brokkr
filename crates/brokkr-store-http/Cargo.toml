@@ -1,0 +1,33 @@
+[package]
+name = "brokkr-store-http"
+description = "HTTP+JSON storage backend: a synchronous HttpStore client over EventLog, ProjectionStore and CoordinationStore, and the thin authenticated server that serves any backend of them (decision 0151)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Slice 1 of #1463: nothing in the binary links this crate until Slice 2
+# wires `--store https://` and `brokkr serve`, which also adds it to the
+# release workflow's publish list.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+brokkr-core = { workspace = true }
+brokkr-store = { workspace = true }
+# Already in the lockfile through ureq 3 (ureq-proto's request parser):
+# the server parses its request head with the same parser the client's
+# stack already links (decision 0151, zero new third-party crates).
+httparse = "1.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+ureq = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
