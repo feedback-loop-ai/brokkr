@@ -89,6 +89,11 @@ pub(super) const UNSEALED: &str =
      cannot be checked; a launch the engine governs is never served as an unsealed one (rebuild \
      unit 15; design D6)";
 
+/// Whether the engine's invocation input marks the seat's hands as boxed.
+pub(super) fn hands_are_boxed(input: &Value) -> bool {
+    input.get("hands").and_then(Value::as_str) == Some("boxed")
+}
+
 /// One launch's driver input as the private serving edge reads it: the
 /// typed serving inputs sealed beside it are decoded at most once, on first
 /// use, and that one value is shared by the isolation intent's comparison
@@ -173,15 +178,13 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
     });
 }
 
-/// The engine's own executable, which a harness spawns as `brokkr hands
-/// serve`, and an agy launch's gate hook as `brokkr driver agy`: the one
-/// place a launch reads it.
-/// The engine's MCP `document` written at `path`, as the qoder launch's
-/// private file and the agy launch's HOME hold it: its one writer (#1200).
+/// Write the engine's MCP document to the harness's private configuration.
 pub(crate) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
     std::fs::write(path, document.to_string())
 }
 
+/// The one place a launch resolves the engine executable for `brokkr hands
+/// serve` or agy's `brokkr driver agy` gate hook.
 pub(super) fn engine_executable() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }

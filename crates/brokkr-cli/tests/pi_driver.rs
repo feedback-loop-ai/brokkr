@@ -186,7 +186,7 @@ fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
 }
 
 #[test]
-fn pi_driver_runs_boxed_with_the_workspace_named_in_the_prompt() {
+fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
     use brokkr_protocol::native_controls::{
         SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
         SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -244,7 +244,8 @@ cat recording.ndjson
         })
         .collect();
     std::fs::write(root.join("recording.ndjson"), stdout).unwrap();
-    let messages = drive_with_effort(&fake, format!("{start}\n").as_bytes(), "off");
+    let start = format!("{start}\n");
+    let messages = drive_with_effort(&fake, start.as_bytes(), "off");
     let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
     assert_eq!(result["status"], "succeeded", "{result}");
     assert_eq!(result["result"]["model"], "deepseek/deepseek-flash");
@@ -257,4 +258,16 @@ cat recording.ndjson
     let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
     assert!(prompt.contains("Your hands are boxed:"));
     assert!(prompt.contains("through the `mcp__brokkr__workspace` tool"));
+
+    let stdout =
+        include_str!("../../../docs/evidence/adapters/pi-cli-1-9/l3-server-fails-to-start.ndjson");
+    std::fs::write(root.join("recording.ndjson"), stdout).unwrap();
+    let messages = drive_with_effort(&fake, start.as_bytes(), "off");
+    let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["result"], Value::Null);
+    assert_eq!(
+        result["refusal"]["words"],
+        "hands_unconfirmed: pi declared tools [], expected [mcp__brokkr__workspace]"
+    );
 }
