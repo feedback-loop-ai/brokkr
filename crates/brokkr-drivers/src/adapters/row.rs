@@ -283,6 +283,14 @@ impl CapturedId {
             .flatten()
     }
 
+    /// DSH `0.2.2-rc.5` native `--json` session event:
+    /// `{"type":"session","sessionId":"session-..."}`.
+    pub(super) fn dsh_native_session(row: &Row<'_>) -> Option<Self> {
+        row.is("/type", "session")
+            .then(|| Self::read(row, "/sessionId"))
+            .flatten()
+    }
+
     pub(super) fn claude(row: &Row<'_>) -> Option<Self> {
         if row.is("/type", "result") {
             Self::read(row, "/session_id")

@@ -22,6 +22,7 @@ impl DshFoldState<'_> {
     pub(super) fn drain(
         &mut self,
         launch: &DshLaunch,
+        watch: Option<&DshRootWatch>,
         bindings: &[secret::BoundSecret],
         emit: &mut impl FnMut(&Emitted),
     ) -> Option<PreSessionRefusal> {
@@ -33,6 +34,10 @@ impl DshFoldState<'_> {
             self.session_meta,
             bindings,
             self.probe,
+        )
+        .targeting(
+            watch.and_then(DshRootWatch::confirmed_session_id),
+            watch.and_then(DshRootWatch::confirmed_file),
         )
         .drain(emit)
     }
@@ -52,10 +57,6 @@ pub(crate) fn invoke_dsh_launch_observed(
     wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
     observer: &mut impl FnMut(&DshObservation),
 ) -> Result<Invocation, String> {
-    let workdir = launch.workdir.clone();
-    refused_before_spawn(&launch, &workdir, bindings)
-        .map_err(|refusal| secret::mask_text(refusal.to_string().as_bytes(), bindings))?;
-    let transcript = Transcript::dsh(&launch.home);
     let staged = launch.staged.take();
     let mut session_meta = Map::new();
     // Decision 0035 addendum 2026-09-11: a dsh seat with no `--effort`
@@ -71,11 +72,16 @@ pub(crate) fn invoke_dsh_launch_observed(
             Value::String(EFFORT_NOT_APPLICABLE.to_string()),
         );
     }
-    // The store is censused BEFORE anything spawns, so a session the
-    // plugin opens instead of rejoining the offered one is visible as a
-    // session that was not there (task 8.8(d), Pass C).
-    let mut watch = DshRootWatch::new(&launch, transcript);
     let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut watch = prepare_dsh_watch(
+        &launch,
+        bindings,
+        &mut hold,
+        &mut session_meta,
+        emit,
+        observer,
+    )
+    .map_err(|refusal| secret::mask_text(refusal.to_string().as_bytes(), bindings))?;
     // The retained locator is published before anything spawns, exactly as
     // before; `run_seat` holds it until a turn begins (decision 0053). A
     // REJOIN holds it instead: an attempt that never confirms the offered
@@ -88,17 +94,18 @@ pub(crate) fn invoke_dsh_launch_observed(
     // published before the spawn — exactly where it always was, and the
     // only reason a spawn failure still flushes the held rows. The
     // stream-json route waits for the init event instead.
-    if !launch.stream_json {
+    if launch.stream_mode.is_none() {
         hold.finish(emit);
     }
     // Everything the seat committed lives in the private store and
     // nowhere else until the promotion below moves it. Returning early
     // would drop the store — and the seat's work with it — behind an
     // error naming neither (decision 0054 ruling 5).
-    let attempt = if launch.stream_json {
+    let attempt = if let Some(mode) = launch.stream_mode {
         invoke_dsh_stream_json(
             DshStreamCall {
                 command: &command,
+                mode,
                 launch: &launch,
                 bindings,
                 probe,
@@ -150,11 +157,53 @@ pub(crate) fn invoke_dsh_launch_observed(
     // The qualified route's launch row was held until the harness named
     // its root, or until the invocation ended without one (`finish` is a
     // no-op once a confirmation has already published).
-    if launch.stream_json {
+    if launch.stream_mode.is_some() {
         hold.finish(emit);
     }
-    invocation.launch = hold.terminal();
+    invocation.launch = if watch.mismatched && !watch.confirming() {
+        LaunchTerminal::Mismatch
+    } else {
+        hold.terminal()
+    };
     Ok(invocation)
+}
+
+fn prepare_dsh_watch(
+    launch: &DshLaunch,
+    bindings: &[secret::BoundSecret],
+    hold: &mut LaunchHold,
+    session_meta: &mut Map<String, Value>,
+    emit: &mut impl FnMut(&Emitted),
+    observer: &mut impl FnMut(&DshObservation),
+) -> Result<DshRootWatch, PreSpawnRefusal> {
+    let transcript = || Transcript::dsh_at(launch.persistence_home.clone());
+    // The store is censused BEFORE anything spawns, so a session the
+    // plugin opens instead of rejoining the offered one is visible as a
+    // session that was not there (task 8.8(d), Pass C).
+    let mut watch = DshRootWatch::new(launch, transcript());
+    require_dsh_baseline(&mut watch, hold, session_meta, emit, observer)?;
+    refused_before_spawn(launch, &launch.workdir, bindings)?;
+    // The boxed composition probe also ran dsh. Recheck the retained store
+    // against the admitted identity immediately before serving the session.
+    if launch.hands.is_some() && watch.confirming() {
+        watch = DshRootWatch::new(launch, transcript());
+        require_dsh_baseline(&mut watch, hold, session_meta, emit, observer)?;
+    }
+    Ok(watch)
+}
+
+fn require_dsh_baseline(
+    watch: &mut DshRootWatch,
+    hold: &mut LaunchHold,
+    meta: &mut Map<String, Value>,
+    emit: &mut impl FnMut(&Emitted),
+    observer: &mut impl FnMut(&DshObservation),
+) -> Result<(), PreSpawnRefusal> {
+    if watch.settled {
+        watch.settle(DshStreamLine::End, hold, meta, emit, observer);
+        return Err(PreSpawnRefusal::Baseline);
+    }
+    Ok(())
 }
 
 /// One qualified invocation's live state: the launch, the root watch, the
@@ -162,6 +211,7 @@ pub(crate) fn invoke_dsh_launch_observed(
 /// the between-lines poll is one call rather than an eight-argument list
 /// (decision 0071 rulings 4 and 10).
 struct DshStreamState<'a> {
+    mode: crate::adapter_data::DshStreamMode,
     launch: &'a DshLaunch,
     bindings: &'a [secret::BoundSecret],
     watch: &'a mut DshRootWatch,
@@ -204,14 +254,18 @@ impl DshStreamState<'_> {
     /// latching the first pre-session refusal it reads. Returns whether
     /// the probe admitted its first answer.
     fn drain(&mut self, emit: &mut impl FnMut(&Emitted)) -> bool {
-        if self.watch.may_fold() {
+        let awaiting_native_cold = self.watch.native()
+            && !self.watch.confirming()
+            && self.watch.cold_file.is_none()
+            && (!self.probe.requested() || self.watch.confirmed_session_id().is_none());
+        if self.watch.may_fold() && !awaiting_native_cold && !self.watch.mismatched {
             let read = DshFoldState {
                 tail: &mut *self.tail,
                 turns: &mut *self.turns,
                 session_meta: &mut *self.session_meta,
                 probe: &mut *self.probe,
             }
-            .drain(self.launch, self.bindings, emit);
+            .drain(self.launch, Some(self.watch), self.bindings, emit);
             self.refusal = self.refusal.take().or(read);
         }
         self.probe.answered()
@@ -258,6 +312,7 @@ impl DshStreamState<'_> {
                     // Decode a line before the store behind it (design D7).
                     let read = fold_dsh_line(
                         line,
+                        self.mode,
                         &mut *self.watch,
                         &mut *self.hold,
                         &mut *self.session_meta,
@@ -297,7 +352,9 @@ impl DshStreamState<'_> {
                 DshStreamLine::Malformed
                 | DshStreamLine::Unreadable
                 | DshStreamLine::Idle
-                | DshStreamLine::End,
+                | DshStreamLine::End
+                | DshStreamLine::FailedExit
+                | DshStreamLine::ProbeStopped,
             )
             | None => self.poll(emit, observer),
         };
@@ -320,6 +377,7 @@ impl DshStreamState<'_> {
 /// positional arguments (decision 0071 rulings 4 and 10).
 struct DshStreamCall<'a> {
     command: &'a [String],
+    mode: crate::adapter_data::DshStreamMode,
     launch: &'a DshLaunch,
     bindings: &'a [secret::BoundSecret],
     probe: &'a mut ProbeAnswer,
@@ -347,6 +405,7 @@ fn invoke_dsh_stream_json(
 ) -> Result<DshRun, String> {
     let DshStreamCall {
         command,
+        mode,
         launch,
         bindings,
         probe,
@@ -377,6 +436,7 @@ fn invoke_dsh_stream_json(
         }
     });
     let mut state = DshStreamState {
+        mode,
         launch,
         bindings,
         watch,
@@ -408,18 +468,25 @@ fn invoke_dsh_stream_json(
             DshPass::Exited(code) => break code,
         }
     };
-    // A clean end adds no confirmation fact and clears nothing.
-    state.settle(DshStreamLine::End, emit, observer);
+    let ending = if stopped && lost::by_signal(status) {
+        DshStreamLine::ProbeStopped
+    } else if status == 0 {
+        DshStreamLine::End
+    } else {
+        DshStreamLine::FailedExit
+    };
+    state.settle(ending, emit, observer);
     if !stopped {
         state.drain(emit);
     }
     let captured = stderr_thread.take(stopped);
+    let answer = state.probe.take().filter(|_| !state.watch.mismatched);
     finish_dsh(
         state.session_meta,
         status,
         captured,
         state.refusal.take(),
-        state.probe.take(),
+        answer,
         bindings,
     )
 }
@@ -429,6 +496,8 @@ fn invoke_dsh_stream_json(
 /// tree that does not hold (#896; decision 0071 ruling 8).
 #[derive(Debug, thiserror::Error)]
 enum PreSpawnRefusal {
+    #[error("dsh driver: pre-spawn session baseline is missing, ambiguous, or drifted; refusing to spawn warm rejoin")]
+    Baseline,
     #[error(transparent)]
     Home(#[from] crate::transcript::DshHomeError),
     #[error(transparent)]
@@ -446,7 +515,10 @@ fn refused_before_spawn(
     bindings: &[secret::BoundSecret],
 ) -> Result<(), PreSpawnRefusal> {
     let declared = bindings.iter().map(secret::BoundSecret::name);
-    launch.home.serve(&dsh_child_env(launch), declared)?;
+    let retain = launch.persistence_home == launch.home.path();
+    launch
+        .home
+        .serve(&dsh_child_env(launch), declared, retain)?;
     if let Some(hands) = launch.hands {
         dsh_hands::composition_gate(
             probe_command(launch, workdir, bindings)?,
@@ -467,7 +539,23 @@ fn probe_command(
     workdir: &str,
     bindings: &[secret::BoundSecret],
 ) -> Result<std::process::Command, HarnessCommandRefusal> {
-    let mut command = launch.command.clone();
+    // Strip any stream/session/policy tail so `--dump-config` always runs
+    // with `<bin> --profile headless --patch <overlay> --dump-config` on
+    // both cold and warm boxed launches.
+    let mut command = match launch.command.as_slice() {
+        [bin, p, h, patch, overlay, ..]
+            if p == "--profile" && h == "headless" && patch == "--patch" =>
+        {
+            vec![
+                bin.clone(),
+                p.clone(),
+                h.clone(),
+                patch.clone(),
+                overlay.clone(),
+            ]
+        }
+        other => other.to_vec(),
+    };
     command.push("--dump-config".to_string());
     harness_command(&command, workdir, &dsh_child_env(launch), bindings)
 }
@@ -490,10 +578,12 @@ mod tests {
             refusal: None,
             observed: Some("0.2.1-rc.2".to_string()),
             wrapper_digest: None,
-            stream_json: false,
+            stream_mode: None,
             first_seq: None,
+            engine_file: None,
             locator: "seat".to_string(),
             root: root.clone(),
+            persistence_home: home.path().to_path_buf(),
             workdir: ".".to_string(),
             overlay: dsh_seat_overlay_with(None, None, &root, None, None).unwrap(),
             effortless: true,
@@ -504,6 +594,97 @@ mod tests {
                 release: dsh_hands::Release::V0_2_1,
                 mode: dsh_hands::Mode::ReadOnly,
             }),
+        }
+    }
+
+    #[test]
+    fn composition_probe_keeps_the_launch_prefix_and_removes_the_session_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = hands_launch(dir.path(), DshHome::operator().unwrap());
+        for (profile, name, patch) in [
+            ("--profile", "headless", "--patch"),
+            ("--other", "headless", "--patch"),
+            ("--profile", "other", "--patch"),
+            ("--profile", "headless", "--other"),
+        ] {
+            let prefix = [profile, name, patch, "/o.yml"];
+            let tail = ["--json", "--session-id", "session-1"];
+            launch.command = ["dsh"]
+                .into_iter()
+                .chain(prefix)
+                .chain(tail)
+                .map(str::to_owned)
+                .collect();
+            let canonical = (profile, name, patch) == ("--profile", "headless", "--patch");
+            let mut expected = prefix.to_vec();
+            if !canonical {
+                expected.extend(tail);
+            }
+            expected.push("--dump-config");
+            let probe = probe_command(&launch, "", &[]).unwrap();
+            assert_eq!(probe.get_args().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn completed_dsh_launch_promotes_the_staged_seat_ref() {
+        use crate::adapters::tests::{dsh_stream_launch, real_linked_worktree};
+
+        let _env = EnvGuard::lock();
+        let (dir, workdir, facts) = real_linked_worktree();
+        let scope = dsh_sandbox::GitScope {
+            workspace: workdir.clone(),
+            git_dir: facts.git_dir.unwrap(),
+            common_dir: facts.common_dir.unwrap(),
+        };
+        let git = |common: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(common)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let branch = "refs/heads/slice";
+        let rev = ["rev-parse", branch];
+        let from = git(&scope.common_dir, &rev);
+        for changed in [false, true] {
+            let store = dsh_sandbox::stage_seat_store(&scope).unwrap();
+            if changed {
+                let tree = git(
+                    store.store_path(),
+                    &["rev-parse", "refs/heads/slice^{tree}"],
+                );
+                let commit = git(
+                    store.store_path(),
+                    &["commit-tree", &tree, "-p", &from, "-m", "seat work"],
+                );
+                git(store.store_path(), &["update-ref", branch, &commit]);
+            }
+            let to = git(store.store_path(), &rev);
+            assert_eq!(git(&scope.common_dir, &rev), from);
+            let mut launch = dsh_stream_launch(Path::new("/bin/true"), dir.path(), None, None);
+            launch.staged = Some((String::new(), scope.clone(), store));
+            let inv = invoke_dsh_launch_observed(
+                launch,
+                vec!["/bin/true".into()],
+                &[],
+                &mut ProbeAnswer::new(false),
+                &mut |_| {},
+                |child| child.wait().map(|status| status.code()),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(git(&scope.common_dir, &rev), to);
+            let expected = if changed {
+                format!("brokkr dsh: promoted the seat's commits to {branch} ({from} -> {to})")
+            } else {
+                String::new()
+            };
+            assert_eq!(inv.stderr.trim(), expected);
         }
     }
 
@@ -626,6 +807,7 @@ mod tests {
             let mut probe = ProbeAnswer::new(true);
             let mut observed = 0usize;
             let mut state = DshStreamState {
+                mode: crate::adapter_data::DshStreamMode::LegacyPlugin,
                 launch,
                 bindings: &[],
                 watch,

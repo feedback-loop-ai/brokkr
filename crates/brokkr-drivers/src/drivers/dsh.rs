@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
-use crate::adapter_data::{AdapterKind, TranscriptKind};
+use crate::adapter_data::{AdapterKind, DshStreamMode, TranscriptKind};
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 use crate::adapters::dsh_stderr::name_the_pin_model;
 use crate::adapters::refusal::dsh_refusal;
@@ -19,20 +19,25 @@ use crate::PreSessionRefusal;
 
 /// The named execution shape DSH declares its measurements under (proposed
 /// decision 0056 ruling 5).
-pub(crate) const DSH_SHAPE: &str = "headless-work";
+#[cfg(test)]
+pub(crate) const DSH_SHAPE: &str = crate::adapter_data::DshRejoinStanding::HeadlessWork.shape();
 
 /// The DSH plugin's own value-taking selectors and the launcher's control
 /// spellings, refused before any provider work rather than resolved last-wins.
-const DSH_VALUE_SELECTORS: [&str; 7] = [
+const DSH_VALUE_SELECTORS: [&str; 11] = [
     "-o",
     "--output-format",
     "-s",
     "--session",
+    "--session-id",
+    "--permission-mode",
+    "--approval-policy",
+    "--add-dir",
     "-w",
     "--workdir",
     "--json-schema",
 ];
-const DSH_BARE_SELECTORS: [&str; 11] = [
+const DSH_BARE_SELECTORS: [&str; 12] = [
     "-n",
     "--new",
     "-r",
@@ -41,6 +46,7 @@ const DSH_BARE_SELECTORS: [&str; 11] = [
     "--list",
     "-h",
     "--help",
+    "--json",
     "--profile",
     "--dump-config",
     "--dump-default-config",
@@ -257,22 +263,34 @@ pub(crate) fn dsh_argv(extra: &[String], input: &Value, offered: bool) -> Result
 }
 
 /// A DSH serving command up to its prompt: `<bin> --profile headless --patch
-/// <overlay>`, and where the driver qualified its stream reading,
-/// `--output-format stream-json` and then `--session <id>` for a rejoin or
-/// `--new`, assembled through [`ArgvBuilder`].
+/// <overlay>`, followed by the qualified stream mode's exact flags:
+/// - `LegacyPlugin`: `--output-format stream-json --new` (cold) or `--session <id>` (warm).
+/// - `NativeJson(_)`: `--json [--session-id <id>] --approval-policy never`
+///   (never injects `--permission-mode`, so inherited `DSH_PERMISSION_MODE` is
+///   preserved consistently with `dsh_git_runner_scope` per decision 0054 ruling 2).
 pub(crate) fn dsh_command(
     bin: &str,
     overlay: &str,
-    stream: bool,
+    stream: Option<DshStreamMode>,
     rejoining: Option<&str>,
 ) -> Vec<String> {
     let mut builder = ArgvBuilder::new(bin).args(["--profile", "headless", "--patch", overlay]);
-    if stream {
-        builder = builder.args(["--output-format", "stream-json"]);
-        builder = match rejoining {
-            Some(id) => builder.args(["--session", id]),
-            None => builder.arg("--new"),
-        };
+    match stream {
+        None => {}
+        Some(DshStreamMode::LegacyPlugin) => {
+            builder = builder.args(["--output-format", "stream-json"]);
+            builder = match rejoining {
+                Some(id) => builder.args(["--session", id]),
+                None => builder.arg("--new"),
+            };
+        }
+        Some(DshStreamMode::NativeJson(_)) => {
+            builder = builder.arg("--json");
+            if let Some(id) = rejoining {
+                builder = builder.args(["--session-id", id]);
+            }
+            builder = builder.args(["--approval-policy", "never"]);
+        }
     }
     builder.build()
 }
@@ -291,7 +309,7 @@ pub(crate) fn dsh_launch_command(
     DshServing {
         command: launch.command.clone(),
         overlay: &overlay,
-        stream: launch.stream_json,
+        stream: launch.stream_mode,
         session: launch.rejoining.as_deref(),
     }
     .served(bin, handed, prompt, workdir, input)
@@ -300,7 +318,7 @@ pub(crate) fn dsh_launch_command(
 struct DshServing<'a> {
     command: Vec<String>,
     overlay: &'a str,
-    stream: bool,
+    stream: Option<DshStreamMode>,
     session: Option<&'a str>,
 }
 
@@ -342,9 +360,9 @@ pub fn dsh_cold_command(
 ) -> Result<Vec<String>, String> {
     dsh_argv(extra, input, false)?;
     DshServing {
-        command: dsh_command(bin, overlay, false, None),
+        command: dsh_command(bin, overlay, None, None),
         overlay,
-        stream: false,
+        stream: None,
         session: None,
     }
     .served(bin, extra, prompt, workdir, input)

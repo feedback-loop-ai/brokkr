@@ -28,7 +28,12 @@ fn dsh_shipped_recipe_launch_argv_is_byte_identical_cold_stream_and_rejoin() {
         ])
     );
     assert_eq!(
-        dsh_command("dsh", "/tmp/seat.yml", true, None),
+        dsh_command(
+            "dsh",
+            "/tmp/seat.yml",
+            Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
+            None
+        ),
         strings(&[
             "dsh",
             "--profile",
@@ -41,7 +46,12 @@ fn dsh_shipped_recipe_launch_argv_is_byte_identical_cold_stream_and_rejoin() {
         ])
     );
     assert_eq!(
-        dsh_command("dsh", "/tmp/seat.yml", true, Some("session-123")),
+        dsh_command(
+            "dsh",
+            "/tmp/seat.yml",
+            Some(crate::adapter_data::DshStreamMode::LegacyPlugin),
+            Some("session-123")
+        ),
         strings(&[
             "dsh",
             "--profile",
@@ -216,7 +226,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         idempotency_key: None,
     };
     let mut plan = DshDriver.plan_launch(&stream_ctx, false).unwrap();
-    plan.launch.stream_json = true;
+    plan.launch.stream_mode = Some(crate::adapter_data::DshStreamMode::LegacyPlugin);
     let mut stream_probe = ProbeAnswer::new(false);
     let mut stream_emit = |_: &crate::adapters::step::Emitted| {};
     let mut stream_stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));

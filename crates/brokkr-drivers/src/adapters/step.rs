@@ -8,6 +8,7 @@ use super::row::CapturedId;
 pub(crate) enum Step {
     Transcript,
     HarnessStarted,
+    RootRetracted,
     ExecStarted,
     SeatTurn,
     TurnStarted,
@@ -21,6 +22,7 @@ impl Step {
         match self {
             Self::Transcript => "transcript",
             Self::HarnessStarted => "harness-started",
+            Self::RootRetracted => "root-retracted",
             Self::ExecStarted => "exec-started",
             Self::SeatTurn => "seat-turn",
             Self::TurnStarted => "turn-started",
@@ -34,7 +36,7 @@ impl Step {
 /// A checkpoint proves work only beyond the two pre-session steps.
 pub(super) fn begins_work(step: Step) -> bool {
     match step {
-        Step::Transcript | Step::HarnessStarted => false,
+        Step::Transcript | Step::HarnessStarted | Step::RootRetracted => false,
         Step::ExecStarted
         | Step::SeatTurn
         | Step::TurnStarted
@@ -103,6 +105,7 @@ mod tests {
         for (step, word) in [
             (Step::Transcript, "transcript"),
             (Step::HarnessStarted, "harness-started"),
+            (Step::RootRetracted, "root-retracted"),
             (Step::ExecStarted, "exec-started"),
             (Step::SeatTurn, "seat-turn"),
             (Step::TurnStarted, "turn-started"),
