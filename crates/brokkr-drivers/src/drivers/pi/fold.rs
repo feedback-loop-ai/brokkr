@@ -191,7 +191,7 @@ impl<'a> Fold<'a> {
     ) -> Line {
         let folded = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::Stream)
-            .and_then(|event| self.event(event, bindings, emit));
+            .and_then(|event| self.event(event, emit));
         match folded {
             Ok(()) => Line::Read,
             Err(refusal) => {
@@ -201,12 +201,7 @@ impl<'a> Fold<'a> {
         }
     }
 
-    fn event(
-        &mut self,
-        event: Event,
-        bindings: &[BoundSecret],
-        emit: &mut dyn FnMut(&Emitted),
-    ) -> Result<(), Refusal> {
+    fn event(&mut self, event: Event, emit: &mut dyn FnMut(&Emitted)) -> Result<(), Refusal> {
         match (&self.position, event) {
             (Position::Opening, Event::Session) => self.position = Position::Active,
             (Position::Opening | Position::Settled, _) | (_, Event::Session) => {
@@ -227,12 +222,9 @@ impl<'a> Fold<'a> {
             ) => {
                 let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
                 if let Some(path) = args.path {
-                    row["target"] = json!(bounded_wire_line(
-                        &secret::mask_projected(&path, bindings),
-                        80
-                    ));
+                    row["target"] = Value::String(path);
                 }
-                self.tool(Step::ItemStarted, row, bindings, emit);
+                self.tool(Step::ItemStarted, row, emit);
             }
             (
                 _,
@@ -244,7 +236,7 @@ impl<'a> Fold<'a> {
             ) => {
                 let row =
                     json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
-                self.tool(Step::ItemCompleted, row, bindings, emit);
+                self.tool(Step::ItemCompleted, row, emit);
             }
             (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
             (_, Event::AgentSettled { aborted: false }) => self.position = Position::Settled,
@@ -305,17 +297,10 @@ impl<'a> Fold<'a> {
         Ok(())
     }
 
-    fn tool(
-        &mut self,
-        step: Step,
-        mut row: Value,
-        bindings: &[BoundSecret],
-        emit: &mut dyn FnMut(&Emitted),
-    ) {
+    fn tool(&mut self, step: Step, mut row: Value, emit: &mut dyn FnMut(&Emitted)) {
         self.worked = true;
         row["model"] = json!(self.pin);
         row["effort"] = json!(self.effort);
-        secret::mask_json(&mut row, bindings);
         emit(&Emitted::new(step, row));
     }
 

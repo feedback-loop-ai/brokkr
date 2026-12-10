@@ -29,3 +29,6 @@ and a headless extension hook that can refuse a Bash call.
    the answer of a settled turn. Sum provider tokens and omit the
    catalogue-derived price. Keep the existing driver and seat-record
    contracts.
+5. Send tool checkpoints through the shared seat output mask (decision
+   0012). Bound the file target after masking, keeping a single-line
+   prefix so truncation cannot expose part of a binding.
