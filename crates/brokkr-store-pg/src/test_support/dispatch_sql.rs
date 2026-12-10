@@ -1,7 +1,7 @@
 //! Mock PostgreSQL handlers for dispatch holder generations, queue reconciliation,
 //! refusal counting, and cooldown round queries (`#1455` Slice 2B).
 
-use super::store_sql::cooldown_core_cols;
+use super::cooldown_sql::cooldown_core_cols;
 use super::{pi64, pstr, MockDb, SqlRes};
 
 pub(super) fn exec_dispatch_and_reconcile(
@@ -40,16 +40,17 @@ pub(super) fn exec_dispatch_and_reconcile(
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "SELECT COUNT(*) + 1 FROM brokkr_queue_entries WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')) AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))" {
+    if norm == "SELECT COUNT(*) + 1 FROM brokkr_queue_entries WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')) AND realm IS NOT DISTINCT FROM $3 AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))" {
         let prio = pi64(params, 0);
         let id = pi64(params, 1);
+        let realm = params[2].as_deref();
         let ahead = db
             .queue_entries
             .iter()
             .filter(|(&eid, row)| {
-                let active = matches!(row.2.as_str(), "pending" | "held" | "launching")
-                    || (row.2 == "claimed" && row.5.as_deref().unwrap_or("").is_empty());
-                active && (row.1 > prio || (row.1 == prio && eid < id))
+                super::realm_sql::waiting(row)
+                    && super::realm_sql::in_realm(db, eid, realm)
+                    && (row.1 > prio || (row.1 == prio && eid < id))
             })
             .count() as i64;
         return Ok((vec![vec![Some((ahead + 1).to_string())]], "SELECT 1".into()));

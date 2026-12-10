@@ -13,7 +13,9 @@ use brokkr_store::ports::{
 use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
+mod cooldown_sql;
 pub(crate) mod dispatch_sql;
+mod realm_sql;
 pub(crate) mod schema_sql;
 mod store_sql;
 pub(crate) mod wire_frame;
@@ -156,6 +158,10 @@ pub struct MockDb {
     pub queue_next_id: i64,
     pub queue_entries: BTreeMap<i64, QueueRow>,
     pub queue_spawned_at: BTreeMap<i64, String>,
+    /// Each entry's realm, where its launch selected one (decision 0152).
+    pub queue_realms: BTreeMap<i64, String>,
+    /// Each claimed entry's latest claim mark.
+    pub queue_claim_marks: BTreeMap<i64, i64>,
     pub queue_waits: BTreeMap<(i64, i64), String>,
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
@@ -226,6 +232,21 @@ impl MockPgServer {
             stop,
             handle: Some(handle),
         }
+    }
+
+    /// A server whose three schema components stand at `version`, the
+    /// rest of its state as `configure` seeds it.
+    #[cfg(test)]
+    pub(crate) fn seeded(version: i64, configure: impl FnOnce(&mut MockDb)) -> Self {
+        let srv = Self::start();
+        {
+            let mut db = srv.db.lock().unwrap();
+            for component in ["event_log", "projection", "coordination"] {
+                db.schema_meta.insert(component.into(), version);
+            }
+            configure(&mut db);
+        }
+        srv
     }
 
     pub fn wait_for_advisory_waiter(&self, key: i64) {

@@ -482,7 +482,7 @@ pub(super) fn opened_whole(path: &Path) -> Store {
 fn migrated(store: Store, dir: &Path) -> Store {
     drop(store);
     let store = opened_whole(&dir.join("forge.db"));
-    assert_eq!(queue_schema(&store.conn).unwrap(), Some(8));
+    assert_eq!(queue_schema(&store.conn).unwrap(), Some(9));
     store
 }
 
@@ -756,7 +756,7 @@ fn a_version_4_queue_migrates_to_version_7_and_keeps_its_cool_downs() {
 
     // The open migrates it to this binary's version.
     let store = opened_whole(&dir.path().join("forge.db"));
-    assert_eq!(queue_schema(&store.conn).unwrap(), Some(8));
+    assert_eq!(queue_schema(&store.conn).unwrap(), Some(9));
     assert_eq!(
         store
             .cooldown("claude", "first", time::OffsetDateTime::UNIX_EPOCH)
@@ -848,8 +848,11 @@ fn every_command_refusal_is_typed_says_why_and_writes_nothing() {
         to,
         last: 2,
     };
-    let text =
-        |to| format!("queue entry 1 cannot move to place {to}: the queue's places run 1 to 2");
+    let text = |to| {
+        format!(
+            "queue entry 1 cannot move to place {to}: the places of its realm's queue run 1 to 2"
+        )
+    };
     refused_as(
         command(absent, QueueCommand::Hold),
         QueueRefusal::UnknownEntry(absent),
@@ -1001,7 +1004,7 @@ fn a_queue_stored_in_a_version_this_brokkr_does_not_know_is_refused() {
     let entry = queue(&mut store, 1)[0];
     let read = store.queue_entry(entry).unwrap();
     let claim = Claim { entry, seq: 1 };
-    for (recorded, found) in [("9", 9), ("two", 0)] {
+    for (recorded, found) in [("10", 10), ("two", 0)] {
         store
             .conn
             .execute(
@@ -1010,7 +1013,7 @@ fn a_queue_stored_in_a_version_this_brokkr_does_not_know_is_refused() {
             )
             .unwrap();
         let mismatch = QueueRefusal::SchemaMismatch { found };
-        let text = format!("queue storage {found} unsupported (want 8)");
+        let text = format!("queue storage {found} unsupported (want 9)");
         let over = Claiming {
             entry: &read,
             high_water: 0,
@@ -1396,7 +1399,7 @@ fn a_version_1_queue_is_read_as_it_stands_and_migrated_with_its_entries_kept() {
 #[test]
 fn a_queue_stored_in_a_version_this_brokkr_does_not_know_is_left_as_found() {
     let dir = tempfile::tempdir().unwrap();
-    let surgery = "UPDATE meta SET value = '9' WHERE key = 'queue_schema';
+    let surgery = "UPDATE meta SET value = '10' WHERE key = 'queue_schema';
                    DROP TRIGGER queue_entries_run_once;
                    DROP TABLE queue_pins;";
     let (path, store) = journal_after(dir.path(), surgery);
@@ -1413,7 +1416,7 @@ fn a_queue_stored_in_a_version_this_brokkr_does_not_know_is_left_as_found() {
         (named("queue_entries_run_once"), named("queue_pins")),
         (0, 0)
     );
-    assert_eq!(queue_schema(&store.conn).unwrap(), Some(9));
+    assert_eq!(queue_schema(&store.conn).unwrap(), Some(10));
 }
 
 #[test]
@@ -1707,3 +1710,5 @@ fn the_waiting_page_lists_queued_and_held_entries_newest_first_within_its_limit(
     let before_the_queue = Store::open_read_only(&path).unwrap();
     assert_eq!(before_the_queue.queue_waiting(50).unwrap(), Vec::new());
 }
+
+mod realms;

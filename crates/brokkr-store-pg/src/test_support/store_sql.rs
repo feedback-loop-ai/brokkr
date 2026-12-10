@@ -1,4 +1,4 @@
-use super::{pi64, pstr, CooldownDbRow, MockDb, ProjEventRow, SqlRes};
+use super::{pi64, pstr, MockDb, ProjEventRow, SqlRes};
 
 pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
     if norm
@@ -429,6 +429,9 @@ fn exec_proj_writes(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> S
 }
 
 fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
+    if let Some(res) = super::realm_sql::exec_realms(db, norm, params) {
+        return res;
+    }
     if norm == "SELECT 1 FROM brokkr_queue_entries WHERE id = $1::bigint" {
         let rows = if db.queue_entries.contains_key(&pi64(params, 0)) {
             vec![vec![Some("1".into())]]
@@ -444,6 +447,9 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
         }
         db.queue_next_id += 1;
         let id = db.queue_next_id;
+        if let Some(realm) = params[3].clone() {
+            db.queue_realms.insert(id, realm);
+        }
         db.queue_entries.insert(
             id,
             (
@@ -534,6 +540,7 @@ fn queue_entry_snapshot_cols(db: &MockDb, id: i64, e: &super::QueueRow) -> Vec<O
         pin,
         latch.map(|(seq, _)| seq.to_string()),
         latch.map(|(_, l)| l.1.clone()),
+        db.queue_realms.get(&id).cloned(),
     ]
 }
 
@@ -582,15 +589,17 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
     // unhandled-SQL refusal, never silently served.
     let claim_walk = "priority < $1::bigint OR (priority = $1::bigint AND id > $2::bigint)) \
                       ORDER BY priority DESC, id ASC FOR UPDATE SKIP LOCKED";
-    if norm.contains(claim_walk) {
+    if norm.contains(claim_walk) && norm.contains("AND realm IS NOT DISTINCT FROM $3 AND") {
         let after = params[0]
             .as_ref()
             .map(|_| (pi64(params, 0), pi64(params, 1)));
+        let realm = params[2].as_deref();
         let rows = db
             .queue_entries
             .iter()
             .filter(|(id, e)| {
                 e.2 == "pending"
+                    && super::realm_sql::in_realm(db, **id, realm)
                     && !db.locked_queue_ids.contains(id)
                     && !db
                         .queue_latches
@@ -622,7 +631,10 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
 }
 
 fn exec_coord_claim_updates(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
-    if norm.starts_with("UPDATE brokkr_queue_entries SET status = 'launching'") {
+    if norm.starts_with(
+        "UPDATE brokkr_queue_entries SET status = 'launching', claimed_by = $2, claimed_at = $3, \
+         claim_mark = (SELECT COALESCE(MAX(claim_mark), 0) + 1 FROM brokkr_queue_entries)",
+    ) {
         let e = db
             .queue_entries
             .get_mut(&pi64(params, 0))
@@ -630,6 +642,7 @@ fn exec_coord_claim_updates(db: &mut MockDb, norm: &str, params: &[Option<String
         e.2 = "launching".into();
         e.3 = Some(pstr(params, 1).into());
         e.4 = Some(pstr(params, 2).into());
+        super::realm_sql::mark_claim(db, pi64(params, 0));
         return Ok((vec![], "UPDATE 1".into()));
     }
     if norm.starts_with("UPDATE brokkr_queue_entries SET status = 'claimed'")
@@ -664,107 +677,7 @@ fn exec_coord_claim_updates(db: &mut MockDb, norm: &str, params: &[Option<String
         };
         return Ok((vec![], format!("UPDATE {updated}")));
     }
-    exec_cooldowns(db, norm, params)
-}
-
-pub(super) fn cooldown_core_cols(c: &CooldownDbRow) -> [Option<String>; 5] {
-    [
-        Some(c.3.clone()),
-        Some(c.4.clone()),
-        Some(c.5.to_string()),
-        Some(c.6.clone()),
-        c.7.map(|v| v.to_string()),
-    ]
-}
-
-fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
-    if norm.starts_with("SELECT seq, site, provider, route, until_at, reason")
-        && norm.contains("WHERE until_at >")
-    {
-        let now = pi64(params, 0);
-        let rows = db
-            .cooldowns
-            .iter()
-            .filter(|(_, c)| c.5 > now)
-            .map(|(&seq, c)| {
-                let mut row = vec![Some(seq.to_string()), Some(c.2.clone())];
-                row.extend(cooldown_core_cols(c));
-                row.push(Some(c.8.to_string()));
-                row.push(Some(c.9.to_string()));
-                row
-            })
-            .collect();
-        return Ok((rows, "SELECT".into()));
-    }
-    if norm.starts_with("INSERT INTO brokkr_provider_cooldowns") {
-        if db.force_zero_cooldown_insert {
-            db.force_zero_cooldown_insert = false;
-            return Ok((vec![], "INSERT 0 0".into()));
-        }
-        let key = (
-            pstr(params, 0),
-            pi64(params, 1),
-            pstr(params, 2),
-            pi64(params, 8),
-        );
-        let dup = db
-            .cooldowns
-            .values()
-            .any(|c| (c.0.as_str(), c.1, c.2.as_str(), c.8) == key);
-        if dup {
-            return Ok((vec![], "INSERT 0 0".into()));
-        }
-        db.cooldown_next_seq += 1;
-        let seq = db.cooldown_next_seq;
-        db.cooldowns.insert(
-            seq,
-            (
-                pstr(params, 0).into(),
-                pi64(params, 1),
-                pstr(params, 2).into(),
-                pstr(params, 3).into(),
-                pstr(params, 4).into(),
-                pi64(params, 5),
-                pstr(params, 6).into(),
-                params[7].as_deref().map(|s| s.parse().unwrap()),
-                pi64(params, 8),
-                pi64(params, 9),
-                params
-                    .get(10)
-                    .and_then(|v| v.as_deref())
-                    .map(|s| s.parse().unwrap()),
-                params
-                    .get(11)
-                    .and_then(|v| v.as_deref())
-                    .map(|s| s.parse().unwrap()),
-            ),
-        );
-        return Ok((vec![], "INSERT 0 1".into()));
-    }
-    if norm.starts_with(
-        "SELECT provider, route, until_at, reason, retry_after_seconds, recorded_at, held, max_seconds FROM brokkr_provider_cooldowns",
-    ) {
-        let rows = db
-            .cooldowns
-            .values()
-            .find(|c| {
-                (c.0.as_str(), c.1, c.2.as_str(), c.8)
-                    == (pstr(params, 0), pi64(params, 1), pstr(params, 2), pi64(params, 3))
-            })
-            .map(|c| {
-                let mut row = cooldown_core_cols(c).to_vec();
-                row.push(Some(c.9.to_string()));
-                row.push(c.10.map(|v| v.to_string()));
-                row.push(c.11.map(|v| v.to_string()));
-                vec![row]
-            })
-            .unwrap_or_default();
-        return Ok((rows, "SELECT".into()));
-    }
-    if let Some(res) = super::worktree_sql::exec_worktrees(db, norm, params) {
-        return res;
-    }
-    super::dispatch_sql::exec_dispatch_and_reconcile(db, norm, params)
+    super::cooldown_sql::exec_cooldowns(db, norm, params)
 }
 
 fn exec_insert_run(db: &mut MockDb, params: &[Option<String>]) -> SqlRes {

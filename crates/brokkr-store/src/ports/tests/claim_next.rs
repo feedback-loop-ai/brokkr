@@ -333,3 +333,78 @@ fn sqlite_offers_the_cool_downs_in_force_to_the_judge() {
         .unwrap();
     assert_eq!(providers, ["anthropic", "openai"]);
 }
+
+/// Every entry `coord` offers a judge that defers each, in the order offered.
+fn offered(coord: &dyn CoordinationStore, me: &ClaimRequest<'_>) -> Vec<EntryId> {
+    let mut seen = Vec::new();
+    let mut defer = |candidate: &ClaimCandidate<'_>| {
+        seen.push(candidate.id);
+        Judgement::Defer
+    };
+    coord.claim_next(me, &mut defer).unwrap();
+    seen
+}
+
+/// Decision 0152 ruling 4: a high-priority batch in one realm takes turns
+/// with every other realm's entries, and a claim from a realm hands the
+/// next turn to another; a wait names an entry of any realm.
+fn takes_turns_across_realms(coord: &dyn CoordinationStore, generation: Generation) {
+    let me = ask("worker-a", generation);
+    let launch = |realm: &str| format!(r#"{{"map":{{"named":{{"realm":"{realm}"}}}}}}"#);
+    let put_in = |realm: &str, priority: i64, waits: &[Wait]| {
+        let payload = launch(realm);
+        let entry = NewEntry {
+            payload: &payload,
+            priority,
+            waits,
+        };
+        coord.enqueue(&entry, NOW).unwrap()
+    };
+    let batch: Vec<EntryId> = (0..3).map(|_| put_in("alpha", 9, &[])).collect();
+    let wait = Wait {
+        entry: batch[2],
+        on: WaitOn::Completed,
+    };
+    let lone = put_in("beta", 0, &[wait]);
+    assert_eq!(offered(coord, &me), [batch[0], lone, batch[1], batch[2]]);
+
+    // Each claim, returned, hands the next turn to the realm whose latest
+    // claim is oldest, whichever realm's oldest entry is older.
+    let claim_and_return = |id: EntryId| {
+        let mut admit = |candidate: &ClaimCandidate<'_>| match candidate.id == id {
+            true => Judgement::Admit,
+            false => Judgement::Defer,
+        };
+        assert_eq!(claimed(coord.claim_next(&me, &mut admit).unwrap()).id, id);
+        coord
+            .queue_reclaim_port(id, "worker-a", generation, "returned")
+            .unwrap();
+    };
+    claim_and_return(batch[0]);
+    assert_eq!(offered(coord, &me), [lone, batch[0], batch[1], batch[2]]);
+    claim_and_return(lone);
+    assert_eq!(offered(coord, &me), [batch[0], lone, batch[1], batch[2]]);
+    claim_and_return(batch[0]);
+    assert_eq!(offered(coord, &me), [lone, batch[0], batch[1], batch[2]]);
+    let listed = coord.list_queue().unwrap();
+    let beta = listed.iter().find(|entry| entry.id == lone).unwrap();
+    assert_eq!(
+        (beta.realm.as_deref(), beta.position),
+        (Some("beta"), Some(1))
+    );
+    assert_eq!(beta.waits, [wait]);
+}
+
+#[test]
+fn co_located_sqlite_takes_turns_across_realms() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let generation = store.dispatch_hold(7).unwrap();
+    takes_turns_across_realms(&SqlitePorts::new(&store), generation);
+}
+
+#[test]
+fn split_sqlite_takes_turns_across_realms() {
+    let (_dir, path, coord) = split_queue();
+    takes_turns_across_realms(&coord, hold_split_queue(&path));
+}

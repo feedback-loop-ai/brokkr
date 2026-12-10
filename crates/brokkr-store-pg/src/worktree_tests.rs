@@ -249,16 +249,7 @@ fn pg_worktree_enforces_atomic_transitions() {
 }
 
 fn start_seeded_pg(configure: impl FnOnce(&mut crate::test_support::MockDb)) -> MockPgServer {
-    let srv = MockPgServer::start();
-    {
-        let mut db = srv.db.lock().unwrap();
-        for component in ["event_log", "projection", "coordination"] {
-            db.schema_meta
-                .insert(component.into(), crate::schema::CURRENT_SCHEMA_VERSION);
-        }
-        configure(&mut db);
-    }
-    srv
+    MockPgServer::seeded(crate::schema::CURRENT_SCHEMA_VERSION, configure)
 }
 
 #[test]

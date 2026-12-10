@@ -57,10 +57,10 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr library compile`](#brokkr-library-compile): Validate a bundle and print its pinned manifest and digest
 - [`brokkr queue`](#brokkr-queue): The dispatcher's queue: runs waiting to start, in the journal's own database. Add, list, judge, move, hold, release, re-pin and drop entries; each change is journaled with its reason. `dispatch` starts what admission admits, and `sweep` frees what the finished runs left behind
 - [`brokkr queue add`](#brokkr-queue-add): Queue a new run, taking `brokkr run`'s arguments, last among the entries of its priority. Nothing starts: the entry waits for the dispatcher
-- [`brokkr queue list`](#brokkr-queue-list): The queue in order (priority, higher first, then place): each waiting entry's place, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. `--json` emits the view model for scripts
+- [`brokkr queue list`](#brokkr-queue-list): The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Only the active realm's queue unless `--all-realms`. `--json` emits the view model for scripts
 - [`brokkr queue cooldowns`](#brokkr-queue-cooldowns): The provider cool-downs in force now: each provider and route that admission holds back, until when, and why. `--json` emits them for scripts
 - [`brokkr queue judge`](#brokkr-queue-judge): Judge the queue as `list` shows it, and first latch on each waiting entry the realm drift found: from then on it is held until the operator re-pins, re-queues or drops it, whatever the map comes to. Each latch is journaled with the reason
-- [`brokkr queue move`](#brokkr-queue-move): Put an entry at another place in the queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after
+- [`brokkr queue move`](#brokkr-queue-move): Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`
 - [`brokkr queue hold`](#brokkr-queue-hold): Keep an entry in its place, not to be started until released
 - [`brokkr queue release`](#brokkr-queue-release): Let a held entry be started again
 - [`brokkr queue repin`](#brokkr-queue-repin): Re-pin a waiting entry to the realms map that would govern it now: how the operator releases an entry `judge` latched a realm-drift hold on, accepting the differences it found. Refused when the map on disk is not the one the latch found; judge the queue again
@@ -878,7 +878,7 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 
 ## brokkr queue list
 
-The queue in order (priority, higher first, then place): each waiting entry's place, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. `--json` emits the view model for scripts
+The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Only the active realm's queue unless `--all-realms`. `--json` emits the view model for scripts
 
 ```text
 Usage: brokkr queue list [OPTIONS]
@@ -888,6 +888,9 @@ Usage: brokkr queue list [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--realm <NAME>` |  |  | The realm whose queue this covers, by its name in the map |
+| `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
+| `--all-realms` |  |  | Cover every realm's queue, each entry labelled with its realm |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
@@ -919,12 +922,15 @@ Usage: brokkr queue judge [OPTIONS] --reason <REASON>
 | `--reason <REASON>` |  |  | Why, journaled with each latch |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--realm <NAME>` |  |  | The realm whose queue this covers, by its name in the map |
+| `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
+| `--all-realms` |  |  | Cover every realm's queue, each entry labelled with its realm |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue move
 
-Put an entry at another place in the queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after
+Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`
 
 ```text
 Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>
@@ -938,6 +944,9 @@ Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 | `--to <TO>` |  |  | The place to put it at, from 1, as `brokkr queue list` shows it |
+| `--realm <NAME>` |  |  | The realm whose queue this covers, by its name in the map |
+| `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
+| `--all-realms` |  |  | Cover every realm's queue, each entry labelled with its realm |
 
 ## brokkr queue hold
 

@@ -144,7 +144,10 @@ pub enum QueueRefusal {
     DuplicateWait(EntryId),
     #[error("a new queue entry cannot wait on {0}: its condition is not one a wait may name")]
     NotACondition(Wait),
-    #[error("queue entry {entry} cannot move to place {to}: the queue's places run 1 to {last}")]
+    #[error(
+        "queue entry {entry} cannot move to place {to}: the places of its realm's queue run 1 to \
+         {last}"
+    )]
     PastTheEnds { entry: EntryId, to: u32, last: u32 },
     #[error("queue entry {0} is already held")]
     AlreadyHeld(EntryId),

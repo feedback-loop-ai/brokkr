@@ -1,0 +1,205 @@
+//! Each realm's logical queue in the one journal (decision 0152): the
+//! realm column a version 8 queue gains and fills, places and moves kept
+//! within one realm, the realm fixed once written, turns across realms,
+//! and waits that cross them.
+
+use serde_json::json;
+
+use super::*;
+
+/// A launch selecting `realm`, as the runtime encodes it, enough of it for
+/// the store's one reader.
+pub(in crate::queue) fn launch_in(realm: Option<&str>, n: u32) -> String {
+    let map = match realm {
+        Some(realm) => json!({"ambient": {"realm": realm}}),
+        None => json!("unmapped"),
+    };
+    json!({"feature": format!("f{n}"), "map": map}).to_string()
+}
+
+fn add(store: &mut Store, realm: Option<&str>, n: u32, priority: i64, waits: &[Wait]) -> EntryId {
+    let payload = launch_in(realm, n);
+    let new = NewEntry {
+        payload: &payload,
+        priority,
+        waits,
+    };
+    store.queue_add(new, BY).unwrap()
+}
+
+/// The listing as id, realm and place.
+fn placed(store: &Store) -> Vec<(i64, Option<String>, Option<u32>)> {
+    let listed = store.queue_list().unwrap().into_iter();
+    listed.map(|e| (e.id.0, e.realm, e.position)).collect()
+}
+
+fn at(realm: &str) -> Option<String> {
+    Some(realm.to_string())
+}
+
+#[test]
+fn a_version_8_queue_gains_its_realms_from_the_launches_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal_after(dir.path(), "");
+    add(&mut store, Some("alpha"), 1, 0, &[]);
+    add(&mut store, None, 2, 0, &[]);
+    queue(&mut store, 1);
+    store
+        .conn
+        .execute_batch(
+            "DROP TRIGGER queue_entries_realm_fixed;
+             DROP INDEX queue_entries_realm;
+             ALTER TABLE queue_entries DROP COLUMN realm;
+             UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
+        )
+        .unwrap();
+    assert_eq!(
+        placed(&store),
+        [(1, None, Some(1)), (2, None, Some(2)), (3, None, Some(3))]
+    );
+    drop(store);
+
+    let store = opened_whole(&path);
+    let realms = "SELECT entry_id, realm FROM queue_entries ORDER BY entry_id";
+    let filled = |conn: &Connection| -> Vec<(i64, Option<String>)> {
+        let mut statement = conn.prepare(realms).unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(
+        filled(&store.conn),
+        [(1, at("alpha")), (2, None), (3, None)]
+    );
+    // Migrated again, nothing moves: the fill ran only with the column.
+    migrate_queue(&store.conn).unwrap();
+    assert_eq!(
+        filled(&store.conn),
+        [(1, at("alpha")), (2, None), (3, None)]
+    );
+}
+
+#[test]
+fn the_realm_of_an_entry_is_fixed_once_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut store) = journal_after(dir.path(), "");
+    let entry = add(&mut store, Some("alpha"), 1, 0, &[]);
+    let moved = store.conn.execute(
+        "UPDATE queue_entries SET realm = 'beta' WHERE entry_id = ?1",
+        [entry.0],
+    );
+    let refused = moved.unwrap_err().to_string();
+    assert!(
+        refused.contains("a queue entry's realm is fixed"),
+        "{refused}"
+    );
+    assert_eq!(store.queue_entry(entry).unwrap().realm, at("alpha"));
+}
+
+#[test]
+fn a_journal_that_lost_its_realm_guard_gets_it_back_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, store) = journal_after(dir.path(), "DROP INDEX queue_entries_realm");
+    assert!(!queue_intact(&store.conn).unwrap());
+    drop(store);
+    opened_whole(&path);
+}
+
+/// A guard's name does not stand in for the column it guards: a journal
+/// whose realm index and trigger are present by name, the column gone,
+/// is not intact, and opening it adds the column back.
+#[test]
+fn a_journal_missing_its_realm_column_is_not_intact_whatever_its_guards_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, trigger) = realm::MIGRATION_QUEUE_V9
+        .split_once("CREATE TRIGGER")
+        .unwrap();
+    let forged = format!(
+        "DROP TRIGGER queue_entries_realm_fixed;
+         DROP INDEX queue_entries_realm;
+         ALTER TABLE queue_entries DROP COLUMN realm;
+         CREATE INDEX queue_entries_realm ON queue_entries (priority);
+         CREATE TRIGGER{trigger}"
+    );
+    let (path, store) = journal_after(dir.path(), &forged);
+    assert!(!realm::realm_present(&store.conn).unwrap());
+    assert!(!queue_intact(&store.conn).unwrap());
+    drop(store);
+    let store = opened_whole(&path);
+    assert!(realm::realm_present(&store.conn).unwrap());
+}
+
+#[test]
+fn places_and_moves_stand_within_one_realm() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut store) = journal_after(dir.path(), "");
+    let a1 = add(&mut store, Some("alpha"), 1, 0, &[]);
+    let b1 = add(&mut store, Some("beta"), 2, 0, &[]);
+    let a2 = add(&mut store, Some("alpha"), 3, 0, &[]);
+    let b2 = add(&mut store, Some("beta"), 4, 0, &[]);
+    let a3 = add(&mut store, Some("alpha"), 5, 0, &[]);
+    let before = placed(&store);
+    assert_eq!(
+        before,
+        [
+            (a1.0, at("alpha"), Some(1)),
+            (b1.0, at("beta"), Some(1)),
+            (a2.0, at("alpha"), Some(2)),
+            (b2.0, at("beta"), Some(2)),
+            (a3.0, at("alpha"), Some(3)),
+        ]
+    );
+    let moved = store.queue_command(a3, QueueCommand::Move { to: 1 }, BY);
+    assert_eq!(moved.unwrap(), Some(1));
+    let place = |store: &Store, id: EntryId| store.queue_entry(id).unwrap().position;
+    assert_eq!(
+        [a3, a1, a2, b1, b2].map(|id| place(&store, id)),
+        [Some(1), Some(2), Some(3), Some(1), Some(2)]
+    );
+    let past = store.queue_command(b2, QueueCommand::Move { to: 3 }, BY);
+    assert!(matches!(
+        past,
+        Err(StoreError::Queue(QueueRefusal::PastTheEnds {
+            to: 3,
+            last: 2,
+            ..
+        }))
+    ));
+    store.queue_command(b1, QueueCommand::Drop, BY).unwrap();
+    assert_eq!(
+        [b2, a3, a2].map(|id| place(&store, id)),
+        [Some(1), Some(1), Some(3)]
+    );
+}
+
+#[test]
+fn a_high_priority_batch_in_one_realm_does_not_starve_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut store) = journal_after(dir.path(), "");
+    let batch: Vec<EntryId> = (1..=3)
+        .map(|n| add(&mut store, Some("alpha"), n, 9, &[]))
+        .collect();
+    let lone = add(&mut store, Some("beta"), 4, 0, &[]);
+    let order = |store: &Store| -> Vec<EntryId> {
+        store.queue_list().unwrap().iter().map(|e| e.id).collect()
+    };
+    assert_eq!(order(&store), [batch[0], lone, batch[1], batch[2]]);
+    // A claim from alpha gives beta the next turn.
+    let tx = store.conn.unchecked_transaction().unwrap();
+    record(&tx, batch[0], claim::Step::Claim.word(), None, BY).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(order(&store), [lone, batch[0], batch[1], batch[2]]);
+}
+
+#[test]
+fn a_wait_crosses_realms() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut store) = journal_after(dir.path(), "");
+    let first = add(&mut store, Some("alpha"), 1, 0, &[]);
+    let wait = Wait {
+        entry: first,
+        on: WaitOn::Completed,
+    };
+    let after = add(&mut store, Some("beta"), 2, 0, &[wait]);
+    let read = store.queue_entry(after).unwrap();
+    assert_eq!((read.realm, read.waits), (at("beta"), vec![wait]));
+}
