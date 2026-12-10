@@ -25,6 +25,19 @@ fn scope_at(git_dir: &Path) -> GitScope {
     }
 }
 
+/// Plants a symlink in the shared `info/` directory and proves a resync of
+/// `staged` refuses it, returning the planted path.
+fn a_resync_refuses_an_info_symlink(pair: &LinkedPair, staged: &mut SeatGitStore) -> PathBuf {
+    let evil = pair.scope.common_dir.join("info/evil");
+    fs::create_dir_all(evil.parent().unwrap()).unwrap();
+    symlink("/etc/passwd", &evil).unwrap();
+    assert_eq!(
+        staged.resync_from_host(&pair.scope).unwrap_err(),
+        StoreError::SymlinkInSource { path: evil.clone() }
+    );
+    evil
+}
+
 #[test]
 fn packed_refs_keep_headers_staged_refs_and_only_their_peeled_lines() {
     let dir = tempfile::tempdir().unwrap();
@@ -193,13 +206,7 @@ fn a_resync_refuses_a_replaced_store_and_a_symlink_in_the_shared_info() {
     let pair = LinkedPair::new();
     let mut staged =
         stage_seat_store_for_box(&pair.scope, Some("run-r"), BranchPolicy::RequireBranch).unwrap();
-    let evil = pair.scope.common_dir.join("info/evil");
-    fs::create_dir_all(evil.parent().unwrap()).unwrap();
-    symlink("/etc/passwd", &evil).unwrap();
-    assert_eq!(
-        staged.resync_from_host(&pair.scope).unwrap_err(),
-        StoreError::SymlinkInSource { path: evil }
-    );
+    a_resync_refuses_an_info_symlink(&pair, &mut staged);
 
     let store = staged.store_path().to_path_buf();
     let expected = staged.store_identity;
@@ -225,14 +232,7 @@ fn a_resync_that_fails_after_clearing_reads_no_moved_branch() {
     let pair = LinkedPair::new();
     let mut staged = pair.stage(Some("run-c"));
     git_ok(&pair.wt_a, &["commit", "-q", "--allow-empty", "-m", "host"]);
-    let evil = pair.scope.common_dir.join("info/evil");
-    fs::create_dir_all(evil.parent().unwrap()).unwrap();
-    symlink("/etc/passwd", &evil).unwrap();
-
-    assert_eq!(
-        staged.resync_from_host(&pair.scope).unwrap_err(),
-        StoreError::SymlinkInSource { path: evil.clone() }
-    );
+    let evil = a_resync_refuses_an_info_symlink(&pair, &mut staged);
     assert!(!staged.branch_moved());
 
     fs::remove_file(&evil).unwrap();
