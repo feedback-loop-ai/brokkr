@@ -194,11 +194,11 @@ impl Plan {
             &grants,
             present(&instructions)?.then_some(instructions.as_path()),
         );
-        let engine = stage(
-            ctx.input
-                .get("scratch_dir")
-                .and_then(serde_json::Value::as_str),
-        )?;
+        let scratch = ctx
+            .input
+            .get("scratch_dir")
+            .and_then(serde_json::Value::as_str);
+        let engine = stage(scratch)?;
         let env = environment(engine.path(), &config)?;
         let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
         let argv = ArgvBuilder::new(ctx.bin)
@@ -232,7 +232,9 @@ fn check_composition(ctx: &LaunchContext<'_>) -> Result<(), LaunchError> {
     let composed =
         adapters::composed_launch(provider, extra, ctx.input).map_err(LaunchError::Composition)?;
     let edge = mcp::Edge::new(ctx.input);
-    if composed.extra != extra || !composed.managed.is_empty() {
+    // Opaque composition keeps the verified authored and fragment argv
+    // intact. opencode_composition_keeps_the_verified_argv binds that invariant.
+    if !composed.managed.is_empty() {
         return Err(LaunchError::Options(
             [composed.extra, composed.managed].concat().join(" "),
         ));
@@ -324,10 +326,8 @@ fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
     for name in ["config/opencode", "data", "cache", "state", "tmp"] {
         fs::create_dir_all(engine.path().join(name))?;
     }
-    fs::set_permissions(
-        engine.path().join("config/opencode"),
-        fs::Permissions::from_mode(0o555),
-    )?;
+    let config_mode = fs::Permissions::from_mode(0o555);
+    fs::set_permissions(engine.path().join("config/opencode"), config_mode)?;
     fs::write(engine.path().join("catalog.json"), CATALOG)?;
     Ok(engine)
 }

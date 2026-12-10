@@ -1,16 +1,20 @@
 use super::*;
+
 use crate::drivers::opencode::launch::Pin;
 
 macro_rules! record {
     ($name:literal, $ext:literal) => {
         include_str!(concat!(
-            "../../../../../docs/evidence/adapters/opencode-cli-1-19/",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/evidence/adapters/opencode-cli-1-19/",
             $name,
             ".",
             $ext
         ))
     };
 }
+
+mod invocation;
 
 const FLASH: &str = "deepseek/deepseek-flash";
 const QWEN: &str = "alibaba-token-plan/qwen4-max";
@@ -214,6 +218,11 @@ fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
     let unknown = format!("{rows}{{\"type\":\"future\",\"sessionID\":\"{id}\"}}");
     let turn = fold(&unknown, &pin, &mut |_| {}).unwrap();
     assert!(matches!(turn.ended(0, b""), Err(TurnError::Incomplete)));
+    let flag_like = r#"{"type":"step_start","sessionID":"--version"}"#;
+    assert!(matches!(
+        fold(flag_like, &pin, &mut |_| {}),
+        Err(TurnError::Session)
+    ));
     let mismatch = format!("{rows}{{\"type\":\"future\",\"sessionID\":\"ses_other\"}}");
     assert!(matches!(
         fold(&mismatch, &pin, &mut |_| {}),
@@ -223,4 +232,83 @@ fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
         fold("not JSON", &pin, &mut |_| {}),
         Err(TurnError::Row)
     ));
+}
+
+#[test]
+fn export_refuses_a_substituted_provider_invalid_identity_and_no_assistant() {
+    let high = pin(QWEN, "high");
+    let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
+    edited["messages"][1]["info"]["providerID"] = json!("deepseek");
+    assert!(matches!(
+        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        Err(TurnError::Substitution { expected, served })
+            if expected == format!("{QWEN} (high)") && served == "deepseek/qwen4-max (high)"
+    ));
+    edited["messages"][1]["info"]["providerID"] = json!("bad/provider");
+    assert!(matches!(
+        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        Err(TurnError::Export)
+    ));
+    edited["messages"].as_array_mut().unwrap().truncate(1);
+    assert!(matches!(
+        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        Err(TurnError::Export)
+    ));
+}
+
+#[test]
+fn provider_errors_with_unrecognised_messages_or_unsafe_names_still_refuse() {
+    let pin = pin(FLASH, "high");
+    for (name, expected) in [
+        ("UnknownError", "UnknownError"),
+        ("bad/name", "unnamed error"),
+    ] {
+        let row = json!({
+            "type": "error",
+            "sessionID": SESSION,
+            "error": {"name": name, "data": {"message": "a different error"}}
+        });
+        assert!(matches!(
+            fold(&row.to_string(), &pin, &mut |_| {}),
+            Err(TurnError::Provider { name, status: None }) if name == expected
+        ));
+    }
+}
+
+#[test]
+fn an_overflowing_cost_sum_is_unreported() {
+    let pin = pin(FLASH, "high");
+    let row = json!({
+        "type": "step_finish", "sessionID": SESSION, "part": {
+            "reason": "stop", "cost": 1.0e308,
+            "tokens": {"total": 0.0, "input": 0.0, "output": 0.0, "reasoning": 0.0,
+                       "cache": {"read": 0.0, "write": 0.0}}
+        }
+    });
+    let rows = format!("{row}\n{row}");
+    let turn = fold(&rows, &pin, &mut |_| {}).unwrap();
+    assert_eq!(
+        answer(turn, &pin, &[]).session_meta.get("total_cost_usd"),
+        None
+    );
+}
+
+#[test]
+fn opencode_has_no_reconstructed_serving_command() {
+    use crate::adapter_data::ServingShape;
+    use crate::native_controls::{Composed, RebuildRefusal, Serving};
+
+    let composed = Composed {
+        extra: Vec::new(),
+        managed: Vec::new(),
+    };
+    assert_eq!(
+        crate::adapters::serving_command(
+            ServingShape::Opencode,
+            &Serving::default(),
+            &composed,
+            None
+        ),
+        Err(RebuildRefusal::UnmodelledOpencode)
+    );
 }

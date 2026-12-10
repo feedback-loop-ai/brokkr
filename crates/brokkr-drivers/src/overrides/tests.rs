@@ -155,3 +155,19 @@ fn the_current_name_answers_and_absence_reads_as_the_fallback() {
         Ok("agy".to_string())
     );
 }
+
+#[test]
+fn opencode_override_uses_its_current_name_or_builtin() {
+    for (set, expected) in [
+        (&[][..], "opencode"),
+        (
+            &[("BROKKR_OPENCODE_BIN", "/pinned/opencode")][..],
+            "/pinned/opencode",
+        ),
+    ] {
+        assert_eq!(
+            read_with(Override::of_driver(AdapterKind::Opencode), environment(set)),
+            Ok(expected.into())
+        );
+    }
+}

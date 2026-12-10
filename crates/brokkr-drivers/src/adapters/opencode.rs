@@ -9,7 +9,7 @@ use super::escapes::without_ansi;
 use super::spawn::{spawn_fed_clean, ConcludeError, FoldDisposition, Unstarted};
 use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
-use super::stream_turn::{plain, streamed_lines, Line};
+use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{Invocation, LaunchTerminal};
 use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
 use crate::drivers::{ArgvBuilder, LaunchContext};
@@ -146,12 +146,7 @@ pub(crate) fn invoke(
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, ctx.bindings);
     }
-    if turn.unread {
-        return Err(TurnError::Row);
-    }
-    if !matches!(turn.captured.end(), StderrEnd::Eof) {
-        return Err(TurnError::Stderr);
-    }
+    complete_stream(&turn)?;
     match fold.ended(turn.exit_code, turn.captured.bytes()) {
         Ok(()) => {}
         Err(TurnError::Exit(code)) => return Ok(invocation(code, None, Map::new(), None)),
@@ -160,6 +155,16 @@ pub(crate) fn invoke(
     verify_export(plan, ctx, &fold.session)?;
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     Ok(answer(fold, &plan.pin, ctx.bindings))
+}
+
+fn complete_stream(turn: &Turn) -> Result<(), TurnError> {
+    if turn.unread {
+        return Err(TurnError::Row);
+    }
+    if !matches!(turn.captured.end(), StderrEnd::Eof) {
+        return Err(TurnError::Stderr);
+    }
+    Ok(())
 }
 
 fn refused_row(
@@ -207,7 +212,8 @@ fn verify_export(plan: &Plan, ctx: &LaunchContext<'_>, session: &str) -> Result<
     let read = fed.take_stdout().read_to_end(&mut output);
     let (status, stderr) = fed.conclude(FoldDisposition::of(read.is_err(), true))?;
     let _ = stderr.take(true);
-    if read.is_err() || !status.success() {
+    read.ok().ok_or(TurnError::Export)?;
+    if !status.success() {
         return Err(TurnError::Export);
     }
     export::verify(&output, session, &plan.pin)
