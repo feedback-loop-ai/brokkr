@@ -4,6 +4,11 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional opencode seats** (#1653). The example adapter and
+  `brokkr driver opencode` serve four explicitly pinned models in listed
+  work and review offices. The driver checks the exported model and effort
+  before accepting a completed turn.
+
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
   Each native tool call of an `agy` seat that runs (or fails after the gate

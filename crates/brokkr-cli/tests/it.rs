@@ -100,6 +100,7 @@ mod machine_profiles;
 mod machine_proof;
 mod muninn;
 mod mutants_gate;
+mod opencode_driver;
 mod openspec_retention;
 mod packaging;
 mod pg_store_e2e;

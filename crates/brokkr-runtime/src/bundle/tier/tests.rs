@@ -9,7 +9,7 @@ use crate::agents::{LibraryError, TrustTier};
 use crate::bundle::{Bundle, Invocation, SeatBody};
 use crate::places::places_tests::clean_git_config;
 use brokkr_protocol::adapter_data::StrictCause;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// A workspace of one adapter, `newcomer`, mapping a promoted `steady`
@@ -886,14 +886,18 @@ fn a_qoder_seat_in_a_listed_office_launches_its_pin_effort_and_grants() {
 #[test]
 fn a_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
     let workspace = qoder_workspace();
+    provisional_office_refusals(&workspace, "qoder-fast", "qoder");
+}
+
+fn provisional_office_refusals(workspace: &Workspace, alias: &str, provider: &str) {
     let unlisted = workspace.refusal(seat("researcher", "work"), &["reviewer"]);
     assert_eq!(
         unlisted,
         ProvisionalRefusal::Unlisted {
             seat: "work".into(),
             link: 1,
-            model: "qoder-fast".into(),
-            adapter: "qoder".into(),
+            model: alias.into(),
+            adapter: provider.into(),
             office: Some("researcher".into()),
         }
     );
@@ -903,8 +907,8 @@ fn a_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
         ProvisionalRefusal::Gate {
             seat: "work".into(),
             link: 1,
-            model: "qoder-fast".into(),
-            adapter: "qoder".into(),
+            model: alias.into(),
+            adapter: provider.into(),
         }
     );
 }
@@ -1488,4 +1492,52 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
         .collect();
     compiled.sort();
     compiled
+}
+
+#[test]
+fn the_opencode_example_serves_only_listed_work_offices() {
+    let workspace = Workspace::new();
+    let example = shipped().join("docs/examples/adapters/opencode.json");
+    std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
+    let alias = "opencode-qwen4-max";
+    workspace.agent("researcher", &[alias]);
+    let path = workspace.path("agents/researcher.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    agent["efforts"] = json!({(alias): "high"});
+    agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
+    std::fs::write(path, agent.to_string()).unwrap();
+
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let opencode = adapters.adapter("opencode").unwrap();
+    assert_eq!(opencode.models.len(), 4);
+    assert_eq!(
+        opencode.provisional.iter().collect::<Vec<_>>(),
+        opencode.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(opencode.judges, Vec::<String>::new());
+    assert_eq!(opencode.hands, None);
+
+    let admitted = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
+    else {
+        panic!("a single seat");
+    };
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "alibaba-token-plan/qwen4-max",
+            "--variant",
+            "high",
+            "--brokkr-bash-globs",
+            "cargo *,gh pr view *",
+        ]
+    );
+
+    provisional_office_refusals(&workspace, alias, "opencode");
 }

@@ -75,6 +75,7 @@ fn adapter_variant_name(kind: AdapterKind) -> &'static str {
         AdapterKind::Codex => "Codex",
         AdapterKind::Dsh => "Dsh",
         AdapterKind::Qoder => "Qoder",
+        AdapterKind::Opencode => "Opencode",
         AdapterKind::Agy => "Agy",
         AdapterKind::Exec => "Exec",
     }
@@ -128,6 +129,8 @@ const ALL_ADAPTER_KINDS_TWICE: &[&str] = &[
     "AdapterKind::Exec",
     "AdapterKind::Lanetally",
     "AdapterKind::Lanetally",
+    "AdapterKind::Opencode",
+    "AdapterKind::Opencode",
     "AdapterKind::Qoder",
     "AdapterKind::Qoder",
 ];
@@ -189,6 +192,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
             "AdapterKind::Dsh",
             "AdapterKind::Exec",
             "AdapterKind::Lanetally",
+            "AdapterKind::Opencode",
             "AdapterKind::Qoder",
         ],
     ),

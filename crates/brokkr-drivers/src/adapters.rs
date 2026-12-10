@@ -52,6 +52,7 @@ use prompt_stage::stage_prompt_outside;
 pub(crate) use prompt_stage::{
     stage_prompt_in, stage_prompt_outside_in, stage_prompt_outside_with,
 };
+pub(crate) mod opencode;
 pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
@@ -2362,6 +2363,7 @@ pub(crate) fn serving_command(
             Ok(command)
         }
         ServingShape::Qoder => Err(RebuildRefusal::UnmodelledQoder),
+        ServingShape::Opencode => Err(RebuildRefusal::UnmodelledOpencode),
         ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
     }
 }

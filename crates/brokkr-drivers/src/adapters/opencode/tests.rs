@@ -1,0 +1,226 @@
+use super::*;
+use crate::drivers::opencode::launch::Pin;
+
+macro_rules! record {
+    ($name:literal, $ext:literal) => {
+        include_str!(concat!(
+            "../../../../../docs/evidence/adapters/opencode-cli-1-19/",
+            $name,
+            ".",
+            $ext
+        ))
+    };
+}
+
+const FLASH: &str = "deepseek/deepseek-flash";
+const QWEN: &str = "alibaba-token-plan/qwen4-max";
+const GLM: &str = "alibaba-token-plan/glm-5.4";
+const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
+const SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+
+fn pin(model: &str, effort: &str) -> Pin {
+    Pin::new(model, effort).unwrap()
+}
+
+fn fold(rows: &str, pin: &Pin, emit: &mut dyn FnMut(&Emitted)) -> Result<Fold, TurnError> {
+    let mut fold = Fold::default();
+    for line in rows.lines() {
+        fold.read(line.as_bytes(), pin, emit)?;
+    }
+    Ok(fold)
+}
+
+#[test]
+fn recorded_ready_turns_end_on_stop() {
+    for (rows, model, effort, response) in [
+        (record!("tool-less-turn", "ndjson"), FLASH, "high", "READY"),
+        (
+            record!("stdin-prompt-turn", "ndjson"),
+            FLASH,
+            "high",
+            "STDIN-OK",
+        ),
+        (
+            record!("pin-deepseek-flash-high", "ndjson"),
+            FLASH,
+            "high",
+            "READY",
+        ),
+        (
+            record!("pin-qwen4max-high", "ndjson"),
+            QWEN,
+            "high",
+            "READY",
+        ),
+        (record!("pin-glm54-max", "ndjson"), GLM, "max", "READY"),
+    ] {
+        let pin = pin(model, effort);
+        let turn = fold(rows, &pin, &mut |_| {}).unwrap();
+        turn.ended(0, b"").unwrap();
+        let invocation = answer(turn, &pin, &[]);
+        assert_eq!(invocation.answer, Some(json!(response)));
+        if model == FLASH {
+            assert!(invocation.session_meta["total_cost_usd"].as_f64().unwrap() > 0.0);
+        } else {
+            assert_eq!(invocation.session_meta.get("total_cost_usd"), None);
+        }
+    }
+}
+
+#[test]
+fn recorded_tool_turns_keep_completed_and_denied_calls() {
+    for (rows, expected) in [
+        (
+            record!("tools-turn", "ndjson"),
+            &[("write", "completed"), ("bash", "completed")][..],
+        ),
+        (
+            record!("pin-l1-seat-shape", "ndjson"),
+            &[("bash", "completed"), ("bash", "error"), ("read", "error")][..],
+        ),
+    ] {
+        let mut tools = Vec::new();
+        let pin = pin(FLASH, "high");
+        let turn = fold(rows, &pin, &mut |event| {
+            if event.step == Step::SeatTurn {
+                tools.push((event.row["tool"].clone(), event.row["status"].clone()));
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            tools,
+            expected
+                .iter()
+                .map(|(tool, status)| (json!(tool), json!(status)))
+                .collect::<Vec<_>>()
+        );
+        turn.ended(0, b"").unwrap();
+        if expected.len() == 3 {
+            assert!(turn.answer.starts_with("House word: MARLIN."));
+            let record = answer(turn, &pin, &[]).session_meta;
+            assert_eq!(record["input_tokens"], 30918);
+            assert_eq!(record["output_tokens"], 161);
+            assert_eq!(record["reasoning_output_tokens"], 212);
+            assert_eq!(record["cache_read_tokens"], 29952);
+        }
+    }
+}
+
+#[test]
+fn final_tool_calls_and_auto_rejected_stderr_each_refuse() {
+    for (rows, stderr) in [
+        (
+            record!("denied-command-ask", "ndjson"),
+            record!("denied-command-ask", "stderr"),
+        ),
+        (
+            record!("ext-read-default", "ndjson"),
+            record!("ext-read-default", "stderr"),
+        ),
+    ] {
+        let pin = pin(FLASH, "high");
+        let turn = fold(rows, &pin, &mut |_| {}).unwrap();
+        for evidence in [stderr.as_bytes(), b""] {
+            assert!(matches!(
+                turn.ended(0, evidence),
+                Err(TurnError::SoftDenial)
+            ));
+        }
+        let stopped = fold(record!("tool-less-turn", "ndjson"), &pin, &mut |_| {}).unwrap();
+        assert!(matches!(
+            stopped.ended(0, stderr.as_bytes()),
+            Err(TurnError::SoftDenial)
+        ));
+    }
+}
+
+#[test]
+fn provider_errors_omit_echoed_secrets_and_name_missing_credentials() {
+    let pin = pin(FLASH, "high");
+    let refusal = fold(record!("bad-key", "ndjson"), &pin, &mut |_| {})
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&refusal, TurnError::Provider { name, status: Some(401) } if name == "APIError")
+    );
+    assert_eq!(refusal.to_string(), "opencode reported APIError (HTTP 401)");
+    for rows in [
+        record!("unknown-model", "ndjson"),
+        record!("no-key-named", "ndjson"),
+    ] {
+        let refusal = fold(rows, &pin, &mut |_| {}).err().unwrap();
+        assert!(matches!(refusal, TurnError::Unavailable { model, key }
+            if model == FLASH && key == "DEEPSEEK_API_KEY"));
+    }
+}
+
+#[test]
+fn launch_exits_and_interrupted_streams_never_answer() {
+    let pin = pin(FLASH, "high");
+    for (rows, stderr) in [
+        (record!("bad-flag", "ndjson"), record!("bad-flag", "stderr")),
+        (
+            record!("invalid-config-content", "ndjson"),
+            record!("invalid-config-content", "stderr"),
+        ),
+        (
+            record!("empty-prompt", "ndjson"),
+            record!("empty-prompt", "stderr"),
+        ),
+    ] {
+        let turn = fold(rows, &pin, &mut |_| {}).unwrap();
+        assert!(matches!(
+            turn.ended(1, stderr.as_bytes()),
+            Err(TurnError::Exit(1))
+        ));
+    }
+    let turn = fold(record!("killed-turn", "ndjson"), &pin, &mut |_| {}).unwrap();
+    assert!(matches!(turn.ended(0, b""), Err(TurnError::Incomplete)));
+}
+
+#[test]
+fn export_confirms_the_session_model_and_every_assistant_effort() {
+    let high = pin(QWEN, "high");
+    export::verify(EXPORT.as_bytes(), SESSION, &high).unwrap();
+    for (model, effort) in [(GLM, "high"), (QWEN, "low")] {
+        let other = pin(model, effort);
+        assert!(matches!(
+            export::verify(EXPORT.as_bytes(), SESSION, &other),
+            Err(TurnError::Substitution { expected, served })
+            if expected == format!("{model} ({effort})") && served == format!("{QWEN} (high)")
+        ));
+    }
+    assert!(matches!(
+        export::verify(b"unreadable", SESSION, &high),
+        Err(TurnError::Export)
+    ));
+    assert!(matches!(
+        export::verify(EXPORT.as_bytes(), "ses_other", &high),
+        Err(TurnError::Export)
+    ));
+    let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
+    edited["messages"][1]["info"]["variant"] = json!("low");
+    assert!(
+        matches!(export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        Err(TurnError::Substitution { expected, served }) if expected == format!("{QWEN} (high)") && served == format!("{QWEN} (low)"))
+    );
+}
+
+#[test]
+fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
+    let rows = record!("tool-less-turn", "ndjson");
+    let pin = pin(FLASH, "high");
+    let id = "ses_d9ffcbc67ffe72EBkTVJ6Imp7z";
+    let unknown = format!("{rows}{{\"type\":\"future\",\"sessionID\":\"{id}\"}}");
+    let turn = fold(&unknown, &pin, &mut |_| {}).unwrap();
+    assert!(matches!(turn.ended(0, b""), Err(TurnError::Incomplete)));
+    let mismatch = format!("{rows}{{\"type\":\"future\",\"sessionID\":\"ses_other\"}}");
+    assert!(matches!(
+        fold(&mismatch, &pin, &mut |_| {}),
+        Err(TurnError::Session)
+    ));
+    assert!(matches!(
+        fold("not JSON", &pin, &mut |_| {}),
+        Err(TurnError::Row)
+    ));
+}
