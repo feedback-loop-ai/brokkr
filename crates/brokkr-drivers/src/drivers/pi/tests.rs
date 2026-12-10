@@ -369,6 +369,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
         let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&extra));
         let ctx = launch_ctx("pi", &seat, workdir, &input);
         let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+        assert_eq!(plan.expected_tools, None);
         let agent_dir = plan._engine_dir.path();
         assert_eq!(agent_dir.parent().unwrap(), dir.path().join("scratch"));
         assert_ne!(previous.as_deref(), Some(agent_dir));
@@ -654,6 +655,10 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
     let ctx = launch_ctx("pi", &seat, workdir, &input);
     let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+    assert_eq!(
+        plan.expected_tools,
+        Some(["mcp__brokkr__workspace"].as_slice())
+    );
     let agent_dir = plan._engine_dir.path();
     assert_eq!(
         plan.command,

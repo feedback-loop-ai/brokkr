@@ -1,15 +1,17 @@
-//! Pi's two measured server sets (decision 0152), and the shared binding
-//! of the boxed server command for harnesses that carry it out of band.
+//! Pi's hands selection (decision 0152) and the shared binding for
+//! harnesses that carry the boxed server command in their own configuration.
 
 use std::path::Path;
 
 use super::{
-    engine_executable, hands_boundary_of, hands_transport, sealed_container, sealed_reach,
-    serve_args_encoded_with, Edge, Isolated, McpRefusal, SealedServers, SealedServing,
-    ServeOptions,
+    engine_executable, hands_are_boxed, hands_boundary_of, hands_transport, sealed_container,
+    sealed_reach, serve_args_encoded_with, Edge, Isolated, McpRefusal, SealedServers,
+    SealedServing, ServeOptions,
 };
 use crate::native_controls::SealedBoundary;
 
+/// Serve pi the box's hands when the sealed standing and isolation admit
+/// them. An input marked boxed without those admissions refuses launch.
 pub(crate) fn pi_hands(
     edge: &Edge<'_>,
     isolated: &Isolated,
@@ -30,12 +32,14 @@ pub(crate) fn pi_hands(
         }
         return boxed_command(edge, sealed, workdir, &engine_executable(), refused).map(Some);
     }
-    if edge.input.get("hands").and_then(serde_json::Value::as_str) == Some("boxed") {
+    if hands_are_boxed(edge.input) {
         return Err(refused);
     }
     Ok(None)
 }
 
+/// Bind the sealed workspace, artifacts, reach and boundary to the engine's
+/// `hands serve` command, refusing any transport that cannot be bound exactly.
 pub(super) fn boxed_command(
     edge: &Edge<'_>,
     sealed: &SealedServing,

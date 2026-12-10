@@ -247,7 +247,7 @@ fn discovery_paragraph(notice: &HandsNotice) -> String {
 /// - neither — no paragraph, as before the box existed.
 fn hands_paragraph(input: &Value) -> String {
     let word = input.get("boundary").and_then(Value::as_str);
-    if input.get("hands").and_then(Value::as_str) == Some("boxed") {
+    if mcp::hands_are_boxed(input) {
         let notice = applicable_notice(input);
         let workspace = notice
             .as_ref()
