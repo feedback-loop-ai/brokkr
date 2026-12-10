@@ -9,11 +9,13 @@
 pub mod adapter_data;
 pub mod base64;
 mod bounded;
+pub mod checkpoint;
 mod declared_transcript;
 pub mod hands_data;
 pub mod native_controls;
 pub mod object;
 pub mod process;
+pub mod seat_input;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod wire;

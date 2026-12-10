@@ -151,7 +151,9 @@ use row::{FoldInput, Ident, Row};
 use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::serve_io;
-use start::{start_prompt, Confine};
+#[cfg(test)]
+use start::{run_seat_unread, run_seat_with};
+use start::{start_prompt, Confine, SeatStart};
 use stderr::{CapturedStderr, StderrCapture};
 
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -289,6 +291,9 @@ pub enum StartRefusal {
     /// only its retired spelling is set.
     #[error("seat refused to start: {0}")]
     Override(OverrideError),
+    /// The start, or its input, is not the shape the driver protocol names.
+    #[error("seat refused to start: its {0} is not the shape the driver protocol names")]
+    Malformed(&'static str),
 }
 
 /// The seat's charter text. A model kind must be able to read it. An exec
@@ -4121,7 +4126,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 fn run_seat(
     kind: AdapterKind,
     extra: &[String],
-    start: &Value,
+    start: SeatStart,
     session: Option<&str>,
     send: &mut impl FnMut(Body),
 ) -> bool {
@@ -4132,36 +4137,28 @@ fn run_seat(
     let pin = crate::overrides::read(Override::of_driver(kind));
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
-    // A malformed marker never reaches here: `run_seat_with` refuses it
-    // before it invokes anything, so this is only the present-and-true
-    // case.
-    let probe = matches!(probe::requested(start), Ok(true));
-    let idempotency_key = start.get("idempotency_key").and_then(Value::as_str);
     lost::answered(send, |mut send| {
-        run_seat_with(
+        run_started(
             kind,
             gate,
             start,
             &mut send,
-            |prompt, input, bound, mut emit| {
+            |prompt, start, bound, mut emit| {
                 let pinned = Pinned {
                     binary: &binary,
                     extra,
-                    idempotency_key,
+                    idempotency_key: start.idempotency_key.as_deref(),
                 };
-                let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-                let scratch = input
-                    .get("scratch_dir")
-                    .and_then(Value::as_str)
-                    .map(Path::new);
+                let workdir = start.site.workdir.as_deref().unwrap_or_default();
+                let scratch = start.site.scratch_dir.as_deref().map(Path::new);
                 invoke_with_stager(
                     kind,
                     pinned,
                     prompt,
-                    input,
+                    &start.input,
                     session,
                     bound,
-                    probe,
+                    start.probe,
                     &mut emit,
                     |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
@@ -4177,38 +4174,34 @@ fn run_seat(
 /// drives a real synthetic child through here meets production's own
 /// terminal rule, not a copy of it.
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
-fn run_seat_with(
+fn run_started(
     kind: AdapterKind,
     gate: Result<(), OverrideError>,
-    start: &Value,
+    start: SeatStart,
     send: &mut impl FnMut(Body),
     invoke: impl FnOnce(
         &str,
-        &Value,
+        &SeatStart,
         &[secret::BoundSecret],
         &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, String>,
 ) {
-    let input = start.get("input").cloned().unwrap_or(json!({}));
-    let effect_id = start["effect_id"].as_str().unwrap_or("").to_string();
-    let attempt_id = start["attempt_id"].as_str().unwrap_or("").to_string();
-    let echo_key = probe::echo_idempotency_key(kind, start);
-    // Decision 0103 ruling 4(a): a start's probe marker is typed here,
-    // before anything launches. A present field that is not the marker is
-    // refused by name, never read as an ordinary attempt.
-    let probe = match probe::requested(start) {
-        Ok(probe) => probe,
-        Err(refusal) => {
-            probe::refused_start(send, effect_id, attempt_id, refusal.to_string());
-            return;
-        }
-    };
-    // #372: a start with no correlation, a retired override (#355) or a
-    // model seat whose charter cannot be read launches nothing. The refusal
-    // is `result: failed` with NO `accepted` and NO checkpoint — decision
-    // 0053's failure to start — and it comes before the secret store is
-    // opened, so no other refusal can put an `accepted` ahead of it.
-    let prompt = match start_prompt(&effect_id, &attempt_id, gate, &input, kind) {
+    // Decision 0103 ruling 4(a) and #372: a malformed probe marker and a
+    // missing correlation were refused where the start was read
+    // (`SeatStart::read`), before anything launches.
+    let (effect_id, attempt_id, probe) = (
+        start.effect_id.clone(),
+        start.attempt_id.clone(),
+        start.probe,
+    );
+    let echo_key = probe::echo_idempotency_key(kind, start.idempotency_key.as_deref());
+    let input = &start.input;
+    // A retired override (#355) or a model seat whose charter cannot be
+    // read launches nothing. The refusal is `result: failed` with NO
+    // `accepted` and NO checkpoint — decision 0053's failure to start —
+    // and it comes before the secret store is opened, so no other refusal
+    // can put an `accepted` ahead of it.
+    let prompt = match start_prompt(gate, input, kind) {
         Ok(prompt) => prompt,
         Err(refusal) => {
             probe::refused_start(send, effect_id, attempt_id, refusal.to_string());
@@ -4231,12 +4224,8 @@ fn run_seat_with(
     // crosses the boundary, and dropped when it refused to start.
     let mut began_work = false;
     let mut buffered: Vec<(Step, Value)> = Vec::new();
-    let result_path = input
-        .get("result_path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(parent) = std::path::Path::new(&result_path).parent() {
+    let result_path = start.site.result_path.as_deref().map(Path::new);
+    if let Some(parent) = result_path.and_then(Path::parent) {
         let _ = std::fs::create_dir_all(parent);
     }
 
@@ -4245,7 +4234,7 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let bindings = match route_credential::resolve_attempt_bindings(kind, &input) {
+    let bindings = match route_credential::resolve_attempt_bindings(kind, input) {
         Ok(bindings) => bindings,
         Err(error) => {
             // A missing secret or unreadable store is a determinate
@@ -4265,7 +4254,7 @@ fn run_seat_with(
     // determinate refusal like a missing secret's: the driver has not
     // spawned, so no turn can have begun.
     if input.get("native_controls").is_some() {
-        if let Err(error) = crate::native_controls::verified_role(&input) {
+        if let Err(error) = crate::native_controls::verified_role(input) {
             probe::determinate_failure(send, &effect_id, &attempt_id, error.to_string());
             return;
         }
@@ -4273,7 +4262,7 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let invocation = match invoke(&prompt, &input, &bindings, &mut |data: &Emitted| {
+    let invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
         // A probe's rows are not streamed: its one answer is reported
         // after the invocation, as the checkpoint that answer emitted
         // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
@@ -4386,7 +4375,7 @@ fn run_seat_with(
     if let Some(reason) = lost::refusal_to_start(
         refusal,
         began_work,
-        || result_exists.unwrap_or_else(|| std::fs::metadata(&result_path).is_ok()),
+        || result_exists.unwrap_or_else(|| result_path.is_some_and(|path| path.exists())),
         exit_code,
         launch,
     ) {
@@ -4522,7 +4511,7 @@ fn run_seat_with(
         });
         return;
     }
-    let Ok(raw) = std::fs::read(&result_path) else {
+    let Some(Ok(raw)) = result_path.map(std::fs::read) else {
         lost::no_result_file();
         return;
     };
@@ -4655,14 +4644,23 @@ fn serve_with(
                 offer = start::reoffered(kind, &offer, negotiated, correlation, handle);
             }
             Some("start") => {
-                let (effect_id, attempt_id) = (field("effect_id"), field("attempt_id"));
                 // The offer is consumed here whatever happens to it, so
                 // a handle can never reach a later start.
                 let offered = std::mem::replace(&mut offer, OfferState::None);
+                // The start is read once (#346); one that cannot be read
+                // launches nothing and says why.
+                let seat = match SeatStart::read(&message) {
+                    Ok(seat) => seat,
+                    Err(unstarted) => {
+                        unstarted.refused(&mut send);
+                        continue;
+                    }
+                };
+                let (effect_id, attempt_id) = (seat.effect_id.clone(), seat.attempt_id.clone());
                 match start::admitted(&message, confine, offered, &effect_id, &attempt_id) {
                     // A start that sent no result ends the driver (`lost`).
                     Ok(session) => {
-                        if !run_seat(kind, extra, &message, session.as_deref(), &mut send) {
+                        if !run_seat(kind, extra, seat, session.as_deref(), &mut send) {
                             return Ok(());
                         }
                     }

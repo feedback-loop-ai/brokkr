@@ -63,4 +63,19 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Changed
 
+- **Typed seat input and checkpoint**
+  ([#346](https://github.com/feedback-loop-ai/brokkr/issues/346), slice 1).
+  The engine composes a seat's requested input through one typed document,
+  whose canonical bytes, and so every input digest a run records, are the
+  ones it wrote before. A driver reads each `start` once: a start whose
+  correlation or input fields are not text is refused by name before
+  anything launches, as
+  `seat refused to start: its input is not the shape the driver protocol names`.
+  The Looper bridge reads checkpoints
+  through the typed seat record and now forwards `effort` and
+  `reasoning_output_tokens`; `cache_write_5m_tokens`,
+  `cache_write_1h_tokens` and the other fields outside the producer
+  vocabulary stay withheld, each by name, and a checkpoint the typed record
+  cannot read leaves nothing.
+
 ## Fixed

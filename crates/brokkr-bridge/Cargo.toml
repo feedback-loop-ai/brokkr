@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 brokkr-core = { workspace = true }
+# The typed checkpoint the producer vocabulary is derived from (#346).
+brokkr-protocol = { workspace = true }
 brokkr-store = { workspace = true }
 brokkr-runtime = { workspace = true }
 serde = { workspace = true }

@@ -7,54 +7,117 @@
 //! [`Engine::body_input`] the shape its body runs in, and the marks, the
 //! sealed secret bindings and the house rules beside them.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::fold::RunState;
-use serde_json::{json, Map, Value};
+use brokkr_protocol::seat_input::{
+    Arrival, MemberPaths, ReturnedFrom, SeatBody, SeatContext, SeatInput, SecretBinding, SiteBody,
+    StepBody as StepSite, StepDialect, StepInput,
+};
+use serde_json::Value;
 
 use super::sequence::nearest_change;
 use super::{Engine, EngineError};
 use crate::agents::Candidate;
 use crate::argv::Dispatch;
-use crate::bundle::{ExecutableBody, Invocation, PanelMember, Seat, SequenceStep, StepBody};
+use crate::bundle::{ExecutableBody, Invocation, PanelMember, SequenceStep, StepBody};
+use crate::container::ResultPaths;
 use crate::phase_name;
 
-/// Each result file the input names: `<effect><suffix>.json` in the
-/// run-local `results/`, and a panel's members each under theirs.
-struct ResultFiles<'a> {
-    dir: PathBuf,
+/// Each result file one effect's input names: `<effect><suffix>.json`
+/// under the run's [`ResultPaths`], and a panel's members and a sequence's
+/// steps each under theirs.
+struct EffectResults<'a> {
+    paths: ResultPaths,
     effect_id: &'a str,
 }
 
-impl ResultFiles<'_> {
-    fn result(&self, suffix: String) -> String {
-        let file = self.dir.join(format!("{}{suffix}.json", self.effect_id));
-        file.to_string_lossy().into_owned()
+impl EffectResults<'_> {
+    fn result(&self, suffix: &str) -> String {
+        self.paths.file(self.effect_id, suffix)
     }
 
-    fn panel(&self, members: &[PanelMember], prefix: String) -> Value {
+    /// The seat's body in its input: one site, or every step in order.
+    fn body(&self, body: ExecutableBody<'_>) -> SeatBody {
+        match body {
+            ExecutableBody::Invocation(invocation) => SeatBody::Site(self.site(invocation, "")),
+            ExecutableBody::Sequence { steps } => SeatBody::Sequence {
+                steps: steps.iter().map(|step| self.step(step)).collect(),
+            },
+        }
+    }
+
+    /// One invocation's paths, its result file and its members' named
+    /// with `suffix` after the effect.
+    fn site<C>(&self, invocation: &Invocation<C>, suffix: &str) -> SiteBody {
+        match invocation {
+            Invocation::Single { role_path, .. } => SiteBody::Single {
+                role_path: role_path.to_string_lossy().into_owned(),
+                result_path: self.result(suffix),
+            },
+            Invocation::Panel { members, aggregate } => SiteBody::Panel {
+                aggregate: aggregate.input_word().to_string(),
+                members: self.members(members, suffix),
+            },
+        }
+    }
+
+    fn members(&self, members: &[PanelMember], prefix: &str) -> BTreeMap<String, MemberPaths> {
         let entry = |member: &PanelMember| {
-            let path = self.result(format!("{prefix}-{}", member.name));
-            let role = member.role_path.to_string_lossy();
-            (
-                member.name.clone(),
-                json!({"role_path": role, "result_path": path}),
-            )
+            let paths = MemberPaths {
+                role_path: member.role_path.to_string_lossy().into_owned(),
+                result_path: self.result(&format!("{prefix}-{}", member.name)),
+            };
+            (member.name.clone(), paths)
         };
-        Value::Object(members.iter().map(entry).collect())
+        members.iter().map(entry).collect()
+    }
+
+    /// One sequence step's entry in the requested input, in its form.
+    fn step(&self, step: &SequenceStep) -> StepInput {
+        let suffix = format!("-{}", step.name);
+        let body = match &step.body {
+            StepBody::Invocation(invocation) => StepSite::Site(self.site(invocation, &suffix)),
+            StepBody::Dialect { execution } => StepSite::Dialect {
+                role_path: String::new(),
+                result_path: self.result(&suffix),
+                dialect: StepDialect {
+                    argv: execution.argv.clone(),
+                    state: execution.state.clone(),
+                },
+            },
+        };
+        StepInput {
+            name: step.name.clone(),
+            allowed_results: step.results.clone(),
+            body,
+        }
     }
 }
 
 impl Engine {
     /// Seat input is a pure function of (journal, pinned bundle, feature):
     /// recovery rebuilds it and the digest recorded at request time must
-    /// match, or the run parks instead of running something else.
+    /// match, or the run parks instead of running something else. Its
+    /// canonical JSON is [`SeatInput`]'s serde form, so the digest covers
+    /// exactly the typed document.
     pub(super) fn seat_input(
         &self,
         state: &RunState,
         phase: &str,
         effect_id: &str,
     ) -> Result<Value, EngineError> {
+        let input = self.requested_input(state, phase, effect_id)?;
+        Ok(serde_json::to_value(input).expect("a seat input serializes to a JSON object"))
+    }
+
+    fn requested_input(
+        &self,
+        state: &RunState,
+        phase: &str,
+        effect_id: &str,
+    ) -> Result<SeatInput, EngineError> {
         let seat = self.bundle.seats.get(phase).ok_or_else(|| {
             let detail = format!("no seat for phase '{phase}' (compile enforces this)");
             EngineError::Invariant("phase has seat", detail)
@@ -73,19 +136,20 @@ impl Engine {
         if codex {
             spelled(&workdir, RunPath::Workdir)?;
         }
-        let files = ResultFiles {
-            dir: self.results_dir(&workdir),
+        let results = EffectResults {
+            paths: self.result_paths(&workdir),
             effect_id,
         };
         let context = self.seat_context(state, phase);
-        let has_change = nearest_change(&context, &self.bundle.chain_state.index, phase).is_some();
-        let mut input = self.body_input(phase, seat, body, &workdir, context, &files);
+        let read = serde_json::to_value(&context).expect("a seat context serializes");
+        let has_change = nearest_change(&read, &self.bundle.chain_state.index, phase).is_some();
         // The mark is part of the requested input, so the digest covers it;
         // a panel or sequence seat has no hands of its own at this label.
-        self.mark_hands(phase, &mut input);
-        if let Some(scratch) = self.scratch_dir(&workdir) {
-            input["scratch_dir"] = json!(spelled(&scratch, RunPath::Workdir)?);
-        }
+        let standing = self.marks().standing(phase);
+        let scratch = match self.scratch_dir(&workdir) {
+            Some(scratch) => Some(spelled(&scratch, RunPath::Workdir)?.to_string()),
+            None => None,
+        };
         // Sealed secret bindings (decision 0012): the engine threads
         // exactly two facts to the driver — the declared NAMES and the
         // store PATH, both journal-safe. Values are resolved at spawn
@@ -96,30 +160,49 @@ impl Engine {
         // since its permission profile denies the store (decision 0065 slice
         // two, U9c2), and its names, none or more, carry both on to each
         // panel member and sequence step.
-        if !seat.secrets.is_empty() || codex {
-            let store = self.secrets_store_path();
-            input["secrets"] = json!(seat.secrets);
-            input["secrets_file"] = json!(spelled(&store, RunPath::Store)?);
-        }
-        if let Some(world) = &self.world {
-            let house = match self.store.as_sqlite() {
-                Some(sqlite) => world.house_for_in(&self.repo, sqlite),
-                None => world.house_for(&self.repo),
-            }?;
-            if let Some(house) = house {
-                input["house_rules"] = json!(house);
-            }
-        }
-        self.marks().seat_dialect(phase, has_change, &mut input);
-        Ok(input)
+        let secrets = match !seat.secrets.is_empty() || codex {
+            true => Some(SecretBinding {
+                secrets: seat.secrets.clone(),
+                secrets_file: spelled(&self.secrets_store_path(), RunPath::Store)?.to_string(),
+            }),
+            false => None,
+        };
+        Ok(SeatInput {
+            feature: self.feature.clone(),
+            phase: phase.to_string(),
+            seat: phase.to_string(),
+            workdir: workdir.to_string_lossy().into_owned(),
+            body: results.body(body),
+            allowed_results: seat.results.clone(),
+            context,
+            boundary: standing
+                .as_ref()
+                .map(|standing| standing.boundary.to_string()),
+            hands: standing.as_ref().map(|standing| standing.hands.to_string()),
+            scratch_dir: scratch,
+            secrets,
+            house_rules: self.house_rules()?,
+            spec_dialect: (self.marks().seat_dialect_text(phase, has_change)).map(str::to_string),
+        })
+    }
+
+    /// The realm's house rules this run's repository reads, if its realm
+    /// has any.
+    fn house_rules(&self) -> Result<Option<String>, EngineError> {
+        let Some(world) = &self.world else {
+            return Ok(None);
+        };
+        let house = match self.store.as_sqlite() {
+            Some(sqlite) => world.house_for_in(&self.repo, sqlite),
+            None => world.house_for(&self.repo),
+        }?;
+        Ok(house.map(str::to_string))
     }
 
     /// The context a seat reads: the run, the decision that brought it
     /// here, the results of the phases before it and, on a return, the
     /// result that sent it back.
-    fn seat_context(&self, state: &RunState, phase: &str) -> Value {
-        let mut context = Map::new();
-        context.insert("run_id".into(), json!(self.run_id));
+    fn seat_context(&self, state: &RunState, phase: &str) -> SeatContext {
         // Triage is the fresh-and-blind chief's office (decision 0041
         // ruling 6). Even on the bounded oversized return or in a later
         // chain stage it receives the commission, current tree, and any
@@ -127,12 +210,6 @@ impl Engine {
         // `last_decision`, `entry`, `returned_from`, or prior stages' results.
         let index = &self.bundle.chain_state.index;
         let is_triage = index.is_office(phase, phase_name::TRIAGE);
-        if !is_triage {
-            context.insert("last_decision".into(), json!(state.last_decision));
-            if let Some(entry) = &self.entry {
-                context.insert("entry".into(), json!(entry));
-            }
-        }
         let current = self
             .bundle
             .machine
@@ -141,29 +218,31 @@ impl Engine {
             .position(|known| known == phase)
             .unwrap_or_default();
         let current_stage = index.get(phase).map(|entry| entry.stage_id.as_str());
-        let results: Map<String, Value> = self.bundle.machine.phases[..current]
+        let results = self.bundle.machine.phases[..current]
             .iter()
             .filter(|earlier| {
                 !is_triage
                     || index.get(earlier).map(|entry| entry.stage_id.as_str()) == current_stage
             })
             .filter_map(|earlier| {
-                state
-                    .phase_results
-                    .get(earlier)
-                    .map(|result| (earlier.clone(), json!(result)))
+                (state.phase_results.get(earlier)).map(|result| (earlier.clone(), result.clone()))
             })
             .collect();
-        if !results.is_empty() {
-            context.insert("results".into(), Value::Object(results));
+        SeatContext {
+            run_id: self.run_id.clone(),
+            arrival: (!is_triage).then(|| self.arrival(state, phase)),
+            results,
         }
-        // Reforging (decision 0022): a seat the run RETURNS to receives
-        // the result that sent it back — the review's findings,
-        // severities and notes reach the implementer who has to answer
-        // them, because a precise finding is only useful to whoever
-        // reads it. A seat on its FIRST visit of the run gets nothing
-        // new, so a run that never revisits builds the input, and the
-        // digest, it always built.
+    }
+
+    /// How a seat other than triage arrived. Reforging (decision 0022): a
+    /// seat the run RETURNS to receives the result that sent it back — the
+    /// review's findings, severities and notes reach the implementer who
+    /// has to answer them, because a precise finding is only useful to
+    /// whoever reads it. A seat on its FIRST visit of the run gets nothing
+    /// new, so a run that never revisits builds the input, and the digest,
+    /// it always built.
+    fn arrival(&self, state: &RunState, phase: &str) -> Arrival {
         let returned = self.entry.is_some()
             && state.last_decision.as_ref().is_some_and(|decision| {
                 brokkr_core::policy::Direction::of(
@@ -172,69 +251,14 @@ impl Engine {
                     phase,
                 ) == Some(brokkr_core::policy::Direction::Return)
             });
-        if !is_triage && (state.visits.get(phase).copied().unwrap_or(0) > 1 || returned) {
-            context.insert(
-                "returned_from".into(),
-                json!({
-                    "phase": state.last_decision.as_ref().map(|d| &d.from),
-                    "result": state.last_result,
-                }),
-            );
-        }
-        Value::Object(context)
-    }
-
-    /// The input in the shape the seat's selected body runs in: a single
-    /// driver, a panel's members, or a sequence's steps.
-    fn body_input(
-        &self,
-        phase: &str,
-        seat: &Seat,
-        body: ExecutableBody<'_>,
-        workdir: &Path,
-        context: Value,
-        files: &ResultFiles<'_>,
-    ) -> Value {
-        match body {
-            ExecutableBody::Invocation(Invocation::Single { role_path, .. }) => json!({
-                "feature": self.feature,
-                "phase": phase,
-                "seat": phase,
-                "role_path": role_path.to_string_lossy(),
-                "workdir": workdir.to_string_lossy(),
-                "result_path": files.result(String::new()),
-                "allowed_results": seat.results,
-                "context": context,
+        let revisited = state.visits.get(phase).copied().unwrap_or(0) > 1 || returned;
+        Arrival {
+            last_decision: state.last_decision.clone(),
+            entry: self.entry.clone(),
+            returned_from: revisited.then(|| ReturnedFrom {
+                phase: state.last_decision.as_ref().map(|d| d.from.clone()),
+                result: state.last_result.clone(),
             }),
-            ExecutableBody::Invocation(Invocation::Panel { members, aggregate }) => json!({
-                "feature": self.feature,
-                "phase": phase,
-                "seat": phase,
-                "aggregate": format!("{aggregate:?}"),
-                "workdir": workdir.to_string_lossy(),
-                "members": files.panel(members, String::new()),
-                "allowed_results": seat.results,
-                "context": context,
-            }),
-            ExecutableBody::Sequence { steps } => {
-                // The requested-time input enumerates the WHOLE sequence;
-                // per-step driver inputs are derived from it
-                // deterministically at execution time. Step ORDER is
-                // load-bearing (steps run serially, and the digest must
-                // rebuild identically): an array carries it — a JSON
-                // object would sort its keys.
-                let step_values: Vec<Value> =
-                    steps.iter().map(|step| step_input(step, files)).collect();
-                json!({
-                    "feature": self.feature,
-                    "phase": phase,
-                    "seat": phase,
-                    "workdir": workdir.to_string_lossy(),
-                    "steps": step_values,
-                    "allowed_results": seat.results,
-                    "context": context,
-                })
-            }
         }
     }
 }
@@ -316,31 +340,6 @@ fn invokes_codex<C>(invocation: &Invocation<C>) -> bool {
         Invocation::Panel { members, .. } => members
             .iter()
             .any(|member| codex(&member.command, &member.candidates)),
-    }
-}
-
-/// One sequence step's entry in the requested input, in its form.
-fn step_input(step: &SequenceStep, files: &ResultFiles<'_>) -> Value {
-    match &step.body {
-        StepBody::Invocation(Invocation::Single { role_path, .. }) => json!({
-            "name": step.name,
-            "allowed_results": step.results,
-            "role_path": role_path.to_string_lossy(),
-            "result_path": files.result(format!("-{}", step.name)),
-        }),
-        StepBody::Invocation(Invocation::Panel { members, aggregate }) => json!({
-            "name": step.name,
-            "allowed_results": step.results,
-            "aggregate": format!("{aggregate:?}"),
-            "members": files.panel(members, format!("-{}", step.name)),
-        }),
-        StepBody::Dialect { execution } => json!({
-            "name": step.name,
-            "allowed_results": step.results,
-            "role_path": "",
-            "result_path": files.result(format!("-{}", step.name)),
-            "dialect": {"argv": execution.argv, "state": execution.state},
-        }),
     }
 }
 
