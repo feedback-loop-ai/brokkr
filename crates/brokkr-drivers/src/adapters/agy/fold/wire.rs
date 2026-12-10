@@ -40,7 +40,8 @@ fn read_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Er
 }
 
 /// Deserializes a present `tool_name` strictly from a JSON string, rejecting
-/// `null` and other non-string values while an omitted key defaults to `None`.
+/// `null` and other non-string values while an omitted key defaults to `None`
+/// (proposed decision 0145 ruling 1).
 fn read_optional_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -80,7 +81,8 @@ impl Event {
     /// or none where it does not type: a key the fold reads written twice,
     /// at any depth, is no row, and an array in the place of an object is no
     /// object, at any depth (K1). On a cold turn `step_update.usage` is not
-    /// read; on a rejoin it is the sole source of the turn's use and is typed.
+    /// read; on a rejoin it is the sole source of the turn's use and is typed
+    /// (proposed decision 0145 ruling 1).
     pub(super) fn typed(self, text: &str, rejoined: bool) -> Option<Row> {
         match self {
             Event::Init => Self::typed_init(text).map(Row::Init),

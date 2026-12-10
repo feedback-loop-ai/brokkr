@@ -3,6 +3,7 @@
 
 use super::boxed::{boxed_input, recorded_box};
 use super::*;
+use crate::adapters::spawn::{ConcludeError, Unstarted};
 
 fn agy_plan(on: &[&str], off: &[&str], admits: Value) -> Value {
     json!({
@@ -553,12 +554,12 @@ fn fake_agy_with_rejoin_state(
     crate::adapters::tests::executable(dir, "agy", &script)
 }
 
-fn drive_with(
+fn turn_prompt(
     world: &mut World,
     bin: &Path,
     prompt: &str,
     input: &Value,
-) -> (Result<Invocation, String>, Vec<Value>) {
+) -> (Result<Invocation, Ended>, Vec<Value>) {
     world.set(bin);
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
     let pinned = crate::adapters::Pinned {
@@ -567,12 +568,10 @@ fn drive_with(
         idempotency_key: None,
     };
     let mut emitted = Vec::new();
-    let outcome = drive(
+    let outcome = turn(
         pinned,
         StartMode::default(),
-        prompt,
-        input,
-        &[],
+        (prompt, input, &[]),
         &mut |row: &crate::adapters::Emitted| emitted.push(row.row.clone()),
     );
     (outcome, emitted)
@@ -597,11 +596,11 @@ fn drive_declared(
     stream: &str,
     stderr: &str,
     code: i32,
-) -> (Result<Invocation, String>, bool, bool) {
+) -> (Result<Invocation, Ended>, bool, bool) {
     let mut world = World::new();
     let bin = fake_agy_with_rejoin_state(&world.seat(), cid, (stream, stderr, code));
     let input = super::rejoin::declared_work_input(&world);
-    let (outcome, emitted) = drive_with(&mut world, &bin, "prompt", &input);
+    let (outcome, emitted) = turn_prompt(&mut world, &bin, "prompt", &input);
     let kept_started = emitted.iter().any(|row| row["step"] == "harness-started");
     let kept_rejoin = super::keep::kept_parent(&world.operator_home())
         .join(cid)
@@ -633,25 +632,25 @@ fn assert_refused_ending_work_boundary(
     let (tool_drive, tool_started, tool_kept) = drive_declared(cid, tool_stream, stderr, code);
     let (den_drive, den_started, den_kept) = drive_declared(cid, denied_stream, stderr, code);
 
-    assert_eq!(
-        ans_drive.map(drop),
-        Err(want_refusal.to_string()),
-        "{label} answered drive"
-    );
-    assert_eq!(
-        tool_drive.map(drop),
-        Err(want_refusal.to_string()),
-        "{label} tool drive"
-    );
+    let ans_drive = ans_drive.map(drop);
+    let Err(Ended::Late(ans_late)) = ans_drive else {
+        panic!("{label} answered drive: expected Ended::Late, got {ans_drive:?}");
+    };
+    assert_eq!(ans_late.words(), want_refusal, "{label} answered refusal");
+    let tool_drive = tool_drive.map(drop);
+    let Err(Ended::Late(tool_late)) = tool_drive else {
+        panic!("{label} tool drive: expected Ended::Late, got {tool_drive:?}");
+    };
+    assert_eq!(tool_late, ans_late, "{label} tool refusal matches answered");
     assert!(ans_started && ans_kept, "{label} answered kept rejoin");
     assert_eq!(tool_started, ans_started, "{label} tool harness-started");
     assert_eq!(tool_kept, ans_kept, "{label} tool kept rejoin");
 
     let den_inv = den_drive.expect("denied-only stays before-start Ok(Invocation)");
     assert_eq!(
-        den_inv.refusal.as_ref().map(|r| r.words()),
-        Some(want_refusal),
-        "{label} denied refusal"
+        den_inv.refusal.as_ref(),
+        Some(&ans_late),
+        "{label} denied refusal matches typed refusal"
     );
     assert!(
         !den_started && !den_kept,
@@ -771,25 +770,38 @@ fn tool_before_answer_absorbs_prompt_broken_pipe_while_denied_tool_does_not() {
         );
         let bin = crate::adapters::tests::executable(&dir, "agy", &script);
         let input = world.input(None);
-        drive_with(&mut world, &bin, &large_prompt, &input).0
+        turn_prompt(&mut world, &bin, &large_prompt, &input).0
     };
 
-    let want_unended = Failure::Unended.to_string();
-    assert_eq!(
-        drive_no_stdin(&format!("{init}\n{answer}\n")).map(drop),
-        Err(want_unended.clone()),
-        "answered turn absorbs BrokenPipe"
-    );
-    assert_eq!(
-        drive_no_stdin(&format!("{init}\n{ran_tool}\n")).map(drop),
-        Err(want_unended),
-        "tool-before-answer absorbs BrokenPipe"
-    );
-    let denied_err = drive_no_stdin(&format!("{init}\n{denied_tool}\n"))
-        .map(drop)
-        .expect_err("denied-only tool must not absorb BrokenPipe");
-    assert!(
-        denied_err.contains("could not write the prompt:"),
-        "expected prompt BrokenPipe error, got: {denied_err}"
-    );
+    let want_unended = fold::Failed {
+        failure: Failure::Unended,
+        seen: fold::Seen::default(),
+    };
+    match drive_no_stdin(&format!("{init}\n{answer}\n")).map(drop) {
+        Err(Ended::Failed(actual)) => {
+            assert_eq!(actual, want_unended, "answered turn absorbs BrokenPipe");
+        }
+        other => panic!("answered turn: expected Ended::Failed(Unended), got {other:?}"),
+    }
+    match drive_no_stdin(&format!("{init}\n{ran_tool}\n")).map(drop) {
+        Err(Ended::Failed(actual)) => {
+            assert_eq!(
+                actual, want_unended,
+                "tool-before-answer absorbs BrokenPipe"
+            );
+        }
+        other => panic!("tool-before-answer: expected Ended::Failed(Unended), got {other:?}"),
+    }
+    match drive_no_stdin(&format!("{init}\n{denied_tool}\n")).map(drop) {
+        Err(Ended::Concluded(ConcludeError::Unstarted(Unstarted::Prompt(err)))) => {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "expected BrokenPipe prompt write error, got: {err:?}"
+            );
+        }
+        other => panic!(
+            "denied-only tool must not absorb BrokenPipe: expected Ended::Concluded(Prompt), got {other:?}"
+        ),
+    }
 }

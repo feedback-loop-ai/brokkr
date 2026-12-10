@@ -59,6 +59,14 @@ fn tool_step_wire_enforces_k1_and_treats_unmeasured_call_id_sides_as_none() {
             r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":true}}"#.to_string(),
         ),
         (
+            "tool-name-object",
+            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":{}}}"#.to_string(),
+        ),
+        (
+            "tool-name-array",
+            r#"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":[]}}"#.to_string(),
+        ),
+        (
             "cid-dup",
             format!(
                 r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","conversation_id":"{cid}","step_index":2,"tool_name":"search_web"}}}}"#
