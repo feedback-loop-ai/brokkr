@@ -647,7 +647,7 @@ fn an_entry_beside_a_dispatch_is_refused_before_compile() {
 fn continued_lineage_is_typed_and_refusals_name_the_run() {
     use brokkr_core::EventType;
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     let id = "story-120-0a1b2c3d";
     seed_continued(
         &mut store,
@@ -686,7 +686,7 @@ fn continued_lineage_is_typed_and_refusals_name_the_run() {
         crate::engine::tests::dispatch(&bundle),
     )
     .unwrap();
-    let mut bound = Store::open(&dir.path().join("bound.db")).unwrap();
+    let mut bound = EngineStore::sqlite(Store::open(&dir.path().join("bound.db")).unwrap());
     seed_continued(
         &mut bound,
         id,
@@ -705,7 +705,7 @@ fn continued_lineage_is_typed_and_refusals_name_the_run() {
 fn a_continued_manifest_the_store_cannot_read_is_a_store_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
-    let store = Store::open(&db).unwrap();
+    let store = EngineStore::sqlite(Store::open(&db).unwrap());
     let id = "torn-0a1b2c3d";
     // A manifest column the store itself never writes: the row is planted
     // by a second connection so the only unreadable thing is its JSON.
@@ -739,7 +739,7 @@ fn continued_runs_are_concluded_native_and_queue_free() {
         EventType, Status,
     };
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut store = EngineStore::sqlite(Store::open(&dir.path().join("forge.db")).unwrap());
     let live = "live-12345678";
     seed_continued(&mut store, live, "live feature", "test", json!({}), None);
     assert!(matches!(continued_entry(&store,&continuation(vec![live])),

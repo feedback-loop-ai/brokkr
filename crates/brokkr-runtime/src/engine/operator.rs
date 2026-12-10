@@ -31,6 +31,7 @@ pub(super) mod lift;
 mod retry;
 use disposition::{disposed, Commanded, Disposition};
 pub use retry::MemberRetryOutcome;
+mod ports;
 mod receipt;
 mod release;
 mod repair;
@@ -42,6 +43,11 @@ pub use conclusion::ConcludeRefusal;
 #[cfg(test)]
 pub(super) use ending::tests::{conclude_as, conclude_racing_as, stop_as, stop_racing_as};
 pub use ending::{named_cause, operator_stop, Cause, CauseRefusal, Flag, Named, Verb};
+pub use ports::{
+    conclude_in_journal, operator_classify_in_journal, operator_command_in_journal,
+    operator_repair_in_journal, operator_stop_in_journal, operator_supersede_in_journal,
+    CitedStore,
+};
 #[cfg(test)]
 pub(super) use release::released_racing;
 pub use repair::{operator_repair, Repair};

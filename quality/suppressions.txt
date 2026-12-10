@@ -4,7 +4,7 @@
     1 expect clippy::disallowed_types
     5 expect clippy::excessive_nesting
     3 expect clippy::struct_excessive_bools
-   18 expect clippy::too_many_arguments
+   17 expect clippy::too_many_arguments
    13 expect clippy::too_many_lines
     3 expect dead_code
     1 expect deprecated

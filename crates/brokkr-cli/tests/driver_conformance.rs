@@ -2975,9 +2975,9 @@ fn run_proof_engine(
     bundle: Bundle,
 ) -> (Store, String, Vec<brokkr_core::envelope::EventEnvelope>) {
     let engine = proof_engine(env, run_dir, bundle);
-    let run_id = engine.run_id.clone();
-    let events = engine.store.load(&run_id).unwrap();
-    (engine.store, run_id, events)
+    let store = Store::open(&run_dir.join("forge.db")).unwrap();
+    let events = engine.store.load(&engine.run_id).unwrap();
+    (store, engine.run_id, events)
 }
 
 fn proof_launch_rows(

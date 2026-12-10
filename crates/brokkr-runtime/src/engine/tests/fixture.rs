@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use brokkr_core::realms::Boundary;
+use brokkr_store::ports::{
+    DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+};
 use serde_json::json;
 
 use super::{machine, single_body};
@@ -85,4 +88,18 @@ pub(in crate::engine) fn set_site_hands(
             ..Default::default()
         },
     );
+}
+
+/// Test-only: a journal over `log` with its projection and coordination
+/// stores beside it under `root`, as an `fs:` journal lays them out.
+pub(in crate::engine) fn journal_over(root: &Path, log: Box<dyn EventLog + Send>) -> DynJournal {
+    let projections = SqliteProjectionStore::open(root.join("index.db")).unwrap();
+    let coordination = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
+    Journal::new(log, Box::new(projections), Box::new(coordination))
+}
+
+/// Test-only: an `fs:` journal under `root`.
+pub(in crate::engine) fn fs_journal(root: &Path) -> DynJournal {
+    std::fs::create_dir_all(root).unwrap();
+    journal_over(root, Box::new(FsEventLog::open(root.join("runs")).unwrap()))
 }

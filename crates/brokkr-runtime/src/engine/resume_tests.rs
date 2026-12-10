@@ -3998,7 +3998,7 @@ fn an_edited_inline_resume_declaration_moves_identity_and_refuses_the_old_root()
             Status::AwaitingOperator,
             "the failing attempt parked the run with the root it opened"
         );
-        (engine.store, run_id)
+        (engine.into_store(), run_id)
     };
 
     // Positive control: the unchanged bundle resumes, and the retry

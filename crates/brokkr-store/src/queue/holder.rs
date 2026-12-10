@@ -68,6 +68,18 @@ pub(super) fn holds(tx: &Transaction<'_>, generation: Generation) -> Result<bool
     Ok(latest == Some(generation.0))
 }
 
+pub(crate) fn hold_conn(
+    conn: &Connection,
+    host: Option<&str>,
+    pid: u32,
+) -> Result<Generation, StoreError> {
+    let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    queue_stored(&tx)?;
+    let generation = hold_in(&tx, host, pid)?;
+    tx.commit()?;
+    Ok(generation)
+}
+
 fn hold_in(tx: &Transaction<'_>, host: Option<&str>, pid: u32) -> Result<Generation, StoreError> {
     tx.execute(
         "INSERT INTO dispatch_holders (host, pid, started_at) VALUES (?1, ?2, ?3)",
@@ -76,7 +88,7 @@ fn hold_in(tx: &Transaction<'_>, host: Option<&str>, pid: u32) -> Result<Generat
     Ok(Generation(tx.last_insert_rowid()))
 }
 
-fn holder_now(conn: &Connection) -> Result<Option<Holder>, StoreError> {
+pub(crate) fn holder_now(conn: &Connection) -> Result<Option<Holder>, StoreError> {
     queue_stored(conn)?;
     let query = "SELECT generation, pid, started_at FROM dispatch_holders
         ORDER BY generation DESC LIMIT 1";

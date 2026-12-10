@@ -129,6 +129,17 @@ fn started_contended(root: &Path) -> Started {
 }
 
 #[test]
+fn a_port_dispatcher_counts_exactly_what_the_class_counts() {
+    let unboxable = LaunchError::Unboxable(Unboxable::MissingTool {
+        boundary: Boundary::Namespace,
+        tool: "bwrap",
+        seats: vec![],
+    });
+    assert_eq!(counted_refusal(unboxable), Some(StartRefusal::Unboxable));
+    assert_eq!(counted_refusal(LaunchError::ClaimWithDispatch), None);
+}
+
+#[test]
 fn a_class_maps_every_launch_refusal_to_its_disposal() {
     assert!(matches!(
         class(LaunchError::ClaimWithDispatch),

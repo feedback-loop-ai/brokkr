@@ -31,6 +31,7 @@ use crate::{
 
 #[derive(Default)]
 struct MemEventLog {
+    after_append: RefCell<Option<StoreError>>,
     runs: RefCell<BTreeMap<String, (Value, Vec<EventEnvelope>)>>,
 }
 
@@ -102,6 +103,20 @@ impl EventLog for MemEventLog {
         Ok(())
     }
 
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.create_run(run_id, manifest)?;
+        if let Err(err) = self.append_envelopes(run_id, (0, ZERO_HASH), envelopes) {
+            self.runs.borrow_mut().remove(run_id);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     fn append_envelopes(
         &self,
         run_id: &str,
@@ -155,7 +170,7 @@ impl EventLog for MemEventLog {
             },
         )?;
         events.extend(envelopes.iter().cloned());
-        Ok(())
+        self.after_append.borrow_mut().take().map_or(Ok(()), Err)
     }
 
     fn import_run_stream(
@@ -294,6 +309,7 @@ struct MemCoordinationStore {
     next_id: RefCell<i64>,
     entries: RefCell<Vec<QueueEntry>>,
     cooldowns: RefCell<Vec<Cooldown>>,
+    pending_cooldowns: RefCell<BTreeMap<String, u64>>,
 }
 
 impl MemCoordinationStore {
@@ -311,6 +327,25 @@ impl MemCoordinationStore {
                 state: state_of(wait.entry).map_or(EntryState::Dropped, |e| e.state.clone()),
             })
             .collect()
+    }
+}
+
+impl MemCoordinationStore {
+    fn update_launching(
+        &self,
+        entry: EntryId,
+        generation: crate::Generation,
+        update: impl FnOnce(&mut QueueEntry),
+    ) -> Result<(), StoreError> {
+        let mut entries = self.entries.borrow_mut();
+        let Some(item) = entries
+            .iter_mut()
+            .find(|item| item.id == entry && item.state == EntryState::Launching)
+        else {
+            return Err(crate::QueueRefusal::Superseded(generation).into());
+        };
+        update(item);
+        Ok(())
     }
 }
 
@@ -377,6 +412,7 @@ impl CoordinationStore for MemCoordinationStore {
                 payload: entry.payload.clone(),
                 added_at: entry.added_at.clone(),
                 waits: self.awaiting(&entry.waits),
+                seen: entry.seen(),
             })
             .collect();
         assert!(cooling.iter().all(|cooldown| cooldown.until_at > at));
@@ -387,6 +423,330 @@ impl CoordinationStore for MemCoordinationStore {
             held.expect("a claimed entry is queued").state = EntryState::Launching;
             Ok(pending.claimed(ask))
         })
+    }
+
+    fn apply_cooldowns(
+        &self,
+        _run_id: &str,
+        _envelopes: &[EventEnvelope],
+    ) -> Result<u64, StoreError> {
+        Ok(0)
+    }
+
+    fn dispatch_hold(&self, _pid: u32) -> Result<crate::Generation, StoreError> {
+        Ok(crate::Generation(1))
+    }
+
+    fn dispatch_holder(&self) -> Result<Option<(crate::Generation, u32, String)>, StoreError> {
+        Ok(None)
+    }
+
+    fn queue_entry(&self, id: EntryId) -> Result<QueueEntry, StoreError> {
+        self.entries
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+            .ok_or_else(|| crate::QueueRefusal::UnknownEntry(id).into())
+    }
+
+    fn queue_link_port(
+        &self,
+        entry: EntryId,
+        _worker: &str,
+        generation: crate::Generation,
+        run_id: &str,
+        _reason: &str,
+    ) -> Result<(), StoreError> {
+        self.update_launching(entry, generation, |item| {
+            item.state = EntryState::Claimed {
+                run: run_id.to_string(),
+                merged: false,
+            };
+            item.position = None;
+        })
+    }
+
+    fn queue_reclaim_port(
+        &self,
+        entry: EntryId,
+        _worker: &str,
+        generation: crate::Generation,
+        _reason: &str,
+    ) -> Result<(), StoreError> {
+        self.update_launching(entry, generation, |item| item.state = EntryState::Queued)
+    }
+
+    fn claim_lease_stands(
+        &self,
+        entry: EntryId,
+        _worker: &str,
+        _generation: crate::Generation,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .entries
+            .borrow()
+            .iter()
+            .any(|item| item.id == entry && item.state == EntryState::Launching))
+    }
+
+    fn queue_reconcile_link(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_link_port(entry, worker, generation, run_id, reason)
+    }
+
+    fn queue_reconcile_reclaim(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_reclaim_port(entry, worker, generation, reason)
+    }
+
+    fn queue_fail_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        refused: Option<crate::StartRefusal>,
+        bound: std::num::NonZeroU32,
+        reason: &str,
+    ) -> Result<crate::Disposal, StoreError> {
+        if let Some(r) = refused.filter(|_| bound.get() <= 1) {
+            self.update_launching(entry, generation, |item| item.state = EntryState::Held)?;
+            return Ok(crate::Disposal::Held(r, 1));
+        }
+        self.queue_reclaim_port(entry, worker, generation, reason)?;
+        Ok(crate::Disposal::Reclaimed(u32::from(refused.is_some())))
+    }
+
+    fn try_lock_run(&self, _run_id: &str) -> Result<super::PortLockOutcome, StoreError> {
+        Ok(super::PortLockOutcome::LocalFilesystem)
+    }
+
+    fn try_lock_dispatch(&self) -> Result<super::PortLockOutcome, StoreError> {
+        Ok(super::PortLockOutcome::LocalFilesystem)
+    }
+
+    fn cooldown_rounds(
+        &self,
+        _run_id: &str,
+        _event_seq: u64,
+        _site: &str,
+    ) -> Result<Vec<Cooldown>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn cooldown_held_rounds(
+        &self,
+        _run_id: &str,
+        _event_seq: u64,
+        _site: &str,
+    ) -> Result<std::collections::BTreeMap<u64, brokkr_core::Held>, StoreError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn effect_lifts(
+        &self,
+        _run_id: &str,
+        _effect_id: &str,
+    ) -> Result<crate::EffectLifts, StoreError> {
+        Ok(crate::EffectLifts::default())
+    }
+
+    fn lift_high_water(&self) -> Result<Option<i64>, StoreError> {
+        Ok(None)
+    }
+
+    fn append_round(
+        &self,
+        _row: crate::CooldownRound<'_>,
+        _held: Option<brokkr_core::Held>,
+    ) -> Result<crate::RoundAppend, StoreError> {
+        Ok(crate::RoundAppend::NoTable)
+    }
+
+    fn hold_probe(
+        &self,
+        hold: &crate::ProbeHold<'_>,
+        _grant: Option<&crate::LiftGrant>,
+        _now: time::OffsetDateTime,
+    ) -> Result<crate::HeldProbe, StoreError> {
+        Err(
+            crate::QueueRefusal::ProbeHoldUnstorable(Box::new(crate::UnwrittenHold {
+                run_id: hold.run_id.to_string(),
+                provider: hold.provider.to_string(),
+                route: hold.route.to_string(),
+            }))
+            .into(),
+        )
+    }
+
+    fn end_probe(
+        &self,
+        _held: Option<crate::HeldProbe>,
+        _answered: bool,
+        _now: time::OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn settle_probe_holds(
+        &self,
+        _run_id: &str,
+        _settled: &[String],
+        _now: time::OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn append_clear_fenced(
+        &self,
+        run_id: &str,
+        routes: &[(&str, &str)],
+        now: time::OffsetDateTime,
+        _load_pending: super::PendingEvents<'_>,
+        append: &mut dyn FnMut() -> Result<EventEnvelope, StoreError>,
+    ) -> Result<EventEnvelope, StoreError> {
+        let now_str = now
+            .format(&time::format_description::well_known::Rfc3339)
+            .expect("rfc3339");
+        let active = self.active_cooldowns(&now_str)?;
+        if let Some((provider, route)) = routes
+            .iter()
+            .copied()
+            .find(|(p, r)| active.iter().any(|c| c.provider == *p && c.route == *r))
+        {
+            return Err(
+                crate::QueueRefusal::StartHeld(Box::new(crate::UnwrittenHold {
+                    run_id: run_id.to_string(),
+                    provider: provider.to_string(),
+                    route: route.to_string(),
+                }))
+                .into(),
+            );
+        }
+        append()
+    }
+
+    fn queue_latch(
+        &self,
+        _entry: EntryId,
+        _finding: &str,
+        _seen: crate::Seen,
+        _by: crate::Attribution<'_>,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn queue_repin(
+        &self,
+        _entry: EntryId,
+        _payload: &str,
+        _seen: crate::Seen,
+        _by: crate::Attribution<'_>,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn queue_entry_claim_generation(
+        &self,
+        _entry: EntryId,
+    ) -> Result<Option<crate::Generation>, StoreError> {
+        Ok(None)
+    }
+
+    fn queue_entry_claim_lease(
+        &self,
+        _entry: EntryId,
+    ) -> Result<Option<(String, crate::Generation)>, StoreError> {
+        Ok(None)
+    }
+
+    fn queue_adopt_port(
+        &self,
+        _entry: EntryId,
+        _worker: &str,
+        _generation: crate::Generation,
+        _expected_lease: &str,
+        _reason: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn queue_spawn_port(
+        &self,
+        _entry: EntryId,
+        _worker: &str,
+        _generation: crate::Generation,
+        _reason: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn queue_entry_spawned(&self, _entry: EntryId) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    fn apply_cooldowns_counted(
+        &self,
+        run_id: &str,
+        envelopes: &[EventEnvelope],
+    ) -> Result<super::CooldownApply, StoreError> {
+        let inserted = self.apply_cooldowns(run_id, envelopes)?;
+        Ok(super::CooldownApply {
+            inserted,
+            active_held: 0,
+            newly_inserted_held: 0,
+        })
+    }
+
+    fn mark_cooldown_pending(&self, run_id: &str, target_seq: u64) -> Result<(), StoreError> {
+        self.pending_cooldowns
+            .borrow_mut()
+            .insert(run_id.into(), target_seq);
+        Ok(())
+    }
+
+    fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {
+        let mut pending = self.pending_cooldowns.borrow_mut();
+        if pending.get(run_id).is_some_and(|seq| *seq <= through_seq) {
+            pending.remove(run_id);
+        }
+        Ok(())
+    }
+
+    fn pending_cooldown_runs(&self) -> Result<Vec<(String, u64)>, StoreError> {
+        Ok(self
+            .pending_cooldowns
+            .borrow()
+            .clone()
+            .into_iter()
+            .collect())
+    }
+
+    fn grant_lifts(
+        &self,
+        _grants: &[crate::NewLiftGrant<'_>],
+        _now: time::OffsetDateTime,
+    ) -> Result<Vec<crate::LiftId>, StoreError> {
+        Err(crate::QueueRefusal::LiftUnstorable.into())
+    }
+
+    fn mark_lift_handled(&self, _run_id: &str, _command_id: &str) -> Result<(), StoreError> {
+        Err(crate::QueueRefusal::LiftUnstorable.into())
+    }
+
+    fn is_lift_handled(&self, _run_id: &str, _command_id: &str) -> Result<bool, StoreError> {
+        Ok(false)
     }
 }
 
@@ -1296,6 +1656,16 @@ impl<E: EventLog> EventLog for InterceptingLog<'_, E> {
         self.inner.create_run(run_id, manifest)
     }
 
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events(run_id, manifest, envelopes)
+    }
+
     fn append_envelopes(
         &self,
         run_id: &str,
@@ -1516,7 +1886,80 @@ mod append_hardening;
 mod claim_next;
 mod coverage_edges;
 mod invariants;
+mod slice2b;
+mod slice2b_b10;
+mod slice2b_b7;
+mod slice2b_residuals;
 mod split;
 mod split_hardening;
 mod sqlite;
 mod v9_late_start;
+
+#[test]
+fn decoupled_event_log_default_leaves_the_claim_to_coordination() {
+    let events = MemEventLog::default();
+    let run_id = "unified-only-lease";
+    let ts = "2026-12-06T00:00:00Z";
+    let started = started_event(run_id, "lease", ts);
+    let lease = super::ClaimLease {
+        entry: EntryId(7),
+        worker: "alice",
+        generation: crate::Generation(3),
+    };
+    events
+        .create_run_with_events_fenced(
+            run_id,
+            &sample_manifest("lease"),
+            std::slice::from_ref(&started),
+            lease,
+        )
+        .unwrap();
+    assert_eq!(events.head(run_id).unwrap(), (1, started.event_hash));
+    assert_eq!(events.run_claim_lease(run_id).unwrap(), None);
+}
+
+#[test]
+fn default_pending_reconciliation_clears_only_committed_targets() {
+    let coord = MemCoordinationStore::default();
+    let ts = "2026-12-06T00:00:00Z";
+    coord.mark_cooldown_pending("committed", 1).unwrap();
+    coord.mark_cooldown_pending("unfinished", 2).unwrap();
+    coord
+        .clear_cooldown_pending_writer("unfinished", "peer")
+        .unwrap();
+    let mut loaded = Vec::new();
+    let count = coord
+        .sync_pending_cooldowns(&mut |run_id, abandoned_target| {
+            assert_eq!(abandoned_target, None);
+            loaded.push(run_id.to_string());
+            Ok(vec![started_event(run_id, "cooldown", ts)])
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(loaded, ["committed", "unfinished"]);
+    assert_eq!(
+        coord.pending_cooldown_runs().unwrap(),
+        [("unfinished".into(), 2)]
+    );
+}
+
+#[test]
+fn latch_refusal_distinguishes_changed_entries_from_storage_errors() {
+    use crate::QueueRefusal;
+
+    let entry = EntryId(3);
+    for refusal in [
+        QueueRefusal::Unmeasured { entry },
+        QueueRefusal::Dropped(entry),
+        QueueRefusal::UnknownEntry(entry),
+        QueueRefusal::Claimed {
+            entry,
+            run: "r1".into(),
+        },
+        QueueRefusal::Launching(entry),
+    ] {
+        assert!(StoreError::from(refusal).is_benign_latch_refusal());
+    }
+    assert!(!StoreError::from(QueueRefusal::LiftUnstorable).is_benign_latch_refusal());
+    assert!(!StoreError::RunNotFound("r1".into()).is_benign_latch_refusal());
+}

@@ -199,7 +199,13 @@ fn a_member_retry_is_lawful_for_a_run_another_driver_holds() {
     let secrets = runtime.secrets_file.clone();
     let store = runtime.into_store();
     let _held = crate::run_lock::take(&store, &run).unwrap();
-    let mut retried = Engine::resumed(store, bundle, &run, repo).unwrap();
+    let mut retried = Engine::resumed(
+        crate::engine::EngineStore::sqlite(store),
+        bundle,
+        &run,
+        repo,
+    )
+    .unwrap();
     retried.secrets_file = secrets;
     let read = Engine::read_member_retry(&mut retried.store, &run)
         .unwrap()

@@ -264,9 +264,17 @@ pub(super) fn checked<'a>(
     cause: &Cause<'a>,
     by_journal: &Store,
 ) -> Result<Shaped<'a>, CauseRefusal> {
+    checked_with(verb, cause, |by_run| by_journal.load(by_run).map(drop))
+}
+
+pub(super) fn checked_with<'a>(
+    verb: Verb,
+    cause: &Cause<'a>,
+    verify_run: impl FnOnce(&str) -> Result<(), StoreError>,
+) -> Result<Shaped<'a>, CauseRefusal> {
     let shaped = shape(verb, cause)?;
     if let Some((by_realm, by_run)) = shaped.by {
-        if let Err(error) = by_journal.load(by_run) {
+        if let Err(error) = verify_run(by_run) {
             return Err(CauseRefusal::Absent {
                 verb,
                 by_run: by_run.to_string(),

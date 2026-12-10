@@ -39,12 +39,14 @@ pub use bundle::{
     SeatClass, SequenceStep, StepBody, ENGINE_VERSION,
 };
 pub use engine::{
-    apply_fenced_operator_command, conclude, git_head, named_cause, operator_approve,
-    operator_classify, operator_command, operator_reject, operator_repair, operator_settle,
-    operator_stop, operator_supersede, ApprovalOpRefusal, ApproveAsk, CarryRefusal, Cause,
-    CauseRefusal, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError, FencedCommand,
-    FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named, RejectAsk, Repair, Settle,
-    SettleRefusal, Supersede, UnprovenWhy, Verb,
+    apply_fenced_operator_command, conclude, conclude_in_journal, git_head, named_cause,
+    operator_approve, operator_classify, operator_classify_in_journal, operator_command,
+    operator_command_in_journal, operator_reject, operator_repair, operator_repair_in_journal,
+    operator_settle, operator_stop, operator_stop_in_journal, operator_supersede,
+    operator_supersede_in_journal, ApprovalOpRefusal, ApproveAsk, CarryRefusal, Cause,
+    CauseRefusal, CitedStore, CommandWord, ConcludeRefusal, DriveEnd, Engine, EngineError,
+    EngineStore, FencedCommand, FencedCommandOutcome, Flag, Live, MemberRetryOutcome, Named,
+    RejectAsk, Repair, Settle, SettleRefusal, Supersede, UnprovenWhy, Verb,
 };
 pub use keep_refs::{
     delete as delete_keep_refs, list as list_keep_refs, plant as plant_keep_refs, plant_or_report,

@@ -1,18 +1,20 @@
 //! PostgreSQL DDL, schema compatibility verification, JSONB NUL filtering,
 //! and lossless PostgreSQL `TEXT` NUL escaping.
 
-use std::borrow::Cow;
+mod encoding;
+pub(crate) use encoding::{decode_pg_text, encode_pg_text, jsonb_param};
+
 use std::collections::BTreeMap;
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::TERMINAL_EVENTS;
 use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
-use serde_json::Value;
 
 use crate::wire::PgClient;
 use crate::PgError;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
+const PREVIOUS_SCHEMA_VERSION: i64 = 3;
 
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokschm"`)
 /// serializing concurrent first-open schema initialization.
@@ -33,6 +35,8 @@ const UPSERT_SCHEMA_META_SQL: &str = "INSERT INTO brokkr_pg_schema_meta (compone
     ON CONFLICT (component) DO NOTHING";
 const SELECT_SCHEMA_META_SQL: &str =
     "SELECT version FROM brokkr_pg_schema_meta WHERE component = $1";
+const BUMP_SCHEMA_META_SQL: &str =
+    "UPDATE brokkr_pg_schema_meta SET version = $2::integer WHERE component = $1 AND version = $3::integer";
 const SELECT_CURRENT_SCHEMA_SQL: &str = "SELECT current_schema()";
 macro_rules! index_lookup_sql {
     ($select:literal) => {
@@ -225,6 +229,20 @@ impl SchemaKind {
             SchemaKind::EventLog | SchemaKind::Coordination => &[],
         }
     }
+
+    fn v3_to_v4_alters(self) -> &'static [&'static str] {
+        match self {
+            SchemaKind::EventLog => {
+                &["ALTER TABLE brokkr_runs ADD COLUMN IF NOT EXISTS claim_lease TEXT"]
+            }
+            SchemaKind::Projection => &[],
+            SchemaKind::Coordination => &[
+                "ALTER TABLE brokkr_provider_cooldowns ADD COLUMN IF NOT EXISTS held BIGINT",
+                "ALTER TABLE brokkr_provider_cooldowns ADD COLUMN IF NOT EXISTS max_seconds BIGINT",
+                "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS spawned_at TEXT",
+            ],
+        }
+    }
 }
 
 fn event_log_extra_indexes() -> Vec<ExtraIndexSpec> {
@@ -354,6 +372,12 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
 
 const EVENT_TABLE: &str = "brokkr_events";
 
+mod worktrees;
+use worktrees::{verify_no_stale_worktree_branch_index, ADDITIVE_COORDINATION_TABLES};
+pub(crate) use worktrees::{
+    WORKTREES_BRANCH_CONSTRAINT, WORKTREES_PATH_CONSTRAINT, WORKTREES_PKEY_CONSTRAINT,
+};
+
 const EVENT_LOG_TABLES: &[TableSpec] = &[
     TableSpec {
         name: "brokkr_runs",
@@ -364,6 +388,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
             col!("feature", Text, false, "DEFAULT ''"),
             col!("created_at", Text, false, "DEFAULT ''"),
             col!("list_order", BigSerial, false, ""),
+            col!("claim_lease", Text, true, ""),
         ],
         checks: &[],
         table_constraints: &[],
@@ -434,6 +459,7 @@ const COORDINATION_TABLES: &[TableSpec] = &[
             col!("claimed_at", Text, true, ""),
             col!("run_id", Text, true, ""),
             col!("added_at", Text, false, ""),
+            col!("spawned_at", Text, true, ""),
         ],
         checks: &[],
         table_constraints: &[],
@@ -477,6 +503,8 @@ const COORDINATION_TABLES: &[TableSpec] = &[
             col!("retry_after_seconds", BigInt, true, ""),
             col!("rounds", BigInt, false, ""),
             col!("recorded_at", BigInt, false, ""),
+            col!("held", BigInt, true, ""),
+            col!("max_seconds", BigInt, true, ""),
         ],
         checks: &[
             CheckSpec {
@@ -502,67 +530,76 @@ const COORDINATION_TABLES: &[TableSpec] = &[
             ON brokkr_provider_cooldowns (until_at, seq)",
         ],
     },
+    TableSpec {
+        name: "brokkr_dispatch_holders",
+        columns: &[
+            col!("generation", BigSerial, false, "PRIMARY KEY"),
+            col!("pid", Integer, false, ""),
+            col!("started_at", Text, false, ""),
+        ],
+        checks: &[],
+        table_constraints: &[],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "brokkr_queue_refusals",
+        columns: &[
+            col!("seq", BigSerial, false, "PRIMARY KEY"),
+            col!(
+                "entry_id",
+                BigInt,
+                false,
+                "REFERENCES brokkr_queue_entries(id)"
+            ),
+            col!("refusal", Text, false, ""),
+            col!("recorded_at", Text, false, ""),
+        ],
+        checks: &[],
+        table_constraints: &[],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "brokkr_queue_latches",
+        columns: &[
+            col!("seq", BigSerial, false, "PRIMARY KEY"),
+            col!(
+                "entry_id",
+                BigInt,
+                false,
+                "REFERENCES brokkr_queue_entries(id)"
+            ),
+            col!("finding", Text, false, ""),
+            col!("operator", Text, false, ""),
+            col!("reason", Text, false, ""),
+            col!("recorded_at", Text, false, ""),
+            col!("released_by", Text, true, ""),
+            col!("released_reason", Text, true, ""),
+            col!("released_at", Text, true, ""),
+        ],
+        checks: &[],
+        table_constraints: &[],
+        indexes: &[],
+    },
+    TableSpec {
+        name: "brokkr_queue_repins",
+        columns: &[
+            col!("seq", BigSerial, false, "PRIMARY KEY"),
+            col!(
+                "entry_id",
+                BigInt,
+                false,
+                "REFERENCES brokkr_queue_entries(id)"
+            ),
+            col!("payload", Text, false, ""),
+            col!("operator", Text, false, ""),
+            col!("reason", Text, false, ""),
+            col!("recorded_at", Text, false, ""),
+        ],
+        checks: &[],
+        table_constraints: &[],
+        indexes: &[],
+    },
 ];
-
-pub(crate) const WORKTREES_PKEY_CONSTRAINT: &str = "brokkr_worktrees_pkey";
-pub(crate) const WORKTREES_PATH_CONSTRAINT: &str = "brokkr_worktrees_path_key";
-pub(crate) const WORKTREES_BRANCH_CONSTRAINT: &str = "brokkr_worktrees_realm_branch_key";
-const STALE_WORKTREES_BRANCH_INDEX: &str = "brokkr_worktrees_branch_key";
-
-const WORKTREES_GUARD_DDL: &[&str] = &[
-    "CREATE OR REPLACE FUNCTION brokkr_worktrees_guard_update() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-    BEGIN
-        IF NEW.tree_key IS DISTINCT FROM OLD.tree_key
-           OR NEW.path IS DISTINCT FROM OLD.path
-           OR NEW.realm IS DISTINCT FROM OLD.realm
-           OR NEW.branch IS DISTINCT FROM OLD.branch
-           OR NEW.base_oid IS DISTINCT FROM OLD.base_oid
-           OR NEW.created_at IS DISTINCT FROM OLD.created_at
-        THEN
-            RAISE EXCEPTION 'worktree identity columns are immutable';
-        END IF;
-        RETURN NEW;
-    END;
-    $$",
-    "DROP TRIGGER IF EXISTS brokkr_worktrees_identity_immutable ON brokkr_worktrees",
-    "CREATE TRIGGER brokkr_worktrees_identity_immutable
-        BEFORE UPDATE ON brokkr_worktrees
-        FOR EACH ROW EXECUTE FUNCTION brokkr_worktrees_guard_update()",
-    "CREATE OR REPLACE FUNCTION brokkr_worktrees_guard_delete() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-    BEGIN
-        RAISE EXCEPTION 'worktree records are not deleted';
-    END;
-    $$",
-    "DROP TRIGGER IF EXISTS brokkr_worktrees_no_delete ON brokkr_worktrees",
-    "CREATE TRIGGER brokkr_worktrees_no_delete
-        BEFORE DELETE ON brokkr_worktrees
-        FOR EACH ROW EXECUTE FUNCTION brokkr_worktrees_guard_delete()",
-];
-
-const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[TableSpec {
-    name: "brokkr_worktrees",
-    columns: &[
-        col!("tree_key", Text, false, ""),
-        col!("path", Text, false, ""),
-        col!("realm", Text, false, ""),
-        col!("branch", Text, false, ""),
-        col!("base_oid", Text, false, ""),
-        col!("state", Text, false, ""),
-        col!("created_at", Text, false, ""),
-    ],
-    checks: &[CheckSpec {
-        name: "brokkr_worktrees_state_chk",
-        expr: "state = 'active' OR state = 'removed'",
-    }],
-    table_constraints: &[
-        "CONSTRAINT brokkr_worktrees_pkey PRIMARY KEY (realm, tree_key)",
-        "CONSTRAINT brokkr_worktrees_path_key UNIQUE (path)",
-        "CONSTRAINT brokkr_worktrees_realm_branch_key UNIQUE (realm, branch)",
-    ],
-    indexes: WORKTREES_GUARD_DDL,
-}];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)
@@ -583,6 +620,7 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
     for table in all_tables.clone() {
         tx.query(&table.create_table_sql(), &[])?;
     }
+    migrate_v3_if_present(tx, kind)?;
     for table in all_tables.clone() {
         verify_table_columns(tx, table)?;
         verify_table_checks(tx, table)?;
@@ -623,31 +661,6 @@ pub(crate) fn verify_schema_read_only(
         },
         |err| err,
     )
-}
-
-/// Fail closed when an older development database carries the stale global
-/// `brokkr_worktrees_branch_key` unique index instead of the realm-scoped
-/// `brokkr_worktrees_realm_branch_key` constraint.
-fn verify_no_stale_worktree_branch_index(
-    tx: &mut PgClient,
-    table: &TableSpec,
-) -> Result<(), PgError> {
-    if table.name != "brokkr_worktrees" {
-        return Ok(());
-    }
-    let schema = current_schema(tx)?;
-    let params = [
-        Some(schema.as_str()),
-        Some(table.name),
-        Some(STALE_WORKTREES_BRANCH_INDEX),
-    ];
-    if !tx.query(SELECT_LEGACY_INDEX_SQL, &params)?.rows.is_empty() {
-        return Err(PgError::IncompatibleSchema(format!(
-            "table '{}' carries stale global unique index '{}'; expected composite '{}'",
-            table.name, STALE_WORKTREES_BRANCH_INDEX, WORKTREES_BRANCH_CONSTRAINT
-        )));
-    }
-    Ok(())
 }
 
 pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
@@ -826,6 +839,24 @@ fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+fn migrate_v3_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+    let component = kind.component();
+    let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
+    let Some(found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
+        return Ok(());
+    };
+    if found == PREVIOUS_SCHEMA_VERSION {
+        for sql in kind.v3_to_v4_alters() {
+            tx.query(sql, &[])?;
+        }
+        let target = CURRENT_SCHEMA_VERSION.to_string();
+        let prev = PREVIOUS_SCHEMA_VERSION.to_string();
+        let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
+        tx.query(BUMP_SCHEMA_META_SQL, &params)?;
+    }
+    Ok(())
+}
+
 fn verify_schema_version(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
     let version = CURRENT_SCHEMA_VERSION.to_string();
     let params = [Some(component), Some(version.as_str())];
@@ -842,67 +873,4 @@ fn verify_schema_version_read_only(tx: &mut PgClient, component: &str) -> Result
         )));
     }
     Ok(())
-}
-
-/// Losslessly escape `\` and NUL (`\0`) bytes before binding arbitrary
-/// JSON-derived strings to PostgreSQL `TEXT` parameters (PostgreSQL rejects
-/// raw `0x00` with SQLSTATE `22P05`).
-pub(crate) fn encode_pg_text(raw: &str) -> Cow<'_, str> {
-    if !raw.contains(['\0', '\\']) {
-        return Cow::Borrowed(raw);
-    }
-    let mut out = String::with_capacity(raw.len() + 4);
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\0' => out.push_str("\\0"),
-            other => out.push(other),
-        }
-    }
-    Cow::Owned(out)
-}
-
-/// Inverse of [`encode_pg_text`] for PostgreSQL `TEXT` columns read back from
-/// the database.
-pub(crate) fn decode_pg_text(encoded: &str) -> Result<String, PgError> {
-    if !encoded.contains('\\') {
-        return Ok(encoded.to_string());
-    }
-    let mut out = String::with_capacity(encoded.len());
-    let mut chars = encoded.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('\\') => out.push('\\'),
-                Some('0') => out.push('\0'),
-                _ => {
-                    return Err(PgError::Protocol(
-                        "malformed NUL-escape sequence in PostgreSQL text column".into(),
-                    ));
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    Ok(out)
-}
-
-/// Return `Some(raw_json)` for PostgreSQL `JSONB` columns when `value` contains
-/// no `\u0000` (which PostgreSQL `JSONB` refuses with SQLSTATE 22P05), or `None`
-/// so the `JSONB` column stays `NULL` while the canonical `*_json TEXT` column
-/// preserves the exact bytes.
-pub(crate) fn jsonb_param<'a>(value: &Value, raw_json: &'a str) -> Option<&'a str> {
-    (!value_contains_nul(value)).then_some(raw_json)
-}
-
-fn value_contains_nul(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.contains('\0'),
-        Value::Array(items) => items.iter().any(value_contains_nul),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| k.contains('\0') || value_contains_nul(v)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
 }

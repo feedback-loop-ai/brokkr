@@ -130,6 +130,7 @@ Usage: brokkr run [OPTIONS] --feature <FEATURE>
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--repo <REPO>` |  |  | The repository the run operates on: the bundle is compiled against its realm and the engine works in it. Without it, the workspace (the current directory) is compiled against, and the engine gets no repository override, so it works there too |
 | `--dispatch <DISPATCH>` |  |  | Canonical forge-dispatch/v2 JSON. When present the run id, Looper/grant correlation, recipe, repository, budget, and producer bounds are pinned into an immutable run-manifest/v2 |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 | `--no-view` |  |  | On a terminal, print the plain lines and the summary instead of opening the run view. Off a terminal they always print |
 
 ## brokkr resume
@@ -151,6 +152,7 @@ Usage: brokkr resume [OPTIONS] --run <RUN>
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 | `--repo <REPO>` |  |  | The repository the resumed run operates on. Without it, the engine gets no repository override and works in the current directory |
 | `--no-view` |  |  | On a terminal, print the plain lines and the summary instead of opening the run view. Off a terminal they always print |
 
@@ -369,6 +371,7 @@ Usage: brokkr runs conclude [OPTIONS] --run <RUN> --reason <REASON>
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 | `--reason <REASON>` |  |  | Why the run is closed, recorded with the stop conclusion |
 | `--cause <CAUSE>` |  |  | Required: how the run ended, one of superseded, infrastructure, delivered-elsewhere, withdrawn, exhausted or operator-stopped |
 | `--by-run <BY_RUN>` |  |  | With --cause superseded, required: the run that replaced this one, read as written |
@@ -415,6 +418,7 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--approver <APPROVER>` |  |  | approve or reject only: approver identity recorded on the approval (defaults to $USER) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 
 ## brokkr runs muninn
 
@@ -1030,6 +1034,7 @@ Usage: brokkr queue dispatch [OPTIONS]
 | `--every <SECONDS>` | `60` |  | Without `--once`, the seconds from one pass's start to the next, from 5 to 3600. The dispatcher stands until SIGINT or SIGTERM |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 
 ## brokkr queue dispatch set-bound
 

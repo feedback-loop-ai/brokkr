@@ -276,6 +276,7 @@ impl Engine {
                 waits,
                 known: &snap.lifted,
                 seen_lifts: snap.seen_lifts,
+                seen_high: snap.seen_high,
             };
             let wake = snap.ends.wake_at(end, snap.now);
             if self.wait_in_slices(&mut watch, wake)? == Slept::Stopped {
@@ -527,10 +528,7 @@ impl Engine {
             // route is never open between them (fix round 0106b1r4, F1).
             ends: self.cooldown.hold.take().map(|held| held.hold()),
         };
-        let appended = match held {
-            Some(kind) => self.store.append_held_round(row, kind),
-            None => self.store.append_cooldown_round(row),
-        };
+        let appended = self.store.append_round(row, held);
         match appended {
             Ok(RoundAppend::Written) => Ok(Written {
                 until,
@@ -644,9 +642,12 @@ impl Engine {
         // Sample BEFORE the first stop check: an event journaled between
         // the caller's fold and this sample is then still a change, and the
         // check below sees it now rather than the sample swallowing it.
-        let mut seen = self.store.high_water()?;
+        let mut seen = self.store.high_water(&self.run_id)?;
         if self.moved_from_the_effect()? {
             return Ok(Slept::Stopped);
+        }
+        if watch.seen_high.is_some_and(|prev| seen != prev) && self.has_new_lift(watch) {
+            return Ok(Slept::Lifted);
         }
         loop {
             let remaining = until - self.now();
@@ -669,7 +670,7 @@ impl Engine {
         watch: &mut SliceWatch<'_>,
         seen: &mut i64,
     ) -> Result<Option<Slept>, EngineError> {
-        let high = self.store.high_water()?;
+        let high = self.store.high_water(&self.run_id)?;
         let lifts = LiftWater::sample(&self.store);
         if high == *seen && lifts.unchanged(watch.seen_lifts) {
             return Ok(None);

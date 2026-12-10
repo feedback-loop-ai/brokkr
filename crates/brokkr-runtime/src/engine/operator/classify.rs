@@ -12,8 +12,9 @@ use brokkr_core::fold::Status;
 use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
+use uuid::Uuid;
 
-use super::ending::{checked, Named, Shaped, Verb};
+use super::ending::{Named, Shaped, Verb};
 use super::{EngineError, Head};
 
 /// Record how a finished run ended (decision 0064 ruling 5): one
@@ -77,15 +78,42 @@ pub(in crate::engine) fn operator_classify_racing(
         .clone();
     store.carry(account);
     let head = Head::tip(&events);
-    if state.run.status() != Status::Stopped {
-        return Err(refused(format!(
-            "run '{run_id}' is {}; classify names a stopped run's ending",
-            state.run.status().as_str()
-        )));
-    }
-    let shaped = checked(Verb::Classify, &ask.cause, by_journal)?;
+    let shaped = prepare_classify(run_id, state.run.status(), &ask.cause, |by_run| {
+        by_journal.load(by_run).map(drop)
+    })?;
     between(store);
     classified(store, run_id, &head, &shaped, ask)
+}
+
+/// Shared `classify` status check and cause citation validation (decision 0071 R5).
+pub(super) fn prepare_classify<'a>(
+    run_id: &str,
+    status: Status,
+    cause: &super::ending::Cause<'a>,
+    load_cited: impl FnOnce(&str) -> Result<(), brokkr_store::StoreError>,
+) -> Result<Shaped<'a>, EngineError> {
+    if status != Status::Stopped {
+        return Err(refused(format!(
+            "run '{run_id}' is {}; classify names a stopped run's ending",
+            status.as_str()
+        )));
+    }
+    Ok(super::ending::checked_with(
+        Verb::Classify,
+        cause,
+        load_cited,
+    )?)
+}
+
+/// Build the `operator/commanded` payload for `classify` (decision 0071 R5).
+pub(super) fn classify_payload(shaped: &Shaped<'_>, ask: &Named<'_>) -> serde_json::Value {
+    let command_id = Uuid::new_v4().to_string();
+    crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+        command_id: &command_id,
+        command: CLASSIFY,
+        operator: ask.operator,
+        args: shaped.args_with_reason(ask.reason),
+    })
 }
 
 /// The annotation itself, fenced on `head`: `shaped`'s `args` with the

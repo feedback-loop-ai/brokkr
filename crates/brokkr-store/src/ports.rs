@@ -17,25 +17,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsString};
+use std::fmt;
 use std::fs::{File, Metadata};
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::{lawful_after_terminal, terminal_event};
-use brokkr_core::provider_waits;
+use brokkr_core::{provider_waits, Held};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
-use time::OffsetDateTime;
-
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+pub use time::OffsetDateTime;
 
 use crate::{
-    ensure_wal, import, literal, patiently, queue, seat_record, Cooldown, Cooling, EntryId,
-    ImportError, NewEntry, QueueEntry, SeatRecordVersion, StoreError, VerifyError, BUSY_TIMEOUT,
+    import, queue, seat_record, Attribution, Cooldown, CooldownRound, Cooling, Disposal,
+    EffectLifts, EntryId, Generation, HeldProbe, ImportError, LiftGrant, LiftId, NewEntry,
+    NewLiftGrant, ProbeHold, QueueEntry, RoundAppend, SeatRecordVersion, Seen, StartRefusal,
+    StoreError, VerifyError,
 };
 
 mod append_ops;
@@ -47,8 +49,13 @@ mod fs_openat;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod open_sqlite;
+use open_sqlite::{open_standalone_store, read_only_store};
+mod owned_sqlite;
+mod pending_cooldown;
 mod projection_ops;
 mod sqlite;
+mod sqlite_coord_ops;
 mod sqlite_coordination;
 pub(crate) mod sqlite_probes;
 mod sqlite_projection;
@@ -64,7 +71,8 @@ pub use claim_next::{
     Claimed, Judge, Judgement, Pending, Screened,
 };
 pub use fs_log::FsEventLog;
-pub use journal::{Journal, NewEvent};
+pub use journal::{DynJournal, Journal, NewEvent};
+pub use owned_sqlite::OwnedSqlitePorts;
 #[doc(hidden)]
 pub use projection_ops::{
     envelope_seq_bounds, evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
@@ -308,95 +316,6 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     sync_dir_result(File::open(dir).and_then(|file| file.sync_all()))
 }
 
-pub(super) fn reject_non_regular_file(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    let meta = reject_symlink_path(path)?;
-    if let Some(ref found) = meta {
-        if !found.is_file() {
-            return Err(StoreError::InvalidPath(path.to_path_buf()));
-        }
-    }
-    Ok(meta)
-}
-
-fn open_standalone_sqlite_inner(
-    path: &Path,
-    migrate_op: &'static str,
-    inspect_existing: &dyn Fn(&Connection, &Path) -> Result<(), StoreError>,
-) -> Result<(Connection, PathBuf), StoreError> {
-    let normalized = normalize_storage_path(path)?;
-    let _ = reject_non_regular_file(&normalized)?;
-    let _ = reject_symlink(&sqlite_sidecar_path(&normalized, "-wal"))?;
-    let _ = reject_symlink(&sqlite_sidecar_path(&normalized, "-shm"))?;
-    let parent = normalized
-        .parent()
-        .expect("non-root regular file path has a parent");
-    std::fs::create_dir_all(parent)?;
-    let _ = reject_non_regular_file(&normalized)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&normalized, flags)
-        .map_err(|e| literal::as_given(e, path, &normalized))?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    patiently(migrate_op, BUSY_TIMEOUT, &normalized, || {
-        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-        inspect_existing(&tx, &normalized)?;
-        tx.commit()?;
-        Ok(())
-    })?;
-    ensure_wal(&conn, &normalized)?;
-    Ok((conn, normalized))
-}
-
-pub(crate) fn open_standalone_sqlite(
-    path: &Path,
-    migrate_op: &'static str,
-    inspect_existing: impl Fn(&Connection, &Path) -> Result<(), StoreError>,
-) -> Result<(Connection, PathBuf), StoreError> {
-    let display_path = normalize_storage_path(path).unwrap_or_else(|_| path.to_path_buf());
-    open_standalone_sqlite_inner(path, migrate_op, &inspect_existing)
-        .map_err(|err| crate::damage::classified(&display_path, err))
-}
-
-pub(super) fn open_standalone_store(
-    path: &Path,
-    migrate_op: &'static str,
-    inspect_existing: impl Fn(&Connection, &Path) -> Result<(), StoreError>,
-    configure: impl FnOnce(&Connection) -> Result<(), StoreError>,
-    ensure_schema: impl Fn(&Connection, &Path) -> Result<(), StoreError>,
-) -> Result<(Connection, PathBuf), StoreError> {
-    let (conn, normalized) = open_standalone_sqlite(path, migrate_op, inspect_existing)?;
-    configure(&conn)?;
-    patiently(migrate_op, BUSY_TIMEOUT, &normalized, || {
-        ensure_schema(&conn, &normalized)
-    })?;
-    Ok((conn, normalized))
-}
-
-/// Read a standalone store's database as it stands, writing nothing: in one
-/// deferred transaction, `inspect` reads the schema state and `f` reads over
-/// it.
-pub(super) fn read_only_store<S, T>(
-    normalized: &Path,
-    op: &'static str,
-    inspect: fn(&Connection, &Path) -> Result<S, StoreError>,
-    mut f: impl FnMut(&Transaction<'_>, S) -> Result<T, StoreError>,
-) -> Result<T, StoreError> {
-    let _ = reject_non_regular_file(normalized)?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
-    crate::untouched::read_connection_untouched(normalized, |conn| {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        patiently(op, BUSY_TIMEOUT, normalized, || {
-            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-            let state = inspect(&tx, normalized)?;
-            let out = f(&tx, state)?;
-            tx.commit()?;
-            Ok(out)
-        })
-    })
-}
-
 #[doc(hidden)]
 pub fn validate_append_batch(
     run_id: &str,
@@ -423,6 +342,13 @@ pub fn validate_append_batch(
 }
 
 #[doc(hidden)]
+/// Current UTC wall-clock formatted as RFC 3339 for port coordination timestamps.
+pub fn now_rfc3339() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("UTC formats as RFC 3339")
+}
+
 pub fn parse_clock(now: &str) -> Result<OffsetDateTime, StoreError> {
     OffsetDateTime::parse(now, &Rfc3339).map_err(|_| StoreError::Clock {
         now: now.to_string(),
@@ -647,6 +573,89 @@ pub fn cooldown_time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreE
     queue::cooldown_time_of(seconds, seq)
 }
 
+/// Canonical claim lease text `<generation>:<worker>` shared across SQLite and
+/// PostgreSQL coordination stores (decision 0071 ruling 5; `#1455` Slice 2B).
+pub fn lease_text(worker: &str, generation: Generation) -> String {
+    format!("{}:{worker}", generation.0)
+}
+
+/// Owned backend lock guard (such as a PostgreSQL session advisory lock held on
+/// a dedicated connection) released automatically when dropped (decision 0071
+/// ruling 2 closure seam).
+pub struct PortLock {
+    release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl PortLock {
+    /// Wrap a release closure invoked once on drop.
+    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            release: Some(Box::new(release)),
+        }
+    }
+}
+
+impl Drop for PortLock {
+    fn drop(&mut self) {
+        self.release.take().expect("PortLock dropped once")();
+    }
+}
+
+impl fmt::Debug for PortLock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortLock").finish_non_exhaustive()
+    }
+}
+
+/// Outcome of attempting to acquire a backend-level run or dispatch lock
+/// through [`CoordinationStore`] (decision 0071 ruling 3).
+#[derive(Debug)]
+pub enum PortLockOutcome {
+    /// This caller acquired the lock and holds it until the guard drops.
+    Acquired(PortLock),
+    /// Another active process or session holds the lock.
+    Contended,
+    /// This backend relies on local filesystem locks (`flock`) beside its
+    /// configured local path rather than remote session locks.
+    LocalFilesystem,
+}
+
+/// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]
+/// on co-located backends such as PostgreSQL and SQLite (decision 0148).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimLease<'a> {
+    pub entry: EntryId,
+    pub worker: &'a str,
+    pub generation: Generation,
+}
+
+/// Counts returned by [`CoordinationStore::apply_cooldowns_counted`] so callers
+/// know both newly inserted rows and exact active held rows without guessing
+/// from request inputs (decision 0106 ruling 2; decision 0148).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CooldownApply {
+    /// Cooldown rows newly inserted by this call.
+    pub inserted: u64,
+    /// Active held cooldown rows stored for the supplied envelopes (whether
+    /// newly inserted by this call or already materialized for the same event).
+    pub active_held: u64,
+    /// Active held cooldown rows newly inserted by this call (excluding rows
+    /// already materialized before this call).
+    pub newly_inserted_held: u64,
+}
+
+/// Whether `envelopes` contains any terminal effect event that carries a
+/// `waits` payload field (fast pre-check avoiding unnecessary hashing or
+/// coordination write transactions on ordinary turns).
+pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
+    envelopes.iter().any(|envelope| {
+        matches!(
+            envelope.event_type,
+            EventType::EffectFailed | EventType::EffectIndeterminate
+        ) && envelope.payload.get("waits").is_some()
+    })
+}
+
 /// Persistence seam for durable per-run manifests and append-only event
 /// streams (decision 0128 ruling 1; decision 0071 ruling 2).
 ///
@@ -658,6 +667,32 @@ pub trait EventLog {
     /// duplicate `run_id` with [`StoreError::RunExists`] and an invalid
     /// manifest (see [`ManifestRefusal`]) with [`StoreError::InvalidManifest`].
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError>;
+
+    /// Atomically create `run_id` with `manifest` and persist its initial
+    /// pre-sealed `envelopes` (typically `run/started`) in one unit of work so
+    /// a crash cannot leave a zero-event run blocking retry with
+    /// [`StoreError::RunExists`].
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError>;
+
+    /// Atomically create `run_id` with `manifest` and `envelopes` while
+    /// enforcing `lease` inside the same database transaction on co-located
+    /// backends (PostgreSQL `SELECT ... FOR UPDATE`, SQLite). Decoupled
+    /// event logs rely on [`Journal::start_run_fenced`] checking
+    /// [`CoordinationStore::claim_lease_stands`] before delegating here.
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        _lease: ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        self.create_run_with_events(run_id, manifest, envelopes)
+    }
 
     /// Atomically append pre-sealed `envelopes` to `run_id` only while the
     /// stored head matches `expected_head`, refusing a moved head with
@@ -701,12 +736,30 @@ pub trait EventLog {
     /// stored stream and refuses rows before sequence 1.
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError>;
 
+    /// Read a peer stream during cooldown sync. On an abandoned filesystem
+    /// append, the incomplete final record may be ignored before the target
+    /// sequence. Backends with atomic event transactions use the strict read.
+    fn read_pending_cooldown_stream(
+        &self,
+        run_id: &str,
+        _abandoned_target: Option<u64>,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        self.read_stream(run_id, 1)
+    }
+
     /// Read the immutable manifest recorded when `run_id` was created.
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError>;
 
     /// Read optional run-level listing metadata (`feature`, `created_at`,
     /// `list_order`) stored beside `manifest.json` when available.
     fn run_metadata(&self, _run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
+        Ok(None)
+    }
+
+    /// Return the local queue claim lease recorded when `run_id` was created
+    /// via [`EventLog::create_run_with_events_fenced`], or `None` for direct
+    /// and imported runs (decision 0148).
+    fn run_claim_lease(&self, _run_id: &str) -> Result<Option<String>, StoreError> {
         Ok(None)
     }
 
@@ -749,6 +802,17 @@ pub trait ProjectionStore {
 /// Persistence seam for mutable operational coordination state — the
 /// dispatcher queue and active provider cooldowns (decision 0128 rulings 1
 /// and 3; decision 0071 ruling 2).
+/// Callback invoked inside [`CoordinationStore::append_clear_fenced`] once all
+/// named routes are verified clear of active cooldowns and probe holds.
+pub type ClearAppend<'a> = &'a mut dyn FnMut() -> Result<EventEnvelope, StoreError>;
+
+/// Callback invoked inside [`CoordinationStore::append_clear_fenced`] to load
+/// the verified event stream of a peer run whose pending-cooldown marker stands
+/// in the coordination store.
+/// The optional sequence is the target of an abandoned writer's append.
+pub type PendingEvents<'a> =
+    &'a mut dyn FnMut(&str, Option<u64>) -> Result<Vec<EventEnvelope>, StoreError>;
+
 pub trait CoordinationStore {
     /// Enqueue a new work entry at the given RFC 3339 timestamp `now`.
     fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError>;
@@ -785,6 +849,299 @@ pub trait CoordinationStore {
         ask: &ClaimRequest<'_>,
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError>;
+
+    /// Derive and idempotently persist provider cooldowns from committed
+    /// `envelopes` belonging to `run_id`, returning newly inserted row count.
+    fn apply_cooldowns(&self, run_id: &str, envelopes: &[EventEnvelope])
+        -> Result<u64, StoreError>;
+
+    /// Record `pid` as the active dispatcher holder and return its generation.
+    fn dispatch_hold(&self, pid: u32) -> Result<Generation, StoreError>;
+
+    /// Return the latest recorded dispatcher holder `(generation, pid, started_at)`,
+    /// if the backend tracks a holder row.
+    fn dispatch_holder(&self) -> Result<Option<(Generation, u32, String)>, StoreError>;
+
+    /// Read one queue entry by id, failing with [`crate::QueueRefusal::UnknownEntry`]
+    /// when absent.
+    fn queue_entry(&self, id: EntryId) -> Result<QueueEntry, StoreError>;
+
+    /// Link a port-claimed `launching` entry to `run_id`, fenced by
+    /// `(worker, generation)`.
+    fn queue_link_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Return a port-claimed `launching` entry to pending/queued, fenced by
+    /// `(worker, generation)`.
+    fn queue_reclaim_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Check whether `(entry, worker, generation)` still stands as an unlinked
+    /// `launching` claim under the backend's current fence.
+    fn claim_lease_stands(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+    ) -> Result<bool, StoreError>;
+
+    /// Adopt and link a stranded `launching` entry from an older/dead
+    /// generation during dispatch reconciliation (decision 0095 ruling 3).
+    fn queue_reconcile_link(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Uncounted reclaim of a stranded `launching` entry from an older/dead
+    /// generation during dispatch reconciliation (decision 0095 ruling 3).
+    fn queue_reconcile_reclaim(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Count a failed start against a port-claimed `launching` entry, holding
+    /// it once counted refusals reach `bound`.
+    fn queue_fail_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        refused: Option<StartRefusal>,
+        bound: NonZeroU32,
+        reason: &str,
+    ) -> Result<Disposal, StoreError>;
+
+    /// Acquire a backend-level per-run driver lock or report local filesystem locking.
+    fn try_lock_run(&self, run_id: &str) -> Result<PortLockOutcome, StoreError>;
+
+    /// Acquire a backend-level per-store dispatch lock or report local filesystem locking.
+    fn try_lock_dispatch(&self) -> Result<PortLockOutcome, StoreError>;
+
+    /// Cooldown probe rounds recorded for `(run_id, event_seq, site)`.
+    fn cooldown_rounds(
+        &self,
+        run_id: &str,
+        event_seq: u64,
+        site: &str,
+    ) -> Result<Vec<Cooldown>, StoreError>;
+
+    /// Held cooldown round kinds recorded for `(run_id, event_seq, site)`.
+    fn cooldown_held_rounds(
+        &self,
+        run_id: &str,
+        event_seq: u64,
+        site: &str,
+    ) -> Result<BTreeMap<u64, Held>, StoreError>;
+
+    /// Unconsumed and answered operator cooldown-lift grants for `(run_id, effect_id)`.
+    fn effect_lifts(&self, run_id: &str, effect_id: &str) -> Result<EffectLifts, StoreError>;
+
+    /// Highest cooldown-lift sequence watermark, if the backend tracks lifts.
+    fn lift_high_water(&self) -> Result<Option<i64>, StoreError>;
+
+    /// Persist a cooldown probe round (plain or held), or return [`RoundAppend::NoTable`].
+    fn append_round(
+        &self,
+        row: CooldownRound<'_>,
+        held: Option<Held>,
+    ) -> Result<RoundAppend, StoreError>;
+
+    /// Acquire a durable cooldown probe hold, failing closed when contended or unsupported.
+    fn hold_probe(
+        &self,
+        hold: &ProbeHold<'_>,
+        grant: Option<&LiftGrant>,
+        now: OffsetDateTime,
+    ) -> Result<HeldProbe, StoreError>;
+
+    /// Answer or end a held cooldown probe.
+    fn end_probe(
+        &self,
+        held: Option<HeldProbe>,
+        answered: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError>;
+
+    /// Reap standing probe holds for settled attempts of `run_id`.
+    fn settle_probe_holds(
+        &self,
+        run_id: &str,
+        settled: &[String],
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError>;
+
+    /// Atomically re-sync any pending peer cooldown markers via `load_pending`,
+    /// verify that none of `routes` is cooling at `now`, and invoke `append`
+    /// while holding the route cooldown fence.
+    fn append_clear_fenced(
+        &self,
+        run_id: &str,
+        routes: &[(&str, &str)],
+        now: OffsetDateTime,
+        load_pending: PendingEvents<'_>,
+        append: ClearAppend<'_>,
+    ) -> Result<EventEnvelope, StoreError>;
+
+    /// Durably latch a realm-drift finding on waiting `entry` over `seen`
+    /// (decision 0068; `#430`).
+    fn queue_latch(
+        &self,
+        entry: EntryId,
+        finding: &str,
+        seen: Seen,
+        by: Attribution<'_>,
+    ) -> Result<(), StoreError>;
+
+    /// Release `entry`'s standing realm-drift latch by writing its repinned
+    /// `payload` over `seen` (decision 0068; decision 0131 R2; decision 0148).
+    fn queue_repin(
+        &self,
+        entry: EntryId,
+        payload: &str,
+        seen: Seen,
+        by: Attribution<'_>,
+    ) -> Result<(), StoreError>;
+
+    /// Return the latest recorded claim generation for `entry`, if any.
+    fn queue_entry_claim_generation(
+        &self,
+        entry: EntryId,
+    ) -> Result<Option<Generation>, StoreError>;
+
+    /// Return the latest recorded `(lease_text, generation)` for `entry`, if any.
+    fn queue_entry_claim_lease(
+        &self,
+        entry: EntryId,
+    ) -> Result<Option<(String, Generation)>, StoreError>;
+
+    /// Atomically transfer an unspawned `Claimed` entry's active claim lease
+    /// from `expected_lease` to `(worker, generation)` during post-link
+    /// reconciliation so the adopting dispatcher can spawn and stamp it
+    /// (decision 0095 ruling 3; decision 0148).
+    fn queue_adopt_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Record that a driver has been spawned for linked `entry` under
+    /// `(worker, generation)` so standing reconciliation never respawns it
+    /// (decision 0095 ruling 3; decision 0148).
+    fn queue_spawn_port(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Return whether `entry`'s latest claim already has a recorded `spawn`
+    /// fact (decision 0095 ruling 3).
+    fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError>;
+
+    /// Idempotently persist cooldowns derived from `envelopes`, returning exact
+    /// inserted and active-held row counts.
+    fn apply_cooldowns_counted(
+        &self,
+        run_id: &str,
+        envelopes: &[EventEnvelope],
+    ) -> Result<CooldownApply, StoreError>;
+
+    /// Record a legacy-compatible marker on a split store. Co-located stores
+    /// persist cooldowns in the event transaction and need no marker.
+    fn mark_cooldown_pending(&self, _run_id: &str, _target_seq: u64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Record a writer-tagged pending-cooldown marker (`v2:<target_seq>:<writer_id>`)
+    /// for `(run_id, writer_id)` so concurrent writers never clear each other's
+    /// live markers on refused appends.
+    fn mark_cooldown_pending_writer(
+        &self,
+        run_id: &str,
+        target_seq: u64,
+        _writer_id: &str,
+    ) -> Result<(), StoreError> {
+        self.mark_cooldown_pending(run_id, target_seq)
+    }
+
+    /// Clear ONLY the pending-cooldown marker owned by `(run_id, writer_id)`.
+    fn clear_cooldown_pending_writer(
+        &self,
+        _run_id: &str,
+        _writer_id: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Acquire a shared per-store coordination lock while appending a
+    /// wait-bearing event on a split store so peers distinguish live writers
+    /// from crashed writers without wedging unrelated routes.
+    fn lock_cooldown_append(&self) -> Result<Option<PortLock>, StoreError> {
+        Ok(None)
+    }
+
+    /// Reconcile pending writers and return the number of cooldowns inserted.
+    fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        let mut inserted = 0;
+        for (run_id, target_seq) in self.pending_cooldown_runs()? {
+            let events = load_pending(&run_id, None)?;
+            inserted += self.apply_cooldowns(&run_id, &events)?;
+            let head_seq = events.last().map_or(0, |e| e.seq);
+            if head_seq >= target_seq {
+                self.clear_cooldown_pending(&run_id, head_seq)?;
+            }
+        }
+        Ok(inserted)
+    }
+
+    /// Conditionally clear `run_id`'s pending-cooldown marker only if its
+    /// recorded target sequence is at or below `through_seq`.
+    fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError>;
+
+    /// List `(run_id, target_seq)` pairs whose pending-cooldown markers have
+    /// not yet been cleared.
+    fn pending_cooldown_runs(&self) -> Result<Vec<(String, u64)>, StoreError>;
+
+    /// Persist operator cool-down lift grants, or fail closed with
+    /// [`crate::QueueRefusal::LiftUnstorable`] when lift tables are absent.
+    fn grant_lifts(
+        &self,
+        grants: &[NewLiftGrant<'_>],
+        now: OffsetDateTime,
+    ) -> Result<Vec<LiftId>, StoreError>;
+
+    /// Durably record that accepted lift `command_id` for `run_id` has been
+    /// satisfied (including when zero new grant rows were planned because an
+    /// existing grant already covered every held site), preventing later
+    /// re-syncs from minting fresh grants for an already-handled command.
+    fn mark_lift_handled(&self, run_id: &str, command_id: &str) -> Result<(), StoreError>;
+
+    /// Return whether accepted lift `command_id` for `run_id` has already been
+    /// handled (either by a `provider_lifts` grant row or a durable
+    /// zero-row satisfaction marker).
+    fn is_lift_handled(&self, run_id: &str, command_id: &str) -> Result<bool, StoreError>;
 }
 
 #[cfg(test)]

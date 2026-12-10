@@ -464,11 +464,57 @@ pub(super) struct Episode {
     pub(super) held: BTreeMap<String, HeldEnd>,
 }
 
+pub(in crate::engine) enum CooldownSource<'a> {
+    Engine(&'a super::EngineStore),
+    Sqlite(&'a brokkr_store::Store),
+    Ports(&'a brokkr_store::ports::DynJournal),
+}
+
 pub(super) fn episode_by_site(
-    store: &brokkr_store::Store,
+    store: &super::EngineStore,
     run_id: &str,
     events: &[EventEnvelope],
     effect_id: &str,
+) -> Result<Episode, CooldownError> {
+    episode_by_site_in(CooldownSource::Engine(store), run_id, events, effect_id)
+}
+
+pub(super) fn episode_by_site_in(
+    source: CooldownSource<'_>,
+    run_id: &str,
+    events: &[EventEnvelope],
+    effect_id: &str,
+) -> Result<Episode, CooldownError> {
+    episode_by_site_with(
+        run_id,
+        events,
+        effect_id,
+        |run, seq, site| match source {
+            CooldownSource::Engine(s) => s.cooldown_rounds(run, seq, site),
+            CooldownSource::Sqlite(s) => s.cooldown_rounds(run, seq, site),
+            CooldownSource::Ports(j) => j.coordination().cooldown_rounds(run, seq, site),
+        },
+        |run, seq, site| match source {
+            CooldownSource::Engine(s) => s.cooldown_held_rounds(run, seq, site),
+            CooldownSource::Sqlite(s) => s.cooldown_held_rounds(run, seq, site),
+            CooldownSource::Ports(j) => j.coordination().cooldown_held_rounds(run, seq, site),
+        },
+    )
+}
+
+fn episode_by_site_with(
+    run_id: &str,
+    events: &[EventEnvelope],
+    effect_id: &str,
+    rounds: impl Fn(&str, u64, &str) -> Result<Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>,
+    held: impl Fn(
+        &str,
+        u64,
+        &str,
+    ) -> Result<
+        std::collections::BTreeMap<u64, brokkr_core::Held>,
+        brokkr_store::StoreError,
+    >,
 ) -> Result<Episode, CooldownError> {
     let mut episode = Episode {
         rounds: BTreeMap::new(),
@@ -502,7 +548,7 @@ pub(super) fn episode_by_site(
                 episode.seconds = episode.seconds.saturating_add(wait.seconds);
                 episode.lengths.insert(wait.site.clone(), wait.seconds);
             }
-            episode.fold_rounds(store, run_id, event.seq, &wait)?;
+            episode.fold_rounds(&rounds, &held, run_id, event.seq, &wait)?;
         }
     }
     Ok(episode)
@@ -516,7 +562,19 @@ impl Episode {
     /// resume does not sleep to (decision 0106 ruling 2).
     fn fold_rounds(
         &mut self,
-        store: &brokkr_store::Store,
+        rounds: &impl Fn(
+            &str,
+            u64,
+            &str,
+        ) -> Result<Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>,
+        held: &impl Fn(
+            &str,
+            u64,
+            &str,
+        ) -> Result<
+            std::collections::BTreeMap<u64, brokkr_core::Held>,
+            brokkr_store::StoreError,
+        >,
         run_id: &str,
         event_seq: u64,
         wait: &ProviderWait,
@@ -525,12 +583,8 @@ impl Episode {
         let unreadable = |source| CooldownError::RoundsUnreadable {
             source: Box::new(source),
         };
-        let rows = store
-            .cooldown_rounds(run_id, event_seq, &site)
-            .map_err(unreadable)?;
-        let kinds = store
-            .cooldown_held_rounds(run_id, event_seq, &site)
-            .map_err(unreadable)?;
+        let rows = rounds(run_id, event_seq, &site).map_err(unreadable)?;
+        let kinds = held(run_id, event_seq, &site).map_err(unreadable)?;
         for row in rows {
             self.latest = Some(
                 self.latest
@@ -583,7 +637,7 @@ fn round_length(row: &brokkr_store::Cooldown) -> u64 {
 /// row records, so a round written while a probe ran is counted too. An
 /// earlier entry that does not read refuses by name, never as nothing.
 fn episode(
-    store: &brokkr_store::Store,
+    store: &super::EngineStore,
     run_id: &str,
     events: &[EventEnvelope],
     effect_id: &str,

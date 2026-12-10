@@ -163,10 +163,7 @@ fn run_bundle(
 
 fn drive_and_replay(engine: &mut Engine) -> (Status, Vec<brokkr_core::EventEnvelope>) {
     let state = engine.drive().unwrap().state;
-    let events = Store::open(engine.store.path())
-        .unwrap()
-        .load(&engine.run_id)
-        .unwrap();
+    let events = engine.store.load(&engine.run_id).unwrap();
     let replayed = fold(&events).unwrap();
     assert_eq!(replayed, state);
     (state.run.status(), events)

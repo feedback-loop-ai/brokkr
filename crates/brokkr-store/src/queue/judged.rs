@@ -72,7 +72,9 @@ struct CanonicalSchemas {
     cooldown_coord_v7_sql: String,
     cooldown_coord_v7_constraints: Vec<TableConstraint>,
     cooldown_max_seq_v7_sql: String,
+    cooldown_coord_max_seq_v7_sql: String,
     probes_v8_sql: String,
+    probes_coord_v8_sql: String,
     pinpoint_lifts_sql: String,
     lifts_constraints: Vec<TableConstraint>,
     pinpoint_probes_sql: String,
@@ -126,7 +128,9 @@ fn build_canonical() -> CanonicalSchemas {
         cooldown_coord_v7_sql: build_cooldown_candidates_sql(&coord_v7_case),
         cooldown_coord_v7_constraints,
         cooldown_max_seq_v7_sql: build_cooldown_max_seq_sql(&v7_case),
+        cooldown_coord_max_seq_v7_sql: build_cooldown_max_seq_sql(&coord_v7_case),
         probes_v8_sql: build_probes_sql(&v7_case),
+        probes_coord_v8_sql: build_probes_sql(&coord_v7_case),
         pinpoint_lifts_sql,
         lifts_constraints,
         pinpoint_probes_sql,
@@ -290,8 +294,16 @@ pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
 /// The single `SELECT` that reads `provider_lift_probes` in `seq` order along
 /// with the highest-`seq` `provider_cooldowns` row judged by the canonical v7
 /// `CASE` in the same statement and snapshot (fix round 0106c1r6, A1).
+#[cfg(test)]
 pub(crate) fn probes_sql() -> &'static str {
     &canonical().probes_v8_sql
+}
+
+pub(crate) fn probes_sql_bound(target: BoundBackend<'_>) -> &'static str {
+    match target.kind() {
+        BackendKind::Journal => &canonical().probes_v8_sql,
+        BackendKind::Coordination => &canonical().probes_coord_v8_sql,
+    }
 }
 
 /// Read column `idx` as a UTF-8 `String` strictly by SQLite TEXT storage class,
@@ -460,14 +472,6 @@ fn compare_table_schema(
 /// Confirm that `sqlite_schema` holds the exact canonical objects (table,
 /// indexes, and triggers, with canonical SQL text) for every judged table
 /// owned by `(stored, backend)`.
-pub(super) fn judge_schema(
-    conn: &Connection,
-    stored: Stored,
-    backend: Backend,
-) -> Result<(), StoreError> {
-    judge_schema_bound(BoundBackend::journal(conn, backend), stored)
-}
-
 pub(super) fn judge_schema_bound(
     target: BoundBackend<'_>,
     stored: Stored,
@@ -556,13 +560,16 @@ fn foreign_key_check_table(
     conn: &Connection,
     table: &'static str,
     pragma_sql: &str,
+    skip_runs: bool,
 ) -> Result<(), StoreError> {
-    let violation: Option<(Option<i64>, String)> = conn
-        .query_row(pragma_sql, [], |row| {
-            Ok((read_i64(row, 1), read_text(row, 2).unwrap_or_default()))
-        })
-        .optional()?;
-    if let Some((seq, parent)) = violation {
+    let mut stmt = conn.prepare(pragma_sql)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let seq = read_i64(row, 1);
+        let parent = read_text(row, 2).unwrap_or_default();
+        if skip_runs && parent == "runs" {
+            continue;
+        }
         let constraint = parse_foreign_key_parent(&parent).map_or_else(
             || TableConstraint::Unmapped {
                 table,
@@ -586,7 +593,7 @@ fn foreign_key_check_table(
 /// Judge every row of `provider_lifts` and `provider_lift_probes` through
 /// SQLite's own `PRAGMA quick_check(<table>)` and
 /// `PRAGMA foreign_key_check(<table>)` in the caller's active snapshot.
-pub(super) fn judge_lift_constraints(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn judge_lift_constraints(conn: &Connection, skip_runs: bool) -> Result<(), StoreError> {
     let schemas = canonical();
     quick_check_table(
         conn,
@@ -595,7 +602,12 @@ pub(super) fn judge_lift_constraints(conn: &Connection) -> Result<(), StoreError
         &schemas.pinpoint_lifts_sql,
         &schemas.lifts_constraints,
     )?;
-    foreign_key_check_table(conn, LIFT_TABLE, "PRAGMA foreign_key_check(provider_lifts)")?;
+    foreign_key_check_table(
+        conn,
+        LIFT_TABLE,
+        "PRAGMA foreign_key_check(provider_lifts)",
+        skip_runs,
+    )?;
     quick_check_table(
         conn,
         LIFT_PROBE_TABLE,
@@ -607,6 +619,7 @@ pub(super) fn judge_lift_constraints(conn: &Connection) -> Result<(), StoreError
         conn,
         LIFT_PROBE_TABLE,
         "PRAGMA foreign_key_check(provider_lift_probes)",
+        skip_runs,
     )?;
     Ok(())
 }
@@ -693,24 +706,40 @@ fn decode_cooldown_at(
 /// [`probes_sql`], returning `0` when `provider_cooldowns` is empty and
 /// refusing by name if the highest-`seq` row violates any constraint or fails
 /// to decode (fix round 0106c1r6, A1).
-pub(crate) fn decode_bound_seq(row: &Row<'_>, base: usize) -> Result<i64, StoreError> {
+pub(crate) fn decode_bound_seq_bound(
+    target: BoundBackend<'_>,
+    row: &Row<'_>,
+    base: usize,
+) -> Result<i64, StoreError> {
     if matches!(row.get_ref(base), Ok(ValueRef::Null)) {
         return Ok(0);
     }
-    let (seq, _) = decode_cooldown_at(row, base, &canonical().cooldown_v7_constraints)?;
+    let constraints = match target.kind() {
+        BackendKind::Journal => &canonical().cooldown_v7_constraints,
+        BackendKind::Coordination => &canonical().cooldown_coord_v7_constraints,
+    };
+    let (seq, _) = decode_cooldown_at(row, base, constraints)?;
     Ok(seq)
 }
 
 /// Read `MAX(seq)` from `provider_cooldowns` (`0` when empty), judging the
 /// highest-`seq` row with the canonical v7 `CASE` and decoder in the same
 /// statement and snapshot (fix round 0106c1r6, A1).
-pub(crate) fn judged_max_cooldown_seq(conn: &Connection) -> Result<i64, StoreError> {
+pub(crate) fn judged_max_cooldown_seq_bound(target: BoundBackend<'_>) -> Result<i64, StoreError> {
     let schemas = canonical();
-    let mut statement = conn.prepare(&schemas.cooldown_max_seq_v7_sql)?;
+    let (sql, constraints) = match target.kind() {
+        BackendKind::Journal => (
+            &schemas.cooldown_max_seq_v7_sql,
+            &schemas.cooldown_v7_constraints,
+        ),
+        BackendKind::Coordination => (
+            &schemas.cooldown_coord_max_seq_v7_sql,
+            &schemas.cooldown_coord_v7_constraints,
+        ),
+    };
+    let mut statement = target.conn().prepare(sql)?;
     let bound = statement
-        .query_row([], |row| {
-            Ok(decode_cooldown_at(row, 0, &schemas.cooldown_v7_constraints))
-        })
+        .query_row([], |row| Ok(decode_cooldown_at(row, 0, constraints)))
         .optional()?;
     match bound {
         None => Ok(0),
@@ -749,7 +778,7 @@ pub(super) fn clear_candidates(
 ) -> Result<Vec<Cooldown>, StoreError> {
     match lift_duty(target.kind(), stored) {
         LiftDuty::JudgeAndClear => {
-            judge_lift_constraints(target.conn())?;
+            judge_lift_constraints(target.conn(), false)?;
             let cutoffs = decode_probe_cutoffs(target.conn())?;
             Ok(apply_cutoffs(candidates, &cutoffs))
         }
