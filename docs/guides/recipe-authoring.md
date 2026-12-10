@@ -1224,11 +1224,14 @@ adapter declares a matching `"status": "supported"` `resume` shape and
 the installed CLI matches the shape's `identity.applies_to` version pin.
 `adapters/codex.json` supports `work-site` (`classes: ["work"]`,
 `boundaries: ["harness", "not applicable"]`, `hands: "none"`,
-`identity.applies_to: "0.154.0"`), covering inline `codex` work seats
+`identity.applies_to: "0.166.0"`, covering inline `codex` work seats
 such as `standby` and `wager-harness` as well as unboxed
-`harness`-boundary `codex` work seats. If the installed `codex` CLI
-reports a different version or cannot be probed, the driver declines the
-offer and launches cold with `resume_refusal: "unverified-harness"`.
+`harness`-boundary `codex` work seats) and `boxed-workspace` shape
+(`classes: ["work"]`, `boundaries: ["namespace"]`, `hands: "boxed"`,
+`identity.applies_to: "0.166.0"`, covering boxed `namespace` `codex`
+work seats; if the installed `codex` CLI reports a different version or
+cannot be probed, the driver declines the offer and launches cold with
+`resume_refusal: "unverified-harness"`).
 
 `adapters/claude.json` supports two Linux-qualified shapes at
 `identity.applies_to: "2.1.336"`. Both declare `classes: ["work"]`.
@@ -1238,12 +1241,12 @@ and covers Linux `bwrap` only. `work-site` declares
 `mcp.shapes` resume row.
 
 The remaining warm-reforge shapes include `adapters/dsh.json`'s
-`headless-work` (`"status": "unmeasured"`), boxed `codex` `hands.workspace`
-seats, and Claude's unqualified `container` and non-Linux `work-site`
-standings. These still launch returned `implement` visits cold with
-`context.returned_from`. The unbuilt macOS `seatbelt` boundary refuses
-boxed runs before launch. `#226` tracks Claude resume qualification.
-`#1557` tracks per-model usage deltas and cache-write tier accounting.
+`headless-work` (`"status": "unmeasured"`), and Claude's unqualified
+`container` and non-Linux `work-site` standings. These still launch
+returned `implement` visits cold with `context.returned_from`. The
+unbuilt macOS `seatbelt` boundary refuses boxed runs before launch.
+`#226` tracks Claude resume qualification. `#1557` tracks per-model
+usage deltas and cache-write tier accounting.
 Diff-only re-review (`#1088` — measured `$0.022–$0.027` in `9–13s` in
 Dev Rev 4) and automated before/after reforge benchmarking (`#1386`) are
 likewise pending follow-ups and introduce no recipe or policy keys
