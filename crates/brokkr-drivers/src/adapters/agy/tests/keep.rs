@@ -254,7 +254,7 @@ fn run_seat_with_input(input: Value, probe: bool) -> Vec<crate::Body> {
         start["probe"] = json!(true);
     }
     let mut messages = Vec::new();
-    crate::adapters::run_seat(
+    crate::adapters::run_seat_unread(
         AdapterKind::Agy,
         &argv(&["--model", FLASH]),
         &start,
@@ -1191,7 +1191,7 @@ fn run_single_observation_case(
         Ok(()),
         &start,
         &mut |body| messages.push(body),
-        |prompt, input, bindings, emit| {
+        |prompt, start, bindings, emit| {
             let pinned = super::super::super::Pinned {
                 binary: &binary,
                 extra: &extra,
@@ -1201,7 +1201,7 @@ fn run_single_observation_case(
                 pinned,
                 StartMode::default(),
                 prompt,
-                input,
+                &start.input,
                 bindings,
                 &mut |row| emit(row),
             );

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use brokkr_core::canonical;
 use brokkr_core::dispatch::DispatchEnvelopeV2;
 use brokkr_core::{EventEnvelope, EventType};
+use brokkr_protocol::checkpoint::Checkpoint;
 use brokkr_runtime::{CommandWord, FencedCommand};
 use brokkr_store::Store;
 use serde::{Deserialize, Serialize};
@@ -328,61 +329,134 @@ fn digest_string(value: Option<&Value>) -> Option<Value> {
     Some(Value::String(canonical::sha256_bytes(text.as_bytes())))
 }
 
-/// Only the fields the producer vocabulary names leave the journal.
-/// Fields the engine began recording later — `effort` and
-/// `reasoning_output_tokens` among them — are withheld until that
-/// vocabulary names them: forwarding one is a change to the consumer's
-/// contract, not a detail of this bridge.
+/// Only the fields the producer vocabulary names leave the journal. The
+/// list is the typed [`Checkpoint`] destructured whole, so a field the
+/// seat-record contracts gain stops this compiling until it is forwarded,
+/// digested or withheld here by name: none is dropped unseen (#346). A
+/// checkpoint the type cannot read leaves nothing.
 fn safe_checkpoint(checkpoint: &Value) -> Value {
-    let mut output = Map::new();
-    for key in [
-        "step", "member", "outcome", "tool", "model", "provider", "harness", "profile",
+    let Ok(checkpoint) = Checkpoint::deserialize(checkpoint) else {
+        return withheld_checkpoint();
+    };
+    let Checkpoint {
+        step,
+        member,
+        tool,
+        model,
+        provider,
+        harness,
+        profile,
+        effort,
+        outcome,
+        turn,
+        num_turns,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_output_tokens,
+        inner_checkpoints,
+        exit_code,
+        target,
+        session_id,
+        session_ref,
+        transcript,
+        total_cost_usd,
+        // Outside the producer vocabulary: forwarding one is a change to
+        // the consumer's contract, ruled on its side, never a detail here.
+        boundary: _,
+        cache_write_5m_tokens: _,
+        cache_write_1h_tokens: _,
+        model_usage: _,
+        root_session: _,
+        site_ref: _,
+        instance_ref: _,
+        capability: _,
+        dialect: _,
+        call_id: _,
+        call_state: _,
+        response_sha256: _,
+        capture: _,
+        launch: _,
+        resume_refusal: _,
+        sandbox: _,
+        step_name: _,
+        authored: _,
+        result: _,
+    } = checkpoint;
+    let mut output = Forwarded::default();
+    for (key, text) in [
+        ("step", step),
+        ("member", member),
+        ("tool", tool),
+        ("model", model),
+        ("provider", provider),
+        ("harness", harness),
+        ("profile", profile),
+        ("effort", effort),
     ] {
-        if let Some(value) = bounded(checkpoint.get(key), 80) {
-            output.insert(key.to_string(), value);
-        }
+        output.text(key, text);
     }
-    for key in [
-        "turn",
-        "num_turns",
-        "input_tokens",
-        "output_tokens",
-        "cache_read_tokens",
-        "cache_write_tokens",
-        "inner_checkpoints",
-        "exit_code",
+    output.value("outcome", outcome);
+    for (key, count) in [
+        ("turn", turn),
+        ("num_turns", num_turns),
+        ("input_tokens", input_tokens),
+        ("output_tokens", output_tokens),
+        ("cache_read_tokens", cache_read_tokens),
+        ("cache_write_tokens", cache_write_tokens),
+        ("reasoning_output_tokens", reasoning_output_tokens),
+        ("inner_checkpoints", inner_checkpoints),
     ] {
-        if let Some(value) = checkpoint.get(key).and_then(Value::as_i64) {
-            output.insert(key.to_string(), Value::from(value));
+        output.value(key, count);
+    }
+    output.value("exit_code", exit_code);
+    if let Some(target) = target {
+        output.value(
+            "target_sha256",
+            Some(canonical::sha256_bytes(target.as_bytes())),
+        );
+        output.value("target_state", Some("withheld-private-path"));
+    }
+    if session_id.is_some() || session_ref.is_some() || transcript.is_some() {
+        output.value("session_reference_state", Some("observed-redacted"));
+    }
+    // serde_json::Number cannot represent NaN or infinity, so a parsed
+    // f64 is already finite; only the policy's non-negative bound remains.
+    output.value(
+        "forge_observed_cost_usd",
+        total_cost_usd.filter(|cost| *cost >= 0.0),
+    );
+    match output.0.is_empty() {
+        true => withheld_checkpoint(),
+        false => Value::Object(output.0),
+    }
+}
+
+/// What leaves for a checkpoint with no field the policy permits.
+fn withheld_checkpoint() -> Value {
+    json!({"state":"withheld", "reason":"no-policy-permitted-checkpoint-fields"})
+}
+
+/// The checkpoint fields forwarded so far.
+#[derive(Default)]
+struct Forwarded(Map<String, Value>);
+
+impl Forwarded {
+    /// Text, bounded to 80 characters.
+    fn text(&mut self, key: &str, text: Option<String>) {
+        if let Some(text) = text {
+            self.0
+                .insert(key.into(), Value::String(text.chars().take(80).collect()));
         }
     }
-    if let Some(target) = digest_string(checkpoint.get("target")) {
-        output.insert("target_sha256".into(), target);
-        output.insert(
-            "target_state".into(),
-            Value::String("withheld-private-path".into()),
-        );
-    }
-    if checkpoint.get("session_id").is_some()
-        || checkpoint.get("session_ref").is_some()
-        || checkpoint.pointer("/transcript/locator").is_some()
-    {
-        output.insert(
-            "session_reference_state".into(),
-            Value::String("observed-redacted".into()),
-        );
-    }
-    if let Some(cost) = checkpoint.get("total_cost_usd").and_then(Value::as_f64) {
-        // serde_json::Number cannot represent NaN or infinity, so a parsed
-        // f64 is already finite; only the policy's non-negative bound remains.
-        if cost >= 0.0 {
-            output.insert("forge_observed_cost_usd".into(), Value::from(cost));
+
+    /// A count, a closed word or a fact, as it reads.
+    fn value(&mut self, key: &str, value: Option<impl Serialize>) {
+        if let Some(value) = value {
+            let value = serde_json::to_value(value).expect("a checkpoint scalar serializes");
+            self.0.insert(key.into(), value);
         }
-    }
-    if output.is_empty() {
-        json!({"state":"withheld", "reason":"no-policy-permitted-checkpoint-fields"})
-    } else {
-        Value::Object(output)
     }
 }
 

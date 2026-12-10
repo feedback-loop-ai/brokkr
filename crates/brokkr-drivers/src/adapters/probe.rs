@@ -271,8 +271,6 @@ mod tests;
 /// Extract the `idempotency_key` to echo in `accepted` (`driver-replay/v1`,
 /// decision 0006's 2026-10-11 addendum, ruling 4). Only the built-in `exec`
 /// driver echoes it; model harnesses never claim delivery.
-pub(super) fn echo_idempotency_key(kind: AdapterKind, start: &Value) -> Option<&str> {
-    (kind == AdapterKind::Exec)
-        .then(|| start.get("idempotency_key").and_then(Value::as_str))
-        .flatten()
+pub(super) fn echo_idempotency_key(kind: AdapterKind, key: Option<&str>) -> Option<&str> {
+    (kind == AdapterKind::Exec).then_some(key).flatten()
 }

@@ -39,6 +39,7 @@ pub brokkr_drivers::adapters::DshUnprepared::Unlocated::invocation: brokkr_drive
 impl brokkr_drivers::adapters::DshUnprepared
 pub fn brokkr_drivers::adapters::DshUnprepared::cause(&self) -> &brokkr_drivers::adapters::CompositeError
 pub enum brokkr_drivers::adapters::StartRefusal
+pub brokkr_drivers::adapters::StartRefusal::Malformed(&'static str)
 pub brokkr_drivers::adapters::StartRefusal::MissingCorrelation(&'static str)
 pub brokkr_drivers::adapters::StartRefusal::Override(brokkr_drivers::overrides::OverrideError)
 pub brokkr_drivers::adapters::StartRefusal::UnreadableCharter

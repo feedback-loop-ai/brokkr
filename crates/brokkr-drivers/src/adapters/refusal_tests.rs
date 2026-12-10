@@ -546,7 +546,7 @@ exit 1
         "input": {"workdir": dir.path(), "result_path": dir.path().join("r.json"),
                   "allowed_results": ["complete"], "feature": "f", "phase": "work",
                   "role_path": "/dev/null"}});
-    run_seat(AdapterKind::Dsh, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Dsh, &[], &start, None, &mut |body| {
         bodies.push(body)
     });
     assert!(
@@ -1195,7 +1195,7 @@ fn codex_bodies(dir: &std::path::Path, fake: &std::path::Path) -> Vec<Body> {
                   "allowed_results": ["complete"], "feature": "f",
                   "phase": "work", "role_path": "/dev/null"}});
     let mut bodies = Vec::new();
-    run_seat(AdapterKind::Codex, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Codex, &[], &start, None, &mut |body| {
         bodies.push(body)
     });
     bodies
