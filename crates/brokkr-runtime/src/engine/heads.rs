@@ -20,7 +20,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
-use brokkr_hands::hands::{SnapshotError, WorkspaceSnapshot};
+use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError, WorkspaceSnapshot};
 
 use super::worktree::git_head_scoped;
 use super::{Engine, EngineError};
@@ -177,6 +177,19 @@ pub(super) enum Span {
 struct GateStart {
     head: Option<String>,
     tree: Option<tree::Snapshot>,
+    /// The host repository's own reading, kept apart while a boxed
+    /// attempt's private store is staged: `head` and `tree` then read the
+    /// private store, which an unboxed seat beside it (a dialect step, an
+    /// unboxed gate step or member) never writes, since it runs against
+    /// the host `.git`.
+    host: Option<HostReading>,
+}
+
+/// The host repository's `HEAD` and tracked tree at a span's start.
+#[derive(Debug)]
+struct HostReading {
+    head: Option<String>,
+    tree: Option<tree::Snapshot>,
 }
 
 /// An armed span retains gate head/tracked-tree readings and (under
@@ -216,18 +229,67 @@ fn head_of<'a>(observed: Option<&'a Observed>, effect_id: &str) -> Option<&'a st
         .and_then(|observed| observed.head.as_deref())
 }
 
+/// The defect between a span's `start` head and `tree` and its `end` head,
+/// reading the end tree by `end_tree` only once the heads agree.
+fn reading_defect(
+    start: Option<String>,
+    end: &Option<String>,
+    tree: Option<tree::Snapshot>,
+    end_tree: impl FnOnce(&str) -> Option<tree::Snapshot>,
+) -> Option<String> {
+    if start != *end {
+        Some(gate_moved_head::encode(&MovedHead {
+            head_at_start: start,
+            head_at_end: end.clone(),
+        }))
+    } else if let Some(oid) = end.as_deref() {
+        tree::defect(tree, end_tree(oid))
+    } else {
+        None
+    }
+}
+
 impl Engine {
+    /// The staged private Git store the engine's head reads follow: none
+    /// where no boxed attempt staged one, or where head reads are test
+    /// scripts rather than real Git reads.
+    fn read_private(&self) -> Option<&(GitScope, SeatGitStore)> {
+        match self.heads {
+            HeadReads::Git { .. } => self.private_git.as_ref(),
+            #[cfg(test)]
+            HeadReads::Scripted(_) => None,
+        }
+    }
+
     /// Read the active repository HEAD: when a boxed attempt holds a staged
     /// private Git store (and head reads are real Git reads, not test scripts),
     /// inspect the private store's HEAD so sequence gate checks observe
     /// in-attempt work commits and catch gate commits before promotion.
     fn current_head(&self) -> Option<String> {
-        if matches!(self.heads, HeadReads::Git { .. }) {
-            if let Some((_, store)) = &self.private_git {
-                return store.read_head();
-            }
+        match self.read_private() {
+            Some((_, store)) => store.read_head(),
+            None => self.heads.read(&self.repo),
         }
-        self.heads.read(&self.repo)
+    }
+
+    /// The host repository's tracked tree, whatever store is staged.
+    fn host_tree(&self) -> Option<tree::Snapshot> {
+        match &self.trees {
+            TreeReads::Git { safe_directory } => tree::read(&self.repo, *safe_directory),
+            #[cfg(test)]
+            TreeReads::Scripted(read) => read(&self.repo),
+        }
+    }
+
+    /// The host's own reading beside a staged private store, which an
+    /// unboxed seat's moved host `HEAD` or changed host tree is checked
+    /// against; none where no private store is staged, as the span's own
+    /// reading is then the host's.
+    fn read_host_beside_private(&self) -> Option<HostReading> {
+        self.read_private()?;
+        let head = self.heads.read(&self.repo);
+        let tree = head.as_ref().and_then(|_| self.host_tree());
+        Some(HostReading { head, tree })
     }
 
     /// Read the active tracked tree snapshot: when a boxed attempt holds a
@@ -235,32 +297,29 @@ impl Engine {
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
     fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
-        match &self.trees {
-            TreeReads::Git { safe_directory } => {
-                if let Some((scope, store)) = &self.private_git {
-                    let index_bytes = store.read_worktree_index()?;
-                    let objects_dir = store.verified_objects_dir()?;
-                    let ctx = tree::PrivateTreeContext {
-                        git_dir: &scope.git_dir,
-                        common_dir: &scope.common_dir,
-                        work_tree: &scope.workspace,
-                        index_bytes: &index_bytes,
-                        objects_dir: &objects_dir,
-                        head_oid,
-                    };
-                    return tree::read_private(&ctx, *safe_directory);
-                }
-                tree::read(&self.repo, *safe_directory)
-            }
-            #[cfg(test)]
-            TreeReads::Scripted(read) => read(&self.repo),
+        if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
+            (&self.trees, &self.private_git)
+        {
+            let index_bytes = store.read_worktree_index()?;
+            let objects_dir = store.verified_objects_dir()?;
+            let ctx = tree::PrivateTreeContext {
+                git_dir: &scope.git_dir,
+                common_dir: &scope.common_dir,
+                work_tree: &scope.workspace,
+                index_bytes: &index_bytes,
+                objects_dir: &objects_dir,
+                head_oid,
+            };
+            return tree::read_private(&ctx, *safe_directory);
         }
+        self.host_tree()
     }
 
     fn read_gate_start(&self) -> GateStart {
         let head = self.current_head();
         let tree = head.as_deref().and_then(|oid| self.current_tree(oid));
-        GateStart { head, tree }
+        let host = self.read_host_beside_private();
+        GateStart { head, tree, host }
     }
 
     /// Re-read the armed effect span's start tree once admission has staged
@@ -269,7 +328,9 @@ impl Engine {
     /// entries and assume-unchanged or skip-worktree flags the private index
     /// starts without; the end reads the private index, and the two would
     /// disagree on a tree no seat touched. The start head is kept: a private
-    /// `HEAD` that differs from it is the end check's moved head.
+    /// `HEAD` that differs from it is the end check's moved head. The host
+    /// reading the span was armed with is kept too, as the host's own start
+    /// reading, which an unboxed seat's moves are checked against.
     pub(super) fn restage_effect_tree(&mut self) {
         if self.private_git.is_none() {
             return;
@@ -278,8 +339,14 @@ impl Engine {
             return;
         };
         let tree = self.current_tree(&head);
+        let staged = self.read_private().is_some();
         if let Some(gate) = self.spans.effect.gate.as_mut() {
-            gate.tree = tree;
+            let armed = std::mem::replace(&mut gate.tree, tree);
+            let host = staged.then_some(HostReading {
+                head: Some(head),
+                tree: armed,
+            });
+            gate.host = gate.host.take().or(host);
         }
     }
 
@@ -339,9 +406,16 @@ impl Engine {
             Span::Step => std::mem::take(&mut self.spans.step),
         };
         let observation = match armed.gate {
-            Some(GateStart { head: start, tree }) => {
+            Some(GateStart {
+                head: start,
+                tree,
+                host,
+            }) => {
                 let end = self.current_head();
                 if let Some(reason) = self.gate_defect(start, &end, tree) {
+                    return Some(reason);
+                }
+                if let Some(reason) = self.host_defect(host) {
                     return Some(reason);
                 }
                 Some(Observed {
@@ -370,16 +444,16 @@ impl Engine {
         end: &Option<String>,
         tree: Option<tree::Snapshot>,
     ) -> Option<String> {
-        if start != *end {
-            Some(gate_moved_head::encode(&MovedHead {
-                head_at_start: start,
-                head_at_end: end.clone(),
-            }))
-        } else if let Some(oid) = end.as_deref() {
-            tree::defect(tree, self.current_tree(oid))
-        } else {
-            None
-        }
+        reading_defect(start, end, tree, |oid| self.current_tree(oid))
+    }
+
+    /// The host's moved `HEAD` or changed tree since `start`, the host
+    /// reading taken beside a private store: what an unboxed seat did to
+    /// the host `.git`, which the private store's reading cannot see.
+    fn host_defect(&self, start: Option<HostReading>) -> Option<String> {
+        let start = start?;
+        let end = self.heads.read(&self.repo);
+        reading_defect(start.head, &end, start.tree, |_| self.host_tree())
     }
 
     /// Append the `effect/indeterminate` event for a gate HEAD/tree defect

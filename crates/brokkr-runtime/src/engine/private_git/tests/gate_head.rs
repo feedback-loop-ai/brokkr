@@ -214,3 +214,104 @@ fn an_indeterminate_panel_names_its_refused_promotion_in_its_reason() {
         "uncertain_outcome_undeclared",
     );
 }
+
+/// A boxed writer staged the private store, and the sequence's gate step
+/// then ran unboxed, straight against the host `.git`: `host_command`, its
+/// driver's prelude, is run with the work step committing nothing.
+fn unboxed_gate_sequence(fx: &LinkedFixture, label: &str, host_command: &str) -> Engine {
+    let (mut eng, _) = fx.stage_engine(label, label, BranchPolicy::RequireBranch);
+    let succeeded = AttemptOutcome::Succeeded {
+        result: json!({"result": "complete", "notes": "done"}),
+    };
+    let work_cmd = driver_command(label, label, succeeded.clone());
+    let gate_cmd = with_driver_prelude(driver_command(label, label, succeeded), host_command);
+    let (steps, input) = two_step_seq_fixture(
+        &fx.root,
+        ("implement", SeatClass::Work, work_cmd),
+        ("review", SeatClass::Gate, gate_cmd),
+        label,
+    );
+    run_private_sequence(&mut eng, [label, label], &steps, &input);
+    eng
+}
+
+/// An unboxed gate step that commits on the host branch leaves the private
+/// `HEAD` where it was, and its span still finds the host's moved `HEAD`.
+#[test]
+fn an_unboxed_gate_that_moves_the_host_head_beside_a_private_store_is_refused() {
+    let fx = LinkedFixture::new();
+    let commit = format!(
+        "git -C '{}' -c user.name=Gate -c user.email=g@e -c commit.gpgsign=false \
+         commit --allow-empty -q -m 'unboxed gate commit'",
+        fx.wt_a.display()
+    );
+    let eng = unboxed_gate_sequence(&fx, "unboxed-head", &commit);
+
+    let host_head = git_ok(&fx.wt_a, &["rev-parse", "HEAD"]);
+    assert_ne!(host_head, fx.base_oid);
+    assert_eq!(
+        moved_heads(&eng),
+        MovedHead {
+            head_at_start: Some(fx.base_oid.clone()),
+            head_at_end: Some(host_head),
+        }
+    );
+    let events = eng.store.load(&eng.run_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == EffectSucceeded));
+}
+
+/// An unboxed gate step that unstages a tracked file changes only the host
+/// index, which the private index never sees, and its span still finds the
+/// host's changed tree.
+#[test]
+fn an_unboxed_gate_that_changes_the_host_tree_beside_a_private_store_is_refused() {
+    let fx = LinkedFixture::new();
+    let unstage = format!("git -C '{}' rm -q --cached base.txt", fx.wt_a.display());
+    let eng = unboxed_gate_sequence(&fx, "unboxed-tree", &unstage);
+
+    let reason = indeterminate_event(&eng).payload["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evidence: serde_json::Value = gate_moved_head::decode_tree(&reason)
+        .unwrap_or_else(|| panic!("expected GATE-CHANGED-TREE, got {reason}"))
+        .unwrap();
+    assert_eq!(evidence["paths"], json!(["base.txt"]));
+    let events = eng.store.load(&eng.run_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == EffectSucceeded));
+}
+
+/// A span armed before admission staged the private store keeps its host
+/// reading as the host's start, so an unboxed seat's commit on the host
+/// branch is the span's moved `HEAD` though the private `HEAD` never moved.
+#[test]
+fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
+    let fx = LinkedFixture::new();
+    let host = Host::new();
+    let _coord = Coordinated::at(host.home());
+    let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("host-moved.db"), "host-moved");
+    eng.begin_effect_span(true, true, false);
+    assert!(admit_fixture_work(&mut eng, ["e-moved", "a-moved", "work"]));
+    git_ok(
+        &fx.wt_a,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "unboxed",
+        ],
+    );
+
+    let moved = MovedHead {
+        head_at_start: Some(fx.base_oid.clone()),
+        head_at_end: Some(git_ok(&fx.wt_a, &["rev-parse", "HEAD"])),
+    };
+    assert_eq!(
+        eng.check_gate_span(crate::engine::heads::Span::Effect, "e-moved"),
+        Some(gate_moved_head::encode(&moved))
+    );
+    assert_eq!(eng.checked_head_of("e-moved"), None);
+}
