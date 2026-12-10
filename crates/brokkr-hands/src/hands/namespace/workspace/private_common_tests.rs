@@ -247,12 +247,16 @@ fn workspace_box_refuses_drifted_or_unheld_private_common_dir() {
 
     // 3. Replacing the staged store directory with another directory refuses as Drifted::Moved.
     let store_path = staged.store_path().to_path_buf();
-    std::fs::remove_dir_all(&store_path).unwrap();
+    let displaced = store_path.with_extension("displaced");
+    // Keep the original inode allocated while creating the replacement dir so
+    // ext4/tmpfs cannot recycle the same inode number for `store_path`.
+    std::fs::rename(&store_path, &displaced).unwrap();
     std::fs::create_dir(&store_path).unwrap();
     let err = fx.build_box(&reach).unwrap_err();
     let drifted = *err.into_inner().unwrap().downcast::<Drifted>().unwrap();
     assert_eq!(drifted, Drifted::Moved(store_path.clone()));
     let _ = std::fs::remove_dir_all(&store_path);
+    let _ = std::fs::remove_dir_all(&displaced);
 }
 
 #[test]
