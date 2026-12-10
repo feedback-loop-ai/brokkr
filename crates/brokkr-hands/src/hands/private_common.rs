@@ -1,5 +1,5 @@
 //! Private Git common directory for boxed seats in linked Git worktrees
-//! (decision 0054; decision 0138 ruling 7 and proposed decision 0148, closing #851).
+//! (decision 0054; decision 0138 ruling 7 and proposed decision 0150, closing #851).
 //!
 //! Shared across `brokkr-hands` (workspace boxes), `brokkr-runtime` (attempt
 //! staging and post-attempt promotion), and `brokkr-drivers` (`dsh_sandbox`)
