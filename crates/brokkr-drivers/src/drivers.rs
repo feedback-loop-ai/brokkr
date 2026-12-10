@@ -2,8 +2,8 @@
 //! dispatched statically through [`AdapterKind`] (decision 0071 rulings 2 and
 //! 10; decision 0133).
 //!
-//! All seven built-in harness kinds (`claude`, `lanetally`, `exec`, `codex`,
-//! `dsh`, `qoder`, `agy`) implement [`HarnessDriver`] under this module and
+//! The built-in harness kinds (`claude`, `lanetally`, `exec`, `codex`,
+//! `dsh`, `qoder`, `agy`, `pi`) implement [`HarnessDriver`] under this module and
 //! dispatch statically through [`Driver::of`] with zero wildcards (#347).
 
 use std::io::BufRead;
@@ -27,6 +27,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
 pub(crate) mod exec;
+pub(crate) mod pi;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
@@ -99,6 +100,10 @@ pub(crate) enum DriverError {
     MaskedAgy(String),
     #[error("{0}")]
     MaskedQoder(String),
+    #[error(transparent)]
+    PiLaunch(#[from] pi::LaunchError),
+    #[error("{0}")]
+    PiTurn(PreSessionRefusal),
 }
 
 impl From<ConcludeError> for DriverError {
@@ -265,6 +270,7 @@ pub(crate) enum Driver {
     Codex(codex::CodexDriver),
     Dsh(dsh::DshDriver),
     Qoder(qoder::QoderDriver),
+    Pi(pi::PiDriver),
     Agy(agy::AgyDriver),
 }
 
@@ -277,6 +283,7 @@ impl Driver {
             AdapterKind::Codex => Self::Codex(codex::CodexDriver),
             AdapterKind::Dsh => Self::Dsh(dsh::DshDriver),
             AdapterKind::Qoder => Self::Qoder(qoder::QoderDriver),
+            AdapterKind::Pi => Self::Pi(pi::PiDriver),
             AdapterKind::Agy => Self::Agy(agy::AgyDriver),
         }
     }
@@ -288,6 +295,7 @@ impl Driver {
             Self::Codex(driver) => driver.binary_override(),
             Self::Dsh(driver) => driver.binary_override(),
             Self::Qoder(driver) => driver.binary_override(),
+            Self::Pi(driver) => driver.binary_override(),
             Self::Agy(driver) => driver.binary_override(),
         }
     }
@@ -299,6 +307,7 @@ impl Driver {
             Self::Codex(driver) => driver.driver_name(),
             Self::Dsh(driver) => driver.driver_name(),
             Self::Qoder(driver) => driver.driver_name(),
+            Self::Pi(driver) => driver.driver_name(),
             Self::Agy(driver) => driver.driver_name(),
         }
     }
@@ -310,6 +319,7 @@ impl Driver {
             Self::Codex(driver) => driver.provider_name(),
             Self::Dsh(driver) => driver.provider_name(),
             Self::Qoder(driver) => driver.provider_name(),
+            Self::Pi(driver) => driver.provider_name(),
             Self::Agy(driver) => driver.provider_name(),
         }
     }
@@ -321,6 +331,7 @@ impl Driver {
             Self::Codex(driver) => driver.supports_resume(),
             Self::Dsh(driver) => driver.supports_resume(),
             Self::Qoder(driver) => driver.supports_resume(),
+            Self::Pi(driver) => driver.supports_resume(),
             Self::Agy(driver) => driver.supports_resume(),
         }
     }
@@ -332,6 +343,7 @@ impl Driver {
             Self::Codex(driver) => driver.advertises_probe(),
             Self::Dsh(driver) => driver.advertises_probe(),
             Self::Qoder(driver) => driver.advertises_probe(),
+            Self::Pi(driver) => driver.advertises_probe(),
             Self::Agy(driver) => driver.advertises_probe(),
         }
     }
@@ -343,6 +355,7 @@ impl Driver {
             Self::Codex(driver) => driver.default_sentinels(),
             Self::Dsh(driver) => driver.default_sentinels(),
             Self::Qoder(driver) => driver.default_sentinels(),
+            Self::Pi(driver) => driver.default_sentinels(),
             Self::Agy(driver) => driver.default_sentinels(),
         }
     }
@@ -354,6 +367,7 @@ impl Driver {
             Self::Codex(driver) => driver.classify_refusal(event),
             Self::Dsh(driver) => driver.classify_refusal(event),
             Self::Qoder(driver) => driver.classify_refusal(event),
+            Self::Pi(driver) => driver.classify_refusal(event),
             Self::Agy(driver) => driver.classify_refusal(event),
         }
     }
@@ -365,6 +379,7 @@ impl Driver {
             Self::Codex(driver) => driver.is_probe_answer(event),
             Self::Dsh(driver) => driver.is_probe_answer(event),
             Self::Qoder(driver) => driver.is_probe_answer(event),
+            Self::Pi(driver) => driver.is_probe_answer(event),
             Self::Agy(driver) => driver.is_probe_answer(event),
         }
     }
@@ -380,6 +395,7 @@ impl Driver {
             Self::Codex(driver) => invoke_driver(&driver, ctx, run),
             Self::Dsh(driver) => invoke_driver(&driver, ctx, run),
             Self::Qoder(driver) => invoke_driver(&driver, ctx, run),
+            Self::Pi(driver) => invoke_driver(&driver, ctx, run),
             Self::Agy(driver) => invoke_driver(&driver, ctx, run),
         }
     }

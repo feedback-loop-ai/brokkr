@@ -70,9 +70,10 @@ use dsh_overlay::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
 pub(crate) mod row;
+mod serving;
 pub(crate) mod spawn;
 pub(crate) mod start;
-mod stderr;
+pub(crate) mod stderr;
 pub(crate) mod step;
 pub(crate) mod stream_turn;
 use step::begins_work;
@@ -158,6 +159,7 @@ use refusal::{
 use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
 use row::{FoldInput, Ident, Row};
+pub(crate) use serving::serving_command;
 use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::serve_io;
@@ -2311,59 +2313,6 @@ fn compose_launch_parts(
     let (composed, web) = controls::compose_launch(provider, &authored, &fragment, &plan)
         .map_err(|refusal| refusal.at_launch(input))?;
     Ok((composed, web, Some(plan)))
-}
-
-/// The complete serving command one built-in driver spawns for a composed
-/// launch and the engine's serving choices (rebuild unit 13-fix-c, R4),
-/// built by the builders the drivers themselves call — [`claude_serving`],
-/// [`codex_cold`] and [`codex_rejoin`], [`dsh_command`] and
-/// the prompt it ends with — so the command [`check_final`] rebuilds is the
-/// command the driver spawns. `Err` is the fixed reason no command is
-/// served: a choice the harness's shape has no place for, or the token a
-/// rejoin is declined by.
-///
-/// The harness is its [`ServingShape`], so a harness no driver builds a
-/// command for has no value to ask with (operator ruling of 2026-09-30,
-/// unit 26c). A claude command is built from the whole composition, its
-/// managed part behind its extras as [`check_final`] reads it: the claude
-/// composition leaves that part empty, and one that did not would depart
-/// from the command the driver spawned.
-pub(crate) fn serving_command(
-    shape: ServingShape,
-    serving: &crate::native_controls::Serving<'_>,
-    composed: &crate::native_controls::Composed,
-    boxed_hands: Option<std::ops::Range<usize>>,
-) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
-    use crate::native_controls::RebuildRefusal;
-    let program = serving.program;
-    let dsh_only =
-        serving.overlay.is_some() || serving.stream.is_some() || serving.prompt.is_some();
-    match shape {
-        ServingShape::Claude | ServingShape::Codex if dsh_only => {
-            Err(RebuildRefusal::DshOnlyOnStdinHarness)
-        }
-        ServingShape::Claude => Ok(claude_serving(
-            program,
-            &[composed.extra.as_slice(), &composed.managed].concat(),
-            serving.session,
-        )),
-        ServingShape::Codex => {
-            crate::drivers::codex::rejoin::codex_serving_command(serving, composed, boxed_hands)
-        }
-        ServingShape::Dsh => {
-            let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
-                return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
-            };
-            if serving.session.is_some() && serving.stream.is_none() {
-                return Err(RebuildRefusal::DshRejoinWithoutStream);
-            }
-            let mut command = dsh_command(program, overlay, serving.stream, serving.session);
-            command.push(prompt.to_string());
-            Ok(command)
-        }
-        ServingShape::Qoder => Err(RebuildRefusal::UnmodelledQoder),
-        ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
-    }
 }
 
 /// A DSH session id in the grammar the pinned plugin mints

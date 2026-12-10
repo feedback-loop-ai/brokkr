@@ -248,6 +248,9 @@ pub enum RebuildRefusal {
     /// Agy has no modelled grammar to read back.
     #[error("an agy command, which no modelled grammar reads back")]
     UnmodelledAgy,
+    /// Pi composes its whole command in the driver.
+    #[error("a pi command, which no modelled grammar reads back")]
+    UnmodelledPi,
 }
 
 #[cfg(test)]

@@ -103,6 +103,7 @@ mod mutants_gate;
 mod openspec_retention;
 mod packaging;
 mod pg_store_e2e;
+mod pi_driver;
 mod portable_recipes;
 mod private_hosts;
 mod provenance;

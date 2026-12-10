@@ -21,7 +21,7 @@ pub(super) use codex_thread::{
 /// refusal quotes comes off the harness's stream and may be arbitrarily
 /// long and newline-bearing. Control characters go too, so a terminal
 /// escape never lands in a durable record.
-pub(super) fn bounded_wire_line(text: &str, limit: usize) -> String {
+pub(crate) fn bounded_wire_line(text: &str, limit: usize) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()

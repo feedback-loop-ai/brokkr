@@ -14,6 +14,7 @@ pub enum ServingShape {
     Dsh,
     Qoder,
     Agy,
+    Pi,
 }
 
 impl ServingShape {
