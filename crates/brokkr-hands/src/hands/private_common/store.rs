@@ -129,6 +129,9 @@ pub struct SeatGitStore {
     pub(super) run_id: Option<String>,
     pub(super) anchor_baselines: BTreeMap<String, String>,
     pub(super) refresh_index: bool,
+    /// Whether a resync cleared the store and has not staged it again: it
+    /// then holds nothing a seat wrote, only part of the host's new state.
+    pub(super) cleared: bool,
 }
 
 impl SeatGitStore {
@@ -185,9 +188,10 @@ impl SeatGitStore {
     }
 
     /// True when the private store's `HEAD` differs from the baseline recorded
-    /// before the seat ran.
+    /// before the seat ran. A store a failed resync left cleared holds no
+    /// seat's work, so its branch never reads as moved.
     pub fn branch_moved(&self) -> bool {
-        self.read_head().as_deref() != self.baseline()
+        !self.cleared && self.read_head().as_deref() != self.baseline()
     }
 
     /// Safely read the private worktree's `index` bytes without invoking `git`
@@ -212,7 +216,9 @@ impl SeatGitStore {
     /// Refresh staged refs, worktree admin copy, and baselines in-place inside
     /// the SAME `(dev, ino)` private store after an engine-side host commit
     /// such as `verify`'s `snapshot: true` (decision 0139). Preserves the
-    /// directory identities sealed at admission.
+    /// directory identities sealed at admission. A resync that fails once it
+    /// has begun clearing the store leaves it [`Self::branch_moved`] false:
+    /// no seat ran in it, so it holds no commits to recover.
     pub fn resync_from_host(&mut self, scope: &GitScope) -> Result<(), StoreError> {
         let common = scope.common_dir.to_string_lossy().into_owned();
         let policy = if self.is_detached() {
@@ -233,6 +239,7 @@ impl SeatGitStore {
                 reason,
             },
         )?;
+        self.cleared = true;
         clear_dir_at(dir_fd.as_fd()).map_err(staging_failed)?;
         drop(dir_fd);
         stage_files(
@@ -246,6 +253,7 @@ impl SeatGitStore {
         )?;
         self.owned_head = owned_head;
         self.anchor_baselines = anchor_baselines;
+        self.cleared = false;
         Ok(())
     }
 
@@ -536,6 +544,7 @@ fn stage_seat_store_dyn(
         run_id: options.run_id.map(str::to_string),
         anchor_baselines,
         refresh_index: options.isolate_worktree,
+        cleared: false,
     })
 }
 

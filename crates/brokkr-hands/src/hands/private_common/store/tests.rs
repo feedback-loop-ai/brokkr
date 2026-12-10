@@ -215,3 +215,29 @@ fn a_resync_refuses_a_replaced_store_and_a_symlink_in_the_shared_info() {
     );
     fs::remove_dir(&store).unwrap();
 }
+
+/// A resync after a host commit that cleared the store and then failed to
+/// stage it again left nothing a seat wrote: its store reads no moved
+/// branch, so settlement reports no unpromoted commits. A later resync that
+/// stages it reads a seat's commit as moved again.
+#[test]
+fn a_resync_that_fails_after_clearing_reads_no_moved_branch() {
+    let pair = LinkedPair::new();
+    let mut staged = pair.stage(Some("run-c"));
+    git_ok(&pair.wt_a, &["commit", "-q", "--allow-empty", "-m", "host"]);
+    let evil = pair.scope.common_dir.join("info/evil");
+    fs::create_dir_all(evil.parent().unwrap()).unwrap();
+    symlink("/etc/passwd", &evil).unwrap();
+
+    assert_eq!(
+        staged.resync_from_host(&pair.scope).unwrap_err(),
+        StoreError::SymlinkInSource { path: evil.clone() }
+    );
+    assert!(!staged.branch_moved());
+
+    fs::remove_file(&evil).unwrap();
+    staged.resync_from_host(&pair.scope).unwrap();
+    let wt_store = staged.store_path().join("worktrees/wt-a");
+    commit_in_private_wt(&pair.wt_a, &wt_store, "seat.txt", "seat");
+    assert!(staged.branch_moved());
+}
