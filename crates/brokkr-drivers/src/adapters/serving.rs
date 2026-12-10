@@ -26,7 +26,8 @@ pub(crate) fn serving_command(
 ) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
     use crate::native_controls::RebuildRefusal;
     let program = serving.program;
-    let dsh_only = serving.overlay.is_some() || serving.stream.is_some() || serving.prompt.is_some();
+    let dsh_only =
+        serving.overlay.is_some() || serving.stream.is_some() || serving.prompt.is_some();
     match shape {
         ServingShape::Claude | ServingShape::Codex if dsh_only => {
             Err(RebuildRefusal::DshOnlyOnStdinHarness)
