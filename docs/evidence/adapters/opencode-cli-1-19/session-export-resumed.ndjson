@@ -1,0 +1,567 @@
+{
+  "info": {
+    "id": "ses_d9fec988dffegkFyftU7NRmQvj",
+    "slug": "quick-cactus",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/l2-ws",
+    "path": "",
+    "title": "l2",
+    "agent": "build",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0.00110151,
+    "tokens": {
+      "input": 6409,
+      "output": 22,
+      "reasoning": 58,
+      "cache": {
+        "read": 30720,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796908214131,
+      "updated": 1796908462640
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796908214166
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_260136796001qZkOQrA3W3TFx3",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"The code word is PELICAN. Remember it. Reply with exactly OK.\"",
+          "id": "prt_26013679b001CG3s2WMoIoh4Eh",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260136796001qZkOQrA3W3TFx3"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_260136796001qZkOQrA3W3TFx3",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/l2-ws",
+          "root": "/var/tmp/probe-opencode/work/l2-ws"
+        },
+        "cost": 0.000862242,
+        "tokens": {
+          "total": 7373,
+          "input": 5707,
+          "output": 2,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 1664
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796908215005,
+          "completed": 1796908216272
+        },
+        "finish": "stop",
+        "id": "msg_260136add001sNI2QKZe58xBK3",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-start",
+          "id": "prt_260136f2c001FobfqUSl6FDZ96",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260136add001sNI2QKZe58xBK3"
+        },
+        {
+          "type": "text",
+          "text": "OK",
+          "time": {
+            "start": 1796908216239,
+            "end": 1796908216242
+          },
+          "id": "prt_260136faf001Zy3Orgv4C63EoX",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260136add001sNI2QKZe58xBK3"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7373,
+            "input": 5707,
+            "output": 2,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 1664
+            }
+          },
+          "cost": 0.000862242,
+          "id": "prt_260136fc2001Xna0B2PRjjyo23",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260136add001sNI2QKZe58xBK3"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796908225401
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_260139379001wPRCulxmyY5I0g",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"What is the code word? Reply with only the word.\"",
+          "id": "prt_26013937c001LF4Aw0UwLXGbS3",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260139379001wPRCulxmyY5I0g"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_260139379001wPRCulxmyY5I0g",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/l2-ws",
+          "root": "/var/tmp/probe-opencode/work/l2-ws"
+        },
+        "cost": 0.000070854,
+        "tokens": {
+          "total": 7416,
+          "input": 221,
+          "output": 5,
+          "reasoning": 22,
+          "cache": {
+            "write": 0,
+            "read": 7168
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796908226275,
+          "completed": 1796908227610
+        },
+        "finish": "stop",
+        "id": "msg_2601396e2001ja8KL57Y8LTmp0",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-start",
+          "id": "prt_260139a7f001VxofPqLjJuAjSe",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_2601396e2001ja8KL57Y8LTmp0"
+        },
+        {
+          "type": "reasoning",
+          "text": "The user asked what the code word is. I said PELICAN. Reply with only the word.",
+          "time": {
+            "start": 1796908227399,
+            "end": 1796908227566
+          },
+          "id": "prt_260139b47001v7uddKtAxeXwzd",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_2601396e2001ja8KL57Y8LTmp0"
+        },
+        {
+          "type": "text",
+          "text": "PELICAN",
+          "time": {
+            "start": 1796908227568,
+            "end": 1796908227572
+          },
+          "id": "prt_260139bf0001yA20fb7DSNZ2Uj",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_2601396e2001ja8KL57Y8LTmp0"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7416,
+            "input": 221,
+            "output": 5,
+            "reasoning": 22,
+            "cache": {
+              "write": 0,
+              "read": 7168
+            }
+          },
+          "cost": 0.000070854,
+          "id": "prt_260139c04001tkSzVFBpYJ0lZj",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_2601396e2001ja8KL57Y8LTmp0"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796908229872
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_26013a4f0001iKGASBUXaZr1Au",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Repeat the code word once more. Reply with only the word.\"",
+          "id": "prt_26013a4fc001AunRsFUMNDCX9y",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_26013a4f0001iKGASBUXaZr1Au"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_26013a4f0001iKGASBUXaZr1Au",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/l2-ws",
+          "root": "/var/tmp/probe-opencode/work/l2-ws"
+        },
+        "cost": 0.000045588,
+        "tokens": {
+          "total": 7439,
+          "input": 138,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 7296
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796908230726,
+          "completed": 1796908232213
+        },
+        "finish": "stop",
+        "id": "msg_26013a846001INMWmKCOKT2pzj",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-start",
+          "id": "prt_26013ace1001shaPv6jUW7rxi9",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_26013a846001INMWmKCOKT2pzj"
+        },
+        {
+          "type": "text",
+          "text": "PELICAN",
+          "time": {
+            "start": 1796908232173,
+            "end": 1796908232177
+          },
+          "id": "prt_26013aded001vpOUhwbl2bq7Hc",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_26013a846001INMWmKCOKT2pzj"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7439,
+            "input": 138,
+            "output": 5,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 7296
+            }
+          },
+          "cost": 0.000045588,
+          "id": "prt_26013adff001WxNDr5GNwCnx8o",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_26013a846001INMWmKCOKT2pzj"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796908385557
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_260160515001yeHdpOjFnQVrHb",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Repeat the code word once more. Reply with only the word.\"",
+          "id": "prt_260160522001D2Z5FOlRUIaoRp",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260160515001yeHdpOjFnQVrHb"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_260160515001yeHdpOjFnQVrHb",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/l2-ws",
+          "root": "/var/tmp/probe-opencode/work/l2-ws"
+        },
+        "cost": 0.000049038,
+        "tokens": {
+          "total": 7462,
+          "input": 161,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 7296
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796908386353,
+          "completed": 1796908387619
+        },
+        "finish": "stop",
+        "id": "msg_260160831001wRl1mf8OD7vRAN",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-start",
+          "id": "prt_260160bd5001jvOmA6vMY9VP5e",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260160831001wRl1mf8OD7vRAN"
+        },
+        {
+          "type": "text",
+          "text": "PELICAN",
+          "time": {
+            "start": 1796908387579,
+            "end": 1796908387591
+          },
+          "id": "prt_260160cfa001oFuJmG45fBirx8",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260160831001wRl1mf8OD7vRAN"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7462,
+            "input": 161,
+            "output": 5,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 7296
+            }
+          },
+          "cost": 0.000049038,
+          "id": "prt_260160d15001r7GQDv6T5jxhKT",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260160831001wRl1mf8OD7vRAN"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796908460450
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_2601729a2001c1jQDjT8SGhDIR",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Say the code word backwards. Reply with only that.\"",
+          "id": "prt_2601729a5001zjIb6zCzp1kGZF",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_2601729a2001c1jQDjT8SGhDIR"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_2601729a2001c1jQDjT8SGhDIR",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/l2-ws",
+          "root": "/var/tmp/probe-opencode/work/l2-ws"
+        },
+        "cost": 0.000073788,
+        "tokens": {
+          "total": 7519,
+          "input": 182,
+          "output": 5,
+          "reasoning": 36,
+          "cache": {
+            "write": 0,
+            "read": 7296
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796908461312,
+          "completed": 1796908462635
+        },
+        "finish": "stop",
+        "id": "msg_260172d00001Or2iS42R1bm1AG",
+        "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj"
+      },
+      "parts": [
+        {
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-start",
+          "id": "prt_2601730bd001DjWLU5JUfMBBWO",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260172d00001Or2iS42R1bm1AG"
+        },
+        {
+          "type": "reasoning",
+          "text": "PELICAN backwards: NACILEP. Let me check: P E L I C A N -> N A C I L E P. Yes, NACILEP.",
+          "time": {
+            "start": 1796908462415,
+            "end": 1796908462588
+          },
+          "id": "prt_26017314f001YddJ5p5JpHfjmt",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260172d00001Or2iS42R1bm1AG"
+        },
+        {
+          "type": "text",
+          "text": "NACILEP",
+          "time": {
+            "start": 1796908462590,
+            "end": 1796908462606
+          },
+          "id": "prt_2601731fe001WsDzsxKbgwJY1c",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260172d00001Or2iS42R1bm1AG"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7519,
+            "input": 182,
+            "output": 5,
+            "reasoning": 36,
+            "cache": {
+              "write": 0,
+              "read": 7296
+            }
+          },
+          "cost": 0.000073788,
+          "id": "prt_26017321d001dNUyoo1erdY6xj",
+          "sessionID": "ses_d9fec988dffegkFyftU7NRmQvj",
+          "messageID": "msg_260172d00001Or2iS42R1bm1AG"
+        }
+      ]
+    }
+  ]
+}

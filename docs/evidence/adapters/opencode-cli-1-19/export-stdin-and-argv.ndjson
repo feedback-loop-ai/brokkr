@@ -1,0 +1,151 @@
+{
+  "info": {
+    "id": "ses_d9ffbd5acffeFAllmwTUZYj9lT",
+    "slug": "crisp-panda",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/stdin2",
+    "path": "var/tmp/probe-opencode/work/stdin2",
+    "title": "HERON code word reply",
+    "agent": "build",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0.000861192,
+    "tokens": {
+      "input": 5696,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 1664,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796907215443,
+      "updated": 1796907217032
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796907215464
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_260042a68001zO3g1olYstwZRT",
+        "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Reply with exactly the code word given below, nothing else.\"\nThe code word is HERON.",
+          "id": "prt_260042a6d0015MtXsKMPCmRqlM",
+          "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT",
+          "messageID": "msg_260042a68001zO3g1olYstwZRT"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_260042a68001zO3g1olYstwZRT",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/stdin2",
+          "root": "/"
+        },
+        "cost": 0.000861192,
+        "tokens": {
+          "total": 7363,
+          "input": 5696,
+          "output": 3,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 1664
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796907215971,
+          "completed": 1796907217016
+        },
+        "finish": "stop",
+        "id": "msg_260042c63001gKxxWsippTrJNg",
+        "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT"
+      },
+      "parts": [
+        {
+          "type": "step-start",
+          "id": "prt_260042fa3001BG4yNGTFQdkUhn",
+          "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT",
+          "messageID": "msg_260042c63001gKxxWsippTrJNg"
+        },
+        {
+          "type": "text",
+          "text": "HERON",
+          "time": {
+            "start": 1796907216998,
+            "end": 1796907217009
+          },
+          "id": "prt_2600430660016o6u0PiQAJdusO",
+          "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT",
+          "messageID": "msg_260042c63001gKxxWsippTrJNg"
+        },
+        {
+          "reason": "stop",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7363,
+            "input": 5696,
+            "output": 3,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 1664
+            }
+          },
+          "cost": 0.000861192,
+          "id": "prt_260043074001fXAZwFEDsnzTOb",
+          "sessionID": "ses_d9ffbd5acffeFAllmwTUZYj9lT",
+          "messageID": "msg_260042c63001gKxxWsippTrJNg"
+        }
+      ]
+    }
+  ]
+}
