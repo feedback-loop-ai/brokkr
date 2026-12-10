@@ -34,6 +34,15 @@ impl Replay<'_> {
         (pin, effort): (&str, &str),
         bindings: &[secret::BoundSecret],
     ) -> (Result<Invocation, DriverError>, Vec<Value>) {
+        self.drive_with_tools((pin, effort), bindings, None)
+    }
+
+    fn drive_with_tools(
+        &self,
+        (pin, effort): (&str, &str),
+        bindings: &[secret::BoundSecret],
+        expected_tools: Option<&[&str]>,
+    ) -> (Result<Invocation, DriverError>, Vec<Value>) {
         let dir = tempfile::tempdir().unwrap();
         let launch = executable(
             dir.path(),
@@ -51,7 +60,8 @@ impl Replay<'_> {
         )
         .unwrap();
         let mut rows = Vec::new();
-        let mut fold = fold::Fold::new(pin, effort, None);
+        let shape = expected_tools.map_or(fold::Shape::Unchecked, fold::Shape::boxed);
+        let mut fold = fold::Fold::new(pin, effort, shape);
         let turn = streamed_lines(
             child,
             &mut fold,
@@ -366,7 +376,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
         let gate = agent_dir.join(GATE_FILE);
         assert_eq!(std::fs::read_to_string(&gate).unwrap(), GATE);
         assert_eq!(agent_dir.read_dir().unwrap().count(), 1);
-        let session::Start::Cold { id, .. } = &plan.start else {
+        let session::Start::Cold { id, .. } = &kept_turn(&plan).start else {
             panic!("expected a cold plan");
         };
         assert_argv(&plan, ["--session-id", id], [effort, grants]);
@@ -407,12 +417,12 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
     ));
     let pin = seat(&[MODEL_FLAG, FLASH]);
     let invalid_path = std::ffi::OsStr::from_bytes(b"\xff");
-    let store = tempfile::tempdir().unwrap();
-    let start = session::Start::cold(store.path(), "id".into()).unwrap();
     assert!(matches!(
-        Controls::read(&pin)
-            .unwrap()
-            .command("unused", Path::new(invalid_path), &start),
+        Controls::read(&pin).unwrap().command(
+            "unused",
+            Path::new(invalid_path),
+            &TurnPlan::Boxed(&[])
+        ),
         Err(LaunchError::Unnamed)
     ));
     let input = json!({});
@@ -481,7 +491,7 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
             unread,
             captured: CapturedStderr::for_test(end),
         };
-        let mut fold = fold::Fold::new(FLASH, "high", None);
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked);
         for line in READY.lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
@@ -504,10 +514,10 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
 }
 
 #[test]
-fn sealed_hands_or_extra_native_flags_cannot_reach_pi() {
+fn unadmitted_hands_or_extra_native_flags_cannot_reach_pi() {
     use crate::adapter_data::ServingShape;
     use crate::native_controls::{
-        RebuildRefusal, SealedAssessment, SealedBoundary, SealedServing, Serving, SERVING_INPUTS,
+        RebuildRefusal, SealedAssessment, SealedServers, SealedServing, Serving, SERVING_INPUTS,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -520,15 +530,20 @@ fn sealed_hands_or_extra_native_flags_cannot_reach_pi() {
     let ctx = launch_ctx("unused", &seat, "", &input);
     assert!(PiDriver.plan_launch(&ctx, false).is_ok());
 
-    sealed.dialect.stands = Some(SealedBoundary::Namespace);
-    sealed.spec = Some(crate::hands::HandsSpec::default());
-    sealed.isolation.servers = SealedServers::Hands;
-    input[SERVING_INPUTS] = sealed.value();
-    let ctx = launch_ctx("unused", &seat, "", &input);
-    assert!(matches!(
-        PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::Mcp(McpRefusal::NotSealed { provider: "pi" }))
-    ));
+    let mut unmeasured = boxed_serving();
+    unmeasured.isolation.cold = SealedAssessment::Unmeasured;
+    let mut missing_spec = boxed_serving();
+    missing_spec.spec = None;
+    missing_spec.isolation.servers = SealedServers::Empty;
+    let mut unsealed = input.clone();
+    unsealed.as_object_mut().unwrap().remove(SERVING_INPUTS);
+    unsealed["hands"] = json!("boxed");
+    for boxed in [unmeasured, missing_spec] {
+        let mut input = input.clone();
+        input[SERVING_INPUTS] = boxed.value();
+        assert_boxing_refused(&seat, &input);
+    }
+    assert_boxing_refused(&seat, &unsealed);
 
     let mut input = json!({"native_controls": null});
     let ctx = launch_ctx("unused", &seat, "", &input);
@@ -556,6 +571,14 @@ fn sealed_hands_or_extra_native_flags_cannot_reach_pi() {
     );
 }
 
+fn assert_boxing_refused(seat: &SeatArgv, input: &Value) {
+    let ctx = launch_ctx("unused", seat, "", input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::Mcp(McpRefusal::NotSealed { provider: "pi" }))
+    ));
+}
+
 #[test]
 fn allow_gate_checks_all_literal_command_prefixes() {
     let dir = tempfile::tempdir().unwrap();
@@ -579,6 +602,13 @@ fn allow_gate_checks_all_literal_command_prefixes() {
     }
 }
 
+fn kept_turn(plan: &PiPlan) -> &KeptTurn {
+    let TurnPlan::Kept(kept) = &plan.turn else {
+        panic!("expected an unboxed turn");
+    };
+    kept
+}
+
 fn assert_argv(plan: &PiPlan, session: [&str; 2], [effort, grants]: [&str; 2]) {
     let dir = plan._engine_dir.path();
     assert_eq!(
@@ -588,7 +618,7 @@ fn assert_argv(plan: &PiPlan, session: [&str; 2], [effort, grants]: [&str; 2]) {
             "--mode",
             "json",
             "--session-dir",
-            plan.start.home().to_str().unwrap(),
+            kept_turn(plan).start.home().to_str().unwrap(),
             session[0],
             session[1],
             "--agent-dir",
@@ -1145,8 +1175,8 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
     let ctx = fake.context(argv, None);
     let probe = plan_with(&ctx, true, || RESUME_ID.into()).unwrap();
-    assert!(!probe.retained.transcript);
-    assert_eq!(probe.retained.version, None);
+    assert!(!kept_turn(&probe).retained.transcript);
+    assert_eq!(kept_turn(&probe).retained.version, None);
 
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
@@ -1162,8 +1192,8 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
             || RESUME_ID.into(),
         )
         .unwrap();
-        assert!(unqualified.retained.transcript);
-        assert_eq!(unqualified.retained.version, None);
+        assert!(kept_turn(&unqualified).retained.transcript);
+        assert_eq!(kept_turn(&unqualified).retained.version, None);
     }
     let mut input = fake.input.clone();
     input["resume_context"]["assessment"][PI_REJOIN_SHAPE]["identity"]["applies_to"] =
@@ -1177,7 +1207,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         || RESUME_ID.into(),
     )
     .unwrap();
-    assert_eq!(wrong_version.retained.version, None);
+    assert_eq!(kept_turn(&wrong_version).retained.version, None);
 
     input["resume_context"]["declared_root_session_kind"] = json!(5);
     assert!(matches!(
@@ -1201,4 +1231,170 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         ),
         Err(DriverError::PiLaunch(LaunchError::Declaration))
     ));
+}
+
+fn boxed_serving() -> crate::native_controls::SealedServing {
+    use crate::native_controls::{SealedAssessment, SealedBoundary, SealedServers, SealedServing};
+
+    let mut sealed = SealedServing {
+        spec: Some(crate::hands::HandsSpec::default()),
+        ..SealedServing::default()
+    };
+    sealed.dialect.stands = Some(SealedBoundary::Namespace);
+    sealed.isolation.servers = SealedServers::Hands;
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed
+}
+
+#[test]
+fn boxed_argv_and_direct_hands_document_are_engine_owned() {
+    use crate::native_controls::{ARTIFACT_ROOT, SERVING_INPUTS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = dir.path().join("artifacts");
+    let workdir = dir.path().to_str().unwrap();
+    let sealed = boxed_serving();
+    let input = json!({
+        "scratch_dir": dir.path(),
+        (ARTIFACT_ROOT): artifacts,
+        (SERVING_INPUTS): sealed.value(),
+    });
+    let args = strings(&[MODEL_FLAG, FLASH, THINKING_FLAG, "low"]);
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
+    let ctx = launch_ctx("pi", &seat, workdir, &input);
+    let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+    let agent_dir = plan._engine_dir.path();
+    assert_eq!(
+        plan.command,
+        [
+            "pi",
+            "-p",
+            "--mode",
+            "json",
+            "--no-session",
+            "--agent-dir",
+            agent_dir.to_str().unwrap(),
+            "--no-approve",
+            "--no-extensions",
+            "-e",
+            "builtin:mcp",
+            "--no-builtin-tools",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--offline",
+            "--model",
+            FLASH,
+            "--thinking",
+            "low",
+        ]
+    );
+    let document: Value =
+        serde_json::from_slice(&std::fs::read(agent_dir.join("mcp.json")).unwrap()).unwrap();
+    let args = crate::hands::serve_args_encoded_with(
+        dir.path(),
+        &artifacts,
+        &crate::hands::Sealed::default(),
+        sealed.spec.as_ref().unwrap(),
+        crate::hands::ServeOptions::default(),
+    );
+    assert_eq!(
+        document,
+        json!({"mcpServers": {"brokkr": {
+            "command": std::env::current_exe().unwrap(), "args": args, "exposure": "direct"
+        }}})
+    );
+    assert_eq!(agent_dir.read_dir().unwrap().count(), 1);
+}
+
+const SENTINEL_WORKSPACE: &str = "mcp__engine_hands__workspace_exec";
+const SENTINEL_PING: &str = "mcp__engine_hands__engine_ping";
+
+fn assert_boxed_calls(rows: &[Value], errors: &[bool]) {
+    assert_eq!(rows.len(), 2 * errors.len());
+    for (pair, error) in rows.as_chunks::<2>().0.iter().zip(errors) {
+        assert_eq!(pair[0]["step"], "item-started");
+        assert_eq!(pair[1]["step"], "item-completed");
+        assert_eq!(pair[0]["tool"], SENTINEL_WORKSPACE);
+        assert_eq!(pair[1]["tool"], SENTINEL_WORKSPACE);
+        assert_eq!(pair[0]["tool_use_id"], pair[1]["tool_use_id"]);
+        assert_eq!(pair[1]["is_error"], *error);
+    }
+}
+
+#[test]
+fn recorded_boxed_turns_fold_the_declared_mcp_calls() {
+    // The lab server offers a ping beside its workspace tool. Production
+    // uses the same exact-list check with the engine server's single tool.
+    let tools: &[_] = &[SENTINEL_PING, SENTINEL_WORKSPACE];
+    for (replay, model, effort, text, count) in [
+        (
+            replay!("iso-20-l3-engine-mcp-proxy"),
+            FLASH,
+            "off",
+            "1000",
+            1,
+        ),
+        (
+            replay!("l3-dashscope-qwen4max"),
+            "qwen-token-plan/qwen4-max",
+            "low",
+            "3",
+            2,
+        ),
+        (
+            replay!("l3-dashscope-glm54"),
+            "qwen-token-plan/glm-5.4",
+            "low",
+            "3",
+            1,
+        ),
+    ] {
+        let (invocation, rows) = replay.drive_with_tools((model, effort), &[], Some(tools));
+        assert_eq!(answer(&invocation.unwrap()), text);
+        assert_boxed_calls(&rows, &vec![false; count]);
+    }
+}
+
+#[test]
+fn boxed_turns_refuse_missing_or_extra_declared_tools_before_work() {
+    let replay = replay!("l3-server-fails-to-start");
+    let native = replay.stdout.replace(
+        r#""role":"system","content":"#,
+        r#""role":"system","toolsAdded":[{"name":"mcp__brokkr__workspace"},{"name":"bash"}],"content":"#,
+    );
+    assert_ne!(native, replay.stdout);
+    let no_system = replay
+        .stdout
+        .lines()
+        .filter(|line| !line.contains(r#""role":"system""#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (stdout, declared) in [
+        (replay.stdout, ""),
+        (native.as_str(), "mcp__brokkr__workspace, bash"),
+        (no_system.as_str(), ""),
+    ] {
+        let (invocation, rows) = Replay { stdout, ..replay }.drive_with_tools(
+            (FLASH, "off"),
+            &[],
+            Some(&["mcp__brokkr__workspace"]),
+        );
+        assert_eq!(
+            words(&invocation.unwrap()),
+            format!("hands_unconfirmed: pi declared tools [{declared}], expected [mcp__brokkr__workspace]")
+        );
+        assert!(rows.is_empty());
+    }
+}
+
+#[test]
+fn a_boxed_server_that_dies_mid_call_reports_the_error_and_keeps_the_answer() {
+    let (invocation, rows) = replay!("l3-server-dies-mid-call").drive_with_tools(
+        (FLASH, "off"),
+        &[],
+        Some(&["mcp__engine_hands__enginedie_ping", SENTINEL_WORKSPACE]),
+    );
+    assert_eq!(answer(&invocation.unwrap()), "MCP connection closed");
+    assert_boxed_calls(&rows, &[true]);
 }

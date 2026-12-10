@@ -871,7 +871,7 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
     assert_eq!(pi.models.len(), 4);
     assert_eq!(pi.judges, Vec::<String>::new());
-    assert_eq!(pi.hands, None);
+    assert_eq!(pi.hands, Some(Vec::new()));
 
     provisional_office_refusals(&workspace, "pi-deepseek-flash", "pi");
 
@@ -900,19 +900,31 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn pi_admits_cold_isolation_and_refuses_a_boxed_seat() {
+fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
     let office = workspace.path("agents/researcher.json");
     let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
     body["hands"] = json!("workspace");
     std::fs::write(office, body.to_string()).unwrap();
-    let Err(refused @ CompileError::Invalid(_)) = si2(&workspace) else {
-        panic!("expected a boxed pi seat to be refused");
+    let boxed = si2(&workspace).unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
+    else {
+        panic!("a single seat");
     };
-    assert!(refused
-        .to_string()
-        .contains("provider declares hands unsupported"));
+    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "pi",
+            "--",
+            "--model",
+            "deepseek/deepseek-flash",
+            "--thinking",
+            "high"
+        ]
+    );
 }
 
 #[test]

@@ -11,17 +11,22 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 - **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
   `brokkr driver pi` and the example adapter serve four pinned models
-  in listed unboxed work offices. The driver always loads the Bash
-  allow-gate, checks the served model and thinking level, and refuses
+  in listed work offices. For unboxed seats the driver loads the Bash
+  allow-gate. It checks the served model and thinking level, and refuses
   provider errors even when pi exits zero. It records provider tokens
   and leaves cost unreported.
 
 - **Retained transcripts and confirmed rejoin for pi** ([#1650](https://github.com/feedback-loop-ai/brokkr/issues/1650)).
-  `brokkr inspect` reads a pi seat's retained turns, tool results and
+  `brokkr inspect` reads an unboxed pi seat's retained turns, tool results and
   recorded aborts. An eligible unboxed work seat on pi 1.9.0 rejoins by its
   exact file path when pi confirms the original ID, creation timestamp
-  and working directory. Every visit passes the engine's session directory
+  and working directory. Each unboxed visit passes the engine's session directory
   and reapplies the isolation flags.
+
+- **Boxed hands for pi** ([#1651](https://github.com/feedback-loop-ai/brokkr/issues/1651)).
+  A listed office at a boxing site uses the engine's workspace tool.
+  The driver disables pi's built-in tools and refuses the turn unless
+  pi declares exactly the engine workspace tool. Boxed turns use `--no-session`.
 
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).

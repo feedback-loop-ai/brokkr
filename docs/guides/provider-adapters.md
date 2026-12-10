@@ -666,8 +666,8 @@ Level 1 adds an adapter and `brokkr driver pi`. Copy the
 [example adapter](../examples/adapters/pi.json) into your world's
 adapters directory. `brokkr init` leaves it to the operator to install.
 List the review or implement office under `provisional_offices` in
-`realms.json`. All four models are provisional. A gate or a site that
-requires boxed hands refuses the seat.
+`realms.json`. All four models are provisional, and gates refuse them.
+The site's hands determine which launch a listed office uses.
 
 | Alias | Pinned model |
 | --- | --- |
@@ -680,14 +680,14 @@ Supply `DEEPSEEK_API_KEY` for DeepSeek or pass the operator's DashScope
 key as `QWEN_TOKEN_PLAN_TEAM_API_KEY` for Qwen's built-in token-plan
 provider on its default host. `BROKKR_PI_BIN` selects the binary, which
 defaults to `pi`. The driver supplies the prompt on stdin and creates
-a private agent directory for the launch. The fixed cold flags disable
-project approval, ambient extensions, MCP, skills, prompt templates and
-themes. pi still reads its usual agent context files from the working
+a private agent directory for the launch. Both shapes use `--no-approve`,
+`--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-themes`,
+and `--offline`. pi still reads its usual agent context files from the working
 directory up to the filesystem root. These include AGENTS.md and
 CLAUDE.md.
 
-The engine loads its Bash allow-gate on every launch. Every command
-segment must start with a granted prefix, such as `cargo` or
+The unboxed launch uses `--no-mcp` and loads the engine's Bash allow-gate.
+Every command segment must start with a granted prefix, such as `cargo` or
 `gh pr view`. An empty grant list blocks every Bash call. The gate
 accepts literal prefixes and refuses shell substitutions, continuations,
 grouping, redirections, leading assignments, paths as command names
@@ -707,7 +707,9 @@ Token counts are summed across assistant messages. Cost is shown as
 “not reported” because pi computes its dollar figure from its local
 catalogue and the token-plan prices there are zero.
 
-Level 2 keeps pi's JSONL session under the run's engine-owned scratch
+#### An unboxed pi seat’s retained session
+
+Level 2 keeps an unboxed seat’s's JSONL session under the run's engine-owned scratch
 directory. The driver always passes an explicit `--session-dir` so project
 settings cannot redirect the store. A cold visit creates an ID and passes it
 with `--session-id`. The ID becomes a root only after pi names it on stdout
@@ -728,6 +730,35 @@ The journal keeps the transcript's location. Select the seat in
 any aborted messages that pi wrote to the file. The
 [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md) covers these session
 behaviors and MCP isolation on Linux.
+
+#### A boxed pi seat
+
+At level 3 (decision 0152), boxed pi always starts with `--no-session`
+and refuses offers to rejoin. The private agent directory contains an
+MCP configuration file named mcp.json with one server. It runs the engine's `brokkr hands serve`
+with the site's sealed box configuration. The launch uses
+`-e builtin:mcp --no-builtin-tools`. Its server uses `"exposure": "direct"`
+so that pi offers `mcp__brokkr__workspace`, the tool named by the
+engine's standard hands paragraph. With built-ins disabled there is
+no Bash tool, so the launch carries neither `--tools` nor the allow-gate.
+The adapter declares an empty native capability inventory, including
+no native web tools.
+
+The driver requires a system message whose `toolsAdded` lists exactly
+`mcp__brokkr__workspace` before it accepts an assistant message or a tool
+checkpoint. A missing declaration or an extra tool refuses the turn and
+reports the declared names. In the recording where the server failed to
+start, pi exited zero with empty stderr and no declared tools. If a
+server dies during a call, the driver records the failed tool result.
+A subsequent answer still stands if the turn settles and passes the
+ordinary model, effort and stream checks.
+
+The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)
+shows the Linux cold and replacement launches declaring only the lab
+server's tools. In iso-26, changing `--no-approve` to `--approve` started
+the planted project server even though its tools were absent from the model's
+declaration. The lab sentinel ran on the host. The record leaves the actual
+box's filesystem, network and process reach, and macOS, unmeasured.
 
 ### Antigravity CLI, a trusted harness
 
@@ -1972,7 +2003,7 @@ and what such a driver then does is its own.
 | `exec` | `unmeasured` | The engine cannot certify what an arbitrary child program reaches. Its hands, boundary and command authority are decisions 0043 and 0046's, unchanged. |
 | `qoder` (example, not shipped in `adapters/`) | `web-fetch` → `WebFetch`, `web-search` → `WebSearch`; ON is `unsupported`, OFF is the driver's default | The driver always passes `--tools Read Edit Write Glob Grep Bash`, and the record shows that `--tools` with names restricts the built-ins to those names. That the list leaves both web tools out is init's tool list, not a refused live call. Ambient MCP isolation is measured for the cold and replacement shapes without hands ([below](#measured-mcp-isolation)); a boxed shape is not. |
 | `opencode` (example) | `web-fetch` and `web-search` unavailable at level 1 | The engine sets `webfetch` to false and omits the Exa enable switch. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md) |
-| `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The driver launches with `--no-mcp` and the fixed `read,bash,edit,write` tool list. |
+| `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The unboxed launch uses the fixed `read,bash,edit,write` list with `--no-mcp`. Level 3 disables all built-ins and requires the engine workspace tool alone. |
 | `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). Each `search_web` call is journaled with its tool, capability, dialect and call id; its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
 
 Every "unmeasured" above is the controller's to measure, and
@@ -2019,7 +2050,7 @@ stands and nothing here is claimed. The evidence is
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | Cold and replacement without hands: Qoder CLI 1.1.92, against planted user, local, project and plugin sentinels (Q07, Q10, Q11, Q14, Q15 in [`qoder-cli-1-1.md`](../evidence/adapters/qoder-cli-1-1.md#mcp-isolation-si2)). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. | Native write, store read and process read: Qoder's permission check refused the attempts, and that check is not an isolation mechanism. No boxed shape, so a site that boxes its hands refuses the seat. A managed or enterprise MCP configuration. |
 | `opencode` (example) | Cold and replacement without hands on Linux with engine-owned HOME and config (iso-03, iso-04, iso-08 and iso-09). The driver refuses managed config (iso-07). | HOME isolation needs a private HOME (iso-02). Boxed hands, macOS and a real managed config are unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md#mcp-isolation-si2) |
-| `pi` (example) | Cold and replacement without hands on Linux. An engine-owned agent directory and the cold flags kept the planted servers from starting (iso-13 to iso-17 in the [pi record](../evidence/adapters/pi-cli-1-9.md#mcp-isolation-si2)). | Native write, store read, process read and boxed hands are unmeasured. |
+| `pi` (example) | Cold and replacement on Linux. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#mcp-isolation-si2)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 `brokkr doctor` compares each distinct `measured_on.version` on an adapter's
