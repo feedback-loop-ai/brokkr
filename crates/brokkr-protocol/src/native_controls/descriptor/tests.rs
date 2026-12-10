@@ -45,7 +45,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     sandbox: None,
 };
 
-const EXPECTED: [Expected; 8] = [
+const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Claude,
         name: "claude",
@@ -122,6 +122,12 @@ const EXPECTED: [Expected; 8] = [
         kind: AdapterKind::Exec,
         name: "exec",
         comp: CompositionKind::ArgvFree,
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Pi,
+        name: "pi",
+        shape: Some(ServingShape::Pi),
         ..OPAQUE_EXPECTED
     },
 ];

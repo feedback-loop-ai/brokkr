@@ -64,6 +64,11 @@ librarys = "librarys"
 repositorys = "repositorys"
 boundarys = "boundarys"
 anothers = "anothers"
+# The label of a project-extension sentinel in pi's recorded MCP isolation
+# turns, as pi printed it back (docs/evidence/adapters/pi-cli-1-9/).
+projext = "projext"
+# The Linux `msghdr.msg_controllen` field, in an strace extract.
+controllen = "controllen"
 dispatchs = "dispatchs"
 # "mis-instantiated": the prefix before its hyphen.
 mis = "mis"

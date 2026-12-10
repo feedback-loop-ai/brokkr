@@ -15,6 +15,7 @@ pub enum ServingShape {
     Qoder,
     Opencode,
     Agy,
+    Pi,
 }
 
 impl ServingShape {

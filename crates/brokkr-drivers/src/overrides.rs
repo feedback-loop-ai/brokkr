@@ -31,6 +31,7 @@ pub enum Override {
     QoderBin,
     /// The CLI a level 1 opencode seat runs (#1653).
     OpencodeBin,
+    PiBin,
     /// The Antigravity CLI an `agy` seat runs (#1200). Born after decision
     /// 0019, so it never had a retired spelling.
     AgyBin,
@@ -71,6 +72,7 @@ impl Override {
             Override::DshBin => "BROKKR_DSH_BIN",
             Override::QoderBin => "BROKKR_QODER_BIN",
             Override::OpencodeBin => "BROKKR_OPENCODE_BIN",
+            Override::PiBin => "BROKKR_PI_BIN",
             Override::AgyBin => "BROKKR_AGY_BIN",
             Override::ExecName => "BROKKR_EXEC_NAME",
             Override::BrowserBin => "BROKKR_BROWSER_BIN",
@@ -89,6 +91,7 @@ impl Override {
             Override::DshBin => "dsh",
             Override::QoderBin => "qodercli",
             Override::OpencodeBin => "opencode",
+            Override::PiBin => "pi",
             Override::AgyBin => "agy",
             Override::ExecName => "exec",
             Override::BrowserBin => "xdg-open",
@@ -110,9 +113,11 @@ impl Override {
                 "{RETIRED_PREFIX}{}",
                 &self.name()[CURRENT_PREFIX.len()..]
             )),
-            Override::QoderBin | Override::OpencodeBin | Override::AgyBin | Override::DshRunner => {
-                None
-            }
+            Override::QoderBin
+            | Override::OpencodeBin
+            | Override::AgyBin
+            | Override::PiBin
+            | Override::DshRunner => None,
         }
     }
 

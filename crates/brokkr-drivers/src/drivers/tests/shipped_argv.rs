@@ -428,8 +428,7 @@ fn assert_qoder_argv(dir: &Path, workdir: &str, log: &Path) {
     );
 }
 
-/// Exhaustively verify exact outgoing launch argv for every [`AdapterKind`] in
-/// [`AdapterKind::ALL`] (plus shipped resume and gate shapes) through
+/// Exhaustively verify exact outgoing launch argv for every shipped harness shape (plus shipped resume and gate shapes) through
 /// `Driver::of(kind).invoke(...)`.
 #[test]
 fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
@@ -499,6 +498,8 @@ fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
             AdapterKind::Agy => assert_agy_argv(dir.path(), &work, workdir, &log),
             AdapterKind::Qoder => assert_qoder_argv(dir.path(), workdir, &log),
             AdapterKind::Opencode => {} // The example is not shipped in any recipe.
+            // The example has its own goldens and is not hired by a shipped recipe.
+            AdapterKind::Pi => continue,
         }
     }
 }

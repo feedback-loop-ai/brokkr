@@ -1826,6 +1826,20 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
 }
 
 #[test]
+fn pi_dispatch_does_not_classify_a_claude_refusal() {
+    let event = json!({"type": "rate_limit_event", "message": "quota exceeded"});
+    let row = Row::new(&event, &[]);
+    assert_eq!(Driver::of(AdapterKind::Pi).classify_refusal(&row), None);
+}
+
+#[test]
+fn pi_dispatch_does_not_recognize_a_probe_answer() {
+    let event = json!({"type": "assistant", "message": {"content": []}});
+    let row = Row::new(&event, &[]);
+    assert!(!Driver::of(AdapterKind::Pi).is_probe_answer(&row));
+}
+
+#[test]
 fn wait_then_reap_disarms_kill_gate_before_wait_on_ok_and_non_eintr_error() {
     // EINTR retries while keeping the kill gate armed; Ok(true) disarms before reap.
     let gate = armed_kill_gate_for_test();

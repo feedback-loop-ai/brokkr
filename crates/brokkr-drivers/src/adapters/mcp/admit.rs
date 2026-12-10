@@ -89,7 +89,8 @@ pub(super) fn admit(
             | ServingShape::Dsh
             | ServingShape::Qoder
             | ServingShape::Opencode
-            | ServingShape::Agy,
+            | ServingShape::Agy
+            | ServingShape::Pi,
         ) => Ok(()),
         None => Err(unmeasured()),
     }

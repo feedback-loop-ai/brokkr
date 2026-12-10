@@ -58,6 +58,11 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
             pinned(super::agy::tests::FLASH)
         }
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
+        AdapterKind::Pi => {
+            use crate::drivers::pi::tests::{FLASH, READY};
+            child.env("BROKKR_PI_BIN", prefixed(dir, shim, READY, "pi"));
+            pinned(FLASH)
+        }
     }
 }
 

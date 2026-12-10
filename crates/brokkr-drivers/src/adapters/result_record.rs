@@ -37,6 +37,7 @@ pub(super) fn apply(
         | AdapterKind::Dsh
         | AdapterKind::Opencode
         | AdapterKind::Qoder
+        | AdapterKind::Pi
         | AdapterKind::Agy => true,
     };
     for key in RESULT_RECORD_FIELDS {

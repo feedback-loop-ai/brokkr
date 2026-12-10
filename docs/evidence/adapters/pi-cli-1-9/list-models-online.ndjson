@@ -1,0 +1,3 @@
+provider  model            context  max-out  thinking  images
+deepseek  deepseek-flash   1M       384K     yes       yes
+deepseek  deepseek-v4-pro  1M       384K     yes       no

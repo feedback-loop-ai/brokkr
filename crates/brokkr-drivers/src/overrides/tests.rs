@@ -154,6 +154,10 @@ fn the_current_name_answers_and_absence_reads_as_the_fallback() {
         read_with(Override::AgyBin, environment(&[])),
         Ok("agy".to_string())
     );
+    assert_eq!(
+        read_with(Override::PiBin, environment(&[])),
+        Ok("pi".to_string())
+    );
 }
 
 #[test]

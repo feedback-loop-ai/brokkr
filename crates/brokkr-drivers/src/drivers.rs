@@ -27,6 +27,7 @@ pub(crate) mod codex;
 pub(crate) mod dsh;
 pub(crate) mod exec;
 pub(crate) mod opencode;
+pub(crate) mod pi;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
@@ -101,6 +102,10 @@ pub(crate) enum DriverError {
     MaskedQoder(String),
     #[error("{0}")]
     MaskedOpencode(String),
+    #[error(transparent)]
+    PiLaunch(#[from] pi::LaunchError),
+    #[error("{0}")]
+    PiTurn(PreSessionRefusal),
 }
 
 impl From<ConcludeError> for DriverError {
@@ -268,6 +273,7 @@ pub(crate) enum Driver {
     Dsh(dsh::DshDriver),
     Qoder(qoder::QoderDriver),
     Opencode(opencode::OpencodeDriver),
+    Pi(pi::PiDriver),
     Agy(agy::AgyDriver),
 }
 
@@ -281,6 +287,7 @@ impl Driver {
             AdapterKind::Dsh => Self::Dsh(dsh::DshDriver),
             AdapterKind::Qoder => Self::Qoder(qoder::QoderDriver),
             AdapterKind::Opencode => Self::Opencode(opencode::OpencodeDriver),
+            AdapterKind::Pi => Self::Pi(pi::PiDriver),
             AdapterKind::Agy => Self::Agy(agy::AgyDriver),
         }
     }
@@ -293,6 +300,7 @@ impl Driver {
             Self::Dsh(driver) => driver.binary_override(),
             Self::Qoder(driver) => driver.binary_override(),
             Self::Opencode(driver) => driver.binary_override(),
+            Self::Pi(driver) => driver.binary_override(),
             Self::Agy(driver) => driver.binary_override(),
         }
     }
@@ -305,6 +313,7 @@ impl Driver {
             Self::Dsh(driver) => driver.driver_name(),
             Self::Qoder(driver) => driver.driver_name(),
             Self::Opencode(driver) => driver.driver_name(),
+            Self::Pi(driver) => driver.driver_name(),
             Self::Agy(driver) => driver.driver_name(),
         }
     }
@@ -317,6 +326,7 @@ impl Driver {
             Self::Dsh(driver) => driver.provider_name(),
             Self::Qoder(driver) => driver.provider_name(),
             Self::Opencode(driver) => driver.provider_name(),
+            Self::Pi(driver) => driver.provider_name(),
             Self::Agy(driver) => driver.provider_name(),
         }
     }
@@ -329,6 +339,7 @@ impl Driver {
             Self::Dsh(driver) => driver.supports_resume(),
             Self::Qoder(driver) => driver.supports_resume(),
             Self::Opencode(driver) => driver.supports_resume(),
+            Self::Pi(driver) => driver.supports_resume(),
             Self::Agy(driver) => driver.supports_resume(),
         }
     }
@@ -341,6 +352,7 @@ impl Driver {
             Self::Dsh(driver) => driver.advertises_probe(),
             Self::Qoder(driver) => driver.advertises_probe(),
             Self::Opencode(driver) => driver.advertises_probe(),
+            Self::Pi(driver) => driver.advertises_probe(),
             Self::Agy(driver) => driver.advertises_probe(),
         }
     }
@@ -353,6 +365,7 @@ impl Driver {
             Self::Dsh(driver) => driver.default_sentinels(),
             Self::Qoder(driver) => driver.default_sentinels(),
             Self::Opencode(driver) => driver.default_sentinels(),
+            Self::Pi(driver) => driver.default_sentinels(),
             Self::Agy(driver) => driver.default_sentinels(),
         }
     }
@@ -365,6 +378,7 @@ impl Driver {
             Self::Dsh(driver) => driver.classify_refusal(event),
             Self::Qoder(driver) => driver.classify_refusal(event),
             Self::Opencode(driver) => driver.classify_refusal(event),
+            Self::Pi(driver) => driver.classify_refusal(event),
             Self::Agy(driver) => driver.classify_refusal(event),
         }
     }
@@ -377,6 +391,7 @@ impl Driver {
             Self::Dsh(driver) => driver.is_probe_answer(event),
             Self::Qoder(driver) => driver.is_probe_answer(event),
             Self::Opencode(driver) => driver.is_probe_answer(event),
+            Self::Pi(driver) => driver.is_probe_answer(event),
             Self::Agy(driver) => driver.is_probe_answer(event),
         }
     }
@@ -393,6 +408,7 @@ impl Driver {
             Self::Dsh(driver) => invoke_driver(&driver, ctx, run),
             Self::Qoder(driver) => invoke_driver(&driver, ctx, run),
             Self::Opencode(driver) => invoke_driver(&driver, ctx, run),
+            Self::Pi(driver) => invoke_driver(&driver, ctx, run),
             Self::Agy(driver) => invoke_driver(&driver, ctx, run),
         }
     }

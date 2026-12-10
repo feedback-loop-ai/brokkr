@@ -239,9 +239,16 @@ static EXEC: HarnessDescriptor = HarnessDescriptor {
     ..OPAQUE_BASE
 };
 
+static PI: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Pi,
+    command_name: "pi",
+    serving_shape: Some(ServingShape::Pi),
+    ..OPAQUE_BASE
+};
+
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.
-pub(crate) static ALL: [&HarnessDescriptor; 8] = [
-    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC,
+pub(crate) static ALL: [&HarnessDescriptor; 9] = [
+    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI,
 ];
 
 /// Total static lookup of the descriptor for `kind` (zero wildcards).
@@ -255,6 +262,7 @@ pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
         AdapterKind::Opencode => &OPENCODE,
         AdapterKind::Agy => &AGY,
         AdapterKind::Exec => &EXEC,
+        AdapterKind::Pi => &PI,
     }
 }
 

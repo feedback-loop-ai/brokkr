@@ -215,6 +215,7 @@ impl McpIntent {
                 | AdapterKind::Dsh
                 | AdapterKind::Qoder
                 | AdapterKind::Opencode
+                | AdapterKind::Pi
                 | AdapterKind::Agy,
             )
             | None => match hands {
@@ -754,7 +755,8 @@ fn unbrokered(set: McpIntent, harness: &str) -> Option<StrictCause> {
             | AdapterKind::Dsh
             | AdapterKind::Qoder
             | AdapterKind::Opencode
-            | AdapterKind::Agy,
+            | AdapterKind::Agy
+            | AdapterKind::Pi,
         ) => false,
         Some(AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Exec) | None => true,
     };

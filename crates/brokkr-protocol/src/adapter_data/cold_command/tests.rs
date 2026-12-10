@@ -17,6 +17,7 @@ fn the_four_launched_kinds_alone_have_a_cold_command_reading() {
             (AdapterKind::Opencode, None),
             (AdapterKind::Agy, None),
             (AdapterKind::Exec, None),
+            (AdapterKind::Pi, None),
         ]
     );
 }
