@@ -1157,6 +1157,7 @@ fn retaining_docs_site_facts(spec: &brokkr_hands::hands::HandsSpec) -> crate::bu
                 },
             }],
             strict: vec![Vec::new()],
+            measured_versions: vec![Vec::new()],
         }),
         ..Default::default()
     }

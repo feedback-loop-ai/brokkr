@@ -17,9 +17,10 @@ macro_rules! record {
 mod invocation;
 
 const FLASH: &str = "deepseek/deepseek-flash";
-const QWEN: &str = "alibaba-token-plan/qwen4-max";
+pub(crate) const QWEN: &str = "alibaba-token-plan/qwen4-max";
 const GLM: &str = "alibaba-token-plan/glm-5.4";
-const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
+pub(crate) const STREAM: &str = record!("pin-qwen4max-high", "ndjson");
+pub(crate) const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
 const SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
 
 fn pin(model: &str, effort: &str) -> Pin {

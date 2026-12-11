@@ -53,8 +53,6 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
     invoke_at(root, &fake, "Reply READY")
 }
 
-const STREAM: &str = record!("pin-qwen4max-high", "ndjson");
-
 #[test]
 fn opencode_pre_session_refusals_keep_their_class_and_mask() {
     let rate_limited = json!({
