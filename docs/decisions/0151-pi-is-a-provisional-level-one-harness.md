@@ -1,6 +1,6 @@
 # 0151 — pi is a provisional level-one harness
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-11
 Date: 2026-12-10
 Built: built
 

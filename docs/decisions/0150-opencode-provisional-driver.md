@@ -1,6 +1,6 @@
 # 0150 — A provisional opencode driver
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-11
 Date: 2026-12-10
 Built: built
 
