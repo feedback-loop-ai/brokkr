@@ -1,4 +1,4 @@
-//! Byte-identical launch argv regression test across all seven shipped recipe
+//! Byte-identical launch argv regression test across the shipped recipe
 //! harness shapes (`exec`, `claude`, `lanetally`, `codex`, `dsh`, `agy`,
 //! `qoder`), plus shipped resume and gate shapes, exercised end-to-end through
 //! `Driver::of(kind).invoke(...)` with NUL-delimited argv recording

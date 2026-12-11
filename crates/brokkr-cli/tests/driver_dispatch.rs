@@ -11,6 +11,7 @@ use std::process::{Output, Stdio};
 
 use brokkr_core::fold::{fold, Status};
 use brokkr_core::EventType;
+use brokkr_drivers::adapters::AdapterKind;
 use brokkr_store::Store;
 use serde_json::json;
 
@@ -99,9 +100,16 @@ fn driver_verb_refuses_every_non_canonical_spelling_before_launch() {
     let unknown = run_driver(&["driver", "nope"], b"");
     assert_eq!(unknown.status.code(), Some(1));
     assert!(unknown.stdout.is_empty());
+    let known = AdapterKind::ALL
+        .iter()
+        .map(|kind| kind.command_name())
+        .collect::<Vec<_>>();
     assert_eq!(
         String::from_utf8_lossy(&unknown.stderr),
-        "error: unknown driver 'nope'; known: claude, lanetally, codex, dsh, qoder, agy, exec\n"
+        format!(
+            "error: unknown driver 'nope'; known: {}\n",
+            known.join(", ")
+        )
     );
 
     // Forms already refused by the parser (exit 2): option/escape before verb,
@@ -637,13 +645,13 @@ fn compile_refuses_raw_adapter_smuggling_exec_via_model_flag() {
     assert!(!db.exists(), "refused compile must create no journal");
 }
 
-/// (#1481): smuggling any other built-in kind (`agy`, `qoder`, `claude`, `codex`,
-/// `dsh`, `lanetally`) through `model_flag` behind `["{brokkr}", "driver"]`,
+/// (#1481): smuggling any built-in kind through `model_flag` behind `["{brokkr}", "driver"]`,
 /// or smuggling both `"driver"` and `<kind>` behind a 1-token `["{brokkr}"]`
 /// via `model_flag: "driver"` + concrete model `<kind>`, is refused at compile.
 #[test]
 fn compile_refuses_smuggling_every_builtin_kind_and_single_token_driver() {
-    for kind in ["agy", "qoder", "claude", "codex", "dsh", "lanetally"] {
+    for kind in AdapterKind::ALL {
+        let kind = kind.command_name();
         let dir = tempfile::tempdir().unwrap();
         let adapter = smuggle_adapter(
             "smuggle",
@@ -1313,6 +1321,21 @@ fn positive_control_inline_seat_with_matching_or_absent_adapter_compiles() {
             &[
                 "seat 'review' is gate class but seats an unnamed driver (the command is no driver dispatch), which does not hold the trusted tier",
             ],
+        );
+    }
+}
+
+#[test]
+fn driver_help_names_every_builtin_kind() {
+    let output = run_driver(&["driver", "--help"], b"");
+    assert_eq!(output.status.code(), Some(0));
+    let help = String::from_utf8(output.stdout).unwrap();
+    let words: Vec<_> = help.split(|ch: char| !ch.is_ascii_alphanumeric()).collect();
+    for kind in AdapterKind::ALL {
+        let name = kind.command_name();
+        assert!(
+            words.contains(&name),
+            "{name} is missing from driver help: {help}"
         );
     }
 }

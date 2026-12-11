@@ -1809,7 +1809,20 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
             false,
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
         ),
+        (
+            AdapterKind::Pi,
+            Override::PiBin,
+            "pi",
+            "pi",
+            true,
+            false,
+            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+        ),
     ];
+    assert_eq!(cases.len(), AdapterKind::ALL.len());
+    for kind in AdapterKind::ALL {
+        assert_eq!(cases.iter().filter(|case| case.0 == *kind).count(), 1);
+    }
     let noop = json!({"type": "noop"});
     let noop_row = Row::new(&noop, &[]);
     for (kind, ov, name, prov, resumes, probes, sentinels) in cases {

@@ -136,3 +136,36 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
         );
     }
 }
+
+#[test]
+fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
+    let guide = include_str!("../../../../../docs/guides/provider-adapters.md");
+    let section = guide.split_once("## Resume —").unwrap().1;
+    let silent = declaring(false);
+    let names: Vec<_> = silent.iter().map(|kind| kind.command_name()).collect();
+    assert!(section.contains(&format!(
+        "Only `{}` declare no `resume` receipt.",
+        names.join("` and `")
+    )));
+    let rows: Vec<_> = section
+        .lines()
+        .filter_map(|row| {
+            if row.starts_with("| `") && row.contains("declares no `resume` receipt") {
+                row.split('`').nth(1)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(rows, names);
+    let source = include_str!("../../adapters.rs");
+    let title: Vec<_> = silent.iter().map(|kind| format!("{kind:?}")).collect();
+    let expected = format!("/// {} declare no `resume` receipt.", title.join(" and "));
+    assert_eq!(
+        source
+            .lines()
+            .filter(|line| line.starts_with(&expected))
+            .count(),
+        2
+    );
+}

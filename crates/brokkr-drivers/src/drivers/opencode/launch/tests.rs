@@ -412,22 +412,28 @@ fn opencode_boxed_launch_refuses_to_fall_back_to_native_tools() {
 #[test]
 fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let workdir = root.to_str().unwrap();
-    let args = ["-m", MODEL, "--variant", EFFORT];
-    let mut input = boxed_input(root);
+    let mut input = boxed_input(dir.path());
     input[SERVING_INPUTS]["isolation"]["replacement"] = json!("measured");
-    input[KEPT_SESSION_HOME] = json!(root.join("invalid-kept-home"));
+    input[KEPT_SESSION_HOME] = json!(dir.path().join("invalid-kept-home"));
     input["resume_context"] = json!({
         "declared_transcript_kind": "opencode-session",
         "declared_root_session_kind": "opencode-session"
     });
 
+    let launch = |offer| {
+        plan_in(
+            dir.path(),
+            dir.path().to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            offer,
+        )
+    };
     assert!(matches!(
-        plan_in(root, workdir, &args, &input, Some("ses_kept")),
+        launch(Some("ses_kept")),
         Err(LaunchError::BoxedResume)
     ));
-    let cold = plan_in(root, workdir, &args, &input, None).unwrap();
+    let cold = launch(None).unwrap();
     assert_eq!(cold.store.home, cold.engine.path().join("store"));
     assert_eq!((cold.qualify, cold.transcript), (false, false));
 }

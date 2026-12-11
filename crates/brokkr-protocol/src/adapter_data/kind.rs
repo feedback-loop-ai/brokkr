@@ -9,7 +9,7 @@ pub enum AdapterKind {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder,
-    /// A provisional, unboxed harness with no resume or gate admission.
+    /// A provisional harness with unboxed resume and boxed hands.
     Opencode,
     /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
     /// except where its site boxes its hands (level 3, #1224). An unboxed or
@@ -17,7 +17,7 @@ pub enum AdapterKind {
     /// it (#1227 slices 3 and 4, #1492, rules R5 and R6).
     Agy,
     Exec,
-    /// A provisional, unboxed harness with no gate or resume surface (#1649).
+    /// A provisional harness with unboxed resume and boxed hands (#1649).
     Pi,
 }
 
@@ -29,19 +29,17 @@ impl AdapterKind {
             .map(|entry| entry.kind)
     }
 
-    /// Every kind, for the suites that walk them.
-    #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: &[Self] = &[
-        Self::Claude,
-        Self::Lanetally,
-        Self::Codex,
-        Self::Dsh,
-        Self::Qoder,
-        Self::Opencode,
-        Self::Agy,
-        Self::Exec,
-        Self::Pi,
-    ];
+    /// Every built-in kind, in descriptor order.
+    pub const ALL: &[Self] = &{
+        use crate::native_controls::descriptor::ALL;
+        let mut kinds = [Self::Exec; ALL.len()];
+        let mut index = 0;
+        while index < ALL.len() {
+            kinds[index] = ALL[index].kind;
+            index += 1;
+        }
+        kinds
+    };
 
     /// Whether this driver uses the engine's keyed tree to keep its sessions.
     pub fn keeps_sessions_in_engine_tree(self) -> bool {

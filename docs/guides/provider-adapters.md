@@ -420,7 +420,8 @@ carry. A seat composed with both a declared overlay and an authored
 
 ### The alias catalogue
 
-Installed adapter aliases and those in the pi example form a catalogue, not a roster (the operator's ruling of
+Installed adapter aliases and those in the pi and opencode examples form
+the catalogue (the operator's ruling of
 2026-10-07, #360): an alias lists what a harness can reach, and it may
 stand unhired. Every alias an adapter maps is either hired by an agent
 under `agents/` or listed here: kept on offer for a recipe's inline seat
@@ -441,6 +442,7 @@ now hires or the adapter no longer maps.
 | `codex` | `luna`, `terra` |
 | `dsh` | `glm`, `glm53`, `muse`, `pro`, `qwen-flash`, `qwen-max`, `qwen-plus`, `qwen36-flash`, `qwen37-max`, `qwen4-max`, `spark-flash`, `studio-flash`, `studio-flash41`, `studio-pro` |
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
+| `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-glm54`, `opencode-qwen4-max` |
 | `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-glm54`, `pi-qwen4-max` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
@@ -710,9 +712,12 @@ logs stay out of the journal.
 The driver accepts answers that use no tool if the other checks pass.
 The record's sentinel start lines and calls prove startup in the recorded
 turns. A completed hands call confirms the server answered during a run.
-The record used a sentinel in place of the real box. It does not measure
-the real box's reach or a server dying mid-turn.
+The record measured the tool and permission wildcard forms separately.
+It used a sentinel in place of the real box, leaving the box's reach,
+a server dying mid-turn, and an MCP call under a `deny` or `ask` permission
+unmeasured.
 [Controller's level 3 record](../evidence/adapters/opencode-cli-1-19.md#level-3-native-tools-off-the-engines-mcp-server-on)
+
 ### pi, a provisional harness
 
 Level 1 adds an adapter and `brokkr driver pi`. Copy the
@@ -2192,7 +2197,9 @@ advances `work-site` and enables `boxed-workspace` on **codex-cli 0.166.0**
 boundary, hands, confinement, and cumulative-delta accounting check still
 binding.
 
-### What the four shipped adapters say today
+### What the adapters declare
+
+Only `qoder` and `exec` declare no `resume` receipt.
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
@@ -2204,6 +2211,7 @@ binding.
 | `dsh` | `headless-work` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit without overriding inherited `DSH_PERMISSION_MODE` (decision 0054 ruling 2), folding `session.v4.jsonl` strictly past `first_seq` (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Also admits `dashscope/qwen4-max` with the byte-identical measured overlay. `store_read` remains `unsupported` (`work_store: read`). The obsolete `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route is preserved only when `identity.wrapper_digest` is declared. |
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
+| `exec` | — | No receipt | The driver declares no `resume` receipt. |
 | `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 1.19.6, unboxed work with hands `none`. Every resumed row must name the offered id, and export must prove the current turn appended at the kept directory with the pinned model and effort. |
 | `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
