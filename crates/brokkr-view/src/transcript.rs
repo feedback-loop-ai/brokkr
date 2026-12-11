@@ -378,7 +378,7 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
         }
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
-        | TranscriptKind::PiSession => {
+        | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession => {
             path.map(|path| format!("full session: path {}", portable_display_literal(path)))
         }
