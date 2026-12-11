@@ -49,7 +49,7 @@ fn ensure_patch_dir<'a>(
 /// so the anchor itself is opened following links. Every component inside
 /// `repo_root` (including `.brokkr/state/gate-reads` in Folder layout) and
 /// `run_local`/`gate-reads` itself is seat-writable and is walked with
-/// `O_NOFOLLOW` (#1088, decision 0149 ruling 3 and its amendment of 0109
+/// `O_NOFOLLOW` (#1088, decision 0154 ruling 3 and its amendment of 0109
 /// ruling 8). Whether `parent` lies inside the repository is decided by
 /// directory identity, never by spelling: the operator's `--repo` text and the
 /// canonical state root may name the same directory differently (`sub/..`,

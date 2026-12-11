@@ -228,7 +228,7 @@ pub struct Engine {
     /// (decision 0109 ruling 7), spent by its terminal event.
     covering: Option<verdict::Covering>,
     /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
-    /// proposed decision 0149), spent by its terminal event alongside `covering`.
+    /// proposed decision 0154), spent by its terminal event alongside `covering`.
     active_gate_read: Option<gate_read::ActiveGateRead>,
     /// Every HEAD read the engine takes (decision 0109 ruling 7).
     heads: heads::HeadReads,

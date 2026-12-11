@@ -1,6 +1,6 @@
 //! Runtime Git observation, seat-input projection, and complete patch summary
 //! delivery for opt-in gate delta return reads (decision 0109; proposed
-//! decision 0149; #1088 Slice 1).
+//! decision 0154; #1088 Slice 1).
 //!
 //! All decision logic lives in pure `brokkr_core::gate_read`; this module
 //! performs the Git reads (always `--no-renames`, `--literal-pathspecs`,

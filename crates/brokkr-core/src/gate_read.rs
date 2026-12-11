@@ -1,5 +1,5 @@
 //! Pure opt-in delta-read planning and journal provenance for gate return
-//! visits (decision 0109; proposed decision 0149; #1088 Slice 1).
+//! visits (decision 0109; proposed decision 0154; #1088 Slice 1).
 //!
 //! Zero I/O, zero clocks, zero process execution (decision 0071 ruling 1).
 //! `brokkr-runtime` supplies the repository's Git diff observation and

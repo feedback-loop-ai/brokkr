@@ -1,5 +1,5 @@
 //! Dispatch-time gate-read freshness checks and abort helpers on [`Engine`]
-//! (decision 0109; proposed decision 0149; #1088 Slice 1).
+//! (decision 0109; proposed decision 0154; #1088 Slice 1).
 
 use brokkr_core::envelope::EventType;
 

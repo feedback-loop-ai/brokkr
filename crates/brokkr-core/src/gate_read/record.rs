@@ -27,7 +27,7 @@ impl GateReadMode {
     }
 }
 
-/// Closed whole-read trigger vocabulary (proposed decision 0149; #1088 Slice 1).
+/// Closed whole-read trigger vocabulary (proposed decision 0154; #1088 Slice 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WholeReadTrigger {

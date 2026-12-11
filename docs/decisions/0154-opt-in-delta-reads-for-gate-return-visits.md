@@ -1,4 +1,4 @@
-# 0149 — Opt-in delta reads for gate return visits (Slice 1)
+# 0154 — Opt-in delta reads for gate return visits (Slice 1)
 
 Status: proposed
 Date: 2026-12-08

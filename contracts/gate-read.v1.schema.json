@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://feedback-loop.ai/forge/contracts/gate-read.v1.json",
   "title": "Forge gate read provenance v1 (an additive payload extension at event_schema 1)",
-  "description": "Minted under accepted decision 0109 ruling 8 (Slice 1 shape amended by proposed decision 0149, #1088 Slice 1): the optional, absent-by-default `gate_read` payload field on `effect/requested` for gate seats opting into delta return reads. Legal at event_schema 1 under the additive extension rule in contracts/README.md: optional, absent on non-adopting runs, published here as a numbered extension schema, and never read by fold.",
+  "description": "Minted under accepted decision 0109 ruling 8 (Slice 1 shape amended by proposed decision 0154, #1088 Slice 1): the optional, absent-by-default `gate_read` payload field on `effect/requested` for gate seats opting into delta return reads. Legal at event_schema 1 under the additive extension rule in contracts/README.md: optional, absent on non-adopting runs, published here as a numbered extension schema, and never read by fold.",
   "type": "object",
   "properties": {
     "gate_read": {

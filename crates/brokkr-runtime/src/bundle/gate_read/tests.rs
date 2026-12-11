@@ -140,7 +140,7 @@ fn work_seat_security_class_and_invalid_policies_fail_closed_at_compile_time() {
     );
     assert_eq!(
         err.to_string(),
-        "bundle: seat 'implement' declares gate_read, which is only valid on a gate seat (proposed decision 0149)"
+        "bundle: seat 'implement' declares gate_read, which is only valid on a gate seat (proposed decision 0154)"
     );
 
     // Decision 0109 ruling 11: sole review seat admitting security-hold refuses delta.

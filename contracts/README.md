@@ -1422,12 +1422,12 @@ operated checkout path (absent on direct runs and never read by `fold`), so
 read-only inspection over event-only port stores resolves external per-run
 state alongside `secrets_store` and `queue_entry` (decision 0138 ruling 4).
 
-## Gate read provenance (decision 0109 ruling 8; amended by proposed decision 0149)
+## Gate read provenance (decision 0109 ruling 8; amended by proposed decision 0154)
 
 Accepted decision 0109 ruling 8 mints `gate-read/v1` as an optional,
 absent-by-default additive payload extension at `event_schema: 1` (never read
 by `fold`), with Slice 1's compact `gate_read` payload shape amended by
-proposed decision 0149:
+proposed decision 0154:
 
 | Contract | File | Consumers |
 |---|---|---|

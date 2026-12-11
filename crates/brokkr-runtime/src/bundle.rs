@@ -177,7 +177,7 @@ pub enum CompileError {
     /// An opt-in `approvals` gate declaration refusal (proposed decision 0147).
     #[error("bundle: {0}")]
     Approval(#[from] approval::ApprovalCompileError),
-    /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; proposed decision 0149).
+    /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; proposed decision 0154).
     #[error("bundle: {0}")]
     GateRead(#[from] GateReadCompileError),
 }

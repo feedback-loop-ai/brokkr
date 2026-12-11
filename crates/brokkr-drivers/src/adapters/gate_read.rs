@@ -1,5 +1,5 @@
 //! Prompt section rendering for opt-in gate delta return reads
-//! (`input["gate_read"]`, decision 0109; proposed decision 0149; #1088 Slice 1).
+//! (`input["gate_read"]`, decision 0109; proposed decision 0154; #1088 Slice 1).
 //!
 //! Returns `Ok(String::new())` when `input["gate_read"]` is absent so
 //! non-adopting seats emit 100% byte-identical prompts, and fails closed with

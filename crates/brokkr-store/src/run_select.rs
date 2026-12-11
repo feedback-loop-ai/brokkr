@@ -206,7 +206,7 @@ impl Store {
     /// `effect/requested` event carrying an opt-in `gate_read` provenance
     /// record, optionally scoped to `[from_ms, to_ms)` so windowed analytics
     /// skips out-of-window runs without full-journal reloads (proposed decision
-    /// 0149). Read-only, zero writes.
+    /// 0154). Read-only, zero writes.
     pub fn gate_read_run_ids(&self, window: Option<(i64, i64)>) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT run_id, json_extract(envelope, '$.recorded_at') FROM events \
