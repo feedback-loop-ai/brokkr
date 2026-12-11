@@ -1,4 +1,4 @@
-# 0153 — pi boxes its hands
+# 0158 — pi boxes its hands
 
 Status: proposed
 Date: 2026-12-10
@@ -24,7 +24,7 @@ exit zero and answer after the server silently failed to start.
    `PI_CODING_AGENT_DIR` to the same directory as `--agent-dir`, after
    applying the seat's environment bindings. An authored `--allow-bash`
    grant is refused for a boxed launch. Only the unboxed launch uses the
-   Bash gate and kept store of decision 0152. Boxed turns use
+   Bash gate and kept store of decision 0157. Boxed turns use
    `--no-session`, publish no transcript or root, and refuse a rejoin
    offer before opening a kept store. The boxed launch and standalone
    unboxed launches stage the agent directory in owner-only host temporary

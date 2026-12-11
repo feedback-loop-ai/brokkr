@@ -1,4 +1,4 @@
-# 0152 — pi keeps and confirms sessions
+# 0157 — pi keeps and confirms sessions
 
 Status: proposed
 Date: 2026-12-10

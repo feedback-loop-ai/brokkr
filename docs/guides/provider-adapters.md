@@ -733,7 +733,7 @@ behaviors and MCP isolation on Linux.
 
 #### A boxed pi seat
 
-At level 3 (decision 0153), boxed pi starts with `--no-session` and refuses
+At level 3 (decision 0158), boxed pi starts with `--no-session` and refuses
 rejoin offers. The engine sets `--agent-dir` and
 `PI_CODING_AGENT_DIR` to the same private directory. Its MCP
 configuration file, mcp.json, names one server that runs the engine's
