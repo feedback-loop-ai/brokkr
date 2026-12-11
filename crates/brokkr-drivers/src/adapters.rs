@@ -3654,7 +3654,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
 /// before it. Claude, Lanetally, Codex, Dsh, Agy and Pi pass it to their launch;
-/// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
+/// Exec, Qoder and Opencode declare no `resume`, and `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,

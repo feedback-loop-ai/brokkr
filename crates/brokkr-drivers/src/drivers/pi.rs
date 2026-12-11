@@ -189,6 +189,36 @@ struct KeptTurn {
 }
 
 impl KeptTurn {
+    fn plan(
+        ctx: &LaunchContext<'_>,
+        probe: bool,
+        isolated: &mcp::Isolated,
+        new_id: impl FnOnce() -> String,
+    ) -> Result<(tempfile::TempDir, Self), LaunchError> {
+        // The engine supplies this root after composing seat input. Every
+        // box masks it. A standalone visit has only a session fallback.
+        let marked = ctx
+            .input
+            .get(PI_SESSION_ROOT)
+            .map(|_| scratch(ctx))
+            .transpose()?;
+        let dir = match &marked {
+            Some(root) => stage(root, &Hands::Native),
+            None => stage_host(ctx, &Hands::Native),
+        }?;
+        let retained = publication(ctx, probe, isolated, agent_dir_name(dir.path())?)?;
+        let root = match marked {
+            Some(root) => root,
+            None => scratch(ctx)?,
+        };
+        let start = match ctx.session {
+            Some(id) => session::Start::rejoin(&root, id, Target::from_input(ctx.input)?),
+            None => session::Start::cold(&root, new_id()),
+        }
+        .map_err(LaunchError::Session)?;
+        Ok((dir, Self { start, retained }))
+    }
+
     fn early_cold(
         &self,
         header: Option<&session::Header>,
@@ -236,14 +266,13 @@ impl HarnessDriver for PiDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        // Both boxed selectors use the private MCP directory, even if a
-        // caller or seat binding supplied a different environment value.
-        let fixed = [(AGENT_DIR_ENV, plan.agent_dir.as_str())];
-        let (shape, kept, env) = match &plan.turn {
-            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept), &[][..]),
-            TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None, fixed.as_slice()),
+        // Both selectors name the same private directory, after seat bindings.
+        let env = [(AGENT_DIR_ENV, plan.agent_dir.as_str())];
+        let (shape, kept) = match &plan.turn {
+            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept)),
+            TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
         };
-        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, env), ctx.bindings)?;
+        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, &env), ctx.bindings)?;
         let mut fold = fold::Fold::new(&plan.pin, &plan.effort, shape);
         let mut early = None;
         let turn = streamed_lines(
@@ -288,23 +317,24 @@ fn plan_with(
 ) -> Result<PiPlan, DriverError> {
     let controls = Controls::read(ctx.seat)?;
     let (isolated, hands) = admit(ctx)?;
-    let (root, turn) = match hands {
+    let (dir, turn) = match hands {
         Hands::Native => {
-            let retained = publication(ctx, probe, &isolated)?;
-            let root = scratch(ctx)?;
-            let start = match ctx.session {
-                Some(id) => session::Start::rejoin(&root, id, Target::from_input(ctx.input)?),
-                None => session::Start::cold(&root, new_id()),
-            }
-            .map_err(LaunchError::Session)?;
-            (root, TurnPlan::Kept(KeptTurn { start, retained }))
+            let (dir, kept) = KeptTurn::plan(ctx, probe, &isolated, new_id)?;
+            (dir, TurnPlan::Kept(kept))
         }
-        Hands::Boxed { .. } => (
-            boxed_root(ctx, &controls)?,
-            TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
-        ),
+        Hands::Boxed { .. } => {
+            if ctx.session.is_some() {
+                return Err(LaunchError::BoxedResume.into());
+            }
+            if controls.grants.is_some() {
+                return Err(LaunchError::BoxedBash.into());
+            }
+            (
+                stage_host(ctx, &hands)?,
+                TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
+            )
+        }
     };
-    let dir = stage(&root, &hands)?;
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let command = controls.command(ctx.bin, &agent_dir, &turn)?;
     Ok(PiPlan {
@@ -332,6 +362,7 @@ fn publication(
     ctx: &LaunchContext<'_>,
     probe: bool,
     isolation: &mcp::Isolated,
+    agent_dir: &str,
 ) -> Result<retain::Publication, LaunchError> {
     let declares = |kind| matches!(kind, Some(DeclaredTranscriptKind::Other(word)) if word == PI_TRANSCRIPT_KIND);
     let transcript =
@@ -345,7 +376,8 @@ fn publication(
         && isolation.resumes(PROVIDER, PI_REJOIN_SHAPE)
     {
         let command = [ctx.bin.to_string(), "--version".to_string()];
-        observed_version_in(&command, "", &[]).filter(|observed| observed == VERSION)
+        observed_version_in(&command, "", &[(AGENT_DIR_ENV, agent_dir)])
+            .filter(|observed| observed == VERSION)
     } else {
         None
     };
@@ -393,7 +425,7 @@ fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
 fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {
     let path = match ctx.input.get(PI_SESSION_ROOT) {
         Some(root) => root.as_str().map(Path::new),
-        None => scratch_path(ctx),
+        None => session_fallbacks(ctx.input).into_iter().flatten().next(),
     };
     let root = path
         .filter(|root| root.is_absolute())
@@ -401,38 +433,49 @@ fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {
     session::root(root).map_err(LaunchError::Session)
 }
 
-fn boxed_root(ctx: &LaunchContext<'_>, controls: &Controls<'_>) -> Result<PathBuf, LaunchError> {
-    if ctx.session.is_some() {
-        return Err(LaunchError::BoxedResume);
-    }
-    if controls.grants.is_some() {
-        return Err(LaunchError::BoxedBash);
-    }
-    let root = scratch_path(ctx)
-        .filter(|root| root.is_absolute())
-        .ok_or(LaunchError::Scratch)?;
-    std::fs::create_dir_all(root).map_err(LaunchError::Stage)?;
-    Ok(root.to_path_buf())
+fn session_fallbacks(input: &Value) -> [Option<&Path>; 2] {
+    [
+        input
+            .get("scratch_dir")
+            .and_then(Value::as_str)
+            .map(Path::new),
+        input
+            .get("result_path")
+            .and_then(Value::as_str)
+            .and_then(|path| Path::new(path).parent()),
+    ]
 }
 
-fn scratch_path<'a>(ctx: &LaunchContext<'a>) -> Option<&'a Path> {
-    ctx.input
-        .get("scratch_dir")
-        .and_then(Value::as_str)
-        .map(Path::new)
-        .or_else(|| {
-            ctx.input
-                .get("result_path")
-                .and_then(Value::as_str)
-                .and_then(|path| Path::new(path).parent())
-        })
+fn stage_host(ctx: &LaunchContext<'_>, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
+    // A namespace has its own /tmp and cannot bind the host's /tmp.
+    // TMPDIR may name a subtree a different seat was given as a bind.
+    let root = host_root(ctx, Path::new("/tmp"))?;
+    stage(&root, hands)
+}
+
+fn host_root(ctx: &LaunchContext<'_>, temp: &Path) -> Result<PathBuf, LaunchError> {
+    let [scratch, result] = session_fallbacks(ctx.input);
+    let workdir = Path::new(if ctx.workdir.is_empty() {
+        "."
+    } else {
+        ctx.workdir
+    });
+    let root = temp.canonicalize().map_err(LaunchError::Stage)?;
+    if [Some(workdir), scratch, result]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|path| root.starts_with(path))
+    {
+        return Err(LaunchError::Stage(io::Error::other(
+            "the host temporary directory is inside the seat's paths",
+        )));
+    }
+    Ok(root)
 }
 
 fn stage(root: &Path, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
-    let dir = tempfile::Builder::new()
-        .prefix("brokkr-pi-")
-        .tempdir_in(root)
-        .map_err(LaunchError::Stage)?;
+    let dir = mcp::private_config_dir(root, "brokkr-pi-").map_err(LaunchError::Stage)?;
     hands.stage(dir.path()).map_err(LaunchError::Stage)?;
     Ok(dir)
 }

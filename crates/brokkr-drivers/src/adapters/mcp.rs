@@ -178,6 +178,16 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
     });
 }
 
+/// Create the owner-only configuration directory that lives for one launch.
+pub(crate) fn private_config_dir(root: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(root)
+}
+
 /// Write the engine's MCP document to the harness's private configuration.
 pub(crate) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
     std::fs::write(path, document.to_string())

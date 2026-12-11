@@ -334,8 +334,7 @@ const MCP_FILE: &str = "mcp.json";
 /// `document` written as [`MCP_FILE`] in a private directory of its own
 /// under `root`, which goes with the value.
 fn staged(document: &Value, root: &Path) -> Result<tempfile::TempDir, LaunchError> {
-    let written = (tempfile::Builder::new().prefix("brokkr-qoder-mcp-"))
-        .tempdir_in(root)
+    let written = mcp::private_config_dir(root, "brokkr-qoder-mcp-")
         .and_then(|dir| mcp::written(&dir.path().join(MCP_FILE), document).map(|()| dir));
     written.map_err(LaunchError::Unstaged)
 }

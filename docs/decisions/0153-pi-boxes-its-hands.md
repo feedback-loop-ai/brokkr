@@ -20,14 +20,16 @@ exit zero and answer after the server silently failed to start.
    that server with direct exposure.
 2. Keep `--no-approve` and the private directory on every launch.
    The boxed launch enables only the built-in MCP extension and
-   disables native tools. For that launch the engine sets
+   disables native tools. On every launch the engine sets
    `PI_CODING_AGENT_DIR` to the same directory as `--agent-dir`, after
    applying the seat's environment bindings. An authored `--allow-bash`
    grant is refused for a boxed launch. Only the unboxed launch uses the
    Bash gate and kept store of decision 0152. Boxed turns use
    `--no-session`, publish no transcript or root, and refuse a rejoin
-   offer before opening a kept store. The boxed agent directory is staged
-   in attempt scratch, independent of the run-local session store.
+   offer before opening a kept store. The boxed launch and standalone
+   unboxed launches stage the agent directory in owner-only host temporary
+   storage outside the seat's paths. Engine-run unboxed launches stage
+   their gate-only agent directory under masked run-local scratch.
 3. Require a completed system message declaring exactly the engine
    workspace tool before any boxed answer or tool checkpoint counts.
    Refuse a missing, malformed or different declaration. Unboxed turns treat system

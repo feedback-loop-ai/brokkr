@@ -371,7 +371,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
     assert!(driver.supports_resume());
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
-    let input = json!({"scratch_dir": dir.path().join("scratch")});
+    let input = json!({PI_SESSION_ROOT: dir.path().join("scratch")});
     let mut previous = None;
     for (extra, effort, grants) in [
         (
@@ -463,33 +463,89 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
 #[test]
 fn launch_reports_why_it_cannot_stage_the_engine_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let scratch = dir.path().join("scratch");
-    std::fs::write(&scratch, "").unwrap();
-    let mut input = json!({
-        "scratch_dir": scratch,
-        (crate::native_controls::ARTIFACT_ROOT): dir.path(),
-        (crate::native_controls::SERVING_INPUTS): boxed_serving().value(),
-    });
-    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
-    let ctx = launch_ctx("unused", &seat, dir.path().to_str().unwrap(), &input);
-    let Err(DriverError::PiLaunch(error @ LaunchError::Stage(_))) =
-        PiDriver.plan_launch(&ctx, false)
-    else {
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let Err(error @ LaunchError::Stage(_)) = stage(&file, &Hands::Native) else {
         panic!("expected an engine-directory staging error");
     };
     assert_eq!(
         error.to_string(),
         format!(
             "could not stage pi's private engine directory and launch configuration: {}",
-            io::ErrorKind::AlreadyExists
+            io::ErrorKind::NotADirectory
         )
     );
-    input["scratch_dir"] = json!("relative");
-    let ctx = launch_ctx("unused", &seat, dir.path().to_str().unwrap(), &input);
+}
+
+#[test]
+fn host_staging_refuses_temporary_roots_reachable_by_the_seat() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let scratch = dir.path().join("scratch");
+    let results = dir.path().join("results");
+    let alias = dir.path().join("alias");
+    for path in [&workdir, &scratch, &results] {
+        std::fs::create_dir(path).unwrap();
+    }
+    std::os::unix::fs::symlink(&scratch, &alias).unwrap();
+    let input = json!({"scratch_dir": scratch, "result_path": results.join("result.json")});
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let ctx = launch_ctx("pi", &seat, workdir.to_str().unwrap(), &input);
+    for reachable in [&workdir, &alias, &results] {
+        assert!(matches!(
+            host_root(&ctx, reachable),
+            Err(LaunchError::Stage(error)) if error.kind() == io::ErrorKind::Other
+        ));
+    }
+    let missing = dir.path().join("missing");
     assert!(matches!(
-        PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::Scratch))
+        host_root(&ctx, &missing),
+        Err(LaunchError::Stage(error)) if error.kind() == io::ErrorKind::NotFound
     ));
+}
+
+#[test]
+fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
+    use crate::native_controls::{ARTIFACT_ROOT, SERVING_INPUTS};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let scratch = workdir.join("scratch");
+    let results = workdir.join("results");
+    for path in [&scratch, &results] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    for input in [
+        json!({"scratch_dir": scratch, "result_path": results.join("result.json")}),
+        json!({"result_path": results.join("result.json")}),
+        json!({
+            "scratch_dir": scratch, "result_path": results.join("result.json"),
+            (ARTIFACT_ROOT): dir.path().join("artifacts"),
+            (SERVING_INPUTS): boxed_serving().value(),
+        }),
+        json!({
+            (ARTIFACT_ROOT): dir.path().join("artifacts"),
+            (SERVING_INPUTS): boxed_serving().value(),
+        }),
+    ] {
+        let ctx = launch_ctx("pi", &seat, workdir.to_str().unwrap(), &input);
+        let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+        let agent_dir = plan._engine_dir.path().canonicalize().unwrap();
+        for occupied in [&scratch, &results, &workdir] {
+            assert!(
+                !agent_dir.starts_with(occupied.canonicalize().unwrap()),
+                "{agent_dir:?} is inside {occupied:?} for {input}"
+            );
+        }
+        assert_eq!(
+            agent_dir.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        drop(plan);
+        assert!(!agent_dir.exists());
+    }
 }
 
 #[test]
@@ -717,7 +773,10 @@ impl SessionReplay {
             "pi",
             r#"#!/bin/sh
 set -eu
-[ "$1" != --version ] || exec cat "$(dirname "$0")/version"
+if [ "$1" = --version ]; then
+  [ -r "$PI_CODING_AGENT_DIR/allow-gate.js" ]
+  exec cat "$(dirname "$0")/version"
+fi
 cat >/dev/null
 case "$6" in
 --session-id) cp kept.jsonl "$5/recorded_$7.jsonl" ;;
