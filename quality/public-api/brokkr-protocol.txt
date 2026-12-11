@@ -8,6 +8,8 @@ pub brokkr_protocol::adapter_data::AdapterKind::Codex
 pub brokkr_protocol::adapter_data::AdapterKind::Dsh
 pub brokkr_protocol::adapter_data::AdapterKind::Exec
 pub brokkr_protocol::adapter_data::AdapterKind::Lanetally
+pub brokkr_protocol::adapter_data::AdapterKind::Opencode
+pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
@@ -97,6 +99,8 @@ pub brokkr_protocol::adapter_data::ServingShape::Agy
 pub brokkr_protocol::adapter_data::ServingShape::Claude
 pub brokkr_protocol::adapter_data::ServingShape::Codex
 pub brokkr_protocol::adapter_data::ServingShape::Dsh
+pub brokkr_protocol::adapter_data::ServingShape::Opencode
+pub brokkr_protocol::adapter_data::ServingShape::Pi
 pub brokkr_protocol::adapter_data::ServingShape::Qoder
 impl brokkr_protocol::adapter_data::ServingShape
 pub fn brokkr_protocol::adapter_data::ServingShape::of(&str) -> core::option::Option<brokkr_protocol::adapter_data::ServingShape>
@@ -707,6 +711,8 @@ pub brokkr_protocol::native_controls::RebuildRefusal::DshMissingOverlayOrPrompt
 pub brokkr_protocol::native_controls::RebuildRefusal::DshOnlyOnStdinHarness
 pub brokkr_protocol::native_controls::RebuildRefusal::DshRejoinWithoutStream
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledAgy
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledOpencode
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledPi
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder
 pub enum brokkr_protocol::native_controls::SandboxIntent
 pub brokkr_protocol::native_controls::SandboxIntent::DangerFullAccess

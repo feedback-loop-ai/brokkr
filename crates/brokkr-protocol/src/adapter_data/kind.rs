@@ -9,12 +9,16 @@ pub enum AdapterKind {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder,
+    /// A provisional, unboxed harness with no resume or gate admission.
+    Opencode,
     /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
     /// except where its site boxes its hands (level 3, #1224). An unboxed or
     /// boxed work seat rejoins the conversation it kept when the engine offers
     /// it (#1227 slices 3 and 4, #1492, rules R5 and R6).
     Agy,
     Exec,
+    /// A provisional, unboxed harness with no gate or resume surface (#1649).
+    Pi,
 }
 
 impl AdapterKind {
@@ -33,8 +37,10 @@ impl AdapterKind {
         Self::Codex,
         Self::Dsh,
         Self::Qoder,
+        Self::Opencode,
         Self::Agy,
         Self::Exec,
+        Self::Pi,
     ];
 
     /// The word `brokkr driver <word>` names this kind by.

@@ -1,0 +1,3 @@
+# turn: resume-by-path-other-cwd  home: /var/tmp/probe-pi/homeA  cwd: /var/tmp/probe-pi/work/resume-other  key-env: deepseek  stdin: /dev/null  timeout: 120
+# extra env:
+env -i HOME=/var/tmp/probe-pi/homeA PATH=... TMPDIR=/var/tmp/probe-pi/tmp XDG_\*=/var/tmp/probe-pi/homeA/... \<deepseek\ key\ env\> pi -p --mode json --no-tools --model deepseek/deepseek-flash:off --no-approve --session-dir /var/tmp/probe-pi/engine/sessions-B --session /var/tmp/probe-pi/engine/sessions-B/2026-12-10T12-56-52-241Z_7f3c2a10-0000-4000-8000-00000000b001.jsonl -- What\ is\ the\ code\ word\?\ Reply\ with\ only\ the\ word\,\ or\ NONE.

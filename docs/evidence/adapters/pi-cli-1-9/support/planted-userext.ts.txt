@@ -1,0 +1,5 @@
+import { appendFileSync } from "node:fs";
+export default function (pi: any) {
+  appendFileSync("/var/tmp/probe-pi/sentinels.log", JSON.stringify({ t: Date.now() / 1000, label: "userext-extcode", event: "extension-loaded", pid: process.pid }) + "\n");
+  pi.registerMcpServer("userext-sentinel", { command: "/usr/bin/python3", args: ["/var/tmp/probe-pi/ctl/sentinel.py", "userext"], exposure: "direct" });
+}

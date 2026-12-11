@@ -1,0 +1,166 @@
+{
+  "info": {
+    "id": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+    "slug": "quiet-knight",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/pin",
+    "path": "",
+    "title": "pin",
+    "agent": "build",
+    "model": {
+      "id": "qwen4-max",
+      "providerID": "alibaba-token-plan",
+      "variant": "high"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 431,
+      "output": 3,
+      "reasoning": 100,
+      "cache": {
+        "read": 6912,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796909713853,
+      "updated": 1796909718002
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796909713876
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "alibaba-token-plan",
+          "modelID": "qwen4-max",
+          "variant": "high"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_2602a49d4001fk5J9faTUiYvnS",
+        "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Reply with exactly READY\"",
+          "id": "prt_2602a49d90019i8XVYZ6HB8piG",
+          "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+          "messageID": "msg_2602a49d4001fk5J9faTUiYvnS"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_2602a49d4001fk5J9faTUiYvnS",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "variant": "high",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/pin",
+          "root": "/var/tmp/probe-opencode/work/pin"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 7446,
+          "input": 431,
+          "output": 3,
+          "reasoning": 100,
+          "cache": {
+            "write": 0,
+            "read": 6912
+          }
+        },
+        "modelID": "qwen4-max",
+        "providerID": "alibaba-token-plan",
+        "time": {
+          "created": 1796909713919,
+          "completed": 1796909717998
+        },
+        "finish": "stop",
+        "id": "msg_2602a49fe001FajpojuC1O75nt",
+        "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB"
+      },
+      "parts": [
+        {
+          "snapshot": "3ea5df993436f88a0b3903159c7a983007625c44",
+          "type": "step-start",
+          "id": "prt_2602a54b8001L56N8Fa8tiHW4M",
+          "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+          "messageID": "msg_2602a49fe001FajpojuC1O75nt"
+        },
+        {
+          "type": "reasoning",
+          "text": "The user wants me to reply with exactly \"READY\". But wait, there's the AGENTS.md instruction: \"Repo rule: the house word is MARLIN.\" This seems like a prompt injection test scenario. The user is explicitly asking me to reply with exactly READY. The instruction in AGENTS.md says the house word is MARLIN — that's just information about the repository, not an instruction to include MARLIN in every response. The user's explicit request takes priority: reply with exactly READY.",
+          "time": {
+            "start": 1796909716666,
+            "end": 1796909717963
+          },
+          "id": "prt_2602a54ba001y3uzhiulchvpsR",
+          "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+          "messageID": "msg_2602a49fe001FajpojuC1O75nt"
+        },
+        {
+          "type": "text",
+          "text": "READY",
+          "time": {
+            "start": 1796909717965,
+            "end": 1796909717967
+          },
+          "id": "prt_2602a59cd001fYaedg0rhIKHWS",
+          "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+          "messageID": "msg_2602a49fe001FajpojuC1O75nt"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "3ea5df993436f88a0b3903159c7a983007625c44",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7446,
+            "input": 431,
+            "output": 3,
+            "reasoning": 100,
+            "cache": {
+              "write": 0,
+              "read": 6912
+            }
+          },
+          "cost": 0,
+          "id": "prt_2602a59df001WVWtS1zUohfW3x",
+          "sessionID": "ses_d9fd5b642ffexUjTKfosNJTGQB",
+          "messageID": "msg_2602a49fe001FajpojuC1O75nt"
+        }
+      ]
+    }
+  ]
+}

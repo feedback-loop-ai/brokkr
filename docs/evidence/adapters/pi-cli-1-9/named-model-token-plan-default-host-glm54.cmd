@@ -1,0 +1,1 @@
+env -i HOME=/var/tmp/probe-pi/home-tp PATH=... TMPDIR=/var/tmp QWEN_TOKEN_PLAN_TEAM_API_KEY=<the operator's DashScope key> pi -p --mode json --agent-dir /var/tmp/probe-pi/engine/agent-tp --no-session --no-tools --no-approve --no-extensions --no-mcp --model qwen-token-plan/glm-5.4:high -- 'Reply with exactly READY' </dev/null

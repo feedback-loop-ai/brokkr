@@ -1,0 +1,8 @@
+Warning: No models available. Use /login to log into a provider via OAuth or API key. See:
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/models.md
+No API key found for the selected model.
+
+Use /login to log into a provider via OAuth or API key. See:
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/models.md

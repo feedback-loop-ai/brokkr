@@ -1,0 +1,30 @@
+timestamp=2026-12-10T13:13:05.260Z level=INFO run=cff4428f message="creating instance" directory=/var/tmp/probe-opencode/work/l2-other
+timestamp=2026-12-10T13:13:05.269Z level=INFO run=cff4428f message=fromDirectory directory=/var/tmp/probe-opencode/work/l2-other
+timestamp=2026-12-10T13:13:05.278Z level=INFO run=cff4428f message=bootstrapping directory=/var/tmp/probe-opencode/work/l2-other
+timestamp=2026-12-10T13:13:05.283Z level=INFO run=cff4428f message=loading path=/var/tmp/probe-opencode/home-l2/.config/opencode/config.json
+timestamp=2026-12-10T13:13:05.284Z level=INFO run=cff4428f message=loading path=/var/tmp/probe-opencode/home-l2/.config/opencode/opencode.json
+timestamp=2026-12-10T13:13:05.284Z level=INFO run=cff4428f message=loading path=/var/tmp/probe-opencode/home-l2/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T13:13:05.361Z level=INFO run=cff4428f message="all LSPs are disabled"
+timestamp=2026-12-10T13:13:05.362Z level=INFO run=cff4428f message="all formatters are disabled"
+timestamp=2026-12-10T13:13:05.362Z level=INFO run=cff4428f message=init
+timestamp=2026-12-10T13:13:05.505Z level=INFO run=cff4428f message="creating instance" directory=/var/tmp/probe-opencode/work/l2-ws
+timestamp=2026-12-10T13:13:05.505Z level=INFO run=cff4428f message=fromDirectory directory=/var/tmp/probe-opencode/work/l2-ws
+timestamp=2026-12-10T13:13:05.527Z level=INFO run=cff4428f message=bootstrapping directory=/var/tmp/probe-opencode/work/l2-ws
+timestamp=2026-12-10T13:13:05.533Z level=INFO run=cff4428f message="all LSPs are disabled"
+timestamp=2026-12-10T13:13:05.533Z level=INFO run=cff4428f message="all formatters are disabled"
+timestamp=2026-12-10T13:13:05.533Z level=INFO run=cff4428f message=init
+timestamp=2026-12-10T13:13:05.540Z level=INFO run=cff4428f message="event connected"
+timestamp=2026-12-10T13:13:05.587Z level=INFO run=cff4428f message=loop session.id=ses_d9fec988dffegkFyftU7NRmQvj step=0
+timestamp=2026-12-10T13:13:06.366Z level=INFO run=cff4428f message=tracking hash=4b825dc642cb6eb9a060e54bf8d69288fbee4904 cwd=/var/tmp/probe-opencode/work/l2-ws git=/var/tmp/probe-opencode/home-l2/.local/share/opencode/snapshot/global/3c1c361004c11b09822f9ca5c7611e9d15e10826
+timestamp=2026-12-10T13:13:06.372Z level=INFO run=cff4428f message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T13:13:06.378Z level=INFO run=cff4428f message=init count=1
+timestamp=2026-12-10T13:13:06.426Z level=INFO run=cff4428f message="watcher backend" directory=/var/tmp/probe-opencode/work/l2-ws platform=linux backend=inotify
+timestamp=2026-12-10T13:13:06.430Z level=INFO run=cff4428f message="project copy refresh started" projectID=global
+timestamp=2026-12-10T13:13:06.432Z level=INFO run=cff4428f message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T13:13:06.826Z level=INFO run=cff4428f message="booting location services" directory=/var/tmp/probe-opencode/work/l2-ws workspaceID=undefined
+timestamp=2026-12-10T13:13:06.830Z level=INFO run=cff4428f message=process session.id=ses_d9fec988dffegkFyftU7NRmQvj messageID=msg_260160831001wRl1mf8OD7vRAN
+timestamp=2026-12-10T13:13:06.831Z level=INFO run=cff4428f message=stream providerID=deepseek modelID=deepseek-flash session.id=ses_d9fec988dffegkFyftU7NRmQvj small=false agent=build mode=primary
+timestamp=2026-12-10T13:13:06.837Z level=INFO run=cff4428f message="llm runtime selected" llm.runtime=ai-sdk llm.provider=deepseek llm.model=deepseek-flash
+timestamp=2026-12-10T13:13:07.604Z level=INFO run=cff4428f message=tracking hash=4b825dc642cb6eb9a060e54bf8d69288fbee4904 cwd=/var/tmp/probe-opencode/work/l2-ws git=/var/tmp/probe-opencode/home-l2/.local/share/opencode/snapshot/global/3c1c361004c11b09822f9ca5c7611e9d15e10826
+timestamp=2026-12-10T13:13:07.621Z level=INFO run=cff4428f message=loop session.id=ses_d9fec988dffegkFyftU7NRmQvj step=1
+timestamp=2026-12-10T13:13:07.622Z level=INFO run=cff4428f message="exiting loop" session.id=ses_d9fec988dffegkFyftU7NRmQvj
