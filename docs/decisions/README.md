@@ -265,7 +265,6 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 | 0155 | Allocated to the open #1620 work (agy's tool-call journaling leftovers), which has not landed on this branch. This row goes when #1620's decision lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
-| 0149 | Claimed by #1656, which has not landed on this branch. Decision 0150 was renumbered to leave this number for that proposal. |
 
 ## How a decision is made
 
