@@ -745,6 +745,11 @@ impl RootSession {
         }
     }
 
+    pub(crate) fn retract(&mut self) -> Emitted {
+        self.persistent = false;
+        Emitted::new(Step::RootRetracted, json!({"root_session": self.value()}))
+    }
+
     fn value(&self) -> Value {
         let mut root = Map::new();
         root.insert("kind".into(), Value::String(self.kind.to_string()));
@@ -1084,11 +1089,7 @@ impl LaunchHold {
     pub(crate) fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
         self.outcome = Some(Confirmation::Mismatch);
         if let Some(root) = &mut self.confirmed {
-            root.persistent = false;
-            emit(&Emitted::new(
-                Step::RootRetracted,
-                json!({"root_session": root.value()}),
-            ));
+            emit(&root.retract());
         }
     }
 

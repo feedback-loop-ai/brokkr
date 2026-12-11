@@ -189,6 +189,7 @@ enum TurnPlan {
 struct KeptTurn {
     start: session::Start,
     retained: retain::Publication,
+    retraction: Option<crate::adapters::step::Emitted>,
 }
 
 impl KeptTurn {
@@ -206,12 +207,29 @@ impl KeptTurn {
             .filter(|path| path.is_absolute())
             .ok_or(LaunchError::Scratch)?;
         let root = session::root(path)?;
-        let retained = publication(ctx, isolated, controls, (agent_dir, workdir))?;
-        let start = match ctx.session {
-            Some(id) => session::Start::rejoin(&root, id, Target::from_input(ctx.input)?),
-            None => session::Start::cold(&root, new_id()),
-        }?;
-        Ok(Self { start, retained })
+        let mut retained = publication(ctx, isolated, controls, (agent_dir, workdir))?;
+        let offered = match ctx.session {
+            Some(id) => Some(session::Start::rejoin(
+                &root,
+                id,
+                Target::from_input(ctx.input)?,
+            )?),
+            None => None,
+        };
+        let start = match offered {
+            Some(session::Start::Rejoin(session)) if session.header.cwd != workdir => {
+                retained.refusal = Some("instance-changed");
+                session::Start::cold(&root, new_id())?
+            }
+            Some(start) => start,
+            None => session::Start::cold(&root, new_id())?,
+        };
+        let retraction = retain::Publication::retraction(&start, ctx.bindings)?;
+        Ok(Self {
+            start,
+            retained,
+            retraction,
+        })
     }
 
     fn early_cold(
@@ -303,6 +321,8 @@ impl HarnessDriver for PiDriver {
         if fold.stream_refused() {
             if let Some(early) = early.as_mut() {
                 early.invalidate(run.emit);
+            } else if let Some(row) = kept.and_then(|kept| kept.retraction.as_ref()) {
+                (run.emit)(row);
             }
         }
         let header = fold.header.take();
@@ -384,7 +404,7 @@ fn publication(
     controls: &Controls<'_>,
     (agent_dir, workdir): (&str, &str),
 ) -> Result<retain::Publication, LaunchError> {
-    let declares = |kind| matches!(kind, Some(DeclaredTranscriptKind::Other(word)) if word == PI_TRANSCRIPT_KIND);
+    let declares = |kind| kind == Some(DeclaredTranscriptKind::PiSession);
     let transcript =
         DeclaredTranscriptKind::read_from(ctx.input).map_err(|_| LaunchError::Declaration)?;
     let root = DeclaredTranscriptKind::read_root_session_from(ctx.input)
@@ -419,6 +439,7 @@ fn publication(
     Ok(retain::Publication {
         transcript,
         version,
+        refusal: None,
     })
 }
 
@@ -453,10 +474,8 @@ fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
 }
 
 fn launch_workdir(workdir: &str) -> Result<String, LaunchError> {
-    if !workdir.is_empty() {
-        return Ok(workdir.to_owned());
-    }
-    let path = std::env::current_dir().map_err(LaunchError::Workdir)?;
+    let original = Path::new(if workdir.is_empty() { "." } else { workdir });
+    let path = original.canonicalize().map_err(LaunchError::Workdir)?;
     path.into_os_string()
         .into_string()
         .map_err(|_| LaunchError::Unnamed)

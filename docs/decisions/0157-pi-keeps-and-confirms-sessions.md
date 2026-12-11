@@ -27,7 +27,9 @@ interrupted.
    the assigned ID, the explicit store flag and the exact filename match.
 2. **The provider confirms a rejoin.** A matching, declared pi 1.9.0
    unboxed work seat opens the offered file by exact path. Pi must repeat
-   its kept ID, creation timestamp and working directory. A creation warning
+   its kept ID, creation timestamp and working directory. A visit from a
+   different working directory declines the offer and starts cold. A refused
+   rejoined stream retracts its retained root. A creation warning
    or unresolved path fails the seat. The isolated argv and completed
    assistant checks apply on every visit. An interrupted visit can be
    rejoined once the root has been confirmed and recorded.
@@ -49,3 +51,10 @@ The existing seat-record fields carry the declared kind and address.
 A project setting cannot override the explicit session directory.
 The driver retains the store across visits. Rejoin qualification uses
 the Linux pi 1.9.0 measurements in the adapter's unboxed work shape.
+
+The public Rust API adds the pi-session constants and path validation in
+`brokkr_core::seat` (`PI_TRANSCRIPT_KIND`, `is_pi_session_id` and
+`pi_session_file_id`), `PI_REJOIN_SHAPE` and `TranscriptKind::PiSession`
+in `brokkr_protocol::adapter_data`, `brokkr_protocol::DeclaredTranscriptKind::PiSession`,
+and `brokkr_view::transcript::TranscriptKind::PiSession`. Decision 0161
+replaced the original private input key with the shared kept-session key.

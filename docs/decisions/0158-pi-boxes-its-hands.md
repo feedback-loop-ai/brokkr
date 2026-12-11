@@ -17,7 +17,8 @@ exit zero and answer after the server silently failed to start.
    pi seat in a listed office may use a site's boxed hands. The driver
    binds the engine's workspace server to the sealed box and supplies
    the standard hands paragraph. Its private agent directory names only
-   that server with direct exposure.
+   that server with direct exposure. A boxing site that seals an empty
+   server set receives `NotSealed`. Level 1 served that site unboxed.
 2. Keep `--no-approve` and the private directory on every launch.
    The boxed launch enables only the built-in MCP extension and
    disables native tools. On every launch the engine sets
@@ -33,7 +34,8 @@ exit zero and answer after the server silently failed to start.
    without a retained home uses `--no-session`.
 3. Require a completed system message declaring exactly the engine
    workspace tool before any boxed answer or tool checkpoint counts.
-   Refuse a missing, malformed or different declaration. Unboxed turns treat system
+   Refuse a missing, malformed or different declaration, and any tool
+   start whose name differs from the declared hands tool. Unboxed turns treat system
    messages as informational. A later `isError` result is a tool error.
    An answer can stand when the turn meets decision 0151 ruling 4.
 4. The example adapter declares the Linux cold and replacement

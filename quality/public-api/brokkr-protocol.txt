@@ -1146,6 +1146,7 @@ pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
 pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
+pub brokkr_protocol::DeclaredTranscriptKind::PiSession
 impl brokkr_protocol::DeclaredTranscriptKind
 pub fn brokkr_protocol::DeclaredTranscriptKind::is_agy_conversation(&self) -> bool
 pub fn brokkr_protocol::DeclaredTranscriptKind::parse(&str) -> core::result::Result<Self, brokkr_protocol::InvalidDeclaredTranscriptKind>

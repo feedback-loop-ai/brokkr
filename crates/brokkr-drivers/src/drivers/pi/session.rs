@@ -46,7 +46,7 @@ pub(crate) enum IdentityMismatch {
 pub(super) struct Header {
     pub(super) id: String,
     timestamp: String,
-    cwd: String,
+    pub(super) cwd: String,
     version: u32,
 }
 

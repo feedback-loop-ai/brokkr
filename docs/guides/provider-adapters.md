@@ -774,6 +774,8 @@ A qualifying unboxed work seat on pi 1.9.0 can rejoin its own kept session.
 The driver passes `--session` with the exact file path. The same ID can
 exist in sessions created from different working directories, so pi must
 repeat the kept ID, creation timestamp and working directory on stdout.
+A visit from a different working directory starts cold with a resume refusal.
+A refused rejoined stream retracts the prior root.
 A creation warning on a rejoin refuses it. Completed assistant messages
 still have to confirm the pinned model and thinking level, even on a
 rejoin that omits the system message. A kept session can rejoin after an
@@ -788,7 +790,8 @@ behaviors and MCP isolation on Linux.
 #### A boxed pi seat
 
 At level 3 (decision 0158), boxed pi starts with `--no-session` and refuses
-rejoin offers. The engine sets `--agent-dir` and
+rejoin offers. A boxing site whose sealed intent has an empty server set
+receives `NotSealed`. Level 1 served that site unboxed. The engine sets `--agent-dir` and
 `PI_CODING_AGENT_DIR` to the same private directory. Its MCP
 configuration file, mcp.json, names one server that runs the engine's
 `brokkr hands serve` with the site's sealed box configuration. The launch uses
@@ -802,7 +805,8 @@ native capability inventory and does not carry brokered capabilities.
 The driver requires a system message whose `toolsAdded` lists exactly
 `mcp__brokkr__workspace` before it accepts an assistant message or a tool
 checkpoint. A missing declaration or an extra tool refuses the turn and
-reports the declared names. A malformed declaration also refuses the turn.
+reports the declared names. A malformed declaration or a tool start
+with a different name also refuses the turn.
 In the recording where the server failed to start, pi exited zero with
 empty stderr and no declared tools. If a server dies during a call, the
 driver records the failed tool result.

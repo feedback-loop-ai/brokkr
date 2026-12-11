@@ -164,6 +164,8 @@ enum Refusal {
     NoAnswer,
     #[error("hands_unconfirmed: pi declared tools [{declared}], expected [{expected}]")]
     HandsUnconfirmed { declared: String, expected: String },
+    #[error("hands_unconfirmed: pi started tool '{tool}', expected [{expected}]")]
+    UnexpectedTool { tool: String, expected: String },
 }
 
 impl Refusal {
@@ -211,6 +213,14 @@ impl BoxedTools<'_> {
                 if !self.confirmed =>
             {
                 return Err(self.refused(""));
+            }
+            Event::ToolExecutionStart { tool_name, .. }
+                if !self.expected.contains(&tool_name.as_str()) =>
+            {
+                return Err(Refusal::UnexpectedTool {
+                    tool: tool_name.clone(),
+                    expected: self.expected.join(", "),
+                });
             }
             _ => {}
         }

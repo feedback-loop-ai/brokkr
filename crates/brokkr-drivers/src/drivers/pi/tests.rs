@@ -793,13 +793,26 @@ exit "$(cat status)"
         fake
     }
 
+    fn at_workdir(&self, wire: &str) -> String {
+        let path = self.dir.path().canonicalize().unwrap();
+        let path = path.to_str().unwrap();
+        [
+            "/var/tmp/probe-pi/work/resume-ws",
+            "/var/tmp/probe-pi/work/killed-ws",
+        ]
+        .into_iter()
+        .fold(wire.to_string(), |wire, recorded| {
+            wire.replace(recorded, path)
+        })
+    }
+
     fn set_turn(&self, replay: Replay<'_>) {
         for (name, value) in [
             ("stdout", replay.stdout),
             ("stderr", replay.stderr),
             ("status", replay.exit),
         ] {
-            std::fs::write(self.dir.path().join(name), value).unwrap();
+            std::fs::write(self.dir.path().join(name), self.at_workdir(value)).unwrap();
         }
     }
 
@@ -844,7 +857,7 @@ exit "$(cat status)"
     }
 
     fn prepare_cold(&self, file: &str, replay: Replay<'_>) {
-        std::fs::write(self.dir.path().join("kept.jsonl"), file).unwrap();
+        std::fs::write(self.dir.path().join("kept.jsonl"), self.at_workdir(file)).unwrap();
         self.set_turn(replay);
     }
 
@@ -893,7 +906,10 @@ fn recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header() {
     let (cold, rows) = fake.drive(&ctx, RESUME_ID);
     assert_eq!(answer(&cold.unwrap()), "NOTED");
     let path = fake.offer_from(&rows, RESUME_ID);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), session_file);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        fake.at_workdir(session_file)
+    );
     let ctx = fake.context(&argv, Some(RESUME_ID));
     assert_rejoin_inputs(&fake, &ctx);
     let plan = PiDriver.plan_launch(&ctx, false).unwrap();
@@ -923,11 +939,22 @@ fn recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header() {
     });
     let (refused, rows) = fake.drive(&ctx, "");
     assert_turn_refused(refused, "pi's session creation timestamp differed");
-    assert!(rows.is_empty());
+    assert_retraction(&rows);
 }
 
 fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
     assert_bad_store_identity(fake, ctx);
+    let bound = [crate::adapters::tests::binding("PI_TEST", RESUME_ID)];
+    assert!(matches!(
+        PiDriver.plan_launch(
+            &LaunchContext {
+                bindings: &bound,
+                ..*ctx
+            },
+            false
+        ),
+        Err(DriverError::PiLaunch(LaunchError::MaskedAddress))
+    ));
     let mut bad = fake.input.clone();
     bad["resume_context"]["originating_harness_version"] = json!("1.9.1");
     assert!(matches!(
@@ -1031,8 +1058,21 @@ fn a_rejoin_refuses_creation_unknown_session_or_unserved_controls() {
         fake.set_turn(stream);
         let (result, rows) = fake.drive(&ctx, "");
         assert_turn_refused(result, expected);
-        assert!(rows.is_empty());
+        if expected.starts_with("resume_refused:") {
+            assert_eq!(rows.len(), 0);
+        } else {
+            assert_retraction(&rows);
+        }
     }
+}
+
+fn assert_retraction(rows: &[Value]) {
+    assert_eq!(
+        rows,
+        [json!({"step":"root-retracted","root_session":{
+            "id":RESUME_ID,"kind":"pi-session","harness_version":"1.9.0","persistent":false
+        }})]
+    );
 }
 
 #[test]
@@ -1341,6 +1381,10 @@ fn boxed_serving() -> crate::native_controls::SealedServing {
 
 #[test]
 fn boxed_argv_and_direct_hands_document_are_engine_owned() {
+    assert_eq!(
+        crate::adapters::DEFAULT_WORKSPACE_TOOL,
+        format!("mcp__{SERVER_NAME}__{}", crate::hands::TOOL_NAME)
+    );
     use crate::native_controls::{ARTIFACT_ROOT, SERVING_INPUTS};
 
     let dir = tempfile::tempdir().unwrap();
@@ -1567,4 +1611,74 @@ cat stdout
         assert!(!scratch.exists());
         assert_eq!(results.read_dir().unwrap().count(), 0);
     }
+}
+
+#[test]
+fn boxed_pi_refuses_an_undeclared_tool_start_after_confirmation() {
+    let replay = replay!("iso-20-l3-engine-mcp-proxy");
+    let start = replay
+        .stdout
+        .lines()
+        .find(|line| line.contains(r#""type":"tool_execution_start""#))
+        .unwrap();
+    let forged = start.replace(
+        &format!(r#""toolName":"{SENTINEL_WORKSPACE}""#),
+        r#""toolName":"bash""#,
+    );
+    let stdout = replay.stdout.replacen(start, &forged, 1);
+    assert_ne!(stdout, replay.stdout);
+    let (invocation, rows) = Replay {
+        stdout: &stdout,
+        ..replay
+    }
+    .drive_with_tools(
+        (FLASH, "off"),
+        &[],
+        Some(&[SENTINEL_PING, SENTINEL_WORKSPACE]),
+    );
+    assert_eq!(
+        words(&invocation.unwrap()),
+        format!("hands_unconfirmed: pi started tool 'bash', expected [{SENTINEL_PING}, {SENTINEL_WORKSPACE}]")
+    );
+    assert_eq!(rows.len(), 0);
+}
+
+#[test]
+fn settled_boxed_pi_refuses_before_any_tool_declaration() {
+    let line = READY.lines().next().unwrap();
+    let stdout = format!("{line}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n");
+    let (result, rows) =
+        synthetic(&stdout).drive_with_tools((FLASH, "high"), &[], Some(&[SENTINEL_WORKSPACE]));
+    assert_eq!(
+        words(&result.unwrap()),
+        format!("hands_unconfirmed: pi declared tools [], expected [{SENTINEL_WORKSPACE}]")
+    );
+    assert_eq!(rows.len(), 0);
+}
+
+#[test]
+fn pi_declines_a_kept_session_from_another_workdir() {
+    let mut fake = SessionReplay::recorded_cold();
+    let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
+    let (cold, rows) = fake.drive(&fake.context(&argv, None), RESUME_ID);
+    assert_eq!(answer(&cold.unwrap()), "NOTED");
+    let file = fake.offer_from(&rows, RESUME_ID);
+    for path in [file.clone(), file.with_file_name(session::IDENTITY_FILE)] {
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        let workdir = fake.dir.path().canonicalize().unwrap();
+        let other = workdir.join("another");
+        let bytes = bytes.replace(workdir.to_str().unwrap(), other.to_str().unwrap());
+        std::fs::write(path, bytes).unwrap();
+    }
+    let ctx = fake.context(&argv, Some(RESUME_ID));
+    let (declined, rows) = fake.drive(&ctx, RESUME_ID);
+    assert_eq!(
+        declined.unwrap().launch,
+        crate::adapters::LaunchTerminal::Cold
+    );
+    assert_eq!(rows[1]["resume_refusal"], "instance-changed");
+    assert_ne!(
+        rows[1]["transcript"]["home"],
+        fake.input["resume_context"]["owned_target"]["persistence_home"]
+    );
 }
