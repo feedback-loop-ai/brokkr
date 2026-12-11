@@ -15,8 +15,12 @@ the project's existing read boundary and keeps the view crate pure.
 ## Rulings
 
 1. Keep one OpenCode store per cold session under the engine's seat
-   scratch directory. The private HOME and XDG directories remain
-   per-launch. Record the provider's id only when every stdout row and
+   scratch tree for its originating attempt, outside the worktree. Use
+   the keyed layout and protected directory walk from decision 0043's
+   #1091 addendum. The attempt's existing seat-tree record makes its
+   store eligible for sweep under the same rules as other seat scratch.
+   Without durable scratch, drop the store at launch end. The private
+   HOME and XDG directories remain per-launch. Record the provider's id only when every stdout row and
    the final export agree and the export names the session directory
    (decisions 0032 and 0056 ruling 3).
 2. Offer the declared `opencode-session` root only for the unboxed
@@ -24,13 +28,27 @@ the project's existing read boundary and keeps the view crate pure.
    Rejoin the kept store and working directory with `-s` and `--dir`.
    Confirm only after the provider's export shows the streamed final
    assistant step appended after the pre-turn history. Keep the existing
-   model, effort and isolation checks.
+   model, effort and isolation checks. An offer that cannot qualify
+   starts cold with a v9 `resume_refusal`. Use `unverified-harness` for
+   version drift, and `instance-changed` when the kept store or working
+   directory differs. An OpenCode `Session not found` for a qualified
+   offer refuses the turn.
 3. Put the verified export beside the store for local transcript reading.
    The CLI admits the file under the recorded home and the pure view
    projects the bounded snapshot (decision 0071 rulings 1 and 7). The
    journal carries the address and the provider-confirmed root using
    existing v9 fields (decision 0075 ruling 2). An unfinished tool remains
    unfinished in the projection.
+
+## Public API additions
+
+- `brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE`
+- `brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND`
+- `brokkr_core::seat::is_opencode_session_id`
+- `brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession`
+- `brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING`
+- `brokkr_protocol::DeclaredTranscriptKind::OpencodeSession`
+- `brokkr_view::transcript::TranscriptKind::OpencodeSession`
 
 ## Consequences
 

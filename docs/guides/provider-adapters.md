@@ -661,7 +661,9 @@ the cost opencode computed. A zero cost with token usage, as measured on the
 Alibaba token plan, is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-1-19.md)
 
 At level 2, the example adapter keeps its OpenCode SQLite store with
-`OPENCODE_DB` in an engine-owned directory under the run's seat scratch.
+`OPENCODE_DB` in the attempt's keyed seat scratch tree outside the worktree.
+Sweep applies the normal seat-tree rules to that directory. A driver launched
+without durable scratch removes its store when the launch ends.
 The cold turn gets its id from OpenCode. Every stdout row must carry that
 id, and a post-turn export must confirm it and the working directory.
 The driver does not create sessions with `opencode import`.
@@ -671,9 +673,11 @@ An unboxed work seat on the measured OpenCode 1.19.6 shape can rejoin with
 directory avoids the hang observed when rejoining from another directory.
 The driver checks every stdout row against the offer and requires the new
 turn to appear in the export after the pre-turn history. The run can
-rejoin a previously confirmed root after an interrupted turn.
+rejoin a previously confirmed root after an interrupted turn. If the driver
+cannot qualify the offer, it records a resume refusal and starts a fresh
+session. A qualified session that OpenCode reports missing refuses the turn.
 
-`brokkr inspect` identifies the retained transcript by session id and
+`brokkr runs inspect` identifies the retained transcript by session id and
 store directory. Open it with `brokkr runs transcript --run <run> --seat <seat>`.
 The reader opens the kept export beside the SQLite store read-only. After the
 next export, a running tool left by an interrupted turn appears as

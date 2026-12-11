@@ -1,50 +1,70 @@
 //! Project a kept OpenCode export. The CLI acquires the bounded snapshot.
 
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 use serde_json::Value;
 
 use super::{Admitted, Block, Projection, Role, TurnCollector, Unavailable};
 
 #[derive(Deserialize)]
 struct Export {
-    messages: Vec<Message>,
+    #[serde(rename = "info")]
+    _info: SessionInfo,
+    messages: Vec<Record<Message>>,
+}
+
+#[derive(Deserialize)]
+struct SessionInfo {
+    #[serde(rename = "id")]
+    _id: String,
+}
+
+/// A damaged message or part leaves the rest of the export readable.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Record<T> {
+    Known(T),
+    Unknown(IgnoredAny),
 }
 
 #[derive(Deserialize)]
 struct Message {
-    info: MessageInfo,
-    parts: Vec<Part>,
+    info: Option<MessageInfo>,
+    #[serde(default)]
+    parts: Vec<Record<Part>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 enum MessageInfo {
     User {
-        model: Model,
+        model: Option<Model>,
     },
     Assistant {
         #[serde(flatten)]
         model: Model,
-        tokens: Tokens,
-        cost: f64,
+        tokens: Option<Tokens>,
+        cost: Option<f64>,
         finish: Option<String>,
         error: Option<Value>,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize)]
 struct Model {
     #[serde(rename = "providerID")]
-    provider: String,
+    provider: Option<String>,
     #[serde(rename = "modelID")]
-    model: String,
+    model: Option<String>,
     variant: Option<String>,
 }
 
 impl Model {
-    fn display(&self) -> String {
+    fn display(&self) -> Option<String> {
         let variant = self.variant.as_deref().unwrap_or("default");
-        format!("Model: {}/{} ({variant})", self.provider, self.model)
+        let (provider, model) = self.provider.as_deref().zip(self.model.as_deref())?;
+        Some(format!("Model: {provider}/{model} ({variant})"))
     }
 }
 
@@ -82,8 +102,8 @@ enum Part {
         text: String,
     },
     Tool {
-        tool: String,
-        state: Tool,
+        tool: Option<String>,
+        state: Option<Tool>,
     },
     StepStart,
     StepFinish,
@@ -92,44 +112,46 @@ enum Part {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "lowercase")]
-enum Tool {
-    Completed {
-        input: Value,
-        output: String,
-    },
-    Error {
-        input: Value,
-        error: String,
-    },
-    Running {
-        input: Value,
-    },
-    Pending {
-        input: Value,
-    },
+struct Tool {
+    status: Option<ToolStatus>,
+    input: Option<Value>,
+    output: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ToolStatus {
+    Completed,
+    Error,
+    Running,
+    Pending,
     #[serde(other)]
     Unknown,
 }
 
 impl Tool {
     fn project(self, name: &str, blocks: &mut Vec<Block>) {
-        match self {
-            Self::Completed { input, output } => {
-                blocks.push(Block::tool(format!("{name} (completed)\nInput: {input}")));
-                blocks.push(Block::tool_result(output));
+        use ToolStatus::{Completed, Error, Pending, Running, Unknown};
+        let (status, result) = match self.status {
+            Some(Completed) => ("completed", self.output),
+            Some(Error) => ("error", self.error),
+            Some(Running) => ("running", None),
+            Some(Pending) => ("pending", None),
+            Some(Unknown) => {
+                blocks.push(Block::omitted("unknown OpenCode tool status"));
+                return;
             }
-            Self::Error { input, error } => {
-                blocks.push(Block::tool(format!("{name} (error)\nInput: {input}")));
-                blocks.push(Block::tool_result(error));
-            }
-            Self::Running { input } => blocks.push(Block::tool(format!(
-                "{name} (running, unfinished)\nInput: {input}"
-            ))),
-            Self::Pending { input } => blocks.push(Block::tool(format!(
-                "{name} (pending, unfinished)\nInput: {input}"
-            ))),
-            Self::Unknown => blocks.push(Block::omitted("unknown OpenCode tool status")),
+            None => ("tool status unavailable", None),
+        };
+        let unfinished = if result.is_none() { ", unfinished" } else { "" };
+        let mut text = format!("{name} ({status}{unfinished})");
+        if let Some(input) = self.input {
+            text.push_str(&format!("\nInput: {input}"));
+        }
+        blocks.push(Block::tool(text));
+        if let Some(result) = result {
+            blocks.push(Block::tool_result(result));
         }
     }
 }
@@ -138,7 +160,10 @@ impl MessageInfo {
     fn project(self, blocks: &mut Vec<Block>) -> Role {
         match self {
             Self::User { model } => {
-                blocks.push(Block::text(model.display()));
+                let display = model.and_then(|model| model.display());
+                blocks.push(Block::text(
+                    display.unwrap_or_else(|| "Finish: unfinished".into()),
+                ));
                 Role::User
             }
             Self::Assistant {
@@ -148,18 +173,58 @@ impl MessageInfo {
                 finish,
                 error,
             } => {
-                let finish = finish.as_deref().unwrap_or("unfinished");
-                blocks.push(Block::text(format!(
-                    "{}\n{}\nCost: {cost}\nFinish: {finish}",
-                    model.display(),
-                    tokens.display()
-                )));
+                let model = model.display();
+                let complete = model.is_some() && tokens.is_some() && cost.is_some();
+                let finish = finish
+                    .as_deref()
+                    .filter(|_| complete)
+                    .unwrap_or("unfinished");
+                let lines = model
+                    .into_iter()
+                    .chain(tokens.map(|tokens| tokens.display()))
+                    .chain(cost.map(|cost| format!("Cost: {cost}")))
+                    .chain([format!("Finish: {finish}")]);
+                blocks.push(Block::text(lines.collect::<Vec<_>>().join("\n")));
                 if let Some(error) = error {
                     blocks.push(Block::text(format!("Error: {error}")));
                 }
                 Role::Assistant
             }
+            Self::Unknown => {
+                blocks.push(Block::omitted("unknown OpenCode message"));
+                Role::InvalidRecorded
+            }
         }
+    }
+}
+
+impl Message {
+    fn project(self, projection: &mut Projection, collector: &mut TurnCollector) {
+        use Record::{Known, Unknown};
+        let mut blocks = Vec::new();
+        let role = self
+            .info
+            .unwrap_or(MessageInfo::Unknown)
+            .project(&mut blocks);
+        for part in self.parts {
+            match part {
+                Known(Part::Text { text }) => blocks.push(Block::text(text)),
+                Known(Part::Reasoning { text }) => blocks.push(Block::reasoning(text)),
+                Known(Part::Tool { tool, state }) => {
+                    let name = tool.as_deref().unwrap_or("OpenCode tool");
+                    match state {
+                        Some(state) => state.project(name, &mut blocks),
+                        None => blocks.push(Block::tool(format!("{name} (unfinished)"))),
+                    }
+                }
+                Known(Part::StepStart | Part::StepFinish) => {}
+                Known(Part::Unknown) | Unknown(_) => {
+                    projection.unrecognized_records += 1;
+                    blocks.push(Block::omitted("unknown OpenCode part"));
+                }
+            }
+        }
+        collector.admit(role, String::new(), blocks);
     }
 }
 
@@ -170,21 +235,10 @@ pub(super) fn project(admitted: &Admitted<'_>, projection: &mut Projection) {
     };
     let mut collector = TurnCollector::new(admitted.overflow);
     for message in export.messages {
-        let mut blocks = Vec::new();
-        let role = message.info.project(&mut blocks);
-        for part in message.parts {
-            match part {
-                Part::Text { text } => blocks.push(Block::text(text)),
-                Part::Reasoning { text } => blocks.push(Block::reasoning(text)),
-                Part::Tool { tool, state } => state.project(&tool, &mut blocks),
-                Part::StepStart | Part::StepFinish => {}
-                Part::Unknown => {
-                    projection.unrecognized_records += 1;
-                    blocks.push(Block::omitted("unknown OpenCode part"));
-                }
-            }
+        match message {
+            Record::Known(message) => message.project(projection, &mut collector),
+            Record::Unknown(_) => projection.unrecognized_records += 1,
         }
-        collector.admit(role, String::new(), blocks);
     }
     collector.finish(projection);
 }

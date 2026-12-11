@@ -265,7 +265,7 @@ impl Engine {
         &mut self,
         (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'_>),
         (gate_effect, protected, container_ro): (bool, bool, bool),
-        input: Value,
+        mut input: Value,
         timed: (Instant, deadline::Deadline),
         (observed, selection): (Observed, Selection),
         provision: Box<Provision<'_>>,
@@ -279,13 +279,17 @@ impl Engine {
                 return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
             }
         }
+        let ids = crate::engine::AttemptIds::new(at.effect_id, at.attempt_id);
+        if let Err(error) = super::seat_tree::attach_opencode_attempt(self, ids, &mut input) {
+            return self.record_unready(at, &error);
+        }
         self.provisioned_body(at, input, timed, observed, selection, provision)
     }
 
-    fn record_snapshot_failure(
+    fn record_unready(
         &mut self,
         at: &Dispatch<'_>,
-        err: &crate::snapshot::SnapshotError,
+        err: &impl std::fmt::Display,
     ) -> Result<(), EngineError> {
         self.record_attempt_setup_failure(at, &err.to_string())
     }
@@ -417,7 +421,7 @@ impl Engine {
         (gate_effect, container_ro, defer_ro): (bool, bool, bool),
     ) -> Result<Option<(bool, bool)>, EngineError> {
         if let Some(err) = preflight_err {
-            self.record_snapshot_failure(at, &err)?;
+            self.record_unready(at, &err)?;
             return Ok(None);
         }
         if !self.prepare_gate_read_patch(at, gate_read)? {

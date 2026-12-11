@@ -95,3 +95,78 @@ fn opencode_export_projects_interrupted_tools_without_a_result() {
         Some(Unavailable::UnsupportedFormat)
     );
 }
+
+#[test]
+fn derived_opencode_export_keeps_other_messages_when_the_last_turn_is_unfinished() {
+    let mut export: Value =
+        serde_json::from_str(&recording("session-export-tools-turn.ndjson")).unwrap();
+    let recorded = project_bytes(&serde_json::to_vec(&export).unwrap());
+    // Derive an interrupted final message by deleting fields from a recorded
+    // export and changing the tool's status to the one measured after a kill.
+    let messages = export["messages"].as_array_mut().unwrap();
+    let mut tool = messages[1]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["type"] == "tool")
+        .unwrap()
+        .clone();
+    let assistant = messages.last_mut().unwrap();
+    let info = assistant["info"].as_object_mut().unwrap();
+    for field in ["finish", "tokens", "cost", "providerID", "modelID"] {
+        assert!(info.remove(field).is_some(), "{field}");
+    }
+    tool["state"]["status"] = serde_json::json!("running");
+    let state = tool["state"].as_object_mut().unwrap();
+    assert!(state.remove("output").is_some());
+    assert!(state.remove("input").is_some());
+    assistant["parts"] = serde_json::json!([tool]);
+
+    let interrupted = project_bytes(&serde_json::to_vec(&export).unwrap());
+    assert_eq!(interrupted.unavailable, None);
+    let last = recorded.turns.len() - 1;
+    assert_eq!(interrupted.turns[..last], recorded.turns[..last]);
+    assert_eq!(
+        interrupted.turns[last].blocks,
+        [
+            Block::text("Finish: unfinished"),
+            Block::tool("write (running, unfinished)")
+        ]
+    );
+}
+
+#[test]
+fn opencode_preserves_readable_parts_with_incomplete_or_unrecognized_records() {
+    let mut export: Value =
+        serde_json::from_str(&recording("session-export-tools-turn.ndjson")).unwrap();
+    let messages = export["messages"].as_array_mut().unwrap();
+    messages[0]["info"].as_object_mut().unwrap().remove("model");
+    messages.extend([
+        Value::Null,
+        serde_json::json!({"info":{"role":"future"},"parts":[
+            null, {"type":"tool"}, {"type":"tool","tool":"read","state":{}}
+        ]}),
+    ]);
+    let projection = project_bytes(&serde_json::to_vec(&export).unwrap());
+    assert_eq!(projection.unavailable, None);
+    assert_eq!(projection.unrecognized_records, 2);
+    assert_eq!(
+        projection.turns[0].blocks[0],
+        Block::text("Finish: unfinished")
+    );
+    let last = projection.turns.last().unwrap();
+    assert_eq!(last.role, "unknown");
+    assert_eq!(
+        last.blocks,
+        [
+            Block::omitted("unknown OpenCode message"),
+            Block::omitted("unknown OpenCode part"),
+            Block::tool("OpenCode tool (unfinished)"),
+            Block::tool("read (tool status unavailable, unfinished)"),
+        ]
+    );
+    assert_eq!(
+        project_bytes(br#"{"messages":[]}"#).unavailable,
+        Some(Unavailable::UnsupportedFormat)
+    );
+}

@@ -203,10 +203,12 @@ fn pin_and_grants_only_admit_the_seat_controls() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let pin = ["-m", MODEL, "--variant", EFFORT];
-    assert!(matches!(
-        plan(root, &pin, Some("session")),
-        Err(LaunchError::Resume)
-    ));
+    let declined = plan(root, &pin, Some("session")).unwrap();
+    assert_eq!(
+        declined.decline.as_ref().map(Decline::token),
+        Some("unsupported-resume")
+    );
+    assert_eq!(declined.offered, None);
     assert!(matches!(
         plan(root, &pin[..2], None),
         Err(LaunchError::MissingPin)
@@ -342,4 +344,110 @@ fn opencode_admits_only_a_sealed_empty_server_set() {
             provider: "opencode"
         }))
     ));
+}
+
+fn durable_attempt(root: &Path) -> PathBuf {
+    let keyed = brokkr_hands::hands::Keyed::of(root, &root.join("workspace/.forge"));
+    keyed.anchor().unwrap();
+    keyed
+        .path()
+        .join(brokkr_hands::hands::SEAT_SCRATCH)
+        .join(uuid::Uuid::from_u128(1).to_string())
+}
+
+#[test]
+fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let other = root.join("elsewhere");
+    fs::create_dir(&other).unwrap();
+    let attempt = durable_attempt(&root);
+    let scratch = attempt.parent().unwrap();
+    let input = json!({"durable_scratch_dir": attempt});
+
+    for link in [scratch, attempt.as_path()] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&other, link).unwrap();
+        assert!(
+            matches!(
+                plan_in(&root, root.to_str().unwrap(), &["-m", MODEL, "--variant", EFFORT], &input, None),
+                Err(LaunchError::Stage(error))
+                    if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+            ),
+            "{}",
+            link.display()
+        );
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_file(link).unwrap();
+    }
+}
+
+#[test]
+fn opencode_store_without_durable_scratch_drops_with_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
+    let home = launch.store.home.clone();
+    assert!(home.is_dir());
+    assert_eq!(home.parent(), Some(Path::new(&launch.env["HOME"])));
+    drop(launch);
+    assert_eq!(
+        home.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = DurableHome::open(&durable_attempt(&root)).unwrap();
+    let store = Store::cold(Some(&home), &root).unwrap();
+    let path = store.home.clone();
+    fs::write(store.database(), "").unwrap();
+    drop(store);
+    let id = "ses_d9fec988dffegkFyftU7NRmQvj";
+    let args = ["-m", MODEL, "--variant", EFFORT].map(str::to_owned);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
+    let rejoin = |id, input: &Value| {
+        let ctx = LaunchContext {
+            bin: "opencode",
+            seat: &seat,
+            prompt: "",
+            workdir: root.to_str().unwrap(),
+            input,
+            session: Some(id),
+            bindings: &[],
+            idempotency_key: None,
+        };
+        Store::rejoin(&ctx, id, &home)
+    };
+    let input = |target: Value| json!({"resume_context": {"owned_target": target}});
+    let owned = json!({"provider_id": id, "persistence_locator": id, "persistence_home": path});
+    assert_eq!(rejoin(id, &input(owned.clone())).unwrap().home, path);
+    assert!(matches!(rejoin(id, &json!({})), Err(LaunchError::Target)));
+    assert!(matches!(
+        rejoin(id, &input(Value::Null)),
+        Err(LaunchError::Target)
+    ));
+    assert!(matches!(
+        rejoin("--fork", &input(owned.clone())),
+        Err(LaunchError::Target)
+    ));
+    for (field, invalid) in [
+        ("provider_id", json!("ses_other")),
+        ("persistence_locator", json!("ses_other")),
+        ("persistence_home", json!(path.with_file_name("other"))),
+        (
+            "persistence_home",
+            json!(root.join(path.file_name().unwrap())),
+        ),
+    ] {
+        let mut target = owned.clone();
+        target[field] = invalid;
+        assert!(
+            matches!(rejoin(id, &input(target.clone())), Err(LaunchError::Target)),
+            "{target}"
+        );
+    }
 }

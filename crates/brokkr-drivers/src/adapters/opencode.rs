@@ -9,7 +9,7 @@ use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{Invocation, LaunchTerminal};
-use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
+use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
 use crate::drivers::LaunchContext;
 use crate::secret;
 use crate::{PreSessionRefusal, RefusalClass};
@@ -138,22 +138,43 @@ impl Fold {
 }
 
 pub(crate) fn invoke(
-    plan: &Plan,
+    mut plan: Plan,
     ctx: &LaunchContext<'_>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
     check_bindings(ctx.bindings, &plan.env, &plan.pin.key)?;
-    let rejoin = session::TurnProof::prepare(plan, ctx)?;
-    let fold = run_turn(plan, ctx, emit)?;
-    let mut fold = match fold {
-        TurnOutcome::Fold(fold) => fold,
-        TurnOutcome::Refused(invocation) => return Ok(invocation),
+    let proof = session::TurnProof::prepare(&mut plan, ctx)?;
+    if let Some(decline) = &plan.decline {
+        let words = without_ansi(&decline.to_string());
+        eprintln!(
+            "opencode rejoin declined: {}",
+            secret::mask_projected(&words, ctx.bindings)
+        );
+    }
+    check_managed(&plan.managed)?;
+    let turn = run_turn(&plan, ctx, emit);
+    let mut fold = match turn {
+        Ok(TurnOutcome::Fold(fold)) => fold,
+        Ok(TurnOutcome::Refused(invocation)) => {
+            session::publish_decline(&plan, ctx.bindings, emit)?;
+            return Ok(invocation);
+        }
+        Err(error) => {
+            session::publish_decline(&plan, ctx.bindings, emit)?;
+            return Err(error);
+        }
     };
-    let proof = rejoin.complete(plan, ctx, &fold)?;
+    let confirmed = match proof.complete(&plan, ctx, &fold) {
+        Ok(confirmed) => confirmed,
+        Err(error) => {
+            session::publish_decline(&plan, ctx.bindings, emit)?;
+            return Err(error);
+        }
+    };
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     let id = std::mem::take(&mut fold.session);
     let mut invocation = answer(fold, &plan.pin, ctx.bindings);
-    proof.publish(plan, ctx, id, &mut invocation, emit)?;
+    confirmed.publish(&plan, ctx, id, &mut invocation, emit)?;
     Ok(invocation)
 }
 
@@ -191,9 +212,6 @@ fn run_turn(
         |fold| fold.finish.is_some(),
     )?;
     if let Some(error) = fold.error.take() {
-        if plan.offered.is_some() {
-            return Err(error);
-        }
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
     }
     complete_stream(&turn)?;
@@ -204,9 +222,12 @@ fn run_turn(
         {
             Err(TurnError::UnknownSession)
         }
-        Err(TurnError::Exit(code)) if plan.offered.is_none() => Ok(TurnOutcome::Refused(
-            invocation(code, None, Map::new(), None),
-        )),
+        Err(TurnError::Exit(code)) => Ok(TurnOutcome::Refused(invocation(
+            code,
+            None,
+            Map::new(),
+            None,
+        ))),
         Err(error) => Err(error),
     }
 }

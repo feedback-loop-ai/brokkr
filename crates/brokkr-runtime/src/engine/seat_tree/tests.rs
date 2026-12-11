@@ -1139,3 +1139,16 @@ fn probe_network_prefix_os_resolves_unshare_beside_non_utf8_path_component() {
     eng_utf8.site_composer.network_prefix = None;
     assert!(!eng_utf8.network_narrowing(&BTreeMap::new(), None, 1000, 1000));
 }
+
+#[test]
+fn opencode_durable_scratch_dir_uses_the_recorded_attempt_tree() {
+    let (_dir, mut engine) = engine(single_body(vec!["brokkr".into()]));
+    let root = root(&engine);
+    let mut input = json!({"durable_scratch_dir": root});
+    attach_opencode_attempt(&mut engine, ids(), &mut input).unwrap();
+    let rows = engine.store.seat_trees(&engine.run_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].root, root);
+    assert_eq!(rows[0].attempt_id, ATTEMPT);
+    assert_eq!(input["durable_scratch_dir"], json!(root.join(ATTEMPT)));
+}

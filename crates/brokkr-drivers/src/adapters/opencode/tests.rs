@@ -395,3 +395,26 @@ fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
             if expected == "deepseek/deepseek-flash (default)" && served == "deepseek/deepseek-flash (low)"
     ));
 }
+
+#[test]
+fn recorded_opencode_fork_refuses_the_offered_root() {
+    let pin = pin(FLASH, "high");
+    let mut fold = Fold {
+        offered: Some(RESUME_ID.to_owned()),
+        ..Fold::default()
+    };
+    let read = record!("resume-fork", "ndjson")
+        .lines()
+        .try_for_each(|row| fold.read(row.as_bytes(), &pin, &mut |_| {}));
+    assert!(matches!(read, Err(TurnError::OfferedSession)));
+}
+
+#[test]
+fn recorded_export_refuses_another_session_in_one_message() {
+    let mut export = history_export(2);
+    export["messages"][1]["info"]["sessionID"] = json!("ses_other");
+    assert!(matches!(
+        read_history(&export),
+        Err(TurnError::ExportSession)
+    ));
+}

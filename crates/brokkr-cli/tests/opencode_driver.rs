@@ -249,6 +249,8 @@ case "$1" in
     ;;
 export)
     [ "$2" = ses_d9fec988dffegkFyftU7NRmQvj ]
+    if [ -f unknown-export ]; then cat unknown.stderr >&2; exit 1; fi
+    if [ -f unavailable-export ] && [ "$(cat unavailable-export)" = "$OPENCODE_DB" ]; then exit 7; fi
     cat "$OPENCODE_DB"
     ;;
 run)
@@ -263,6 +265,11 @@ run)
         [ "$HOME" != "$(cat cold-home)" ]
         [ "$OPENCODE_DB" = "$(cat kept-db)" ]
         if [ -f unknown ]; then cat unknown.stderr >&2; exit 1; fi
+        if [ -f rate-limit ]; then
+            printf '%s\n' '{"type":"error","sessionID":"ses_d9fec988dffegkFyftU7NRmQvj","error":{"name":"APIError","data":{"statusCode":429}}}'
+            exit 1
+        fi
+        if [ -f exit-seven ]; then exit 7; fi
         if [ -f wrong-pin ]; then cp wrong-pin.json "$OPENCODE_DB"; fi
         if [ -f append ]; then cp warm.json "$OPENCODE_DB"; fi
         cat warm.ndjson
@@ -275,10 +282,37 @@ esac
     );
 }
 
-fn resume_attempt(
+fn resume_root() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (temp, root) = crate::qoder_driver::root();
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    (temp, workspace)
+}
+
+fn durable_attempt(root: &Path, offered: bool) -> std::path::PathBuf {
+    let id = if offered {
+        "00000000-0000-0000-0000-000000000002"
+    } else {
+        "00000000-0000-0000-0000-000000000001"
+    };
+    let home = root.parent().unwrap().join("engine-user");
+    std::fs::create_dir_all(&home).unwrap();
+    let keyed = brokkr_hands::hands::Keyed::of(&home, &root.join(".forge"));
+    keyed
+        .path()
+        .join(brokkr_hands::hands::SEAT_SCRATCH)
+        .join(id)
+}
+
+fn resume_attempt(root: &Path, offer: Option<&Value>) -> AttemptReport {
+    resume_attempt_at(root, root, offer, |_| {})
+}
+
+fn resume_attempt_at(
     root: &Path,
+    workdir: &Path,
     offer: Option<&Value>,
-    mut checkpoint: impl FnMut(&Value),
+    tune: impl FnOnce(&mut Value),
 ) -> AttemptReport {
     use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
 
@@ -326,22 +360,39 @@ fn resume_attempt(
         });
         id.to_string()
     });
-    process.run_attempt_resuming(
-        "test",
-        "effect",
-        "attempt",
-        "work",
-        json!({
-            "feature": "session replay", "phase": "work",
-            "workdir": if offered.is_some() { root.join("elsewhere") } else { root.to_path_buf() },
-            "result_path": root.join("result.json"), "allowed_results": ["complete"],
-            "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
-            "boundary": "not applicable", "hands": "none", "resume_context": context,
-            (SERVING_INPUTS): sealed.value(),
-        }),
-        offered,
-        &mut checkpoint,
-    )
+    let mut input = json!({
+        "feature": "session replay", "phase": "work", "workdir": workdir,
+        "result_path": workdir.join("result.json"), "allowed_results": ["complete"],
+        "durable_scratch_dir": durable_attempt(root, offered.is_some()),
+        "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
+        "boundary": "not applicable", "hands": "none", "resume_context": context,
+        (SERVING_INPUTS): sealed.value(),
+    });
+    tune(&mut input);
+    process.run_attempt_resuming("test", "effect", "attempt", "work", input, offered, |_| {})
+}
+
+fn replay(root: &Path) -> Value {
+    history(root);
+    fake_resume(root);
+    let report = resume_attempt(root, None);
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    launch(&report).clone()
+}
+
+fn launch(report: &AttemptReport) -> &Value {
+    report
+        .checkpoints
+        .iter()
+        .find(|row| row.get("launch").is_some())
+        .unwrap()
+}
+
+fn store_home(cold: &Value) -> &Path {
+    Path::new(cold["transcript"]["home"].as_str().unwrap())
 }
 
 #[test]
@@ -351,20 +402,8 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     if !brokkr_protocol::process::in_its_own_engine(name) {
         return;
     }
-    let (_temp, root) = crate::qoder_driver::root();
-    let root = root.canonicalize().unwrap();
-    history(&root);
-    fake_resume(&root);
-    let mut cold = Value::Null;
-    let report = resume_attempt(&root, None, |row| {
-        if row.get("root_session").is_some() {
-            cold = row.clone();
-        }
-    });
-    assert!(
-        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
-        "{report:?}"
-    );
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
     assert_eq!(cold["launch"], "cold");
     assert_eq!(
         cold["root_session"],
@@ -373,8 +412,9 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
         })
     );
     assert_eq!(cold["transcript"]["locator"], RESUME_SESSION);
-    let home = Path::new(cold["transcript"]["home"].as_str().unwrap());
-    assert_eq!(home.parent(), Some(root.join("scratch").as_path()));
+    let home = store_home(&cold);
+    assert_eq!(home.parent(), Some(durable_attempt(&root, false).as_path()));
+    assert!(!home.starts_with(&root));
     assert_eq!(
         std::fs::read_to_string(home.join("session-export.json")).unwrap(),
         std::fs::read_to_string(root.join("cold.json")).unwrap()
@@ -384,37 +424,30 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
         ("unknown", "Session not found"),
         ("wrong-pin", "names 'deepseek/deepseek-flash (low)'"),
         ("no-append", "does not show the current turn appended"),
-        ("drift", "unverified-harness"),
+        ("unknown-export", "Session not found"),
     ] {
         std::fs::write(root.join(mode), "").unwrap();
         std::fs::copy(root.join("cold.json"), home.join("sessions.db")).unwrap();
-        let report = resume_attempt(&root, Some(&cold), |row| {
-            assert_ne!(row["launch"], "resumed");
-            assert!(row.get("root_session").is_none());
-        });
-        match &report.outcome {
-            AttemptOutcome::Failed { error } if mode == "drift" => {
-                assert!(error.contains(words), "{report:?}")
-            }
-            AttemptOutcome::Indeterminate { .. } if mode != "drift" => {
-                assert!(report.stderr.contains(words), "{report:?}")
-            }
-            outcome => panic!("{mode}: unexpected {outcome:?}, stderr {}", report.stderr),
-        }
+        let report = resume_attempt(&root, Some(&cold));
+        assert!(report
+            .checkpoints
+            .iter()
+            .all(|row| row.get("launch").is_none()));
+        assert!(
+            matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+            "{report:?}"
+        );
+        assert!(report.stderr.contains(words), "{mode}: {report:?}");
         std::fs::remove_file(root.join(mode)).unwrap();
     }
 
     std::fs::write(root.join("append"), "").unwrap();
-    let mut warm = Value::Null;
-    let report = resume_attempt(&root, Some(&cold), |row| {
-        if row.get("root_session").is_some() {
-            warm = row.clone();
-        }
-    });
+    let report = resume_attempt(&root, Some(&cold));
     assert!(
         matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
         "{report:?}"
     );
+    let warm = launch(&report);
     assert_eq!(warm["launch"], "resumed");
     assert_eq!(warm["root_session"], cold["root_session"]);
     assert_eq!(warm["transcript"], cold["transcript"]);
@@ -438,6 +471,141 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
             root.to_str().unwrap()
         ]
     );
+}
+
+fn assert_cold_decline(root: &Path, offer: &Value, report: &AttemptReport, reason: &str) {
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    let launched = launch(report);
+    assert_eq!(launched["launch"], "cold");
+    assert_eq!(launched["resume_refusal"], reason);
+    assert_ne!(launched["transcript"]["home"], offer["transcript"]["home"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("argv"))
+            .unwrap()
+            .lines()
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn opencode_declines_unqualified_offers_and_runs_cold() {
+    let name = "opencode_driver::opencode_declines_unqualified_offers_and_runs_cold";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let drift = root.join("drift");
+    std::fs::write(&drift, "").unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "unverified-harness");
+    assert_eq!(launch(&report).get("root_session"), None);
+    std::fs::remove_file(drift).unwrap();
+
+    for (field, value, reason) in [
+        (
+            "/resume_context/originating_harness_version",
+            json!("1.19.5"),
+            "unverified-harness",
+        ),
+        ("/boundary", json!("namespace"), "restrictions-unavailable"),
+        (
+            "/resume_context/owned_target/persistence_locator",
+            json!("ses_other"),
+            "instance-changed",
+        ),
+    ] {
+        let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+            *input.pointer_mut(field).unwrap() = value;
+        });
+        assert_cold_decline(&root, &cold, &report, reason);
+    }
+
+    let database = store_home(&cold).join("sessions.db");
+    let unavailable = root.join("unavailable-export");
+    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("opencode export could not be read for the turn"),
+        "{report:?}"
+    );
+    std::fs::remove_file(unavailable).unwrap();
+
+    std::fs::remove_file(database).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("could not open the kept session store"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn opencode_declines_a_rejoin_from_another_workdir() {
+    let name = "opencode_driver::opencode_declines_a_rejoin_from_another_workdir";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    history(&elsewhere);
+
+    let report = resume_attempt_at(&root, &elsewhere, Some(&cold), |_| {});
+    assert_cold_decline(&elsewhere, &cold, &report, "instance-changed");
+    let words = format!(
+        "kept directory '{}' differs from attempt working directory '{}'",
+        root.display(),
+        elsewhere.display()
+    );
+    assert!(report.stderr.contains(&words), "{report:?}");
+}
+
+#[test]
+fn opencode_rejoin_classifies_provider_refusal_and_nonzero_exit() {
+    let name = "opencode_driver::opencode_rejoin_classifies_provider_refusal_and_nonzero_exit";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let rate_limit = root.join("rate-limit");
+    std::fs::write(&rate_limit, "").unwrap();
+
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert!(!report.accepted);
+    assert_eq!(report.checkpoints, Vec::<Value>::new());
+    let refusal = report.refusal.unwrap();
+    assert_eq!(refusal.class(), brokkr_protocol::RefusalClass::RateLimit);
+    assert_eq!(refusal.status(), Some(429));
+    assert_eq!(refusal.words(), "opencode reported APIError (HTTP 429)");
+    std::fs::remove_file(rate_limit).unwrap();
+
+    std::fs::write(root.join("exit-seven"), "").unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(&report.outcome, AttemptOutcome::Failed { error } if error.contains("7")),
+        "{report:?}"
+    );
+    assert_eq!(report.refusal, None);
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
 }
 
 #[test]
