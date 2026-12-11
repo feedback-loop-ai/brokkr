@@ -319,6 +319,30 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
 }
 
 #[test]
+fn only_boxed_turns_require_system_tool_declarations_to_decode() {
+    let (header, turn) = READY.split_once('\n').unwrap();
+    for declaration in [
+        r#""toolsAdded":[{}]"#,
+        r#""toolsAdded":null"#,
+        r#""toolsAdded":[],"toolsAdded":[]"#,
+    ] {
+        let stdout = format!(
+            "{header}\n{{\"type\":\"message_end\",\"message\":{{\"role\":\"system\",{declaration}}}}}\n{turn}"
+        );
+        let replay = synthetic(&stdout);
+        let (unboxed, _) = replay.drive((FLASH, "high"), &[]);
+        assert_eq!(answer(&unboxed.unwrap()), "READY");
+        let (boxed, rows) =
+            replay.drive_with_tools((FLASH, "high"), &[], Some(&[SENTINEL_WORKSPACE]));
+        assert_eq!(
+            words(&boxed.unwrap()),
+            "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"
+        );
+        assert!(rows.is_empty());
+    }
+}
+
+#[test]
 fn a_refusal_after_tool_work_supersedes_delivered_work() {
     let recorded = replay!("tools-turn");
     let (head, end) = recorded
@@ -366,7 +390,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
         let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&extra));
         let ctx = launch_ctx("pi", &seat, workdir, &input);
         let plan = PiDriver.plan_launch(&ctx, false).unwrap();
-        assert_eq!(plan.expected_tools, None);
+        assert!(matches!(plan.turn, TurnPlan::Kept(_)));
         let agent_dir = plan._engine_dir.path();
         assert_eq!(
             agent_dir.parent().unwrap(),
@@ -416,14 +440,9 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
         Controls::read(&seat(&[MODEL_FLAG, &too_long])),
         Err(LaunchError::Pin)
     ));
-    let pin = seat(&[MODEL_FLAG, FLASH]);
     let invalid_path = std::ffi::OsStr::from_bytes(b"\xff");
     assert!(matches!(
-        Controls::read(&pin).unwrap().command(
-            "unused",
-            Path::new(invalid_path),
-            &TurnPlan::Boxed(&[])
-        ),
+        agent_dir_name(Path::new(invalid_path)),
         Err(LaunchError::Unnamed)
     ));
     let input = json!({});
@@ -438,6 +457,32 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
         PiDriver.plan_launch(&ctx, false),
         Err(DriverError::PiLaunch(LaunchError::Resume))
     ));
+}
+
+#[test]
+fn launch_reports_why_it_cannot_stage_the_engine_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    std::fs::write(&scratch, "").unwrap();
+    let input = json!({
+        "scratch_dir": scratch,
+        (crate::native_controls::ARTIFACT_ROOT): dir.path(),
+        (crate::native_controls::SERVING_INPUTS): boxed_serving().value(),
+    });
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let ctx = launch_ctx("unused", &seat, dir.path().to_str().unwrap(), &input);
+    let Err(DriverError::PiLaunch(error @ LaunchError::Stage(_))) =
+        PiDriver.plan_launch(&ctx, false)
+    else {
+        panic!("expected an engine-directory staging error");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not stage pi's private engine directory and launch configuration: {}",
+            io::ErrorKind::AlreadyExists
+        )
+    );
 }
 
 #[test]
@@ -1264,10 +1309,10 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
     let ctx = launch_ctx("pi", &seat, workdir, &input);
     let plan = PiDriver.plan_launch(&ctx, false).unwrap();
-    assert_eq!(
-        plan.expected_tools,
-        Some(["mcp__brokkr__workspace"].as_slice())
-    );
+    assert!(matches!(
+        plan.turn,
+        TurnPlan::Boxed(tools) if tools == ["mcp__brokkr__workspace"]
+    ));
     let agent_dir = plan._engine_dir.path();
     assert_eq!(
         plan.command,
@@ -1310,6 +1355,19 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
         }}})
     );
     assert_eq!(agent_dir.read_dir().unwrap().count(), 1);
+
+    let args = strings(&[MODEL_FLAG, FLASH, ALLOW_FLAG, ""]);
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
+    let ctx = launch_ctx("pi", &seat, workdir, &input);
+    let Err(DriverError::PiLaunch(error @ LaunchError::BoxedBash)) =
+        PiDriver.plan_launch(&ctx, false)
+    else {
+        panic!("expected a Bash grant to be refused for a boxed launch");
+    };
+    assert_eq!(
+        error.to_string(),
+        "boxed pi cannot use --allow-bash because its Bash tool is disabled"
+    );
 }
 
 const SENTINEL_WORKSPACE: &str = "mcp__engine_hands__workspace_exec";

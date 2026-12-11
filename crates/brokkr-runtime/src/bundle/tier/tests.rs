@@ -872,6 +872,13 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     assert_eq!(pi.models.len(), 4);
     assert_eq!(pi.judges, Vec::<String>::new());
     assert_eq!(pi.hands, Some(Vec::new()));
+    assert_eq!(
+        pi.mcp.carries("pi"),
+        Err(crate::agents::Uncarried {
+            provider: "pi".into(),
+            reason: "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported.".into(),
+        })
+    );
 
     provisional_office_refusals(&workspace, "pi-deepseek-flash", "pi");
 

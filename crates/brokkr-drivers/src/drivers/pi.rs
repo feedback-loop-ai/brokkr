@@ -30,6 +30,7 @@ mod session;
 pub(crate) mod tests;
 
 const PROVIDER: &str = "pi";
+const AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
 pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const THINKING_FLAG: &str = "--thinking";
 const ALLOW_FLAG: &str = "--allow-bash";
@@ -62,6 +63,8 @@ pub(crate) enum LaunchError {
     Pin,
     #[error("pi admits --model, --thinking and --allow-bash once each, with separate values")]
     Arguments,
+    #[error("boxed pi cannot use --allow-bash because its Bash tool is disabled")]
+    BoxedBash,
     #[error("pi requires a run-local scratch or result directory")]
     Scratch,
     #[error("pi's engine directory cannot be expressed as UTF-8")]
@@ -94,7 +97,7 @@ impl Hands {
 struct Controls<'a> {
     pin: &'a str,
     effort: &'a str,
-    grants: &'a str,
+    grants: Option<&'a str>,
 }
 
 impl<'a> Controls<'a> {
@@ -108,8 +111,8 @@ impl<'a> Controls<'a> {
             return Err(LaunchError::Pin);
         }
         let grants = match seat.passthrough.as_slice() {
-            [] => "",
-            [flag, value] if flag == ALLOW_FLAG && !value.starts_with('-') => value,
+            [] => None,
+            [flag, value] if flag == ALLOW_FLAG && !value.starts_with('-') => Some(value.as_str()),
             _ => return Err(LaunchError::Arguments),
         };
         Ok(Self {
@@ -122,10 +125,9 @@ impl<'a> Controls<'a> {
     fn command(
         &self,
         binary: &str,
-        dir: &Path,
+        dir: &str,
         turn: &TurnPlan,
     ) -> Result<Vec<String>, LaunchError> {
-        let dir = dir.to_str().ok_or(LaunchError::Unnamed)?;
         let argv = ArgvBuilder::new(binary).args(["-p", "--mode", "json"]);
         let argv = match turn {
             TurnPlan::Kept(kept) => {
@@ -160,15 +162,16 @@ impl<'a> Controls<'a> {
             TurnPlan::Kept(_) => argv
                 .args(["--tools", "read,bash,edit,write", "-e"])
                 .arg(format!("{dir}/{GATE_FILE}"))
-                .args([ALLOW_FLAG, self.grants]),
+                .args([ALLOW_FLAG, self.grants.unwrap_or_default()]),
             TurnPlan::Boxed(_) => argv,
         }
-        .build())
+        .build()
     }
 }
 
 pub(crate) struct PiPlan {
     _engine_dir: tempfile::TempDir,
+    agent_dir: String,
     command: Vec<String>,
     pin: String,
     effort: String,
@@ -233,11 +236,14 @@ impl HarnessDriver for PiDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, &[]), ctx.bindings)?;
-        let (shape, kept) = match &plan.turn {
-            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept)),
-            TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
+        // Both boxed selectors use the private MCP directory, even if a
+        // caller or seat binding supplied a different environment value.
+        let fixed = [(AGENT_DIR_ENV, plan.agent_dir.as_str())];
+        let (shape, kept, env) = match &plan.turn {
+            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept), &[][..]),
+            TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None, fixed.as_slice()),
         };
+        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, env), ctx.bindings)?;
         let mut fold = fold::Fold::new(&plan.pin, &plan.effort, shape);
         let mut early = None;
         let turn = streamed_lines(
@@ -297,6 +303,9 @@ fn plan_with(
             if ctx.session.is_some() {
                 return Err(LaunchError::BoxedResume.into());
             }
+            if controls.grants.is_some() {
+                return Err(LaunchError::BoxedBash.into());
+            }
             let root = scratch_path(ctx)
                 .filter(|root| root.is_absolute())
                 .ok_or(LaunchError::Scratch)?;
@@ -308,9 +317,11 @@ fn plan_with(
         }
     };
     let dir = stage(&root, &hands)?;
-    let command = controls.command(ctx.bin, dir.path(), &turn)?;
+    let agent_dir = agent_dir_name(dir.path())?.to_owned();
+    let command = controls.command(ctx.bin, &agent_dir, &turn)?;
     Ok(PiPlan {
         _engine_dir: dir,
+        agent_dir,
         command,
         pin: controls.pin.to_owned(),
         effort: controls.effort.to_owned(),
@@ -378,13 +389,17 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
     if !composed.managed.is_empty() {
         return Err(LaunchError::Arguments.into());
     }
-    let hands = match mcp::pi_hands(&edge, &isolated, ctx.workdir)? {
+    let hands = match mcp::pi_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
         Some((command, args)) => Hands::Boxed { command, args },
         // isolated checks the sealed set against the boundary, and pi_hands
         // rejects boxed intent without an admitted hands set.
         None => Hands::Native,
     };
     Ok((isolated, hands))
+}
+
+fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
+    dir.to_str().ok_or(LaunchError::Unnamed)
 }
 
 fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {

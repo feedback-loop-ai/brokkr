@@ -139,6 +139,7 @@ fn fake_pi(root: &Path) -> std::path::PathBuf {
         br#"#!/bin/sh
 set -eu
 cat > prompt
+[ "$PI_CODING_AGENT_DIR" -ef . ]
 [ -r "${24}" ]
 printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
 sed "1s/\"id\":\"[^\"]*\"/\"id\":\"$7\"/" recording.ndjson > "$5/recorded_$7.jsonl"
@@ -165,6 +166,7 @@ fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
         effort,
     ])
     .env("BROKKR_PI_BIN", fake)
+    .env("PI_CODING_AGENT_DIR", fake.parent().unwrap())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -198,6 +200,7 @@ fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
         &fake,
         br#"#!/bin/sh
 set -eu
+[ "$PI_CODING_AGENT_DIR" = "$6" ]
 [ -r "${6}/mcp.json" ]
 cat > prompt
 printf '{"result":"complete","total_cost_usd":0}' > result-pi.json

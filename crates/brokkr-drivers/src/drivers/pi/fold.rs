@@ -48,11 +48,23 @@ enum Event {
 enum Message {
     Assistant(Box<Assistant>),
     System {
-        #[serde(rename = "toolsAdded", default)]
-        tools_added: Vec<DeclaredTool>,
+        #[serde(flatten)]
+        declaration: ToolDeclaration,
     },
     User,
     ToolResult,
+}
+
+/// Preserve level 1's informational system messages. Only boxed turns
+/// interpret a declaration and refuse it if it cannot be decoded.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolDeclaration {
+    Tools {
+        #[serde(rename = "toolsAdded", default)]
+        tools_added: Vec<DeclaredTool>,
+    },
+    Malformed(serde::de::IgnoredAny),
 }
 
 #[derive(Deserialize)]
@@ -179,8 +191,11 @@ impl BoxedTools<'_> {
     fn verify(&mut self, event: &Event) -> Result<(), Refusal> {
         match event {
             Event::MessageEnd {
-                message: Message::System { tools_added },
+                message: Message::System { declaration },
             } => {
+                let ToolDeclaration::Tools { tools_added } = declaration else {
+                    return Err(Refusal::Stream);
+                };
                 let names = tools_added.iter().map(|tool| tool.name.as_str());
                 if !names.clone().eq(self.expected.iter().copied()) {
                     return Err(self.refused(&names.collect::<Vec<_>>().join(", ")));
