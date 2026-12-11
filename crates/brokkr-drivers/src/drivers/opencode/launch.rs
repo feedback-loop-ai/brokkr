@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING;
+use brokkr_protocol::adapter_data::{KEPT_SESSION_HOME, OPENCODE_REJOIN_STANDING};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -75,20 +75,20 @@ pub(crate) enum LaunchError {
 /// diagnostic. A cold launch still has to pass all ordinary launch checks.
 #[derive(Debug, Error)]
 pub(crate) enum Decline {
-    #[error("unsupported-resume")]
+    #[error("{}", self.token())]
     Unsupported,
-    #[error("restrictions-unavailable")]
+    #[error("{}", self.token())]
     Restrictions,
-    #[error("unverified-harness")]
+    #[error("{}", self.token())]
     Version,
-    #[error("{0}")]
+    #[error("{}", self.token())]
     Gate(&'static str),
-    #[error(transparent)]
+    #[error("{token}: {0}", token = self.token())]
     Target(#[from] LaunchError),
-    #[error("kept directory '{}' differs from attempt working directory '{}'", .kept.display(), .attempt.display())]
+    #[error("{}: kept directory '{}' differs from attempt working directory '{}'", self.token(), .kept.display(), .attempt.display())]
     Directory { kept: PathBuf, attempt: PathBuf },
-    #[error(transparent)]
-    Export(crate::adapters::opencode::TurnError),
+    #[error("{token}: {0}", token = self.token())]
+    Export(#[source] crate::adapters::opencode::TurnError),
 }
 
 impl Decline {
@@ -311,36 +311,23 @@ impl Plan {
         if boxed && ctx.session.is_some() {
             return Err(LaunchError::BoxedResume);
         }
-        let declared = !boxed
-            && DeclaredTranscriptKind::read_from(ctx.input)?
-                == Some(DeclaredTranscriptKind::OpencodeSession);
+        let (declared, durable) = declared_home(ctx, boxed)?;
         let standing = resume_qualified(ctx, declared, isolated)?;
-        let scratch = |key| ctx.input.get(key).and_then(serde_json::Value::as_str);
-        let durable = if boxed {
-            None
-        } else {
-            scratch("durable_scratch_dir")
-                .map(|dir| DurableHome::open(Path::new(dir)))
-                .transpose()?
-        };
         let directory = if ctx.workdir.is_empty() {
             std::env::current_dir()?
         } else {
             fs::canonicalize(ctx.workdir)?
         };
-        let engine = stage(scratch("scratch_dir"))?;
-        let rejoin = ctx.session.map(|id| {
-            rejoin(ctx, id, &directory, durable.as_ref(), &standing).map(|store| (id, store))
-        });
-        let (offered, store, decline) = match rejoin {
-            Some(Ok((id, store))) => (Some(id.to_owned()), store, None),
-            Some(Err(decline)) => (
-                None,
-                Store::cold(durable.as_ref(), engine.path())?,
-                Some(decline),
-            ),
-            None => (None, Store::cold(durable.as_ref(), engine.path())?, None),
-        };
+        let scratch = ctx
+            .input
+            .get("scratch_dir")
+            .and_then(serde_json::Value::as_str);
+        let engine = stage(scratch)?;
+        let StoreChoice {
+            offered,
+            store,
+            decline,
+        } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), &standing)?;
         let instructions = directory.join("AGENTS.md");
         let config = Config::new(
             &pin,
@@ -377,6 +364,56 @@ impl Plan {
         self.decline = Some(reason);
         Ok(())
     }
+}
+
+fn declared_home(
+    ctx: &LaunchContext<'_>,
+    boxed: bool,
+) -> Result<(bool, Option<DurableHome>), LaunchError> {
+    let declared = !boxed
+        && DeclaredTranscriptKind::read_from(ctx.input)?
+            == Some(DeclaredTranscriptKind::OpencodeSession);
+    let home = ctx.input.get(KEPT_SESSION_HOME).filter(|_| declared);
+    let durable = home
+        .map(|home| {
+            let path = home.as_str().ok_or(LaunchError::Target)?;
+            DurableHome::open(Path::new(path))
+        })
+        .transpose()?;
+    Ok((declared, durable))
+}
+
+struct StoreChoice {
+    offered: Option<String>,
+    store: Store,
+    decline: Option<Decline>,
+}
+
+fn choose_store(
+    ctx: &LaunchContext<'_>,
+    directory: &Path,
+    engine: &Path,
+    durable: Option<&DurableHome>,
+    standing: &Result<(), Decline>,
+) -> Result<StoreChoice, LaunchError> {
+    let decline = match ctx.session {
+        Some(id) => match rejoin(ctx, id, directory, durable, standing) {
+            Ok(store) => {
+                return Ok(StoreChoice {
+                    offered: Some(id.to_owned()),
+                    store,
+                    decline: None,
+                })
+            }
+            Err(reason) => Some(reason),
+        },
+        None => None,
+    };
+    Ok(StoreChoice {
+        offered: None,
+        store: Store::cold(durable, engine)?,
+        decline,
+    })
 }
 
 fn resume_qualified(

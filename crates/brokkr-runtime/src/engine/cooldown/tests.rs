@@ -641,6 +641,10 @@ fn opencode_cooldown_probe_receives_no_durable_home() {
     let (dir, mut engine, _now) = seated!(@in dir, single_body(opencode.to_vec()), work(2));
     crate::engine::seat_tree::HOME.set(Some(dir.path().canonicalize().unwrap()));
 
+    crate::engine::kept_sessions::install_test_adapters(&mut engine, dir.path());
+    engine.bundle.sites.entry("work".into()).or_default().hands =
+        crate::bundle::HandsState::NoHands;
+
     engine.drive().unwrap();
     assert_eq!(
         logs(dir.path(), "work"),
@@ -656,14 +660,14 @@ fn opencode_cooldown_probe_receives_no_durable_home() {
         .unwrap()
         .path()
         .join(crate::engine::SEAT_SCRATCH);
-    for attempt in [first, retry] {
-        let id = attempt["attempt_id"].as_str().unwrap();
-        assert_eq!(
-            attempt["input"]["durable_scratch_dir"],
-            json!(root.join(id))
-        );
-    }
-    assert_eq!(probe["input"].get("durable_scratch_dir"), None);
+    let key = brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
+    let first_home = std::path::Path::new(first["input"][key].as_str().unwrap());
+    assert_eq!(
+        first_home.parent(),
+        Some(root.join(first["attempt_id"].as_str().unwrap()).as_path())
+    );
+    assert_eq!(retry["input"][key], first["input"][key]);
+    assert_eq!(probe["input"].get(key), None);
 }
 
 #[test]

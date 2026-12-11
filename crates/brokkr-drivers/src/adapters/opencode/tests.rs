@@ -461,3 +461,54 @@ fn recorded_export_refuses_another_session_in_one_message() {
         Err(TurnError::ExportSession)
     ));
 }
+
+#[test]
+fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
+    use crate::drivers::opencode::launch::{Decline, LaunchError};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut plan = plan_in(
+        dir.path(),
+        dir.path().to_str().unwrap(),
+        &["-m", QWEN, "--variant", "high"],
+        &json!({}),
+        None,
+    )
+    .unwrap();
+    for (decline, token) in [
+        (Decline::Unsupported, "unsupported-resume"),
+        (Decline::Restrictions, "restrictions-unavailable"),
+        (Decline::Version, "unverified-harness"),
+        (Decline::Gate("unverified-harness"), "unverified-harness"),
+        (Decline::Target(LaunchError::Target), "instance-changed"),
+        (
+            Decline::Directory {
+                kept: "/old".into(),
+                attempt: "/new".into(),
+            },
+            "instance-changed",
+        ),
+        (
+            Decline::Export(TurnError::UnknownSession),
+            "instance-changed",
+        ),
+    ] {
+        let diagnostic = decline_diagnostic(&decline, &[]);
+        let diagnostic = diagnostic
+            .strip_prefix("opencode rejoin declined: ")
+            .unwrap();
+        plan.decline = Some(decline);
+        let mut rows = Vec::new();
+        session::publish_decline(&plan, &[], |event| rows.push(event.row.clone())).unwrap();
+        let [row] = rows.as_slice() else {
+            panic!("expected one launch row: {rows:?}")
+        };
+        assert_eq!(row["resume_refusal"], token);
+        assert_eq!(
+            diagnostic
+                .split_once(": ")
+                .map_or(diagnostic, |(kind, _)| kind),
+            token
+        );
+    }
+}

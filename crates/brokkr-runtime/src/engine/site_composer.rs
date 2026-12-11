@@ -172,7 +172,6 @@ impl SiteComposer {
         };
         marks::stamp_route_credential(facts, link, &ctx.secrets_store, spawn, input);
         input["launch_arguments"] = spawn.launch_arguments();
-        mark_pi_store(spawn, &ctx.run_local, input);
         if input.get(LAUNCH_RECORD).is_some() {
             spawn.refusal.get_or_insert_with(|| {
                 format!(
@@ -388,17 +387,3 @@ impl SiteComposer {
         spawn
     }
 }
-
-fn mark_pi_store(spawn: &SiteSpawn, run_local: &Path, input: &mut Value) {
-    if matches!(
-        crate::argv::Dispatch::of(&spawn.argv),
-        crate::argv::Dispatch::Driver { kind, .. }
-            if kind == brokkr_protocol::adapter_data::AdapterKind::Pi.command_name()
-    ) {
-        let root = run_local.join(super::SEAT_SCRATCH);
-        input[brokkr_protocol::adapter_data::PI_SESSION_ROOT] = json!(root.to_str());
-    }
-}
-
-#[cfg(test)]
-mod tests;

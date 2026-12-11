@@ -109,6 +109,7 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) command_name: &'static str,
     pub(crate) serving_shape: Option<ServingShape>,
     pub(crate) cold_command: Option<ColdCommand>,
+    pub(crate) keeps_sessions_in_engine_tree: bool,
     pub(crate) transcript_kind: Option<TranscriptKind>,
     pub(crate) default_route: Option<&'static str>,
     pub(super) grammar: Option<&'static Grammar>,
@@ -126,6 +127,7 @@ static CLAUDE: HarnessDescriptor = HarnessDescriptor {
     command_name: "claude",
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Claude),
+    keeps_sessions_in_engine_tree: false,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::CLAUDE_GRAMMAR),
@@ -143,6 +145,7 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     command_name: "lanetally",
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Lanetally),
+    keeps_sessions_in_engine_tree: false,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::LANETALLY_GRAMMAR),
@@ -160,6 +163,7 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     command_name: "codex",
     serving_shape: Some(ServingShape::Codex),
     cold_command: Some(ColdCommand::Codex),
+    keeps_sessions_in_engine_tree: false,
     transcript_kind: Some(TranscriptKind::CodexThread),
     default_route: None,
     grammar: Some(&grammar::CODEX_GRAMMAR),
@@ -177,6 +181,7 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     command_name: "dsh",
     serving_shape: Some(ServingShape::Dsh),
     cold_command: Some(ColdCommand::Dsh),
+    keeps_sessions_in_engine_tree: false,
     transcript_kind: Some(TranscriptKind::DshSession),
     default_route: Some(DSH_DEFAULT_ROUTE),
     grammar: Some(&grammar::DSH_GRAMMAR),
@@ -195,6 +200,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     command_name: "",
     serving_shape: None,
     cold_command: None,
+    keeps_sessions_in_engine_tree: false,
     transcript_kind: None,
     default_route: None,
     grammar: None,
@@ -218,6 +224,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Opencode,
     command_name: "opencode",
     serving_shape: Some(ServingShape::Opencode),
+    keeps_sessions_in_engine_tree: true,
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
 };
@@ -243,6 +250,7 @@ static PI: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Pi,
     command_name: "pi",
     serving_shape: Some(ServingShape::Pi),
+    keeps_sessions_in_engine_tree: true,
     ..OPAQUE_BASE
 };
 

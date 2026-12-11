@@ -17,7 +17,12 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
     // Each link leads to the very directory the reopen would otherwise
     // accept. The refusal must come from the component walk.
     let moved = root.join("moved");
-    for component in [attempt.parent().unwrap(), attempt.as_path(), &home] {
+    for component in [
+        attempt.parent().unwrap().parent().unwrap(),
+        attempt.parent().unwrap(),
+        attempt.as_path(),
+        &home,
+    ] {
         fs::rename(component, &moved).unwrap();
         symlink(&moved, component).unwrap();
         assert!(

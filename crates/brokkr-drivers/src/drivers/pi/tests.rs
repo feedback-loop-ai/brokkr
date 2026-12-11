@@ -371,7 +371,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
     assert!(driver.supports_resume());
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
-    let input = json!({PI_SESSION_ROOT: dir.path().join("scratch")});
+    let input = json!({KEPT_SESSION_HOME: dir.path().join("scratch")});
     let mut previous = None;
     for (extra, effort, grants) in [
         (
@@ -793,7 +793,7 @@ exit "$(cat status)"
         let data: Value = serde_json::from_slice(&std::fs::read(example).unwrap()).unwrap();
         std::fs::write(dir.path().join("version"), recording!("version", "ndjson")).unwrap();
         let input = json!({
-            PI_SESSION_ROOT: dir.path().join("scratch"),
+            KEPT_SESSION_HOME: dir.path().join("scratch"),
             "boundary": "not applicable",
             "hands": "none",
             "resume_context": {

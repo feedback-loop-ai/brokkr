@@ -43,6 +43,11 @@ impl AdapterKind {
         Self::Pi,
     ];
 
+    /// Whether this driver uses the engine's keyed tree to keep its sessions.
+    pub fn keeps_sessions_in_engine_tree(self) -> bool {
+        crate::native_controls::descriptor::of(self).keeps_sessions_in_engine_tree
+    }
+
     /// The word `brokkr driver <word>` names this kind by.
     pub fn command_name(self) -> &'static str {
         crate::native_controls::descriptor::of(self).command_name

@@ -396,19 +396,15 @@ fn resume_root() -> (tempfile::TempDir, std::path::PathBuf) {
     (temp, workspace)
 }
 
-fn durable_attempt(root: &Path, offered: bool) -> std::path::PathBuf {
-    let id = if offered {
-        "00000000-0000-0000-0000-000000000002"
-    } else {
-        "00000000-0000-0000-0000-000000000001"
-    };
+fn kept_home(root: &Path) -> std::path::PathBuf {
     let home = root.parent().unwrap().join("engine-user");
     std::fs::create_dir_all(&home).unwrap();
     let keyed = brokkr_hands::hands::Keyed::of(&home, &root.join(".forge"));
     keyed
         .path()
         .join(brokkr_hands::hands::SEAT_SCRATCH)
-        .join(id)
+        .join("00000000-0000-0000-0000-000000000001")
+        .join("kept-test-seat")
 }
 
 fn resume_attempt(root: &Path, offer: Option<&Value>) -> AttemptReport {
@@ -470,7 +466,7 @@ fn resume_attempt_at(
     let mut input = json!({
         "feature": "session replay", "phase": "work", "workdir": workdir,
         "result_path": workdir.join("result.json"), "allowed_results": ["complete"],
-        "durable_scratch_dir": durable_attempt(root, offered.is_some()),
+        (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
         "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
         "boundary": "not applicable", "hands": "none", "resume_context": context,
         (SERVING_INPUTS): sealed.value(),
@@ -508,7 +504,7 @@ fn record_cold_attempt(root: &Path, cold: &Value) -> brokkr_store::Store {
     let mut store = brokkr_store::Store::open(&root.join("sweep.db")).unwrap();
     let run = "run-opencode";
     let effect = "effect";
-    let tree = store_home(cold).parent().unwrap();
+    let tree = store_home(cold).parent().unwrap().parent().unwrap();
     let attempt = tree.file_name().unwrap().to_str().unwrap();
     let manifest = json!({"engine": brokkr_runtime::bundle::ENGINE_VERSION});
     store.create_run(run, "resume", "test", &manifest).unwrap();
@@ -526,7 +522,7 @@ fn record_cold_attempt(root: &Path, cold: &Value) -> brokkr_store::Store {
         ),
         (
             EventType::EffectStarted,
-            json!({"effect_id":effect, "attempt_id":attempt}),
+            json!({"effect_id":effect, "attempt_id":attempt, "kept_session_sites": ["test-seat"]}),
             Some(attempt),
         ),
         (
@@ -608,7 +604,7 @@ fn opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end()
     );
     let swept = store.tree_sweeps().unwrap();
     assert_eq!(swept.len(), 1);
-    assert_eq!(swept[0].path, home.parent().unwrap());
+    assert_eq!(swept[0].path, home.parent().unwrap().parent().unwrap());
 }
 
 #[test]
@@ -629,7 +625,7 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     );
     assert_eq!(cold["transcript"]["locator"], RESUME_SESSION);
     let home = store_home(&cold);
-    assert_eq!(home.parent(), Some(durable_attempt(&root, false).as_path()));
+    assert_eq!(home.parent(), Some(kept_home(&root).as_path()));
     assert!(!home.starts_with(&root));
     assert_eq!(
         std::fs::read_to_string(home.join("session-export.json")).unwrap(),
@@ -832,7 +828,7 @@ fn opencode_masks_the_declined_workdir_diagnostic() {
     assert_eq!(
         report.stderr.lines().find(|line| line.starts_with("opencode rejoin declined: ")),
         Some(format!(
-            "opencode rejoin declined: kept directory '{}' differs from attempt working directory '{}'",
+            "opencode rejoin declined: instance-changed: kept directory '{}' differs from attempt working directory '{}'",
             root.display(),
             root.join("[secret:DECLINE_PATH]").display(),
         ).as_str()),

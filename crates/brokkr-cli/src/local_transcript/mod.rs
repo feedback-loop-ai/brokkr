@@ -95,7 +95,7 @@ pub fn read_local(subject: &Subject, projects_home: Option<&str>) -> TranscriptR
             // `project` re-admits the snapshot; a UTF-8 failure becomes an
             // `unreadable` projection with zero counts and source-only
             // truncation, exactly as the failure-stage matrix fixes.
-            let projection = brokkr_view::transcript::project(valid.kind, &snapshot);
+            let projection = brokkr_view::transcript::project_reference(&valid, &snapshot);
             if let Some(reason) = projection.unavailable {
                 let mut read = TranscriptRead::refused(
                     selection.reference.clone(),

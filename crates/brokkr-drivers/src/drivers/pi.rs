@@ -8,7 +8,7 @@ use std::{
 };
 
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
-use brokkr_protocol::adapter_data::{PI_REJOIN_SHAPE, PI_SESSION_ROOT};
+use brokkr_protocol::adapter_data::{KEPT_SESSION_HOME, PI_REJOIN_SHAPE};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
@@ -199,7 +199,7 @@ impl KeptTurn {
         // box masks it. A standalone visit has only a session fallback.
         let marked = ctx
             .input
-            .get(PI_SESSION_ROOT)
+            .get(KEPT_SESSION_HOME)
             .map(|_| scratch(ctx))
             .transpose()?;
         let dir = match &marked {
@@ -423,7 +423,7 @@ fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
 }
 
 fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {
-    let path = match ctx.input.get(PI_SESSION_ROOT) {
+    let path = match ctx.input.get(KEPT_SESSION_HOME) {
         Some(root) => root.as_str().map(Path::new),
         None => session_fallbacks(ctx.input).into_iter().flatten().next(),
     };

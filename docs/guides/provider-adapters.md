@@ -661,10 +661,10 @@ the cost opencode computed. A zero cost with token usage, as measured on the
 Alibaba token plan, is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-1-19.md)
 
 At level 2, the example adapter keeps its OpenCode SQLite store with
-`OPENCODE_DB` in the attempt's keyed seat scratch tree outside the worktree.
-Sweep keeps the tree of a confirmed session while the run is live and applies
-the normal seat-tree rules after the run ends. A driver launched without
-durable scratch removes its store when the launch ends.
+`OPENCODE_DB` in the site's own directory in the keyed seat tree outside
+the worktree (decision 0161). Sweep keeps that directory through visits
+and retries while the run is live and applies the seat-tree rules when
+the run ends. Without a retained home, the store lasts for the launch.
 The cold turn gets its id from OpenCode. Every stdout row must carry that
 id, and a post-turn export must confirm it and the working directory.
 The driver does not create sessions with `opencode import`.
@@ -762,9 +762,10 @@ catalogue and the token-plan prices there are zero.
 
 #### An unboxed pi seat’s retained session
 
-Level 2 keeps an unboxed seat's JSONL session under the run's engine-owned
-scratch directory. The driver always passes an explicit `--session-dir` so project
-settings cannot redirect the store. A cold visit creates an ID and passes it
+Level 2 keeps an unboxed seat's JSONL session in its own directory in the
+keyed seat tree outside the worktree (decision 0161). With an engine home,
+the driver passes an explicit `--session-dir` so project settings cannot
+redirect the store. A cold visit creates an ID and passes it
 with `--session-id`. The ID becomes a root only after pi names it on stdout
 and the store contains exactly one matching session file with the same header.
 The creation warning on that cold visit is expected.

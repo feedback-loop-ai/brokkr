@@ -24,33 +24,37 @@ pub(crate) struct Store {
     lease: File,
 }
 
-/// The run's existing keyed scratch layout, with the current attempt's
-/// recorded tree as the parent for a newly created store.
+/// The site's stable home inside its owning attempt's keyed scratch tree.
 pub(super) struct DurableHome {
     anchor: Anchor,
-    attempt: PathBuf,
+    site: PathBuf,
 }
 
 impl DurableHome {
-    pub(super) fn open(attempt: &Path) -> Result<Self, LaunchError> {
+    pub(super) fn open(home: &Path) -> Result<Self, LaunchError> {
+        let attempt = home.parent().ok_or(LaunchError::Target)?;
         let scratch = attempt.parent().ok_or(LaunchError::Target)?;
         let keyed = Keyed::of_scratch(scratch).ok_or(LaunchError::Target)?;
-        let name = attempt
+        let id = attempt
             .file_name()
             .filter(|name| attempt_name(name))
             .ok_or(LaunchError::Target)?;
-        let below = Path::new(brokkr_hands::hands::SEAT_SCRATCH).join(name);
+        let name = home
+            .file_name()
+            .filter(|name| seat_name(name))
+            .ok_or(LaunchError::Target)?;
+        let site = Path::new(brokkr_hands::hands::SEAT_SCRATCH)
+            .join(id)
+            .join(name);
         let anchor = keyed.anchor()?;
-        Ok(Self {
-            anchor,
-            attempt: below,
-        })
+        if home.as_os_str() != anchor.path().join(&site).as_os_str() {
+            return Err(LaunchError::Target);
+        }
+        Ok(Self { anchor, site })
     }
 
     fn create(&self) -> Result<Store, LaunchError> {
-        let below = self
-            .attempt
-            .join(format!("{PREFIX}{}", uuid::Uuid::new_v4()));
+        let below = self.site.join(format!("{PREFIX}{}", uuid::Uuid::new_v4()));
         let held = private_dir(&self.anchor, &below, Existing::Keep)?;
         unchanged(&self.anchor, &below, held.as_fd())?;
         let lease = lock(&held, ".")?;
@@ -61,27 +65,24 @@ impl DurableHome {
     }
 
     fn reopen(&self, home: &Path) -> Result<File, LaunchError> {
-        let root = self.anchor.path().join(brokkr_hands::hands::SEAT_SCRATCH);
-        let parent = home.parent().ok_or(LaunchError::Target)?;
-        let attempt = parent
-            .file_name()
-            .filter(|name| attempt_name(name))
-            .ok_or(LaunchError::Target)?;
+        let root = self.anchor.path().join(&self.site);
         let name = home
             .file_name()
             .filter(|name| store_name(name))
             .ok_or(LaunchError::Target)?;
-        let expected = root.join(attempt).join(name);
-        if expected.as_os_str() != home.as_os_str()
+        if root.join(name).as_os_str() != home.as_os_str()
             || !home.to_str().is_some_and(is_clean_transcript_path)
         {
             return Err(LaunchError::Target);
         }
-        let scratch = open_dir(&self.anchor, brokkr_hands::hands::SEAT_SCRATCH)
+        let seat = private_dir(&self.anchor, &self.site, Existing::Keep)
             .map_err(LaunchError::KeptStore)?;
-        let attempt = open_dir(&scratch, attempt).map_err(LaunchError::KeptStore)?;
-        lock(&attempt, name).map_err(LaunchError::KeptStore)
+        lock(&seat, name).map_err(LaunchError::KeptStore)
     }
+}
+
+fn seat_name(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with("kept-"))
 }
 
 fn attempt_name(name: &OsStr) -> bool {

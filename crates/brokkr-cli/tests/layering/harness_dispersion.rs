@@ -185,10 +185,6 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     // brokkr-runtime: adapter-data, bundle-compile, MCP-policy, exec dispatch,
     // and capability-call replay boundary.
     (
-        "crates/brokkr-runtime/src/engine/site_composer.rs",
-        &["AdapterKind::Pi"],
-    ),
-    (
         "crates/brokkr-runtime/src/agents/kinds.rs",
         ALL_ADAPTER_KINDS_TWICE,
     ),
@@ -276,7 +272,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-runtime/src/engine/input.rs",
-        &["literal \"codex\"", "literal \"opencode\""],
+        &["literal \"codex\""],
     ),
     (
         "crates/brokkr-runtime/src/engine/resume/legacy.rs",

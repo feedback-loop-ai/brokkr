@@ -207,3 +207,21 @@ fn derived_opencode_export_preserves_messages_with_partial_tokens() {
     assert!(detail.ends_with("Finish: unfinished"), "{detail}");
     assert_eq!(empty.blocks[1..], recorded.turns[2].blocks[1..]);
 }
+
+#[test]
+fn a_kept_export_must_name_the_session_in_the_reference() {
+    let source = recording("session-export-resumed.ndjson");
+    let snapshot = Snapshot {
+        bytes: source.as_bytes(),
+        overflow: false,
+        eof: true,
+    };
+    let reference = crate::transcript::ValidReference {
+        kind: TranscriptKind::OpencodeSession,
+        locator: "ses_anotherSession".into(),
+        home: "/home/engine/kept".into(),
+    };
+    let projected = crate::transcript::project_reference(&reference, &snapshot);
+    assert_eq!(projected.unavailable, Some(Unavailable::InvalidReference));
+    assert_eq!(projected.turns, []);
+}

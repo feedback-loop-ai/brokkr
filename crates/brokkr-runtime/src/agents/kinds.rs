@@ -202,6 +202,12 @@ pub(crate) struct Standing {
 }
 
 impl SeatKinds {
+    pub(crate) fn keeps_sessions_in_engine_tree(&self) -> bool {
+        self.driver
+            .is_some_and(AdapterKind::keeps_sessions_in_engine_tree)
+            && self.declared_root_session_kind().is_some()
+    }
+
     /// Whether this harness may write `kind` at `member`: the check every
     /// write takes, and the one a stamped offer's transcript takes too
     /// (the controller's ruling R32).
@@ -522,10 +528,16 @@ impl DeclaredKinds {
     /// that site's model-bearing built-in driver ([`built_in_model_driver`])
     /// and no other. Inline exec and an inline raw command answer to none.
     pub(crate) fn seat(&self, provider: Option<&str>, argv: &[String]) -> SeatKinds {
-        let pinned = provider.or_else(|| built_in_model_driver(argv));
+        let driver = built_in(argv);
+        let pinned = provider.or_else(|| {
+            driver
+                .filter(|kind| kind.keeps_sessions_in_engine_tree())
+                .map(AdapterKind::command_name)
+                .or_else(|| built_in_model_driver(argv))
+        });
         SeatKinds {
             adapter: pinned.and_then(|provider| self.0.get(provider)).cloned(),
-            driver: built_in(argv),
+            driver,
         }
     }
 }

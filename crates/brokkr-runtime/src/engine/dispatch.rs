@@ -265,7 +265,7 @@ impl Engine {
         &mut self,
         (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'_>),
         (gate_effect, protected, container_ro): (bool, bool, bool),
-        mut input: Value,
+        input: Value,
         timed: (Instant, deadline::Deadline),
         (observed, selection): (Observed, Selection),
         provision: Box<Provision<'_>>,
@@ -278,10 +278,6 @@ impl Engine {
             if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
                 return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
             }
-        }
-        let ids = crate::engine::AttemptIds::new(at.effect_id, at.attempt_id);
-        if let Err(error) = super::seat_tree::attach_opencode_attempt(self, ids, &mut input) {
-            return self.record_unready(at, &error);
         }
         self.provisioned_body(at, input, timed, observed, selection, provision)
     }
@@ -482,6 +478,11 @@ impl Engine {
         if !self.verify_approved_target_before_launch(at)? {
             return Ok(());
         }
+        selection.kept_sessions = match super::kept_sessions::prepare(self, at, &selection, &input)
+        {
+            Ok(homes) => homes,
+            Err(error) => return self.record_unready(at, &error),
+        };
         let hands = self.runtime_hands(at.site_name);
         // Sealed once its plans are provisioned, as members and steps are
         // (U7d2): the brokers it is served with are their pins. The probe
@@ -624,6 +625,7 @@ impl Engine {
         let mut single = self.compose_single(at, selection, input, hands);
         let link = selection.get(&None);
         self.mark_serving(at.site_name, link, (brokers, hands), single.as_mut(), input);
+        selection.kept_sessions.stamp(&None, input);
         single
     }
 
@@ -742,6 +744,7 @@ impl Engine {
                 serde_json::to_value(&answers).expect("a probe answer is four serializable fields");
         }
         selection.carry = carry;
+        super::kept_sessions::record_sites(&selection, &mut started);
         Ok((selection, started))
     }
 

@@ -287,7 +287,6 @@ impl Engine {
                     .member_dialect(&member.name, seat_input, &mut input);
                 super::gate_read::forward_input(&mut input, seat_input);
                 copy_secret_binding_facts(&mut input, seat_input);
-                copy_opencode_scratch(&mut input, seat_input);
                 self.marks()
                     .site(&label, gate, selection.get(&site), &mut input);
                 let hands = self.hands_for(&label);
@@ -306,6 +305,7 @@ impl Engine {
                 // Each member's OWN offer and stamps, never the panel's:
                 // selection is per site, not per aggregate (proposed
                 // decision 0056 ruling 1).
+                selection.kept_sessions.stamp(&site, &mut input);
                 let plan = selection.plan(&site);
                 if let Some(plan) = plan {
                     plan.attach_resume_context(&mut input);
@@ -711,12 +711,6 @@ pub(super) fn outcome_over(
     }
     AttemptOutcome::Succeeded {
         result: join.aggregate_results(&member_results),
-    }
-}
-
-pub(super) fn copy_opencode_scratch(input: &mut Value, seat_input: &Value) {
-    if let Some(scratch) = seat_input.get("durable_scratch_dir") {
-        input["durable_scratch_dir"] = scratch.clone();
     }
 }
 

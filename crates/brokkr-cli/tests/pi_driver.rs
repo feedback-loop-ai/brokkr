@@ -189,7 +189,7 @@ fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
 
 #[test]
 fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
-    use brokkr_protocol::adapter_data::PI_SESSION_ROOT;
+    use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
     use brokkr_protocol::native_controls::{
         SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
         SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -229,7 +229,7 @@ cat recording.ndjson
     start["input"]["hands"] = json!("boxed");
     start["input"]["boundary"] = json!("namespace");
     let store = root.join("kept");
-    start["input"][PI_SESSION_ROOT] = json!(store);
+    start["input"][KEPT_SESSION_HOME] = json!(store);
     start["input"]["resume_context"] = json!({
         "declared_transcript_kind": "pi-session",
         "declared_root_session_kind": "pi-session",

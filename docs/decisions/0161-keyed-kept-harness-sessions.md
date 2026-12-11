@@ -1,0 +1,34 @@
+# 0161 — One keyed home for kept harness sessions
+
+Status: proposed
+Date: 2026-12-11
+Built: built
+Supersedes in part: 0157, 0159
+
+Pi and opencode retain provider sessions for local transcript reading. A
+driver descriptor names whether it uses the engine's keyed tree, and the
+selected adapter's root-session declaration opts the site into retention.
+The engine prepares a home only for an unboxed site with both declarations.
+A cooldown probe has no retained home.
+
+1. The first applied attempt start that declares a site owns its home for
+   that run. Each site uses its structural site digest to address its own
+   subdirectory inside that attempt's keyed scratch tree. The same address
+   serves visits and retries. Panel members and sequence member sites each
+   get their own address.
+2. The start records those site digests in the optional
+   kept_session_sites field. The engine records the owning seat tree
+   before making a directory inside it. The protected walk checks every
+   component without following symbolic links and keeps the tree outside
+   the writable workspace. The driver receives the private input key
+   kept_session_home after the walk succeeds.
+3. Sweep holds the owning tree for the live run. After the run ends,
+   decision 0104's usual seat-tree eligibility applies. The sweep reads
+   the recorded site ownership and takes paths only from seat-tree rows.
+4. This supersedes pi's run-local scratch placement in 0157 ruling 1,
+   and opencode's per-attempt placement and transcript-based hold in
+   0159 ruling 1. Their session identity and confirmation rules stand.
+
+The protocol exposes the private input key and the descriptor's
+kept-session placement fact. The view's reference-aware projection
+checks opencode's export identity against the retained locator.

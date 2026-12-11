@@ -891,6 +891,19 @@ impl TurnCollector {
 /// UTF-8 failure is `unreadable`; a DSH semantic refusal is
 /// `unsupported-format` with whole-prefix counts.
 pub fn project(kind: TranscriptKind, snapshot: &Snapshot<'_>) -> Projection {
+    project_snapshot(kind, None, snapshot)
+}
+
+/// Project a snapshot against the identity in its validated seat record.
+pub fn project_reference(reference: &ValidReference, snapshot: &Snapshot<'_>) -> Projection {
+    project_snapshot(reference.kind, Some(&reference.locator), snapshot)
+}
+
+fn project_snapshot(
+    kind: TranscriptKind,
+    locator: Option<&str>,
+    snapshot: &Snapshot<'_>,
+) -> Projection {
     let admitted = match admit(snapshot) {
         Ok(admitted) => admitted,
         // A UTF-8 refusal keeps only the overflow fact the bounded read
@@ -907,7 +920,7 @@ pub fn project(kind: TranscriptKind, snapshot: &Snapshot<'_>) -> Projection {
         TranscriptKind::DshSession => project_dsh(&admitted, &mut projection),
         TranscriptKind::AgyConversation => agy::project(&admitted, &mut projection),
         TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
-        TranscriptKind::OpencodeSession => opencode::project(&admitted, &mut projection),
+        TranscriptKind::OpencodeSession => opencode::project(&admitted, locator, &mut projection),
         TranscriptKind::None => {}
     }
     projection

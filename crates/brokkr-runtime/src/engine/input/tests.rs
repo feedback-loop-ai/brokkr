@@ -73,37 +73,6 @@ fn a_house_the_world_could_not_read_refuses_the_seat_input() {
 }
 
 #[test]
-fn opencode_seat_input_names_the_keyed_durable_scratch_dir() {
-    use crate::engine::tests::{engine, single_body};
-
-    let command = [
-        "brokkr",
-        "driver",
-        "opencode",
-        "--",
-        "-m",
-        "deepseek/deepseek-flash",
-    ];
-    let (_dir, engine) = engine(single_body(command.map(str::to_owned).to_vec()));
-    let scratch = engine
-        .keyed()
-        .unwrap()
-        .path()
-        .join(crate::engine::SEAT_SCRATCH);
-    let input = engine
-        .seat_input(
-            &state(Some("work"), Cursor::RequestEffect),
-            "work",
-            "effect",
-        )
-        .unwrap();
-
-    assert_eq!(input["durable_scratch_dir"], serde_json::json!(scratch));
-    assert!(!scratch.starts_with(engine.workdir()));
-    assert!(!brokkr_hands::hands::legacy_seat_root(&scratch));
-}
-
-#[test]
 fn opencode_dispatch_hands_the_driver_its_recorded_durable_home() {
     own_engine!();
     assert_opencode_durable_home("work", "complete", crate::engine::tests::single_body);
@@ -139,9 +108,46 @@ fn opencode_sequence_step_receives_the_recorded_durable_home() {
     });
 }
 
+#[test]
+fn the_dispatch_with_no_kept_session_home_records_an_unready_attempt() {
+    own_engine!();
+    assert_kept_home(
+        "work",
+        "complete",
+        DispatchHome::MissingEngineHome,
+        crate::engine::tests::single_body,
+    );
+}
+
+#[test]
+fn a_driver_with_no_declared_kept_session_receives_no_home() {
+    own_engine!();
+    assert_kept_home(
+        "work",
+        "complete",
+        DispatchHome::Undeclared,
+        crate::engine::tests::single_body,
+    );
+}
+
+enum DispatchHome {
+    Declared,
+    Undeclared,
+    MissingEngineHome,
+}
+
 fn assert_opencode_durable_home(
     site: &str,
     result: &str,
+    body: impl FnOnce(Vec<String>) -> crate::bundle::SeatBody,
+) {
+    assert_kept_home(site, result, DispatchHome::Declared, body);
+}
+
+fn assert_kept_home(
+    site: &str,
+    result: &str,
+    home: DispatchHome,
     body: impl FnOnce(Vec<String>) -> crate::bundle::SeatBody,
 ) {
     use crate::engine::capability_tests::provision_tests::survey_tests::installed;
@@ -161,20 +167,75 @@ fn assert_opencode_durable_home(
     let binary = installed(files.path(), "driver", &script);
     let command = [binary.to_str().unwrap(), "driver", "opencode"];
     let (_dir, mut engine) = worktree_engine(body(command.map(str::to_owned).to_vec()), &[site]);
+    engine
+        .bundle
+        .sites
+        .entry(site.to_owned())
+        .or_default()
+        .hands = crate::bundle::HandsState::NoHands;
+    if !matches!(home, DispatchHome::Undeclared) {
+        crate::engine::kept_sessions::install_test_adapters(&mut engine, files.path());
+    }
+    if matches!(home, DispatchHome::MissingEngineHome) {
+        crate::engine::seat_tree::HOME.set(None);
+    }
+
+    engine
+        .append(
+            brokkr_core::EventType::PhaseEntered,
+            serde_json::json!({"phase": "work"}),
+            None,
+        )
+        .unwrap();
     request_work_effect(&mut engine, "effect");
     let events = engine.store.load(&engine.run_id).unwrap();
     execute_work(&mut engine, &events).unwrap();
 
-    let start: serde_json::Value = serde_json::from_slice(&std::fs::read(seen).unwrap()).unwrap();
+    if matches!(home, DispatchHome::MissingEngineHome) {
+        let events = engine.store.load(&engine.run_id).unwrap();
+        let event = events.last().unwrap();
+        assert_eq!(event.event_type, brokkr_core::EventType::EffectFailed);
+        assert!(event.payload["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("the engine has no HOME"));
+        assert_eq!(
+            std::fs::read(seen).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        return;
+    }
+    let bytes = std::fs::read(seen).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {:?}",
+            engine.store.load(&engine.run_id).unwrap().last()
+        )
+    });
+    let start: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let rows = engine.store.seat_trees(&engine.run_id).unwrap();
+    if matches!(home, DispatchHome::Undeclared) {
+        assert_eq!(rows, []);
+        assert_eq!(
+            start["input"].get(brokkr_protocol::adapter_data::KEPT_SESSION_HOME),
+            None
+        );
+        return;
+    }
     let [row] = rows.as_slice() else {
         panic!("expected one seat-tree record, got {rows:?}")
     };
     assert_eq!(row.effect_id, "effect");
     assert_eq!(start["input"]["seat"], site);
     assert_eq!(start["attempt_id"], row.attempt_id);
+    let home = start["input"][brokkr_protocol::adapter_data::KEPT_SESSION_HOME]
+        .as_str()
+        .unwrap();
+    let home = Path::new(home);
     assert_eq!(
-        start["input"]["durable_scratch_dir"],
-        serde_json::json!(row.root.join(&row.attempt_id))
+        home.parent(),
+        Some(row.root.join(&row.attempt_id).as_path())
     );
+    assert!(home.is_dir());
+    assert!(!home.starts_with(engine.workdir()));
+    assert!(!brokkr_hands::hands::legacy_seat_root(home));
 }

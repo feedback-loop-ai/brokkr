@@ -9,7 +9,7 @@ use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{Invocation, LaunchTerminal};
-use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
+use crate::drivers::opencode::launch::{check_managed, Decline, LaunchError, Pin, Plan};
 use crate::drivers::LaunchContext;
 use crate::hands::SERVER_NAME;
 use crate::secret;
@@ -140,6 +140,14 @@ impl Fold {
     }
 }
 
+fn decline_diagnostic(decline: &Decline, bindings: &[secret::BoundSecret]) -> String {
+    let words = without_ansi(&decline.to_string());
+    format!(
+        "opencode rejoin declined: {}",
+        secret::mask_projected(&words, bindings)
+    )
+}
+
 pub(crate) fn invoke(
     mut plan: Plan,
     ctx: &LaunchContext<'_>,
@@ -148,11 +156,7 @@ pub(crate) fn invoke(
     check_bindings(ctx.bindings, &plan.env, &plan.pin.key)?;
     let proof = session::TurnProof::prepare(&mut plan, ctx)?;
     if let Some(decline) = &plan.decline {
-        let words = without_ansi(&decline.to_string());
-        eprintln!(
-            "opencode rejoin declined: {}",
-            secret::mask_projected(&words, ctx.bindings)
-        );
+        eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
     check_managed(&plan.managed)?;
     let turn = run_turn(&plan, ctx, emit);

@@ -7,15 +7,13 @@ use super::{Admitted, Block, Projection, Role, TurnCollector, Unavailable};
 
 #[derive(Deserialize)]
 struct Export {
-    #[serde(rename = "info")]
-    _info: SessionInfo,
+    info: SessionInfo,
     messages: Vec<Record<Message>>,
 }
 
 #[derive(Deserialize)]
 struct SessionInfo {
-    #[serde(rename = "id")]
-    _id: String,
+    id: String,
 }
 
 /// A damaged message or part leaves the rest of the export readable.
@@ -246,11 +244,15 @@ impl Message {
     }
 }
 
-pub(super) fn project(admitted: &Admitted<'_>, projection: &mut Projection) {
+pub(super) fn project(admitted: &Admitted<'_>, locator: Option<&str>, projection: &mut Projection) {
     let Ok(export) = serde_json::from_str::<Export>(admitted.text) else {
         projection.unavailable = Some(Unavailable::UnsupportedFormat);
         return;
     };
+    if locator.is_some_and(|locator| export.info.id != locator) {
+        projection.unavailable = Some(Unavailable::InvalidReference);
+        return;
+    }
     let mut collector = TurnCollector::new(admitted.overflow);
     for message in export.messages {
         match message {

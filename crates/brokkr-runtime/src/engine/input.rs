@@ -100,12 +100,6 @@ impl Engine {
         if let Some(scratch) = self.scratch_dir(&workdir) {
             input["scratch_dir"] = json!(spelled(&scratch, RunPath::Workdir)?);
         }
-        if runs_driver(body, "opencode") {
-            if let Some(keyed) = self.keyed() {
-                let scratch = keyed.path().join(super::SEAT_SCRATCH);
-                input["durable_scratch_dir"] = json!(spelled(&scratch, RunPath::Scratch)?);
-            }
-        }
         // Sealed secret bindings (decision 0012): the engine threads
         // exactly two facts to the driver — the declared NAMES and the
         // store PATH, both journal-safe. Values are resolved at spawn
@@ -285,7 +279,6 @@ pub(super) enum RunPath {
     Workdir,
     Store,
     GateReadPatch,
-    Scratch,
 }
 
 impl RunPath {
@@ -294,7 +287,6 @@ impl RunPath {
             Self::Workdir => "seat's workdir",
             Self::Store => "secrets store's path",
             Self::GateReadPatch => "gate-read patch summary path",
-            Self::Scratch => "seat scratch path",
         }
     }
 }

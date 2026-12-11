@@ -223,7 +223,6 @@ pub(super) fn step_driver_input(
     }
     super::gate_read::forward_input(&mut input, seat_input);
     copy_secret_binding_facts(&mut input, seat_input);
-    super::panel::copy_opencode_scratch(&mut input, seat_input);
     if !seat_input["scratch_dir"].is_null() {
         input["scratch_dir"] = seat_input["scratch_dir"].clone();
     }

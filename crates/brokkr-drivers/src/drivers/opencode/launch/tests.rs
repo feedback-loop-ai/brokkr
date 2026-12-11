@@ -413,9 +413,11 @@ fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
     let args = ["-m", MODEL, "--variant", EFFORT];
     let mut input = boxed_input(root);
     input[SERVING_INPUTS]["isolation"]["replacement"] = json!("measured");
-    input["durable_scratch_dir"] = json!(root.join("invalid-kept-home"));
-    input["record_kinds"] =
-        json!({"transcript": "opencode-session", "root_session": "opencode-session"});
+    input[KEPT_SESSION_HOME] = json!(root.join("invalid-kept-home"));
+    input["resume_context"] = json!({
+        "declared_transcript_kind": "opencode-session",
+        "declared_root_session_kind": "opencode-session"
+    });
 
     assert!(matches!(
         plan_in(root, workdir, &args, &input, Some("ses_kept")),
@@ -433,6 +435,7 @@ pub(super) fn durable_attempt(root: &Path) -> PathBuf {
         .path()
         .join(brokkr_hands::hands::SEAT_SCRATCH)
         .join(uuid::Uuid::from_u128(1).to_string())
+        .join("kept-test-seat")
 }
 
 #[test]
@@ -442,8 +445,11 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
     let other = root.join("elsewhere");
     fs::create_dir(&other).unwrap();
     let attempt = durable_attempt(&root);
-    let scratch = attempt.parent().unwrap();
-    let input = json!({"durable_scratch_dir": attempt});
+    let scratch = attempt.parent().unwrap().parent().unwrap();
+    let input = json!({
+        KEPT_SESSION_HOME: attempt,
+        "resume_context": {"declared_transcript_kind": "opencode-session"}
+    });
 
     for link in [scratch, attempt.as_path()] {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
@@ -466,7 +472,15 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
 #[test]
 fn opencode_store_without_durable_scratch_drops_with_the_launch() {
     let dir = tempfile::tempdir().unwrap();
-    let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let workdir = dir.path().to_str().unwrap();
+    let mut input = json!({KEPT_SESSION_HOME: 1});
+    let launch = plan_in(dir.path(), workdir, &args, &input, None).unwrap();
+    input["resume_context"] = json!({"declared_transcript_kind": "opencode-session"});
+    assert!(matches!(
+        plan_in(dir.path(), workdir, &args, &input, None),
+        Err(LaunchError::Target)
+    ));
     let home = launch.store.home.clone();
     assert!(home.is_dir());
     assert_eq!(home.parent(), Some(Path::new(&launch.env["HOME"])));

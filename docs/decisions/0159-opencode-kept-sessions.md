@@ -4,6 +4,9 @@ Status: proposed
 Date: 2026-12-10
 
 Built: built
+Superseded in part by: 0161
+
+Decision 0161 supersedes the retained store placement in ruling 1.
 
 ## Context
 
