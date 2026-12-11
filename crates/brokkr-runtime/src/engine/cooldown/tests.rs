@@ -628,6 +628,45 @@ fn a_rate_limit_waits_for_the_probe_then_retries() {
 }
 
 #[test]
+fn opencode_cooldown_probe_receives_no_durable_home() {
+    use crate::engine::capability_tests::provision_tests::survey_tests::installed;
+
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("driver.sh");
+    let command = standard_command(dir.path());
+    std::fs::write(&script, format!("#!/bin/sh\n{}\n", command[2])).unwrap();
+    let binary = installed(dir.path(), "driver", &script);
+    let opencode = [binary.to_str().unwrap(), "driver", "opencode"].map(str::to_owned);
+    let (dir, mut engine, _now) = seated!(@in dir, single_body(opencode.to_vec()), work(2));
+    crate::engine::seat_tree::HOME.set(Some(dir.path().canonicalize().unwrap()));
+
+    engine.drive().unwrap();
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let inputs = start_inputs(dir.path(), "work");
+    let [first, probe, retry] = inputs.as_slice() else {
+        panic!("expected three driver starts, got {inputs:?}");
+    };
+    assert_eq!(probe["probe"], true);
+    let root = engine
+        .keyed()
+        .unwrap()
+        .path()
+        .join(crate::engine::SEAT_SCRATCH);
+    for attempt in [first, retry] {
+        let id = attempt["attempt_id"].as_str().unwrap();
+        assert_eq!(
+            attempt["input"]["durable_scratch_dir"],
+            json!(root.join(id))
+        );
+    }
+    assert_eq!(probe["input"].get("durable_scratch_dir"), None);
+}
+
+#[test]
 fn the_cap_parks_naming_the_cool_down_and_starts_no_third_attempt() {
     own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 2);

@@ -187,3 +187,6 @@ fn lock(at: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
     flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
     Ok(dir)
 }
+
+#[cfg(test)]
+mod tests;

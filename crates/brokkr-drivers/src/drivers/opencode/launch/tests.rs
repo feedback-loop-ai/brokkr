@@ -346,7 +346,7 @@ fn opencode_admits_only_a_sealed_empty_server_set() {
     ));
 }
 
-fn durable_attempt(root: &Path) -> PathBuf {
+pub(super) fn durable_attempt(root: &Path) -> PathBuf {
     let keyed = brokkr_hands::hands::Keyed::of(root, &root.join("workspace/.forge"));
     keyed.anchor().unwrap();
     keyed
