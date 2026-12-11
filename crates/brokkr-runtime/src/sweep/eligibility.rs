@@ -5,8 +5,8 @@
 //! engine's shape. A row whose tree is gone closes as gone only once its
 //! run has ended too; an absent tree of a live run keeps its row. The pass
 //! and the dry run read this one derivation, so they can never disagree on
-//! what a pass would remove. The only typed reading kept beside the rule
-//! words a conclude's keep; no other cause is keyed on.
+//! what a pass would remove. A successful attempt that owns a journaled
+//! OpenCode transcript stays until its run ends (decision 0151).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, OperatorCommand, Run};
+use brokkr_core::seat::{transcript_of, OPENCODE_TRANSCRIPT_KIND};
 use brokkr_core::{accepted_command, operator_command, succeeded_effect};
 use brokkr_hands::hands::{self, Keyed};
 use brokkr_store::{SeatTree, Store};
@@ -64,6 +65,8 @@ struct Folded {
     /// Every attempt an event the fold applies names, and the terminal
     /// events that ended it.
     attempts: HashMap<String, Attempt>,
+    /// Parent directories of the run's admitted OpenCode transcript homes.
+    opencode_trees: HashSet<PathBuf>,
     /// Every attempt a late event names: the fold keeps and shows such an
     /// event and never applies it, and its process stood after the run
     /// ended, so a tree that stands at its path stays. A gone tree has
@@ -236,8 +239,26 @@ fn folded(events: &[EventEnvelope]) -> Result<Folded, KeptReason> {
         terminal: matches!(state.run, Run::Completed | Run::Stopped),
         effects,
         attempts,
+        opencode_trees: events
+            .iter()
+            .filter(|event| state.applies(event.seq))
+            .filter_map(opencode_tree)
+            .collect(),
         late: late_attempts(events, &state),
     })
+}
+
+/// A rejoin also publishes the original home, whose parent is still the
+/// originating attempt's tree. Compare that parent with the sweep row;
+/// the checkpoint never supplies a path the sweep walks.
+fn opencode_tree(event: &EventEnvelope) -> Option<PathBuf> {
+    if event.event_type != EventType::EffectCheckpointed {
+        return None;
+    }
+    let transcript = transcript_of(event.payload.pointer("/checkpoint/transcript")?)?;
+    (transcript.kind == OPENCODE_TRANSCRIPT_KIND)
+        .then_some(Path::new(&transcript.home).parent()?)
+        .map(Path::to_path_buf)
 }
 
 /// The effects an applied `effect/succeeded` closes and the attempts the
@@ -393,7 +414,7 @@ fn keyed_verdict(
             }
         }
     };
-    match (held(folded, &row, presence), presence) {
+    match (held(folded, &row, &path, presence), presence) {
         (Some(reason), _) => Verdict::Kept { path, reason },
         (None, Presence::Present) => Verdict::Ready {
             row,
@@ -415,14 +436,14 @@ enum Presence {
 /// Why the journal keeps the row, or `None` when it may go (ruling 7 as
 /// amended: succeeded-only for a present tree, and a gone tree only once
 /// its run has ended).
-fn held(folded: &Folded, row: &SeatTree, presence: Presence) -> Option<KeptReason> {
+fn held(folded: &Folded, row: &SeatTree, path: &Path, presence: Presence) -> Option<KeptReason> {
     // The effect is closed before any close, as R7 has it.
     if !folded.terminal && !folded.effects.contains(&row.effect_id) {
         return Some(KeptReason::EffectOpen);
     }
     match presence {
         Presence::Absent => gone(folded, row),
-        Presence::Present => present(folded, row),
+        Presence::Present => present(folded, row, path),
     }
 }
 
@@ -442,7 +463,7 @@ fn gone(folded: &Folded, row: &SeatTree) -> Option<KeptReason> {
 /// Why a present tree stays, or `None` when it may go: no late event names
 /// its attempt, the attempt ended succeeded and R5 held, and the caller
 /// re-checks the shape before a walk.
-fn present(folded: &Folded, row: &SeatTree) -> Option<KeptReason> {
+fn present(folded: &Folded, row: &SeatTree, path: &Path) -> Option<KeptReason> {
     // A late event shows the attempt's process stood after its run ended:
     // the fold never applies it, and no reading of it decides a removal.
     if folded.late.contains(&row.attempt_id) {
@@ -451,7 +472,9 @@ fn present(folded: &Folded, row: &SeatTree) -> Option<KeptReason> {
     match folded.attempts.get(&row.attempt_id) {
         None => Some(KeptReason::NoEventNamesAttempt),
         Some(Attempt::Unended) => Some(KeptReason::NoTerminalEvent),
-        Some(Attempt::Terminal(terminal)) if terminal.succeeded_only() => None,
+        Some(Attempt::Terminal(terminal)) if terminal.succeeded_only() => (!folded.terminal
+            && folded.opencode_trees.contains(path))
+        .then_some(KeptReason::Held(HeldReason::RunNotEnded)),
         // The one typed reading kept: a conclude's acceptance is named, so
         // the keep's words can say the attempt was closed under an accepted
         // stop.

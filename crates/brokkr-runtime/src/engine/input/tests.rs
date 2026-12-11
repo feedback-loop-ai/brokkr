@@ -102,3 +102,41 @@ fn opencode_seat_input_names_the_keyed_durable_scratch_dir() {
     assert!(!scratch.starts_with(engine.workdir()));
     assert!(!brokkr_hands::hands::legacy_seat_root(&scratch));
 }
+
+#[test]
+fn opencode_dispatch_hands_the_driver_its_recorded_durable_home() {
+    use crate::engine::capability_tests::provision_tests::survey_tests::installed;
+    use crate::engine::effect_replay::tests::{request_work_effect, worktree_engine};
+    use crate::engine::tests::{capturing_driver_command, execute_work, own_engine, single_body};
+
+    own_engine!();
+    let files = tempfile::tempdir().unwrap();
+    let seen = files.path().join("start.json");
+    let script = files.path().join("driver.sh");
+    let driver = capturing_driver_command(
+        "effect",
+        "attempt",
+        &seen,
+        serde_json::json!({"result":"complete"}),
+    );
+    std::fs::write(&script, format!("#!/bin/sh\n{}\n", driver[2])).unwrap();
+    let binary = installed(files.path(), "driver", &script);
+    let command = [binary.to_str().unwrap(), "driver", "opencode"];
+    let (_dir, mut engine) =
+        worktree_engine(single_body(command.map(str::to_owned).to_vec()), &["work"]);
+    request_work_effect(&mut engine, "effect");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    execute_work(&mut engine, &events).unwrap();
+
+    let start: serde_json::Value = serde_json::from_slice(&std::fs::read(seen).unwrap()).unwrap();
+    let rows = engine.store.seat_trees(&engine.run_id).unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("expected one seat-tree record, got {rows:?}")
+    };
+    assert_eq!(row.effect_id, "effect");
+    assert_eq!(start["attempt_id"], row.attempt_id);
+    assert_eq!(
+        start["input"]["durable_scratch_dir"],
+        serde_json::json!(row.root.join(&row.attempt_id))
+    );
+}

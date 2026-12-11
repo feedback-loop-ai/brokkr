@@ -70,25 +70,42 @@ impl Model {
 
 #[derive(Deserialize)]
 struct Tokens {
-    total: f64,
-    input: f64,
-    output: f64,
-    reasoning: f64,
-    cache: Cache,
+    total: Option<f64>,
+    input: Option<f64>,
+    output: Option<f64>,
+    reasoning: Option<f64>,
+    cache: Option<Cache>,
 }
 
 #[derive(Deserialize)]
 struct Cache {
-    read: f64,
-    write: f64,
+    read: Option<f64>,
+    write: Option<f64>,
 }
 
 impl Tokens {
-    fn display(&self) -> String {
-        format!(
-            "Tokens: {} total, {} input, {} output, {} reasoning, {} cache read, {} cache write",
-            self.total, self.input, self.output, self.reasoning, self.cache.read, self.cache.write
-        )
+    fn display(&self) -> (bool, Option<String>) {
+        let counts = [
+            ("total", self.total),
+            ("input", self.input),
+            ("output", self.output),
+            ("reasoning", self.reasoning),
+            (
+                "cache read",
+                self.cache.as_ref().and_then(|cache| cache.read),
+            ),
+            (
+                "cache write",
+                self.cache.as_ref().and_then(|cache| cache.write),
+            ),
+        ];
+        let lines: Vec<_> = counts
+            .into_iter()
+            .filter_map(|(name, count)| count.map(|count| format!("{count} {name}")))
+            .collect();
+        let complete = lines.len() == counts.len();
+        let text = (!lines.is_empty()).then(|| format!("Tokens: {}", lines.join(", ")));
+        (complete, text)
     }
 }
 
@@ -160,10 +177,9 @@ impl MessageInfo {
     fn project(self, blocks: &mut Vec<Block>) -> Role {
         match self {
             Self::User { model } => {
-                let display = model.and_then(|model| model.display());
-                blocks.push(Block::text(
-                    display.unwrap_or_else(|| "Finish: unfinished".into()),
-                ));
+                if let Some(display) = model.and_then(|model| model.display()) {
+                    blocks.push(Block::text(display));
+                }
                 Role::User
             }
             Self::Assistant {
@@ -174,14 +190,16 @@ impl MessageInfo {
                 error,
             } => {
                 let model = model.display();
-                let complete = model.is_some() && tokens.is_some() && cost.is_some();
+                let (tokens_complete, tokens) =
+                    tokens.map_or((false, None), |tokens| tokens.display());
+                let complete = model.is_some() && tokens_complete && cost.is_some();
                 let finish = finish
                     .as_deref()
                     .filter(|_| complete)
                     .unwrap_or("unfinished");
                 let lines = model
                     .into_iter()
-                    .chain(tokens.map(|tokens| tokens.display()))
+                    .chain(tokens)
                     .chain(cost.map(|cost| format!("Cost: {cost}")))
                     .chain([format!("Finish: {finish}")]);
                 blocks.push(Block::text(lines.collect::<Vec<_>>().join("\n")));

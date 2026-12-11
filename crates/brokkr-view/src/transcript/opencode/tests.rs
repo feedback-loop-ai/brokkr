@@ -139,6 +139,7 @@ fn derived_opencode_export_keeps_other_messages_when_the_last_turn_is_unfinished
 fn opencode_preserves_readable_parts_with_incomplete_or_unrecognized_records() {
     let mut export: Value =
         serde_json::from_str(&recording("session-export-tools-turn.ndjson")).unwrap();
+    let recorded = project_bytes(&serde_json::to_vec(&export).unwrap());
     let messages = export["messages"].as_array_mut().unwrap();
     messages[0]["info"].as_object_mut().unwrap().remove("model");
     messages.extend([
@@ -150,10 +151,8 @@ fn opencode_preserves_readable_parts_with_incomplete_or_unrecognized_records() {
     let projection = project_bytes(&serde_json::to_vec(&export).unwrap());
     assert_eq!(projection.unavailable, None);
     assert_eq!(projection.unrecognized_records, 2);
-    assert_eq!(
-        projection.turns[0].blocks[0],
-        Block::text("Finish: unfinished")
-    );
+    assert_eq!(projection.turns[0].role, "user");
+    assert_eq!(projection.turns[0].blocks, recorded.turns[0].blocks[1..]);
     let last = projection.turns.last().unwrap();
     assert_eq!(last.role, "unknown");
     assert_eq!(
@@ -169,4 +168,42 @@ fn opencode_preserves_readable_parts_with_incomplete_or_unrecognized_records() {
         project_bytes(br#"{"messages":[]}"#).unavailable,
         Some(Unavailable::UnsupportedFormat)
     );
+}
+
+#[test]
+fn derived_opencode_export_preserves_messages_with_partial_tokens() {
+    let mut export: Value =
+        serde_json::from_str(&recording("session-export-tools-turn.ndjson")).unwrap();
+    let recorded = project_bytes(&serde_json::to_vec(&export).unwrap());
+    // Derive two incomplete token summaries from the recorded assistants.
+    let tokens = export["messages"][1]["info"]["tokens"]
+        .as_object_mut()
+        .unwrap();
+    let input = tokens["input"].clone();
+    tokens.retain(|name, _| name == "input" || name == "cache");
+    let cache = tokens["cache"].as_object_mut().unwrap();
+    let reads = cache["read"].clone();
+    assert!(cache.remove("write").is_some());
+    export["messages"][2]["info"]["tokens"]
+        .as_object_mut()
+        .unwrap()
+        .clear();
+
+    let projected = project_bytes(&serde_json::to_vec(&export).unwrap());
+    assert_eq!(projected.unavailable, None);
+    assert_eq!(projected.unrecognized_records, 0);
+    assert_eq!(projected.turns.len(), recorded.turns.len());
+    let partial = &projected.turns[1];
+    let detail = &partial.blocks[0].text;
+    assert!(
+        detail.contains(&format!("\nTokens: {input} input, {reads} cache read\n")),
+        "{detail}"
+    );
+    assert!(detail.ends_with("Finish: unfinished"), "{detail}");
+    assert_eq!(partial.blocks[1..], recorded.turns[1].blocks[1..]);
+    let empty = &projected.turns[2];
+    let detail = &empty.blocks[0].text;
+    assert!(!detail.contains("Tokens: "), "{detail}");
+    assert!(detail.ends_with("Finish: unfinished"), "{detail}");
+    assert_eq!(empty.blocks[1..], recorded.turns[2].blocks[1..]);
 }
