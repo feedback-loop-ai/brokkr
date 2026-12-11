@@ -13,7 +13,9 @@ use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::mcp::McpRefusal;
 use crate::adapters::probe::{self, ProbeAnswer};
 use crate::adapters::row::Row;
-use crate::adapters::spawn::{spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted};
+use crate::adapters::spawn::{
+    spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted, VersionCacheGuard,
+};
 use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::Unconcluded;
 use crate::adapters::{lost, Invocation, LaunchHold, LaunchPlan};
@@ -31,9 +33,11 @@ pub(crate) mod pi;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
+pub(crate) use version_check::VersionProbeTarget;
 
 /// Failure while staging a prompt file for an `exec` command template
 /// (decision 0071 ruling 8, #353).
@@ -106,6 +110,16 @@ pub(crate) enum DriverError {
     PiLaunch(#[from] pi::LaunchError),
     #[error("{0}")]
     PiTurn(PreSessionRefusal),
+    #[error(
+        "refusing to invoke the agent CLI: installed {harness} version {observed} differs from \
+         measured {measured} (different major version is not compatible); re-measure the harness \
+         and update the adapter before launching"
+    )]
+    IncompatibleHarnessVersion {
+        harness: &'static str,
+        observed: String,
+        measured: String,
+    },
 }
 
 impl From<ConcludeError> for DriverError {
@@ -134,6 +148,7 @@ pub(crate) struct LaunchContext<'a> {
 /// [`Driver::invoke`] (decision 0071 ruling 10; decision 0133).
 pub(crate) struct DriverRun<'a> {
     pub(crate) probe: &'a mut ProbeAnswer,
+    pub(crate) observed_version: Option<String>,
     pub(crate) emit: &'a mut dyn FnMut(&Emitted),
     pub(crate) stage: &'a mut dyn FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 }
@@ -144,7 +159,12 @@ impl<'a> DriverRun<'a> {
         emit: &'a mut dyn FnMut(&Emitted),
         stage: &'a mut dyn FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
     ) -> Self {
-        Self { probe, emit, stage }
+        Self {
+            probe,
+            observed_version: None,
+            emit,
+            stage,
+        }
     }
 }
 
@@ -240,6 +260,35 @@ pub(crate) trait HarnessDriver {
     /// Validate seat inputs and construct the outgoing launch plan before
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
+
+    /// Pre-spawn refusals that run after planning and before spawning any
+    /// harness child (including `--version`), so no harness process starts for
+    /// a launch main refuses without one (#1240 H2).
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// The executable, working directory and environment for the pre-launch
+    /// major-version `--version` check (#1240 H1), matching the session
+    /// process exactly, or `None` for harnesses that run no versioned agent
+    /// CLI (`exec`).
+    fn version_probe_target<'a>(
+        &self,
+        _plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        None
+    }
+
+    /// Whether this launch uses an observed version to qualify a kept root,
+    /// even when the serving plan seals no measured versions.
+    fn qualifies_rejoin(&self, _plan: &Self::Plan) -> bool {
+        false
+    }
 
     /// Classify a pre-session provider refusal on one stream row (decisions
     /// 0053 and 0103).
@@ -419,7 +468,26 @@ fn invoke_driver<D: HarnessDriver>(
     ctx: &LaunchContext<'_>,
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
+    let _version_cache = VersionCacheGuard::enter();
     let plan = driver.plan_launch(ctx, run.probe.requested())?;
+    invoke_planned(driver, plan, ctx, run)
+}
+
+fn invoke_planned<D: HarnessDriver>(
+    driver: &D,
+    plan: D::Plan,
+    ctx: &LaunchContext<'_>,
+    run: &mut DriverRun<'_>,
+) -> Result<Invocation, DriverError> {
+    driver.pre_spawn_check(&plan, ctx)?;
+    run.observed_version = version_check::check_launch_version(
+        driver.provider_name(),
+        driver.version_probe_target(&plan, ctx).as_ref(),
+        ctx.input,
+        run.probe.requested(),
+        ctx.bindings,
+        driver.qualifies_rejoin(&plan),
+    )?;
     driver.execute(plan, ctx, run)
 }
 

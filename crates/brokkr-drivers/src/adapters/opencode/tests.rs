@@ -17,9 +17,10 @@ macro_rules! record {
 mod invocation;
 
 const FLASH: &str = "deepseek/deepseek-flash";
-const QWEN: &str = "alibaba-token-plan/qwen4-max";
+pub(crate) const QWEN: &str = "alibaba-token-plan/qwen4-max";
 const GLM: &str = "alibaba-token-plan/glm-5.4";
-const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
+pub(crate) const STREAM: &str = record!("pin-qwen4max-high", "ndjson");
+pub(crate) const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
 const SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
 
 fn pin(model: &str, effort: &str) -> Pin {
@@ -32,6 +33,10 @@ fn fold(rows: &str, pin: &Pin, emit: &mut dyn FnMut(&Emitted)) -> Result<Fold, T
         fold.read(line.as_bytes(), pin, emit)?;
     }
     Ok(fold)
+}
+
+fn verify_export(bytes: &[u8], session: &str, pin: &Pin) -> Result<(), TurnError> {
+    export::Export::read(bytes, session)?.verify_pin(pin)
 }
 
 #[test]
@@ -228,27 +233,27 @@ fn launch_exits_and_interrupted_streams_never_answer() {
 #[test]
 fn export_confirms_the_session_model_and_every_assistant_effort() {
     let high = pin(QWEN, "high");
-    export::verify(EXPORT.as_bytes(), SESSION, &high).unwrap();
+    verify_export(EXPORT.as_bytes(), SESSION, &high).unwrap();
     for (model, effort) in [(GLM, "high"), (QWEN, "low")] {
         let other = pin(model, effort);
         assert!(matches!(
-            export::verify(EXPORT.as_bytes(), SESSION, &other),
+            verify_export(EXPORT.as_bytes(), SESSION, &other),
             Err(TurnError::Substitution { expected, served })
             if expected == format!("{model} ({effort})") && served == format!("{QWEN} (high)")
         ));
     }
     assert!(matches!(
-        export::verify(b"unreadable", SESSION, &high),
+        verify_export(b"unreadable", SESSION, &high),
         Err(TurnError::Export)
     ));
     assert!(matches!(
-        export::verify(EXPORT.as_bytes(), "ses_other", &high),
+        verify_export(EXPORT.as_bytes(), "ses_other", &high),
         Err(TurnError::ExportSession)
     ));
     let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
     edited["messages"][1]["info"]["variant"] = json!("low");
     assert!(
-        matches!(export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        matches!(verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Substitution { expected, served }) if expected == format!("{QWEN} (high)") && served == format!("{QWEN} (low)"))
     );
 }
@@ -283,18 +288,18 @@ fn export_refuses_a_substituted_provider_invalid_identity_and_no_assistant() {
     let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
     edited["messages"][1]["info"]["providerID"] = json!("deepseek");
     assert!(matches!(
-        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Substitution { expected, served })
             if expected == format!("{QWEN} (high)") && served == "deepseek/qwen4-max (high)"
     ));
     edited["messages"][1]["info"]["providerID"] = json!("bad/provider");
     assert!(matches!(
-        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Export)
     ));
     edited["messages"].as_array_mut().unwrap().truncate(1);
     assert!(matches!(
-        export::verify(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
+        verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Export)
     ));
 }

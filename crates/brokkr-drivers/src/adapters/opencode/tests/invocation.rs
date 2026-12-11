@@ -36,7 +36,7 @@ fn with_context<T>(
 fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnError> {
     with_context(root, bin, prompt, |ctx| {
         let plan = Plan::build(&ctx, &root.join("managed"))?;
-        invoke(plan, &ctx, &mut |_| {})
+        invoke(plan, &ctx, None, &mut |_| {})
     })
 }
 
@@ -52,8 +52,6 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
     );
     invoke_at(root, &fake, "Reply READY")
 }
-
-const STREAM: &str = record!("pin-qwen4max-high", "ndjson");
 
 #[test]
 fn opencode_pre_session_refusals_keep_their_class_and_mask() {

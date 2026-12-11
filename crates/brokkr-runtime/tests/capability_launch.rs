@@ -8428,19 +8428,19 @@ fn result_error(said: &str) -> String {
 fn recording_harness(root: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let staged = root.join(format!("{name}.staged"));
+    let version = match name {
+        "dsh" => "0.2.1-rc.2",
+        _ => "2.1.266 (Claude Code)",
+    };
     std::fs::write(
         &staged,
-        [
-            "#!/bin/sh\n",
-            "case \"$1\" in --version) printf '2.1.266 (Claude Code)\\n'; exit 0;; esac\n",
-            "printf '%s\\0' \"$0\" \"$@\" > '",
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) printf '{version}\\n'; exit 0;; esac\n\
+             printf '%s\\0' \"$0\" \"$@\" > '{}'\n\
+             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n",
             root.join(format!("{name}-argv")).to_str().unwrap(),
-            "'\n",
-            "if [ \"$1\" = --profile ]; then cat \"$4\" > '",
             root.join(format!("{name}-overlay")).to_str().unwrap(),
-            "'; fi\n",
-        ]
-        .concat(),
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -9096,20 +9096,22 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
     }
     assert_eq!(rows.len(), 113);
     // The rows are every compiled site and candidate, and nothing else.
-    let compiled: std::collections::BTreeSet<(String, usize)> = bundle
+    let compiled: std::collections::BTreeSet<_> = bundle
         .sites
         .iter()
         .flat_map(|(label, facts)| {
-            (0..facts.chain.len().max(1)).map(move |candidate| (label.clone(), candidate))
+            (0..facts.chain.len().max(1)).map(move |candidate| (label.as_str(), candidate))
         })
         .collect();
-    let written: std::collections::BTreeSet<(String, usize)> = rows
+    let written: std::collections::BTreeSet<_> = rows
         .iter()
-        .map(|(label, candidate, ..)| (label.clone(), *candidate))
+        .map(|(label, candidate, ..)| (label.as_str(), *candidate))
         .collect();
     assert_eq!(written, compiled);
 
-    let overlay = std::env::temp_dir().join("brokkr-dsh-seat-");
+    let overlay = brokkr_drivers::adapters::host_config_root(root.to_str().unwrap(), &json!({}))
+        .unwrap()
+        .join("brokkr-dsh-seat-");
     let overlay = overlay.to_str().unwrap();
     let route = std::fs::read(root.join("matrix/drivers/route.yml")).unwrap();
     let failures: Vec<String> = rows

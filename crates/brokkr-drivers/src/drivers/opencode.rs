@@ -1,4 +1,5 @@
 //! The provisional opencode driver (decisions 0075, 0150, 0159 and 0160).
+use super::version_check::VersionProbeTarget;
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::{self, Invocation};
 use crate::hands::{SERVER_NAME, TOOL_NAME};
@@ -39,13 +40,35 @@ impl HarnessDriver for OpencodeDriver {
         Plan::build(ctx, launch::managed_dir()).map_err(|error| masked(error, ctx.bindings))
     }
 
+    fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        adapters::opencode::check_bindings(ctx.bindings, &plan.env, &plan.pin.key)
+            .map_err(|error| masked(error, ctx.bindings))
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::Clean {
+            bin: &plan.argv[0],
+            workdir: &plan.directory,
+            env: &plan.env,
+        })
+    }
+
+    fn qualifies_rejoin(&self, plan: &Plan) -> bool {
+        plan.qualify
+    }
+
     fn execute(
         &self,
         plan: Plan,
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        adapters::opencode::invoke(plan, ctx, run.emit).map_err(|error| masked(error, ctx.bindings))
+        adapters::opencode::invoke(plan, ctx, run.observed_version.take(), run.emit)
+            .map_err(|error| masked(error, ctx.bindings))
     }
 }
 

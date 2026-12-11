@@ -6,6 +6,8 @@ Built: built
 Extends: 0151
 Superseded in part by: 0161
 
+The installed-version check and rejoin qualification share the isolated probe from decision 0149.
+
 Decision 0161 supersedes the retained store placement in ruling 1.
 
 ## Context

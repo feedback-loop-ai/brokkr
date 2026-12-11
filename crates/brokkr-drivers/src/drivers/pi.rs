@@ -10,10 +10,11 @@ use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
 use crate::adapters::resume_gate::standing_markers;
-use crate::adapters::spawn::{observed_version_bound, spawn_fed_in};
+use crate::adapters::spawn::spawn_fed_in;
 use crate::adapters::stream_turn::{plain, streamed_lines};
 use crate::adapters::{
     originating_harness_version, resume_gate, Invocation, LaunchHold, LaunchPlan, ResumeGate,
@@ -174,6 +175,7 @@ pub(crate) struct PiPlan {
     _engine_dir: tempfile::TempDir,
     agent_dir: String,
     command: Vec<String>,
+    probe_command: Vec<String>,
     workdir: String,
     pin: String,
     effort: String,
@@ -186,9 +188,33 @@ enum TurnPlan {
     Boxed(&'static [&'static str]),
 }
 
+impl TurnPlan {
+    fn plan(
+        ctx: &LaunchContext<'_>,
+        probe: bool,
+        isolated: &mcp::Isolated,
+        hands: Hands,
+        workdir: &str,
+        new_id: impl FnOnce() -> String,
+    ) -> Result<Self, LaunchError> {
+        Ok(match hands {
+            Hands::Native => match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
+                Some(home) => TurnPlan::Kept(Box::new(KeptTurn::plan(
+                    ctx, home, isolated, workdir, new_id,
+                )?)),
+                None => TurnPlan::Unretained {
+                    declined: ctx.session.is_some(),
+                },
+            },
+            Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
+        })
+    }
+}
+
 struct KeptTurn {
     start: session::Start,
     retained: retain::Publication,
+    qualify: bool,
     retraction: Option<crate::adapters::step::Emitted>,
 }
 
@@ -197,8 +223,7 @@ impl KeptTurn {
         ctx: &LaunchContext<'_>,
         home: &Value,
         isolated: &mcp::Isolated,
-        controls: &Controls<'_>,
-        (agent_dir, workdir): (&str, &str),
+        workdir: &str,
         new_id: impl FnOnce() -> String,
     ) -> Result<Self, LaunchError> {
         let path = home
@@ -206,8 +231,8 @@ impl KeptTurn {
             .map(Path::new)
             .filter(|path| path.is_absolute())
             .ok_or(LaunchError::Scratch)?;
+        let (mut retained, qualify) = publication(ctx, isolated)?;
         let root = session::root(path)?;
-        let mut retained = publication(ctx, isolated, controls, (agent_dir, workdir))?;
         let offered = match ctx.session {
             Some(id) => Some(session::Start::rejoin(
                 &root,
@@ -228,6 +253,7 @@ impl KeptTurn {
         Ok(Self {
             start,
             retained,
+            qualify,
             retraction,
         })
     }
@@ -273,12 +299,38 @@ impl HarnessDriver for PiDriver {
         plan_with(ctx, probe, || uuid::Uuid::new_v4().to_string())
     }
 
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a PiPlan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::Inherited {
+            bin: &plan.probe_command[0],
+            workdir: &plan.workdir,
+            env: agent_environment(&plan.agent_dir).into(),
+            args: &plan.probe_command[1..],
+        })
+    }
+
+    fn qualifies_rejoin(&self, plan: &PiPlan) -> bool {
+        matches!(&plan.turn, TurnPlan::Kept(kept) if kept.qualify)
+    }
+
     fn execute(
         &self,
-        plan: PiPlan,
+        mut plan: PiPlan,
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
+        if let TurnPlan::Kept(kept) = &mut plan.turn {
+            kept.retained.version = run
+                .observed_version
+                .take()
+                .filter(|version| kept.qualify && version == VERSION);
+            if ctx.session.is_some() && kept.retained.version.is_none() {
+                return Err(LaunchError::Resume.into());
+            }
+        }
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&plan.agent_dir);
         let (shape, kept) = match &plan.turn {
@@ -358,27 +410,22 @@ fn plan_with(
     let dir = stage_host(ctx, &hands)?;
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
-    let turn = match hands {
-        Hands::Native => match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
-            Some(home) => TurnPlan::Kept(Box::new(KeptTurn::plan(
-                ctx,
-                home,
-                &isolated,
-                &controls,
-                (&agent_dir, &workdir),
-                new_id,
-            )?)),
-            None => TurnPlan::Unretained {
-                declined: ctx.session.is_some(),
-            },
-        },
-        Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
-    };
+    let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
     let command = controls.command(ctx.bin, &agent_dir, &turn)?;
+    let probe_command = if matches!(turn, TurnPlan::Kept(_)) {
+        controls.command(
+            ctx.bin,
+            &agent_dir,
+            &TurnPlan::Unretained { declined: false },
+        )?
+    } else {
+        command.clone()
+    };
     Ok(PiPlan {
         _engine_dir: dir,
         agent_dir,
         command,
+        probe_command,
         workdir,
         pin: controls.pin.to_owned(),
         effort: controls.effort.to_owned(),
@@ -400,46 +447,30 @@ impl<'a> Target<'a> {
 fn publication(
     ctx: &LaunchContext<'_>,
     isolation: &mcp::Isolated,
-    controls: &Controls<'_>,
-    (agent_dir, workdir): (&str, &str),
-) -> Result<retain::Publication, LaunchError> {
+) -> Result<(retain::Publication, bool), LaunchError> {
     let declares = |kind| kind == Some(DeclaredTranscriptKind::PiSession);
     let transcript =
         DeclaredTranscriptKind::read_from(ctx.input).map_err(|_| LaunchError::Declaration)?;
     let root = DeclaredTranscriptKind::read_root_session_from(ctx.input)
         .map_err(|_| LaunchError::Declaration)?;
     let transcript = declares(transcript);
-    let version = if transcript
+    let qualify = transcript
         && declares(root)
         && measured(ctx.input)
-        && isolation.resumes(PROVIDER, PI_REJOIN_SHAPE)
-    {
-        let mut command = controls.command(
-            ctx.bin,
-            agent_dir,
-            &TurnPlan::Unretained { declined: false },
-        )?;
-        command.insert(1, "--version".into());
-        observed_version_bound(
-            &command,
-            workdir,
-            &agent_environment(agent_dir),
-            ctx.bindings,
-        )
-        .filter(|observed| observed == VERSION)
-    } else {
-        None
-    };
+        && isolation.resumes(PROVIDER, PI_REJOIN_SHAPE);
     if ctx.session.is_some()
-        && (version.is_none() || originating_harness_version(ctx.input) != version.as_deref())
+        && (!qualify || originating_harness_version(ctx.input) != Some(VERSION))
     {
         return Err(LaunchError::Resume);
     }
-    Ok(retain::Publication {
-        transcript,
-        version,
-        refusal: None,
-    })
+    Ok((
+        retain::Publication {
+            transcript,
+            version: None,
+            refusal: None,
+        },
+        qualify,
+    ))
 }
 
 fn measured(input: &Value) -> bool {

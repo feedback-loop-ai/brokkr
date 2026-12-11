@@ -11,7 +11,7 @@ use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 use super::cpu::{budgeted_output_with, budgeted_succeeds_with};
 use super::{
     budgeted_output, budgeted_succeeds, observed_version_with, run_with_cpu_budget, spawn_harness,
-    Unstarted,
+    Unstarted, VersionProbeCommand, VersionProbeLimits,
 };
 
 fn read_child_stdout(mut child: crate::process::spawned::Spawned) -> String {
@@ -254,10 +254,10 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
     );
     let command = vec!["/bin/sh".to_string(), "-c".to_string(), script];
 
-    let version = observed_version_in(&command, ".", &[]);
+    let version = observed_version_in(&command, ".", &[], &[]);
     assert_eq!(version.as_deref(), Some("0.153.4"));
     let failing = ["/bin/sh".into(), "-c".into(), "exit 1".into()];
-    assert_eq!(observed_version_in(&failing, ".", &[]), None);
+    assert_eq!(observed_version_in(&failing, ".", &[], &[]), None);
 
     let observed = std::fs::read_to_string(&out_file).unwrap();
     assert_single_cpu_hints_and_affinity(&observed, "version probe (spawned::output)");
@@ -274,10 +274,13 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
     ];
     assert_eq!(
         observed_version_with(
-            &marker_cmd,
-            ".",
-            &[],
-            &[],
+            VersionProbeCommand {
+                command: &marker_cmd,
+                workdir: ".",
+                env: &[],
+                bindings: &[],
+            },
+            VersionProbeLimits::DEFAULT,
             |_| Err(CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),
             }),
@@ -288,10 +291,13 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
     assert!(!marker.exists());
     assert_eq!(
         observed_version_with(
-            &marker_cmd,
-            ".",
-            &[],
-            &[],
+            VersionProbeCommand {
+                command: &marker_cmd,
+                workdir: ".",
+                env: &[],
+                bindings: &[],
+            },
+            VersionProbeLimits::DEFAULT,
             |_| CpuBudget::detect(Some(1)),
             |_, _| Err(eperm_affinity_error()),
         ),

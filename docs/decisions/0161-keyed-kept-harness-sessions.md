@@ -5,6 +5,8 @@ Date: 2026-12-11
 Built: built
 Supersedes in part: 0157, 0159
 
+Session qualification shares the isolated launch version probe governed by decision 0149.
+
 Pi and opencode retain provider sessions for local transcript reading. A
 driver descriptor names whether it uses the engine's keyed tree, and the
 selected adapter's root-session declaration opts the site into retention.
@@ -32,3 +34,6 @@ A cooldown probe has no retained home.
 The protocol exposes the private input key and the descriptor's
 kept-session placement fact. The view's reference-aware projection
 checks opencode's export identity against the retained locator.
+
+The drivers expose their canonical host configuration root to the runtime
+launch conformance suite.

@@ -151,10 +151,10 @@ fn decline_diagnostic(decline: &Decline, bindings: &[secret::BoundSecret]) -> St
 pub(crate) fn invoke(
     mut plan: Plan,
     ctx: &LaunchContext<'_>,
+    observed_version: Option<String>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
-    check_bindings(ctx.bindings, &plan.env, &plan.pin.key)?;
-    let proof = session::TurnProof::prepare(&mut plan, ctx)?;
+    let proof = session::TurnProof::prepare(&mut plan, ctx, observed_version)?;
     if let Some(decline) = &plan.decline {
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
@@ -283,7 +283,7 @@ fn refused_row(
     Ok(invocation(1, Some(refusal), Map::new(), None))
 }
 
-fn check_bindings(
+pub(crate) fn check_bindings(
     bindings: &[secret::BoundSecret],
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     key: &str,
@@ -341,4 +341,4 @@ fn invocation(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

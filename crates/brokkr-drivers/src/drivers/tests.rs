@@ -736,6 +736,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let mut noop_emit = |_: &Emitted| {};
     let mut no_stage = |_: &str| unreachable!();
     let mut run = DriverRun {
+        observed_version: None,
         probe: &mut probe,
         emit: &mut noop_emit,
         stage: &mut no_stage,

@@ -1,5 +1,16 @@
 use super::*;
 
+pub(in crate::engine) fn install_test_adapters(engine: &mut Engine, folder: &Path) {
+    let path = folder.join("kept-adapters");
+    std::fs::create_dir(&path).unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/adapters");
+    for name in ["opencode.json", "pi.json"] {
+        std::fs::copy(examples.join(name), path.join(name)).unwrap();
+    }
+    engine.bundle.declared_kinds =
+        crate::agents::DeclaredKinds::of(Some(&crate::agents::Adapters::load(&path).unwrap()));
+}
+
 #[test]
 fn kept_session_preparation_refuses_a_link_and_records_the_tree() {
     let (dir, mut engine) = crate::engine::effect_replay::tests::worktree_engine(

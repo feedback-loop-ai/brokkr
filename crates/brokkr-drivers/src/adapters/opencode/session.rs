@@ -38,8 +38,13 @@ pub(super) struct TurnProof {
 }
 
 impl TurnProof {
-    pub(super) fn prepare(plan: &mut Plan, ctx: &LaunchContext<'_>) -> Result<Self, TurnError> {
-        let version = observed_version(plan, ctx);
+    pub(super) fn prepare(
+        plan: &mut Plan,
+        ctx: &LaunchContext<'_>,
+        observed_version: Option<String>,
+    ) -> Result<Self, TurnError> {
+        let version =
+            observed_version.filter(|version| plan.qualify && version == measured_version());
         let Some(id) = &plan.offered else {
             return Ok(Self {
                 before: None,
@@ -176,16 +181,6 @@ fn check_address(
     Ok(())
 }
 
-fn observed_version(plan: &Plan, ctx: &LaunchContext<'_>) -> Option<String> {
-    if !plan.qualify {
-        return None;
-    }
-    let argv = ArgvBuilder::new(ctx.bin).arg("--version").build();
-    let (success, bytes, _) = super::super::lost::observing(|| capture(plan, ctx, &argv)).ok()?;
-    super::super::parse_observed_version(&bytes)
-        .filter(|version| success && version == measured_version())
-}
-
 fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
     let argv = ArgvBuilder::new(ctx.bin).args(["export", id]).build();
     let (success, bytes, stderr) = capture(plan, ctx, &argv)?;
@@ -222,31 +217,4 @@ fn complete_capture(halted: bool, end: &StderrEnd) -> Result<(), TurnError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::adapters::tests::binding;
-    use crate::adapters::Step;
-
-    #[test]
-    fn opencode_export_capture_requires_unhalted_stdout_and_stderr_eof() {
-        for (halted, end) in [(true, StderrEnd::Eof), (false, StderrEnd::Incomplete)] {
-            assert!(matches!(
-                complete_capture(halted, &end),
-                Err(TurnError::Export)
-            ));
-        }
-        complete_capture(false, &StderrEnd::Eof).unwrap();
-    }
-
-    #[test]
-    fn opencode_refuses_to_publish_a_masked_session_address() {
-        let home = PathBuf::from("/owned/open-code");
-        let id = "ses_d9fec988dffegkFyftU7NRmQvj";
-        let transcript = Transcript::opencode(home, id.into());
-        let launch = Emitted::new(Step::HarnessStarted, serde_json::json!({"launch": "cold"}));
-        assert!(matches!(
-            check_address(&launch, &transcript, &[binding("SESSION", id)]),
-            Err(TurnError::MaskedAddress)
-        ));
-    }
-}
+mod tests;

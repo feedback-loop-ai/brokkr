@@ -62,7 +62,7 @@ pub(crate) use admit::admits;
 pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
 use hands_command::boxed_command;
 pub(crate) use hands_command::boxed_hands;
-pub(crate) use host_config::host_config_root;
+pub use host_config::host_config_root;
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it

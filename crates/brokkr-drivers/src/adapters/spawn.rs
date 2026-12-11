@@ -12,9 +12,18 @@ use thiserror::Error;
 mod cpu;
 #[cfg(test)]
 mod cpu_tests;
+mod version;
+#[cfg(test)]
+mod version_tests;
 
-use cpu::{budget_with_affinity, budgeted_output_with, run_with_cpu_budget};
+use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
+pub(crate) use version::{
+    observed_version_clean, observed_version_in, planning_probe_workdir, resolve_program,
+    VersionCacheGuard,
+};
+#[cfg(test)]
+pub(crate) use version::{observed_version_with, VersionProbeCommand, VersionProbeLimits};
 
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
@@ -214,60 +223,6 @@ pub(super) fn harness_command_in(
     let mut builder = harness_command(command, workdir, &[], bindings)?;
     builder.envs(env.iter().copied());
     Ok(builder)
-}
-
-/// Ask a harness binary for its version through the same command builder
-/// ([`harness_command_in`], applying [`super::mcp::unbind`] and `env` with no
-/// bound secrets) and the same CPU-budgeted, affinity-narrowed registered child
-/// handling (`process::spawned::output` through [`budgeted_output_with`]) as
-/// every other driver spawn, wrapped in [`lost::observing`] (proposed decision
-/// 0056 ruling 5, #1227, #1572).
-pub(crate) fn observed_version_in(
-    command: &[String],
-    workdir: &str,
-    env: &[(&str, &str)],
-) -> Option<String> {
-    observed_version_bound(command, workdir, env, &[])
-}
-
-pub(crate) fn observed_version_bound(
-    command: &[String],
-    workdir: &str,
-    env: &[(&str, &str)],
-    bindings: &[crate::secret::BoundSecret],
-) -> Option<String> {
-    observed_version_with(
-        command,
-        workdir,
-        env,
-        bindings,
-        CpuBudget::detect,
-        budget_with_affinity,
-    )
-}
-
-/// Closure seam for [`observed_version_in`] accepting CPU-budget detection and
-/// affinity hooks so fail-closed refusal tests need not mutate process-global
-/// `BROKKR_MAX_CPUS` to an invalid value.
-pub(super) fn observed_version_with(
-    command: &[String],
-    workdir: &str,
-    env: &[(&str, &str)],
-    bindings: &[crate::secret::BoundSecret],
-    detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
-    with_affinity: impl FnOnce(
-        &CpuBudget,
-        &mut dyn FnMut() -> std::io::Result<std::process::Output>,
-    ) -> Result<std::io::Result<std::process::Output>, CpuBudgetError>,
-) -> Option<String> {
-    let output = lost::observing(|| {
-        let mut builder = harness_command_in(command, workdir, env, bindings).ok()?;
-        budgeted_output_with(&mut builder, detect, with_affinity).ok()
-    })?;
-    if !output.status.success() {
-        return None;
-    }
-    super::parse_observed_version(&output.stdout)
 }
 
 /// Guarded kill handle shared between [`FedChild`] and its [`PromptFeed`] so a
@@ -687,18 +642,26 @@ pub(crate) fn spawn_fed_clean(
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     bindings: &[secret::BoundSecret],
 ) -> Result<FedChild, Unstarted> {
-    let [program, args @ ..] = command else {
-        return Err(HarnessCommandRefusal::Empty.into());
-    };
+    let builder = harness_command_clean(command, workdir, env, bindings)?;
+    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+}
+
+fn harness_command_clean(
+    command: &[String],
+    workdir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    bindings: &[secret::BoundSecret],
+) -> Result<Command, HarnessCommandRefusal> {
+    let (program, args) = command.split_first().ok_or(HarnessCommandRefusal::Empty)?;
     let mut builder = Command::new(program);
     builder
         .args(args)
         .current_dir(workdir)
         .env_clear()
         .envs(env);
-    secret::bind_environment(&mut builder, bindings).map_err(HarnessCommandRefusal::from)?;
+    secret::bind_environment(&mut builder, bindings)?;
     super::mcp::unbind(&mut builder);
-    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+    Ok(builder)
 }
 
 fn feed_builder(

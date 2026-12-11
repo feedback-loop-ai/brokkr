@@ -93,7 +93,7 @@ impl Publication {
         Ok(invocation)
     }
 
-    /// Rejoin qualification already proved VERSION before opening the store.
+    /// The shared version guard and rejoin qualification run before spawn.
     /// Preflight the retraction before the provider can append a turn:
     /// recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header
     /// rejects a version mismatch or a masked retraction before spawn.

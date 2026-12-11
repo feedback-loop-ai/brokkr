@@ -139,7 +139,11 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
 
 #[test]
 fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
-    let guide = include_str!("../../../../../docs/guides/provider-adapters.md");
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/guides/provider-adapters.md"),
+    )
+    .unwrap();
     let section = guide.split_once("## Resume —").unwrap().1;
     let silent = declaring(false);
     let names: Vec<_> = silent.iter().map(|kind| kind.command_name()).collect();

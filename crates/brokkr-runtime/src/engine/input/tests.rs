@@ -191,7 +191,7 @@ fn assert_kept_home(
         .or_default()
         .hands = crate::bundle::HandsState::NoHands;
     if !matches!(home, DispatchHome::Undeclared) {
-        crate::engine::kept_sessions::install_test_adapters(&mut engine, files.path());
+        crate::engine::kept_sessions::tests::install_test_adapters(&mut engine, files.path());
     }
     if matches!(home, DispatchHome::MissingEngineHome) {
         crate::engine::seat_tree::HOME.set(None);

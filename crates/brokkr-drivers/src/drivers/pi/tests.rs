@@ -749,6 +749,7 @@ if [ "$1" = --version ]; then
   [ "$6" = --agent-dir ] && [ "$7" = "$PI_CODING_AGENT_DIR" ] || exit 52
   case " $* " in *" --no-approve --no-extensions --no-mcp "*) ;; *) exit 53 ;; esac
   [ -r "$PI_CODING_AGENT_DIR/allow-gate.js" ]
+  printf 'version\n' >> version-calls
   exec cat "$(dirname "$0")/version"
 fi
 cat >/dev/null
@@ -861,7 +862,7 @@ exit "$(cat status)"
         let mut stage = stage_temp_prompt;
         let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
         let result = plan_with(ctx, false, || id.to_string())
-            .and_then(|plan| PiDriver.execute(plan, ctx, &mut run));
+            .and_then(|plan| crate::drivers::invoke_planned(&PiDriver, plan, ctx, &mut run));
         (result, rows)
     }
 
@@ -898,7 +899,11 @@ exit "$(cat status)"
 fn assert_turn_refused(result: Result<Invocation, DriverError>, expected: &str) {
     match result {
         Err(DriverError::PiTurn(refusal)) => assert_eq!(refusal.words(), expected),
-        _ => panic!("expected pi to refuse with {expected}"),
+        Err(error) => panic!("expected pi to refuse with {expected}, got {error:?}"),
+        Ok(result) => panic!(
+            "expected pi to refuse with {expected}, got {:?}",
+            result.refusal
+        ),
     }
 }
 
@@ -949,6 +954,51 @@ fn recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header() {
     let (refused, rows) = fake.drive(&ctx, "");
     assert_turn_refused(refused, "pi's session creation timestamp differed");
     assert_retraction(&rows);
+}
+
+#[test]
+fn pi_rejoin_uses_one_isolated_observation_for_the_guard_and_the_root() {
+    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+    let (mut fake, argv, _) = SessionReplay::offered();
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert(PI_REJOIN_SHAPE.into(), SealedAssessment::Measured);
+    sealed.isolation.measured_versions = vec![VERSION.into()];
+    fake.input[SERVING_INPUTS] = sealed.value();
+    let ctx = fake.context(&argv, Some(RESUME_ID));
+    fake.set_turn(replay!("resume-warm"));
+    let (result, rows) = fake.drive(&ctx, "");
+    assert_eq!(
+        result.unwrap().launch,
+        crate::adapters::LaunchTerminal::Resumed
+    );
+    assert_eq!(rows[1]["root_session"]["harness_version"], VERSION);
+
+    let version = fake.dir.path().join("version");
+    std::fs::write(&version, "1.9.1\n").unwrap();
+    let (result, rows) = fake.drive(&ctx, "");
+    assert!(matches!(
+        result,
+        Err(DriverError::PiLaunch(LaunchError::Resume))
+    ));
+    assert!(rows.is_empty());
+
+    std::fs::write(version, "2.0.0\n").unwrap();
+    let (result, rows) = fake.drive(&ctx, "");
+    assert!(matches!(
+        result,
+        Err(DriverError::IncompatibleHarnessVersion { harness: "pi", observed, measured })
+            if observed == "2.0.0" && measured == VERSION
+    ));
+    assert!(rows.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(fake.dir.path().join("version-calls")).unwrap(),
+        "version\nversion\nversion\nversion\n"
+    );
 }
 
 fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
@@ -1261,6 +1311,8 @@ fn a_completed_tool_turn_retracts_a_root_if_the_store_loses_uniqueness() {
 
 #[test]
 fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
+    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+
     let mut fake = SessionReplay::recorded_cold();
     let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
     assert_unqualified_inputs(&fake, &argv);
@@ -1281,11 +1333,28 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
         .as_object_mut()
         .unwrap()
         .remove("declared_root_session_kind");
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed.isolation.measured_versions = vec![VERSION.into()];
+    fake.input[SERVING_INPUTS] = sealed.value();
+    fake.input["resume_context"]["originating_harness_version"] = json!(VERSION);
+    let (offered, rows) = fake.drive(&fake.context(&argv, Some(RESUME_ID)), "");
+    assert!(matches!(
+        offered,
+        Err(DriverError::PiLaunch(LaunchError::Resume))
+    ));
+    assert!(rows.is_empty());
+
     let ctx = fake.context(&argv, None);
     let (unmasked, rows) = fake.drive(&ctx, RESUME_ID);
     assert_eq!(answer(&unmasked.unwrap()), "NOTED");
     assert_eq!(rows[0]["transcript"]["kind"], "pi-session");
     assert_eq!(rows[1].get("root_session"), None);
+    assert_eq!(
+        std::fs::read_to_string(fake.dir.path().join("version-calls")).unwrap(),
+        "version\nversion\n"
+    );
     let (only_transcript, _) = fake.drive(
         &LaunchContext {
             bindings: &with_bindings,
@@ -1335,7 +1404,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         )
         .unwrap();
         assert!(kept_turn(&unqualified).retained.transcript);
-        assert_eq!(kept_turn(&unqualified).retained.version, None);
+        assert!(!kept_turn(&unqualified).qualify);
     }
     let mut input = fake.input.clone();
     input["resume_context"]["assessment"][PI_REJOIN_SHAPE]["identity"]["applies_to"] =
@@ -1349,7 +1418,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         || RESUME_ID.into(),
     )
     .unwrap();
-    assert_eq!(kept_turn(&wrong_version).retained.version, None);
+    assert!(!kept_turn(&wrong_version).qualify);
 
     input["resume_context"]["declared_root_session_kind"] = json!(5);
     assert!(matches!(

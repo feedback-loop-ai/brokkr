@@ -190,8 +190,3 @@ impl Export {
         same_turn.then_some(()).ok_or(TurnError::ExportTurn)
     }
 }
-
-#[cfg(test)]
-pub(super) fn verify(bytes: &[u8], session: &str, pin: &Pin) -> Result<(), TurnError> {
-    Export::read(bytes, session)?.verify_pin(pin)
-}

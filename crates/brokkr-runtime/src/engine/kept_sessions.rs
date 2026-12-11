@@ -146,24 +146,4 @@ fn place(engine: &mut Engine, owner: Owner<'_>, site: &str) -> Result<String, Pr
 }
 
 #[cfg(test)]
-pub(super) fn install_test_adapters(engine: &mut Engine, folder: &Path) {
-    let path = folder.join("kept-adapters");
-    std::fs::create_dir(&path).unwrap();
-    for (name, data) in [
-        (
-            "opencode.json",
-            include_bytes!("../../../../docs/examples/adapters/opencode.json").as_slice(),
-        ),
-        (
-            "pi.json",
-            include_bytes!("../../../../docs/examples/adapters/pi.json").as_slice(),
-        ),
-    ] {
-        std::fs::write(path.join(name), data).unwrap();
-    }
-    engine.bundle.declared_kinds =
-        crate::agents::DeclaredKinds::of(Some(&crate::agents::Adapters::load(&path).unwrap()));
-}
-
-#[cfg(test)]
-mod tests;
+pub(super) mod tests;

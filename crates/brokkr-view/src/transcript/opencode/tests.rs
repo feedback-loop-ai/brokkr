@@ -219,7 +219,7 @@ fn a_kept_export_must_name_the_session_in_the_reference() {
     let reference = crate::transcript::ValidReference {
         kind: TranscriptKind::OpencodeSession,
         locator: "ses_anotherSession".into(),
-        home: "/home/engine/kept".into(),
+        home: "/engine-kept".into(),
     };
     let projected = crate::transcript::project_reference(&reference, &snapshot);
     assert_eq!(projected.unavailable, Some(Unavailable::InvalidReference));

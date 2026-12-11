@@ -4,6 +4,8 @@ Status: proposed
 Date: 2026-12-10
 Built: built
 
+The version guard from decision 0149 probes with the boxed launch's staged environment.
+
 Decision 0075 ruling 4 admits a harness to boxed offices when it can turn
 off its native tools and take an MCP server. The opencode 1.19.6 Linux
 record shows engine-only MCP carriage on cold and replacement turns

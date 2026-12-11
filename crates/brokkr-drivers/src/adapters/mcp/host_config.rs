@@ -12,7 +12,7 @@ use super::{sealed_reach, ARTIFACT_ROOT};
 
 /// A workspace namespace has its own /tmp. The host's fixed temporary
 /// root also avoids inheriting a TMPDIR that another seat can write.
-pub(crate) fn host_config_root(workdir: &str, input: &Value) -> io::Result<PathBuf> {
+pub fn host_config_root(workdir: &str, input: &Value) -> io::Result<PathBuf> {
     outside_seat_paths(Path::new("/tmp"), workdir, input)
 }
 

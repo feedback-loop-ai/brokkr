@@ -4,6 +4,8 @@ Status: proposed
 Date: 2026-12-10
 Built: built
 
+The version guard from decision 0149 probes with the boxed launch's staged agent configuration.
+
 ## Context
 
 The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)

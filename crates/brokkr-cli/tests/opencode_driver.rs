@@ -352,6 +352,8 @@ set -eu
 [ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}" ]
 case "$1" in
 --version)
+    [ -r "$OPENCODE_MODELS_PATH" ]
+    printf 'version\n' >> version-calls
     if [ -f drift ]; then printf '1.19.7\n'; else printf '1.19.6\n'; fi
     ;;
 export)
@@ -713,9 +715,16 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     let cold = replay(&root);
     let drift = root.join("drift");
     std::fs::write(&drift, "").unwrap();
-    let report = resume_attempt(&root, Some(&cold));
+    let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+        input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
+            json!(["1.19.6"]);
+    });
     assert_cold_decline(&root, &cold, &report, "unverified-harness");
     assert_eq!(launch(&report).get("root_session"), None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("version-calls")).unwrap(),
+        "version\nversion\n"
+    );
     std::fs::remove_file(drift).unwrap();
 
     for (field, value, reason) in [

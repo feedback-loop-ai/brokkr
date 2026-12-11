@@ -641,7 +641,7 @@ fn opencode_cooldown_probe_receives_no_durable_home() {
     let (dir, mut engine, _now) = seated!(@in dir, single_body(opencode.to_vec()), work(2));
     crate::engine::seat_tree::HOME.set(Some(dir.path().canonicalize().unwrap()));
 
-    crate::engine::kept_sessions::install_test_adapters(&mut engine, dir.path());
+    crate::engine::kept_sessions::tests::install_test_adapters(&mut engine, dir.path());
     engine.bundle.sites.entry("work".into()).or_default().hands =
         crate::bundle::HandsState::NoHands;
 
