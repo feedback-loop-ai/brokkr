@@ -2,10 +2,7 @@
 //!
 //! Its fixed argv and wire reader follow pi 1.9's headless JSONL record.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
 
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
 use brokkr_protocol::adapter_data::{KEPT_SESSION_HOME, PI_REJOIN_SHAPE};
@@ -16,9 +13,11 @@ use serde_json::Value;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
 use crate::adapters::resume_gate::standing_markers;
-use crate::adapters::spawn::{observed_version_in, spawn_fed_in};
+use crate::adapters::spawn::{observed_version_bound, spawn_fed_in};
 use crate::adapters::stream_turn::{plain, streamed_lines};
-use crate::adapters::{originating_harness_version, resume_gate, Invocation, ResumeGate};
+use crate::adapters::{
+    originating_harness_version, resume_gate, Invocation, LaunchHold, LaunchPlan, ResumeGate,
+};
 use crate::hands::SERVER_NAME;
 use crate::overrides::Override;
 use crate::secret;
@@ -65,8 +64,10 @@ pub(crate) enum LaunchError {
     Arguments,
     #[error("boxed pi cannot use --allow-bash because its Bash tool is disabled")]
     BoxedBash,
-    #[error("pi requires a run-local scratch or result directory")]
+    #[error("pi's kept-session home must be an absolute path")]
     Scratch,
+    #[error("could not resolve pi's working directory: {}", .0.kind())]
+    Workdir(#[source] io::Error),
     #[error("pi's engine directory cannot be expressed as UTF-8")]
     Unnamed,
     #[error("could not stage pi's private engine directory and launch configuration: {}", .0.kind())]
@@ -141,11 +142,11 @@ impl<'a> Controls<'a> {
                 };
                 argv.args(["--session-dir", home]).args(session)
             }
-            TurnPlan::Boxed(_) => argv.arg("--no-session"),
+            TurnPlan::Boxed(_) | TurnPlan::Unretained { .. } => argv.arg("--no-session"),
         };
         let argv = argv.args(["--agent-dir", dir, "--no-approve", "--no-extensions"]);
         let argv = match turn {
-            TurnPlan::Kept(_) => argv.arg("--no-mcp"),
+            TurnPlan::Kept(_) | TurnPlan::Unretained { .. } => argv.arg("--no-mcp"),
             TurnPlan::Boxed(_) => argv.args(["-e", "builtin:mcp", "--no-builtin-tools"]),
         };
         let argv = argv.args([
@@ -159,7 +160,7 @@ impl<'a> Controls<'a> {
             self.effort,
         ]);
         Ok(match turn {
-            TurnPlan::Kept(_) => argv
+            TurnPlan::Kept(_) | TurnPlan::Unretained { .. } => argv
                 .args(["--tools", "read,bash,edit,write", "-e"])
                 .arg(format!("{dir}/{GATE_FILE}"))
                 .args([ALLOW_FLAG, self.grants.unwrap_or_default()]),
@@ -173,6 +174,7 @@ pub(crate) struct PiPlan {
     _engine_dir: tempfile::TempDir,
     agent_dir: String,
     command: Vec<String>,
+    workdir: String,
     pin: String,
     effort: String,
     turn: TurnPlan,
@@ -180,6 +182,7 @@ pub(crate) struct PiPlan {
 
 enum TurnPlan {
     Kept(KeptTurn),
+    Unretained { declined: bool },
     Boxed(&'static [&'static str]),
 }
 
@@ -191,32 +194,24 @@ struct KeptTurn {
 impl KeptTurn {
     fn plan(
         ctx: &LaunchContext<'_>,
-        probe: bool,
+        home: &Value,
         isolated: &mcp::Isolated,
+        controls: &Controls<'_>,
+        (agent_dir, workdir): (&str, &str),
         new_id: impl FnOnce() -> String,
-    ) -> Result<(tempfile::TempDir, Self), LaunchError> {
-        // The engine supplies this root after composing seat input. Every
-        // box masks it. A standalone visit has only a session fallback.
-        let marked = ctx
-            .input
-            .get(KEPT_SESSION_HOME)
-            .map(|_| scratch(ctx))
-            .transpose()?;
-        let dir = match &marked {
-            Some(root) => stage(root, &Hands::Native),
-            None => stage_host(ctx, &Hands::Native),
-        }?;
-        let retained = publication(ctx, probe, isolated, agent_dir_name(dir.path())?)?;
-        let root = match marked {
-            Some(root) => root,
-            None => scratch(ctx)?,
-        };
+    ) -> Result<Self, LaunchError> {
+        let path = home
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .ok_or(LaunchError::Scratch)?;
+        let root = session::root(path)?;
+        let retained = publication(ctx, isolated, controls, (agent_dir, workdir))?;
         let start = match ctx.session {
             Some(id) => session::Start::rejoin(&root, id, Target::from_input(ctx.input)?),
             None => session::Start::cold(&root, new_id()),
-        }
-        .map_err(LaunchError::Session)?;
-        Ok((dir, Self { start, retained }))
+        }?;
+        Ok(Self { start, retained })
     }
 
     fn early_cold(
@@ -267,12 +262,28 @@ impl HarnessDriver for PiDriver {
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
-        let env = [(AGENT_DIR_ENV, plan.agent_dir.as_str())];
+        let env = agent_environment(&plan.agent_dir);
         let (shape, kept) = match &plan.turn {
             TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept)),
             TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
+            TurnPlan::Unretained { declined } => {
+                if *declined {
+                    let launch = LaunchPlan::cold(
+                        Vec::new(),
+                        PI_TRANSCRIPT_KIND,
+                        Some("unsupported-resume"),
+                    );
+                    LaunchHold::new(PROVIDER, launch).finish(&mut |row| (run.emit)(row));
+                }
+                (fold::Shape::Unchecked, None)
+            }
         };
-        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, &env), ctx.bindings)?;
+        let fed = spawn_fed_in(
+            &plan.command,
+            ctx.prompt,
+            (&plan.workdir, &env),
+            ctx.bindings,
+        )?;
         let mut fold = fold::Fold::new(&plan.pin, &plan.effort, shape);
         let mut early = None;
         let turn = streamed_lines(
@@ -317,30 +328,39 @@ fn plan_with(
 ) -> Result<PiPlan, DriverError> {
     let controls = Controls::read(ctx.seat)?;
     let (isolated, hands) = admit(ctx)?;
-    let (dir, turn) = match hands {
-        Hands::Native => {
-            let (dir, kept) = KeptTurn::plan(ctx, probe, &isolated, new_id)?;
-            (dir, TurnPlan::Kept(kept))
+    if matches!(hands, Hands::Boxed { .. }) {
+        if ctx.session.is_some() {
+            return Err(LaunchError::BoxedResume.into());
         }
-        Hands::Boxed { .. } => {
-            if ctx.session.is_some() {
-                return Err(LaunchError::BoxedResume.into());
-            }
-            if controls.grants.is_some() {
-                return Err(LaunchError::BoxedBash.into());
-            }
-            (
-                stage_host(ctx, &hands)?,
-                TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
-            )
+        if controls.grants.is_some() {
+            return Err(LaunchError::BoxedBash.into());
         }
-    };
+    }
+    let dir = stage_host(ctx, &hands)?;
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
+    let workdir = launch_workdir(ctx.workdir)?;
+    let turn = match hands {
+        Hands::Native => match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
+            Some(home) => TurnPlan::Kept(KeptTurn::plan(
+                ctx,
+                home,
+                &isolated,
+                &controls,
+                (&agent_dir, &workdir),
+                new_id,
+            )?),
+            None => TurnPlan::Unretained {
+                declined: ctx.session.is_some(),
+            },
+        },
+        Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
+    };
     let command = controls.command(ctx.bin, &agent_dir, &turn)?;
     Ok(PiPlan {
         _engine_dir: dir,
         agent_dir,
         command,
+        workdir,
         pin: controls.pin.to_owned(),
         effort: controls.effort.to_owned(),
         turn,
@@ -360,24 +380,34 @@ impl<'a> Target<'a> {
 
 fn publication(
     ctx: &LaunchContext<'_>,
-    probe: bool,
     isolation: &mcp::Isolated,
-    agent_dir: &str,
+    controls: &Controls<'_>,
+    (agent_dir, workdir): (&str, &str),
 ) -> Result<retain::Publication, LaunchError> {
     let declares = |kind| matches!(kind, Some(DeclaredTranscriptKind::Other(word)) if word == PI_TRANSCRIPT_KIND);
     let transcript =
         DeclaredTranscriptKind::read_from(ctx.input).map_err(|_| LaunchError::Declaration)?;
     let root = DeclaredTranscriptKind::read_root_session_from(ctx.input)
         .map_err(|_| LaunchError::Declaration)?;
-    let transcript = !probe && declares(transcript);
+    let transcript = declares(transcript);
     let version = if transcript
         && declares(root)
         && measured(ctx.input)
         && isolation.resumes(PROVIDER, PI_REJOIN_SHAPE)
     {
-        let command = [ctx.bin.to_string(), "--version".to_string()];
-        observed_version_in(&command, "", &[(AGENT_DIR_ENV, agent_dir)])
-            .filter(|observed| observed == VERSION)
+        let mut command = controls.command(
+            ctx.bin,
+            agent_dir,
+            &TurnPlan::Unretained { declined: false },
+        )?;
+        command.insert(1, "--version".into());
+        observed_version_bound(
+            &command,
+            workdir,
+            &agent_environment(agent_dir),
+            ctx.bindings,
+        )
+        .filter(|observed| observed == VERSION)
     } else {
         None
     };
@@ -411,7 +441,7 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
     }
     let hands = match mcp::boxed_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
         Some((command, args)) => Hands::Boxed { command, args },
-        // isolated checks the sealed set against the boundary, and pi_hands
+        // isolated checks the sealed set against the boundary, and boxed_hands
         // rejects boxed intent without an admitted hands set.
         None => Hands::Native,
     };
@@ -422,56 +452,23 @@ fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
     dir.to_str().ok_or(LaunchError::Unnamed)
 }
 
-fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {
-    let path = match ctx.input.get(KEPT_SESSION_HOME) {
-        Some(root) => root.as_str().map(Path::new),
-        None => session_fallbacks(ctx.input).into_iter().flatten().next(),
-    };
-    let root = path
-        .filter(|root| root.is_absolute())
-        .ok_or(LaunchError::Scratch)?;
-    session::root(root).map_err(LaunchError::Session)
+fn launch_workdir(workdir: &str) -> Result<String, LaunchError> {
+    if !workdir.is_empty() {
+        return Ok(workdir.to_owned());
+    }
+    let path = std::env::current_dir().map_err(LaunchError::Workdir)?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| LaunchError::Unnamed)
 }
 
-fn session_fallbacks(input: &Value) -> [Option<&Path>; 2] {
-    [
-        input
-            .get("scratch_dir")
-            .and_then(Value::as_str)
-            .map(Path::new),
-        input
-            .get("result_path")
-            .and_then(Value::as_str)
-            .and_then(|path| Path::new(path).parent()),
-    ]
+fn agent_environment(agent_dir: &str) -> [(&str, &str); 1] {
+    [(AGENT_DIR_ENV, agent_dir)]
 }
 
 fn stage_host(ctx: &LaunchContext<'_>, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
-    // A namespace has its own /tmp and cannot bind the host's /tmp.
-    // TMPDIR may name a subtree a different seat was given as a bind.
-    let root = host_root(ctx, Path::new("/tmp"))?;
+    let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
     stage(&root, hands)
-}
-
-fn host_root(ctx: &LaunchContext<'_>, temp: &Path) -> Result<PathBuf, LaunchError> {
-    let [scratch, result] = session_fallbacks(ctx.input);
-    let workdir = Path::new(if ctx.workdir.is_empty() {
-        "."
-    } else {
-        ctx.workdir
-    });
-    let root = temp.canonicalize().map_err(LaunchError::Stage)?;
-    if [Some(workdir), scratch, result]
-        .into_iter()
-        .flatten()
-        .filter_map(|path| path.canonicalize().ok())
-        .any(|path| root.starts_with(path))
-    {
-        return Err(LaunchError::Stage(io::Error::other(
-            "the host temporary directory is inside the seat's paths",
-        )));
-    }
-    Ok(root)
 }
 
 fn stage(root: &Path, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {

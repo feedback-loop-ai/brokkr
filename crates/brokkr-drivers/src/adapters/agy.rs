@@ -317,13 +317,15 @@ pub(crate) fn plan_turn(
     offered: bool,
     bindings: &[secret::BoundSecret],
 ) -> Result<Prepared, Ended> {
+    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
+    let root = mcp::host_config_root(workdir, input).map_err(LaunchError::Unhomed)?;
     plan_turn_in(
         bin,
         extra,
         input,
         offered,
         bindings,
-        (std::env::temp_dir(), std::env::var_os(HOME)),
+        (root, std::env::var_os(HOME)),
     )
 }
 

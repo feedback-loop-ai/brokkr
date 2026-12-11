@@ -2835,7 +2835,8 @@ fn dsh_launch_with_gate(
     } = qualified;
     let transcript = Transcript::dsh_at(persistence_home.clone());
     let locator = planned_dsh_locator(&transcript, &root).map_err(DshPlanRefusal::Transcript)?;
-    let overlay = dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection)?;
+    let overlay =
+        dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection, (workdir, input))?;
     let overlay_path = overlay.path().to_string_lossy();
     let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();

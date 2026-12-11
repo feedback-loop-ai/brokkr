@@ -130,8 +130,20 @@ fn a_driver_with_no_declared_kept_session_receives_no_home() {
     );
 }
 
+#[test]
+fn pi_dispatch_keeps_legacy_scratch_absent() {
+    own_engine!();
+    assert_kept_home(
+        "work",
+        "complete",
+        DispatchHome::Pi,
+        crate::engine::tests::single_body,
+    );
+}
+
 enum DispatchHome {
     Declared,
+    Pi,
     Undeclared,
     MissingEngineHome,
 }
@@ -165,7 +177,12 @@ fn assert_kept_home(
     );
     std::fs::write(&script, format!("#!/bin/sh\n{}\n", driver[2])).unwrap();
     let binary = installed(files.path(), "driver", &script);
-    let command = [binary.to_str().unwrap(), "driver", "opencode"];
+    let driver = if matches!(home, DispatchHome::Pi) {
+        "pi"
+    } else {
+        "opencode"
+    };
+    let command = [binary.to_str().unwrap(), "driver", driver];
     let (_dir, mut engine) = worktree_engine(body(command.map(str::to_owned).to_vec()), &[site]);
     engine
         .bundle
@@ -237,5 +254,9 @@ fn assert_kept_home(
     );
     assert!(home.is_dir());
     assert!(!home.starts_with(engine.workdir()));
-    assert!(!brokkr_hands::hands::legacy_seat_root(home));
+    assert!(!brokkr_hands::hands::legacy_seat_root(&row.root));
+    assert!(!engine
+        .run_local()
+        .join(crate::engine::SEAT_SCRATCH)
+        .exists());
 }

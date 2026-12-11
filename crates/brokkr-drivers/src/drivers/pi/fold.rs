@@ -228,7 +228,6 @@ impl BoxedTools<'_> {
 pub(super) enum Shape<'a> {
     Kept(&'a Start),
     Boxed(BoxedTools<'a>),
-    #[cfg(test)]
     Unchecked,
 }
 

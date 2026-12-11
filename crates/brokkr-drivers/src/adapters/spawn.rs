@@ -227,10 +227,20 @@ pub(crate) fn observed_version_in(
     workdir: &str,
     env: &[(&str, &str)],
 ) -> Option<String> {
+    observed_version_bound(command, workdir, env, &[])
+}
+
+pub(crate) fn observed_version_bound(
+    command: &[String],
+    workdir: &str,
+    env: &[(&str, &str)],
+    bindings: &[crate::secret::BoundSecret],
+) -> Option<String> {
     observed_version_with(
         command,
         workdir,
         env,
+        bindings,
         CpuBudget::detect,
         budget_with_affinity,
     )
@@ -243,6 +253,7 @@ pub(super) fn observed_version_with(
     command: &[String],
     workdir: &str,
     env: &[(&str, &str)],
+    bindings: &[crate::secret::BoundSecret],
     detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
     with_affinity: impl FnOnce(
         &CpuBudget,
@@ -250,7 +261,7 @@ pub(super) fn observed_version_with(
     ) -> Result<std::io::Result<std::process::Output>, CpuBudgetError>,
 ) -> Option<String> {
     let output = lost::observing(|| {
-        let mut builder = harness_command_in(command, workdir, env, &[]).ok()?;
+        let mut builder = harness_command_in(command, workdir, env, bindings).ok()?;
         budgeted_output_with(&mut builder, detect, with_affinity).ok()
     })?;
     if !output.status.success() {

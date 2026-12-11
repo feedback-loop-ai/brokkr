@@ -277,6 +277,7 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
             &marker_cmd,
             ".",
             &[],
+            &[],
             |_| Err(CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),
             }),
@@ -289,6 +290,7 @@ fn observed_version_in_narrows_linux_cpu_affinity_and_fails_closed() {
         observed_version_with(
             &marker_cmd,
             ".",
+            &[],
             &[],
             |_| CpuBudget::detect(Some(1)),
             |_, _| Err(eperm_affinity_error()),

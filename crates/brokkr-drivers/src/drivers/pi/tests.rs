@@ -395,7 +395,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
         let agent_dir = plan._engine_dir.path();
         assert_eq!(
             agent_dir.parent().unwrap(),
-            dir.path().join("scratch").canonicalize().unwrap()
+            mcp::host_config_root(workdir, &input).unwrap()
         );
         assert_ne!(previous.as_deref(), Some(agent_dir));
         previous = Some(agent_dir.to_path_buf());
@@ -446,17 +446,12 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
         agent_dir_name(Path::new(invalid_path)),
         Err(LaunchError::Unnamed)
     ));
-    let input = json!({});
+    let input = json!({KEPT_SESSION_HOME: "relative"});
     let seat = seat(&[MODEL_FLAG, FLASH]);
-    let mut ctx = launch_ctx("unused", &seat, "", &input);
+    let ctx = launch_ctx("unused", &seat, "", &input);
     assert!(matches!(
         PiDriver.plan_launch(&ctx, false),
         Err(DriverError::PiLaunch(LaunchError::Scratch))
-    ));
-    ctx.session = Some("previous");
-    assert!(matches!(
-        PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::Resume))
     ));
 }
 
@@ -478,33 +473,6 @@ fn launch_reports_why_it_cannot_stage_the_engine_directory() {
 }
 
 #[test]
-fn host_staging_refuses_temporary_roots_reachable_by_the_seat() {
-    let dir = tempfile::tempdir().unwrap();
-    let workdir = dir.path().join("work");
-    let scratch = dir.path().join("scratch");
-    let results = dir.path().join("results");
-    let alias = dir.path().join("alias");
-    for path in [&workdir, &scratch, &results] {
-        std::fs::create_dir(path).unwrap();
-    }
-    std::os::unix::fs::symlink(&scratch, &alias).unwrap();
-    let input = json!({"scratch_dir": scratch, "result_path": results.join("result.json")});
-    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
-    let ctx = launch_ctx("pi", &seat, workdir.to_str().unwrap(), &input);
-    for reachable in [&workdir, &alias, &results] {
-        assert!(matches!(
-            host_root(&ctx, reachable),
-            Err(LaunchError::Stage(error)) if error.kind() == io::ErrorKind::Other
-        ));
-    }
-    let missing = dir.path().join("missing");
-    assert!(matches!(
-        host_root(&ctx, &missing),
-        Err(LaunchError::Stage(error)) if error.kind() == io::ErrorKind::NotFound
-    ));
-}
-
-#[test]
 fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
     use crate::native_controls::{ARTIFACT_ROOT, SERVING_INPUTS};
     use std::os::unix::fs::PermissionsExt;
@@ -513,19 +481,22 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
     let workdir = dir.path().join("work");
     let scratch = workdir.join("scratch");
     let results = workdir.join("results");
-    for path in [&scratch, &results] {
+    let sessions = dir.path().join("sessions");
+    for path in [&scratch, &results, &sessions] {
         std::fs::create_dir_all(path).unwrap();
     }
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
     for input in [
         json!({"scratch_dir": scratch, "result_path": results.join("result.json")}),
-        json!({"result_path": results.join("result.json")}),
+        json!({KEPT_SESSION_HOME: sessions, "result_path": results.join("result.json")}),
         json!({
             "scratch_dir": scratch, "result_path": results.join("result.json"),
+            KEPT_SESSION_HOME: sessions,
             (ARTIFACT_ROOT): dir.path().join("artifacts"),
             (SERVING_INPUTS): boxed_serving().value(),
         }),
         json!({
+            KEPT_SESSION_HOME: sessions,
             (ARTIFACT_ROOT): dir.path().join("artifacts"),
             (SERVING_INPUTS): boxed_serving().value(),
         }),
@@ -533,7 +504,7 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
         let ctx = launch_ctx("pi", &seat, workdir.to_str().unwrap(), &input);
         let plan = PiDriver.plan_launch(&ctx, false).unwrap();
         let agent_dir = plan._engine_dir.path().canonicalize().unwrap();
-        for occupied in [&scratch, &results, &workdir] {
+        for occupied in [&scratch, &results, &workdir, &sessions] {
             assert!(
                 !agent_dir.starts_with(occupied.canonicalize().unwrap()),
                 "{agent_dir:?} is inside {occupied:?} for {input}"
@@ -552,7 +523,7 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
 fn fake_pi_receives_the_prompt_on_stdin_and_a_readable_gate() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
-    let input = json!({"result_path": dir.path().join("result.json")});
+    let input = json!({KEPT_SESSION_HOME: dir.path().join("kept")});
     std::fs::write(dir.path().join("stdout"), READY).unwrap();
     let binary = executable(
         dir.path(),
@@ -774,6 +745,9 @@ impl SessionReplay {
             r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then
+  [ "$(pwd -P)" = "$(cd "$(dirname "$0")" && pwd -P)" ] || exit 51
+  [ "$6" = --agent-dir ] && [ "$7" = "$PI_CODING_AGENT_DIR" ] || exit 52
+  case " $* " in *" --no-approve --no-extensions --no-mcp "*) ;; *) exit 53 ;; esac
   [ -r "$PI_CODING_AGENT_DIR/allow-gate.js" ]
   exec cat "$(dirname "$0")/version"
 fi
@@ -1289,8 +1263,10 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
     let ctx = fake.context(argv, None);
     let probe = plan_with(&ctx, true, || RESUME_ID.into()).unwrap();
-    assert!(!kept_turn(&probe).retained.transcript);
-    assert_eq!(kept_turn(&probe).retained.version, None);
+    assert!(matches!(
+        probe.turn,
+        TurnPlan::Unretained { declined: false }
+    ));
 
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
@@ -1557,4 +1533,38 @@ fn a_boxed_server_that_dies_mid_call_reports_the_error_and_keeps_the_answer() {
     );
     assert_eq!(answer(&invocation.unwrap()), "MCP connection closed");
     assert_boxed_calls(&rows, &[true]);
+}
+
+#[test]
+fn standalone_pi_keeps_no_session_and_declines_an_offer() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let results = dir.path().join("results");
+    std::fs::create_dir(&results).unwrap();
+    std::fs::write(dir.path().join("stdout"), READY).unwrap();
+    let binary = executable(
+        dir.path(),
+        "fake-pi",
+        r#"#!/bin/sh
+[ "$4" = "--no-session" ] || exit 31
+cat >/dev/null
+cat stdout
+"#,
+    );
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    for input in [
+        json!({"scratch_dir": scratch, "result_path": results.join("result.json")}),
+        json!({"result_path": results.join("result.json")}),
+    ] {
+        let mut ctx = launch_ctx(&binary, &seat, dir.path().to_str().unwrap(), &input);
+        ctx.session = Some("previous");
+        let (invocation, rows) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
+        assert_eq!(answer(&invocation), "READY");
+        assert_eq!(
+            rows.iter().find_map(|(_, row)| row.get("resume_refusal")),
+            Some(&json!("unsupported-resume"))
+        );
+        assert!(!scratch.exists());
+        assert_eq!(results.read_dir().unwrap().count(), 0);
+    }
 }

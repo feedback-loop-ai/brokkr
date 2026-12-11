@@ -16,6 +16,8 @@ level 3 wildcard controls, and refusal of the scripted native calls in
    binding. The level 3 configuration applies both wildcard controls,
    admits `brokkr_workspace` and keeps external-directory and doom-loop
    requests denied. The standard hands paragraph names that tool.
+   Every launch stages its configuration, catalog, and XDG directories
+   in owner-only host temporary storage outside the seat's paths.
 2. The launch adds `--print-logs`. The driver refuses a captured
    `server unavailable` diagnostic keyed to its hands server before
    accepting the result or checking the export. The refusal carries

@@ -2,6 +2,8 @@
 
 use std::{io::Write, path::Path};
 
+use serde_json::Value;
+
 use crate::native_controls::dsh::Web;
 
 use super::{
@@ -23,6 +25,7 @@ pub(super) fn dsh_seat_overlay_with(
     dsh_seat_overlay_in(model, effort, root, route, sandbox, create_patch)
 }
 
+#[cfg(test)]
 fn create_patch() -> std::io::Result<tempfile::NamedTempFile> {
     tempfile::Builder::new()
         .prefix("brokkr-dsh-seat-")
@@ -81,6 +84,7 @@ pub(super) fn dsh_seat_overlay_in(
             sandbox,
             web: None,
         },
+        &std::env::temp_dir(),
         create,
     )
 }
@@ -118,8 +122,11 @@ pub(super) fn stage_launch(
     root: &Path,
     route: Option<&[u8]>,
     sandbox: &Selection,
+    (workdir, input): (&str, &Value),
 ) -> Result<DshSeatOverlay, StageRefusal> {
     let web = web_for(argv.web, sandbox)?;
+    let temp = super::mcp::host_config_root(workdir, input)
+        .map_err(|error| StageRefusal::Write(error.to_string()))?;
     stage(
         SeatPatch {
             model: argv.model.as_deref(),
@@ -129,13 +136,20 @@ pub(super) fn stage_launch(
             sandbox: sandbox.rows(),
             web,
         },
-        create_patch,
+        &temp,
+        || {
+            tempfile::Builder::new()
+                .prefix("brokkr-dsh-seat-")
+                .suffix(".yml")
+                .tempfile_in(&temp)
+        },
     )
     .map_err(StageRefusal::Write)
 }
 
 fn stage(
     patch: SeatPatch<'_>,
+    temp: &Path,
     create: impl FnOnce() -> std::io::Result<tempfile::NamedTempFile>,
 ) -> Result<DshSeatOverlay, String> {
     let SeatPatch {
@@ -155,7 +169,7 @@ fn stage(
                 tempfile::Builder::new()
                     .prefix("brokkr-dsh-seat-settings-")
                     .suffix(".yaml")
-                    .tempfile()
+                    .tempfile_in(temp)
             })?;
             rows.push_str(&dsh_settings_row(settings.path())?);
             Some(settings)

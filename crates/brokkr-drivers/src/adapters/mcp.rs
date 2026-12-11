@@ -55,12 +55,14 @@ use crate::transcript::{DshHome, DshHomeError};
 mod admit;
 mod agy;
 mod hands_command;
+mod host_config;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;
 pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
 use hands_command::boxed_command;
 pub(crate) use hands_command::boxed_hands;
+pub(crate) use host_config::host_config_root;
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it
@@ -178,7 +180,8 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
     });
 }
 
-/// Create the owner-only configuration directory that lives for one launch.
+/// Create the configuration directory for one launch below its checked host
+/// root. The tempfile builder requests mode 0700 when it creates the directory.
 pub(crate) fn private_config_dir(root: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
 

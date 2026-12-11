@@ -120,6 +120,12 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
+    fn read(ctx: &LaunchContext<'_>) -> Result<Self, LaunchError> {
+        let model = ctx.seat.model.as_deref().ok_or(LaunchError::MissingPin)?;
+        let effort = ctx.seat.effort.as_deref().ok_or(LaunchError::MissingPin)?;
+        Self::new(model, effort)
+    }
+
     pub(crate) fn new(model: &str, effort: &str) -> Result<Self, LaunchError> {
         let ((_, efforts), (provider, model_id)) = MODEL_EFFORTS
             .iter()
@@ -303,9 +309,7 @@ pub(crate) struct Plan {
 impl Plan {
     pub(crate) fn build(ctx: &LaunchContext<'_>, managed: &Path) -> Result<Self, LaunchError> {
         check_managed(managed)?;
-        let model = ctx.seat.model.as_deref().ok_or(LaunchError::MissingPin)?;
-        let effort = ctx.seat.effort.as_deref().ok_or(LaunchError::MissingPin)?;
-        let pin = Pin::new(model, effort)?;
+        let pin = Pin::read(ctx)?;
         let (hands, isolated) = planned_hands(ctx)?;
         let boxed = matches!(hands, Hands::Boxed(_));
         if boxed && ctx.session.is_some() {
@@ -313,30 +317,14 @@ impl Plan {
         }
         let (declared, durable) = declared_home(ctx, boxed)?;
         let standing = resume_qualified(ctx, declared, isolated)?;
-        let directory = if ctx.workdir.is_empty() {
-            std::env::current_dir()?
-        } else {
-            fs::canonicalize(ctx.workdir)?
-        };
-        let scratch = ctx
-            .input
-            .get("scratch_dir")
-            .and_then(serde_json::Value::as_str);
-        let engine = stage(scratch)?;
+        let directory = working_directory(ctx.workdir)?;
+        let engine = stage(ctx)?;
         let StoreChoice {
             offered,
             store,
             decline,
         } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), &standing)?;
-        let instructions = directory.join("AGENTS.md");
-        let config = Config::new(
-            &pin,
-            hands,
-            present(&instructions)?.then_some(instructions.as_path()),
-        );
-        let mut env = environment(engine.path(), &config)?;
-        env.insert("OPENCODE_DB", store.database().into());
-        let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
+        let env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
         let argv = argv(ctx.bin, &pin, &directory, offered.as_deref(), boxed)?;
         Ok(Self {
             store,
@@ -593,20 +581,17 @@ fn present(path: &Path) -> Result<bool, LaunchError> {
     }
 }
 
-fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
-    let builder = tempfile::Builder::new()
-        .prefix("brokkr-opencode-")
-        .to_owned();
-    let scratch = scratch
-        .map(|dir| {
-            fs::create_dir_all(dir)?;
-            fs::canonicalize(dir)
-        })
-        .transpose()?;
-    let engine = match &scratch {
-        Some(dir) => builder.tempdir_in(dir)?,
-        None => builder.tempdir()?,
-    };
+fn working_directory(workdir: &str) -> std::io::Result<PathBuf> {
+    if workdir.is_empty() {
+        std::env::current_dir()
+    } else {
+        fs::canonicalize(workdir)
+    }
+}
+
+fn stage(ctx: &LaunchContext<'_>) -> Result<tempfile::TempDir, std::io::Error> {
+    let root = mcp::host_config_root(ctx.workdir, ctx.input)?;
+    let engine = mcp::private_config_dir(&root, "brokkr-opencode-")?;
     for name in ["config/opencode", "data", "cache", "state", "tmp"] {
         fs::create_dir_all(engine.path().join(name))?;
     }
@@ -614,6 +599,26 @@ fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
     fs::set_permissions(engine.path().join("config/opencode"), config_mode)?;
     fs::write(engine.path().join("catalog.json"), CATALOG)?;
     Ok(engine)
+}
+
+fn configured_environment(
+    engine: &Path,
+    directory: &Path,
+    pin: &Pin,
+    hands: Hands<'_>,
+    store: &Store,
+) -> Result<BTreeMap<String, OsString>, LaunchError> {
+    let instructions = directory.join("AGENTS.md");
+    let config = Config::new(
+        pin,
+        hands,
+        present(&instructions)?.then_some(instructions.as_path()),
+    );
+    let mut env = environment(engine, &config)?;
+    env.insert("OPENCODE_DB", store.database().into());
+    Ok(child_environment(env, &pin.key, |name| {
+        std::env::var_os(name)
+    }))
 }
 
 fn environment(

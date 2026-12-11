@@ -118,7 +118,7 @@ fn fake_opencode_answers_only_after_the_export_agrees() {
         let home = std::fs::read_to_string(root.join("engine-home")).unwrap();
         assert_eq!(
             Path::new(&home).parent(),
-            Some(root.join("scratch").as_path())
+            Some(Path::new("/tmp").canonicalize().unwrap().as_path())
         );
         match (effort, failed_export, report.outcome) {
             ("high", false, AttemptOutcome::Succeeded { result }) => {

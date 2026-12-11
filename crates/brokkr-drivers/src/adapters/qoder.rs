@@ -255,7 +255,8 @@ pub(crate) fn plan_turn(
         return Err(LaunchError::Resumed.to_string());
     }
     let composed = super::composed_launch("qoder", extra, input)?;
-    prepared(bin, &composed.extra, input, &std::env::temp_dir()).map_err(|error| error.to_string())
+    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
+    prepared(bin, &composed.extra, input, workdir).map_err(|error| error.to_string())
 }
 
 /// One qoder seat, start to end: its composed arguments, the launch
@@ -312,13 +313,13 @@ fn prepared(
     bin: &str,
     extra: &[String],
     input: &Value,
-    root: &Path,
+    workdir: &str,
 ) -> Result<(tempfile::TempDir, Launch), LaunchError> {
     let edge = mcp::Edge::new(input);
     let isolated = mcp::isolated("qoder", &edge, extra, false)?;
-    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
     let served = mcp::qoder_set(&edge, &isolated, workdir)?;
-    let staged = staged(&served.document, root)?;
+    let root = mcp::host_config_root(workdir, input).map_err(LaunchError::Unstaged)?;
+    let staged = staged(&served.document, &root)?;
     let file = staged.path().join(MCP_FILE);
     let engine = Engine {
         file: file.to_str().ok_or(LaunchError::Unnamed)?,

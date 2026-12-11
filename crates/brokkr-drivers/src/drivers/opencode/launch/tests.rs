@@ -11,7 +11,10 @@ const MODEL: &str = "alibaba-token-plan/qwen4-max";
 const EFFORT: &str = "high";
 
 fn plan(root: &Path, args: &[&str], session: Option<&str>) -> Result<Plan, LaunchError> {
-    let input = json!({"scratch_dir": root.join("scratch")});
+    let input = json!({
+        "scratch_dir": root.join("scratch"),
+        "result_path": root.join("results/result.json"),
+    });
     plan_in(root, root.to_str().unwrap(), args, &input, session)
 }
 
@@ -97,7 +100,14 @@ fn launch_with_grants_and_instructions() {
         json!({"*": "deny", "cargo *": "allow", "gh pr view *": "allow"});
     assert_eq!(config(&launch), expected);
     let home = Path::new(&launch.env["HOME"]);
-    assert_eq!(home.parent(), Some(root.join("scratch").as_path()));
+    for seat_path in [
+        root.join("scratch"),
+        root.join("results"),
+        root.to_path_buf(),
+    ] {
+        assert!(!home.starts_with(seat_path));
+    }
+    assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     let xdg = Path::new(&launch.env["XDG_CONFIG_HOME"]);
     assert_eq!(xdg, home.join("config"));
     assert_eq!(
@@ -273,12 +283,12 @@ fn opencode_defaults_to_the_current_workdir_and_stages_without_scratch() {
     assert_eq!(launch.directory, std::env::current_dir().unwrap());
     assert_eq!(
         Path::new(&launch.env["HOME"]).parent(),
-        Some(std::env::temp_dir().as_path())
+        Some(mcp::host_config_root("", &json!({})).unwrap().as_path())
     );
 }
 
 #[test]
-fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
+fn opencode_refuses_an_uncheckable_managed_path() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let args = ["-m", MODEL, "--variant", EFFORT];
@@ -288,12 +298,6 @@ fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
         plan(root, &args, None),
         Err(LaunchError::ConfigCheck(file, error))
             if file == managed.join("opencode.json") && error.kind() == std::io::ErrorKind::NotADirectory
-    ));
-    fs::remove_file(managed).unwrap();
-    fs::write(root.join("scratch"), "").unwrap();
-    assert!(matches!(
-        plan(root, &args, None),
-        Err(LaunchError::Stage(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
     ));
 }
 

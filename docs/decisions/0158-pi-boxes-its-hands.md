@@ -26,10 +26,11 @@ exit zero and answer after the server silently failed to start.
    grant is refused for a boxed launch. Only the unboxed launch uses the
    Bash gate and kept store of decision 0157. Boxed turns use
    `--no-session`, publish no transcript or root, and refuse a rejoin
-   offer before opening a kept store. The boxed launch and standalone
-   unboxed launches stage the agent directory in owner-only host temporary
-   storage outside the seat's paths. Engine-run unboxed launches stage
-   their gate-only agent directory under masked run-local scratch.
+   offer before opening a kept store. Every launch stages its agent
+   directory in owner-only host temporary storage outside the seat's
+   paths. The version probe uses the same working directory, bound
+   environment and isolation flags as the launch. A standalone visit
+   without a retained home uses `--no-session`.
 3. Require a completed system message declaring exactly the engine
    workspace tool before any boxed answer or tool checkpoint counts.
    Refuse a missing, malformed or different declaration. Unboxed turns treat system
@@ -47,6 +48,6 @@ exit zero and answer after the server silently failed to start.
    The adapter declares brokered capability carriage unsupported, so the
    compiler refuses required brokered capabilities and drops wanted ones.
 5. The crate-public API stays unchanged. Within `brokkr-drivers`,
-   `adapters::mcp::pi_hands` is available to the pi driver and
-   `adapters::mcp::written` widens from parent-module to crate
-   visibility so the driver can use the shared MCP document writer.
+   `adapters::mcp::boxed_hands` serves both boxed drivers.
+   `adapters::mcp::private_config_dir` creates their private directories
+   and `adapters::mcp::written` writes the shared MCP document.

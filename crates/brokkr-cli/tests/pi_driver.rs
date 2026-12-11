@@ -139,11 +139,11 @@ fn fake_pi(root: &Path) -> std::path::PathBuf {
         br#"#!/bin/sh
 set -eu
 cat > prompt
-[ "$PI_CODING_AGENT_DIR" = "$9" ]
-[ -r "${24}" ]
+[ "$4" = "--no-session" ]
+[ "$PI_CODING_AGENT_DIR" = "$6" ]
+[ -r "${21}" ]
 printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
-sed "1s/\"id\":\"[^\"]*\"/\"id\":\"$7\"/" recording.ndjson > "$5/recorded_$7.jsonl"
-cat "$5/recorded_$7.jsonl"
+cat recording.ndjson
 exit "$(cat recording.exit)"
 "#,
         0o755,
