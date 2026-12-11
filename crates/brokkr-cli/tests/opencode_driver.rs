@@ -512,6 +512,16 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
             json!("1.19.5"),
             "unverified-harness",
         ),
+        (
+            "/resume_context/assessment/work-site/identity/applies_to",
+            json!("1.19.5"),
+            "unverified-harness",
+        ),
+        (
+            "/resume_context/assessment",
+            json!({}),
+            "unsupported-resume",
+        ),
         ("/boundary", json!("namespace"), "restrictions-unavailable"),
         (
             "/resume_context/owned_target/persistence_locator",
@@ -537,6 +547,18 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
         "{report:?}"
     );
     std::fs::remove_file(unavailable).unwrap();
+
+    let mut changed: Value = serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
+    changed["info"]["directory"] = json!(root.join("moved"));
+    std::fs::write(&database, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("opencode export names a different session directory"),
+        "{report:?}"
+    );
 
     std::fs::remove_file(database).unwrap();
     let report = resume_attempt(&root, Some(&cold));
