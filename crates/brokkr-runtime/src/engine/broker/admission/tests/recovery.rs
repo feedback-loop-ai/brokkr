@@ -255,7 +255,7 @@ fn a_runs_own_unnamed_standing_attempt_is_never_readmitted_over() {
     let refused = engine.admit_for_probe(
         &events,
         ["a2", "work"],
-        selected,
+        (selected, false),
         &Selection::new(),
         (Instant::now(), Duration::from_secs(5)),
         &observed,

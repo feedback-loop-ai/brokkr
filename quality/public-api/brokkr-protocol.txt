@@ -293,6 +293,11 @@ pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec
 pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
 pub fn brokkr_protocol::hands_data::HandsSpec::to_value(&self) -> serde_json::value::Value
+pub struct brokkr_protocol::hands_data::PrivateCommon
+impl brokkr_protocol::hands_data::PrivateCommon
+pub fn brokkr_protocol::hands_data::PrivateCommon::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::PrivateCommon
+pub fn brokkr_protocol::hands_data::PrivateCommon::store(&self) -> &brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::PrivateCommon::trusted(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::Sealed
 impl brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
@@ -300,10 +305,12 @@ pub fn brokkr_protocol::hands_data::Sealed::for_run_state(self, brokkr_protocol:
 pub fn brokkr_protocol::hands_data::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
 pub fn brokkr_protocol::hands_data::Sealed::home(&self) -> core::option::Option<&std::path::Path>
 pub fn brokkr_protocol::hands_data::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::private_common(&self) -> core::option::Option<&brokkr_protocol::hands_data::PrivateCommon>
 pub fn brokkr_protocol::hands_data::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub fn brokkr_protocol::hands_data::Sealed::run_state(&self) -> core::option::Option<&brokkr_protocol::hands_data::StateKey>
 pub fn brokkr_protocol::hands_data::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
 pub fn brokkr_protocol::hands_data::Sealed::with_extra_bind(&self, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::with_private_common(self, brokkr_protocol::hands_data::PrivateCommon) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::SealedContainer
 pub brokkr_protocol::hands_data::SealedContainer::allow_env: brokkr_protocol::hands_data::EnvAllowlist

@@ -43,9 +43,33 @@ fn drive_bundle(
     snapshot: Option<Value>,
 ) -> Engine {
     let bundle = compile_verify_bundle(bundle_dir, verify_body, snapshot);
-    let mut engine = start_engine(bundle, &dir.join("forge.db"), repo);
+    drive_started(start_engine(bundle, &dir.join("forge.db"), repo))
+}
+
+fn drive_started(mut engine: Engine) -> Engine {
     engine.drive().unwrap();
     engine
+}
+
+fn complete_events(engine: &Engine) -> Vec<brokkr_core::envelope::EventEnvelope> {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(
+        fold(&events).unwrap().run.status(),
+        Status::Completed,
+        "events: {events:#?}"
+    );
+    events
+}
+
+fn assert_verify_ships_candidate(engine: &Engine, head: &str, tree: &str) {
+    let verify_decision = decision_for(engine, "verify");
+    assert_eq!(verify_decision["next"], "review");
+    assert_eq!(
+        verify_decision["inputs"]["verified_candidate"],
+        json!({"head": head, "tree": tree})
+    );
+    let ship_decision = decision_for(engine, "ship");
+    assert_eq!(ship_decision["inputs"]["dirty_worktrees"], json!(false));
 }
 
 fn decision_for(engine: &Engine, from_phase: &str) -> Value {
@@ -213,7 +237,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
         &verify_body,
         Some(json!({"ignore": ["custom-scratch/"]})),
     );
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     let GitCandidate::Present {
         head: new_head,
         tree: new_tree,
@@ -223,14 +247,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
     };
     assert_ne!(new_head, base_head);
 
-    let verify_decision = decision_for(&engine, "verify");
-    assert_eq!(verify_decision["next"], "review");
-    assert_eq!(
-        verify_decision["inputs"]["verified_candidate"],
-        json!({"head": new_head, "tree": new_tree})
-    );
-    let ship_decision = decision_for(&engine, "ship");
-    assert_eq!(ship_decision["inputs"]["dirty_worktrees"], json!(false));
+    assert_verify_ships_candidate(&engine, &new_head, &new_tree);
 
     let author = git_ok(&repo, &["log", "-1", "--format=%an|%ae"]);
     assert_eq!(
@@ -269,7 +286,7 @@ fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
     };
 
     let engine = drive_bundle(dir.path(), &bundle_dir, &repo, "", Some(json!(true)));
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
     assert_eq!(git_ok(&repo, &["rev-list", "--count", "HEAD"]), "1");
     let verify_decision = decision_for(&engine, "verify");
@@ -297,11 +314,9 @@ printf '%s\n' "$TMPDIR" > '{log}'
         log = tmp_log.display()
     );
     // Even WITHOUT snapshot enabled, verify's isolated TMPDIR keeps transient files out of the tree.
-    let bundle = compile_verify_bundle(&bundle_dir, &verify_body, None);
-    let mut engine = start_engine(bundle, &dir.path().join("clean.db"), &repo);
-    engine.drive().unwrap();
+    let engine = drive_bundle(dir.path(), &bundle_dir, &repo, &verify_body, None);
 
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
     assert!(git_ok(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
     let recorded_tmp = PathBuf::from(std::fs::read_to_string(&tmp_log).unwrap().trim());
@@ -504,4 +519,68 @@ fn snapshot_preflight_refuses_filter_and_merge_before_arming_span_and_lock_in_st
         .as_str()
         .unwrap_or_default()
         .contains("index lock already held"));
+}
+
+/// Finding 10 (MEDIUM): A linked-worktree boxed `verify` seat with
+/// `snapshot: true` on a dirty tree runs `snapshot::run`, resyncs its staged
+/// private Git store to post-snapshot HEAD `S`, and completes cleanly through
+/// `ship` without spuriously failing `StoreError::Moved`.
+#[test]
+fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_completes() {
+    let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
+    // Canonical, so the secrets store's configured path leads to itself
+    // where the temporary directory is reached through a link (macOS `/var`).
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let wt = root.join("linked-wt");
+    git_ok(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "verify-snap-branch",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("deliverable.txt"), "dirty deliverable\n").unwrap();
+
+    let mut compiled = compile_verify_bundle(&bundle_dir, "true", Some(json!(true)));
+    compiled.boundary = brokkr_core::realms::Boundary::Namespace;
+    for seat in ["verify", "review", "ship"] {
+        compiled.sites.entry(seat.into()).or_default().hands =
+            crate::bundle::HandsState::Hands(brokkr_hands::hands::HandsSpec::default());
+    }
+    let mut engine = start_engine(compiled, &root.join("linked-snap.db"), &wt);
+    let secrets = root.join("linked-snap-secrets.env");
+    std::fs::write(&secrets, "").unwrap();
+    engine.pin_kept_store(secrets.clone(), secrets, false);
+    let engine = drive_started(engine);
+
+    let events = complete_events(&engine);
+    let GitCandidate::Present {
+        head: new_head,
+        tree: new_tree,
+    } = git_candidate(&wt)
+    else {
+        panic!("expected linked snapshot candidate commit");
+    };
+    assert_ne!(new_head, base_head);
+    let verify_succeeded = events
+        .iter()
+        .find(|e| {
+            e.event_type == EventType::EffectSucceeded
+                && e.payload["result"]["result"] == json!("pass")
+        })
+        .expect("verify must emit EffectSucceeded");
+    assert_eq!(
+        verify_succeeded.payload["result"]["covered"]["head"],
+        json!(new_head),
+        "verify gate span must observe post-snapshot HEAD from the resynced private store, not stale pre-snapshot HEAD"
+    );
+    assert_verify_ships_candidate(&engine, &new_head, &new_tree);
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "refs/heads/verify-snap-branch"]),
+        new_head
+    );
 }

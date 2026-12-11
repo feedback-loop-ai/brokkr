@@ -103,6 +103,7 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod payloads;
+mod private_git;
 pub(crate) mod worktree;
 #[cfg(test)]
 use worktree::git_dirty;
@@ -169,6 +170,7 @@ use phase_guard::{
     PhaseGuard,
 };
 pub(crate) use phase_guard::{RESULTS, SEAT_SCRATCH};
+pub use private_git::PrivateGitError;
 use selection::{
     argv_for, chain_index, failed_to_start, invocation_sites, received, select_candidates,
     site_kinds, site_label, start_failure_fields, DriverRun, Selection, Site, SitePlan,
@@ -252,6 +254,12 @@ pub struct Engine {
     held: Option<broker::Held>,
     /// The reach its admission sealed, which its every box is built from.
     reach: broker::Authored,
+    /// Staged private Git common directory for a boxed attempt in a linked
+    /// worktree, promoted at attempt end (decision 0138 ruling 7).
+    private_git: Option<(
+        brokkr_hands::hands::GitScope,
+        brokkr_hands::hands::SeatGitStore,
+    )>,
     /// The run's lock while this process drives it (decision 0108 ruling
     /// 1), taken before the first append and let go as the engine is.
     run_lock: Option<crate::run_lock::RunLock>,
@@ -290,6 +298,7 @@ fn shell(
         feature,
         repo,
         reach: Default::default(),
+        private_git: None,
         store_place: Default::default(),
         world: None,
         secrets_file: None,

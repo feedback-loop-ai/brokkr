@@ -249,6 +249,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0148](0148-slice-2b-store-ports-locks-dispatch-and-operator-parity.md) | Slice 2B store ports: real locks, fenced cooldowns, reconciled dispatch, and operator `--store` parity | For #1455 Slice 2B and #288, amending decision 0131: enforces canonical `fs:` and dedicated-connection PostgreSQL session advisory run/dispatch locks (including `conclude` `Driven` refusal and Choice 4a `classify`); removes all fail-open cooldown/probe stubs with durable SQLite split coordination, fail-closed PG probe/round refusals, `append_clear_fenced` route fencing, and crash-safe cooldown recovery; adds reconciled, host-admitted, detached `queue dispatch` (`--once` and standing `--every`) with monotonic PG generations and atomic `create_run_with_events`; routes every operator verb through `--store` first with shared `selector::resolve`, `input_refusal`, `--by-realm` checks, atomic `[commanded, accepted or rejected]` batches, `retry --member`, explicit fail-closed refusals on SQLite-only `acknowledge`/`settle`, and interactive port `run_view`; restores single-transaction SQLite appends, O(1) `tip.json` appends on `FsEventLog`, and documents `started_here` (`Ok(false)`) and `record_seat_tree` (no-op) boundaries on decoupled ports. | proposed | built |
 | [0150](0150-opencode-provisional-driver.md) | A provisional opencode driver | Level 1 with engine-owned configuration and a pinned catalog, export confirmation, and no retained session. | accepted | built |
 | [0151](0151-pi-is-a-provisional-level-one-harness.md) | pi is a provisional level-one harness | Adds an unboxed example adapter and driver for #1649 with a Bash prefix gate, exact served model and effort checks, and token accounting. | accepted | built |
+| [0153](0153-boxed-private-git-promotion-and-recovery.md) | Boxed private Git promotion and recovery | Implements 0138 ruling 7 with containing-checkout validation, exclusive branch and index checks at promotion, recovery after rollback or unproven settlement, and read copies of the default branch in the private store. | proposed | built |
 
 ## Numbers without a decision
 
@@ -256,7 +257,8 @@ cell; the row keeps the decision's own status and `Built` state.
 |---|---|
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
-| 0149 | Claimed by the open PR #1656 for "Opt-in delta reads for gate return visits", which has not landed on this branch. The opencode and pi decisions were numbered 0150 and 0151 after it; this row goes when #1656 lands. |
+| 0149 | Claimed by the open PR #1662 for "Seat launches refuse an installed harness of another major version", which has not landed on this branch. #1656's decision moves to 0154; this row goes when #1662 lands. |
+| 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 
 ## How a decision is made
 
