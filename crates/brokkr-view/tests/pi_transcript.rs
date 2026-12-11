@@ -22,6 +22,7 @@ fn fold(text: &str) -> Projection {
 
 #[test]
 fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
+    assert_eq!(TranscriptKind::PiSession.as_str(), "pi-session");
     let resume = fold(RESUME_SESSION);
     assert_eq!(
         (

@@ -836,3 +836,10 @@ fn opening_tracker_clears_sited_on_reopen_and_omitted_panel_member() {
         100
     );
 }
+
+#[test]
+fn opencode_session_id_requires_a_nonempty_bounded_suffix() {
+    assert!(is_opencode_session_id(&format!("ses_{}", "a".repeat(76))));
+    assert!(!is_opencode_session_id("ses_"));
+    assert!(!is_opencode_session_id(&format!("ses_{}", "a".repeat(77))));
+}

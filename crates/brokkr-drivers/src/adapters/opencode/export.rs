@@ -160,10 +160,12 @@ impl Export {
         }
         let finish = finish.ok_or(TurnError::ExportTurn)?;
         let start = before.map_or(0, |export| export.messages.len());
-        let Some((history, appended)) = self.messages.split_at_checked(start) else {
+        let appended = self.messages.get(start..).unwrap_or_default();
+        let [first, middle @ .., last] = appended else {
             return Err(TurnError::ExportTurn);
         };
         if let Some(before) = before {
+            let history = &self.messages[..start];
             if !history
                 .iter()
                 .zip(&before.messages)
@@ -175,11 +177,8 @@ impl Export {
                 return Err(TurnError::ExportTurn);
             }
         }
-        let [first, .., last] = appended else {
-            return Err(TurnError::ExportTurn);
-        };
         let same_turn = matches!(first.info.role, Role::User)
-            && appended[1..]
+            && middle
                 .iter()
                 .all(|message| matches!(message.info.role, Role::Assistant { .. }))
             && Some(last.info.id.as_str()) == finish.message.as_deref()

@@ -130,25 +130,43 @@ impl<'a> Controls<'a> {
         dir: &str,
         turn: &TurnPlan,
     ) -> Result<Vec<String>, LaunchError> {
-        let argv = ArgvBuilder::new(binary).args(["-p", "--mode", "json"]);
-        let argv = match turn {
+        let command = match turn {
             TurnPlan::Kept(kept) => {
                 let home = kept.start.home().to_str().ok_or(LaunchError::Unnamed)?;
-                let session = match &kept.start {
+                let [flag, target] = match &kept.start {
                     session::Start::Cold { id, .. } => ["--session-id", id],
                     session::Start::Rejoin(session) => [
                         "--session",
                         session.path.to_str().ok_or(LaunchError::Unnamed)?,
                     ],
                 };
-                argv.args(["--session-dir", home]).args(session)
+                self.command_with(binary, dir, &["--session-dir", home, flag, target], false)
             }
-            TurnPlan::Boxed(_) | TurnPlan::Unretained { .. } => argv.arg("--no-session"),
+            TurnPlan::Unretained { .. } => self.command_without_session(binary, dir),
+            TurnPlan::Boxed(_) => self.command_with(binary, dir, &["--no-session"], true),
         };
-        let argv = argv.args(["--agent-dir", dir, "--no-approve", "--no-extensions"]);
-        let argv = match turn {
-            TurnPlan::Kept(_) | TurnPlan::Unretained { .. } => argv.arg("--no-mcp"),
-            TurnPlan::Boxed(_) => argv.args(["-e", "builtin:mcp", "--no-builtin-tools"]),
+        Ok(command)
+    }
+
+    fn command_without_session(&self, binary: &str, dir: &str) -> Vec<String> {
+        self.command_with(binary, dir, &["--no-session"], false)
+    }
+
+    fn command_with(
+        &self,
+        binary: &str,
+        dir: &str,
+        session_args: &[&str],
+        boxed: bool,
+    ) -> Vec<String> {
+        let argv = ArgvBuilder::new(binary)
+            .args(["-p", "--mode", "json"])
+            .args(session_args.iter().copied())
+            .args(["--agent-dir", dir, "--no-approve", "--no-extensions"]);
+        let argv = if boxed {
+            argv.args(["-e", "builtin:mcp", "--no-builtin-tools"])
+        } else {
+            argv.arg("--no-mcp")
         };
         let argv = argv.args([
             "--no-skills",
@@ -160,14 +178,14 @@ impl<'a> Controls<'a> {
             THINKING_FLAG,
             self.effort,
         ]);
-        Ok(match turn {
-            TurnPlan::Kept(_) | TurnPlan::Unretained { .. } => argv
-                .args(["--tools", "read,bash,edit,write", "-e"])
+        let argv = if boxed {
+            argv
+        } else {
+            argv.args(["--tools", "read,bash,edit,write", "-e"])
                 .arg(format!("{dir}/{GATE_FILE}"))
-                .args([ALLOW_FLAG, self.grants.unwrap_or_default()]),
-            TurnPlan::Boxed(_) => argv,
-        }
-        .build())
+                .args([ALLOW_FLAG, self.grants.unwrap_or_default()])
+        };
+        argv.build()
     }
 }
 
@@ -413,11 +431,7 @@ fn plan_with(
     let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
     let command = controls.command(ctx.bin, &agent_dir, &turn)?;
     let probe_command = if matches!(turn, TurnPlan::Kept(_)) {
-        controls.command(
-            ctx.bin,
-            &agent_dir,
-            &TurnPlan::Unretained { declined: false },
-        )?
+        controls.command_without_session(ctx.bin, &agent_dir)
     } else {
         command.clone()
     };

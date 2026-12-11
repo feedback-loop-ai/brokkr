@@ -555,3 +555,33 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
         );
     }
 }
+
+#[test]
+fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
+    let ((boundary, hands), _) = OPENCODE_REJOIN_STANDING;
+    let input = json!({
+        "boundary": boundary,
+        "hands": hands,
+        "resume_context": {"declared_root_session_kind": "opencode-session"},
+    });
+    let args = ["-m", MODEL, "--variant", EFFORT].map(str::to_owned);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
+    let ctx = LaunchContext {
+        bin: "opencode",
+        seat: &seat,
+        prompt: "",
+        workdir: "",
+        input: &input,
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    };
+    assert!(matches!(
+        resume_qualified(&ctx, true, false),
+        Ok(Err(Decline::Restrictions))
+    ));
+    assert!(matches!(
+        resume_qualified(&ctx, true, true),
+        Ok(Err(Decline::Gate("unsupported-resume")))
+    ));
+}

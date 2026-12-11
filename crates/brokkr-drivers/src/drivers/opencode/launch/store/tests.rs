@@ -38,3 +38,74 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
         fs::rename(&moved, component).unwrap();
     }
 }
+
+#[test]
+fn the_kept_home_refuses_noncanonical_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = durable_attempt(&root);
+    DurableHome::open(&home).unwrap();
+    let alias = home
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(home.file_name().unwrap());
+    assert!(matches!(
+        DurableHome::open(&alias),
+        Err(LaunchError::Target)
+    ));
+}
+
+#[test]
+fn reopening_a_store_refuses_control_characters_in_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("control\ncharacter");
+    fs::create_dir(&root).unwrap();
+    let durable = DurableHome::open(&durable_attempt(&root)).unwrap();
+    let store = Store::cold(Some(&durable), &root).unwrap();
+    let home = store.home.clone();
+    drop(store);
+    assert!(matches!(durable.reopen(&home), Err(LaunchError::Target)));
+}
+
+#[test]
+fn the_kept_database_must_be_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::cold(None, dir.path()).unwrap();
+    fs::create_dir(store.database()).unwrap();
+    assert!(matches!(store.require_database(), Err(LaunchError::Target)));
+    fs::remove_dir(store.database()).unwrap();
+    fs::write(store.database(), "").unwrap();
+    store.require_database().unwrap();
+}
+
+#[test]
+fn the_retained_export_must_exist_and_be_regular_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::cold(None, dir.path()).unwrap();
+    let export = store.home.join(OPENCODE_TRANSCRIPT_FILE);
+    assert_eq!(
+        store.retained_export().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    fs::create_dir(&export).unwrap();
+    let error = store.retained_export().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "invalid retained export file");
+    fs::remove_dir(&export).unwrap();
+
+    File::create(&export)
+        .unwrap()
+        .set_len(TRANSCRIPT_SOURCE_CAP + 1)
+        .unwrap();
+    let error = store.retained_export().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "invalid retained export file");
+    fs::write(&export, b"export").unwrap();
+    assert_eq!(store.retained_export().unwrap(), b"export");
+}

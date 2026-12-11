@@ -197,16 +197,20 @@ fn capture(
 ) -> Result<(bool, Vec<u8>, CapturedStderr), TurnError> {
     check_managed(&plan.managed)?;
     let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, ctx.bindings)?;
-    let mut output = Vec::new();
-    let read = fed
-        .take_stdout()
-        .take(TRANSCRIPT_SOURCE_CAP + 1)
-        .read_to_end(&mut output);
-    let halted = read.is_err() || output.len() as u64 > TRANSCRIPT_SOURCE_CAP;
+    let (output, halted) = read_export(fed.take_stdout());
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
     let captured = stderr.take(halted);
     complete_capture(halted, captured.end())?;
     Ok((status.success(), output, captured))
+}
+
+fn read_export(stdout: impl Read) -> (Vec<u8>, bool) {
+    let mut output = Vec::new();
+    let read = stdout
+        .take(TRANSCRIPT_SOURCE_CAP + 1)
+        .read_to_end(&mut output);
+    let halted = read.is_err() || output.len() as u64 > TRANSCRIPT_SOURCE_CAP;
+    (output, halted)
 }
 
 fn complete_capture(halted: bool, end: &StderrEnd) -> Result<(), TurnError> {

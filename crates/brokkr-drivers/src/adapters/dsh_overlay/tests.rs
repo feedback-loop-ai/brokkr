@@ -203,3 +203,16 @@ fn boxed_dsh_keeps_web_disabled() {
     assert_eq!(web_for(web(false), &sandbox), Ok(None));
     assert_eq!(web_for(web(true), &sandbox), Err(StageRefusal::Boxed));
 }
+
+#[test]
+fn dsh_refuses_staging_when_a_seat_can_reach_the_host_temp_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = json!({"scratch_dir": "/tmp"});
+    let argv = crate::adapters::dsh_argv(&[], &input, false).unwrap();
+    assert!(matches!(
+        stage_launch(&argv, root, None, &Selection::Runner(None), (root.to_str().unwrap(), &input)),
+        Err(StageRefusal::Write(words))
+            if words == "the host temporary directory is inside the seat's paths"
+    ));
+}

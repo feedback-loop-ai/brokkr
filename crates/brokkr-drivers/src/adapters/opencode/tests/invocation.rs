@@ -256,3 +256,40 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         ));
     });
 }
+
+#[test]
+fn opencode_only_classifies_a_missing_session_on_a_rejoin() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(
+        root,
+        "opencode",
+        r#"#!/bin/sh
+if [ -f report-missing ]; then printf 'Error: Session not found\n' >&2; fi
+exit 1
+"#,
+    );
+    let marker = root.join("report-missing");
+    fs::write(&marker, "").unwrap();
+    with_context(root, &fake, "", |ctx| {
+        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        for offered in [None, Some(SESSION.to_owned())] {
+            plan.offered = offered;
+            match (plan.offered.as_deref(), run_turn(&plan, &ctx, &mut |_| {})) {
+                (None, Ok(TurnOutcome::Refused(invocation))) => {
+                    assert_eq!(invocation.exit_code, 1);
+                    assert_eq!(invocation.answer, None);
+                }
+                (Some(SESSION), Err(TurnError::UnknownSession)) => {}
+                _ => panic!("a missing-session diagnostic was misclassified"),
+            }
+        }
+        fs::remove_file(&marker).unwrap();
+        let invocation = match run_turn(&plan, &ctx, &mut |_| {}) {
+            Ok(TurnOutcome::Refused(invocation)) => invocation,
+            _ => panic!("a plain exit on rejoin must carry its exit code"),
+        };
+        assert_eq!(invocation.exit_code, 1);
+        assert_eq!(invocation.answer, None);
+    });
+}

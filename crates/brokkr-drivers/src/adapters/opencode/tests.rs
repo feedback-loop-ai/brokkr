@@ -424,6 +424,10 @@ fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
     verify(&after).unwrap();
     assert!(matches!(verify(&before), Err(TurnError::ExportTurn)));
     assert!(matches!(
+        verify(&read_history(&history_export(1)).unwrap()),
+        Err(TurnError::ExportTurn)
+    ));
+    assert!(matches!(
         after.verify_turn(
             before.directory(),
             Some(&after),
@@ -516,4 +520,78 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
             token
         );
     }
+}
+
+#[test]
+fn opencode_export_refuses_rewritten_history_and_recycled_finish_ids() {
+    let warm = fold(
+        record!("resume-warm", "ndjson"),
+        &pin(FLASH, "high"),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut history = history_export(2);
+    let before = read_history(&history).unwrap();
+    let mut bytes = history_export(4);
+    let verify = |bytes: &Value, before: &export::Export| {
+        read_history(bytes).unwrap().verify_turn(
+            before.directory(),
+            Some(before),
+            warm.finished_part.as_ref(),
+        )
+    };
+
+    bytes["messages"][0]["info"]["id"] = json!("rewritten");
+    assert!(matches!(
+        verify(&bytes, &before),
+        Err(TurnError::ExportTurn)
+    ));
+
+    history["messages"][0]["info"]["id"] = bytes["messages"][3]["info"]["id"].clone();
+    bytes["messages"][0]["info"]["id"] = history["messages"][0]["info"]["id"].clone();
+    assert!(matches!(
+        verify(&bytes, &read_history(&history).unwrap()),
+        Err(TurnError::ExportTurn)
+    ));
+}
+
+#[test]
+fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
+    let warm = fold(
+        record!("resume-warm", "ndjson"),
+        &pin(FLASH, "high"),
+        &mut |_| {},
+    )
+    .unwrap();
+    let before = read_history(&history_export(2)).unwrap();
+    let bytes = history_export(4);
+    let verify = |bytes: &Value| {
+        read_history(bytes).unwrap().verify_turn(
+            before.directory(),
+            Some(&before),
+            warm.finished_part.as_ref(),
+        )
+    };
+    verify(&bytes).unwrap();
+
+    let mut another_user = bytes.clone();
+    another_user["messages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(3, bytes["messages"][2].clone());
+    assert!(matches!(verify(&another_user), Err(TurnError::ExportTurn)));
+
+    let mut wrong_finish = bytes.clone();
+    wrong_finish["messages"][3]["info"]["id"] = json!("not-the-streamed-message");
+    assert!(matches!(verify(&wrong_finish), Err(TurnError::ExportTurn)));
+
+    for finish in [Value::Null, json!("length")] {
+        let mut unfinished = bytes.clone();
+        unfinished["messages"][3]["info"]["finish"] = finish;
+        assert!(matches!(verify(&unfinished), Err(TurnError::ExportTurn)));
+    }
+
+    let mut last_user = bytes.clone();
+    last_user["messages"][3]["info"]["role"] = json!("user");
+    assert!(matches!(verify(&last_user), Err(TurnError::ExportTurn)));
 }

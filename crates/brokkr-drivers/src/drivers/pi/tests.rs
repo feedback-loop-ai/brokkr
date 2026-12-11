@@ -1756,3 +1756,22 @@ fn pi_declines_a_kept_session_from_another_workdir() {
         fake.input["resume_context"]["owned_target"]["persistence_home"]
     );
 }
+
+#[test]
+fn pi_reports_a_missing_launch_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("missing-pi");
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let input = json!({});
+    let ctx = launch_ctx(
+        binary.to_str().unwrap(),
+        &seat,
+        dir.path().to_str().unwrap(),
+        &input,
+    );
+    assert!(matches!(
+        invoke_kind(AdapterKind::Pi, &ctx, false),
+        Err(DriverError::Unstarted(crate::adapters::spawn::Unstarted::Spawn(error)))
+            if error.kind() == io::ErrorKind::NotFound
+    ));
+}

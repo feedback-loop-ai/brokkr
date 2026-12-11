@@ -29,3 +29,36 @@ fn host_staging_refuses_roots_reachable_through_seat_paths_and_links() {
         io::ErrorKind::NotFound
     );
 }
+
+#[test]
+fn host_staging_refuses_roots_reachable_through_sealed_binds() {
+    use crate::hands::SEALED_REACH;
+    use brokkr_protocol::hands_data::{Sealed, Source};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let bind = dir.path().join("bind");
+    let alias = dir.path().join("alias");
+    for path in [&workdir, &bind] {
+        std::fs::create_dir(path).unwrap();
+    }
+    symlink(&bind, &alias).unwrap();
+    let reach = Sealed::new(
+        dir.path().to_path_buf(),
+        Source::new(workdir.clone(), None),
+        None,
+        vec![Source::new(alias, None)],
+        None,
+    );
+    let error = outside_seat_paths(
+        &bind,
+        workdir.to_str().unwrap(),
+        &json!({SEALED_REACH: reach}),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        error.to_string(),
+        "the host temporary directory is inside the seat's paths"
+    );
+}

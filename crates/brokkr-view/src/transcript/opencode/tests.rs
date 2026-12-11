@@ -29,6 +29,7 @@ fn project_bytes(bytes: &[u8]) -> Projection {
 
 #[test]
 fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
+    assert_eq!(TranscriptKind::OpencodeSession.as_str(), "opencode-session");
     let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
     assert_eq!(resumed.unavailable, None);
     assert_eq!(resumed.turns.len(), 10);
