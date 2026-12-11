@@ -181,7 +181,7 @@ pub(crate) struct PiPlan {
 }
 
 enum TurnPlan {
-    Kept(KeptTurn),
+    Kept(Box<KeptTurn>),
     Unretained { declined: bool },
     Boxed(&'static [&'static str]),
 }
@@ -282,7 +282,7 @@ impl HarnessDriver for PiDriver {
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&plan.agent_dir);
         let (shape, kept) = match &plan.turn {
-            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept)),
+            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept.as_ref())),
             TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
             TurnPlan::Unretained { declined } => {
                 if *declined {
@@ -318,15 +318,14 @@ impl HarnessDriver for PiDriver {
             },
             fold::Fold::observed,
         )?;
-        if fold.stream_refused() {
+        let header = fold.header.take();
+        let invocation = fold.finish(turn, ctx.bindings, || {
             if let Some(early) = early.as_mut() {
                 early.invalidate(run.emit);
             } else if let Some(row) = kept.and_then(|kept| kept.retraction.as_ref()) {
                 (run.emit)(row);
             }
-        }
-        let header = fold.header.take();
-        let invocation = fold.finish(turn, ctx.bindings)?;
+        })?;
         let Some(kept) = kept else {
             return Ok(invocation);
         };
@@ -361,14 +360,14 @@ fn plan_with(
     let workdir = launch_workdir(ctx.workdir)?;
     let turn = match hands {
         Hands::Native => match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
-            Some(home) => TurnPlan::Kept(KeptTurn::plan(
+            Some(home) => TurnPlan::Kept(Box::new(KeptTurn::plan(
                 ctx,
                 home,
                 &isolated,
                 &controls,
                 (&agent_dir, &workdir),
                 new_id,
-            )?),
+            )?)),
             None => TurnPlan::Unretained {
                 declined: ctx.session.is_some(),
             },

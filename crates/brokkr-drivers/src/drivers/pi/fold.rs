@@ -285,10 +285,6 @@ impl<'a> Fold<'a> {
         self.messages > 0
     }
 
-    pub(super) fn stream_refused(&self) -> bool {
-        self.refusal.is_some()
-    }
-
     pub(super) fn read(
         &mut self,
         bytes: &[u8],
@@ -502,14 +498,25 @@ impl<'a> Fold<'a> {
         ])
     }
 
+    fn retracts_root(&self, end: Option<&Refusal>) -> bool {
+        // An interrupted process can leave a resumable partial turn. A
+        // specific refusal, including one reported at EOF, invalidates a rejoin.
+        self.refusal.is_some()
+            || (self.rejoining() && end.is_some_and(|end| !matches!(end, Refusal::Exit(_))))
+    }
+
     pub(super) fn finish(
         self,
         turn: Turn,
         bindings: &[BoundSecret],
+        retract: impl FnOnce(),
     ) -> Result<Invocation, DriverError> {
         let rejoining = self.rejoining();
         let meta = self.meta();
         let end = self.end_refusal(&turn);
+        if self.retracts_root(end.as_ref()) {
+            retract();
+        }
         let refusal = match end {
             Some(Refusal::Create) => end,
             _ => self.refusal.or(end),

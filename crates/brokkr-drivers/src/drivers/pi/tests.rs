@@ -70,7 +70,7 @@ impl Replay<'_> {
             fold::Fold::observed,
         )
         .unwrap();
-        (fold.finish(turn, bindings), rows)
+        (fold.finish(turn, bindings, || {}), rows)
     }
 }
 
@@ -575,7 +575,7 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
         for line in READY.lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
-        let invocation = fold.finish(turn, &[]).unwrap();
+        let invocation = fold.finish(turn, &[], || {}).unwrap();
         assert_eq!(words(&invocation), reason);
     }
 
@@ -791,6 +791,15 @@ exit "$(cat status)"
             replay!("resume-cold"),
         );
         fake
+    }
+
+    fn offered() -> (Self, SeatArgv, std::path::PathBuf) {
+        let mut fake = Self::recorded_cold();
+        let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
+        let (cold, rows) = fake.drive(&fake.context(&argv, None), RESUME_ID);
+        assert_eq!(answer(&cold.unwrap()), "NOTED");
+        let file = fake.offer_from(&rows, RESUME_ID);
+        (fake, argv, file)
     }
 
     fn at_workdir(&self, wire: &str) -> String {
@@ -1031,11 +1040,7 @@ fn assert_bad_store_identity(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
 
 #[test]
 fn a_rejoin_refuses_creation_unknown_session_or_unserved_controls() {
-    let mut fake = SessionReplay::recorded_cold();
-    let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
-    let (cold, rows) = fake.drive(&fake.context(&argv, None), RESUME_ID);
-    assert_eq!(answer(&cold.unwrap()), "NOTED");
-    fake.offer_from(&rows, RESUME_ID);
+    let (fake, argv, _) = SessionReplay::offered();
     let ctx = fake.context(&argv, Some(RESUME_ID));
     let warm = recording!("resume-warm", "ndjson");
     let substituted = warm.replace(
@@ -1058,12 +1063,16 @@ fn a_rejoin_refuses_creation_unknown_session_or_unserved_controls() {
         fake.set_turn(stream);
         let (result, rows) = fake.drive(&ctx, "");
         assert_turn_refused(result, expected);
-        if expected.starts_with("resume_refused:") {
-            assert_eq!(rows.len(), 0);
-        } else {
-            assert_retraction(&rows);
-        }
+        assert_retraction(&rows);
     }
+    fake.set_turn(Replay {
+        stdout: warm.lines().next().unwrap(),
+        stderr: "",
+        exit: "124",
+    });
+    let (result, rows) = fake.drive(&ctx, "");
+    assert_turn_refused(result, "launch_refused: pi exited 124");
+    assert_eq!(rows.len(), 0);
 }
 
 fn assert_retraction(rows: &[Value]) {
@@ -1658,11 +1667,7 @@ fn settled_boxed_pi_refuses_before_any_tool_declaration() {
 
 #[test]
 fn pi_declines_a_kept_session_from_another_workdir() {
-    let mut fake = SessionReplay::recorded_cold();
-    let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
-    let (cold, rows) = fake.drive(&fake.context(&argv, None), RESUME_ID);
-    assert_eq!(answer(&cold.unwrap()), "NOTED");
-    let file = fake.offer_from(&rows, RESUME_ID);
+    let (fake, argv, file) = SessionReplay::offered();
     for path in [file.clone(), file.with_file_name(session::IDENTITY_FILE)] {
         let bytes = std::fs::read_to_string(&path).unwrap();
         let workdir = fake.dir.path().canonicalize().unwrap();
