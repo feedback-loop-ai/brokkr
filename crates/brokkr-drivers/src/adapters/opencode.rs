@@ -122,7 +122,6 @@ pub(crate) fn invoke(
     ctx: &LaunchContext<'_>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
-    check_bindings(ctx.bindings, &plan.env, &plan.pin.key)?;
     let fed = spawn_fed_clean(
         &plan.argv,
         ctx.prompt,
@@ -187,7 +186,7 @@ fn refused_row(
     Ok(invocation(1, Some(refusal), Map::new(), None))
 }
 
-fn check_bindings(
+pub(crate) fn check_bindings(
     bindings: &[secret::BoundSecret],
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     key: &str,
@@ -260,4 +259,4 @@ fn invocation(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

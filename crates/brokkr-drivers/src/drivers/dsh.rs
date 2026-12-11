@@ -111,10 +111,11 @@ impl HarnessDriver for DshDriver {
         plan: &'a Self::Plan,
         _ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget {
+        Some(VersionProbeTarget::Inherited {
             bin: &plan.command[0],
             workdir: &plan.launch.workdir,
             env: dsh_child_env(&plan.launch),
+            args: &[],
         })
     }
 

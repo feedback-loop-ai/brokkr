@@ -430,12 +430,9 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
         Controls::read(&seat(&[MODEL_FLAG, &too_long])),
         Err(LaunchError::Pin)
     ));
-    let pin = seat(&[MODEL_FLAG, FLASH]);
     let invalid_path = std::ffi::OsStr::from_bytes(b"\xff");
     assert!(matches!(
-        Controls::read(&pin)
-            .unwrap()
-            .command("unused", Path::new(invalid_path)),
+        agent_dir_args(Path::new(invalid_path)),
         Err(LaunchError::Unnamed)
     ));
     let input = json!({});

@@ -1,7 +1,7 @@
 //! Bounded, per-launch cached `--version` probe for harness drivers (#1240;
 //! proposed decision 0149).
 //!
-//! Every launch-time `--version` probe goes through [`observed_version_in`] so:
+//! Every launch-time `--version` probe goes through [`probe_version_with`] so:
 //! - it uses the exact same command builder, resolved executable, working
 //!   directory, staged environment, bound secrets, and credential removals as
 //!   the session process;
@@ -17,14 +17,17 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::cpu::{budget_with_affinity, run_with_cpu_budget};
-use super::{harness_command_in, set_nonblocking, Spawned};
+use super::{
+    harness_command_clean, harness_command_in, set_nonblocking, HarnessCommandRefusal, Spawned,
+};
 use crate::adapters::lost;
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 use crate::secret;
@@ -168,6 +171,29 @@ pub(crate) fn observed_version_in(
     answer
 }
 
+/// Probe a launch whose environment is built from scratch, through the same
+/// command builder as its session. OpenCode has only one version consumer.
+pub(crate) fn observed_version_clean(
+    command: &[String],
+    workdir: &Path,
+    env: &BTreeMap<String, OsString>,
+    bindings: &[secret::BoundSecret],
+) -> Option<String> {
+    probe_version_with(
+        || harness_command_clean(command, workdir, env, bindings),
+        VersionProbeLimits::DEFAULT,
+        |builder| {
+            run_with_cpu_budget(
+                builder,
+                CpuBudget::detect,
+                budget_with_affinity,
+                crate::process::spawned::spawn,
+            )
+            .ok()
+        },
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn observed_version_bounded(
     target: VersionProbeCommand<'_>,
@@ -188,9 +214,28 @@ pub(crate) fn observed_version_with(
         &mut dyn FnMut() -> std::io::Result<Spawned>,
     ) -> Result<std::io::Result<Spawned>, CpuBudgetError>,
 ) -> Option<String> {
+    probe_version_with(
+        || harness_command_in(target.command, target.workdir, target.env, target.bindings),
+        limits,
+        |builder| {
+            run_with_cpu_budget(
+                builder,
+                detect,
+                with_affinity,
+                crate::process::spawned::spawn,
+            )
+            .ok()
+        },
+    )
+}
+
+fn probe_version_with(
+    build: impl FnOnce() -> Result<Command, HarnessCommandRefusal>,
+    limits: VersionProbeLimits,
+    run: impl FnOnce(Command) -> Option<Spawned>,
+) -> Option<String> {
     lost::observing(|| {
-        let mut builder =
-            harness_command_in(target.command, target.workdir, target.env, target.bindings).ok()?;
+        let mut builder = build().ok()?;
         // Stay in the caller's process group, matching `spawn_harness` and
         // `budgeted_output`: an engine-side `process::attempts` tracker treats
         // any direct child outside the engine's process group as an adopted
@@ -202,13 +247,7 @@ pub(crate) fn observed_version_with(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = run_with_cpu_budget(
-            builder,
-            detect,
-            with_affinity,
-            crate::process::spawned::spawn,
-        )
-        .ok()?;
+        let mut child = run(builder)?;
         collect_bounded_version(&mut child, limits)
     })
 }

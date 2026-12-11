@@ -1429,9 +1429,12 @@ be read from a binary's answer or when either side cannot be compared as
 `<major>.<minor>.<patch>` (naming any measured version numbers and noting
 non-version measured entries without printing their text), and reports a
 `MISSING` row (making doctor unhealthy) when any measured shape has a
-different major version, whatever else matches. Before spawning a seat whose adapter declares MCP shapes, the driver reads the
-installed binary's version token once through the same bounded `--version`
-probe and runs the shared rule
+different major version, whatever else matches.
+
+Before spawning a seat whose adapter declares MCP shapes, the driver reads
+the installed binary's version token once through the bounded `--version`
+probe. The guard covers `claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`,
+`opencode`, and `pi`. The driver runs the shared rule
 (`brokkr_protocol::adapter_data::assess_harness_versions`) against the record's
 distinct `measured_on.version` values. A different major version against any
 measured shape refuses the launch before any session spawns (naming the
@@ -1439,10 +1442,12 @@ harness, installed version and incompatible measured versions, masked through
 the seat's secret bindings); a same-major unmeasured version or an unreadable
 `--version` answer lets the launch proceed without recording anything new
 (`brokkr doctor` is where it is reported today), and a probe start
-(`EngineMessage::Start` with `probe` set) is never refused so re-measuring a
-new major stays possible. On a rejoin, the driver reuses that single
-`--version` probe and still declines cold with `unverified-harness` on any
-version other than the declared one.
+(`EngineMessage::Start` with `probe` set) bypasses the guard so re-measuring
+a new major stays possible. An adapter with no declared MCP shapes is exempt
+from the major-version guard. Other version checks, such as the exact-version
+check on `dsh` hands seats, still run. Drivers that qualify a live rejoin
+reuse the single probe and still decline cold with `unverified-harness` on
+any version other than the declared one.
 
 ## Hands
 

@@ -66,10 +66,11 @@ impl HarnessDriver for AgyDriver {
         plan: &'a Self::Plan,
         _ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget {
+        Some(VersionProbeTarget::Inherited {
             bin: &plan.prepared.launch.command[0],
             workdir: plan.prepared.workdir(),
             env: plan.prepared.owned_env().to_vec(),
+            args: &[],
         })
     }
 

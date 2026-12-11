@@ -10,10 +10,12 @@ use serde_json::{json, Value};
 
 use crate::adapter_data::AdapterKind;
 use crate::adapters::agy::tests::FLASH;
+use crate::adapters::opencode::tests as opencode_fixture;
 use crate::adapters::spawn::{observed_version_in, VersionCacheGuard};
 use crate::adapters::tests::binding;
 use crate::drivers::agy::tests::agy_work_env;
 use crate::drivers::claude::seal_claude_unboxed_launch;
+use crate::drivers::pi::{self, tests as pi_fixture};
 use crate::drivers::tests::helpers::{
     executable, invoke_kind, launch_ctx, resume_input, run_bounded, shell_quote, strings,
 };
@@ -147,10 +149,9 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
              {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\
              {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}\n"
         }
+        AdapterKind::Opencode => opencode_fixture::STREAM,
+        AdapterKind::Pi => pi_fixture::READY,
         AdapterKind::Exec => "",
-        AdapterKind::Opencode | AdapterKind::Pi => {
-            unreachable!("the provisional harnesses run no version probe")
-        }
     }
 }
 
@@ -274,11 +275,34 @@ fn harness_seat_and_input(
                 input,
             )
         }
+        AdapterKind::Opencode => provisional_seat(
+            kind,
+            workdir,
+            measured_versions,
+            &["-m", opencode_fixture::QWEN, "--variant", "high"],
+        ),
+        AdapterKind::Pi => provisional_seat(
+            kind,
+            workdir,
+            measured_versions,
+            &["--model", pi_fixture::FLASH],
+        ),
         AdapterKind::Exec => unreachable!("exec is tested separately"),
-        AdapterKind::Opencode | AdapterKind::Pi => {
-            unreachable!("the provisional harnesses run no version probe")
-        }
     }
+}
+
+fn provisional_seat(
+    kind: AdapterKind,
+    workdir: &str,
+    measured_versions: &[&str],
+    args: &[&str],
+) -> (SeatArgv, Value) {
+    let input = json!({
+        "workdir": workdir,
+        "scratch_dir": Path::new(workdir).join("scratch"),
+        SERVING_INPUTS: sealed_unboxed(measured_versions),
+    });
+    (SeatArgv::parse_for(kind, &strings(args)), input)
 }
 
 struct AllowedCase<'a> {
@@ -302,10 +326,30 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
         &marker,
         harness_stdout(case.kind),
     );
+    let bin = if case.kind == AdapterKind::Opencode {
+        let export = dir.join(format!("{label}.export.json"));
+        std::fs::write(&export, opencode_fixture::EXPORT).unwrap();
+        executable(
+            dir,
+            &format!("{label}-with-export"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = export ]; then exec cat {}; fi\nexec {} \"$@\"\n",
+                shell_quote(&export.to_string_lossy()),
+                shell_quote(&bin),
+            ),
+        )
+    } else {
+        bin
+    };
     let (seat, input) = harness_seat_and_input(case.kind, workdir, case.measured);
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
-    invoke_kind(case.kind, &ctx, case.probe)
+    let (invocation, _) = invoke_kind(case.kind, &ctx, case.probe)
         .unwrap_or_else(|e| panic!("{label}: must launch, got {e}"));
+    match case.kind {
+        AdapterKind::Opencode => assert_eq!(invocation.answer, Some(json!("READY")), "{label}"),
+        AdapterKind::Pi => assert_eq!(invocation.answer, Some(json!({"text": "READY"})), "{label}"),
+        _ => {}
+    }
     assert!(marker.exists(), "{label}: session must run");
     assert_eq!(
         version_call_count(&v_log),
@@ -334,6 +378,8 @@ fn every_harness_enforces_major_version_and_respects_probe_and_unmeasured_plans(
         (AdapterKind::Dsh, "dsh"),
         (AdapterKind::Agy, "agy"),
         (AdapterKind::Qoder, "qoder"),
+        (AdapterKind::Opencode, "opencode"),
+        (AdapterKind::Pi, "pi"),
     ];
 
     for (kind, harness_name) in kinds {
@@ -354,18 +400,7 @@ fn every_harness_enforces_major_version_and_respects_probe_and_unmeasured_plans(
         let err = invoke_kind(kind, &ctx, false)
             .err()
             .unwrap_or_else(|| panic!("{harness_name}: expected major-version refusal"));
-        match &err {
-            DriverError::IncompatibleHarnessVersion {
-                harness,
-                observed,
-                measured,
-            } => {
-                assert_eq!(*harness, harness_name);
-                assert_eq!(observed, "3.0.0");
-                assert_eq!(measured, "2.1.287, 2.1.308");
-            }
-            other => panic!("{harness_name}: expected IncompatibleHarnessVersion, got {other:?}"),
-        }
+        assert_incompatible_refusal(&err, harness_name, "3.0.0", "2.1.287, 2.1.308");
         let rendered = err.to_string();
         assert!(rendered.contains(harness_name), "{rendered}");
         assert!(rendered.contains("3.0.0"), "{rendered}");
@@ -438,7 +473,12 @@ fn dsh_hands_input(dir: &Path, workdir: &str, measured_versions: &[&str]) -> Val
     input[crate::adapter_data::ACCESS] = json!("writes");
     input["launch_record"] =
         empty_record("dsh", &["web-search", "web-fetch"], HandsIntent::Required);
-    input[SERVING_INPUTS] = SealedServing {
+    input[SERVING_INPUTS] = sealed_hands(measured_versions);
+    input
+}
+
+fn sealed_hands(measured_versions: &[&str]) -> Value {
+    SealedServing {
         dialect: SealedDialect {
             stands: Some(SealedBoundary::Namespace),
             ..Default::default()
@@ -447,8 +487,7 @@ fn dsh_hands_input(dir: &Path, workdir: &str, measured_versions: &[&str]) -> Val
         spec: Some(HandsSpec::default()),
         isolation: sealed_isolation(SealedServers::Hands, measured_versions),
     }
-    .value();
-    input
+    .value()
 }
 
 #[test]
@@ -833,6 +872,8 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
         (AdapterKind::Dsh, "dsh", "0.2.1-rc.2", "1.0.0"),
         (AdapterKind::Agy, "agy", "1.5.20", "2.0.0"),
         (AdapterKind::Qoder, "qoder", "1.1.92", "2.0.0"),
+        (AdapterKind::Opencode, "opencode", "1.19.6", "2.0.0"),
+        (AdapterKind::Pi, "pi", "1.9.0", "2.0.0"),
     ];
 
     for (kind, name, compat, incompat) in cases {
@@ -903,14 +944,26 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
     }
 }
 
-#[test]
-fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
-    let (dir, work, _env) = version_test_env();
-    let workdir = work.to_str().unwrap();
-    let op_dsh_home = dir.path().join("dsh-home");
+struct EnvProbeCase {
+    kind: AdapterKind,
+    name: &'static str,
+    compat: &'static str,
+    incompat: &'static str,
+    condition: String,
+    use_binding: bool,
+}
 
-    let cases = [
-        (
+fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
+    let case = |kind, name, compat, incompat, condition, use_binding| EnvProbeCase {
+        kind,
+        name,
+        compat,
+        incompat,
+        condition,
+        use_binding,
+    };
+    [
+        case(
             AdapterKind::Claude,
             "claude",
             "2.1.287",
@@ -918,7 +971,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             "[ \"${WRAPPER_CHANNEL:-}\" = \"next-major\" ]".to_string(),
             true,
         ),
-        (
+        case(
             AdapterKind::Lanetally,
             "lanetally",
             "2.1.287",
@@ -926,7 +979,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             "[ \"${WRAPPER_CHANNEL:-}\" = \"next-major\" ]".to_string(),
             true,
         ),
-        (
+        case(
             AdapterKind::Codex,
             "codex",
             "0.164.0",
@@ -934,7 +987,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             "[ \"${WRAPPER_CHANNEL:-}\" = \"next-major\" ]".to_string(),
             true,
         ),
-        (
+        case(
             AdapterKind::Qoder,
             "qoder",
             "1.1.92",
@@ -942,7 +995,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             "[ \"${WRAPPER_CHANNEL:-}\" = \"next-major\" ]".to_string(),
             true,
         ),
-        (
+        case(
             AdapterKind::Dsh,
             "dsh",
             "0.2.1-rc.2",
@@ -953,7 +1006,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             ),
             false,
         ),
-        (
+        case(
             AdapterKind::Agy,
             "agy",
             "1.5.20",
@@ -961,9 +1014,52 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             "[ \"${AGY_CLI_DISABLE_AUTO_UPDATE:-}\" = \"true\" ]".to_string(),
             false,
         ),
-    ];
+        case(
+            AdapterKind::Opencode,
+            "opencode",
+            "1.19.6",
+            "2.0.0",
+            concat!(
+                r#"[ -n "${OPENCODE_CONFIG_CONTENT:-}" ] && "#,
+                r#"[ -r "${OPENCODE_MODELS_PATH:-}" ] && "#,
+                r#"[ -z "${BROKKR_TEST_INHERITED:-}" ] && "#,
+                r#"[ "${WRAPPER_CHANNEL:-}" = next-major ]"#,
+            )
+            .to_string(),
+            true,
+        ),
+        case(
+            AdapterKind::Pi,
+            "pi",
+            "1.9.0",
+            "2.0.0",
+            concat!(
+                r#"[ "${2:-}" = --agent-dir ] && [ -r "${3:-}/allow-gate.js" ] && "#,
+                r#"[ "${BROKKR_TEST_INHERITED:-}" = inherited ] && "#,
+                r#"[ "${WRAPPER_CHANNEL:-}" = next-major ]"#,
+            )
+            .to_string(),
+            true,
+        ),
+    ]
+}
 
-    for (kind, name, compat, incompat, condition, use_binding) in cases {
+#[test]
+fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
+    let (dir, work, mut env) = version_test_env();
+    env.set("BROKKR_TEST_INHERITED", "inherited");
+    std::fs::write(work.join("version-probe-workdir"), "").unwrap();
+    let workdir = work.to_str().unwrap();
+    let cases = environment_probe_cases(&dir.path().join("dsh-home"));
+    for EnvProbeCase {
+        kind,
+        name,
+        compat,
+        incompat,
+        condition,
+        use_binding,
+    } in cases
+    {
         let v_log = dir.path().join(format!("env-{name}.v"));
         let marker = dir.path().join(format!("env-{name}.ran"));
         let wrapper = executable(
@@ -973,7 +1069,7 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
                 "#!/bin/sh\nset -e\n\
                  if [ \"$1\" = \"--version\" ]; then\n\
                    printf 'v\\n' >> {}\n\
-                   if {condition}; then printf '%s\\n' {}; else printf '%s\\n' {}; fi\n\
+                   if [ -f version-probe-workdir ] && {condition}; then printf '%s\\n' {}; else printf '%s\\n' {}; fi\n\
                    exit 0\n\
                  fi\n\
                  : > {}\n\
@@ -1006,6 +1102,57 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
         );
         assert_eq!(version_call_count(&v_log), 1, "{name}: must probe once");
     }
+}
+
+#[test]
+fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_str().unwrap();
+    let v_log = dir.path().join("refusal.v");
+    let marker = dir.path().join("refusal.ran");
+    let bin = version_counting_stub(dir.path(), "refused", Some("2.0.0"), &v_log, &marker, "");
+    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["1.19.6"]);
+    let ctx = launch_ctx(&bin, &seat, workdir, &input);
+    let bindings = [binding("OPENCODE_CONFIG_CONTENT", "replacement")];
+    let collision = LaunchContext {
+        bindings: &bindings,
+        ..ctx
+    };
+    assert!(matches!(
+        invoke_kind(AdapterKind::Opencode, &collision, false),
+        Err(DriverError::MaskedOpencode(words))
+            if words == "opencode cannot bind the configuration variable OPENCODE_CONFIG_CONTENT"
+    ));
+    let resume = LaunchContext {
+        session: Some("previous"),
+        ..ctx
+    };
+    assert!(matches!(
+        invoke_kind(AdapterKind::Opencode, &resume, false),
+        Err(DriverError::MaskedOpencode(words))
+            if words == "opencode level 1 does not resume a session"
+    ));
+
+    let (seat, mut input) = harness_seat_and_input(AdapterKind::Pi, workdir, &["1.9.0"]);
+    let ctx = launch_ctx(&bin, &seat, workdir, &input);
+    let resume = LaunchContext {
+        session: Some("previous"),
+        ..ctx
+    };
+    assert!(matches!(
+        invoke_kind(AdapterKind::Pi, &resume, false),
+        Err(DriverError::PiLaunch(pi::LaunchError::Resume))
+    ));
+    input[SERVING_INPUTS] = sealed_hands(&["1.9.0"]);
+    let ctx = launch_ctx(&bin, &seat, workdir, &input);
+    assert!(matches!(
+        invoke_kind(AdapterKind::Pi, &ctx, false),
+        Err(DriverError::Mcp(
+            crate::adapters::mcp::McpRefusal::NotSealed { provider: "pi" }
+        ))
+    ));
+    assert_eq!(version_call_count(&v_log), 0);
+    assert!(!marker.exists());
 }
 
 #[test]

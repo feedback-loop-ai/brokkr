@@ -19,7 +19,8 @@ mod version_tests;
 use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 pub(crate) use version::{
-    observed_version_in, planning_probe_workdir, resolve_program, VersionCacheGuard,
+    observed_version_clean, observed_version_in, planning_probe_workdir, resolve_program,
+    VersionCacheGuard,
 };
 #[cfg(test)]
 pub(crate) use version::{observed_version_with, VersionProbeCommand, VersionProbeLimits};
@@ -641,18 +642,26 @@ pub(crate) fn spawn_fed_clean(
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     bindings: &[secret::BoundSecret],
 ) -> Result<FedChild, Unstarted> {
-    let [program, args @ ..] = command else {
-        return Err(HarnessCommandRefusal::Empty.into());
-    };
+    let builder = harness_command_clean(command, workdir, env, bindings)?;
+    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+}
+
+fn harness_command_clean(
+    command: &[String],
+    workdir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    bindings: &[secret::BoundSecret],
+) -> Result<Command, HarnessCommandRefusal> {
+    let (program, args) = command.split_first().ok_or(HarnessCommandRefusal::Empty)?;
     let mut builder = Command::new(program);
     builder
         .args(args)
         .current_dir(workdir)
         .env_clear()
         .envs(env);
-    secret::bind_environment(&mut builder, bindings).map_err(HarnessCommandRefusal::from)?;
+    secret::bind_environment(&mut builder, bindings)?;
     super::mcp::unbind(&mut builder);
-    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+    Ok(builder)
 }
 
 fn feed_builder(

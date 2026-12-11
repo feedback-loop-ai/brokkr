@@ -2915,16 +2915,18 @@ fn dsh_launch_with_gate<'a>(
     };
     let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
     let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
-    let version = crate::drivers::VersionProbeTarget {
-        bin,
-        workdir: spawn::planning_probe_workdir(bin, workdir),
-        env: dsh_launch::dsh_child_env_for(&served, &facts),
-    };
+    let env = dsh_launch::dsh_child_env_for(&served, &facts);
     served.serve(
-        &version.env,
+        &env,
         ctx.bindings.iter().map(secret::BoundSecret::name),
         false,
     )?;
+    let version = crate::drivers::VersionProbeTarget::Inherited {
+        bin,
+        workdir: spawn::planning_probe_workdir(bin, workdir),
+        env,
+        args: &[],
+    };
     let selection = dsh_hands::sandbox_with_hands(workdir, &facts, input, hands_server, || {
         crate::drivers::version_check::check_launch_version(
             "dsh",

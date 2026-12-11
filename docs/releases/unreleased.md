@@ -125,9 +125,9 @@ Changes merged since v0.18.0 that the next release's notes carry.
   serving adapter's distinct `measured_on.version` values into
   `SealedIsolation.measured_versions` (empty when an adapter declares no
   MCP shapes). Before spawning a session, every built-in model driver
-  (`claude`, `lanetally`, `codex`, `dsh`, `agy` and `qoder`) checks the
-  installed executable once with the bounded `--version` probe — reusing
-  any single `--version` probe already taken for `dsh` hands selection,
+  (`claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`, `opencode`, and `pi`)
+  checks the installed executable once with the bounded `--version` probe,
+  reusing any probe already taken for `dsh` hands selection,
   `agy` cold roots or live resume qualification — through the shared
   `brokkr_protocol::adapter_data::assess_harness_versions` rule also
   called by `brokkr doctor`. A different semantic major against any
@@ -136,7 +136,7 @@ Changes merged since v0.18.0 that the next release's notes carry.
   through the seat's secret bindings. Same-major unmeasured versions and
   unreadable `--version` answers continue launching without recording
   anything new; probe starts (`EngineMessage::Start` with `probe` set)
-  are never refused so re-measuring a new major stays possible; plans
+  bypass the guard so re-measuring a new major stays possible; plans
   with no measured versions are exempt from the major-version guard
   (spawning no major-guard probe); the launch `--version` probe runs in
   the session's exact resolved executable, working directory, staged

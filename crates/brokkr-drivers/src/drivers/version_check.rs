@@ -9,6 +9,8 @@
 //! [`assess_harness_versions`] rule answers
 //! [`VersionCompatibility::Incompatible`].
 
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
+
 use serde_json::Value;
 
 use super::DriverError;
@@ -18,10 +20,18 @@ use crate::secret;
 
 /// The executable, working directory and environment for one launch's bounded
 /// `--version` probe: the same binary and environment the session will run.
-pub(crate) struct VersionProbeTarget<'a> {
-    pub(crate) bin: &'a str,
-    pub(crate) workdir: &'a str,
-    pub(crate) env: Vec<(&'a str, &'a str)>,
+pub(crate) enum VersionProbeTarget<'a> {
+    Inherited {
+        bin: &'a str,
+        workdir: &'a str,
+        env: Vec<(&'a str, &'a str)>,
+        args: &'a [String],
+    },
+    Clean {
+        bin: &'a str,
+        workdir: &'a Path,
+        env: &'a BTreeMap<String, OsString>,
+    },
 }
 
 impl<'a> VersionProbeTarget<'a> {
@@ -29,16 +39,33 @@ impl<'a> VersionProbeTarget<'a> {
     /// beyond the seat's working directory and bound secrets (`claude`,
     /// `lanetally`, `codex`, `qoder`).
     pub(crate) fn in_workdir(bin: &'a str, workdir: &'a str) -> Self {
-        Self {
+        Self::Inherited {
             bin,
             workdir,
             env: Vec::new(),
+            args: &[],
         }
     }
 
     pub(crate) fn observed(&self, bindings: &[secret::BoundSecret]) -> Option<String> {
-        let command = [self.bin.to_string(), "--version".to_string()];
-        spawn::observed_version_in(&command, self.workdir, &self.env, bindings)
+        match self {
+            Self::Inherited {
+                bin,
+                workdir,
+                env,
+                args,
+            } => {
+                let command = super::ArgvBuilder::new(*bin)
+                    .arg("--version")
+                    .args(args.iter().cloned())
+                    .build();
+                spawn::observed_version_in(&command, workdir, env, bindings)
+            }
+            Self::Clean { bin, workdir, env } => {
+                let command = [bin.to_string(), "--version".to_owned()];
+                spawn::observed_version_clean(&command, workdir, env, bindings)
+            }
+        }
     }
 }
 

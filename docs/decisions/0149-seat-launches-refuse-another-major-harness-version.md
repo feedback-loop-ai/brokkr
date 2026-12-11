@@ -54,10 +54,10 @@ The operator settled the rule in two rulings on #1240:
 3. **Major-version refusal before any session spawns.** When a non-probe launch
    carries sealed `measured_versions`, the driver runs the shared guard
    (`drivers::version_check::check_launch_version`) for every built-in model
-   harness (`claude`, `lanetally`, `codex`, `dsh`, `agy`, and `qoder`). If
-   `assess_harness_versions` answers `Incompatible` (a different semantic major
-   against any measured shape), the launch is refused before any session
-   process spawns via `DriverError::IncompatibleHarnessVersion`, naming the
+   harness (`claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`, `opencode`, and
+   `pi`). If `assess_harness_versions` answers `Incompatible` (a different
+   semantic major against any measured shape), the launch is refused before
+   any session process spawns via `DriverError::IncompatibleHarnessVersion`, naming the
    harness, the installed version, and the incompatible measured versions
    masked through the seat's secret bindings. On `dsh` hands seats, another
    major version receives this shared masked refusal rather than the hands
@@ -85,6 +85,8 @@ The operator settled the rule in two rulings on #1240:
    the seat's working directory), working directory, staged environment (such
    as `DSH_HOME` and `agy`'s owned `HOME`/`PWD`/`AGY_CLI_DISABLE_AUTO_UPDATE`),
    bound environment variables, and credential removals as the session process.
+   OpenCode uses the same clean environment and engine-owned configuration as
+   its session. Pi passes the same staged `--agent-dir` to both commands.
    Every refusal the driver makes before spawning a harness child on main
    (including `agy`'s workspace-configuration check, `dsh`'s fixed-environment
    binding check, and `claude`/`codex`'s transcript-home resolution) still runs
@@ -102,9 +104,10 @@ The operator settled the rule in two rulings on #1240:
 
 ## Consequences
 
-- Installing a new major version of any built-in model harness fails closed at
-  launch before any session process runs, while `brokkr system probe harness`
-  can still re-measure the new major.
+- With measured versions sealed, the guard refuses another installed major of
+  `claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`, `opencode`, and `pi`
+  before any session process runs. Probe starts bypass the guard so
+  `brokkr system probe harness` can still re-measure the harnesses it supports.
 - A hung or runaway `--version` binary cannot stall a seat launch or leak
   unreaped child processes.
 - Slice 3 of #1240 remains open to decide whether and how same-major unmeasured
