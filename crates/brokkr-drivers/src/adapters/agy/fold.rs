@@ -29,6 +29,7 @@
 
 use std::fmt;
 
+use brokkr_protocol::adapter_data::Observation;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
@@ -161,6 +162,8 @@ pub(super) struct AgyFold<'a> {
     conversation: Conversation,
     /// The model responses folded as turns.
     turns: u64,
+    /// Whether any `seat-turn` row (an answer's or a tool call's) has been emitted.
+    worked: bool,
     /// Sum of `usage` members carried by this invocation's `step_update` rows.
     step_usage: Usage,
     /// Whether any known row arrived.
@@ -186,6 +189,7 @@ impl<'a> AgyFold<'a> {
             served: Served::Awaited,
             conversation: Conversation::None,
             turns: 0,
+            worked: false,
             step_usage: Usage::default(),
             rows: false,
             signed_out: false,
@@ -195,14 +199,16 @@ impl<'a> AgyFold<'a> {
         }
     }
 
-    /// Whether a model response has been folded as a turn of the seat's.
+    /// Whether any `seat-turn` row (an answer's or a tool call's) has been
+    /// emitted for the seat (proposed decision 0155 ruling 2).
     pub(super) fn worked(&self) -> bool {
-        self.turns > 0
+        self.worked
     }
 
-    /// Whether stdout observed a model turn or typed `result` row (including
-    /// refusal/error results), used to absorb prompt `BrokenPipe` uniformly
-    /// with every other stdin-fed model harness (decision 0133 ruling 4).
+    /// Whether stdout observed a `seat-turn` row (an answer or a tool call) or
+    /// a typed `result` row (including refusal/error results), used to absorb
+    /// prompt `BrokenPipe` uniformly with every other stdin-fed model harness
+    /// (decision 0133 ruling 4).
     pub(super) fn observed_outcome(&self) -> bool {
         self.worked() || self.status.is_some()
     }
@@ -381,15 +387,32 @@ impl<'a> AgyFold<'a> {
         match step.step_type {
             StepType::AgentResponse if step.state == StepState::Done => {
                 self.turns += 1;
-                let mut row = Map::new();
-                row.insert("turn".into(), Value::from(self.turns));
-                row.insert("model".into(), Value::String(self.pin.clone()));
-                row.insert("effort".into(), Value::String(EFFORT_NOT_REPORTED.into()));
-                emit(&Emitted::new(DriverStep::SeatTurn, Value::Object(row)));
+                self.emit_seat_turn(self.turns, None, emit);
             }
             StepType::Tool => self.tool_step(step, emit),
             StepType::AgentResponse | StepType::Other => {}
         }
+    }
+
+    /// Build the shared `seat-turn` row skeleton (`turn`, `model`, `effort`),
+    /// attach `observation` when present, record that work began on the seat,
+    /// and emit the row.
+    fn emit_seat_turn(
+        &mut self,
+        turn: u64,
+        observation: Option<Observation>,
+        emit: &mut impl FnMut(&Emitted),
+    ) {
+        self.worked = true;
+        let mut row = Map::new();
+        row.insert("turn".into(), Value::from(turn));
+        row.insert("model".into(), Value::String(self.pin.clone()));
+        row.insert("effort".into(), Value::String(EFFORT_NOT_REPORTED.into()));
+        let row = match observation {
+            Some(observation) => onto_row(observation, Value::Object(row)),
+            None => Value::Object(row),
+        };
+        emit(&Emitted::new(DriverStep::SeatTurn, row));
     }
 
     /// Emit one `seat-turn` row carrying an `Observation` for a native tool
@@ -401,7 +424,7 @@ impl<'a> AgyFold<'a> {
     /// routes every MCP server call through that single built-in with the
     /// server and tool names only in its arguments, which this reader does not
     /// read, and CC1 forbids treating a generic call type as a tool name.
-    fn tool_step(&self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
+    fn tool_step(&mut self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
         let Some(name) = step.tool_name.as_deref().filter(|name| !name.is_empty()) else {
             return;
         };
@@ -417,14 +440,7 @@ impl<'a> AgyFold<'a> {
             return;
         }
         let observation = read_agy(step.conversation_id.as_deref(), step.step_index, name);
-        let mut row = Map::new();
-        row.insert("turn".into(), Value::from(self.turns.max(1)));
-        row.insert("model".into(), Value::String(self.pin.clone()));
-        row.insert("effort".into(), Value::String(EFFORT_NOT_REPORTED.into()));
-        emit(&Emitted::new(
-            DriverStep::SeatTurn,
-            onto_row(observation, Value::Object(row)),
-        ));
+        self.emit_seat_turn(self.turns.max(1), Some(observation), emit);
     }
 
     /// The one result: its usage folded on a cold turn (or this invocation's
