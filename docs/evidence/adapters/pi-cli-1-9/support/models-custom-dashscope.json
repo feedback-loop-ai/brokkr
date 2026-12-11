@@ -1,0 +1,20 @@
+{
+  "providers": {
+    "dashscope": {
+      "name": "DashScope (Alibaba Model Studio, token plan, ap-southeast-1)",
+      "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+      "api": "openai-completions",
+      "apiKey": "$DASHSCOPE_API_KEY",
+      "models": [
+        { "id": "glm-5.4", "name": "GLM-5.4", "reasoning": true,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "max": "max" },
+          "compat": { "thinkingFormat": "qwen", "supportsReasoningEffort": true, "supportsStore": false },
+          "contextWindow": 200000, "maxTokens": 32768,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "qwen4-max", "name": "Qwen4-Max", "reasoning": true,
+          "compat": { "thinkingFormat": "qwen", "supportsStore": false },
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
+      ]
+    }
+  }
+}

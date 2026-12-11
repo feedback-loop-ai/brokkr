@@ -1,0 +1,139 @@
+{
+  "provider": "pi",
+  "trust_tier": "untrusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [
+      "DEEPSEEK_API_KEY",
+      "QWEN_TOKEN_PLAN_TEAM_API_KEY"
+    ],
+    "measured": "docs/evidence/adapters/pi-cli-1-9.md, Auth: \"API keys come from provider env vars (the `--help` list; `DEEPSEEK_API_KEY`; `QWEN_TOKEN_PLAN_*`)\"; Models and providers: \"the operator's DashScope key in `QWEN_TOKEN_PLAN_TEAM_API_KEY` reaches `qwen-token-plan/qwen4-max` on the built-in default host\"."
+  },
+  "binary": "pi",
+  "driver": [
+    "{brokkr}",
+    "driver",
+    "pi",
+    "--"
+  ],
+  "models": {
+    "pi-deepseek-flash": {
+      "id": "deepseek/deepseek-flash",
+      "tier": "provisional"
+    },
+    "pi-deepseek-v4-pro": {
+      "id": "deepseek/deepseek-v4-pro",
+      "tier": "provisional"
+    },
+    "pi-qwen4-max": {
+      "id": "qwen-token-plan/qwen4-max",
+      "tier": "provisional"
+    },
+    "pi-glm54": {
+      "id": "qwen-token-plan/glm-5.4",
+      "tier": "provisional"
+    }
+  },
+  "judges": [],
+  "model_flag": "--model",
+  "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "effort_flag": "--thinking",
+  "tool_permissions": {
+    "flag": "--allow-bash",
+    "separator": ",",
+    "names": {
+      "cargo": "cargo",
+      "codex": "codex",
+      "dsh": "dsh",
+      "gh-pr-view": "gh pr view",
+      "gh-run-view": "gh run view",
+      "git": "git",
+      "ls": "ls",
+      "mkdir": "mkdir",
+      "node": "node",
+      "npm": "npm",
+      "npx": "npx",
+      "rg": "rg",
+      "specify": "specify"
+    }
+  },
+  "mcp": {
+    "carriage": {
+      "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2): \"pi has no per-run MCP config flag\"; the level-1 launch uses `--no-mcp`."
+    },
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {
+          "harness": "pi",
+          "binary": "pi",
+          "version": "1.9.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2), iso-13 and iso-15 to iso-17: \"Cold (iso-13, iso-14, iso-15, iso-16, iso-17) and level-3 (iso-19 to iso-25) shapes started no planted sentinel, cold, replacement, or on a resume.\""
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {
+          "harness": "pi",
+          "binary": "pi",
+          "version": "1.9.0",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2), iso-14: \"Cold (iso-13, iso-14, iso-15, iso-16, iso-17) and level-3 (iso-19 to iso-25) shapes started no planted sentinel, cold, replacement, or on a resume.\""
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+        }
+      }
+    ]
+  },
+  "native_capabilities": {
+    "known": {}
+  },
+  "hands": {
+    "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+  },
+  "resume": {
+    "print-work-site": {
+      "status": "unsupported",
+      "identity": {
+        "unknown": "The level-1 driver has no persistent session."
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "not applicable"
+      ],
+      "hands": "none",
+      "reason": "docs/evidence/adapters/pi-cli-1-9.md, Sessions: \"`--no-session` keeps nothing.\""
+    }
+  }
+}

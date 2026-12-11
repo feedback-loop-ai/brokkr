@@ -1,0 +1,9 @@
+plugin-load plugin-global pid=1006025
+plugin-load plugin-project pid=1006025
+15:07:18 start global pid=1008123 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start envconfig pid=1008124 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start projectdot pid=1008126 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start project pid=1008125 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start homedot pid=1008127 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start envconfigdir pid=1008128 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY
+15:07:18 start managed pid=1008129 ppid=1006025 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --print-logs --log-level DEBUG --format json --title iso -m capture/m Reply with exactly READY

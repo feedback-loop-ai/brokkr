@@ -30,7 +30,7 @@ fn run_driver(argv: &[&str], stdin_bytes: &[u8]) -> Output {
     child.wait_with_output().expect("wait on brokkr")
 }
 
-fn start_message(dir: &Path, label: &str) -> Vec<u8> {
+pub(super) fn start_message(dir: &Path, label: &str) -> Vec<u8> {
     let role = dir.join("role.md");
     std::fs::write(&role, "# role\n").unwrap();
     let msg = json!({

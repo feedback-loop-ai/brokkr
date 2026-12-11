@@ -1,0 +1,26 @@
+timestamp=2026-12-10T12:58:32.726Z level=INFO run=fcbbd1ba message="creating instance" directory=/var/tmp/probe-opencode/work/nokey2
+timestamp=2026-12-10T12:58:32.736Z level=INFO run=fcbbd1ba message=fromDirectory directory=/var/tmp/probe-opencode/work/nokey2
+timestamp=2026-12-10T12:58:32.758Z level=INFO run=fcbbd1ba message=bootstrapping directory=/var/tmp/probe-opencode/work/nokey2
+timestamp=2026-12-10T12:58:32.763Z level=INFO run=fcbbd1ba message=loading path=/var/tmp/probe-opencode/home-nokey/.config/opencode/config.json
+timestamp=2026-12-10T12:58:32.764Z level=INFO run=fcbbd1ba message=loading path=/var/tmp/probe-opencode/home-nokey/.config/opencode/opencode.json
+timestamp=2026-12-10T12:58:32.764Z level=INFO run=fcbbd1ba message=loading path=/var/tmp/probe-opencode/home-nokey/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T12:58:32.849Z level=INFO run=fcbbd1ba message="all LSPs are disabled"
+timestamp=2026-12-10T12:58:32.849Z level=INFO run=fcbbd1ba message="all formatters are disabled"
+timestamp=2026-12-10T12:58:32.849Z level=INFO run=fcbbd1ba message=init
+timestamp=2026-12-10T12:58:33.005Z level=INFO run=fcbbd1ba message=created id=ses_d9ff74b53fferbE64kKDpqUwtS slug=curious-garden version=1.19.6 projectID=global directory=/var/tmp/probe-opencode/work/nokey2 path=var/tmp/probe-opencode/work/nokey2 workspaceID=undefined parentID=undefined title="New session - 2026-12-10T12:58:33.005Z" agent=undefined model=undefined metadata=undefined permission="[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]" cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1796907513005 time.updated=1796907513005
+timestamp=2026-12-10T12:58:33.016Z level=INFO run=fcbbd1ba message="event connected"
+timestamp=2026-12-10T12:58:33.571Z level=INFO run=fcbbd1ba message=loop session.id=ses_d9ff74b53fferbE64kKDpqUwtS step=0
+timestamp=2026-12-10T12:58:33.580Z level=INFO run=fcbbd1ba message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T12:58:33.587Z level=INFO run=fcbbd1ba message=init count=1
+timestamp=2026-12-10T12:58:33.601Z level=INFO run=fcbbd1ba message=stream providerID=opencode modelID=big-pickle session.id=ses_d9ff74b53fferbE64kKDpqUwtS small=true agent=title mode=primary
+timestamp=2026-12-10T12:58:33.607Z level=INFO run=fcbbd1ba message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=big-pickle
+timestamp=2026-12-10T12:58:33.641Z level=INFO run=fcbbd1ba message="watcher backend" directory=/var/tmp/probe-opencode/work/nokey2 platform=linux backend=inotify
+timestamp=2026-12-10T12:58:33.648Z level=INFO run=fcbbd1ba message="project copy refresh started" projectID=global
+timestamp=2026-12-10T12:58:33.649Z level=INFO run=fcbbd1ba message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T12:58:33.685Z level=INFO run=fcbbd1ba message="booting location services" directory=/var/tmp/probe-opencode/work/nokey2 workspaceID=undefined
+timestamp=2026-12-10T12:58:34.071Z level=INFO run=fcbbd1ba message=process session.id=ses_d9ff74b53fferbE64kKDpqUwtS messageID=msg_26008b6e5001q11ok4Cti26SfR
+timestamp=2026-12-10T12:58:34.073Z level=INFO run=fcbbd1ba message=stream providerID=opencode modelID=big-pickle session.id=ses_d9ff74b53fferbE64kKDpqUwtS small=false agent=build mode=primary
+timestamp=2026-12-10T12:58:34.074Z level=INFO run=fcbbd1ba message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=big-pickle
+timestamp=2026-12-10T12:58:37.770Z level=INFO run=fcbbd1ba message=loop session.id=ses_d9ff74b53fferbE64kKDpqUwtS step=1
+timestamp=2026-12-10T12:58:37.771Z level=INFO run=fcbbd1ba message="exiting loop" session.id=ses_d9ff74b53fferbE64kKDpqUwtS
+timestamp=2026-12-10T12:58:37.773Z level=INFO run=fcbbd1ba message="disposing instance" directory=/var/tmp/probe-opencode/work/nokey2
