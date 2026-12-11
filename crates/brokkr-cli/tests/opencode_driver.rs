@@ -395,6 +395,115 @@ fn store_home(cold: &Value) -> &Path {
     Path::new(cold["transcript"]["home"].as_str().unwrap())
 }
 
+fn record_cold_attempt(root: &Path, cold: &Value) -> brokkr_store::Store {
+    use brokkr_core::envelope::EventType;
+
+    let mut store = brokkr_store::Store::open(&root.join("sweep.db")).unwrap();
+    let run = "run-opencode";
+    let effect = "effect";
+    let tree = store_home(cold).parent().unwrap();
+    let attempt = tree.file_name().unwrap().to_str().unwrap();
+    let manifest = json!({"engine": brokkr_runtime::bundle::ENGINE_VERSION});
+    store.create_run(run, "resume", "test", &manifest).unwrap();
+    for (kind, payload, id) in [
+        (
+            EventType::RunStarted,
+            json!({"feature":"resume", "manifest":manifest}),
+            None,
+        ),
+        (EventType::PhaseEntered, json!({"phase":"work"}), None),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id":effect, "seat":"work"}),
+            None,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id":effect, "attempt_id":attempt}),
+            Some(attempt),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id":effect, "attempt_id":attempt, "checkpoint":cold}),
+            Some(attempt),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id":effect, "result":{"result":"complete"}}),
+            Some(attempt),
+        ),
+    ] {
+        store
+            .append_next(run, kind, payload, None, id.map(str::to_owned))
+            .unwrap();
+    }
+    store
+        .record_seat_tree(run, effect, attempt, tree.parent().unwrap())
+        .unwrap();
+    store
+}
+
+fn sweep_opencode_scratch(root: &Path) {
+    let out = crate::built::brokkr(["queue", "sweep", "--db"])
+        .arg(root.join("sweep.db"))
+        .current_dir(root)
+        .env("TMPDIR", root)
+        .env("HOME", root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end() {
+    let name = "opencode_driver::opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let home = store_home(&cold);
+    let mut store = record_cold_attempt(&root, &cold);
+
+    sweep_opencode_scratch(&root);
+    assert_eq!(
+        std::fs::read_to_string(home.join("session-export.json")).unwrap(),
+        std::fs::read_to_string(root.join("cold.json")).unwrap()
+    );
+    assert_eq!(store.tree_sweeps().unwrap().len(), 0);
+
+    std::fs::write(root.join("append"), "").unwrap();
+    let warm = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(warm.outcome, AttemptOutcome::Succeeded { .. }),
+        "{warm:?}"
+    );
+    assert_eq!(launch(&warm)["launch"], "resumed");
+    assert_eq!(launch(&warm)["transcript"], cold["transcript"]);
+
+    store
+        .append_next(
+            "run-opencode",
+            brokkr_core::envelope::EventType::RunCompleted,
+            json!({}),
+            None,
+            None,
+        )
+        .unwrap();
+    sweep_opencode_scratch(&root);
+    assert_eq!(
+        std::fs::metadata(home).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let swept = store.tree_sweeps().unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].path, home.parent().unwrap());
+}
+
 #[test]
 fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     let name =
@@ -591,6 +700,37 @@ fn opencode_declines_a_rejoin_from_another_workdir() {
         elsewhere.display()
     );
     assert!(report.stderr.contains(&words), "{report:?}");
+}
+
+#[test]
+fn opencode_masks_the_declined_workdir_diagnostic() {
+    let name = "opencode_driver::opencode_masks_the_declined_workdir_diagnostic";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let secret = "private-directory-1654";
+    let elsewhere = root.join(secret);
+    std::fs::create_dir(&elsewhere).unwrap();
+    history(&elsewhere);
+    let secrets_file = root.join("test-secrets.env");
+    brokkr_hands::secret::store_set(&secrets_file, "DECLINE_PATH", secret).unwrap();
+
+    let report = resume_attempt_at(&root, &elsewhere, Some(&cold), |input| {
+        input["secrets"] = json!(["DECLINE_PATH"]);
+        input["secrets_file"] = json!(secrets_file);
+    });
+    assert_cold_decline(&elsewhere, &cold, &report, "instance-changed");
+    assert_eq!(
+        report.stderr.lines().find(|line| line.starts_with("opencode rejoin declined: ")),
+        Some(format!(
+            "opencode rejoin declined: kept directory '{}' differs from attempt working directory '{}'",
+            root.display(),
+            root.join("[secret:DECLINE_PATH]").display(),
+        ).as_str()),
+    );
+    assert!(!report.stderr.contains(secret));
 }
 
 #[test]

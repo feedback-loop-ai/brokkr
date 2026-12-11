@@ -18,7 +18,9 @@ the project's existing read boundary and keeps the view crate pure.
    scratch tree for its originating attempt, outside the worktree. Use
    the keyed layout and protected directory walk from decision 0043's
    #1091 addendum. The attempt's existing seat-tree record makes its
-   store eligible for sweep under the same rules as other seat scratch.
+   store eligible for sweep. The journaled transcript home keeps its
+   originating tree through later visits while the run is live. Once the
+   run ends, the usual succeeded-only removal rules apply.
    Without durable scratch, drop the store at launch end. The private
    HOME and XDG directories remain per-launch. Record the provider's id only when every stdout row and
    the final export agree and the export names the session directory

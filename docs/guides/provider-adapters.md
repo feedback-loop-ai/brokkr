@@ -661,8 +661,9 @@ Alibaba token plan, is reported as unavailable. [Controller's record](../evidenc
 
 At level 2, the example adapter keeps its OpenCode SQLite store with
 `OPENCODE_DB` in the attempt's keyed seat scratch tree outside the worktree.
-Sweep applies the normal seat-tree rules to that directory. A driver launched
-without durable scratch removes its store when the launch ends.
+Sweep keeps the tree of a confirmed session while the run is live and applies
+the normal seat-tree rules after the run ends. A driver launched without
+durable scratch removes its store when the launch ends.
 The cold turn gets its id from OpenCode. Every stdout row must carry that
 id, and a post-turn export must confirm it and the working directory.
 The driver does not create sessions with `opencode import`.
