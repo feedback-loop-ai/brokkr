@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::fold::Cursor;
 
-use crate::engine::tests::{engine_in, state, world_over, world_with_house};
+use crate::engine::tests::{engine_in, own_engine, state, world_over, world_with_house};
 use crate::engine::{Engine, EngineError};
 use crate::realms::{World, WorldError};
 
@@ -105,11 +105,49 @@ fn opencode_seat_input_names_the_keyed_durable_scratch_dir() {
 
 #[test]
 fn opencode_dispatch_hands_the_driver_its_recorded_durable_home() {
-    use crate::engine::capability_tests::provision_tests::survey_tests::installed;
-    use crate::engine::effect_replay::tests::{request_work_effect, worktree_engine};
-    use crate::engine::tests::{capturing_driver_command, execute_work, own_engine, single_body};
+    own_engine!();
+    assert_opencode_durable_home("work", "complete", crate::engine::tests::single_body);
+}
+
+#[test]
+fn opencode_panel_member_receives_the_recorded_durable_home() {
+    use crate::bundle::{Aggregate, Invocation, SeatBody};
+    use crate::engine::tests::member;
 
     own_engine!();
+    assert_opencode_durable_home("work:member", "pass", |command| {
+        SeatBody::Invocation(Invocation::Panel {
+            members: vec![member("member", command)],
+            aggregate: Aggregate::UnanimousPass,
+        })
+    });
+}
+
+#[test]
+fn opencode_sequence_step_receives_the_recorded_durable_home() {
+    use crate::bundle::{SeatBody, SeatClass};
+    use crate::engine::tests::step_body;
+
+    own_engine!();
+    assert_opencode_durable_home("work:step", "complete", |command| SeatBody::Sequence {
+        steps: vec![uncompiled_sequence_step! {
+            name: "step".into(),
+            class: SeatClass::Work,
+            results: vec!["complete".into()],
+            body: step_body(command),
+        }],
+    });
+}
+
+fn assert_opencode_durable_home(
+    site: &str,
+    result: &str,
+    body: impl FnOnce(Vec<String>) -> crate::bundle::SeatBody,
+) {
+    use crate::engine::capability_tests::provision_tests::survey_tests::installed;
+    use crate::engine::effect_replay::tests::{request_work_effect, worktree_engine};
+    use crate::engine::tests::{capturing_driver_command, execute_work};
+
     let files = tempfile::tempdir().unwrap();
     let seen = files.path().join("start.json");
     let script = files.path().join("driver.sh");
@@ -117,13 +155,12 @@ fn opencode_dispatch_hands_the_driver_its_recorded_durable_home() {
         "effect",
         "attempt",
         &seen,
-        serde_json::json!({"result":"complete"}),
+        serde_json::json!({"result": result}),
     );
     std::fs::write(&script, format!("#!/bin/sh\n{}\n", driver[2])).unwrap();
     let binary = installed(files.path(), "driver", &script);
     let command = [binary.to_str().unwrap(), "driver", "opencode"];
-    let (_dir, mut engine) =
-        worktree_engine(single_body(command.map(str::to_owned).to_vec()), &["work"]);
+    let (_dir, mut engine) = worktree_engine(body(command.map(str::to_owned).to_vec()), &[site]);
     request_work_effect(&mut engine, "effect");
     let events = engine.store.load(&engine.run_id).unwrap();
     execute_work(&mut engine, &events).unwrap();
@@ -134,6 +171,7 @@ fn opencode_dispatch_hands_the_driver_its_recorded_durable_home() {
         panic!("expected one seat-tree record, got {rows:?}")
     };
     assert_eq!(row.effect_id, "effect");
+    assert_eq!(start["input"]["seat"], site);
     assert_eq!(start["attempt_id"], row.attempt_id);
     assert_eq!(
         start["input"]["durable_scratch_dir"],
