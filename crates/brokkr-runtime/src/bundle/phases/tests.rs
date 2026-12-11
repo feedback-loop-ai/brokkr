@@ -38,6 +38,7 @@ fn seat() -> Seat {
         inputs: Vec::new(),
         secrets: Vec::new(),
         body: SeatBody::Sequence { steps: Vec::new() },
+        gate_read: None,
     }
 }
 

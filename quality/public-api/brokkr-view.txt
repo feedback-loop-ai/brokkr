@@ -31,6 +31,36 @@ pub brokkr_view::capability_calls::CapabilityCall::state: brokkr_view::capabilit
 pub brokkr_view::capability_calls::CapabilityCall::tool: alloc::string::String
 pub const brokkr_view::capability_calls::NO_RETAINED: &str
 pub const brokkr_view::capability_calls::UNRECORDED: &str
+pub mod brokkr_view::gate_reads
+pub enum brokkr_view::gate_reads::GateReadKind
+pub brokkr_view::gate_reads::GateReadKind::Delta
+pub brokkr_view::gate_reads::GateReadKind::Full(brokkr_core::gate_read::record::WholeReadTrigger)
+pub struct brokkr_view::gate_reads::GateReadBucket
+pub brokkr_view::gate_reads::GateReadBucket::cost_text: alloc::string::String
+pub brokkr_view::gate_reads::GateReadBucket::cost_usd: core::option::Option<f64>
+pub brokkr_view::gate_reads::GateReadBucket::count: usize
+pub brokkr_view::gate_reads::GateReadBucket::tokens_text: alloc::string::String
+pub brokkr_view::gate_reads::GateReadBucket::usage: core::option::Option<brokkr_core::seat::TokenUsage>
+pub struct brokkr_view::gate_reads::GateReadCell
+pub brokkr_view::gate_reads::GateReadCell::changed_files_total: core::option::Option<usize>
+pub brokkr_view::gate_reads::GateReadCell::mode: brokkr_core::gate_read::record::GateReadMode
+pub brokkr_view::gate_reads::GateReadCell::since_head: core::option::Option<alloc::string::String>
+pub brokkr_view::gate_reads::GateReadCell::standing_findings_count: core::option::Option<usize>
+pub brokkr_view::gate_reads::GateReadCell::text: alloc::string::String
+pub brokkr_view::gate_reads::GateReadCell::trigger: core::option::Option<brokkr_core::gate_read::record::WholeReadTrigger>
+pub struct brokkr_view::gate_reads::GateReadFact
+pub brokkr_view::gate_reads::GateReadFact::at: i64
+pub brokkr_view::gate_reads::GateReadFact::kind: brokkr_view::gate_reads::GateReadKind
+pub brokkr_view::gate_reads::GateReadFact::usage: core::option::Option<brokkr_core::seat::TokenUsage>
+pub brokkr_view::gate_reads::GateReadFact::usd: core::option::Option<f64>
+pub struct brokkr_view::gate_reads::GateReadSummary
+pub brokkr_view::gate_reads::GateReadSummary::delta: brokkr_view::gate_reads::GateReadBucket
+pub brokkr_view::gate_reads::GateReadSummary::full: brokkr_view::gate_reads::GateReadBucket
+pub brokkr_view::gate_reads::GateReadSummary::text: alloc::string::String
+pub brokkr_view::gate_reads::GateReadSummary::triggers: alloc::collections::btree::map::BTreeMap<brokkr_core::gate_read::record::WholeReadTrigger, usize>
+pub fn brokkr_view::gate_reads::facts_of(&[brokkr_core::envelope::EventEnvelope], core::option::Option<brokkr_view::Window>) -> alloc::vec::Vec<brokkr_view::gate_reads::GateReadFact>
+pub fn brokkr_view::gate_reads::summarize(impl core::iter::traits::collect::IntoIterator<Item = brokkr_view::gate_reads::GateReadFact>) -> core::option::Option<brokkr_view::gate_reads::GateReadSummary>
+pub fn brokkr_view::gate_reads::summarize_run(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<brokkr_view::gate_reads::GateReadSummary>
 pub mod brokkr_view::js
 pub fn brokkr_view::js::len(&str) -> usize
 pub fn brokkr_view::js::round_half_up(f64) -> i64
@@ -199,6 +229,9 @@ pub brokkr_view::EntryView::Entered::text: alloc::string::String
 pub brokkr_view::EntryView::Unreadable
 pub brokkr_view::EntryView::Unreadable::error: alloc::string::String
 pub brokkr_view::EntryView::Unreadable::text: alloc::string::String
+pub enum brokkr_view::GateReadKind
+pub brokkr_view::GateReadKind::Delta
+pub brokkr_view::GateReadKind::Full(brokkr_core::gate_read::record::WholeReadTrigger)
 pub enum brokkr_view::GraphError
 pub brokkr_view::GraphError::Clock(alloc::string::String)
 pub brokkr_view::GraphError::UnknownRecipe
@@ -358,6 +391,7 @@ pub brokkr_view::Activity::text: alloc::string::String
 pub brokkr_view::Activity::tool: core::option::Option<alloc::string::String>
 pub struct brokkr_view::Analytics
 pub brokkr_view::Analytics::from: alloc::string::String
+pub brokkr_view::Analytics::gate_reads: core::option::Option<brokkr_view::gate_reads::GateReadSummary>
 pub brokkr_view::Analytics::headline: brokkr_view::analytics::Headline
 pub brokkr_view::Analytics::models: alloc::vec::Vec<brokkr_view::analytics::ModelShare>
 pub brokkr_view::Analytics::models_more: usize
@@ -488,6 +522,7 @@ impl brokkr_view::FactUnion
 pub fn brokkr_view::FactUnion::new(alloc::vec::Vec<alloc::boxed::Box<dyn brokkr_view::FactSource>>) -> brokkr_view::FactUnion
 impl brokkr_view::FactSource for brokkr_view::FactUnion
 pub fn brokkr_view::FactUnion::durations(&self, &mut dyn core::ops::function::FnMut(&str, i64))
+pub fn brokkr_view::FactUnion::gate_reads(&self, &mut dyn core::ops::function::FnMut(brokkr_view::gate_reads::GateReadFact))
 pub fn brokkr_view::FactUnion::parks(&self, &mut dyn core::ops::function::FnMut(brokkr_view::ParkFact))
 pub fn brokkr_view::FactUnion::quarantined(&self) -> alloc::vec::Vec<brokkr_view::QuarantinedHearth>
 pub fn brokkr_view::FactUnion::runs(&self, &mut dyn core::ops::function::FnMut(brokkr_view::RunFacts))
@@ -510,6 +545,29 @@ pub brokkr_view::GateFinding::security: bool
 pub brokkr_view::GateFinding::severity: &'static str
 pub brokkr_view::GateFinding::site: alloc::string::String
 pub brokkr_view::GateFinding::summary: alloc::string::String
+pub struct brokkr_view::GateReadBucket
+pub brokkr_view::GateReadBucket::cost_text: alloc::string::String
+pub brokkr_view::GateReadBucket::cost_usd: core::option::Option<f64>
+pub brokkr_view::GateReadBucket::count: usize
+pub brokkr_view::GateReadBucket::tokens_text: alloc::string::String
+pub brokkr_view::GateReadBucket::usage: core::option::Option<brokkr_core::seat::TokenUsage>
+pub struct brokkr_view::GateReadCell
+pub brokkr_view::GateReadCell::changed_files_total: core::option::Option<usize>
+pub brokkr_view::GateReadCell::mode: brokkr_core::gate_read::record::GateReadMode
+pub brokkr_view::GateReadCell::since_head: core::option::Option<alloc::string::String>
+pub brokkr_view::GateReadCell::standing_findings_count: core::option::Option<usize>
+pub brokkr_view::GateReadCell::text: alloc::string::String
+pub brokkr_view::GateReadCell::trigger: core::option::Option<brokkr_core::gate_read::record::WholeReadTrigger>
+pub struct brokkr_view::GateReadFact
+pub brokkr_view::GateReadFact::at: i64
+pub brokkr_view::GateReadFact::kind: brokkr_view::gate_reads::GateReadKind
+pub brokkr_view::GateReadFact::usage: core::option::Option<brokkr_core::seat::TokenUsage>
+pub brokkr_view::GateReadFact::usd: core::option::Option<f64>
+pub struct brokkr_view::GateReadSummary
+pub brokkr_view::GateReadSummary::delta: brokkr_view::gate_reads::GateReadBucket
+pub brokkr_view::GateReadSummary::full: brokkr_view::gate_reads::GateReadBucket
+pub brokkr_view::GateReadSummary::text: alloc::string::String
+pub brokkr_view::GateReadSummary::triggers: alloc::collections::btree::map::BTreeMap<brokkr_core::gate_read::record::WholeReadTrigger, usize>
 pub struct brokkr_view::GateRecord
 pub brokkr_view::GateRecord::covered: core::option::Option<alloc::string::String>
 pub brokkr_view::GateRecord::findings: alloc::vec::Vec<brokkr_view::GateFinding>
@@ -631,6 +689,7 @@ pub brokkr_view::Participant::cost_aggregated: bool
 pub brokkr_view::Participant::cost_cell: brokkr_view::Cell
 pub brokkr_view::Participant::effort: brokkr_view::Cell
 pub brokkr_view::Participant::effort_pin: brokkr_view::Cell
+pub brokkr_view::Participant::gate_read: core::option::Option<brokkr_view::gate_reads::GateReadCell>
 pub brokkr_view::Participant::key: alloc::string::String
 pub brokkr_view::Participant::label: alloc::string::String
 pub brokkr_view::Participant::last_attempt_cost: core::option::Option<f64>
@@ -807,6 +866,7 @@ pub brokkr_view::RunView::crew: core::option::Option<brokkr_view::CrewView>
 pub brokkr_view::RunView::dashboard: brokkr_view::Dashboard
 pub brokkr_view::RunView::entry: core::option::Option<brokkr_view::EntryView>
 pub brokkr_view::RunView::event_count: usize
+pub brokkr_view::RunView::gate_reads: core::option::Option<brokkr_view::gate_reads::GateReadSummary>
 pub brokkr_view::RunView::journal: alloc::vec::Vec<brokkr_view::JournalRow>
 pub brokkr_view::RunView::live: alloc::vec::Vec<brokkr_view::LiveLine>
 pub brokkr_view::RunView::notices: alloc::vec::Vec<brokkr_view::RunNotice>
@@ -954,6 +1014,7 @@ pub brokkr_view::What::text: alloc::string::String
 pub struct brokkr_view::WholeRead
 impl brokkr_view::FactSource for brokkr_view::WholeRead
 pub fn brokkr_view::WholeRead::durations(&self, &mut dyn core::ops::function::FnMut(&str, i64))
+pub fn brokkr_view::WholeRead::gate_reads(&self, &mut dyn core::ops::function::FnMut(brokkr_view::gate_reads::GateReadFact))
 pub fn brokkr_view::WholeRead::parks(&self, &mut dyn core::ops::function::FnMut(brokkr_view::ParkFact))
 pub fn brokkr_view::WholeRead::quarantined(&self) -> alloc::vec::Vec<brokkr_view::QuarantinedHearth>
 pub fn brokkr_view::WholeRead::runs(&self, &mut dyn core::ops::function::FnMut(brokkr_view::RunFacts))
@@ -974,6 +1035,7 @@ pub const brokkr_view::VERDICT_COLUMNS: usize
 pub const brokkr_view::VIEW_VERSION: u32
 pub trait brokkr_view::FactSource
 pub fn brokkr_view::FactSource::durations(&self, &mut dyn core::ops::function::FnMut(&str, i64))
+pub fn brokkr_view::FactSource::gate_reads(&self, &mut dyn core::ops::function::FnMut(brokkr_view::gate_reads::GateReadFact))
 pub fn brokkr_view::FactSource::parks(&self, &mut dyn core::ops::function::FnMut(brokkr_view::ParkFact))
 pub fn brokkr_view::FactSource::quarantined(&self) -> alloc::vec::Vec<brokkr_view::QuarantinedHearth>
 pub fn brokkr_view::FactSource::runs(&self, &mut dyn core::ops::function::FnMut(brokkr_view::RunFacts))
@@ -983,6 +1045,7 @@ pub fn brokkr_view::FactSource::sites_in(&self, brokkr_view::SiteOrder, &mut dyn
 pub fn brokkr_view::FactSource::spends(&self, &mut dyn core::ops::function::FnMut(brokkr_view::SpendFact))
 impl brokkr_view::FactSource for brokkr_view::FactUnion
 pub fn brokkr_view::FactUnion::durations(&self, &mut dyn core::ops::function::FnMut(&str, i64))
+pub fn brokkr_view::FactUnion::gate_reads(&self, &mut dyn core::ops::function::FnMut(brokkr_view::gate_reads::GateReadFact))
 pub fn brokkr_view::FactUnion::parks(&self, &mut dyn core::ops::function::FnMut(brokkr_view::ParkFact))
 pub fn brokkr_view::FactUnion::quarantined(&self) -> alloc::vec::Vec<brokkr_view::QuarantinedHearth>
 pub fn brokkr_view::FactUnion::runs(&self, &mut dyn core::ops::function::FnMut(brokkr_view::RunFacts))
@@ -992,6 +1055,7 @@ pub fn brokkr_view::FactUnion::sites_in(&self, brokkr_view::SiteOrder, &mut dyn 
 pub fn brokkr_view::FactUnion::spends(&self, &mut dyn core::ops::function::FnMut(brokkr_view::SpendFact))
 impl brokkr_view::FactSource for brokkr_view::WholeRead
 pub fn brokkr_view::WholeRead::durations(&self, &mut dyn core::ops::function::FnMut(&str, i64))
+pub fn brokkr_view::WholeRead::gate_reads(&self, &mut dyn core::ops::function::FnMut(brokkr_view::gate_reads::GateReadFact))
 pub fn brokkr_view::WholeRead::parks(&self, &mut dyn core::ops::function::FnMut(brokkr_view::ParkFact))
 pub fn brokkr_view::WholeRead::quarantined(&self) -> alloc::vec::Vec<brokkr_view::QuarantinedHearth>
 pub fn brokkr_view::WholeRead::runs(&self, &mut dyn core::ops::function::FnMut(brokkr_view::RunFacts))

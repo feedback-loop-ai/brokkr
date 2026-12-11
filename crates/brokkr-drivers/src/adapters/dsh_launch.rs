@@ -706,7 +706,7 @@ mod tests {
             .unwrap();
             assert_eq!(git(&scope.common_dir, &rev), to);
             let expected = if changed {
-                format!("brokkr dsh: promoted the seat's commits to {branch} ({from} -> {to})")
+                format!("brokkr seat: promoted the seat's commits to {branch} ({from} -> {to})")
             } else {
                 String::new()
             };

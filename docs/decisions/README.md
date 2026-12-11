@@ -251,6 +251,10 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0151](0151-pi-is-a-provisional-level-one-harness.md) | pi is a provisional level-one harness | Adds an unboxed example adapter and driver for #1649 with a Bash prefix gate, exact served model and effort checks, and token accounting. | proposed | built |
 | [0152](0152-pi-keeps-and-confirms-sessions.md) | pi keeps and confirms sessions | Adds retained pi transcripts and provider-confirmed exact-path rejoin for pi 1.9.0 unboxed work seats. | proposed | built |
 | [0153](0153-pi-boxes-its-hands.md) | pi boxes its hands | Admits pi in listed boxed offices and requires exactly the engine workspace tool before a boxed turn can answer. | proposed | built |
+| [0150](0150-opencode-provisional-driver.md) | A provisional opencode driver | Level 1 with engine-owned configuration and a pinned catalog, export confirmation, and no retained session. | accepted | built |
+| [0151](0151-pi-is-a-provisional-level-one-harness.md) | pi is a provisional level-one harness | Adds an unboxed example adapter and driver for #1649 with a Bash prefix gate, exact served model and effort checks, and token accounting. | accepted | built |
+| [0153](0153-boxed-private-git-promotion-and-recovery.md) | Boxed private Git promotion and recovery | Implements 0138 ruling 7 with containing-checkout validation, exclusive branch and index checks at promotion, recovery after rollback or unproven settlement, and read copies of the default branch in the private store. | proposed | built |
+| [0154](0154-opt-in-delta-reads-for-gate-return-visits.md) | Opt-in delta reads for gate return visits (Slice 1) | For #1088 Slice 1, amending decision 0109: adds opt-in `gate_read` seat policy (`mode: "delta"`, `delta_files_gt`, `delta_touches` with compile-time glob validation) on non-security all-gate seats (refusing work seats and security-class seats at compile time with typed `CompileError::GateRead`), pure `brokkr-core::gate_read` planning over closed fail-closed triggers (`first_visit`, `missing_prior_head`, `unreadable_git`, `ancestor_lost`, `worktree_dirty` across prior and current visits, `delta_touches`, `delta_files_gt`, `delta_incomplete`, `delta_bytes_gt`), optional `gate-read/v1` journal provenance on `effect/requested`, hardened exact `since_head..HEAD` Git diff observation (no mutable-ref base filtering; `assume-unchanged`/`skip-worktree` cleanliness and submodule gitlink visibility), complete non-truncated `<= 256 KiB` symlink-refusing patch summaries, dispatch/resume/armed-span freshness enforcement (including post-snapshot re-arm and sequence gate steps), stage-scoped chain isolation (#1585), escaped `## Gate read` prompt rendering, and separated `full` vs `delta` analytics in `brokkr runs inspect` and `brokkr stats analytics`. | proposed | built |
 
 ## Numbers without a decision
 
@@ -258,7 +262,8 @@ cell; the row keeps the decision's own status and `Built` state.
 |---|---|
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
-| 0149 | Claimed by the open PR #1656 for "Opt-in delta reads for gate return visits", which has not landed on this branch. The opencode and pi decisions were numbered 0150 and 0151 after it; this row goes when #1656 lands. |
+| 0149 | Claimed by the open PR #1662 for "Seat launches refuse an installed harness of another major version", which has not landed on this branch. #1656's decision moves to 0154; this row goes when #1662 lands. |
+| 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 
 ## How a decision is made
 

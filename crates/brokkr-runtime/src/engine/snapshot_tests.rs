@@ -28,7 +28,7 @@ fn workspace_root() -> PathBuf {
 fn new_committed_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let dir = tempfile::tempdir().unwrap();
     let bundle_dir = dir.path().join("bundle");
-    let repo = dir.path().join("repo");
+    let repo = dir.path().canonicalize().unwrap().join("repo");
     std::fs::create_dir_all(&bundle_dir).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     let base_head = git_commit(&repo, "base");
@@ -43,9 +43,33 @@ fn drive_bundle(
     snapshot: Option<Value>,
 ) -> Engine {
     let bundle = compile_verify_bundle(bundle_dir, verify_body, snapshot);
-    let mut engine = start_engine(bundle, &dir.join("forge.db"), repo);
+    drive_started(start_engine(bundle, &dir.join("forge.db"), repo))
+}
+
+fn drive_started(mut engine: Engine) -> Engine {
     engine.drive().unwrap();
     engine
+}
+
+fn complete_events(engine: &Engine) -> Vec<brokkr_core::envelope::EventEnvelope> {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(
+        fold(&events).unwrap().run.status(),
+        Status::Completed,
+        "events: {events:#?}"
+    );
+    events
+}
+
+fn assert_verify_ships_candidate(engine: &Engine, head: &str, tree: &str) {
+    let verify_decision = decision_for(engine, "verify");
+    assert_eq!(verify_decision["next"], "review");
+    assert_eq!(
+        verify_decision["inputs"]["verified_candidate"],
+        json!({"head": head, "tree": tree})
+    );
+    let ship_decision = decision_for(engine, "ship");
+    assert_eq!(ship_decision["inputs"]["dirty_worktrees"], json!(false));
 }
 
 fn decision_for(engine: &Engine, from_phase: &str) -> Value {
@@ -213,7 +237,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
         &verify_body,
         Some(json!({"ignore": ["custom-scratch/"]})),
     );
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     let GitCandidate::Present {
         head: new_head,
         tree: new_tree,
@@ -223,14 +247,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
     };
     assert_ne!(new_head, base_head);
 
-    let verify_decision = decision_for(&engine, "verify");
-    assert_eq!(verify_decision["next"], "review");
-    assert_eq!(
-        verify_decision["inputs"]["verified_candidate"],
-        json!({"head": new_head, "tree": new_tree})
-    );
-    let ship_decision = decision_for(&engine, "ship");
-    assert_eq!(ship_decision["inputs"]["dirty_worktrees"], json!(false));
+    assert_verify_ships_candidate(&engine, &new_head, &new_tree);
 
     let author = git_ok(&repo, &["log", "-1", "--format=%an|%ae"]);
     assert_eq!(
@@ -269,7 +286,7 @@ fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
     };
 
     let engine = drive_bundle(dir.path(), &bundle_dir, &repo, "", Some(json!(true)));
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
     assert_eq!(git_ok(&repo, &["rev-list", "--count", "HEAD"]), "1");
     let verify_decision = decision_for(&engine, "verify");
@@ -297,11 +314,9 @@ printf '%s\n' "$TMPDIR" > '{log}'
         log = tmp_log.display()
     );
     // Even WITHOUT snapshot enabled, verify's isolated TMPDIR keeps transient files out of the tree.
-    let bundle = compile_verify_bundle(&bundle_dir, &verify_body, None);
-    let mut engine = start_engine(bundle, &dir.path().join("clean.db"), &repo);
-    engine.drive().unwrap();
+    let engine = drive_bundle(dir.path(), &bundle_dir, &repo, &verify_body, None);
 
-    assert_eq!(folded_state(&engine).run.status(), Status::Completed);
+    complete_events(&engine);
     assert_eq!(git_head(&repo).as_deref(), Some(base_head.as_str()));
     assert!(git_ok(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
     let recorded_tmp = PathBuf::from(std::fs::read_to_string(&tmp_log).unwrap().trim());
@@ -504,4 +519,283 @@ fn snapshot_preflight_refuses_filter_and_merge_before_arming_span_and_lock_in_st
         .as_str()
         .unwrap_or_default()
         .contains("index lock already held"));
+}
+
+#[derive(Clone, Copy)]
+enum VerifyArm {
+    Effect,
+    PostSnapshot,
+    SecondStep,
+}
+
+fn arm_test_sequence(marker: &Path) -> crate::bundle::SeatBody {
+    use crate::bundle::{SeatBody, SeatClass};
+    use crate::engine::carry::fixture_tests::single_step;
+
+    let mut first = single_step(
+        "first",
+        brokkr_protocol::AttemptOutcome::Succeeded {
+            result: json!({"result": "pass"}),
+        },
+    );
+    first.class = SeatClass::Gate;
+    first.results = vec!["pass".into(), "fail".into()];
+    let mut second = first.clone();
+    second.name = "second".into();
+    let crate::bundle::StepBody::Invocation(crate::bundle::Invocation::Single { command, .. }) =
+        &mut second.body
+    else {
+        unreachable!("fixture builds a single step");
+    };
+    *command = vec![
+        "sh".into(),
+        "-c".into(),
+        driver_script(&format!("touch '{}'", marker.display()), "pass"),
+    ];
+    SeatBody::Sequence {
+        steps: vec![first, second],
+    }
+}
+
+fn seed_verify_delta(
+    engine: &mut Engine,
+    base: &str,
+    changed: &str,
+) -> crate::engine::gate_read::GateReadRequest {
+    use brokkr_core::canonical::sha256_hex;
+    use brokkr_core::gate_read::GateReadPlan;
+
+    use crate::engine::gate_read::GateReadRequest;
+
+    engine.drive_once().unwrap();
+    let state = folded_state(engine);
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let plan = GateReadPlan::Delta {
+        since_head: base.to_string(),
+        current_head: changed.to_string(),
+        changed_files: vec!["changed.txt".into()],
+        changed_files_total: 1,
+        standing_findings: Vec::new(),
+    };
+    let request = GateReadRequest::new(plan, &events, "verify-effect", state.seq + 1);
+    let input = engine
+        .seat_input_with_gate_read(&state, "verify", "verify-effect", Some(&request))
+        .unwrap();
+    engine
+        .store
+        .append_next(
+            &engine.run_id,
+            EventType::EffectRequested,
+            json!({
+                "effect_id": "verify-effect",
+                "phase": "verify",
+                "seat": "verify",
+                "idempotency_key": "verify-key",
+                "input_digest": sha256_hex(&input),
+                "gate_read": request.plan.to_record(),
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    request
+}
+
+/// Seed a durable request, then edit at an actual span's HEAD read. The live
+/// dispatch check sees a clean tree and the edit leaves the planned HEAD alone.
+fn dirty_at_verify_arm(arm: VerifyArm) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::engine::heads::HeadReads;
+
+    let (dir, bundle_dir, repo, base) = new_committed_fixture();
+    let changed = git_commit(&repo, "changed");
+    let driver_marker = dir.path().join("driver-ran");
+    let body = format!("touch '{}'", driver_marker.display());
+    let mut bundle = compile_verify_bundle(
+        &bundle_dir,
+        &body,
+        matches!(arm, VerifyArm::PostSnapshot).then_some(json!(true)),
+    );
+    let arm_read = match arm {
+        VerifyArm::Effect => 2,
+        VerifyArm::PostSnapshot => 3,
+        VerifyArm::SecondStep => {
+            bundle.seats.get_mut("verify").unwrap().body = arm_test_sequence(&driver_marker);
+            4
+        }
+    };
+    let mut engine = start_engine(bundle, &dir.path().join("armed-gate.db"), &repo);
+    let request = seed_verify_delta(&mut engine, &base, &changed);
+
+    let reads = AtomicUsize::new(0);
+    engine.heads = HeadReads::Scripted(Box::new(move |repo| {
+        if reads.fetch_add(1, Ordering::SeqCst) + 1 == arm_read {
+            std::fs::write(repo.join("changed.txt"), "edited during arm").unwrap();
+        }
+        git_head(repo)
+    }));
+    assert_eq!(
+        engine.drive().unwrap().state.run.status(),
+        Status::AwaitingOperator
+    );
+    assert!(!driver_marker.exists());
+    assert_eq!(git_head(&repo), Some(changed.clone()));
+    let patch = request.patch_path(&engine.run_local(), "verify-effect");
+    assert_eq!(patch.exists(), !matches!(arm, VerifyArm::Effect));
+    let refusal = engine
+        .store
+        .load(&engine.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .unwrap();
+    assert_eq!(
+        refusal.payload["reason"],
+        format!("delta gate_read planned for clean HEAD {changed}, but worktree is now dirty or unreadable; refusing stale delta dispatch (decision 0109)")
+    );
+}
+
+#[test]
+fn gate_read_effect_patch_preparation_refuses_worktree_dirtied_while_arming() {
+    dirty_at_verify_arm(VerifyArm::Effect);
+}
+
+#[test]
+fn gate_read_post_snapshot_rearm_refuses_worktree_dirtied_while_rearming() {
+    dirty_at_verify_arm(VerifyArm::PostSnapshot);
+}
+
+#[test]
+fn gate_read_sequence_refuses_the_next_step_when_the_tree_becomes_dirty() {
+    dirty_at_verify_arm(VerifyArm::SecondStep);
+}
+
+#[test]
+fn gate_read_full_fallback_also_preflights_the_armed_tree_diff() {
+    let (dir, bundle_dir, repo, _) = new_committed_fixture();
+    std::fs::write(repo.join(".gitattributes"), "base.txt filter=record\n").unwrap();
+    git_ok(&repo, &["add", ".gitattributes"]);
+    git_ok(&repo, &["commit", "-qm", "declare clean filter"]);
+    let marker = dir.path().join("filter-ran");
+    let filter = format!(
+        "sh -c 'cat >/dev/null; touch \"{}\"; echo base'",
+        marker.display()
+    );
+    git_ok(&repo, &["config", "filter.record.clean", &filter]);
+    std::fs::write(repo.join("base.txt"), "EDIT").unwrap();
+
+    let mut bundle = compile_verify_bundle(&bundle_dir, "", None);
+    bundle.seats.get_mut("verify").unwrap().gate_read =
+        Some(serde_json::from_value(json!({"mode": "delta"})).unwrap());
+    let mut engine = start_engine(bundle, &dir.path().join("full-filter.db"), &repo);
+    assert_eq!(
+        engine.drive().unwrap().state.run.status(),
+        Status::AwaitingOperator
+    );
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let request = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectRequested)
+        .unwrap();
+    assert_eq!(request.payload["gate_read"]["mode"], "full");
+    assert_eq!(request.payload["gate_read"]["worktree_dirty"], true);
+    assert!(!marker.exists(), "an opted-in span ran the clean filter");
+}
+
+#[test]
+fn gate_read_container_guard_observes_the_tree_after_patch_publication() {
+    let (dir, bundle_dir, repo, base) = new_committed_fixture();
+    let changed = git_commit(&repo, "changed");
+    let bundle = compile_verify_bundle(&bundle_dir, "", None);
+    let mut engine = start_engine(bundle, &dir.path().join("container-gate.db"), &repo);
+    engine.boundary = brokkr_core::realms::Boundary::Container;
+    let request = seed_verify_delta(&mut engine, &base, &changed);
+
+    engine.drive().unwrap();
+    let patch = request.patch_path(&engine.run_local(), "verify-effect");
+    assert!(std::fs::read_to_string(patch).unwrap().contains("+changed"));
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let terminal = events
+        .iter()
+        .find(|event| {
+            event.payload["effect_id"] == "verify-effect"
+                && matches!(
+                    event.event_type,
+                    EventType::EffectSucceeded
+                        | EventType::EffectFailed
+                        | EventType::EffectIndeterminate
+                )
+        })
+        .unwrap();
+    assert_eq!(
+        terminal.event_type,
+        EventType::EffectSucceeded,
+        "{terminal:?}"
+    );
+    assert_eq!(terminal.payload["result"]["result"], "pass");
+}
+
+/// Finding 10 (MEDIUM): A linked-worktree boxed `verify` seat with
+/// `snapshot: true` on a dirty tree runs `snapshot::run`, resyncs its staged
+/// private Git store to post-snapshot HEAD `S`, and completes cleanly through
+/// `ship` without spuriously failing `StoreError::Moved`.
+#[test]
+fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_completes() {
+    let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
+    // Canonical, so the secrets store's configured path leads to itself
+    // where the temporary directory is reached through a link (macOS `/var`).
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let wt = root.join("linked-wt");
+    git_ok(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "verify-snap-branch",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("deliverable.txt"), "dirty deliverable\n").unwrap();
+
+    let mut compiled = compile_verify_bundle(&bundle_dir, "true", Some(json!(true)));
+    compiled.boundary = brokkr_core::realms::Boundary::Namespace;
+    for seat in ["verify", "review", "ship"] {
+        compiled.sites.entry(seat.into()).or_default().hands =
+            crate::bundle::HandsState::Hands(brokkr_hands::hands::HandsSpec::default());
+    }
+    let mut engine = start_engine(compiled, &root.join("linked-snap.db"), &wt);
+    let secrets = root.join("linked-snap-secrets.env");
+    std::fs::write(&secrets, "").unwrap();
+    engine.pin_kept_store(secrets.clone(), secrets, false);
+    let engine = drive_started(engine);
+
+    let events = complete_events(&engine);
+    let GitCandidate::Present {
+        head: new_head,
+        tree: new_tree,
+    } = git_candidate(&wt)
+    else {
+        panic!("expected linked snapshot candidate commit");
+    };
+    assert_ne!(new_head, base_head);
+    let verify_succeeded = events
+        .iter()
+        .find(|e| {
+            e.event_type == EventType::EffectSucceeded
+                && e.payload["result"]["result"] == json!("pass")
+        })
+        .expect("verify must emit EffectSucceeded");
+    assert_eq!(
+        verify_succeeded.payload["result"]["covered"]["head"],
+        json!(new_head),
+        "verify gate span must observe post-snapshot HEAD from the resynced private store, not stale pre-snapshot HEAD"
+    );
+    assert_verify_ships_candidate(&engine, &new_head, &new_tree);
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "refs/heads/verify-snap-branch"]),
+        new_head
+    );
 }

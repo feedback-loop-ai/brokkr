@@ -39,6 +39,7 @@ mod dispatch_seam;
 mod effect_replay_safety;
 mod fenced_commands;
 mod frozen_contracts;
+mod gate_read_delta;
 mod gpt_flash_shape;
 mod inline_resume;
 mod journal_ports_parity;

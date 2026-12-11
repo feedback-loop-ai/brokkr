@@ -41,3 +41,4 @@ libc = "0.2.189"
 # The fixtures the drivers' suites read from the crate below (decision 0132
 # ruling 7, slice 2B).
 brokkr-protocol = { workspace = true, features = ["test-support"] }
+brokkr-hands = { workspace = true, features = ["test-support"] }
