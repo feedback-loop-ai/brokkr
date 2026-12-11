@@ -359,7 +359,7 @@ fn plant_crashed_probe(engine: &mut Engine, home: &Path) {
         .admit_for_probe(
             &events,
             ["a2", "work:chore"],
-            selected,
+            (selected, false),
             &crate::engine::Selection::new(),
             (std::time::Instant::now(), std::time::Duration::from_secs(5)),
             &observed,

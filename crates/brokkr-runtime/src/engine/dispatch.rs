@@ -38,6 +38,17 @@ pub(super) mod deadline;
 mod kill;
 pub(super) use kill::{ProbeDeadline, SpawnDeadline, Unspawned};
 
+/// Why a verify snapshot could not ready its attempt before the driver
+/// started: the snapshot itself, or the private store's resync to it. Both
+/// fail the attempt the same way, with the cause's own words.
+#[derive(Debug, thiserror::Error)]
+enum SnapshotSetup {
+    #[error(transparent)]
+    Snapshot(#[from] crate::snapshot::SnapshotError),
+    #[error(transparent)]
+    Resync(#[from] brokkr_hands::hands::StoreError),
+}
+
 /// One attempt of a requested effect, as [`Engine::execute`] names it
 /// before anything spawns: the effect, the attempt, the seat and the case
 /// its selector chose, the site label it is composed and marked under,
@@ -208,7 +219,13 @@ impl Engine {
         // admission and provisioning decide on one observation of the host
         // and spend one startup deadline from here.
         let observed = observed();
-        if !self.admit(ids, body, &selection, (began, deadline.bound()), &observed)? {
+        if !self.admit(
+            ids,
+            (body, at.gate),
+            &selection,
+            (began, deadline.bound()),
+            &observed,
+        )? {
             return Ok(());
         }
         let timed = (began, deadline);
@@ -254,18 +271,12 @@ impl Engine {
         provision: Box<Provision<'_>>,
     ) -> Result<(), EngineError> {
         if let Some(cfg) = snapshot_cfg {
-            match crate::snapshot::run(&self.repo, cfg) {
-                Ok(_) => {
-                    self.arm_observation(&at.body, gate_effect, protected, container_ro);
-                    if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
-                        return self.abort_gate_read_ids(
-                            at.effect_id,
-                            at.attempt_id,
-                            &refusal.to_string(),
-                        );
-                    }
-                }
-                Err(err) => return self.record_snapshot_failure(at, &err),
+            if let Err(err) = self.snapshot_and_resync(cfg) {
+                return self.record_attempt_setup_failure(at, &err.to_string());
+            }
+            self.arm_observation(&at.body, gate_effect, protected, container_ro);
+            if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
+                return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
             }
         }
         self.provisioned_body(at, input, timed, observed, selection, provision)
@@ -276,9 +287,48 @@ impl Engine {
         at: &Dispatch<'_>,
         err: &crate::snapshot::SnapshotError,
     ) -> Result<(), EngineError> {
+        self.record_attempt_setup_failure(at, &err.to_string())
+    }
+
+    /// Commit the verify snapshot, then bring a staged private store up to
+    /// the commit it made, inside the same directory identities admission
+    /// sealed (decision 0139).
+    fn snapshot_and_resync(
+        &mut self,
+        cfg: &crate::snapshot::SnapshotConfig,
+    ) -> Result<(), SnapshotSetup> {
+        crate::snapshot::run(&self.repo, cfg)?;
+        let Some((scope, store)) = self.private_git.as_mut() else {
+            return Ok(());
+        };
+        Ok(store.resync_from_host(scope)?)
+    }
+
+    pub(super) fn check_single_gate_private_head(
+        &mut self,
+        at: &Dispatch<'_>,
+        run: &super::DriverRun,
+    ) -> Result<bool, EngineError> {
+        let super::DriverRun::Ran(report) = run else {
+            return Ok(false);
+        };
+        if !self.judges_private_head(super::private_git::settled(&report.cleanup)) {
+            return Ok(false);
+        }
+        self.usage.seat(at.attempt_id, run);
+        self.stderr.active = Some(report.stderr.clone());
+        let defect = self.private_head_defect(at.effect_id, at.attempt_id)?;
+        self.stderr.active = None;
+        Ok(defect)
+    }
+
+    fn record_attempt_setup_failure(
+        &mut self,
+        at: &Dispatch<'_>,
+        error: &str,
+    ) -> Result<(), EngineError> {
         self.spans.abandon();
-        let error = err.to_string();
-        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, &error);
+        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, error);
         let attempt = Some(at.attempt_id.to_string());
         self.append(EventType::EffectFailed, payload, attempt)
             .map(drop)
@@ -743,20 +793,36 @@ impl Engine {
                     plan,
                 )?;
                 deadline.name(&mut run);
-                let boundary = self.site_boundary(at.site_name);
-                self.conclude_single_at(
-                    super::effect_replay::SingleTarget {
-                        events: at.events,
-                        site_label: at.site_name,
-                        effect_id: at.effect_id,
-                        attempt_id: at.attempt_id,
-                        boundary,
-                    },
-                    run,
-                    selection,
-                )
+                self.conclude_single_run(at, run, selection)
             }
         }
+    }
+
+    /// Conclude a single seat's finished run: a gate whose private `HEAD`
+    /// moved ends there as indeterminate; otherwise the private store is
+    /// promoted or kept onto the report before the attempt concludes.
+    pub(super) fn conclude_single_run(
+        &mut self,
+        at: &Dispatch<'_>,
+        mut run: super::DriverRun,
+        selection: &Selection,
+    ) -> Result<(), EngineError> {
+        if self.check_single_gate_private_head(at, &run)? {
+            return Ok(());
+        }
+        super::private_git::apply_to_single(self.private_git.take(), &mut run);
+        let boundary = self.site_boundary(at.site_name);
+        self.conclude_single_at(
+            super::effect_replay::SingleTarget {
+                events: at.events,
+                site_label: at.site_name,
+                effect_id: at.effect_id,
+                attempt_id: at.attempt_id,
+                boundary,
+            },
+            run,
+            selection,
+        )
     }
 }
 
