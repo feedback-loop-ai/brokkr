@@ -17309,7 +17309,7 @@ fn canonical_seat_dir() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
+pub(super) fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
     let mut env = EnvGuard::lock();
     let (dir, root) = canonical_seat_dir();
     env.set("DSH_HOME", &root);

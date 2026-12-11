@@ -2,19 +2,16 @@ use serde_json::json;
 
 use super::*;
 use crate::adapters::{
-    dsh_launch_command, dsh_launch_with,
-    tests::{engine_input, sealed_pair, Seal},
+    dsh_launch_command, dsh_launch_with, invoke_dsh_launch,
+    spawn::Unstarted,
+    tests::{dsh_test_home, engine_input, sealed_pair, Seal},
 };
-use crate::env_guard::EnvGuard;
 use crate::fixtures_tests::{dsh_plan::plan, OFF_ROW};
 
 #[test]
 fn the_staged_dsh_web_row_answers_for_both_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let (_env, _dir, root) = dsh_test_home();
     let workdir = root.to_str().unwrap();
-    let mut env = EnvGuard::lock();
-    env.set("DSH_HOME", &root);
     let bin = "/nonexistent/dsh";
     for (fetch, search, expected) in [
         (false, false, OFF_ROW),
@@ -45,6 +42,64 @@ fn the_staged_dsh_web_row_answers_for_both_tools() {
         assert_eq!(
             std::fs::read_to_string(&command[4]).unwrap(),
             expected_patch
+        );
+    }
+}
+
+/// An absent executable still goes through staging and drops the real
+/// patch and settings on spawn failure. Inspect the launch's own files,
+/// which a child shim cannot record in this case.
+#[test]
+fn dsh_overlay_staging_is_observed_without_any_child_execution() {
+    let (_env, _dir, root) = dsh_test_home();
+    let workdir = root.to_str().unwrap();
+    let absent = root.join("missing-dsh");
+    let extra = [
+        "--model",
+        "deepseek/deepseek-v4-flash",
+        "--effort",
+        "medium",
+    ]
+    .map(str::to_owned);
+    let input = json!({"workdir": root});
+    let launch = dsh_launch_with(
+        absent.to_str().unwrap(),
+        &extra,
+        workdir,
+        None,
+        &input,
+        |_| panic!("a cold launch with resume disabled never probes the composite"),
+    )
+    .unwrap();
+    let patch = launch.overlay.path().to_path_buf();
+    let settings = launch
+        .overlay
+        .settings
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_path_buf();
+    let host_tmp = Path::new("/tmp").canonicalize().unwrap();
+    for path in [&patch, &settings] {
+        assert_eq!(path.parent(), Some(host_tmp.as_path()));
+        assert!(path.is_file(), "{} was staged", path.display());
+    }
+
+    let problem = invoke_dsh_launch(launch, "prompt", workdir, &[], &mut |_| {}, |_| {
+        panic!("a missing executable cannot reach wait")
+    })
+    .err()
+    .expect("the absent executable fails to spawn");
+    assert_eq!(
+        problem,
+        Unstarted::Spawn(rustix::io::Errno::NOENT.into()).to_string()
+    );
+    for path in [patch, settings] {
+        assert_eq!(
+            std::fs::symlink_metadata(&path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound,
+            "{} was removed after failed spawn",
+            path.display()
         );
     }
 }
