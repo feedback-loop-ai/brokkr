@@ -126,7 +126,8 @@ Changes merged since v0.18.0 that the next release's notes carry.
   startup leaves an absent secrets store untouched, and the read-only
   tree check permits the active run's ledger and its directory entry.
   Codex runs with its sandbox off and approvals never under the outer
-  container, with read-only seats still covered by the tree check.
+  container, with read-only seats still covered by the tree check
+  ([decision 0155](../decisions/0155-a-scaffold-finishes-under-the-container-boundary.md)).
 
 - **Prevent cumulative `turn.completed.usage` double-counting on `codex exec resume`**
   (proposed decision 0056 addendum of 2026-12-08): `codex-cli 0.166.0` and

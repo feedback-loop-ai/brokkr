@@ -1,4 +1,4 @@
-# 0151 — A scaffold finishes under the container boundary
+# 0155 — A scaffold finishes under the container boundary
 
 Status: proposed
 Date: 2026-12-10

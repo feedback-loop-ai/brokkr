@@ -33,7 +33,7 @@ pub(crate) fn store(input: &Value) -> Option<&str> {
 }
 
 /// The store a native permission profile binds outside the container
-/// boundary (decision 0151 ruling 1). In a container the checked class is
+/// boundary (decision 0155 ruling 1). In a container the checked class is
 /// expressed as a legacy flag or override before policy substitution.
 pub(crate) fn profile_store(input: &Value) -> Option<&str> {
     super::mcp::sealed_container(input)

@@ -70,7 +70,7 @@ pub fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
     // is pinned by `safe_directory_value_is_always_absolute_and_never_wildcard`
     // (decision 0071 ruling 9).
     // Git interprets a terminal /* as subtree trust even when a directory
-    // named * actually exists (decision 0151 ruling 4).
+    // named * actually exists (decision 0155 ruling 4).
     if worktree.ends_with("*")
         || resolved.ends_with("*")
         || resolved.as_os_str().as_encoded_bytes().contains(&0)

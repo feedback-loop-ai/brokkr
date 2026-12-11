@@ -137,7 +137,7 @@ impl super::Engine {
     /// the run's artifact root `artifacts` ([`make_root`]) and then the
     /// namespace's secrets-store mask source at the place this run keeps,
     /// where its configured spelling still leads ([`Self::led`]; [`make_store`]).
-    /// Container needs no source file (0151 ruling 3) and checks the store's
+    /// Container needs no source file (0155 ruling 3) and checks the store's
     /// reach in its place. A refusal here prevents the spawn. Where admission sealed no
     /// reach for these hands, or one that names no store, the spawn refuses
     /// before anything is made (U8m), and where it sealed the store at
