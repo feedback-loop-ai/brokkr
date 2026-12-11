@@ -6,7 +6,7 @@
 //! run has ended too; an absent tree of a live run keeps its row. The pass
 //! and the dry run read this one derivation, so they can never disagree on
 //! what a pass would remove. A successful attempt that owns a journaled
-//! OpenCode transcript stays until its run ends (decision 0151).
+//! OpenCode transcript stays until its run ends (decision 0159).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};

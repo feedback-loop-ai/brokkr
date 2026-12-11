@@ -1,4 +1,4 @@
-# 0151 — OpenCode keeps a transcript and rejoins its confirmed root
+# 0159 — OpenCode keeps a transcript and rejoins its confirmed root
 
 Status: proposed
 Date: 2026-12-10
