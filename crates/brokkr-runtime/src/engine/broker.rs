@@ -354,7 +354,7 @@ impl Engine {
             survey,
             deadline,
             control: control.join(attempt.attempt),
-            git: hands::git_facts(&workdir),
+            git: hands::git_facts_for(&workdir, self.hands_boundary()),
             store: stored(&self.secrets_store_path())?,
             workdir,
             repo: repo.clone(),

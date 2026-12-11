@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    snapshot_workspace_excluding, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
+    snapshot_workspace_with_ledger, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
     HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions, SnapshotError,
     WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
 };
@@ -435,9 +435,10 @@ pub fn ensure_workspace_work_dir(workdir: &Path) -> std::io::Result<PathBuf> {
 pub(crate) fn snapshot_for_ro_guard(
     workdir: &Path,
     excludes: &[PathBuf],
+    ledger: Option<&Path>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
     let refs: Vec<&Path> = excludes.iter().map(PathBuf::as_path).collect();
-    snapshot_workspace_excluding(workdir, &refs)
+    snapshot_workspace_with_ledger(workdir, &refs, ledger)
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or
@@ -613,6 +614,12 @@ impl crate::Engine {
             let work = ensure_workspace_work_dir(&workdir)?;
             let scratch = work.join(crate::engine::SEAT_SCRATCH);
             with_path(&scratch, std::fs::create_dir_all(&scratch))?;
+            if self.boundary == Boundary::Container {
+                // Results live elsewhere in this mode. Establish the
+                // artifact root's parent before any read-only span starts.
+                crate::engine::boxed::make_root(&self.run_local())
+                    .map_err(std::io::Error::other)?;
+            }
         }
         let results = self.results_dir(&workdir);
         with_path(&results, std::fs::create_dir_all(&results))

@@ -781,3 +781,76 @@ fn boxed_rejoin_refuses_malformed_hands_and_trailing_flags() {
         );
     }
 }
+
+#[test]
+fn boxed_container_uses_outer_policy_and_keeps_resume_qualification() {
+    use crate::hands::{ContainerProfile, HandsBoundary, ServeOptions, CONTAINER_SERVE};
+
+    let (dir, bin, probe_log) = probe_site();
+    let workdir = dir.path().to_str().unwrap();
+    let engine = std::env::current_exe().unwrap();
+    let reach = Sealed::default();
+    let spec = HandsSpec::default();
+    let transport = Transport {
+        brokkr: &engine,
+        workdir: dir.path(),
+        artifacts: dir.path(),
+        sealed: &reach,
+        spec: &spec,
+    };
+    let sealed = ContainerProfile::default().sealed_serve(None);
+    let options = ServeOptions::for_container(HandsBoundary::Container, Some(&sealed));
+    let hands = transport
+        .expand_beside_with(&codex_hands_template(), &[], options)
+        .unwrap();
+    let (extra, mut input) = sealed_boxed_input(
+        workdir,
+        &["--model", "gpt-6.2-sol"],
+        &hands,
+        SealedBoundary::Container,
+        false,
+    );
+    input[CONTAINER_SERVE] = json!(sealed);
+    let seat = SeatArgv::parse_for(AdapterKind::Codex, &extra);
+    let expected = [
+        strings(&[
+            &bin,
+            "exec",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--json",
+            "-C",
+            workdir,
+            "--model",
+            "gpt-6.2-sol",
+        ]),
+        hands[2..].to_vec(),
+        strings(&[
+            "--ignore-user-config",
+            "--disable",
+            "apps",
+            "--disable",
+            "plugins",
+            "-c",
+            "web_search=\"disabled\"",
+        ]),
+    ]
+    .concat();
+
+    for session in [None, Some(THREAD)] {
+        let (launch, cold) = codex::launch_on_seat(
+            &bin,
+            &seat,
+            workdir,
+            session,
+            &input,
+            |_| false,
+            Sandboxing::Mounts,
+        )
+        .unwrap();
+        assert_eq!(launch.rejoining, None);
+        assert_eq!(launch.refusal, session.map(|_| "restrictions-unavailable"));
+        assert_eq!(launch.command, expected);
+        assert_eq!(cold, expected);
+    }
+    assert_eq!(probe_count(&probe_log), 0);
+}

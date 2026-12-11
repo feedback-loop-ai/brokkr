@@ -135,9 +135,10 @@ impl super::Engine {
 
     /// U8a, U8h: what a box of `hands` is handed made before its launch,
     /// the run's artifact root `artifacts` ([`make_root`]) and then the
-    /// secrets store at the place this run keeps, where its configured
-    /// spelling still leads ([`Self::led`]; [`make_store`]); either refused,
-    /// the spawn is, by the refusal this returns. Where admission sealed no
+    /// namespace's secrets-store mask source at the place this run keeps,
+    /// where its configured spelling still leads ([`Self::led`]; [`make_store`]).
+    /// Container needs no source file (0151 ruling 3) and checks the store's
+    /// reach in its place. A refusal here prevents the spawn. Where admission sealed no
     /// reach for these hands, or one that names no store, the spawn refuses
     /// before anything is made (U8m), and where it sealed the store at
     /// another place, before anything is made there (ruling 17). Doctor's
@@ -152,13 +153,14 @@ impl super::Engine {
         &self,
         artifacts: &Path,
         hands: Option<&HandsSpec>,
+        command: &[String],
     ) -> Option<Unprepared> {
         let made = || -> Result<(), Unprepared> {
             let Some(spec) = hands else {
                 return self
                     .store_place
                     .get()
-                    .map_or(Ok(()), |kept| self.led(kept).map(drop));
+                    .map_or(Ok(()), |kept| self.prepare_unboxed(kept, command));
             };
             let (reach, place) = self
                 .reach
@@ -174,17 +176,31 @@ impl super::Engine {
                     place.to_path_buf(),
                 ));
             }
-            make_store(store)?;
             if self.boundary == brokkr_core::realms::Boundary::Container {
                 brokkr_hands::hands::validate_container_hands(
                     spec,
                     reach,
                     self.container.hands_policy(),
                 )?;
+            } else {
+                make_store(store)?;
             }
             Ok(())
         };
         made().err()
+    }
+
+    fn prepare_unboxed(&self, kept: &KeptStore, command: &[String]) -> Result<(), Unprepared> {
+        let store = self.led(kept)?;
+        if self.hands_boundary() == brokkr_hands::hands::HandsBoundary::Container
+            && super::input::dispatches_codex(command)
+        {
+            brokkr_hands::hands::validate_container_store(
+                store,
+                self.container.profile.allow_shared_store_reach(),
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -359,7 +375,7 @@ pub enum Unrooted {
 /// Make the artifact root `root` where it is missing, owner-only with each
 /// directory above it this makes, and observe it: a link or another kind
 /// of file there refuses, and an existing directory is kept as it is.
-pub(super) fn make_root(root: &Path) -> Result<(), Unrooted> {
+pub(crate) fn make_root(root: &Path) -> Result<(), Unrooted> {
     let unmade = |error: std::io::Error| Unrooted::Unmade(root.to_path_buf(), error.kind());
     let made = std::fs::DirBuilder::new()
         .recursive(true)

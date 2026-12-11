@@ -346,6 +346,16 @@ pub fn snapshot_workspace_excluding(
     workdir: &Path,
     extra_excludes: &[&Path],
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
+    snapshot_workspace_with_ledger(workdir, extra_excludes, None)
+}
+
+/// Snapshot with a workspace-relative run ledger file and its directory entry
+/// exempted. The walk still visits the directory and hashes every other entry.
+pub fn snapshot_workspace_with_ledger(
+    workdir: &Path,
+    extra_excludes: &[&Path],
+    ledger: Option<&Path>,
+) -> Result<WorkspaceSnapshot, SnapshotError> {
     if !workdir.is_dir() {
         return Err(SnapshotError::NotADirectory {
             path: workdir.to_path_buf(),
@@ -361,7 +371,7 @@ pub fn snapshot_workspace_excluding(
             mode: root_meta.permissions().mode() & PERM_MODE_MASK,
         },
     );
-    walk_dir(workdir, Path::new(""), &rel_excludes, &mut entries)?;
+    walk_dir(workdir, Path::new(""), &rel_excludes, ledger, &mut entries)?;
     snapshot_git_integrity(workdir, &mut entries)?;
     let root_sha256 = compute_root_sha256(&entries);
     Ok(WorkspaceSnapshot {
@@ -385,6 +395,7 @@ fn walk_dir(
     root: &Path,
     rel: &Path,
     extra_excludes: &[PathBuf],
+    ledger: Option<&Path>,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
     let dir_path = if rel.as_os_str().is_empty() {
@@ -400,14 +411,16 @@ fn walk_dir(
         let child_abs = root.join(&child_rel);
         let meta = io_err(&child_abs, fs::symlink_metadata(&child_abs))?;
         if meta.file_type().is_dir() {
-            entries.insert(
-                SnapshotKey::Workspace(child_rel.clone()),
-                EntryDigest::Directory {
-                    mode: meta.permissions().mode() & PERM_MODE_MASK,
-                },
-            );
-            walk_dir(root, &child_rel, extra_excludes, entries)?;
-        } else {
+            if ledger.and_then(Path::parent) != Some(&child_rel) {
+                entries.insert(
+                    SnapshotKey::Workspace(child_rel.clone()),
+                    EntryDigest::Directory {
+                        mode: meta.permissions().mode() & PERM_MODE_MASK,
+                    },
+                );
+            }
+            walk_dir(root, &child_rel, extra_excludes, ledger, entries)?;
+        } else if ledger != Some(&child_rel) || !meta.is_file() {
             let digest = hash_entry(&child_abs, &meta)?;
             entries.insert(SnapshotKey::Workspace(child_rel), digest);
         }

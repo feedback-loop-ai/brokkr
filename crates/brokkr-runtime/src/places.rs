@@ -967,6 +967,11 @@ pub fn run_local(state: Option<&Path>, workdir: &Path) -> PathBuf {
     state.map_or_else(|| workdir.join(LIBRARY_STATE), Path::to_path_buf)
 }
 
+/// The Markdown ledger for a run under the repository's run-state directory.
+pub fn ledger_path(state: &Path, run_id: &str) -> PathBuf {
+    state.join("ledger").join(format!("{run_id}.md"))
+}
+
 /// The run state a launch from `workspace` writes in: its layout's state
 /// ([`state_of`]), or the library's run-local directory ([`run_local`]).
 /// Where a box's session stands, whichever journal the workspace keeps:

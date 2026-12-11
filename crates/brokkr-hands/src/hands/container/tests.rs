@@ -514,6 +514,15 @@ fn safe_directory_value_is_always_absolute_and_never_wildcard() {
     }
     assert_eq!(crate::hands::git::safe_directory_value(Path::new("")), None);
 
+    let literal_star = dir.path().join("*");
+    std::fs::create_dir(&literal_star).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&literal_star, &alias).unwrap();
+    for path in [&literal_star, &alias] {
+        assert_eq!(safe_directory_value(path), None);
+        assert_eq!(scoped_git_command(path).get_args().len(), 0);
+    }
+
     let with_nul = Path::new("/tmp/brokkr\0bad");
     assert_eq!(crate::hands::git::safe_directory_value(with_nul), None);
     let cmd = crate::hands::git::scoped_git_command(with_nul);

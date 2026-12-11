@@ -94,14 +94,14 @@ fn ro_tree_defect_encodes_typed_gate_changed_tree_and_unreadable_states() {
     fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
 
     // Clean snapshot produces no defect.
-    let before = snapshot_for_ro_guard(dir.path(), &[]);
-    let after = snapshot_for_ro_guard(dir.path(), &[]);
+    let before = snapshot_for_ro_guard(dir.path(), &[], None);
+    let after = snapshot_for_ro_guard(dir.path(), &[], None);
     assert_eq!(encode_ro_tree_defect(before, after), None);
 
     // Mutated workspace encodes typed GATE-CHANGED-TREE evidence.
-    let before = snapshot_for_ro_guard(dir.path(), &[]);
+    let before = snapshot_for_ro_guard(dir.path(), &[], None);
     fs::write(dir.path().join("a.rs"), "fn a() { panic!() }\n").unwrap();
-    let after = snapshot_for_ro_guard(dir.path(), &[]);
+    let after = snapshot_for_ro_guard(dir.path(), &[], None);
     let defect = encode_ro_tree_defect(before, after).expect("mutation must report defect");
     assert_eq!(
         defect,
@@ -110,22 +110,22 @@ fn ro_tree_defect_encodes_typed_gate_changed_tree_and_unreadable_states() {
 
     // Unreadable start/end/both fail closed as GATE-CHANGED-TREE.
     let missing = dir.path().join("missing");
-    let err_start = snapshot_for_ro_guard(&missing, &[]);
-    let ok_end = snapshot_for_ro_guard(dir.path(), &[]);
+    let err_start = snapshot_for_ro_guard(&missing, &[], None);
+    let ok_end = snapshot_for_ro_guard(dir.path(), &[], None);
     assert_eq!(
         encode_ro_tree_defect(err_start, ok_end).as_deref(),
         Some(r#"GATE-CHANGED-TREE {"end_unreadable":false,"start_unreadable":true}"#)
     );
-    let ok_start = snapshot_for_ro_guard(dir.path(), &[]);
-    let err_end = snapshot_for_ro_guard(&missing, &[]);
+    let ok_start = snapshot_for_ro_guard(dir.path(), &[], None);
+    let err_end = snapshot_for_ro_guard(&missing, &[], None);
     assert_eq!(
         encode_ro_tree_defect(ok_start, err_end).as_deref(),
         Some(r#"GATE-CHANGED-TREE {"end_unreadable":true,"start_unreadable":false}"#)
     );
     assert_eq!(
         encode_ro_tree_defect(
-            snapshot_for_ro_guard(&missing, &[]),
-            snapshot_for_ro_guard(&missing, &[])
+            snapshot_for_ro_guard(&missing, &[], None),
+            snapshot_for_ro_guard(&missing, &[], None)
         )
         .as_deref(),
         Some(r#"GATE-CHANGED-TREE {"end_unreadable":true,"start_unreadable":true}"#)
@@ -559,9 +559,9 @@ fn encode_ro_tree_defect_reports_gate_changed_tree_for_real_git_worktree_head_fi
     assert!(wt_status.success());
     std::fs::create_dir_all(wt.join(".git-worktree")).unwrap();
     std::fs::write(wt.join(".git-worktree/HEAD"), "tracked-v1\n").unwrap();
-    let before = snapshot_for_ro_guard(&wt, &[]);
+    let before = snapshot_for_ro_guard(&wt, &[], None);
     std::fs::write(wt.join(".git-worktree/HEAD"), "tracked-v2\n").unwrap();
-    let after = snapshot_for_ro_guard(&wt, &[]);
+    let after = snapshot_for_ro_guard(&wt, &[], None);
     let defect = encode_ro_tree_defect(before, after)
         .expect("mutating real .git-worktree/HEAD must emit GATE-CHANGED-TREE");
     assert!(

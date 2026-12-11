@@ -39,19 +39,25 @@ pub struct GitFacts {
 /// a repository simply carries none, and the box then has no git to
 /// mask.
 pub fn git_facts(workdir: &Path) -> GitFacts {
-    let (git_dir, common_dir) = git_dirs(workdir);
+    git_facts_for(workdir, super::HandsBoundary::Namespace)
+}
+
+/// Read the host's Git facts using the repository trust of this boundary.
+pub fn git_facts_for(workdir: &Path, boundary: super::HandsBoundary) -> GitFacts {
+    let (git_dir, common_dir) = git_dirs_for(workdir, boundary);
     GitFacts {
         git_dir,
         common_dir,
-        identity: git_identity(workdir),
+        identity: git_identity_for(workdir, boundary),
     }
 }
 
 /// Resolve the exact worktree directory for Git's `-c safe.directory=<path>`
 /// (#1570): the nearest ancestor holding `.git` (or `worktree` itself when
 /// outside a repository), resolved to a canonical absolute path. Never returns
-/// `*`, an empty path, a relative path, or a path containing a NUL byte.
-pub(crate) fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
+/// `*`, an empty path, a relative path, a path containing a NUL byte, or a
+/// scope with a terminal literal `*` (which Git treats as a subtree).
+pub fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
     let root = worktree
         .ancestors()
         .find(|at| at.join(".git").symlink_metadata().is_ok())
@@ -63,7 +69,12 @@ pub(crate) fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
     // non-empty `/`-rooted path (never empty, relative, or `*`); that invariant
     // is pinned by `safe_directory_value_is_always_absolute_and_never_wildcard`
     // (decision 0071 ruling 9).
-    if resolved.as_os_str().as_encoded_bytes().contains(&0) {
+    // Git interprets a terminal /* as subtree trust even when a directory
+    // named * actually exists (decision 0151 ruling 4).
+    if worktree.ends_with("*")
+        || resolved.ends_with("*")
+        || resolved.as_os_str().as_encoded_bytes().contains(&0)
+    {
         return None;
     }
     Some(resolved)
@@ -111,12 +122,19 @@ pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Comma
 /// not a repository: what a box's sealed reach is observed again against
 /// (U8a2c). Uses plain `git` without `safe.directory` bypass.
 pub(super) fn git_dirs(workdir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    match output(
-        Command::new("git")
-            .current_dir(workdir)
-            .args(["rev-parse", "--path-format=absolute"])
-            .args(["--git-dir", "--git-common-dir"]),
-    ) {
+    git_dirs_for(workdir, super::HandsBoundary::Namespace)
+}
+
+fn git_dirs_for(
+    workdir: &Path,
+    boundary: super::HandsBoundary,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    match output(git_command_for(workdir, boundary).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-dir",
+        "--git-common-dir",
+    ])) {
         Ok(out) if out.status.success() => parse_git_dirs(&String::from_utf8_lossy(&out.stdout)),
         _ => (None, None),
     }

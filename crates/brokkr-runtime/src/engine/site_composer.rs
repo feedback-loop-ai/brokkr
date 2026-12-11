@@ -384,6 +384,15 @@ impl SiteComposer {
             })
         };
         inputs.made.apply(inputs.unrooted, &mut spawn);
+        if ctx.boundary == Boundary::Container {
+            let (key, value) =
+                brokkr_hands::hands::environment::seat_git_environment_for(&ctx.workdir);
+            spawn.env =
+                crate::snapshot::overlay_env(&spawn.env, [(key.into(), value.into())].into());
+        }
         spawn
     }
 }
+
+#[cfg(test)]
+mod tests;

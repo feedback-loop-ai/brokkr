@@ -31,6 +31,9 @@ mod dsh_hands;
 pub(crate) mod dsh_pin;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
+#[cfg(test)]
+use dsh_launch::dsh_child_env;
+use dsh_launch::spawn_dsh;
 mod dsh_native;
 use dsh_native::DshStoreError;
 mod dsh_watch;
@@ -2673,6 +2676,7 @@ use dsh_native::resolve_dsh_root;
 /// the version and composite OBSERVED on the enabled path, and the staged
 /// seat overlay that must outlive the child.
 pub(crate) struct DshLaunch {
+    git_config: Option<String>,
     pub(crate) command: Vec<String>,
     pub(crate) rejoining: Option<String>,
     refusal: Option<&'static str>,
@@ -2864,11 +2868,7 @@ fn dsh_launch_with_gate(
     let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
     let served = argv.isolation.home(workdir)?;
     let home = served.path().to_path_buf();
-    let facts = if workdir.is_empty() {
-        GitFacts::default()
-    } else {
-        crate::hands::git_facts(Path::new(workdir))
-    };
+    let (facts, git_config) = dsh_launch::git_context(workdir, input);
     let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
     let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
     let selection = dsh_hands::sandbox_with_hands(bin, workdir, &facts, input, hands_server)?;
@@ -2903,6 +2903,7 @@ fn dsh_launch_with_gate(
     let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();
     Ok(DshLaunch {
+        git_config,
         command,
         rejoining,
         refusal,
@@ -3021,33 +3022,6 @@ fn invoke_dsh_launch(
         wait,
         &mut |_| {},
     )
-}
-
-/// Spawn one dsh child with the given stdout disposition, and drain its
-/// stderr on a thread so a chatty session cannot deadlock the fold.
-fn spawn_dsh(
-    command: &[String],
-    workdir: &str,
-    stdout: Stdio,
-    launch: &DshLaunch,
-    bindings: &[secret::BoundSecret],
-) -> Result<(Spawned, StderrCapture), String> {
-    let env = dsh_child_env(launch);
-    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
-}
-
-/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
-/// with any numbered git config group the engine inherited closed (#1109),
-/// under the host's identity (decision 0043 ruling 6), and an engine-only
-/// home (U1c2).
-fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
-    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
-    for (key, value) in &launch.facts.identity {
-        env.push((key, value));
-    }
-    env
 }
 
 /// The shipped cold route: stdout is `/dev/null` (the headless runner

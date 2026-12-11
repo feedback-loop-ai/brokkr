@@ -36,7 +36,7 @@ pub(crate) use config::{
 #[cfg(test)]
 pub(crate) use temp_dir::prepare_verify_spawn;
 use temp_dir::{canonical_or_abs, temp_dir_candidates};
-pub(crate) use temp_dir::{is_verify_seat, spawn_site_isolated, VerifyTempDir};
+pub(crate) use temp_dir::{is_verify_seat, overlay_env, spawn_site_isolated, VerifyTempDir};
 
 /// Per-worktree `.git` state markers that indicate an unfinished Git operation
 /// whose multi-parent or sequencer state must never be flattened into a single-

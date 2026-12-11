@@ -126,7 +126,7 @@ pub(super) struct PlanInput<'a> {
 /// Plan a cold or resumed Codex invocation across all listed
 /// [`CodexRejoinStanding`] coordinates.
 pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
-    let (extra, store) = (p.isolated.argv.as_slice(), codex::store(p.input));
+    let (extra, store) = (p.isolated.argv.as_slice(), codex::profile_store(p.input));
     let probe = vec![p.bin.to_string(), "--version".to_string()];
     let cold = |refusal: Option<&'static str>, version: Option<String>| LaunchPlan {
         command: codex_cold(p.bin, extra, p.workdir, store, &p.composed.managed),

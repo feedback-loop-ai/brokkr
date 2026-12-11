@@ -24,18 +24,27 @@ use crate::drivers::SeatArgv;
 use crate::native_controls::grammar::{self, Bound, Pins};
 use crate::native_controls::SERVING_INPUTS;
 
-/// The secrets store's path the input hands a seat, which a Codex seat's
-/// permission profile denies: the engine hands it to every Codex seat,
-/// whether or not the seat binds a secret. `None` where the input hands
-/// none: a launch the engine sealed then refuses ([`Unlaunchable::Storeless`]),
+/// The secrets store the engine hands to every Codex seat, whether or
+/// not the seat binds a secret. Outside the container boundary, a launch
+/// the engine sealed without a store refuses ([`Unlaunchable::Storeless`]),
 /// and a driver run by hand carries its own class into the final grammar read.
 pub(crate) fn store(input: &Value) -> Option<&str> {
     input.get("secrets_file").and_then(Value::as_str)
 }
 
+/// The store a native permission profile binds outside the container
+/// boundary (decision 0151 ruling 1). In a container the checked class is
+/// expressed as a legacy flag or override before policy substitution.
+pub(crate) fn profile_store(input: &Value) -> Option<&str> {
+    super::mcp::sealed_container(input)
+        .is_none()
+        .then(|| store(input))
+        .flatten()
+}
+
 /// The isolation options a launch of `shape` carries behind its composed
-/// arguments: Codex's measured three where the input hands the store its
-/// profile denies, and none otherwise. The final check rebuilds them as the
+/// arguments: Codex's measured three where the input names a secrets
+/// store, and none otherwise. The final check rebuilds them as the
 /// configuration the launch's isolation built.
 pub(super) fn isolating(shape: Option<ServingShape>, input: &Value) -> Vec<String> {
     if shape == Some(ServingShape::Codex) && store(input).is_some() {
@@ -62,6 +71,35 @@ pub(crate) fn profiled(passthrough: Vec<String>, bound: Bound<'_>) -> (Vec<Strin
 pub(crate) fn rejoined(class: &str, bound: Bound<'_>) -> Vec<String> {
     grammar::rendered(class, bound)
         .unwrap_or_else(|| vec!["-c".into(), format!("sandbox_mode=\"{class}\"")])
+}
+
+/// The Codex 0.166.0 switch supported by both exec and exec resume.
+const OUTER_CONTAINER: &str = "--dangerously-bypass-approvals-and-sandbox";
+
+/// Substitute the realm's container policy for the admitted Codex sandbox
+/// options. The grammar gives the exact spans to remove and preserves the
+/// MCP set, capability controls, capture and session as checked.
+pub(crate) fn outer_container_command(mut argv: Vec<String>) -> Vec<String> {
+    let parsed = grammar::parse_final("codex", &argv[1..])
+        .expect("Codex has a serving grammar")
+        .expect("inline_final and served checked the complete command");
+    for node in parsed
+        .command
+        .nodes
+        .iter()
+        .rev()
+        .filter(|node| sandbox_option(node))
+    {
+        let start = 1 + node.at;
+        argv.drain(start..start + node.tokens);
+    }
+    argv.insert(1 + parsed.subcommands.len(), OUTER_CONTAINER.into());
+    argv
+}
+
+fn sandbox_option(node: &grammar::Node) -> bool {
+    node.name() == "--sandbox"
+        || (node.name() == "--config" && node.values[0].starts_with("sandbox_mode="))
 }
 
 /// The configuration codex reads from the host whatever options it is
@@ -178,7 +216,7 @@ pub(super) fn pinnable(
     let (class, _) = sandbox_split(extra);
     let bound = Bound {
         workdir,
-        store: store(input),
+        store: profile_store(input),
     };
     let held = |class: String| match grammar::pinned(&class, bound) {
         Pins::Unneeded => false,
@@ -201,9 +239,8 @@ fn sealed(input: &Value) -> bool {
 
 /// Whether a Codex launch over `input`, rooted at `workdir`, may proceed on a
 /// host `exists` observes: the host holds neither of codex's configurations
-/// ([`HostConfig`]); a launch the engine sealed, its launch record beside its
-/// sealed serving inputs, is handed the store, so it is launched under the
-/// profile denying it; and where a store is handed, both paths the profile
+/// ([`HostConfig`]). Outside the container boundary, a launch the engine
+/// sealed is handed the store and both paths the native permission profile
 /// names are carried by its basic strings unescaped. Half that pair, or a
 /// capability plan without it, passes to the refusals the composition and
 /// the final check already make of it, in their own words.
@@ -214,6 +251,9 @@ pub(super) fn admitted(
 ) -> Result<(), Unlaunchable> {
     if let Some(held) = HostConfig::observed(exists) {
         return Err(held.into());
+    }
+    if super::mcp::sealed_container(input).is_some() {
+        return Ok(());
     }
     let Some(store) = store(input) else {
         return if sealed(input) {
@@ -346,7 +386,7 @@ pub(crate) fn inline_final(
     // The composition's own splits, by position: the effort leaves first,
     // and where the class leads the command, on a rejoin or as the profile
     // a handed store binds, the class leaves what remains.
-    let store = store(input);
+    let store = profile_store(input);
     let (effort, mut kept) = effort_split(extra);
     if rejoin || store.is_some() {
         let (_, remaining) = sandbox_split(&picked(extra, &kept));

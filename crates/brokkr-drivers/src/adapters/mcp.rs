@@ -213,7 +213,7 @@ fn sealed_reach(input: &Value) -> Sealed {
 
 /// The container serving options sealed beside `artifact_root` and
 /// `sealed_reach` under `boundary: container` (decision 0071 ruling 5; #1570).
-fn sealed_container(input: &Value) -> Option<SealedContainer> {
+pub(crate) fn sealed_container(input: &Value) -> Option<SealedContainer> {
     let raw = input.get(CONTAINER_SERVE)?;
     let parsed: SealedContainer = serde_json::from_value(raw.clone()).ok()?;
     parsed.validate().ok()?;

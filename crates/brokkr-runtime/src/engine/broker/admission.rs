@@ -509,7 +509,8 @@ impl Engine {
         site: &str,
         body: ExecutableBody<'_>,
     ) -> (Vec<Writer>, Vec<(HandsSpec, Reach)>) {
-        let (git, store) = (hands::git_facts(workdir), || self.kept_store().sealed());
+        let git = hands::git_facts_for(workdir, self.hands_boundary());
+        let store = || self.kept_store().sealed();
         let boxed = matches!(
             built_boundary(self.boundary),
             Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)

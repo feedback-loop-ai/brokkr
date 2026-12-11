@@ -155,6 +155,10 @@ fn overlay_temp_env(env: &SpawnEnv, temp_dir: &Path) -> SpawnEnv {
         .into_iter()
         .map(|key| (OsString::from(key), temp.clone()))
         .collect();
+    overlay_env(env, overrides)
+}
+
+pub(crate) fn overlay_env(env: &SpawnEnv, overrides: BTreeMap<OsString, OsString>) -> SpawnEnv {
     match env {
         SpawnEnv::Inherit => SpawnEnv::InheritOverlay(overrides),
         SpawnEnv::InheritWith(existing) => {

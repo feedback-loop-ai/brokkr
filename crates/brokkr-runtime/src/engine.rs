@@ -972,7 +972,7 @@ impl Engine {
             built_boundary(self.boundary),
             Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)
         );
-        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed));
+        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed), &command);
         SiteComposer::compose(
             &ctx,
             ComposeInputs {

@@ -559,7 +559,8 @@ fn class(error: LaunchError) -> Class {
         | LaunchError::QueuedWorkspaceRelative(_)
         | LaunchError::QueuedShelf { .. }
         | LaunchError::QueuedShelfUnplaced { .. }
-        | LaunchError::Places(_)) => counted(StartRefusal::Compile, &error),
+        | LaunchError::Places(_)
+        | LaunchError::ContainerGitScope { .. }) => counted(StartRefusal::Compile, &error),
         LaunchError::World(world) => world_class(world),
         LaunchError::Store(StoreError::Queue(QueueRefusal::BundleMoved(_, digests))) => {
             Class::BundleMoved(digests)

@@ -279,6 +279,14 @@ fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     })
 }
 
+/// Whether the selected command dispatches the Codex driver.
+pub(super) fn dispatches_codex(command: &[String]) -> bool {
+    matches!(
+        Dispatch::of(command),
+        Dispatch::Driver { kind: "codex", .. }
+    )
+}
+
 /// Whether any driver `body` runs is Codex's: a step's or a member's alike.
 fn runs_codex(body: ExecutableBody<'_>) -> bool {
     match body {
@@ -295,17 +303,11 @@ fn runs_codex(body: ExecutableBody<'_>) -> bool {
 /// candidate's harness is the one its dispatched command runs, never its
 /// provider's name (operator ruling of 2026-10-23).
 fn invokes_codex<C>(invocation: &Invocation<C>) -> bool {
-    let dispatches = |command: &[String]| {
-        matches!(
-            Dispatch::of(command),
-            Dispatch::Driver { kind: "codex", .. }
-        )
-    };
     let codex = |command: &[String], candidates: &[Candidate]| {
-        dispatches(command)
+        dispatches_codex(command)
             || candidates
                 .iter()
-                .any(|candidate| dispatches(&candidate.argv))
+                .any(|candidate| dispatches_codex(&candidate.argv))
     };
     match invocation {
         Invocation::Single {

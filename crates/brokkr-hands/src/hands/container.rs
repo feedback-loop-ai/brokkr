@@ -173,15 +173,21 @@ pub(crate) fn validate_container_hands_in(
             count: spec.binds.len(),
         });
     }
-    if !policy.allow_shared_store_reach {
-        if let Some(store) = sealed.store() {
-            let place = store.place();
-            if store_exposes_secrets(place) {
-                return Err(ContainerHandsError::ExposedSecretsStore {
-                    path: place.to_path_buf(),
-                });
-            }
-        }
+    if let Some(store) = sealed.store() {
+        validate_container_store(store.place(), policy.allow_shared_store_reach)?;
+    }
+    Ok(())
+}
+
+/// Apply the container's shared-store rule at both Codex and hands dispatch.
+pub fn validate_container_store(
+    place: &Path,
+    allow_shared_store_reach: bool,
+) -> Result<(), ContainerHandsError> {
+    if !allow_shared_store_reach && store_exposes_secrets(place) {
+        return Err(ContainerHandsError::ExposedSecretsStore {
+            path: place.to_path_buf(),
+        });
     }
     Ok(())
 }
