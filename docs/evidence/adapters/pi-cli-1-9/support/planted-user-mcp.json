@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "user-sentinel": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "/var/tmp/probe-pi/ctl/sentinel.py",
+        "user"
+      ]
+    }
+  }
+}

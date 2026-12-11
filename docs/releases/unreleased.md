@@ -4,6 +4,18 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional opencode seats** (#1653). The example adapter and
+  `brokkr driver opencode` serve four explicitly pinned models in listed
+  work and review offices. The driver checks the exported model and effort
+  before accepting a completed turn.
+
+- **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
+  `brokkr driver pi` and the example adapter serve four pinned models
+  in listed unboxed work offices. The driver always loads the Bash
+  allow-gate, checks the served model and thinking level, and refuses
+  provider errors even when pi exits zero. It records provider tokens
+  and leaves cost unreported.
+
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
   Each native tool call of an `agy` seat that runs (or fails after the gate

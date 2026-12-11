@@ -13,7 +13,9 @@ pub enum ServingShape {
     Codex,
     Dsh,
     Qoder,
+    Opencode,
     Agy,
+    Pi,
 }
 
 impl ServingShape {
