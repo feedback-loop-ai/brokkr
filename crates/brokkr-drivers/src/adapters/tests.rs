@@ -3791,14 +3791,20 @@ fn the_version_probe_reads_the_number_out_of_each_measured_banner() {
         // asserted: a working shim must still answer with its version,
         // and a broken one answers None on every attempt. Production's
         // `observed_version` itself stays a single bounded spawn.
-        let mut observed = observed_version(&[shim.to_string_lossy().into_owned()]);
+        let mut observed =
+            spawn::observed_version_in(&[shim.to_string_lossy().into_owned()], "", &[], &[]);
         if expected.is_some() {
             for _ in 0..7 {
                 if observed.is_some() {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
-                observed = observed_version(&[shim.to_string_lossy().into_owned()]);
+                observed = spawn::observed_version_in(
+                    &[shim.to_string_lossy().into_owned()],
+                    "",
+                    &[],
+                    &[],
+                );
             }
         }
         assert_eq!(observed.as_deref(), expected, "{case}");
@@ -3806,7 +3812,12 @@ fn the_version_probe_reads_the_number_out_of_each_measured_banner() {
     // A binary that is not there answers nothing, which disables resume
     // rather than enabling it on a guess.
     assert_eq!(
-        observed_version(&[dir.path().join("absent").to_string_lossy().into_owned()]),
+        spawn::observed_version_in(
+            &[dir.path().join("absent").to_string_lossy().into_owned()],
+            "",
+            &[],
+            &[]
+        ),
         None
     );
 }
@@ -3831,26 +3842,26 @@ fn qualify_refuses_an_originating_version_drift() {
 
     // The version probe can fail transiently under load; retry without
     // changing what is asserted.
-    let mut plain = qualify(&gate, &probe, None);
+    let mut plain = qualify(&gate, &probe, None, ("", &[]));
     for _ in 0..7 {
         if plain.observed.is_some() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        plain = qualify(&gate, &probe, None);
+        plain = qualify(&gate, &probe, None, ("", &[]));
     }
     assert_eq!(plain.observed.as_deref(), Some("0.153.4"));
     assert_eq!(plain.refusal, None);
 
     // An originating version that differs from the observed one is drift,
     // even though the assessment's `applies_to` still matches.
-    let mut drifted = qualify(&gate, &probe, Some("0.150.0"));
+    let mut drifted = qualify(&gate, &probe, Some("0.150.0"), ("", &[]));
     for _ in 0..7 {
         if drifted.observed.is_some() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        drifted = qualify(&gate, &probe, Some("0.150.0"));
+        drifted = qualify(&gate, &probe, Some("0.150.0"), ("", &[]));
     }
     assert_eq!(drifted.observed.as_deref(), Some("0.153.4"));
     assert_eq!(drifted.refusal, Some("unverified-harness"));
@@ -3858,13 +3869,13 @@ fn qualify_refuses_an_originating_version_drift() {
     // The version the root was actually opened under is not drift. The
     // probe can fail transiently under load, so this last probe retries
     // exactly as the two above do before its assertion is read.
-    let mut same = qualify(&gate, &probe, Some("0.153.4"));
+    let mut same = qualify(&gate, &probe, Some("0.153.4"), ("", &[]));
     for _ in 0..7 {
         if same.observed.is_some() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        same = qualify(&gate, &probe, Some("0.153.4"));
+        same = qualify(&gate, &probe, Some("0.153.4"), ("", &[]));
     }
     assert_eq!(same.observed.as_deref(), Some("0.153.4"));
     assert_eq!(same.refusal, None);
@@ -3889,13 +3900,13 @@ fn qualify_refuses_a_current_version_stale_origin() {
     let current_gate = ResumeGate::Enabled {
         applies_to: "0.154.0".to_string(),
     };
-    let mut current_same = qualify(&current_gate, &current_probe, Some("0.154.0"));
+    let mut current_same = qualify(&current_gate, &current_probe, Some("0.154.0"), ("", &[]));
     for _ in 0..7 {
         if current_same.observed.is_some() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        current_same = qualify(&current_gate, &current_probe, Some("0.154.0"));
+        current_same = qualify(&current_gate, &current_probe, Some("0.154.0"), ("", &[]));
     }
     assert_eq!(current_same.observed.as_deref(), Some("0.154.0"));
     assert_eq!(
@@ -3903,13 +3914,13 @@ fn qualify_refuses_a_current_version_stale_origin() {
         "the same 0.154.0 root is not drift"
     );
 
-    let mut stale_origin = qualify(&current_gate, &current_probe, Some("0.153.4"));
+    let mut stale_origin = qualify(&current_gate, &current_probe, Some("0.153.4"), ("", &[]));
     for _ in 0..7 {
         if stale_origin.observed.is_some() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        stale_origin = qualify(&current_gate, &current_probe, Some("0.153.4"));
+        stale_origin = qualify(&current_gate, &current_probe, Some("0.153.4"), ("", &[]));
     }
     assert_eq!(stale_origin.observed.as_deref(), Some("0.154.0"));
     assert_eq!(
