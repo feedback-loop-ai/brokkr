@@ -78,6 +78,7 @@ pub(super) fn typed_seats(seats: &Value) -> BTreeMap<String, Seat> {
                 inputs: Vec::new(),
                 secrets: Vec::new(),
                 body: body(raw),
+                gate_read: None,
             };
             (phase.clone(), seat)
         })

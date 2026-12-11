@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::broker::fold::Begun;
 use super::broker::{admission, observed, settlement, Held, Observed};
 use super::carry::{CarryPlan, CarryRefusal};
+use super::gate_read::{ActiveGateRead, GateReadRequest};
 use super::panel::PanelAt;
 use super::sequence::SequenceAt;
 use super::{
@@ -148,15 +149,15 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let phase = phase_of(state, "effect without a phase")?;
         let requested_digest = requested_digest(events, effect_id)?;
-        let input = self.seat_input(state, &phase, effect_id)?;
-        if brokkr_core::canonical::sha256_hex(&input) != requested_digest {
-            return self.refuse_changed_input(effect_id);
-        }
+        let Some((gate_read_plan, mut input)) =
+            self.load_dispatched_input(events, state, &phase, effect_id, &requested_digest)?
+        else {
+            return Ok(());
+        };
 
         // The journal is an execution resource, not part of the durable seat
         // request: equivalent --db spellings on resume must rebuild the same
         // input digest. Only the deterministic ship script receives it.
-        let mut input = input;
         self.attach_ship_journal(&phase, &mut input);
 
         let carry = match self.carry_selection(events, state, effect_id) {
@@ -189,15 +190,19 @@ impl Engine {
         let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
         let protected = self.bundle.is_protected_phase(&phase);
         let snapshot_cfg = self.verify_snapshot_for(&phase);
+        self.active_gate_read = gate_read_plan
+            .as_ref()
+            .map(|request| ActiveGateRead::from_plan(&request.plan));
         let Some((gate_effect, container_ro)) = self.start_dispatch(
             &at,
             &seat,
             (strategy, protected),
-            snapshot_cfg.is_some(),
+            (snapshot_cfg.is_some(), gate_read_plan.as_ref()),
             &selection,
             started,
         )?
         else {
+            self.active_gate_read = None;
             return Ok(());
         };
         let deadline = deadline::Deadline::of(
@@ -270,6 +275,9 @@ impl Engine {
                 return self.record_attempt_setup_failure(at, &err.to_string());
             }
             self.arm_observation(&at.body, gate_effect, protected, container_ro);
+            if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
+                return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
+            }
         }
         self.provisioned_body(at, input, timed, observed, selection, provision)
     }
@@ -362,7 +370,7 @@ impl Engine {
         at: &Dispatch<'_>,
         seat: &Seat,
         (strategy, protected): (Option<&str>, bool),
-        snapshot_opted_in: bool,
+        (snapshot_opted_in, gate_read): (bool, Option<&GateReadRequest>),
         selection: &Selection,
         started: Value,
     ) -> Result<Option<(bool, bool)>, EngineError> {
@@ -382,17 +390,41 @@ impl Engine {
         } else {
             None
         };
+        // The container baseline must include the engine's patch publication.
+        // Arm the gate's Git span first so it can still refuse a stale patch.
+        let defer_ro = container_ro && gate_read.is_some();
         if preflight_err.is_none() {
             // A crash between the durable start and spawn recovers the
             // attempt as indeterminate.
-            self.arm_observation(&at.body, gate_effect, protected, container_ro);
+            self.arm_observation(&at.body, gate_effect, protected, container_ro && !defer_ro);
         }
         if !self.start_admitted(started, at.attempt_id, &launched)? {
             return Ok(None);
         }
+        self.finish_admitted_dispatch(
+            at,
+            preflight_err,
+            gate_read,
+            (gate_effect, container_ro, defer_ro),
+        )
+    }
+
+    fn finish_admitted_dispatch(
+        &mut self,
+        at: &Dispatch<'_>,
+        preflight_err: Option<crate::snapshot::SnapshotError>,
+        gate_read: Option<&GateReadRequest>,
+        (gate_effect, container_ro, defer_ro): (bool, bool, bool),
+    ) -> Result<Option<(bool, bool)>, EngineError> {
         if let Some(err) = preflight_err {
             self.record_snapshot_failure(at, &err)?;
             return Ok(None);
+        }
+        if !self.prepare_gate_read_patch(at, gate_read)? {
+            return Ok(None);
+        }
+        if defer_ro {
+            self.arm_effect_container_ro();
         }
         Ok(Some((gate_effect, container_ro)))
     }
@@ -423,6 +455,7 @@ impl Engine {
         );
         self.covering =
             (gate_effect || gate_steps).then(|| super::verdict::Covering::of(protected));
+        self.observe_active_gate_read_cleanliness();
     }
 
     /// The admitted attempt's plans provisioned by `provision` on the host
@@ -477,9 +510,72 @@ impl Engine {
     }
 
     fn refuse_carry(&mut self, effect_id: &str, refusal: CarryRefusal) -> Result<(), EngineError> {
+        self.refuse_dispatch_precondition(effect_id, &refusal.to_string())
+    }
+
+    fn load_dispatched_input(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        phase: &str,
+        effect_id: &str,
+        requested_digest: &str,
+    ) -> Result<Option<(Option<GateReadRequest>, Value)>, EngineError> {
+        let gate_read_plan =
+            match super::gate_read::plan_for_existing_effect(events, phase, effect_id) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    self.refuse_dispatch_precondition(effect_id, &err.to_string())?;
+                    return Ok(None);
+                }
+            };
+        let input =
+            self.seat_input_with_gate_read(state, phase, effect_id, gate_read_plan.as_ref())?;
+        if brokkr_core::canonical::sha256_hex(&input) != requested_digest {
+            self.refuse_changed_input(effect_id)?;
+            return Ok(None);
+        }
+        if let Some(request) = &gate_read_plan {
+            if let Err(refusal) = self.verify_delta_dispatch_head(&request.plan) {
+                self.refuse_dispatch_precondition(effect_id, &refusal.to_string())?;
+                return Ok(None);
+            }
+        }
+        Ok(Some((gate_read_plan, input)))
+    }
+
+    fn prepare_gate_read_patch(
+        &mut self,
+        at: &Dispatch<'_>,
+        request: Option<&GateReadRequest>,
+    ) -> Result<bool, EngineError> {
+        let Some(request) = request else {
+            return Ok(true);
+        };
+        if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
+            self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string())?;
+            return Ok(false);
+        }
+        let patch_path = request.patch_path(&self.run_local(), at.effect_id);
+        if let Err(err) = super::gate_read::write_patch_summary(
+            &self.repo,
+            super::heads::safe_directory_scoped(&self.bundle),
+            &request.plan,
+            &patch_path,
+        ) {
+            self.abort_gate_read_ids(at.effect_id, at.attempt_id, &err.to_string())?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn refuse_dispatch_precondition(
+        &mut self,
+        effect_id: &str,
+        reason: &str,
+    ) -> Result<(), EngineError> {
         let attempt_id = self.start_refusal(effect_id)?;
-        let reason = refusal.to_string();
-        let payload = super::payloads::effect_indeterminate(effect_id, &attempt_id, &reason);
+        let payload = super::payloads::effect_indeterminate(effect_id, &attempt_id, reason);
         self.append(EventType::EffectIndeterminate, payload, Some(attempt_id))?;
         Ok(())
     }

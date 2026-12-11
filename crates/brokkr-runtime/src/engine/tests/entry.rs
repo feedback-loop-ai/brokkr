@@ -235,6 +235,7 @@ pub(super) fn fixture_seat(result: &str, script: &str) -> Seat {
         inputs: vec![],
         secrets: vec![],
         body: single_body(vec!["sh".into(), "-c".into(), script.into()]),
+        gate_read: None,
     }
 }
 

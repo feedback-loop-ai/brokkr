@@ -27,6 +27,12 @@ use super::{Engine, EngineError};
 
 pub(crate) mod tree;
 
+/// Container runs and opted-in verify snapshot runs scope Git trust to the
+/// exact worktree (#1570, #1571). Other runs retain Git's ownership check.
+pub(super) fn safe_directory_scoped(bundle: &crate::bundle::Bundle) -> bool {
+    bundle.boundary == Boundary::Container || crate::snapshot::verify_snapshot(bundle).is_some()
+}
+
 /// One read of the HEAD of a repository.
 #[cfg(test)]
 type ReadHead = dyn Fn(&Path) -> Option<String> + Send + Sync;
@@ -58,8 +64,7 @@ impl HeadReads {
     /// unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
         HeadReads::Git {
-            safe_directory: bundle.boundary == Boundary::Container
-                || crate::snapshot::verify_snapshot(bundle).is_some(),
+            safe_directory: safe_directory_scoped(bundle),
         }
     }
 
@@ -102,8 +107,7 @@ impl TreeReads {
     /// with `HeadReads`, keeping non-opted namespace runs strictly unscoped.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
         Self::Git {
-            safe_directory: bundle.boundary == Boundary::Container
-                || crate::snapshot::verify_snapshot(bundle).is_some(),
+            safe_directory: safe_directory_scoped(bundle),
         }
     }
 
@@ -220,6 +224,16 @@ impl Spans {
     pub(super) fn is_effect_armed(&self) -> bool {
         self.effect.gate.is_some()
     }
+
+    /// Start HEAD observed when `span` was armed, or `None` when `span` is
+    /// currently unarmed.
+    pub(super) fn start_head(&self, span: Span) -> Option<Option<&str>> {
+        let start = match span {
+            Span::Effect => &self.effect,
+            Span::Step => &self.step,
+        };
+        start.gate.as_ref().map(|gate| gate.head.as_deref())
+    }
 }
 
 /// `observed`'s head, when it is `effect_id`'s and HEAD read.
@@ -297,6 +311,11 @@ impl Engine {
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
     fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
+        // A delta gate read refuses active content filters (#1088), so a
+        // filtered tree never passes as unchanged.
+        if self.active_gate_read.is_some() {
+            crate::snapshot::refuse_active_content_filters(&self.repo).ok()?;
+        }
         if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
             (&self.trees, &self.private_git)
         {
@@ -364,6 +383,11 @@ impl Engine {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
         crate::container::snapshot_for_ro_guard(&workdir, &excludes)
+    }
+
+    /// Arm the container guard after the engine publishes its gate-read patch.
+    pub(super) fn arm_effect_container_ro(&mut self) {
+        self.spans.effect.container_ro = Some(self.read_container_ro_start());
     }
 
     /// Begin an effect: every earlier observation is spent, the effect's

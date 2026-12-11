@@ -453,6 +453,30 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "/proc/self/mountinfo: no run state's folder",
     ),
     (
+        "brokkr-runtime/src/engine/gate_read/patch_file.rs",
+        "ensure_child_dir",
+        "mkdirat(",
+        "the run state's `<state>` or `<state>/gate-reads` delta patch folder created in its held parent: holds no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/gate_read/patch_file.rs",
+        "open_dir",
+        "openat(",
+        "each directory leading to the delta patch opened without following symlinks: holds no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/gate_read/patch_file.rs",
+        "verify_existing_patch",
+        "openat(",
+        "an existing delta patch file opened without following symlinks or blocking on a FIFO: a file",
+    ),
+    (
+        "brokkr-runtime/src/engine/gate_read/patch_file.rs",
+        "publish",
+        "openat(",
+        "a staging file for the delta patch opened exclusively in its held parent: a file",
+    ),
+    (
         "brokkr-runtime/src/engine/heads/tree.rs",
         "read_private",
         "OpenOptions",
