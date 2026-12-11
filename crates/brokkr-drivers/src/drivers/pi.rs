@@ -165,7 +165,7 @@ impl<'a> Controls<'a> {
                 .args([ALLOW_FLAG, self.grants.unwrap_or_default()]),
             TurnPlan::Boxed(_) => argv,
         }
-        .build()
+        .build())
     }
 }
 
@@ -299,22 +299,10 @@ fn plan_with(
             .map_err(LaunchError::Session)?;
             (root, TurnPlan::Kept(KeptTurn { start, retained }))
         }
-        Hands::Boxed { .. } => {
-            if ctx.session.is_some() {
-                return Err(LaunchError::BoxedResume.into());
-            }
-            if controls.grants.is_some() {
-                return Err(LaunchError::BoxedBash.into());
-            }
-            let root = scratch_path(ctx)
-                .filter(|root| root.is_absolute())
-                .ok_or(LaunchError::Scratch)?;
-            std::fs::create_dir_all(root).map_err(LaunchError::Stage)?;
-            (
-                root.to_path_buf(),
-                TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
-            )
-        }
+        Hands::Boxed { .. } => (
+            boxed_root(ctx, &controls)?,
+            TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
+        ),
     };
     let dir = stage(&root, &hands)?;
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
@@ -411,6 +399,20 @@ fn scratch(ctx: &LaunchContext<'_>) -> Result<PathBuf, LaunchError> {
         .filter(|root| root.is_absolute())
         .ok_or(LaunchError::Scratch)?;
     session::root(root).map_err(LaunchError::Session)
+}
+
+fn boxed_root(ctx: &LaunchContext<'_>, controls: &Controls<'_>) -> Result<PathBuf, LaunchError> {
+    if ctx.session.is_some() {
+        return Err(LaunchError::BoxedResume);
+    }
+    if controls.grants.is_some() {
+        return Err(LaunchError::BoxedBash);
+    }
+    let root = scratch_path(ctx)
+        .filter(|root| root.is_absolute())
+        .ok_or(LaunchError::Scratch)?;
+    std::fs::create_dir_all(root).map_err(LaunchError::Stage)?;
+    Ok(root.to_path_buf())
 }
 
 fn scratch_path<'a>(ctx: &LaunchContext<'a>) -> Option<&'a Path> {

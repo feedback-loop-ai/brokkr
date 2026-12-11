@@ -1,4 +1,4 @@
-# 0152 — pi boxes its hands
+# 0153 — pi boxes its hands
 
 Status: proposed
 Date: 2026-12-10
@@ -30,9 +30,9 @@ exit zero and answer after the server silently failed to start.
    in attempt scratch, independent of the run-local session store.
 3. Require a completed system message declaring exactly the engine
    workspace tool before any boxed answer or tool checkpoint counts.
-   Refuse a missing, malformed or different declaration. Level 1 still
-   treats system messages as informational. A later `isError` result is a tool error. An answer can stand when the
-   turn otherwise meets decision 0151 ruling 4.
+   Refuse a missing, malformed or different declaration. Unboxed turns treat system
+   messages as informational. A later `isError` result is a tool error.
+   An answer can stand when the turn meets decision 0151 ruling 4.
 4. The example adapter declares the Linux cold and replacement
    isolation measured by the L3 sentinel and capture proxy. File,
    network and process reach through the production box and macOS remain

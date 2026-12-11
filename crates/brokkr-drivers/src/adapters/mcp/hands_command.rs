@@ -1,4 +1,4 @@
-//! Pi's hands selection (decision 0152) and the shared binding for
+//! Pi's hands selection (decision 0153) and the shared binding for
 //! harnesses that carry the boxed server command in their own configuration.
 
 use std::path::Path;

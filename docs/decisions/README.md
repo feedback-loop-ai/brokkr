@@ -250,7 +250,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0150](0150-opencode-provisional-driver.md) | A provisional opencode driver | Level 1 with engine-owned configuration and a pinned catalog, export confirmation, and no retained session. | proposed | built |
 | [0151](0151-pi-is-a-provisional-level-one-harness.md) | pi is a provisional level-one harness | Adds an unboxed example adapter and driver for #1649 with a Bash prefix gate, exact served model and effort checks, and token accounting. | proposed | built |
 | [0152](0152-pi-keeps-and-confirms-sessions.md) | pi keeps and confirms sessions | Adds retained pi transcripts and provider-confirmed exact-path rejoin for pi 1.9.0 unboxed work seats. | proposed | built |
-| [0152](0152-pi-boxes-its-hands.md) | pi boxes its hands | Admits pi in listed boxed offices and requires exactly the engine workspace tool before a boxed turn can answer. | proposed | built |
+| [0153](0153-pi-boxes-its-hands.md) | pi boxes its hands | Admits pi in listed boxed offices and requires exactly the engine workspace tool before a boxed turn can answer. | proposed | built |
 
 ## Numbers without a decision
 

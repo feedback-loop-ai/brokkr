@@ -287,7 +287,12 @@ impl<'a> Fold<'a> {
     ) -> Line {
         let folded = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::Stream)
-            .and_then(|event| self.event(event, emit));
+            .and_then(|event| {
+                if let Shape::Boxed(boxed) = &mut self.shape {
+                    boxed.verify(&event)?;
+                }
+                self.event(event, emit)
+            });
         match folded {
             Ok(()) => Line::Read,
             Err(refusal) => {
@@ -302,9 +307,6 @@ impl<'a> Fold<'a> {
         event: Event,
         emit: &mut dyn FnMut(Option<&Header>, &Emitted),
     ) -> Result<(), Refusal> {
-        if let Shape::Boxed(boxed) = &mut self.shape {
-            boxed.verify(&event)?;
-        }
         match (&self.position, event) {
             (Position::Opening, Event::Session(header)) => {
                 if let Shape::Kept(start) = self.shape {

@@ -67,9 +67,6 @@
     "carriage": {
       "unsupported": "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported."
     },
-    "carriage": {
-      "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, MCP isolation (SI2): \"pi has no per-run MCP config flag\"; the level-1 launch uses `--no-mcp`."
-    },
     "shapes": [
       {
         "invocation": "cold",
@@ -189,7 +186,7 @@
     "known": {}
   },
   "hands": {
-    "unsupported": "docs/evidence/adapters/pi-cli-1-9.md, Not measured: \"The engine's real `brokkr hands serve`, the box, its egress, process view and host reach.\""
+    "workspace": []
   },
   "record_kinds": {
     "transcript": "pi-session",

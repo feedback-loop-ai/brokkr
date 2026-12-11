@@ -709,8 +709,8 @@ catalogue and the token-plan prices there are zero.
 
 #### An unboxed pi seat’s retained session
 
-Level 2 keeps an unboxed seat’s's JSONL session under the run's engine-owned scratch
-directory. The driver always passes an explicit `--session-dir` so project
+Level 2 keeps an unboxed seat's JSONL session under the run's engine-owned
+scratch directory. The driver always passes an explicit `--session-dir` so project
 settings cannot redirect the store. A cold visit creates an ID and passes it
 with `--session-id`. The ID becomes a root only after pi names it on stdout
 and the store contains exactly one matching session file with the same header.
@@ -733,7 +733,7 @@ behaviors and MCP isolation on Linux.
 
 #### A boxed pi seat
 
-At level 3 (decision 0152), boxed pi starts with `--no-session` and refuses
+At level 3 (decision 0153), boxed pi starts with `--no-session` and refuses
 rejoin offers. The engine sets `--agent-dir` and
 `PI_CODING_AGENT_DIR` to the same private directory. Its MCP
 configuration file, mcp.json, names one server that runs the engine's
@@ -750,8 +750,8 @@ The driver requires a system message whose `toolsAdded` lists exactly
 checkpoint. A missing declaration or an extra tool refuses the turn and
 reports the declared names. A malformed declaration also refuses the turn.
 In the recording where the server failed to start, pi exited zero with
-empty stderr and no declared tools. If a
-server dies during a call, the driver records the failed tool result.
+empty stderr and no declared tools. If a server dies during a call, the
+driver records the failed tool result.
 A subsequent answer still stands if the turn settles and passes the
 ordinary model, effort and stream checks.
 

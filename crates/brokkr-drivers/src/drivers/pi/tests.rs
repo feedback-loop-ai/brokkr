@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::adapter_data::AdapterKind;
+use crate::adapters::mcp::McpRefusal;
 use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::Turn;
 use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, strings};
@@ -464,7 +465,7 @@ fn launch_reports_why_it_cannot_stage_the_engine_directory() {
     let dir = tempfile::tempdir().unwrap();
     let scratch = dir.path().join("scratch");
     std::fs::write(&scratch, "").unwrap();
-    let input = json!({
+    let mut input = json!({
         "scratch_dir": scratch,
         (crate::native_controls::ARTIFACT_ROOT): dir.path(),
         (crate::native_controls::SERVING_INPUTS): boxed_serving().value(),
@@ -483,6 +484,12 @@ fn launch_reports_why_it_cannot_stage_the_engine_directory() {
             io::ErrorKind::AlreadyExists
         )
     );
+    input["scratch_dir"] = json!("relative");
+    let ctx = launch_ctx("unused", &seat, dir.path().to_str().unwrap(), &input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::PiLaunch(LaunchError::Scratch))
+    ));
 }
 
 #[test]
@@ -581,10 +588,12 @@ fn unadmitted_hands_or_extra_native_flags_cannot_reach_pi() {
     let mut missing_spec = boxed_serving();
     missing_spec.spec = None;
     missing_spec.isolation.servers = SealedServers::Empty;
+    let mut mismatched = boxed_serving();
+    mismatched.dialect.stands = None;
     let mut unsealed = input.clone();
     unsealed.as_object_mut().unwrap().remove(SERVING_INPUTS);
     unsealed["hands"] = json!("boxed");
-    for boxed in [unmeasured, missing_spec] {
+    for boxed in [unmeasured, missing_spec, mismatched] {
         let mut input = input.clone();
         input[SERVING_INPUTS] = boxed.value();
         assert_boxing_refused(&seat, &input);
@@ -1226,7 +1235,10 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
 
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
-    for (field, value) in [("hands", json!("boxed")), (SERVING_INPUTS, sealed.value())] {
+    for (field, value) in [
+        ("hands", json!("harness")),
+        (SERVING_INPUTS, sealed.value()),
+    ] {
         let mut input = fake.input.clone();
         input[field] = value;
         let unqualified = plan_with(
@@ -1368,6 +1380,32 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
         error.to_string(),
         "boxed pi cannot use --allow-bash because its Bash tool is disabled"
     );
+}
+
+#[test]
+fn boxed_pi_refuses_a_confirmed_unboxed_root_before_staging() {
+    use crate::native_controls::{SealedAssessment, ARTIFACT_ROOT, SERVING_INPUTS};
+
+    let mut fake = SessionReplay::recorded_cold();
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
+    let (cold, rows) = fake.drive(&fake.context(&seat, None), RESUME_ID);
+    assert_eq!(answer(&cold.unwrap()), "NOTED");
+    let kept = fake.offer_from(&rows, RESUME_ID);
+    let mut sealed = boxed_serving();
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    let scratch = fake.dir.path().join("boxed");
+    fake.input[ARTIFACT_ROOT] = json!(fake.dir.path());
+    fake.input[SERVING_INPUTS] = sealed.value();
+    fake.input["scratch_dir"] = json!(scratch);
+    fake.input["hands"] = json!("boxed");
+    fake.input["boundary"] = json!("namespace");
+    let ctx = fake.context(&seat, Some(RESUME_ID));
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::PiLaunch(LaunchError::BoxedResume))
+    ));
+    assert!(!scratch.exists());
+    assert!(kept.is_file());
 }
 
 const SENTINEL_WORKSPACE: &str = "mcp__engine_hands__workspace_exec";

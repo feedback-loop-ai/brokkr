@@ -189,6 +189,7 @@ fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
 
 #[test]
 fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
+    use brokkr_protocol::adapter_data::PI_SESSION_ROOT;
     use brokkr_protocol::native_controls::{
         SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
         SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -200,6 +201,7 @@ fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
         &fake,
         br#"#!/bin/sh
 set -eu
+[ "$4" = "--no-session" ]
 [ "$PI_CODING_AGENT_DIR" = "$6" ]
 [ -r "${6}/mcp.json" ]
 cat > prompt
@@ -226,6 +228,12 @@ cat recording.ndjson
     start["input"][ARTIFACT_ROOT] = json!(root);
     start["input"]["hands"] = json!("boxed");
     start["input"]["boundary"] = json!("namespace");
+    let store = root.join("kept");
+    start["input"][PI_SESSION_ROOT] = json!(store);
+    start["input"]["resume_context"] = json!({
+        "declared_transcript_kind": "pi-session",
+        "declared_root_session_kind": "pi-session",
+    });
 
     // Rebind the recorded sentinel names to the production server's
     // declaration. The fold tests read the original lab streams in place.
@@ -252,6 +260,13 @@ cat recording.ndjson
     let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
     assert_eq!(result["status"], "succeeded", "{result}");
     assert_eq!(result["result"]["model"], "deepseek/deepseek-flash");
+    assert!(!store.exists());
+    let retained = messages
+        .iter()
+        .filter_map(|msg| msg["data"]["step"].as_str())
+        .filter(|step| matches!(*step, "transcript" | "harness-started"))
+        .collect::<Vec<_>>();
+    assert_eq!(retained, Vec::<&str>::new());
     let tool = messages
         .iter()
         .find(|message| message["data"]["step"] == "item-completed")
