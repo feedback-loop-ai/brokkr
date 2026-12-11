@@ -26,7 +26,8 @@ In #1620 (follow-up to #1269 slice 2), three findings on the Antigravity CLI
 
 ## Rulings
 
-1. **`step_update` wire readability.** `RawStep` no longer reads `tool_info` at
+1. **`step_update` wire readability.** The step readers (`ColdStep` and
+   `RejoinStep`) no longer read `tool_info` at
    any depth (`ToolInfo` and `_error` are removed), so any `tool_info` shape or
    duplication leaves a step as readable as the same step without it, cold and
    rejoined. `tool_name` remains a strict JSON string whenever the key is
