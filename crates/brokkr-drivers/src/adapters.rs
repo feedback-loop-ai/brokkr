@@ -716,7 +716,7 @@ pub(super) fn harness_command(
     bindings: &[secret::BoundSecret],
 ) -> Result<Command, HarnessCommandRefusal> {
     let (program, args) = command.split_first().ok_or(HarnessCommandRefusal::Empty)?;
-    let mut builder = Command::new(program);
+    let mut builder = Command::new(spawn::resolve_program(program, workdir).as_ref());
     builder
         .args(args)
         .current_dir(if workdir.is_empty() { "." } else { workdir })
@@ -1181,18 +1181,6 @@ impl LaunchHold {
     }
 }
 
-/// Ask the selected executable which version it is, once, through the
-/// interface that was measured for it (proposed decision 0056 ruling 5).
-///
-/// Bounded on purpose: one short-lived child, its first line, no shell.
-/// It runs ONLY where resume is actually live — an offer is in hand, or
-/// the shape is enabled and a confirmed root is worth recording — so a
-/// cold invocation of an unmeasured shape spawns exactly what it spawned
-/// before this ruling.
-fn observed_version(command: &[String]) -> Option<String> {
-    spawn::observed_version_in(command, "", &[])
-}
-
 /// What this invocation observed about its own harness, and whether
 /// that observation lets it rejoin.
 pub(crate) struct Qualification {
@@ -1225,6 +1213,7 @@ pub(crate) fn qualify(
     gate: &ResumeGate,
     probe: &[String],
     originating: Option<&str>,
+    (workdir, bindings): (&str, &[secret::BoundSecret]),
 ) -> Qualification {
     let applies_to = match gate {
         ResumeGate::Disabled(reason) => {
@@ -1235,7 +1224,10 @@ pub(crate) fn qualify(
         }
         ResumeGate::Enabled { applies_to } => applies_to,
     };
-    let Some(observed) = observed_version(probe) else {
+    let probe_dir = probe
+        .first()
+        .map_or(workdir, |bin| spawn::planning_probe_workdir(bin, workdir));
+    let Some(observed) = spawn::observed_version_in(probe, probe_dir, &[], bindings) else {
         return Qualification {
             observed: None,
             refusal: Some("unverified-harness"),
@@ -2695,7 +2687,7 @@ pub(crate) struct DshLaunch {
     persistence_home: std::path::PathBuf,
     /// The working directory the child runs in, kept with the plan so the
     /// invocation that serves it need not restate it.
-    workdir: String,
+    pub(crate) workdir: String,
     /// Held for the child's lifetime; dropping it removes the staged file.
     /// Its path is the overlay the final check serves
     /// (`dsh_launch_command`).
@@ -2762,6 +2754,27 @@ impl DshLaunch {
 /// without the member, or an originating root with no recorded digest
 /// declines as `unverified-harness`, ships the cold route and records no
 /// offerable root.
+pub(crate) fn dsh_launch_for_driver(
+    ctx: &crate::drivers::LaunchContext<'_>,
+    probe: bool,
+) -> Result<DshLaunch, crate::drivers::DriverError> {
+    let input = dsh_launch::DshLaunchInput {
+        input: ctx.input,
+        bindings: ctx.bindings,
+        probe,
+    };
+    dsh_launch_resolving(
+        ctx.bin,
+        ctx.seat.raw(),
+        ctx.workdir,
+        ctx.session,
+        input,
+        |home| DshSeams::resolve_declared(ctx.bin, home),
+    )
+    .map_err(|error| error.driver_error(ctx.bindings))
+}
+
+#[cfg(test)]
 pub(crate) fn dsh_launch(
     bin: &str,
     extra: &[String],
@@ -2772,25 +2785,35 @@ pub(crate) fn dsh_launch(
     dsh_launch_resolving(bin, extra, workdir, session, input, |home| {
         DshSeams::resolve_declared(bin, home)
     })
+    .map_err(|error| error.to_string())
 }
 
 /// `dsh_launch` over an injected seam resolver handed the launch's one home,
 /// so the unreadable-seams refusal is a plain test without a DSH home. The
 /// real resolver stays production's only path into a launch.
-fn dsh_launch_resolving(
+fn dsh_launch_resolving<'a>(
     bin: &str,
     extra: &[String],
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    input: impl Into<dsh_launch::DshLaunchInput<'a>>,
     resolve: impl FnOnce(&Path) -> Result<DshSeams, CompositeError>,
-) -> Result<DshLaunch, String> {
-    dsh_launch_with(bin, extra, workdir, session, input, |home| {
-        let seams = resolve(home)
-            .map_err(|error| format!("dsh driver: the dsh seams are unreadable: {error}"))?;
-        dsh_composite(&seams)
-            .map_err(|error| format!("dsh driver: the composite identity is unreadable: {error}"))
-    })
+) -> Result<DshLaunch, DshPlanRefusal> {
+    dsh_launch_with_gate(
+        bin,
+        extra,
+        workdir,
+        session,
+        input,
+        |home| {
+            let seams = resolve(home)
+                .map_err(|error| format!("dsh driver: the dsh seams are unreadable: {error}"))?;
+            dsh_composite(&seams).map_err(|error| {
+                format!("dsh driver: the composite identity is unreadable: {error}")
+            })
+        },
+        dsh_native::host_resume_gate,
+    )
 }
 
 /// What a DSH launch reads from the seat's argv once it is judged: the
@@ -2806,6 +2829,7 @@ pub(crate) struct DshArgv {
 
 /// `dsh_launch` over an injected composite producer, so every drift and
 /// mismatch case is a plain test over synthetic homes.
+#[cfg(test)]
 fn dsh_launch_with(
     bin: &str,
     extra: &[String],
@@ -2821,9 +2845,7 @@ fn dsh_launch_with(
         session,
         input,
         composite,
-        |input, isolation, has_boxed_hands| {
-            dsh_native::pre_version_gate(input, isolation, has_boxed_hands, std::env::consts::OS)
-        },
+        dsh_native::host_resume_gate,
     )
     .map_err(|error| error.to_string())
 }
@@ -2839,17 +2861,37 @@ enum DshPlanRefusal {
     #[error(transparent)]
     Hands(#[from] dsh_hands::Refusal),
     #[error(transparent)]
+    Version(crate::drivers::DriverError),
+    #[error(transparent)]
     Overlay(#[from] dsh_overlay::StageRefusal),
     #[error("{0}")]
     Transcript(String),
 }
 
-fn dsh_launch_with_gate(
+impl DshPlanRefusal {
+    fn driver_error(self, bindings: &[secret::BoundSecret]) -> crate::drivers::DriverError {
+        use crate::drivers::DriverError;
+        match self {
+            Self::Version(error) => error,
+            error @ (Self::Argv(_)
+            | Self::Route(_)
+            | Self::Home(_)
+            | Self::Hands(_)
+            | Self::Overlay(_)
+            | Self::Transcript(_)) => DriverError::LaunchComposition(secret::mask_text(
+                error.to_string().as_bytes(),
+                bindings,
+            )),
+        }
+    }
+}
+
+fn dsh_launch_with_gate<'a>(
     bin: &str,
     extra: &[String],
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    input: impl Into<dsh_launch::DshLaunchInput<'a>>,
     composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
     resume_gate: impl FnOnce(
         &Value,
@@ -2860,6 +2902,8 @@ fn dsh_launch_with_gate(
         resume_gate::ResumeGate,
     ),
 ) -> Result<DshLaunch, DshPlanRefusal> {
+    let ctx = input.into();
+    let input = ctx.input;
     let argv = dsh_argv(extra, input, session.is_some()).map_err(DshPlanRefusal::Argv)?;
     let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
     let served = argv.isolation.home(workdir)?;
@@ -2871,13 +2915,34 @@ fn dsh_launch_with_gate(
     };
     let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
     let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
-    let selection = dsh_hands::sandbox_with_hands(bin, workdir, &facts, input, hands_server)?;
-    let qualify_ctx = dsh_native::QualifyContext {
+    let version = crate::drivers::VersionProbeTarget {
         bin,
+        workdir: spawn::planning_probe_workdir(bin, workdir),
+        env: dsh_launch::dsh_child_env_for(&served, &facts),
+    };
+    served.serve(
+        &version.env,
+        ctx.bindings.iter().map(secret::BoundSecret::name),
+        false,
+    )?;
+    let selection = dsh_hands::sandbox_with_hands(workdir, &facts, input, hands_server, || {
+        crate::drivers::version_check::check_launch_version(
+            "dsh",
+            Some(&version),
+            input,
+            ctx.probe,
+            ctx.bindings,
+        )
+        .map_err(DshPlanRefusal::Version)?;
+        Ok(version.observed(ctx.bindings))
+    })?;
+    let qualify_ctx = dsh_native::QualifyContext {
         home: &home,
         session,
         input,
         isolation: argv.isolation,
+        version: &version,
+        bindings: ctx.bindings,
         selection: &selection,
         model: argv.model.as_deref(),
         route_overlay: route.as_deref(),
@@ -3036,18 +3101,8 @@ fn spawn_dsh(
     spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
 }
 
-/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
-/// with any numbered git config group the engine inherited closed (#1109),
-/// under the host's identity (decision 0043 ruling 6), and an engine-only
-/// home (U1c2).
-fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
-    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
-    for (key, value) in &launch.facts.identity {
-        env.push((key, value));
-    }
-    env
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_launch::dsh_child_env_for(&launch.home, &launch.facts)
 }
 
 /// The shipped cold route: stdout is `/dev/null` (the headless runner

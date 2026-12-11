@@ -166,6 +166,7 @@ fn lifted_isolation(
         replacement: SealedAssessment::Measured,
         resume,
         fence: SealedFence::Lifted,
+        measured_versions: Vec::new(),
     }
 }
 
@@ -667,6 +668,6 @@ pub(crate) fn claude_launch(
     };
     let seat = SeatArgv::parse_for(driver.kind(), extra);
     driver
-        .launch(bin, &seat, session, input, wrapper_digest)
+        .launch(bin, &seat, session, input, &[], wrapper_digest)
         .map_err(|error| error.to_string())
 }

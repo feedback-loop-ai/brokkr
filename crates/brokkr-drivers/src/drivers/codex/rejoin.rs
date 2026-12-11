@@ -121,6 +121,7 @@ pub(super) struct PlanInput<'a> {
     pub(super) workdir: &'a str,
     pub(super) session: Option<&'a str>,
     pub(super) input: &'a Value,
+    pub(super) bindings: &'a [crate::secret::BoundSecret],
 }
 
 /// Plan a cold or resumed Codex invocation across all listed
@@ -154,7 +155,7 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
         {
             return cold(None, None);
         }
-        let qualification = qualify(&gate, &probe, None);
+        let qualification = qualify(&gate, &probe, None, (p.workdir, p.bindings));
         return cold(None, qualification.observed);
     };
     if !plain_thread_id(session) {
@@ -178,7 +179,12 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
         Ok(rejoin) => rejoin,
         Err(refusal) => return cold(Some(refusal.token()), None),
     };
-    let qualification = qualify(&gate, &probe, originating_harness_version(p.input));
+    let qualification = qualify(
+        &gate,
+        &probe,
+        originating_harness_version(p.input),
+        (p.workdir, p.bindings),
+    );
     if let Some(refusal) = qualification.refusal {
         return cold(Some(refusal), qualification.observed);
     }
