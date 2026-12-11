@@ -1,0 +1,46 @@
+timestamp=2026-12-10T13:07:06.468Z level=INFO run=a57f8318 message="creating instance" directory=/var/tmp/probe-opencode/work/iso/ws
+timestamp=2026-12-10T13:07:06.477Z level=INFO run=a57f8318 message=fromDirectory directory=/var/tmp/probe-opencode/work/iso/ws
+timestamp=2026-12-10T13:07:06.514Z level=INFO run=a57f8318 message=bootstrapping directory=/var/tmp/probe-opencode/work/iso/ws
+timestamp=2026-12-10T13:07:06.519Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/home-iso/.config/opencode/config.json
+timestamp=2026-12-10T13:07:06.520Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/home-iso/.config/opencode/opencode.json
+timestamp=2026-12-10T13:07:06.525Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/home-iso/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T13:07:06.525Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/iso-env/envconfig.json
+timestamp=2026-12-10T13:07:06.526Z level=DEBUG run=a57f8318 message="loaded custom config" path=/var/tmp/probe-opencode/iso-env/envconfig.json
+timestamp=2026-12-10T13:07:06.526Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/work/iso/ws/opencode.json
+timestamp=2026-12-10T13:07:06.527Z level=DEBUG run=a57f8318 message="loading config from OPENCODE_CONFIG_DIR" path=/var/tmp/probe-opencode/iso-env/configdir
+timestamp=2026-12-10T13:07:06.539Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/work/iso/ws/.opencode/opencode.json"
+timestamp=2026-12-10T13:07:06.539Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/work/iso/ws/.opencode/opencode.json
+timestamp=2026-12-10T13:07:06.540Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/work/iso/ws/.opencode/opencode.jsonc"
+timestamp=2026-12-10T13:07:06.540Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/work/iso/ws/.opencode/opencode.jsonc
+timestamp=2026-12-10T13:07:06.697Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/home-iso/.opencode/opencode.json"
+timestamp=2026-12-10T13:07:06.697Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/home-iso/.opencode/opencode.json
+timestamp=2026-12-10T13:07:06.698Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/home-iso/.opencode/opencode.jsonc"
+timestamp=2026-12-10T13:07:06.698Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/home-iso/.opencode/opencode.jsonc
+timestamp=2026-12-10T13:07:06.712Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/iso-env/configdir/opencode.json"
+timestamp=2026-12-10T13:07:06.712Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/iso-env/configdir/opencode.json
+timestamp=2026-12-10T13:07:06.712Z level=DEBUG run=a57f8318 message="loading config from /var/tmp/probe-opencode/iso-env/configdir/opencode.jsonc"
+timestamp=2026-12-10T13:07:06.712Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/iso-env/configdir/opencode.jsonc
+timestamp=2026-12-10T13:07:06.723Z level=DEBUG run=a57f8318 message="loaded custom config from OPENCODE_CONFIG_CONTENT"
+timestamp=2026-12-10T13:07:06.724Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/iso-env/managed/opencode.json
+timestamp=2026-12-10T13:07:06.731Z level=INFO run=a57f8318 message=loading path=/var/tmp/probe-opencode/iso-env/managed/opencode.jsonc
+timestamp=2026-12-10T13:07:17.678Z level=INFO run=a57f8318 message="all LSPs are disabled"
+timestamp=2026-12-10T13:07:17.679Z level=INFO run=a57f8318 message="all formatters are disabled"
+timestamp=2026-12-10T13:07:17.679Z level=INFO run=a57f8318 message=init
+timestamp=2026-12-10T13:07:17.794Z level=INFO run=a57f8318 message=created id=ses_d9fef495dffewKZW1GBIoiQCUh slug=calm-squid version=1.19.6 projectID=global directory=/var/tmp/probe-opencode/work/iso/ws path="" workspaceID=undefined parentID=undefined title=iso agent=undefined model=undefined metadata=undefined permission="[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]" cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1796908037794 time.updated=1796908037794
+timestamp=2026-12-10T13:07:17.804Z level=INFO run=a57f8318 message="event connected"
+timestamp=2026-12-10T13:07:17.854Z level=INFO run=a57f8318 message=loop session.id=ses_d9fef495dffewKZW1GBIoiQCUh step=0
+timestamp=2026-12-10T13:07:18.364Z level=INFO run=a57f8318 message=initialized
+timestamp=2026-12-10T13:07:18.385Z level=INFO run=a57f8318 message=tracking hash=72a7071016cee741df08e3310d003347aa34e786 cwd=/var/tmp/probe-opencode/work/iso/ws git=/var/tmp/probe-opencode/home-iso/.local/share/opencode/snapshot/global/d91f1185daca43b0ab6e475b471dfdfb73512a9d
+timestamp=2026-12-10T13:07:18.392Z level=INFO run=a57f8318 message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T13:07:18.435Z level=INFO run=a57f8318 message=init count=1
+timestamp=2026-12-10T13:07:18.498Z level=INFO run=a57f8318 message="watcher backend" directory=/var/tmp/probe-opencode/work/iso/ws platform=linux backend=inotify
+timestamp=2026-12-10T13:07:18.503Z level=INFO run=a57f8318 message="project copy refresh started" projectID=global
+timestamp=2026-12-10T13:07:18.505Z level=INFO run=a57f8318 message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T13:07:18.911Z level=INFO run=a57f8318 message="booting location services" directory=/var/tmp/probe-opencode/work/iso/ws workspaceID=undefined
+timestamp=2026-12-10T13:07:18.915Z level=INFO run=a57f8318 message=process session.id=ses_d9fef495dffewKZW1GBIoiQCUh messageID=msg_26010b89c0010b04aH3T4gbDUY
+timestamp=2026-12-10T13:07:18.916Z level=INFO run=a57f8318 message=stream providerID=capture modelID=m session.id=ses_d9fef495dffewKZW1GBIoiQCUh small=false agent=build mode=primary
+timestamp=2026-12-10T13:07:18.922Z level=INFO run=a57f8318 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=capture llm.model=m
+timestamp=2026-12-10T13:07:18.952Z level=INFO run=a57f8318 message=tracking hash=72a7071016cee741df08e3310d003347aa34e786 cwd=/var/tmp/probe-opencode/work/iso/ws git=/var/tmp/probe-opencode/home-iso/.local/share/opencode/snapshot/global/d91f1185daca43b0ab6e475b471dfdfb73512a9d
+timestamp=2026-12-10T13:07:18.968Z level=INFO run=a57f8318 message=loop session.id=ses_d9fef495dffewKZW1GBIoiQCUh step=1
+timestamp=2026-12-10T13:07:18.969Z level=INFO run=a57f8318 message="exiting loop" session.id=ses_d9fef495dffewKZW1GBIoiQCUh
+timestamp=2026-12-10T13:07:18.975Z level=INFO run=a57f8318 message="disposing instance" directory=/var/tmp/probe-opencode/work/iso/ws

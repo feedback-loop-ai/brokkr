@@ -1,0 +1,183 @@
+{
+  "provider": "opencode",
+  "trust_tier": "untrusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [
+      "DEEPSEEK_API_KEY",
+      "ALIBABA_TOKEN_PLAN_API_KEY"
+    ],
+    "measured": "docs/evidence/adapters/opencode-cli-1-19.md, The level 1 seat shape reads “the DashScope token-plan key as ALIBABA_TOKEN_PLAN_API_KEY”. The same table records “deepseek/deepseek-flash, high, DEEPSEEK_API_KEY”."
+  },
+  "binary": "opencode",
+  "driver": [
+    "{brokkr}",
+    "driver",
+    "opencode",
+    "--"
+  ],
+  "models": {
+    "opencode-deepseek-flash": {
+      "id": "deepseek/deepseek-flash",
+      "tier": "provisional"
+    },
+    "opencode-deepseek-v4-pro": {
+      "id": "deepseek/deepseek-v4-pro",
+      "tier": "provisional"
+    },
+    "opencode-qwen4-max": {
+      "id": "alibaba-token-plan/qwen4-max",
+      "tier": "provisional"
+    },
+    "opencode-glm54": {
+      "id": "alibaba-token-plan/glm-5.4",
+      "tier": "provisional"
+    }
+  },
+  "judges": [],
+  "model_flag": "-m",
+  "efforts": [
+    "low",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "effort_flag": "--variant",
+  "tool_permissions": {
+    "flag": "--brokkr-bash-globs",
+    "separator": ",",
+    "names": {
+      "cargo": "cargo *",
+      "codex": "codex *",
+      "dsh": "dsh *",
+      "gh-pr-view": "gh pr view *",
+      "gh-run-view": "gh run view *",
+      "git": "git *",
+      "ls": "ls *",
+      "mkdir": "mkdir *",
+      "node": "node *",
+      "npm": "npm *",
+      "npx": "npx *",
+      "rg": "rg *",
+      "specify": "specify *"
+    }
+  },
+  "mcp": {
+    "carriage": {
+      "measured": "docs/evidence/adapters/opencode-cli-1-19.md, iso-08-engine-carriage-cold and iso-09-engine-carriage-replacement reads “engine only”."
+    },
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "1.19.6",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "iso-03: “none”; iso-08: “engine only”. iso-02: “the engine must own HOME and the XDG dirs”. iso-07: “The managed scope loads under every flag”, so the driver refuses managed files. (docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2))"
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "1.19.6",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "iso-04: “none”; iso-09: “engine only”. iso-02: “the engine must own HOME and the XDG dirs”. iso-07: “The managed scope loads under every flag”, so the driver refuses managed files. (docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2))"
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+        }
+      }
+    ]
+  },
+  "native_capabilities": {
+    "known": {
+      "web-fetch": {
+        "capability": "web-fetch",
+        "tools": [
+          "webfetch"
+        ],
+        "on": {
+          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+        },
+        "off": {
+          "default": "docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+        },
+        "restrictions": {
+          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+        },
+        "evidence": {
+          "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
+          "scope": "tools: {\"webfetch\": false} removes webfetch from the request",
+          "limitations": [
+            "Unboxed level 1; shell commands have their own authority."
+          ]
+        }
+      },
+      "web-search": {
+        "capability": "web-search",
+        "tools": [
+          "websearch"
+        ],
+        "on": {
+          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+        },
+        "off": {
+          "default": "docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+        },
+        "restrictions": {
+          "unsupported": "Level 1 offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+        },
+        "evidence": {
+          "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
+          "scope": "websearch (Exa, behind OPENCODE_ENABLE_EXA)",
+          "limitations": [
+            "Unboxed level 1; shell commands have their own authority."
+          ]
+        }
+      }
+    }
+  },
+  "hands": {
+    "unsupported": "Level 1 runs unboxed. docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+  },
+  "resume": {
+    "work-site": {
+      "status": "unsupported",
+      "identity": {
+        "unknown": "docs/evidence/adapters/opencode-cli-1-19.md, The served model reads “opencode export <id> gives info.model”."
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "not applicable"
+      ],
+      "hands": "none",
+      "reason": "Level 1 uses the private store for export only. docs/evidence/adapters/opencode-cli-1-19.md, Store reads “One SQLite file, $XDG_DATA_HOME/opencode/opencode.db”."
+    }
+  }
+}

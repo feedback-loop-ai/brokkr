@@ -668,8 +668,10 @@ fn every_alias_is_hired_or_catalogued() {
         .flat_map(|name| library.agent(name).unwrap().models.iter())
         .map(String::as_str)
         .collect();
+    let examples = Adapters::load(&workspace().join("docs/examples/adapters")).unwrap();
     let unhired: BTreeMap<String, BTreeSet<String>> = adapters()
         .providers()
+        .chain(examples.adapter("pi"))
         .map(|adapter| {
             let aliases = adapter
                 .models

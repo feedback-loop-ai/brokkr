@@ -243,6 +243,8 @@ pub brokkr_drivers::overrides::Override::DshBin
 pub brokkr_drivers::overrides::Override::DshRunner
 pub brokkr_drivers::overrides::Override::ExecName
 pub brokkr_drivers::overrides::Override::LanetallyBin
+pub brokkr_drivers::overrides::Override::OpencodeBin
+pub brokkr_drivers::overrides::Override::PiBin
 pub brokkr_drivers::overrides::Override::QoderBin
 pub enum brokkr_drivers::overrides::OverrideError
 pub brokkr_drivers::overrides::OverrideError::NotUnicode

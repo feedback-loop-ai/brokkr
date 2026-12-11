@@ -1,0 +1,9 @@
+home       /var/tmp/probe-opencode/home-v
+data       /var/tmp/probe-opencode/home-v/.local/share/opencode
+bin        /var/tmp/probe-opencode/home-v/.cache/opencode/bin
+log        /var/tmp/probe-opencode/home-v/.local/share/opencode/log
+repos      /var/tmp/probe-opencode/home-v/.local/share/opencode/repos
+cache      /var/tmp/probe-opencode/home-v/.cache/opencode
+config     /var/tmp/probe-opencode/home-v/.config/opencode
+state      /var/tmp/probe-opencode/home-v/.local/state/opencode
+tmp        /var/tmp/probe-opencode/tmp/opencode

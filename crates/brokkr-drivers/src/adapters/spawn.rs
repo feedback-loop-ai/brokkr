@@ -653,19 +653,49 @@ impl FedChild {
     }
 }
 
+type Worker = Box<dyn FnOnce() + Send + 'static>;
+type WorkerThread = std::io::Result<std::thread::JoinHandle<()>>;
+
 pub(crate) fn spawn_fed_with(
     command: &[String],
     prompt: &str,
     (workdir, env): (&str, &[(&str, &str)]),
     bindings: &[secret::BoundSecret],
-    spawn_stderr: impl FnOnce(
-        Box<dyn FnOnce() + Send + 'static>,
-    ) -> std::io::Result<std::thread::JoinHandle<()>>,
-    spawn_prompt: impl FnOnce(
-        Box<dyn FnOnce() + Send + 'static>,
-    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
+    spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
 ) -> Result<FedChild, Unstarted> {
     let builder = harness_command_in(command, workdir, env, bindings)?;
+    feed_builder(builder, prompt, spawn_stderr, spawn_prompt)
+}
+
+/// Feed a child with an engine-built environment through the registered spawn path.
+pub(crate) fn spawn_fed_clean(
+    command: &[String],
+    prompt: &str,
+    workdir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    bindings: &[secret::BoundSecret],
+) -> Result<FedChild, Unstarted> {
+    let [program, args @ ..] = command else {
+        return Err(HarnessCommandRefusal::Empty.into());
+    };
+    let mut builder = Command::new(program);
+    builder
+        .args(args)
+        .current_dir(workdir)
+        .env_clear()
+        .envs(env);
+    secret::bind_environment(&mut builder, bindings).map_err(HarnessCommandRefusal::from)?;
+    super::mcp::unbind(&mut builder);
+    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+}
+
+fn feed_builder(
+    builder: Command,
+    prompt: &str,
+    spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
+    spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
+) -> Result<FedChild, Unstarted> {
     let piped = Stdio::piped;
     let (mut child, stderr) = spawn_draining_builder(builder, piped(), piped(), spawn_stderr)?;
     let pid = child_pid(&child);

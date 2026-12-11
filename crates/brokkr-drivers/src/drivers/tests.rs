@@ -1735,7 +1735,7 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
 }
 
 #[test]
-fn all_seven_drivers_cover_driver_dispatch_methods_exhaustively() {
+fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
     let cases = [
         (
             AdapterKind::Claude,
@@ -1792,6 +1792,15 @@ fn all_seven_drivers_cover_driver_dispatch_methods_exhaustively() {
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
         ),
         (
+            AdapterKind::Opencode,
+            Override::OpencodeBin,
+            "opencode-cli",
+            "opencode",
+            false,
+            false,
+            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+        ),
+        (
             AdapterKind::Agy,
             Override::AgyBin,
             "agy-cli",
@@ -1814,6 +1823,20 @@ fn all_seven_drivers_cover_driver_dispatch_methods_exhaustively() {
         assert!(!driver.is_probe_answer(&noop_row), "{kind:?}");
         assert_eq!(driver.classify_refusal(&noop_row), None, "{kind:?}");
     }
+}
+
+#[test]
+fn pi_dispatch_does_not_classify_a_claude_refusal() {
+    let event = json!({"type": "rate_limit_event", "message": "quota exceeded"});
+    let row = Row::new(&event, &[]);
+    assert_eq!(Driver::of(AdapterKind::Pi).classify_refusal(&row), None);
+}
+
+#[test]
+fn pi_dispatch_does_not_recognize_a_probe_answer() {
+    let event = json!({"type": "assistant", "message": {"content": []}});
+    let row = Row::new(&event, &[]);
+    assert!(!Driver::of(AdapterKind::Pi).is_probe_answer(&row));
 }
 
 #[test]
