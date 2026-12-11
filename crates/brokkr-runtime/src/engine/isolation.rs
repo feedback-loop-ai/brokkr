@@ -253,14 +253,22 @@ fn isolation_intent(
     let intent = intent.brokering(outcome_at(facts, link));
     let servers = servers(intent, facts, link, provisioned)?;
     let site = facts.and_then(|facts| facts.capabilities.as_ref());
-    let record = site.and_then(|site| {
+    let at = site.and_then(|site| {
         let outcome = site.serving(link.map(|link| (&*link.provider, &*link.model)))?;
-        let at = (site.outcomes.iter()).position(|each| std::ptr::eq(each, outcome))?;
-        site.strict.get(at)
+        (site.outcomes.iter()).position(|each| std::ptr::eq(each, outcome))
     });
+    let record = site.zip(at).and_then(|(site, at)| site.strict.get(at));
+    let measured_versions: Vec<String> = site
+        .zip(at)
+        .and_then(|(site, at)| site.measured_versions.get(at))
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
     let mut sealed = SealedIsolation {
         servers,
         fence: fence(),
+        measured_versions,
         ..SealedIsolation::default()
     };
     for (shape, axis) in record.into_iter().flatten() {

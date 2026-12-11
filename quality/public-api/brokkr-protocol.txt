@@ -164,6 +164,7 @@ pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
+pub fn brokkr_protocol::adapter_data::assess_harness_versions<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> (brokkr_protocol::adapter_data::VersionCompatibility, alloc::vec::Vec<&'a str>)
 pub fn brokkr_protocol::adapter_data::compare_harness_version(&str, &str) -> brokkr_protocol::adapter_data::VersionCompatibility
 pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
@@ -864,6 +865,7 @@ pub brokkr_protocol::native_controls::SealedDialect::stands: core::option::Optio
 pub struct brokkr_protocol::native_controls::SealedIsolation
 pub brokkr_protocol::native_controls::SealedIsolation::cold: brokkr_protocol::native_controls::SealedAssessment
 pub brokkr_protocol::native_controls::SealedIsolation::fence: brokkr_protocol::native_controls::SealedFence
+pub brokkr_protocol::native_controls::SealedIsolation::measured_versions: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::SealedIsolation::replacement: brokkr_protocol::native_controls::SealedAssessment
 pub brokkr_protocol::native_controls::SealedIsolation::resume: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::native_controls::SealedAssessment>
 pub brokkr_protocol::native_controls::SealedIsolation::servers: brokkr_protocol::native_controls::mcp::SealedServers

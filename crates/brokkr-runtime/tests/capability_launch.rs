@@ -8428,19 +8428,19 @@ fn result_error(said: &str) -> String {
 fn recording_harness(root: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let staged = root.join(format!("{name}.staged"));
+    let version = match name {
+        "dsh" => "0.2.1-rc.2",
+        _ => "2.1.266 (Claude Code)",
+    };
     std::fs::write(
         &staged,
-        [
-            "#!/bin/sh\n",
-            "case \"$1\" in --version) printf '2.1.266 (Claude Code)\\n'; exit 0;; esac\n",
-            "printf '%s\\0' \"$0\" \"$@\" > '",
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) printf '{version}\\n'; exit 0;; esac\n\
+             printf '%s\\0' \"$0\" \"$@\" > '{}'\n\
+             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n",
             root.join(format!("{name}-argv")).to_str().unwrap(),
-            "'\n",
-            "if [ \"$1\" = --profile ]; then cat \"$4\" > '",
             root.join(format!("{name}-overlay")).to_str().unwrap(),
-            "'; fi\n",
-        ]
-        .concat(),
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();

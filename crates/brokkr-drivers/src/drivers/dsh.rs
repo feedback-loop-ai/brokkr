@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
+use super::{
+    ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv, VersionProbeTarget,
+};
 use crate::adapter_data::{AdapterKind, DshStreamMode, TranscriptKind};
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 use crate::adapters::dsh_stderr::name_the_pin_model;
@@ -11,9 +13,10 @@ use crate::adapters::refusal::dsh_refusal;
 use crate::adapters::row::Row;
 use crate::adapters::spawn::Spawned;
 use crate::adapters::{
-    composed_launch_with_overlay, dsh_launch, lost, mcp, parse_dsh_model, served, DshArgv,
-    DshLaunch, Invocation,
+    composed_launch_with_overlay, dsh_child_env, dsh_launch_for_driver, lost, mcp, parse_dsh_model,
+    served, DshArgv, DshLaunch, Invocation,
 };
+
 use crate::overrides::Override;
 use crate::PreSessionRefusal;
 
@@ -89,13 +92,8 @@ impl HarnessDriver for DshDriver {
         TranscriptKind::DshSession
     }
 
-    fn plan_launch(
-        &self,
-        ctx: &LaunchContext<'_>,
-        _probe: bool,
-    ) -> Result<Self::Plan, DriverError> {
-        let launch = dsh_launch(ctx.bin, ctx.seat.raw(), ctx.workdir, ctx.session, ctx.input)
-            .map_err(DriverError::LaunchComposition)?;
+    fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError> {
+        let launch = dsh_launch_for_driver(ctx, probe)?;
         let command = dsh_launch_command(
             ctx.bin,
             &launch,
@@ -106,6 +104,19 @@ impl HarnessDriver for DshDriver {
         )
         .map_err(DriverError::ServingCheck)?;
         Ok(DshPlan { launch, command })
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::Inherited {
+            bin: &plan.command[0],
+            workdir: &plan.launch.workdir,
+            env: dsh_child_env(&plan.launch),
+            args: &[],
+        })
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
