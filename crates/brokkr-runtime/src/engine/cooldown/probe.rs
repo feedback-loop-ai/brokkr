@@ -183,7 +183,11 @@ impl Engine {
         selection: &Selection,
     ) -> Result<Result<AdmittedProbe, Probe>, EngineError> {
         let phase = phase_of(state, "probe without a phase")?;
-        let input = self.seat_input(state, &phase, effect_id)?;
+        let mut input = self.seat_input(state, &phase, effect_id)?;
+        // A probe never earns a root or a kept seat tree.
+        if let Some(fields) = input.as_object_mut() {
+            fields.remove("durable_scratch_dir");
+        }
         let attempt = match grant {
             Some(grant) => grant.probe.clone(),
             None => Uuid::new_v4().to_string(),

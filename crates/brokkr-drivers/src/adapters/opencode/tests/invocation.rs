@@ -36,7 +36,7 @@ fn with_context<T>(
 fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnError> {
     with_context(root, bin, prompt, |ctx| {
         let plan = Plan::build(&ctx, &root.join("managed"))?;
-        invoke(&plan, &ctx, &mut |_| {})
+        invoke(plan, &ctx, &mut |_| {})
     })
 }
 
@@ -227,16 +227,18 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
     let root = dir.path();
     let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
     with_context(root, &fake, "Reply READY", |ctx| {
-        let bindings = [binding("REDACT", "session")];
-        let resumed = LaunchContext {
+        let bindings = [binding("REDACT", QWEN)];
+        let extra = ["-m", QWEN, "--variant", "unverified"].map(str::to_string);
+        let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+        let unverified = LaunchContext {
             bindings: &bindings,
-            session: Some("ses_old"),
+            seat: &seat,
             ..ctx
         };
         assert!(matches!(
-            OpencodeDriver.plan_launch(&resumed, false),
+            OpencodeDriver.plan_launch(&unverified, false),
             Err(DriverError::MaskedOpencode(words))
-                if words == "opencode cannot rejoin: unsupported-resume for this [secret:REDACT]"
+                if words == "opencode model '[secret:REDACT]' does not offer effort 'unverified'"
         ));
 
         let bindings = [binding("REDACT", "unreadable")];

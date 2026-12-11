@@ -39,8 +39,7 @@ impl HarnessDriver for OpencodeDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        adapters::opencode::invoke(&plan, ctx, run.emit)
-            .map_err(|error| masked(error, ctx.bindings))
+        adapters::opencode::invoke(plan, ctx, run.emit).map_err(|error| masked(error, ctx.bindings))
     }
 }
 

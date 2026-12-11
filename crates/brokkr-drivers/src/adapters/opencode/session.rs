@@ -9,13 +9,15 @@ use super::super::{Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
 use super::export::Export;
 use super::{spawn_fed_clean, without_ansi, Emitted, Fold, Plan, TurnError};
 use crate::adapters::spawn::FoldDisposition;
-use crate::adapters::stderr::StderrEnd;
-use crate::drivers::opencode::launch::{check_managed, measured_version, LaunchError, Store};
+use crate::adapters::stderr::{CapturedStderr, StderrEnd};
+use crate::drivers::opencode::launch::{
+    check_managed, measured_version, Decline, LaunchError, Store,
+};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
 
 pub(crate) fn kept_directory(store: &Store, id: &str) -> Result<PathBuf, LaunchError> {
-    let bytes = store.retained_export()?;
+    let bytes = store.retained_export().map_err(LaunchError::KeptStore)?;
     let export = Export::read(&bytes, id).map_err(|_| LaunchError::Target)?;
     let directory = export.directory();
     if !directory.is_absolute() || !directory.to_str().is_some_and(is_clean_transcript_path) {
@@ -36,24 +38,29 @@ pub(super) struct TurnProof {
 }
 
 impl TurnProof {
-    pub(super) fn prepare(plan: &Plan, ctx: &LaunchContext<'_>) -> Result<Self, TurnError> {
-        let version = observed_version(plan, ctx)?;
-        let mut before = None;
-        if let Some(id) = &plan.offered {
-            if version.is_none() {
-                return Err(LaunchError::Version.into());
-            }
-            let bytes = export_bytes(plan, ctx, id)?;
-            let export = Export::read(&bytes, id)?;
-            if export.directory() != plan.directory {
-                return Err(TurnError::ExportDirectory);
-            }
-            export.verify_pin(&plan.pin)?;
-            // This snapshot also captures an unfinished attempt since the last
-            // confirmed turn, even if the coming rejoin itself refuses.
-            plan.store.publish(&bytes).map_err(TurnError::Keep)?;
-            before = Some(export);
+    pub(super) fn prepare(plan: &mut Plan, ctx: &LaunchContext<'_>) -> Result<Self, TurnError> {
+        let version = observed_version(plan, ctx);
+        let Some(id) = &plan.offered else {
+            return Ok(Self {
+                before: None,
+                version,
+            });
+        };
+        if version.is_none() {
+            plan.decline_rejoin(ctx.bin, Decline::Version)?;
+            return Ok(Self {
+                before: None,
+                version,
+            });
         }
+        let before = match preflight(plan, ctx, id) {
+            Ok(export) => Some(export),
+            Err(TurnError::UnknownSession) => return Err(TurnError::UnknownSession),
+            Err(error) => {
+                plan.decline_rejoin(ctx.bin, Decline::Export(error))?;
+                None
+            }
+        };
         Ok(Self { before, version })
     }
 
@@ -81,6 +88,42 @@ impl TurnProof {
     }
 }
 
+fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, TurnError> {
+    let bytes = export_bytes(plan, ctx, id)?;
+    let export = Export::read(&bytes, id)?;
+    if export.directory() != plan.directory {
+        return Err(TurnError::ExportDirectory);
+    }
+    export.verify_pin(&plan.pin)?;
+    // The snapshot includes any unfinished work since the last confirmed turn.
+    plan.store.publish(&bytes).map_err(TurnError::Keep)?;
+    Ok(export)
+}
+
+fn launch_hold(plan: &Plan) -> LaunchHold {
+    let refusal = plan.decline.as_ref().map(Decline::token);
+    let mut launch = LaunchPlan::cold(Vec::new(), OPENCODE_TRANSCRIPT_KIND, refusal);
+    launch.rejoining = plan.offered.clone();
+    LaunchHold::new("opencode", launch)
+}
+
+pub(super) fn publish_decline(
+    plan: &Plan,
+    bindings: &[secret::BoundSecret],
+    mut emit: impl FnMut(&Emitted),
+) -> Result<(), TurnError> {
+    if plan.decline.is_some() {
+        let mut hold = launch_hold(plan);
+        check_address(
+            &hold.build_launch_row(false, None, None),
+            &Transcript::none(),
+            bindings,
+        )?;
+        hold.finish(&mut emit);
+    }
+    Ok(())
+}
+
 /// Construct and publish a root only after both provider surfaces agree.
 pub(super) struct ConfirmedTurn {
     version: Option<String>,
@@ -95,9 +138,7 @@ impl ConfirmedTurn {
         invocation: &mut Invocation,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<(), TurnError> {
-        let mut hold_plan = LaunchPlan::cold(Vec::new(), OPENCODE_TRANSCRIPT_KIND, None);
-        hold_plan.rejoining = plan.offered.clone();
-        let mut hold = LaunchHold::new("opencode", hold_plan);
+        let mut hold = launch_hold(plan);
         let mut transcript = Transcript::none();
         let mut root = None;
         let mut address = None;
@@ -135,19 +176,22 @@ fn check_address(
     Ok(())
 }
 
-fn observed_version(plan: &Plan, ctx: &LaunchContext<'_>) -> Result<Option<String>, TurnError> {
+fn observed_version(plan: &Plan, ctx: &LaunchContext<'_>) -> Option<String> {
     if !plan.qualify {
-        return Ok(None);
+        return None;
     }
     let argv = ArgvBuilder::new(ctx.bin).arg("--version").build();
-    let (success, bytes) = super::super::lost::observing(|| capture(plan, ctx, &argv))?;
-    Ok(super::super::parse_observed_version(&bytes)
-        .filter(|version| success && version == measured_version()))
+    let (success, bytes, _) = super::super::lost::observing(|| capture(plan, ctx, &argv)).ok()?;
+    super::super::parse_observed_version(&bytes)
+        .filter(|version| success && version == measured_version())
 }
 
 fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
     let argv = ArgvBuilder::new(ctx.bin).args(["export", id]).build();
-    let (success, bytes) = capture(plan, ctx, &argv)?;
+    let (success, bytes, stderr) = capture(plan, ctx, &argv)?;
+    if !success && plan.offered.is_some() && session_missing(stderr.bytes()) {
+        return Err(TurnError::UnknownSession);
+    }
     success.then_some(bytes).ok_or(TurnError::Export)
 }
 
@@ -155,7 +199,7 @@ fn capture(
     plan: &Plan,
     ctx: &LaunchContext<'_>,
     argv: &[String],
-) -> Result<(bool, Vec<u8>), TurnError> {
+) -> Result<(bool, Vec<u8>, CapturedStderr), TurnError> {
     check_managed(&plan.managed)?;
     let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, ctx.bindings)?;
     let mut output = Vec::new();
@@ -166,11 +210,43 @@ fn capture(
     let halted = read.is_err() || output.len() as u64 > TRANSCRIPT_SOURCE_CAP;
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
     let captured = stderr.take(halted);
-    if halted || !matches!(captured.end(), StderrEnd::Eof) {
+    complete_capture(halted, captured.end())?;
+    Ok((status.success(), output, captured))
+}
+
+fn complete_capture(halted: bool, end: &StderrEnd) -> Result<(), TurnError> {
+    if halted || !matches!(end, StderrEnd::Eof) {
         return Err(TurnError::Export);
     }
-    if !status.success() && session_missing(captured.bytes()) {
-        return Err(TurnError::UnknownSession);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::tests::binding;
+    use crate::adapters::Step;
+
+    #[test]
+    fn opencode_export_capture_requires_unhalted_stdout_and_stderr_eof() {
+        for (halted, end) in [(true, StderrEnd::Eof), (false, StderrEnd::Incomplete)] {
+            assert!(matches!(
+                complete_capture(halted, &end),
+                Err(TurnError::Export)
+            ));
+        }
+        complete_capture(false, &StderrEnd::Eof).unwrap();
     }
-    Ok((status.success(), output))
+
+    #[test]
+    fn opencode_refuses_to_publish_a_masked_session_address() {
+        let home = PathBuf::from("/owned/open-code");
+        let id = "ses_d9fec988dffegkFyftU7NRmQvj";
+        let transcript = Transcript::opencode(home, id.into());
+        let launch = Emitted::new(Step::HarnessStarted, serde_json::json!({"launch": "cold"}));
+        assert!(matches!(
+            check_address(&launch, &transcript, &[binding("SESSION", id)]),
+            Err(TurnError::MaskedAddress)
+        ));
+    }
 }

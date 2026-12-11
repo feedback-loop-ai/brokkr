@@ -71,3 +71,34 @@ fn a_house_the_world_could_not_read_refuses_the_seat_input() {
         EngineError::World(WorldError::RealmText { .. })
     ));
 }
+
+#[test]
+fn opencode_seat_input_names_the_keyed_durable_scratch_dir() {
+    use crate::engine::tests::{engine, single_body};
+
+    let command = [
+        "brokkr",
+        "driver",
+        "opencode",
+        "--",
+        "-m",
+        "deepseek/deepseek-flash",
+    ];
+    let (_dir, engine) = engine(single_body(command.map(str::to_owned).to_vec()));
+    let scratch = engine
+        .keyed()
+        .unwrap()
+        .path()
+        .join(crate::engine::SEAT_SCRATCH);
+    let input = engine
+        .seat_input(
+            &state(Some("work"), Cursor::RequestEffect),
+            "work",
+            "effect",
+        )
+        .unwrap();
+
+    assert_eq!(input["durable_scratch_dir"], serde_json::json!(scratch));
+    assert!(!scratch.starts_with(engine.workdir()));
+    assert!(!brokkr_hands::hands::legacy_seat_root(&scratch));
+}

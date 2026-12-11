@@ -16,6 +16,7 @@ use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::native_controls::SealedServers;
 
 mod store;
+use store::DurableHome;
 pub(crate) use store::Store;
 
 const VERSION: &str = "1.19.6";
@@ -32,12 +33,12 @@ const MODEL_EFFORTS: &[(&str, &[&str])] = &[
 
 #[derive(Debug, Error)]
 pub(crate) enum LaunchError {
-    #[error("opencode cannot rejoin: unsupported-resume for this session")]
-    Resume,
-    #[error("opencode cannot rejoin: unverified-harness")]
-    Version,
     #[error("opencode cannot rejoin: the owned session store address differs")]
     Target,
+    #[error("opencode could not open the kept session store: {0}")]
+    KeptStore(#[source] std::io::Error),
+    #[error("opencode could not place the durable store: {0}")]
+    Protected(#[from] brokkr_hands::protected::Unprotected),
     #[error(transparent)]
     TranscriptKind(#[from] brokkr_protocol::InvalidDeclaredTranscriptKind),
     #[error(transparent)]
@@ -64,6 +65,38 @@ pub(crate) enum LaunchError {
     Composition(String),
     #[error("{}", .0.at_launch())]
     Isolation(#[from] mcp::McpRefusal),
+}
+
+/// A rejected offer, with the existing seat-record refusal token and its
+/// diagnostic. A cold launch still has to pass all ordinary launch checks.
+#[derive(Debug, Error)]
+pub(crate) enum Decline {
+    #[error("unsupported-resume")]
+    Unsupported,
+    #[error("restrictions-unavailable")]
+    Restrictions,
+    #[error("unverified-harness")]
+    Version,
+    #[error("{0}")]
+    Gate(&'static str),
+    #[error(transparent)]
+    Target(#[from] LaunchError),
+    #[error("kept directory '{}' differs from attempt working directory '{}'", .kept.display(), .attempt.display())]
+    Directory { kept: PathBuf, attempt: PathBuf },
+    #[error(transparent)]
+    Export(crate::adapters::opencode::TurnError),
+}
+
+impl Decline {
+    pub(crate) fn token(&self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported-resume",
+            Self::Restrictions => "restrictions-unavailable",
+            Self::Version => "unverified-harness",
+            Self::Gate(token) => token,
+            Self::Target(_) | Self::Directory { .. } | Self::Export(_) => "instance-changed",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -183,7 +216,9 @@ pub(crate) struct Plan {
     pub(crate) transcript: bool,
     pub(crate) qualify: bool,
     pub(crate) offered: Option<String>,
-    _engine: tempfile::TempDir,
+    pub(crate) decline: Option<Decline>,
+    durable: Option<DurableHome>,
+    engine: tempfile::TempDir,
     pub(crate) env: BTreeMap<String, OsString>,
     pub(crate) directory: PathBuf,
     pub(crate) managed: PathBuf,
@@ -199,13 +234,31 @@ impl Plan {
         let pin = Pin::new(model, effort)?;
         let resume_isolated = check_composition(ctx)?;
         let grants = bash_grants(&ctx.seat.passthrough)?;
-        let transcript = DeclaredTranscriptKind::read_from(ctx.input)?
+        let declared = DeclaredTranscriptKind::read_from(ctx.input)?
             == Some(DeclaredTranscriptKind::OpencodeSession);
-        let qualify = transcript && resume_qualified(ctx, resume_isolated)?;
+        let standing = resume_qualified(ctx, declared, resume_isolated)?;
         let scratch = |key| ctx.input.get(key).and_then(serde_json::Value::as_str);
-        let (scratch, engine) =
-            stage(scratch("durable_scratch_dir").or_else(|| scratch("scratch_dir")))?;
-        let (store, directory) = session_directory(ctx, scratch.as_deref(), qualify)?;
+        let durable = scratch("durable_scratch_dir")
+            .map(|dir| DurableHome::open(Path::new(dir)))
+            .transpose()?;
+        let directory = if ctx.workdir.is_empty() {
+            std::env::current_dir()?
+        } else {
+            fs::canonicalize(ctx.workdir)?
+        };
+        let engine = stage(scratch("scratch_dir"))?;
+        let rejoin = ctx.session.map(|id| {
+            rejoin(ctx, id, &directory, durable.as_ref(), &standing).map(|store| (id, store))
+        });
+        let (offered, store, decline) = match rejoin {
+            Some(Ok((id, store))) => (Some(id.to_owned()), store, None),
+            Some(Err(decline)) => (
+                None,
+                Store::cold(durable.as_ref(), engine.path())?,
+                Some(decline),
+            ),
+            None => (None, Store::cold(durable.as_ref(), engine.path())?, None),
+        };
         let instructions = directory.join("AGENTS.md");
         let config = Config::new(
             &pin,
@@ -215,13 +268,15 @@ impl Plan {
         let mut env = environment(engine.path(), &config)?;
         env.insert("OPENCODE_DB", store.database().into());
         let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
-        let argv = argv(ctx, model, effort, &directory)?;
+        let argv = argv(ctx.bin, &pin, &directory, offered.as_deref())?;
         Ok(Self {
             store,
-            transcript,
-            qualify,
-            offered: ctx.session.map(str::to_owned),
-            _engine: engine,
+            transcript: declared && durable.is_some(),
+            qualify: standing.is_ok() && durable.is_some(),
+            offered,
+            decline,
+            durable,
+            engine,
             env,
             directory,
             managed: managed.into(),
@@ -229,54 +284,75 @@ impl Plan {
             pin,
         })
     }
+
+    pub(crate) fn decline_rejoin(&mut self, bin: &str, reason: Decline) -> Result<(), LaunchError> {
+        self.store = Store::cold(self.durable.as_ref(), self.engine.path())?;
+        self.env
+            .insert("OPENCODE_DB".into(), self.store.database().into());
+        self.argv = argv(bin, &self.pin, &self.directory, None)?;
+        self.offered = None;
+        self.decline = Some(reason);
+        Ok(())
+    }
 }
 
-fn resume_qualified(ctx: &LaunchContext<'_>, isolated: bool) -> Result<bool, LaunchError> {
+fn resume_qualified(
+    ctx: &LaunchContext<'_>,
+    transcript: bool,
+    isolated: bool,
+) -> Result<Result<(), Decline>, LaunchError> {
     use adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
     let (standing, shape) = OPENCODE_REJOIN_STANDING;
     let declared = DeclaredTranscriptKind::read_root_session_from(ctx.input)?
         == Some(DeclaredTranscriptKind::OpencodeSession);
-    let qualified = declared
-        && isolated
-        && standing_markers(ctx.input) == Some(standing)
-        && matches!(resume_gate(ctx.input, shape), ResumeGate::Enabled { applies_to } if applies_to == VERSION);
-    Ok(qualified)
+    let assessment = if !transcript || !declared {
+        Err(Decline::Unsupported)
+    } else if !isolated || standing_markers(ctx.input) != Some(standing) {
+        Err(Decline::Restrictions)
+    } else {
+        match resume_gate(ctx.input, shape) {
+            ResumeGate::Enabled { applies_to } if applies_to == VERSION => Ok(()),
+            ResumeGate::Enabled { .. } => Err(Decline::Version),
+            ResumeGate::Disabled(token) => Err(Decline::Gate(token)),
+        }
+    };
+    Ok(assessment)
 }
 
-fn session_directory(
+fn rejoin(
     ctx: &LaunchContext<'_>,
-    scratch: Option<&Path>,
-    qualified: bool,
-) -> Result<(Store, PathBuf), LaunchError> {
-    if let Some(id) = ctx.session {
-        if !qualified {
-            return Err(LaunchError::Resume);
-        }
-        let version = ctx
-            .input
-            .pointer("/resume_context/originating_harness_version");
-        if version.and_then(serde_json::Value::as_str) != Some(VERSION) {
-            return Err(LaunchError::Version);
-        }
-        let store = Store::rejoin(ctx, id, scratch)?;
-        let directory = adapters::opencode::kept_directory(&store, id)?;
-        return Ok((store, directory));
+    id: &str,
+    directory: &Path,
+    durable: Option<&DurableHome>,
+    standing: &Result<(), Decline>,
+) -> Result<Store, Decline> {
+    if let Err(decline) = standing {
+        return Err(Decline::Gate(decline.token()));
     }
-    let directory = if ctx.workdir.is_empty() {
-        std::env::current_dir()?
-    } else {
-        fs::canonicalize(ctx.workdir)?
-    };
-    Ok((Store::cold(scratch)?, directory))
+    let version = ctx
+        .input
+        .pointer("/resume_context/originating_harness_version");
+    if version.and_then(serde_json::Value::as_str) != Some(VERSION) {
+        return Err(Decline::Version);
+    }
+    let store = Store::rejoin(ctx, id, durable.ok_or(LaunchError::Target)?)?;
+    let kept = adapters::opencode::kept_directory(&store, id)?;
+    if kept != directory {
+        return Err(Decline::Directory {
+            kept,
+            attempt: directory.into(),
+        });
+    }
+    Ok(store)
 }
 
 fn argv(
-    ctx: &LaunchContext<'_>,
-    model: &str,
-    effort: &str,
+    bin: &str,
+    pin: &Pin,
     directory: &Path,
+    offered: Option<&str>,
 ) -> Result<Vec<String>, LaunchError> {
-    let mut argv = ArgvBuilder::new(ctx.bin).args([
+    let mut argv = ArgvBuilder::new(bin).args([
         "run",
         "--pure",
         "--format",
@@ -284,11 +360,11 @@ fn argv(
         "--title",
         "Brokkr",
         "-m",
-        model,
+        &pin.model,
         "--variant",
-        effort,
+        &pin.effort,
     ]);
-    if let Some(id) = ctx.session {
+    if let Some(id) = offered {
         let directory = directory.to_str().ok_or(LaunchError::Target)?;
         argv = argv.args(["-s", id, "--dir", directory]);
     }
@@ -385,7 +461,7 @@ fn present(path: &Path) -> Result<bool, LaunchError> {
     }
 }
 
-fn stage(scratch: Option<&str>) -> Result<(Option<PathBuf>, tempfile::TempDir), std::io::Error> {
+fn stage(scratch: Option<&str>) -> Result<tempfile::TempDir, std::io::Error> {
     let builder = tempfile::Builder::new()
         .prefix("brokkr-opencode-")
         .to_owned();
@@ -405,7 +481,7 @@ fn stage(scratch: Option<&str>) -> Result<(Option<PathBuf>, tempfile::TempDir), 
     let config_mode = fs::Permissions::from_mode(0o555);
     fs::set_permissions(engine.path().join("config/opencode"), config_mode)?;
     fs::write(engine.path().join("catalog.json"), CATALOG)?;
-    Ok((scratch, engine))
+    Ok(engine)
 }
 
 fn environment(

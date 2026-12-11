@@ -423,6 +423,26 @@ fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, U
     anchored(ids.attempt, &keyed)
 }
 
+/// A kept OpenCode store belongs to the attempt tree that first wrote it.
+/// Record the tree before the driver can make it, so sweep uses the same
+/// row and eligibility rules as for other seat scratch.
+pub(super) fn attach_opencode_attempt(
+    engine: &mut Engine,
+    ids: AttemptIds<'_>,
+    input: &mut serde_json::Value,
+) -> Result<(), Unready> {
+    let Some(scratch) = input.get_mut("durable_scratch_dir") else {
+        return Ok(());
+    };
+    recorded_anchor(engine, ids)?;
+    // seat_input already checked the spelling, and the minted id is ASCII.
+    let root = scratch
+        .as_str()
+        .expect("seat input spells the scratch root");
+    *scratch = serde_json::json!(Path::new(root).join(ids.attempt));
+    Ok(())
+}
+
 /// Detect the CPU budget for `attempt` from `spec.max_cpus` through the
 /// injected detector, mapping any budget error to [`Unready::CpuBudget`].
 fn detect_seat_budget(
