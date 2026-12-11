@@ -13,11 +13,12 @@ use crate::native_controls::SealedBoundary;
 /// Serve pi the box's hands when the sealed standing and isolation admit
 /// them. An input marked boxed without those admissions refuses launch.
 pub(crate) fn pi_hands(
+    provider: &'static str,
     edge: &Edge<'_>,
     isolated: &Isolated,
     workdir: &str,
 ) -> Result<Option<(String, Vec<String>)>, McpRefusal> {
-    let refused = McpRefusal::NotSealed { provider: "pi" };
+    let refused = McpRefusal::NotSealed { provider };
     // `isolated` has already checked that any sealed input decodes and
     // that its intended set matches the site's spec and boundary.
     let sealed = edge.sealed().and_then(|sealed| sealed.as_ref().ok());

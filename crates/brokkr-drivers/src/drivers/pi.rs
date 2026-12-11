@@ -18,6 +18,7 @@ mod fold;
 pub(crate) mod tests;
 
 const PROVIDER: &str = "pi";
+const AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
 pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const THINKING_FLAG: &str = "--thinking";
 const ALLOW_FLAG: &str = "--allow-bash";
@@ -37,6 +38,8 @@ pub(crate) enum LaunchError {
     Pin,
     #[error("pi admits --model, --thinking and --allow-bash once each, with separate values")]
     Arguments,
+    #[error("boxed pi cannot use --allow-bash because its Bash tool is disabled")]
+    BoxedBash,
     #[error("pi requires a run-local scratch or result directory")]
     Scratch,
     #[error("pi's engine directory cannot be expressed as UTF-8")]
@@ -76,7 +79,7 @@ impl Hands {
 struct Controls<'a> {
     pin: &'a str,
     effort: &'a str,
-    grants: &'a str,
+    grants: Option<&'a str>,
 }
 
 impl<'a> Controls<'a> {
@@ -90,8 +93,8 @@ impl<'a> Controls<'a> {
             return Err(LaunchError::Pin);
         }
         let grants = match seat.passthrough.as_slice() {
-            [] => "",
-            [flag, value] if flag == ALLOW_FLAG && !value.starts_with('-') => value,
+            [] => None,
+            [flag, value] if flag == ALLOW_FLAG && !value.starts_with('-') => Some(value.as_str()),
             _ => return Err(LaunchError::Arguments),
         };
         Ok(Self {
@@ -101,8 +104,7 @@ impl<'a> Controls<'a> {
         })
     }
 
-    fn command(&self, binary: &str, dir: &Path, hands: &Hands) -> Result<Vec<String>, LaunchError> {
-        let dir = dir.to_str().ok_or(LaunchError::Unnamed)?;
+    fn command(&self, binary: &str, dir: &str, hands: &Hands) -> Vec<String> {
         let argv = ArgvBuilder::new(binary)
             .args(["-p", "--mode", "json", "--no-session", "--agent-dir"])
             .arg(dir)
@@ -121,19 +123,20 @@ impl<'a> Controls<'a> {
             THINKING_FLAG,
             self.effort,
         ]);
-        Ok(match hands {
+        match hands {
             Hands::Native => argv
                 .args(["--tools", "read,bash,edit,write", "-e"])
                 .arg(format!("{dir}/{GATE_FILE}"))
-                .args([ALLOW_FLAG, self.grants]),
+                .args([ALLOW_FLAG, self.grants.unwrap_or_default()]),
             Hands::Boxed { .. } => argv,
         }
-        .build())
+        .build()
     }
 }
 
 pub(crate) struct PiPlan {
     _engine_dir: tempfile::TempDir,
+    agent_dir: String,
     command: Vec<String>,
     pin: String,
     effort: String,
@@ -161,11 +164,16 @@ impl HarnessDriver for PiDriver {
         }
         let controls = Controls::read(ctx.seat)?;
         let hands = admit(ctx)?;
+        if matches!(hands, Hands::Boxed { .. }) && controls.grants.is_some() {
+            return Err(LaunchError::BoxedBash.into());
+        }
         let dir = stage(ctx)?;
         hands.stage(dir.path()).map_err(LaunchError::Stage)?;
-        let command = controls.command(ctx.bin, dir.path(), &hands)?;
+        let agent_dir = agent_dir_name(dir.path())?.to_owned();
+        let command = controls.command(ctx.bin, &agent_dir, &hands);
         Ok(PiPlan {
             _engine_dir: dir,
+            agent_dir,
             command,
             pin: controls.pin.to_owned(),
             effort: controls.effort.to_owned(),
@@ -179,7 +187,15 @@ impl HarnessDriver for PiDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, &[]), ctx.bindings)?;
+        // Both selectors point to the engine directory for boxed launches,
+        // even if the caller or a seat binding provided a different value.
+        let fixed = [(AGENT_DIR_ENV, plan.agent_dir.as_str())];
+        let env = if plan.expected_tools.is_some() {
+            fixed.as_slice()
+        } else {
+            &[]
+        };
+        let fed = spawn_fed_in(&plan.command, ctx.prompt, (ctx.workdir, env), ctx.bindings)?;
         let mut fold = fold::Fold::new(&plan.pin, &plan.effort, plan.expected_tools);
         let turn = streamed_lines(
             fed,
@@ -203,10 +219,16 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<Hands, DriverError> {
     if !composed.managed.is_empty() {
         return Err(LaunchError::Arguments.into());
     }
-    Ok(match mcp::pi_hands(&edge, &isolated, ctx.workdir)? {
-        None => Hands::Native,
-        Some((command, args)) => Hands::Boxed { command, args },
-    })
+    Ok(
+        match mcp::pi_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
+            None => Hands::Native,
+            Some((command, args)) => Hands::Boxed { command, args },
+        },
+    )
+}
+
+fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {
+    dir.to_str().ok_or(LaunchError::Unnamed)
 }
 
 fn stage(ctx: &LaunchContext<'_>) -> Result<tempfile::TempDir, LaunchError> {

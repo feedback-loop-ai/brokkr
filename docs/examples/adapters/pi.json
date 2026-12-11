@@ -65,7 +65,7 @@
   },
   "mcp": {
     "carriage": {
-      "measured": "Pi 1.9.0, Linux: iso-19 and iso-20 used direct exposure in an engine agent directory mcp.json and the engine sentinel answered; iso-21 repeated the launch (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3; capture-proxy.log)."
+      "unsupported": "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported."
     },
     "shapes": [
       {
@@ -122,7 +122,7 @@
           "host": "linux"
         },
         "ambient": {
-          "measured": "Pi 1.9.0: iso-19 and iso-20 started only the engine sentinel under L3. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
+          "measured": "Pi 1.9.0: iso-19 and iso-20 started only the engine sentinel under L3 in a clean environment. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
         },
         "native_write": {
           "measured": "With --no-builtin-tools, iso-20 and iso-21 declared only engine tools (capture-proxy.log); l3-native-slip-attempt used workspace_exec when asked to use bash and write (docs/evidence/adapters/pi-cli-1-9.md, Level 3). The sentinel was unboxed."
@@ -144,7 +144,7 @@
           "host": "linux"
         },
         "ambient": {
-          "measured": "Pi 1.9.0: iso-21 started only the engine sentinel under L3. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
+          "measured": "Pi 1.9.0: iso-21 started only the engine sentinel under L3 in a clean environment. The iso-19 to iso-25 controls and capture-proxy.log show only engine tools declared; iso-26 started the project server with --approve (docs/evidence/adapters/pi-cli-1-9.md, MCP isolation and Level 3)."
         },
         "native_write": {
           "measured": "With --no-builtin-tools, iso-20 and iso-21 declared only engine tools (capture-proxy.log); l3-native-slip-attempt used workspace_exec when asked to use bash and write (docs/evidence/adapters/pi-cli-1-9.md, Level 3). The sentinel was unboxed."
