@@ -335,19 +335,29 @@ impl Engine {
         if self.private_git.is_none() {
             return;
         }
-        let Some(head) = self.spans.effect.gate.as_ref().and_then(|g| g.head.clone()) else {
+        // The gate is taken out while the private store is read, so it is
+        // held once and put back whole, untouched where it read no head.
+        let gate = self.spans.effect.gate.take();
+        let Some(GateStart {
+            head: Some(head),
+            tree: armed,
+            host,
+        }) = gate
+        else {
+            self.spans.effect.gate = gate;
             return;
         };
         let tree = self.current_tree(&head);
         let staged = self.read_private().is_some();
-        if let Some(gate) = self.spans.effect.gate.as_mut() {
-            let armed = std::mem::replace(&mut gate.tree, tree);
-            let host = staged.then_some(HostReading {
-                head: Some(head),
-                tree: armed,
-            });
-            gate.host = gate.host.take().or(host);
-        }
+        let host = host.or(staged.then_some(HostReading {
+            head: Some(head.clone()),
+            tree: armed,
+        }));
+        self.spans.effect.gate = Some(GateStart {
+            head: Some(head),
+            tree,
+            host,
+        });
     }
 
     fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
