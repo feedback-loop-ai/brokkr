@@ -481,6 +481,7 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
         (Decline::Unsupported, "unsupported-resume"),
         (Decline::Restrictions, "restrictions-unavailable"),
         (Decline::Version, "unverified-harness"),
+        (Decline::MissingHome, "instance-changed"),
         (Decline::Gate("unverified-harness"), "unverified-harness"),
         (
             Decline::instance_changed(LaunchError::Target),

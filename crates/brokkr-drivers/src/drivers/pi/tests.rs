@@ -483,7 +483,10 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
     let scratch = workdir.join("scratch");
     let results = workdir.join("results");
     let sessions = keyed_pi_home(dir.path());
-    DurableHome::open(&sessions).unwrap().check_site().unwrap();
+    DurableHome::open(&sessions)
+        .unwrap()
+        .check_site_for_launch::<LaunchError>()
+        .unwrap();
     for path in [&scratch, &results] {
         std::fs::create_dir_all(path).unwrap();
     }
@@ -769,11 +772,13 @@ if [ "$1" = --version ]; then
   exec cat "$(dirname "$0")/version"
 fi
 cat >/dev/null
-case "$6" in
---session-id) cp kept.jsonl "$5/recorded_$7.jsonl" ;;
---session) [ -f "$7" ] && [ "$(dirname "$7")" = "$5" ] ;;
-*) exit 32 ;;
-esac
+if [ "$4" != --no-session ]; then
+  case "$6" in
+  --session-id) cp kept.jsonl "$5/recorded_$7.jsonl" ;;
+  --session) [ -f "$7" ] && [ "$(dirname "$7")" = "$5" ] ;;
+  *) exit 32 ;;
+  esac
+fi
 cat stdout
 cat stderr >&2
 exit "$(cat status)"
@@ -1394,16 +1399,16 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     let scratch = attempt.parent().unwrap();
     let aliased = attempt.join(".").join(home.file_name().unwrap());
     let control = attempt.join("kept-control\nfield");
-    let assert_rejected = |invalid| {
+    let launch = |invalid| {
         let input = json!({KEPT_SESSION_HOME: invalid});
         let ctx = launch_ctx("pi", &seat, workdir, &input);
-        assert!(matches!(
-            PiDriver.plan_launch(&ctx, false),
-            Err(DriverError::PiLaunch(LaunchError::Target))
-        ));
+        PiDriver.plan_launch(&ctx, false)
     };
     for invalid in [json!(false), json!(aliased), json!(control)] {
-        assert_rejected(invalid);
+        assert!(matches!(
+            launch(invalid),
+            Err(DriverError::PiLaunch(LaunchError::Target))
+        ));
         assert!(!home.exists());
     }
     assert!(!control.exists());
@@ -1411,9 +1416,17 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     DurableHome::open(&home).unwrap();
     let other = dir.path().join("elsewhere");
     std::fs::create_dir(&other).unwrap();
-    std::os::unix::fs::symlink(&other, scratch).unwrap();
-    assert_rejected(json!(home));
-    assert_eq!(other.read_dir().unwrap().count(), 0);
+    for link in [scratch, home.as_path()] {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, link).unwrap();
+        assert!(matches!(
+            launch(json!(home)),
+            Err(DriverError::PiLaunch(LaunchError::Stage(error)))
+                if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+        ));
+        assert_eq!(other.read_dir().unwrap().count(), 0);
+        std::fs::remove_file(link).unwrap();
+    }
 
     let root = dir.path().canonicalize().unwrap();
     let linked = root.join("linked-root");
@@ -1431,7 +1444,7 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
 
 #[test]
 fn pi_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
-    use crate::drivers::tests::helpers::expose_kept_anchor;
+    use crate::drivers::tests::helpers::{assert_exposed_kept_anchor, expose_kept_anchor};
 
     let dir = tempfile::tempdir().unwrap();
     let home = keyed_pi_home(dir.path());
@@ -1455,10 +1468,10 @@ fn pi_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
 
     DurableHome::open(&home).unwrap();
     let expected = expose_kept_anchor(anchor);
-    assert!(matches!(
-        launch(&home),
-        Err(DriverError::PiLaunch(LaunchError::Protected(cause))) if cause == expected
-    ));
+    let Err(DriverError::PiLaunch(error @ LaunchError::Protected(_))) = launch(&home) else {
+        panic!("pi must refuse the exposed anchor")
+    };
+    assert_exposed_kept_anchor(AdapterKind::Pi, &error, &expected);
     assert_eq!(anchor.read_dir().unwrap().count(), 0);
 }
 
@@ -1877,6 +1890,29 @@ cat stdout
         assert!(!scratch.exists());
         assert_eq!(results.read_dir().unwrap().count(), 0);
     }
+}
+
+#[test]
+fn pi_declines_a_measured_offer_without_a_kept_home() {
+    let mut fake = SessionReplay::new();
+    let home = fake
+        .input
+        .as_object_mut()
+        .unwrap()
+        .remove(KEPT_SESSION_HOME)
+        .unwrap();
+    fake.input["resume_context"]["originating_harness_version"] = json!(VERSION);
+    let argv = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    fake.set_turn(synthetic(ready()));
+    let (result, rows) = fake.drive(&fake.context(&argv, Some(RESUME_ID)), RESUME_ID);
+    let inv = result.unwrap();
+    assert_eq!(answer(&inv), "READY");
+    assert_eq!(inv.launch, crate::adapters::LaunchTerminal::Cold);
+    assert_eq!(
+        assert_decline_row(&rows, "instance-changed").get("root_session"),
+        None
+    );
+    assert!(!Path::new(home.as_str().unwrap()).exists());
 }
 
 #[test]

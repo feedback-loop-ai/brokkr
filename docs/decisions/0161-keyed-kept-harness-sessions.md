@@ -27,7 +27,7 @@ A cooldown probe has no retained home.
    exact spelling before opening the keyed anchor, then create or reopen
    stores below it without following symbolic links. Both drivers refuse an
    address mismatch as a target error and preserve the cause when the
-   protected walk to the anchor refuses.
+   protected walk to the anchor or the site refuses.
 3. Sweep holds the owning tree for the live run. After the run ends,
    decision 0104's usual seat-tree eligibility applies. The sweep reads
    the recorded site ownership and takes paths only from seat-tree rows.
@@ -37,14 +37,17 @@ A cooldown probe has no retained home.
 
 5. The adapter descriptor pairs each kept-session driver's measured
    standing with its resume shape. The engine requires the declared standing
-   when placing a home or offering a kept root. Pi and OpenCode use one driver qualification rule for
-   declared transcript and root kinds, sealed resume isolation, that
-   standing, the resume gate, and exact originating and observed versions.
-   An unqualified offer starts cold. Both drivers use the same publication
-   rule to record its refusal token. When the provider reports an unknown
-   session, both drivers refuse the attempt and use the same root retraction
-   record, so the engine offers no such root on the next visit. Decision 0149 still refuses an incompatible major version, and
-   boxed launches refuse an offer before any store opens.
+   when placing a home or offering a kept root. Pi and OpenCode use one
+   driver qualification rule for declared transcript and root kinds, sealed
+   resume isolation, that standing, the kept home, the resume gate, and
+   exact originating and observed versions. At the sealed standing with both
+   kinds declared, a missing kept home is `instance-changed` because the
+   kept instance cannot be reached. An unqualified offer starts cold. Both
+   drivers use the same publication rule to record its refusal token. When
+   the provider reports an unknown session, both drivers refuse the attempt
+   and publish the same root retraction record, which clears the offer for
+   the next visit. Decision 0149 still refuses an incompatible major version,
+   and boxed launches refuse an offer before any store opens.
 
 The protocol exposes the private input key and the descriptor's
 kept-session placement fact. The view's reference-aware projection

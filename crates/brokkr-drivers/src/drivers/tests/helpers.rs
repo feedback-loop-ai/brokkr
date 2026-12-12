@@ -52,6 +52,22 @@ pub(crate) fn expose_kept_anchor(anchor: &Path) -> brokkr_hands::protected::Unpr
     }
 }
 
+pub(crate) fn assert_exposed_kept_anchor(
+    driver: crate::adapter_data::AdapterKind,
+    error: &dyn std::error::Error,
+    expected: &brokkr_hands::protected::Unprotected,
+) {
+    assert_eq!(
+        error.source().and_then(|cause| cause.downcast_ref()),
+        Some(expected)
+    );
+    let provider = driver.command_name();
+    assert_eq!(
+        error.to_string(),
+        format!("{provider} could not place the durable store: {expected}")
+    );
+}
+
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
 }

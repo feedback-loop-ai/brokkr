@@ -296,8 +296,8 @@ impl Plan {
             return Err(LaunchError::BoxedResume);
         }
         let (declared, durable) = declared_home(ctx, boxed)?;
-        let standing = resume_qualified(ctx, declared, isolated)?;
-        let qualify = standing.is_ok() && durable.is_some();
+        let standing = REJOIN.assess(ctx.input, declared, isolated, durable.as_ref())?;
+        let qualify = standing.is_ok();
         let directory = working_directory(ctx.workdir)?;
         let engine = stage(ctx)?;
         let StoreChoice {
@@ -361,10 +361,13 @@ fn choose_store(
     directory: &Path,
     engine: &Path,
     durable: Option<&DurableHome>,
-    standing: Result<(), Decline>,
+    standing: Result<&DurableHome, Decline>,
 ) -> Result<StoreChoice, LaunchError> {
+    if let Some(home) = durable {
+        home.check_site_for_launch::<LaunchError>()?;
+    }
     let decline = match ctx.session {
-        Some(id) => match rejoin(ctx, id, directory, durable, standing) {
+        Some(id) => match rejoin(ctx, id, directory, standing) {
             Ok(store) => {
                 return Ok(StoreChoice {
                     offered: Some(id.to_owned()),
@@ -383,25 +386,13 @@ fn choose_store(
     })
 }
 
-fn resume_qualified(
-    ctx: &LaunchContext<'_>,
-    transcript: bool,
-    isolated: bool,
-) -> Result<Result<(), Decline>, LaunchError> {
-    Ok(REJOIN.assess(ctx.input, transcript, isolated)?)
-}
-
 fn rejoin(
     ctx: &LaunchContext<'_>,
     id: &str,
     directory: &Path,
-    durable: Option<&DurableHome>,
-    standing: Result<(), Decline>,
+    standing: Result<&DurableHome, Decline>,
 ) -> Result<Store, Decline> {
-    REJOIN.offer(ctx.input, standing)?;
-    let durable = durable
-        .ok_or(LaunchError::Target)
-        .map_err(Decline::instance_changed)?;
+    let durable = REJOIN.offer(ctx.input, standing)?;
     let store = Store::rejoin(ctx, id, durable).map_err(Decline::instance_changed)?;
     let kept = adapters::opencode::kept_directory(&store, id).map_err(Decline::instance_changed)?;
     if kept != directory {

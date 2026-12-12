@@ -79,7 +79,7 @@ pub(crate) enum LaunchError {
     #[error("pi's engine directory cannot be expressed as UTF-8")]
     Unnamed,
     #[error("could not stage pi's private engine directory and launch configuration: {}", .0.kind())]
-    Stage(#[source] io::Error),
+    Stage(#[from] io::Error),
 }
 
 enum Hands {
@@ -231,7 +231,11 @@ impl TurnPlan {
                     ctx, home, isolated, workdir, new_id,
                 )?)),
                 None => TurnPlan::Unretained {
-                    decline: ctx.session.map(|_| Decline::Unsupported),
+                    decline: if ctx.session.is_some() {
+                        assessment(ctx, isolated, None::<()>)?.1.err()
+                    } else {
+                        None
+                    },
                 },
             },
             Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
@@ -267,25 +271,29 @@ impl KeptTurn {
             .filter(|text| brokkr_core::seat::is_clean_transcript_path(text))
             .map(Path::new)
             .ok_or(LaunchError::Target)?;
-        let (mut retained, standing) = publication(ctx, isolated)?;
+        let (transcript, standing) = assessment(ctx, isolated, Some(()))?;
         let root = DurableHome::open_for_launch(path, LaunchError::Target)?;
-        root.check_site().map_err(|_| LaunchError::Target)?;
+        root.check_site_for_launch::<LaunchError>()?;
         let qualify = standing.is_ok();
         let offered = ctx.session.map(|id| {
             REJOIN.offer(ctx.input, standing)?;
             open_offer(&root, id, ctx.input, workdir)
         });
         let cold_id = new_id();
-        let start = match offered.transpose() {
-            Ok(Some(start)) => start,
-            declined => {
-                retained.refusal = declined.err();
-                session::Start::cold(&root, cold_id.clone())?
-            }
+        let (start, refusal) = match offered.transpose() {
+            Ok(Some(start)) => (start, None),
+            declined => (
+                session::Start::cold(&root, cold_id.clone())?,
+                declined.err(),
+            ),
         };
         Ok(Self {
             start,
-            retained,
+            retained: retain::Publication {
+                transcript,
+                version: None,
+                refusal,
+            },
             qualify,
             root,
             cold_id,
@@ -526,10 +534,11 @@ impl<'a> Target<'a> {
     }
 }
 
-fn publication(
+fn assessment<H>(
     ctx: &LaunchContext<'_>,
     isolation: &mcp::Isolated,
-) -> Result<(retain::Publication, Result<(), Decline>), LaunchError> {
+    home: Option<H>,
+) -> Result<(bool, Result<H, Decline>), LaunchError> {
     let transcript = DeclaredTranscriptKind::read_from(ctx.input)
         .map_err(|_| LaunchError::Declaration)?
         == Some(REJOIN.kind);
@@ -538,16 +547,10 @@ fn publication(
             ctx.input,
             transcript,
             isolation.resumes_sealed(PROVIDER, REJOIN.standing.1),
+            home,
         )
         .map_err(|_| LaunchError::Declaration)?;
-    Ok((
-        retain::Publication {
-            transcript,
-            version: None,
-            refusal: None,
-        },
-        assessment,
-    ))
+    Ok((transcript, assessment))
 }
 
 fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError> {

@@ -768,6 +768,15 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
         assert_cold_decline(&root, &cold, &report, reason);
     }
 
+    let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+        input
+            .as_object_mut()
+            .unwrap()
+            .remove(brokkr_protocol::adapter_data::KEPT_SESSION_HOME);
+    });
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert_eq!(launch(&report).get("root_session"), None);
+
     let database = store_home(&cold).join("sessions.db");
     let unavailable = root.join("unavailable-export");
     std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();

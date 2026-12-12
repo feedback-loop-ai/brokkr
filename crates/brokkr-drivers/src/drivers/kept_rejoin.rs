@@ -24,6 +24,8 @@ pub(crate) enum Decline {
     Version,
     #[error("{}", self.token())]
     Gate(&'static str),
+    #[error("{}", self.token())]
+    MissingHome,
     #[error("{token}: {0}", token = self.token())]
     InstanceChanged(#[source] Box<dyn StdError + Send + Sync>),
     #[error("{}: kept directory '{}' differs from attempt working directory '{}'", self.token(), .kept.display(), .attempt.display())]
@@ -41,7 +43,9 @@ impl Decline {
             Self::Restrictions => "restrictions-unavailable",
             Self::Version => "unverified-harness",
             Self::Gate(token) => token,
-            Self::InstanceChanged(_) | Self::Directory { .. } => "instance-changed",
+            Self::MissingHome | Self::InstanceChanged(_) | Self::Directory { .. } => {
+                "instance-changed"
+            }
         }
     }
 }
@@ -53,12 +57,13 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
-    pub(crate) fn assess(
+    pub(crate) fn assess<H>(
         &self,
         input: &Value,
         transcript: bool,
         isolated: bool,
-    ) -> Result<Result<(), Decline>, InvalidDeclaredRootSessionKind> {
+        home: Option<H>,
+    ) -> Result<Result<H, Decline>, InvalidDeclaredRootSessionKind> {
         let (standing, shape) = self.standing;
         let root =
             DeclaredTranscriptKind::read_root_session_from(input)?.as_ref() == Some(&self.kind);
@@ -66,22 +71,27 @@ impl Rule {
             Err(Decline::Unsupported)
         } else if !isolated || standing_markers(input) != Some(standing) {
             Err(Decline::Restrictions)
-        } else {
+        } else if let Some(home) = home {
             match resume_gate(input, shape) {
-                ResumeGate::Enabled { applies_to } => self.exact_version(Some(&applies_to)),
+                ResumeGate::Enabled { applies_to } => {
+                    self.exact_version(Some(&applies_to)).map(|()| home)
+                }
                 ResumeGate::Disabled(token) => Err(Decline::Gate(token)),
             }
+        } else {
+            Err(Decline::MissingHome)
         };
         Ok(assessment)
     }
 
-    pub(crate) fn offer(
+    pub(crate) fn offer<H>(
         &self,
         input: &Value,
-        assessment: Result<(), Decline>,
-    ) -> Result<(), Decline> {
-        assessment?;
-        self.exact_version(originating_harness_version(input))
+        assessment: Result<H, Decline>,
+    ) -> Result<H, Decline> {
+        let home = assessment?;
+        self.exact_version(originating_harness_version(input))?;
+        Ok(home)
     }
 
     pub(crate) fn observed(

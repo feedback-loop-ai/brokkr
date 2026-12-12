@@ -497,7 +497,7 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
 
 #[test]
 fn opencode_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
-    use crate::drivers::tests::helpers::expose_kept_anchor;
+    use crate::drivers::tests::helpers::{assert_exposed_kept_anchor, expose_kept_anchor};
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -527,10 +527,10 @@ fn opencode_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
 
     DurableHome::open(&home).unwrap();
     let expected = expose_kept_anchor(anchor);
-    assert!(matches!(
-        launch(&home),
-        Err(LaunchError::Protected(cause)) if cause == expected
-    ));
+    let Err(error @ LaunchError::Protected(_)) = launch(&home) else {
+        panic!("opencode must refuse the exposed anchor")
+    };
+    assert_exposed_kept_anchor(AdapterKind::Opencode, &error, &expected);
     assert_eq!(fs::read_dir(anchor).unwrap().count(), 0);
 }
 
@@ -619,24 +619,12 @@ fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
         "hands": hands,
         "resume_context": {"declared_root_session_kind": "opencode-session"},
     });
-    let args = ["-m", MODEL, "--variant", EFFORT].map(str::to_owned);
-    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
-    let ctx = LaunchContext {
-        bin: "opencode",
-        seat: &seat,
-        prompt: "",
-        workdir: "",
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
-    };
     assert!(matches!(
-        resume_qualified(&ctx, true, false),
+        REJOIN.assess(&input, true, false, Some(())),
         Ok(Err(Decline::Restrictions))
     ));
     assert!(matches!(
-        resume_qualified(&ctx, true, true),
+        REJOIN.assess(&input, true, true, Some(())),
         Ok(Err(Decline::Gate("unsupported-resume")))
     ));
 }

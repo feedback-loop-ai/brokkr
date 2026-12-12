@@ -66,10 +66,10 @@ impl DurableHome {
         }
     }
 
-    /// Recheck the site's directory before the driver uses any path below it.
-    pub(crate) fn check_site(&self) -> io::Result<()> {
+    /// Recheck the site's directory and carry a walk failure through launch.
+    pub(crate) fn check_site_for_launch<E: From<io::Error>>(&self) -> Result<(), E> {
         let seat = self.open_site()?;
-        unchanged(&self.anchor, &self.site, seat.as_fd())
+        unchanged(&self.anchor, &self.site, seat.as_fd()).map_err(E::from)
     }
 
     pub(crate) fn create_store(&self, prefix: &str) -> io::Result<(PathBuf, OwnedFd)> {
