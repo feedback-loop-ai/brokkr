@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapters::{self, mcp};
+use crate::drivers::durable_home::{DurableHome, HomeError};
 use crate::drivers::kept_rejoin::{Decline, Rule};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::hands::SERVER_NAME;
@@ -19,7 +20,6 @@ use crate::hands::SERVER_NAME;
 use super::workspace_tool;
 
 mod store;
-use store::DurableHome;
 pub(crate) use store::Store;
 
 const REJOIN_STANDING: ((&str, &str), &str) = {
@@ -81,6 +81,15 @@ pub(crate) enum LaunchError {
     Composition(String),
     #[error("{}", .0.at_launch())]
     Isolation(#[from] mcp::McpRefusal),
+}
+
+impl From<HomeError> for LaunchError {
+    fn from(error: HomeError) -> Self {
+        match error {
+            HomeError::Address => Self::Target,
+            HomeError::Protected(error) => Self::Protected(error),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -344,7 +353,7 @@ fn declared_home(
     let durable = home
         .map(|home| {
             let path = home.as_str().ok_or(LaunchError::Target)?;
-            DurableHome::open(Path::new(path))
+            DurableHome::open(Path::new(path)).map_err(LaunchError::from)
         })
         .transpose()?;
     Ok((declared, durable))

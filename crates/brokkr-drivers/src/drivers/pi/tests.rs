@@ -371,7 +371,7 @@ fn launch_argv_always_loads_the_gate_and_uses_a_fresh_agent_dir() {
     assert!(driver.supports_resume());
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
-    let input = json!({KEPT_SESSION_HOME: dir.path().join("scratch")});
+    let input = json!({KEPT_SESSION_HOME: keyed_pi_home(dir.path())});
     let mut previous = None;
     for (extra, effort, grants) in [
         (
@@ -451,7 +451,7 @@ fn launch_rejects_unpinned_or_caller_controlled_isolation() {
     let ctx = launch_ctx("unused", &seat, "", &input);
     assert!(matches!(
         PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::Scratch))
+        Err(DriverError::PiLaunch(LaunchError::Target))
     ));
 }
 
@@ -481,8 +481,9 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
     let workdir = dir.path().join("work");
     let scratch = workdir.join("scratch");
     let results = workdir.join("results");
-    let sessions = dir.path().join("sessions");
-    for path in [&scratch, &results, &sessions] {
+    let sessions = keyed_pi_home(dir.path());
+    DurableHome::open(&sessions).unwrap().check_site().unwrap();
+    for path in [&scratch, &results] {
         std::fs::create_dir_all(path).unwrap();
     }
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
@@ -523,7 +524,7 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
 fn fake_pi_receives_the_prompt_on_stdin_and_a_readable_gate() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
-    let input = json!({KEPT_SESSION_HOME: dir.path().join("kept")});
+    let input = json!({KEPT_SESSION_HOME: keyed_pi_home(dir.path())});
     std::fs::write(dir.path().join("stdout"), READY).unwrap();
     let binary = executable(
         dir.path(),
@@ -782,7 +783,7 @@ exit "$(cat status)"
         let data: Value = serde_json::from_slice(&std::fs::read(example).unwrap()).unwrap();
         std::fs::write(dir.path().join("version"), recording!("version", "ndjson")).unwrap();
         let input = json!({
-            KEPT_SESSION_HOME: dir.path().join("scratch"),
+            KEPT_SESSION_HOME: keyed_pi_home(dir.path()),
             crate::native_controls::SERVING_INPUTS: sealed_pi_resume().value(),
             "boundary": "not applicable",
             "hands": "none",
@@ -1346,7 +1347,6 @@ fn cold_store_requires_one_exact_matching_regular_file() {
         Err(StoreError::Address)
     ));
     assert_pi_locator_grammar();
-    assert_store_root_refusals(temp.path());
 }
 
 fn assert_pi_locator_grammar() {
@@ -1371,19 +1371,47 @@ fn assert_pi_locator_grammar() {
     assert_eq!(pi_session_file_id("first_A-9.jsonl"), Some("A-9"));
 }
 
-fn assert_store_root_refusals(temp: &Path) {
-    use session::{root, StoreError};
-    let file = temp.join("file");
-    std::fs::write(&file, "").unwrap();
-    let link = temp.join("link");
-    std::os::unix::fs::symlink(temp, &link).unwrap();
-    for bad in [file, link.join("child"), link, temp.join("bad\nname")] {
-        assert!(matches!(root(&bad), Err(StoreError::Address)));
+fn keyed_pi_home(temp: &Path) -> std::path::PathBuf {
+    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
+
+    let root = temp.canonicalize().unwrap();
+    let keyed = Keyed::of(&root, &root.join("workspace/.forge"));
+    keyed
+        .path()
+        .join(SEAT_SCRATCH)
+        .join(uuid::Uuid::from_u128(1).to_string())
+        .join("kept-pi-test")
+}
+
+#[test]
+fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = keyed_pi_home(dir.path());
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let workdir = dir.path().to_str().unwrap();
+    let attempt = home.parent().unwrap();
+    let scratch = attempt.parent().unwrap();
+    let aliased = attempt.join(".").join(home.file_name().unwrap());
+    let control = attempt.join("kept-control\nfield");
+    let assert_rejected = |invalid| {
+        let input = json!({KEPT_SESSION_HOME: invalid});
+        let ctx = launch_ctx("pi", &seat, workdir, &input);
+        assert!(matches!(
+            PiDriver.plan_launch(&ctx, false),
+            Err(DriverError::PiLaunch(LaunchError::Target))
+        ));
+    };
+    for invalid in [json!(false), json!(aliased), json!(control)] {
+        assert_rejected(invalid);
+        assert!(!home.exists());
     }
-    assert!(matches!(
-        root(&temp.join("x".repeat(300))),
-        Err(StoreError::Io(error)) if error.raw_os_error() == Some(libc::ENAMETOOLONG)
-    ));
+    assert!(!control.exists());
+
+    let other = dir.path().join("elsewhere");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, scratch).unwrap();
+    assert_rejected(json!(home));
+    assert_eq!(other.read_dir().unwrap().count(), 0);
 }
 
 #[test]

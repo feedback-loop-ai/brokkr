@@ -1,18 +1,14 @@
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::seat::{
-    is_clean_transcript_path, is_opencode_session_id, OPENCODE_TRANSCRIPT_FILE,
-    TRANSCRIPT_SOURCE_CAP,
-};
-use brokkr_hands::hands::{private_dir, unchanged, Anchor, Existing, Keyed};
+use brokkr_core::seat::{is_opencode_session_id, OPENCODE_TRANSCRIPT_FILE, TRANSCRIPT_SOURCE_CAP};
 use rustix::fs::{flock, openat, statat, AtFlags, FileType, FlockOperation, Mode, OFlags, CWD};
 use serde::Deserialize;
 
 use super::{LaunchContext, LaunchError};
+use crate::drivers::durable_home::{self, DurableHome, StoreOpenError};
 
 const PREFIX: &str = "brokkr-opencode-store-";
 const DATABASE: &str = "sessions.db";
@@ -22,79 +18,6 @@ const DATABASE: &str = "sessions.db";
 pub(crate) struct Store {
     pub(crate) home: PathBuf,
     lease: File,
-}
-
-/// The site's stable home inside its owning attempt's keyed scratch tree.
-pub(super) struct DurableHome {
-    anchor: Anchor,
-    site: PathBuf,
-}
-
-impl DurableHome {
-    pub(super) fn open(home: &Path) -> Result<Self, LaunchError> {
-        let attempt = home.parent().ok_or(LaunchError::Target)?;
-        let scratch = attempt.parent().ok_or(LaunchError::Target)?;
-        let keyed = Keyed::of_scratch(scratch).ok_or(LaunchError::Target)?;
-        let id = attempt
-            .file_name()
-            .filter(|name| attempt_name(name))
-            .ok_or(LaunchError::Target)?;
-        let name = home
-            .file_name()
-            .filter(|name| seat_name(name))
-            .ok_or(LaunchError::Target)?;
-        let site = Path::new(brokkr_hands::hands::SEAT_SCRATCH)
-            .join(id)
-            .join(name);
-        let anchor = keyed.anchor()?;
-        if home.as_os_str() != anchor.path().join(&site).as_os_str() {
-            return Err(LaunchError::Target);
-        }
-        Ok(Self { anchor, site })
-    }
-
-    fn create(&self) -> Result<Store, LaunchError> {
-        let below = self.site.join(format!("{PREFIX}{}", uuid::Uuid::new_v4()));
-        let held = private_dir(&self.anchor, &below, Existing::Keep)?;
-        unchanged(&self.anchor, &below, held.as_fd())?;
-        let lease = lock(&held, ".")?;
-        Ok(Store {
-            home: self.anchor.path().join(below),
-            lease,
-        })
-    }
-
-    fn reopen(&self, home: &Path) -> Result<File, LaunchError> {
-        let root = self.anchor.path().join(&self.site);
-        let name = home
-            .file_name()
-            .filter(|name| store_name(name))
-            .ok_or(LaunchError::Target)?;
-        if root.join(name).as_os_str() != home.as_os_str()
-            || !home.to_str().is_some_and(is_clean_transcript_path)
-        {
-            return Err(LaunchError::Target);
-        }
-        let seat = private_dir(&self.anchor, &self.site, Existing::Keep)
-            .map_err(LaunchError::KeptStore)?;
-        lock(&seat, name).map_err(LaunchError::KeptStore)
-    }
-}
-
-fn seat_name(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| name.starts_with("kept-"))
-}
-
-fn attempt_name(name: &OsStr) -> bool {
-    name.to_str().and_then(|text| {
-        uuid::Uuid::try_parse(text)
-            .ok()
-            .map(|id| id.to_string() == text)
-    }) == Some(true)
-}
-
-fn store_name(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| name.starts_with(PREFIX))
 }
 
 #[derive(Deserialize)]
@@ -108,7 +31,9 @@ struct OwnedTarget {
 impl Store {
     pub(super) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
         if let Some(durable) = durable {
-            return durable.create();
+            let (home, held) = durable.create_store(PREFIX)?;
+            let lease = lock(&held, ".")?;
+            return Ok(Self { home, lease });
         }
         let home = engine.join("store");
         fs::create_dir(&home)?;
@@ -133,10 +58,20 @@ impl Store {
             return Err(LaunchError::Target);
         }
         let home = target.persistence_home;
-        let lease = durable.reopen(&home)?;
+        let lease = Self::reopen(durable, &home)?;
         let store = Self { home, lease };
         store.require_database()?;
         Ok(store)
+    }
+
+    fn reopen(durable: &DurableHome, home: &Path) -> Result<File, LaunchError> {
+        let dir = durable
+            .open_store(home, PREFIX)
+            .map_err(|error| match error {
+                StoreOpenError::Address => LaunchError::Target,
+                StoreOpenError::Io(error) => LaunchError::KeptStore(error),
+            })?;
+        locked(dir).map_err(LaunchError::KeptStore)
     }
 
     pub(crate) fn require_database(&self) -> Result<(), LaunchError> {
@@ -178,13 +113,11 @@ impl Store {
     }
 }
 
-fn open_dir(at: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    Ok(File::from(openat(at, name, flags, Mode::empty())?))
+fn lock(at: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
+    locked(durable_home::open_dir(at, name)?)
 }
 
-fn lock(at: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
-    let dir = open_dir(at, name)?;
+fn locked(dir: File) -> io::Result<File> {
     flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
     Ok(dir)
 }

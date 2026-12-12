@@ -9,6 +9,7 @@ use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::durable_home::DurableHome;
 use super::kept_rejoin::{track_launch, Decline, Rule};
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
@@ -60,7 +61,7 @@ pub(crate) enum LaunchError {
     MaskedAddress,
     #[error("pi could not read the seat's declared transcript or root kind")]
     Declaration,
-    #[error("pi's offered session is missing its exact recorded address")]
+    #[error("pi cannot use the supplied kept session address")]
     Target,
     #[error(transparent)]
     Session(#[from] session::StoreError),
@@ -70,8 +71,6 @@ pub(crate) enum LaunchError {
     Arguments,
     #[error("boxed pi cannot use --allow-bash because its Bash tool is disabled")]
     BoxedBash,
-    #[error("pi's kept-session home must be an absolute path")]
-    Scratch,
     #[error("could not resolve pi's working directory: {}", .0.kind())]
     Workdir(#[source] io::Error),
     #[error("pi's engine directory cannot be expressed as UTF-8")]
@@ -248,7 +247,7 @@ struct KeptTurn {
     start: session::Start,
     retained: retain::Publication,
     qualify: bool,
-    root: std::path::PathBuf,
+    root: DurableHome,
     cold_id: String,
 }
 
@@ -262,11 +261,12 @@ impl KeptTurn {
     ) -> Result<Self, LaunchError> {
         let path = home
             .as_str()
+            .filter(|text| brokkr_core::seat::is_clean_transcript_path(text))
             .map(Path::new)
-            .filter(|path| path.is_absolute())
-            .ok_or(LaunchError::Scratch)?;
+            .ok_or(LaunchError::Target)?;
         let (mut retained, standing) = publication(ctx, isolated)?;
-        let root = session::root(path)?;
+        let root = DurableHome::open(path).map_err(|_| LaunchError::Target)?;
+        root.check_site().map_err(|_| LaunchError::Target)?;
         let qualify = standing.is_ok();
         let offered = ctx.session.map(|id| {
             REJOIN.offer(ctx.input, standing)?;
@@ -308,7 +308,7 @@ impl KeptTurn {
 }
 
 fn open_offer(
-    root: &Path,
+    root: &DurableHome,
     id: &str,
     input: &Value,
     workdir: &str,

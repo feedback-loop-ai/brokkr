@@ -12,7 +12,7 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
     let store = Store::cold(Some(&durable), &root).unwrap();
     let home = store.home.clone();
     drop(store);
-    drop(durable.reopen(&home).unwrap());
+    drop(Store::reopen(&durable, &home).unwrap());
 
     // Each link leads to the very directory the reopen would otherwise
     // accept. The refusal must come from the component walk.
@@ -27,7 +27,7 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
         symlink(&moved, component).unwrap();
         assert!(
             matches!(
-                durable.reopen(&home),
+                Store::reopen(&durable, &home),
                 Err(LaunchError::KeptStore(error))
                     if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
             ),
@@ -52,7 +52,7 @@ fn the_kept_home_refuses_noncanonical_spelling() {
         .join(home.file_name().unwrap());
     assert!(matches!(
         DurableHome::open(&alias),
-        Err(LaunchError::Target)
+        Err(crate::drivers::durable_home::HomeError::Address)
     ));
 }
 
@@ -69,7 +69,10 @@ fn reopening_a_store_refuses_control_characters_in_its_path() {
     let store = Store::cold(Some(&durable), &root).unwrap();
     let home = store.home.clone();
     drop(store);
-    assert!(matches!(durable.reopen(&home), Err(LaunchError::Target)));
+    assert!(matches!(
+        Store::reopen(&durable, &home),
+        Err(LaunchError::Target)
+    ));
 }
 
 #[test]

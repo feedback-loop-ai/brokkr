@@ -1,12 +1,14 @@
 //! Pi's flat store and the identity kept before any rejoin is offered.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use brokkr_core::seat::{is_clean_transcript_path, is_pi_session_id, pi_session_file_id};
-use rustix::fs::{flock, open, openat, FlockOperation, Mode, OFlags};
+use brokkr_core::seat::{is_pi_session_id, pi_session_file_id};
+use rustix::fs::{flock, openat, FlockOperation, Mode, OFlags, CWD};
 use serde::{Deserialize, Serialize};
+
+use crate::drivers::durable_home::{self, DurableHome, StoreOpenError};
 
 const STORE_PREFIX: &str = "pi-session-";
 pub(super) const IDENTITY_FILE: &str = ".brokkr-identity";
@@ -18,6 +20,8 @@ pub(crate) enum StoreError {
     Io(#[from] io::Error),
     #[error("pi's session file is missing")]
     Missing,
+    #[error(transparent)]
+    Open(#[from] StoreOpenError),
     #[error("pi wrote more than one file for the assigned session id")]
     Ambiguous,
     #[error("pi's offered session has no address under this run's engine-owned store")]
@@ -90,14 +94,9 @@ pub(super) enum Start {
 }
 
 impl Start {
-    pub(super) fn cold(root: &Path, id: String) -> Result<Self, StoreError> {
-        Ok(Self::Cold {
-            id,
-            home: tempfile::Builder::new()
-                .prefix(STORE_PREFIX)
-                .tempdir_in(root)?
-                .keep(),
-        })
+    pub(super) fn cold(root: &DurableHome, id: String) -> Result<Self, StoreError> {
+        let (home, _) = root.create_store(STORE_PREFIX)?;
+        Ok(Self::Cold { id, home })
     }
 
     pub(super) fn home(&self) -> &Path {
@@ -129,20 +128,19 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn reopen(root: &Path, id: &str, target: Target<'_>) -> Result<Self, StoreError> {
+    pub(super) fn reopen(
+        root: &DurableHome,
+        id: &str,
+        target: Target<'_>,
+    ) -> Result<Self, StoreError> {
         let home = Path::new(target.persistence_home);
         if target.provider_id != id
             || !is_pi_session_id(id)
             || pi_session_file_id(target.persistence_locator) != Some(id)
-            || home.parent() != Some(root)
-            || !home
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(STORE_PREFIX))
         {
             return Err(StoreError::Address);
         }
-        let dir = open_dir(home)?;
+        let dir = root.open_store(home, STORE_PREFIX)?;
         lock(&dir)?;
         let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
         kept.check(id, None)?;
@@ -157,7 +155,7 @@ impl Session {
     }
 
     pub(super) fn locate(home: &Path, observed: &Header) -> Result<Self, StoreError> {
-        let dir = open_dir(home)?;
+        let dir = durable_home::open_dir(CWD, home)?;
         let name = locate_name(home, &observed.id)?;
         let FileHeader::Session(header) = read_row(open_child(&dir, &name)?)?;
         header.check(&observed.id, Some(observed))?;
@@ -198,16 +196,6 @@ impl Session {
 
 fn lock(dir: &File) -> Result<(), StoreError> {
     flock(dir, FlockOperation::NonBlockingLockExclusive).map_err(StoreError::Locked)
-}
-
-fn open_dir(home: &Path) -> Result<File, StoreError> {
-    let dir = open(
-        home,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    Ok(File::from(dir))
 }
 
 fn locate_name(home: &Path, id: &str) -> Result<String, StoreError> {
@@ -251,23 +239,4 @@ fn read_row<T: serde::de::DeserializeOwned>(file: File) -> Result<T, StoreError>
         return Err(StoreError::Header);
     }
     serde_json::from_slice(&row).map_err(|_| StoreError::Header)
-}
-
-pub(super) fn root(path: &Path) -> Result<PathBuf, StoreError> {
-    let parent = path.parent().ok_or(StoreError::Address)?;
-    let name = path.file_name().ok_or(StoreError::Address)?;
-    fs::create_dir_all(parent)?;
-    if !parent.symlink_metadata()?.is_dir() {
-        return Err(StoreError::Address);
-    }
-    let root = parent.canonicalize()?.join(name);
-    match fs::create_dir(&root) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    if !root.symlink_metadata()?.is_dir() || !root.to_str().is_some_and(is_clean_transcript_path) {
-        return Err(StoreError::Address);
-    }
-    Ok(root)
 }

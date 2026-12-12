@@ -461,6 +461,22 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
         "resume_context": {"declared_transcript_kind": "opencode-session"}
     });
 
+    let linked_root = root.join("linked-root");
+    std::os::unix::fs::symlink(&root, &linked_root).unwrap();
+    let mut linked_input = input.clone();
+    linked_input[KEPT_SESSION_HOME] = json!(linked_root.join(attempt.strip_prefix(&root).unwrap()));
+    assert!(matches!(
+        plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &linked_input,
+            None,
+        ),
+        Err(LaunchError::Protected(brokkr_hands::protected::Unprotected::Linked(path)))
+            if path == linked_root
+    ));
+
     for link in [scratch, attempt.as_path()] {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
