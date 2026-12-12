@@ -54,7 +54,7 @@ pub(super) struct JournalArgs {
 pub(super) struct ReadViewArgs {
     #[command(flatten)]
     pub(super) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
@@ -154,7 +154,7 @@ pub(super) struct DoctorArgs {
     /// either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
@@ -218,7 +218,7 @@ pub(super) struct RunArgs {
     pub(super) entry: EntryArgs,
     #[command(flatten)]
     pub(super) launch: LaunchArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(super) store: Option<String>,
@@ -271,7 +271,7 @@ pub(super) struct ResumeArgs {
     pub(super) run: String,
     #[command(flatten)]
     pub(super) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(super) store: Option<String>,
@@ -321,7 +321,7 @@ pub(super) struct ConcludeArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(super) store: Option<String>,
@@ -409,7 +409,7 @@ pub(super) struct OperatorArgs {
     pub(super) approval: ApprovalOperatorArgs,
     #[command(flatten)]
     pub(super) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(super) store: Option<String>,
@@ -681,6 +681,7 @@ pub(super) enum ProbeCmd {
 /// `run_with` keeps one arm per group rather than one per verb. Where
 /// each is typed, and its help, is the tree's (`tree`).
 pub(super) enum GroupedCmd {
+    FakeDriver(FakeDriverArgs),
     Recipes { command: super::RecipesCmd },
     Agents { command: super::AgentsCmd },
     Muninn { command: super::MuninnCmd },

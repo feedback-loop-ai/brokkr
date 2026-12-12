@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-10
 
-Built: partial (#1463) — Slice 1 (the crate, the client and the server); Slice 2 wires `--store https://…` and `brokkr serve`
+Built: built — Slice 2 (`--store https://…` and `brokkr serve`) is built, completing the HTTP store and server.
 
 ## Context
 

@@ -11,11 +11,38 @@ use brokkr_store::ports::{
     normalize_storage_path, reject_symlink_path, DynJournal, FsEventLog, Journal,
     SqliteCoordinationStore, SqliteProjectionStore,
 };
-use brokkr_store::StoreError;
+use brokkr_store::{Store, StoreError};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 
+use super::http::{self, RemoteJournal};
 use super::{connect_pg, FsStorePaths, StoreTarget};
 use crate::selector::{self, RunRef};
+
+/// What a verb does to the journal it names, declared at the verb rather
+/// than remembered by it (#375).
+pub(crate) enum Access {
+    /// A look: the journal must already exist and is opened
+    /// `SQLITE_OPEN_READ_ONLY` — no file, WAL, migration or guard repair.
+    Read,
+    /// A writer: the journal is created if absent and brought to the
+    /// current schema, as [`Store::open`] does.
+    Append,
+}
+
+/// Open the journal a verb names, the way its [`Access`] declares.
+pub(crate) fn open_journal(db: &std::path::Path, access: Access) -> Result<Store> {
+    match access {
+        Access::Read => {
+            anyhow::ensure!(
+                db.is_file(),
+                "journal does not exist: {}; a read never creates one",
+                db.display()
+            );
+            Ok(Store::open_read_only(db)?)
+        }
+        Access::Append => Ok(Store::open(db)?),
+    }
+}
 
 /// Decoupled storage-port target (`fs:<dir>` or `postgres://`), excluding
 /// monolithic SQLite so port openers have no unreachable branches.
@@ -23,6 +50,7 @@ use crate::selector::{self, RunRef};
 pub(crate) enum PortTarget {
     Fs(PathBuf),
     Postgres(PgConfig),
+    Http(RemoteJournal),
 }
 
 impl PortTarget {
@@ -36,6 +64,7 @@ impl PortTarget {
             PortTarget::Postgres(cfg) => crate::render::Safe::new(&cfg.hint_url())
                 .as_str()
                 .to_string(),
+            PortTarget::Http(remote) => http::label(&remote.endpoint),
         }
     }
 }
@@ -53,6 +82,7 @@ pub(crate) enum RunBackend {
 /// Resolve `--store`, `--db`, and `BROKKR_STORE_URL` into either the
 /// monolithic SQLite path or a decoupled [`PortTarget`].
 pub(crate) fn resolve_run_backend(
+    workspace: &Path,
     store: Option<&str>,
     db: Option<PathBuf>,
     has_realms: bool,
@@ -62,6 +92,9 @@ pub(crate) fn resolve_run_backend(
         Some(StoreTarget::Sqlite(path)) => Ok(RunBackend::Sqlite(Some(path))),
         Some(StoreTarget::Fs(root)) => Ok(RunBackend::Port(PortTarget::Fs(root))),
         Some(StoreTarget::Postgres(cfg)) => Ok(RunBackend::Port(PortTarget::Postgres(cfg))),
+        Some(StoreTarget::Http(endpoint)) => Ok(RunBackend::Port(PortTarget::Http(
+            RemoteJournal::open(workspace, endpoint)?,
+        ))),
     }
 }
 
@@ -92,6 +125,7 @@ pub(crate) fn open_port_journal(target: &PortTarget) -> Result<(DynJournal, Opti
             let pg = connect_pg(cfg, PgStore::connect)?;
             Ok((pg.into_dyn_journal(), None))
         }
+        PortTarget::Http(remote) => Ok((remote.journal(), None)),
     }
 }
 
@@ -103,6 +137,7 @@ pub(crate) fn open_port_journal_store(target: &PortTarget) -> Result<DynJournal,
         PortTarget::Postgres(cfg) => PgStore::connect(cfg)
             .map(PgStore::into_dyn_journal)
             .map_err(PgError::into_store_error),
+        PortTarget::Http(remote) => Ok(remote.journal()),
     }
 }
 

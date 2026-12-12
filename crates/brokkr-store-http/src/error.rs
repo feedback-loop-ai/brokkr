@@ -33,6 +33,11 @@ pub enum HttpStoreError {
     /// A token that is empty, too long, or not visible ASCII.
     #[error("a store token is 1 to {max} visible ASCII characters", max = crate::token::TOKEN_MAX)]
     TokenShape,
+    /// A token file line without exactly one scope and one digest.
+    #[error(
+        "token file line {0}: expected a read, worker or admin scope and a SHA-256 hex digest"
+    )]
+    TokenLine(usize),
     /// A server configured without any token.
     #[error("the store server holds no token, so it would admit no request")]
     NoTokens,

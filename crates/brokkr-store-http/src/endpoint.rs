@@ -11,15 +11,23 @@ use crate::HttpStoreError;
 
 /// A validated store base URL, without its trailing slash.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Endpoint {
+pub struct Endpoint {
     base: String,
 }
 
 impl Endpoint {
     /// Admit `text` as a store URL, refusing what the contract refuses.
-    pub(crate) fn parse(text: &str) -> Result<Endpoint, HttpStoreError> {
+    pub fn parse(text: &str) -> Result<Endpoint, HttpStoreError> {
         let url = Url::parse(text).map_err(|_| HttpStoreError::NotAUrl)?;
-        if !url.username().is_empty()
+        let authority = text
+            .trim_start()
+            .split_once(':')
+            .map_or("", |(_, rest)| rest.trim_start_matches(['/', '\\']))
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.contains('@')
+            || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
@@ -38,7 +46,8 @@ impl Endpoint {
         })
     }
 
-    pub(super) fn base(&self) -> &str {
+    /// The validated base URL, with no trailing slash.
+    pub fn base(&self) -> &str {
         &self.base
     }
 

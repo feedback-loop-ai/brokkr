@@ -33,6 +33,7 @@ pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Resul
         return Err(launch::LaunchError::EntryWithDispatch.into());
     }
     let backend = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.launch.db.clone(),
         args.launch.realms.is_some(),
@@ -218,6 +219,7 @@ fn resolved(
 /// its run view on a terminal (#508).
 pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) -> Result<ExitCode> {
     let backend = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),
@@ -283,6 +285,7 @@ pub(crate) fn conclude(
     let by = (by_run, by_realm, by_ref);
     let cause = typed_cause(Verb::Conclude, cause.as_deref(), &by)?;
     let backend = resolve_run_backend(
+        workspace,
         store.as_deref(),
         journal.db.clone(),
         journal.realms.is_some(),
@@ -352,6 +355,7 @@ pub(crate) fn operator(workspace: &Path, mut args: OperatorArgs) -> Result<ExitC
     // Resolve `--store` / `BROKKR_STORE_URL` FIRST so every operator verb
     // honours the selected backend and never falls through to workspace SQLite.
     let resolved = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),

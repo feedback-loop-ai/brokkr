@@ -75,10 +75,16 @@ fn as_workspace(
 }
 
 fn resolve_dispatch_port(
+    workspace: &Path,
     store: Option<&str>,
     journal: &mut crate::cli_args::JournalArgs,
 ) -> Result<Option<crate::store_target::journal::PortTarget>> {
-    match resolve_run_backend(store, journal.db.clone(), journal.realms.is_some())? {
+    match resolve_run_backend(
+        workspace,
+        store,
+        journal.db.clone(),
+        journal.realms.is_some(),
+    )? {
         RunBackend::Port(target) => Ok(Some(target)),
         RunBackend::Sqlite(db) => {
             if let Some(db) = db {
@@ -93,7 +99,9 @@ fn resolve_dispatch_port(
 /// seams are this binary's identity and its driver's spawn, and paint the
 /// pass's report. An ending exits non-zero.
 fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
-    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+    if let Some(target) =
+        resolve_dispatch_port(workspace, args.store.as_deref(), &mut args.journal)?
+    {
         return ports::once(&target, out);
     }
     let (journal, journals) = admission_target(workspace, args.journal)?;
@@ -151,7 +159,9 @@ type Drivers = BTreeMap<u32, (String, Claim, Child)>;
 /// ending, and the last lines' is the verb's error.
 fn standing(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
     let every = Duration::from_secs(args.every);
-    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+    if let Some(target) =
+        resolve_dispatch_port(workspace, args.store.as_deref(), &mut args.journal)?
+    {
         return ports::standing(every, &target, out);
     }
     let stop = stopping()?;
@@ -400,7 +410,7 @@ fn drive(
         claim,
     }: DriveArgs,
 ) -> Result<ExitCode> {
-    if let Some(target) = resolve_dispatch_port(store.as_deref(), &mut journal)? {
+    if let Some(target) = resolve_dispatch_port(workspace, store.as_deref(), &mut journal)? {
         return ports::drive(&target, entry, claim);
     }
     let journal = journal.journal(workspace)?;

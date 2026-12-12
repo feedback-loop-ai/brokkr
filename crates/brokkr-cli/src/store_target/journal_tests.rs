@@ -26,22 +26,28 @@ fn resolve_run_backend_routes_none_sqlite_fs_and_postgres() {
     let sql_spec = format!("sqlite:{}", db.display());
 
     assert!(matches!(
-        resolve_run_backend(None, None, false).unwrap(),
+        resolve_run_backend(dir.path(), None, None, false).unwrap(),
         RunBackend::Sqlite(None)
     ));
     assert!(matches!(
-        resolve_run_backend(Some(&sql_spec), None, false).unwrap(),
+        resolve_run_backend(dir.path(), Some(&sql_spec), None, false).unwrap(),
         RunBackend::Sqlite(Some(ref p)) if p == &db
     ));
     assert!(matches!(
-        resolve_run_backend(Some(&fs_spec), None, false).unwrap(),
+        resolve_run_backend(dir.path(), Some(&fs_spec), None, false).unwrap(),
         RunBackend::Port(PortTarget::Fs(ref p)) if p == &fs_dir
     ));
     assert!(matches!(
-        resolve_run_backend(Some("postgres://user@127.0.0.1:5432/brokkr"), None, false).unwrap(),
+        resolve_run_backend(
+            dir.path(),
+            Some("postgres://user@127.0.0.1:5432/brokkr"),
+            None,
+            false
+        )
+        .unwrap(),
         RunBackend::Port(PortTarget::Postgres(_))
     ));
-    assert!(resolve_run_backend(Some(&fs_spec), Some(db), false).is_err());
+    assert!(resolve_run_backend(dir.path(), Some(&fs_spec), Some(db), false).is_err());
 }
 
 #[test]

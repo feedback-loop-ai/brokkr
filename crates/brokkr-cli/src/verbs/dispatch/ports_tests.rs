@@ -464,7 +464,8 @@ fn a_dispatch_pass_refuses_a_corrupt_linked_run_without_spawning() {
 #[test]
 fn resolve_dispatch_port_leaves_unset_sqlite_db_none() {
     let mut journal = crate::cli_args::JournalArgs::default();
-    let port = super::super::resolve_dispatch_port(None, &mut journal).unwrap();
+    let port =
+        super::super::resolve_dispatch_port(std::path::Path::new("."), None, &mut journal).unwrap();
     assert!(port.is_none());
     assert!(journal.db.is_none());
 }

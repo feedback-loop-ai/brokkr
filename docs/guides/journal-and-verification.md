@@ -419,7 +419,8 @@ Brokkr provides a local split layout (`fs:<dir>`, with
 `<dir>/runs/<run-id>/manifest.json`, an append-only
 `<dir>/runs/<run-id>/events.ndjson` per run, a rebuildable
 `<dir>/index.db` and `<dir>/queue.db`) and a PostgreSQL backend in
-`brokkr-store-pg`.
+`brokkr-store-pg`. For remote access to a journal over HTTPS, see the
+[remote journal guide](remote-journal.md).
 
 `brokkr journal migrate` copies runs without altering the source, using
 `--from`, `--to`, `--db` and `--realms` (it does not accept `--store`

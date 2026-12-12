@@ -21,6 +21,22 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// The spelling used in the operator's token file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Worker => "worker",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// A scope name from the operator's token file.
+    pub fn parse(name: &str) -> Option<Scope> {
+        [Self::Read, Self::Worker, Self::Admin]
+            .into_iter()
+            .find(|scope| scope.name() == name)
+    }
+
     /// Whether this scope covers an operation that needs `needed`.
     pub(crate) fn covers(self, needed: Scope) -> bool {
         self >= needed
@@ -46,6 +62,11 @@ impl Token {
     /// The `Authorization` header value this token is sent as.
     pub(crate) fn bearer(&self) -> String {
         format!("Bearer {}", self.0)
+    }
+
+    /// The line to install in a server's digest-only token file.
+    pub fn digest_line(&self, scope: Scope) -> String {
+        format!("{} {}", scope.name(), hex::encode(self.digest()))
     }
 
     pub(crate) fn digest(&self) -> [u8; 32] {
@@ -74,19 +95,45 @@ fn same(left: &[u8; 32], right: &[u8; 32]) -> bool {
 
 /// The server's tokens, each by its digest and scope.
 #[derive(Clone)]
-pub(crate) struct Tokens(Vec<([u8; 32], Scope)>);
+pub struct TokenDigests(Vec<([u8; 32], Scope)>);
 
-impl Tokens {
-    pub(crate) fn new(tokens: &[(Scope, Token)]) -> Result<Tokens, HttpStoreError> {
-        if tokens.is_empty() {
+impl TokenDigests {
+    /// Read one scope and one SHA-256 hex digest per nonblank line.
+    /// Refusals identify the line without echoing any contents.
+    pub fn parse(text: &str) -> Result<Self, HttpStoreError> {
+        let mut digests = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut fields = line.split_whitespace();
+            let bad_line = || HttpStoreError::TokenLine(index + 1);
+            let scope = fields.next().and_then(Scope::parse).ok_or_else(bad_line)?;
+            let mut digest = [0; 32];
+            hex::decode_to_slice(fields.next().ok_or_else(bad_line)?, &mut digest)
+                .map_err(|_| bad_line())?;
+            if fields.next().is_some() {
+                return Err(bad_line());
+            }
+            digests.push((digest, scope));
+        }
+        Self::nonempty(digests)
+    }
+
+    fn nonempty(digests: Vec<([u8; 32], Scope)>) -> Result<Self, HttpStoreError> {
+        if digests.is_empty() {
             return Err(HttpStoreError::NoTokens);
         }
-        Ok(Tokens(
+        Ok(Self(digests))
+    }
+
+    pub(crate) fn new(tokens: &[(Scope, Token)]) -> Result<TokenDigests, HttpStoreError> {
+        Self::nonempty(
             tokens
                 .iter()
                 .map(|(scope, token)| (token.digest(), *scope))
                 .collect(),
-        ))
+        )
     }
 
     /// The widest scope a presented token holds, comparing it with every
