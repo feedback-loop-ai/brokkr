@@ -5,10 +5,11 @@
 
 use std::os::unix::fs::symlink;
 
+use rustix::fs::{fstat, openat, OFlags};
 use rustix::io::Errno;
 
 use super::*;
-use crate::engine::broker::root::locked_existing;
+use crate::engine::broker::root::{locked_existing, locked_with};
 use crate::lock_file::tests::exhausted;
 
 /// The refusal `unadmitted` is, as its unknown cause.
@@ -26,6 +27,31 @@ fn refused_as(host: &Host, incoming: &Claim, why: Unopened) {
     assert_eq!(cause(host.admit(incoming)), refusal);
     let found = locked_existing(host.root.dir(), unhurried());
     assert_eq!(found.map(drop), Err(refusal));
+}
+
+#[test]
+fn first_admission_creates_the_lock_exclusively() {
+    let host = Host::new();
+    let dir = host.root.dir();
+    assert_eq!(locked_existing(dir, unhurried()).unwrap().map(drop), None);
+
+    let held = locked_with(unhurried(), |flags, mode| {
+        // Model the reported ENOENT on a cold, combined create-or-open.
+        if flags.contains(OFlags::CREATE) && !flags.contains(OFlags::EXCL) {
+            return Err(Errno::NOENT);
+        }
+        openat(dir, LOCK, flags, mode)
+    })
+    .unwrap();
+    let created = fstat(&held).unwrap();
+    drop(held);
+
+    let found = locked_existing(dir, unhurried()).unwrap().unwrap();
+    let reopened = fstat(&found).unwrap();
+    assert_eq!(
+        (reopened.st_dev, reopened.st_ino),
+        (created.st_dev, created.st_ino)
+    );
 }
 
 /// Each clause a lock file can fail, planted in the protected root:
