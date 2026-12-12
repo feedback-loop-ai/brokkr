@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brokkr_hands::broker::Refusal;
-use brokkr_hands::hands::{self, HandsSpec, UNPROTECTED_EVIDENCE};
+use brokkr_hands::hands::{self, HandsBoundary, HandsSpec, UNPROTECTED_EVIDENCE};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -332,11 +332,13 @@ pub(in crate::engine) struct Claim {
 
 /// What each boxed writer's reach is rebuilt from at the door (R1): each
 /// boxed writer's authored hands beside the reach admission sealed from
-/// them, the HOME a bind's `~/` named sealed in it, which the engine builds
-/// every box of those hands from (U8a2c).
+/// them, and the Git ownership policy used to observe that reach. The HOME
+/// a bind's `~/` named is sealed in the reach, which the engine builds every
+/// box of those hands from (U8a2c).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::engine) struct Authored {
     pub(super) boxes: Vec<(HandsSpec, Reach)>,
+    git_boundary: HandsBoundary,
 }
 
 impl Authored {
@@ -478,7 +480,8 @@ impl Engine {
         } else {
             Protects::Nothing
         };
-        let git = hands::git_facts_for(&workdir, self.hands_boundary());
+        let git_boundary = self.hands_boundary();
+        let git = hands::git_facts_for(&workdir, git_boundary);
         let private_git = if self.has_boxed_writer(site, body) {
             let policy = if gate {
                 hands::BranchPolicy::AllowDetached
@@ -514,7 +517,10 @@ impl Engine {
                 serves: Vec::new(),
                 drivers: Vec::new(),
             },
-            authored: Authored { boxes },
+            authored: Authored {
+                boxes,
+                git_boundary,
+            },
         };
         Ok((claim, private_git))
     }
@@ -797,13 +803,15 @@ pub(in crate::engine) fn recheck(held: &Held) -> Result<(), Unadmitted> {
 }
 
 /// The first path of `held`'s boxed writers' sealed reach that, observed
-/// again as hands observes it before every box ([`hands::drifted`]), no
+/// again with the same Git ownership policy ([`hands::drifted_for`]), no
 /// longer resolves as sealed; a box held with none sealed is redirected by
 /// its worktree, for what was never sealed never rechecks clean; none
 /// where every one resolves as sealed.
 fn redirected(held: &Held) -> Option<PathBuf> {
     (held.authored.boxes.iter()).find_map(|(spec, was)| match was {
-        Reach::Boxed { sealed, .. } => hands::drifted(sealed, spec, &held.workdir),
+        Reach::Boxed { sealed, .. } => {
+            hands::drifted_for(sealed, spec, &held.workdir, held.authored.git_boundary)
+        }
         Reach::Unbounded => Some(held.workdir.clone()),
     })
 }

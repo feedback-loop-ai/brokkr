@@ -735,6 +735,7 @@ pub fn brokkr_hands::hands::detect_linked_scope(&std::path::Path, &brokkr_hands:
 pub fn brokkr_hands::hands::detect_outer_container() -> core::option::Option<&'static str>
 pub fn brokkr_hands::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
 pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::hands::drifted_for(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::engine_home(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::execute(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_hands::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>

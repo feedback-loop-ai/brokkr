@@ -34,11 +34,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::evidence::{Exclusion, Protected};
+use super::git::git_dirs_for;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
 use super::private_common::{worktree_name, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE};
 use super::session::Keyed;
-use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
+use super::{expand_home, Bind, BindMode, GitFacts, HandsBoundary, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
 use crate::hands_data::{Git, PrivateCommon, Sealed, Source, Store};
 
@@ -200,20 +201,31 @@ pub fn seal(
 /// HOME cannot be observed again under it, so it never rechecks clean: its
 /// worktree is the one named (#1091 ar17, L4).
 pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<PathBuf> {
+    drifted_for(sealed, spec, workdir, HandsBoundary::Namespace)
+}
+
+/// Re-observe the reach with the same Git ownership policy used to seal it.
+pub fn drifted_for(
+    sealed: &Sealed,
+    spec: &HandsSpec,
+    workdir: &Path,
+    boundary: HandsBoundary,
+) -> Option<PathBuf> {
     match sealed.absolute_home() {
-        Ok(home) => drifted_under(sealed, home, spec, workdir),
+        Ok(home) => drifted_under(sealed, home, spec, workdir, boundary),
         Err(_) => Some(sealed.worktree().path().to_path_buf()),
     }
 }
 
-/// [`drifted`] for a reach whose sealed HOME is `home`.
+/// [`drifted_for`] for a reach whose sealed HOME is `home`.
 fn drifted_under(
     sealed: &Sealed,
     home: &Path,
     spec: &HandsSpec,
     workdir: &Path,
+    boundary: HandsBoundary,
 ) -> Option<PathBuf> {
-    let (git_dir, common_dir) = git_dirs(workdir);
+    let (git_dir, common_dir) = git_dirs_for(workdir, boundary);
     let git = GitFacts {
         git_dir,
         common_dir,
@@ -282,7 +294,7 @@ impl SealedExt for Sealed {
             & private_ok;
         covered.then_some(()).ok_or(Drifted::Unsealed)?;
         let home = self.absolute_home()?;
-        if let Some(moved) = drifted_under(self, home, spec, workdir) {
+        if let Some(moved) = drifted_under(self, home, spec, workdir, HandsBoundary::Namespace) {
             return Err(Drifted::Moved(moved));
         }
         #[cfg(test)]

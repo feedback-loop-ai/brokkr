@@ -118,14 +118,10 @@ pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Comma
     }
 }
 
-/// The two git directories Git names for `workdir`, neither where it is
-/// not a repository: what a box's sealed reach is observed again against
-/// (U8a2c). Uses plain `git` without `safe.directory` bypass.
-pub(super) fn git_dirs(workdir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    git_dirs_for(workdir, super::HandsBoundary::Namespace)
-}
-
-fn git_dirs_for(
+/// The two Git directories Git names for `workdir` under `boundary`:
+/// the shared observation for sealing and rechecking a box's reach (U8a2c).
+/// Both are absent where Git names no repository.
+pub(super) fn git_dirs_for(
     workdir: &Path,
     boundary: super::HandsBoundary,
 ) -> (Option<PathBuf>, Option<PathBuf>) {

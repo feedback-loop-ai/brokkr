@@ -66,10 +66,10 @@ pub use container::{
     ContainerHandsPolicy,
 };
 pub use evidence::UNPROTECTED_EVIDENCE;
+use git::git_identity;
 #[cfg(test)]
 use git::parse_git_dirs;
 pub use git::{git_command_for, git_facts, git_facts_for, safe_directory_value, GitFacts};
-use git::{git_dirs, git_identity};
 pub use snapshot::{
     snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_ledger,
     SnapshotError, TreeMutation, WorkspaceSnapshot,
@@ -90,7 +90,7 @@ pub use private_common::{
     ScopeRefusal, ScopeRole, SeatGitStore, StagedRefusal, StoreError, ALTERNATES_FILE,
     COMMONDIR_FILE, MASK_FILE,
 };
-#[rustfmt::skip] pub use sealed::{drifted, keyed_reach, seal, sealed_store, store_place, Rootless, SEALED_REACH, UNHIDDEN_STORE};
+#[rustfmt::skip] pub use sealed::{drifted, drifted_for, keyed_reach, seal, sealed_store, store_place, Rootless, SEALED_REACH, UNHIDDEN_STORE};
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, reap_dead_sessions_under, Legacy};
 #[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Listing, Misplaced, Narrowed, Placement, ReapCause, Reaped};
