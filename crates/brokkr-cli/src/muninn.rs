@@ -48,7 +48,7 @@ use crate::realms::{Consumed, ConsumedView, Pin, Published};
 use crate::render::Safe;
 use document::{
     Agent, Cite, CrossingCite, CrossingEntry, CrossingFinding, DossierDoc, DossierPin, Fleet,
-    Parked, QuarantinedRow, Queued, RecordLine, Row, RunRow, SeatRow, Usage,
+    FleetCounts, Parked, QuarantinedRow, Queued, RecordLine, Row, RunRow, SeatRow, Usage,
 };
 use refusal::Unusable;
 
@@ -251,7 +251,7 @@ pub(crate) fn dossier_of(
     let mut findings: Vec<Value> = Vec::new();
     let mut facts: Vec<(Option<String>, String, u64)> = Vec::new();
     let mut commands: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut counts = FleetCounts::default();
     let mut endings: BTreeMap<(Option<String>, String), Ending> = BTreeMap::new();
     // The rulings the supersede annotations cite, gathered while the
     // runs are read and admitted to the closed set afterwards: a
@@ -288,7 +288,7 @@ pub(crate) fn dossier_of(
                     facts.push((realm.clone(), run_id.clone(), seq));
                     findings.push(keyed(&realm, serde_json::to_value(&finding)?));
                     commands.entry(run_id.clone()).or_default();
-                    *counts.entry("quarantined".to_string()).or_default() += 1;
+                    counts.add(Standing::Quarantined);
                     rows.push(Row::Quarantined(QuarantinedRow {
                         age: brokkr_view::age(&created_at, now),
                         created_at,
@@ -308,10 +308,9 @@ pub(crate) fn dossier_of(
                 .with_approvals_at(&events, Some(&state), now);
             let summary = view.summary.as_ref().expect("a folded state summarizes");
             let admits = brokkr_view::operator_commands(&state);
-            // The fleet counts a finished run by the fold's word; its row says its ending.
-            let (ending, word) = (summary.ending, summary.status_word());
-            let counted = ending.map_or(word, |_| &summary.status);
-            *counts.entry(counted.to_string()).or_default() += 1;
+            // The fleet counts the run's standing; its row can name its ending.
+            counts.add(summary.standing);
+            let ending = summary.ending;
             facts.push((realm.clone(), run_id.clone(), summary.seq));
             // First hearth wins, matching [`Dossier::realm_of`]: where
             // two journals hold one run id, one answer is stated for it
@@ -330,7 +329,7 @@ pub(crate) fn dossier_of(
                 if let Some(mark) = &finding.superseded {
                     facts.push((realm.clone(), run_id.clone(), mark.seq));
                     superseded.push((mark.by.realm.clone(), mark.by.run_id.clone(), mark.by.seq));
-                    *counts.entry("superseded_findings".to_string()).or_default() += 1;
+                    counts.superseded_findings += 1;
                 }
                 findings.push(keyed(&realm, serde_json::to_value(&finding)?));
             }
@@ -349,7 +348,7 @@ pub(crate) fn dossier_of(
                 run_id,
                 seats,
                 seq: summary.seq,
-                status: word.to_string(),
+                status: summary.status_word().to_string(),
             }));
         }
     }
@@ -368,17 +367,11 @@ pub(crate) fn dossier_of(
     facts.extend(covered);
     facts.sort();
     facts.dedup();
-    let count = |status: &str| counts.get(status).copied().unwrap_or(0);
     let fleet = Fleet {
-        awaiting_operator: count("awaiting_operator"),
-        completed: count("completed"),
+        counts,
         ledger: brokkr_view::Ledger::of(endings.values().copied()),
-        quarantined: count("quarantined"),
         realms: sources.iter().filter_map(|source| source.realm).collect(),
-        running: count("running") + count(Standing::Waiting.label()),
         runs: rows.len(),
-        stopped: count("stopped"),
-        superseded_findings: count("superseded_findings"),
     };
     let (crossing_entries, cited_crossings) = crossing_section(crossings, &mut findings);
     let value = json!(DossierDoc {

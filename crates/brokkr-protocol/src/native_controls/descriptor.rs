@@ -161,7 +161,7 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Lanetally,
     command_name: "lanetally",
     driver_names: driver_names!("claude-lanetally"),
-    checkpoint_harness: None,
+    checkpoint_harness: Some(CLAUDE.command_name),
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Lanetally),
     transcript_kind: Some(TranscriptKind::ClaudeSession),

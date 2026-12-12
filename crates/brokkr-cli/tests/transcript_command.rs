@@ -68,7 +68,7 @@ pub(super) fn world() -> World {
 }
 
 /// Record the selected participant's transcript reference.
-fn record(world: &World, transcript: Value) {
+pub(super) fn record(world: &World, transcript: Value) {
     let mut store = Store::open(&world.db).unwrap();
     store
         .append_next(
@@ -187,7 +187,7 @@ fn write_dsh_body(world: &World, locator: &str, body: &str) -> String {
     )
 }
 
-fn claude_reference(world: &World, id: &str) -> Value {
+pub(super) fn claude_reference(world: &World, id: &str) -> Value {
     json!({"kind": "claude-session", "locator": id,
            "home": world.projects().to_str().unwrap()})
 }
@@ -239,7 +239,7 @@ fn read_available_seat_transcript(world: &World, path: &str) -> Value {
 }
 
 /// Materialize one Claude transcript under an immediate project directory.
-fn write_claude(world: &World, id: &str, body: &str) -> String {
+pub(super) fn write_claude(world: &World, id: &str, body: &str) -> String {
     let project = world.projects().join("project");
     std::fs::create_dir_all(&project).unwrap();
     let file = project.join(format!("{id}.jsonl"));

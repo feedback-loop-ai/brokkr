@@ -84,8 +84,7 @@ pub(crate) fn mark(class: Class) -> (Paint, [&'static str; 4]) {
 
 /// A phase's own rail node. An unrecognised `summary.status` renders
 /// **quiet, never live** — a deliberate, named divergence from
-/// `ui.html`, which falls through to green. The terminal declines to
-/// guess, in the manner of `render::tone`'s own `_ => Tone::Quiet`.
+/// `ui.html`, which falls through to green.
 pub(crate) fn class_for_phase(current: bool, status: Option<Status>) -> Class {
     if !current {
         return Class::Visited;
