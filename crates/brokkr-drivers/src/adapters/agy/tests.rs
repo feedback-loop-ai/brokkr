@@ -1390,7 +1390,7 @@ impl World {
         self.set(bin);
         let start = json!({"attempt_id": "attempt", "effect_id": "effect", "input": input});
         let mut messages = Vec::new();
-        super::super::run_seat(
+        super::super::run_seat_unread(
             AdapterKind::Agy,
             &argv(extra),
             &start,

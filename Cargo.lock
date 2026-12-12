@@ -355,6 +355,7 @@ name = "brokkr-bridge"
 version = "0.18.0"
 dependencies = [
  "brokkr-core",
+ "brokkr-protocol",
  "brokkr-runtime",
  "brokkr-store",
  "rusqlite",
