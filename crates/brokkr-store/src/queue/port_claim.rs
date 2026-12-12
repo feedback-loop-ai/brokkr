@@ -27,8 +27,8 @@ use super::{
     set_standing, standing, Attribution, EntryId, EntryState, Generation, QueueRefusal, Standing,
 };
 use crate::ports::{
-    lease_text, screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, Claimed,
-    Judge, Pending, SqliteCoordinationStore,
+    lease_text, screen, validate_claim_request, Awaited, ClaimCheck, ClaimOutcome, ClaimRequest,
+    Claimed, Judge, Pending, SqliteCoordinationStore,
 };
 use crate::StoreError;
 
@@ -43,8 +43,14 @@ pub(crate) fn claim_next_at_journal(
     conn: &Connection,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
-    claim_next_bound(BoundBackend::journal(conn, Backend::JOURNAL), ask, judge)
+    claim_next_bound(
+        BoundBackend::journal(conn, Backend::JOURNAL),
+        ask,
+        judge,
+        check,
+    )
 }
 
 /// Claim the first queued entry `judge` admits on a split coordination store.
@@ -52,8 +58,9 @@ pub(crate) fn claim_next_at_coordination(
     store: &SqliteCoordinationStore,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
-    claim_next_bound(BoundBackend::coordination(store), ask, judge)
+    claim_next_bound(BoundBackend::coordination(store), ask, judge, check)
 }
 
 /// Claim the first queued entry `judge` admits, as `ask` says.
@@ -61,6 +68,7 @@ fn claim_next_bound(
     target: BoundBackend<'_>,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?;
     let tx = Transaction::new_unchecked(target.conn(), TransactionBehavior::Immediate)?;
@@ -82,6 +90,7 @@ fn claim_next_bound(
     // no latch refusal can arise here and any error fails the claim closed.
     // `claim_next_never_rejudges_an_entry_latched_before_the_claim` binds
     // that read.
+    check(screened.judged)?;
     for &(entry_id, seen, ref finding) in &screened.latched {
         super::beside::latch_in_tx(&tx, entry_id, finding, seen, by)?;
     }

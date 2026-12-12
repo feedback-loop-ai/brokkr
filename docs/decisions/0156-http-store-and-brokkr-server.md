@@ -41,26 +41,27 @@ weakening the fence it carries.
 `crates/brokkr-store-http` holds the synchronous `HttpStore` client, which
 implements all three ports, and the `Server` that serves any backend of
 them. It depends on `brokkr-core` and `brokkr-store` only, and on `ureq`,
-`url`, `httparse`, `serde`, `sha2`, `thiserror` and `time`, each already in
-the lockfile; the crate count moves by the crate itself. Nothing in the
+`url`, `httparse`, `serde`, `sha2`, `thiserror`, `time` and `uuid`, each
+already in the lockfile; the crate count moves by the crate itself. Nothing in the
 binary links it until Slice 2, so it is `publish = false` until then.
 
 Enforcement: the workspace manifest, `deny.toml`'s one-way graph (the crate
-is a named wrapper of `brokkr-core`, `brokkr-store`, `ureq` and `time`), and
+is a named wrapper of `brokkr-core`, `brokkr-store`, `ureq`, `time` and `uuid`), and
 `quality/crate-count.json`, which `crates/brokkr-runtime/tests/budgets.rs`
 holds the lockfile to.
 
 ### Ruling 2 — The `/v1` contract maps one operation to one port method
 
-Every port method is one `POST /v1/<port>/<name>` (`event-log`,
+Every storage operation is one `POST /v1/<port>/<name>` (`event-log`,
 `projection`, `queue`, `cooldown`, `lift`, `lock`), its arguments one closed
 JSON body (`deny_unknown_fields`) and its result one JSON value. The table
 of operations, with each path and scope, is written once and read by both
 sides. A port type `brokkr-store` gives no serde is mirrored field for
 field with a total conversion each way; an instant travels as whole Unix
 nanoseconds and a wait as its `ENTRY:CONDITION` text, so a value that does
-not convert back is refused at decode. A rebuild ships the caller's
-verified log whole and the server rebuilds from it, read-only. A change to
+not convert back is refused at decode. A rebuild that names another log ships its
+verified runs whole. For the served log, the client omits the runs, and the
+backend reads its own log inside the projection write transaction. A change to
 a body, a path or a meaning is a `/v2`, never an edit of `/v1`.
 
 Answers: `200` with the result; `409` with a typed store refusal (ruling
@@ -77,11 +78,12 @@ require the same result.
 
 The refusals a caller branches on travel typed and are rebuilt as the same
 `StoreError`: `RunNotFound`, `RunExists`, `HeadMoved`, `AfterTerminal`,
-`Contended`, `Clock`, `ProjectionLag`, the chain's refusals, an invalid
-manifest, `UnknownHead`, `RowBeforeChain`, `AppendConflict`,
-`DivergentEventLog`, the run-id refusals, `SchemaMismatch`,
-`AlreadyAcknowledged`, and the queue's entry, claim, route-fence and lift
-refusals. `Contended` keeps its wait and names the client's own operation,
+`Contended`, `Clock`, `ProjectionLag`, the chain's refusals, a seat-record
+refusal with its settled-member tag, an invalid manifest, `UnknownHead`,
+`RowBeforeChain`, `AppendConflict`, `DivergentEventLog`, the run-id refusals,
+`SchemaMismatch`, `AlreadyAcknowledged`, and the queue's entry, claim,
+route-fence and lift refusals, including the standing latch on `LatchMoved`. `Contended` keeps
+the full 128-bit wait in milliseconds and names the client's own operation,
 so `is_contention` answers over HTTP as it does locally. Any other refusal
 travels as its text and is rebuilt as `HttpStoreError::Remote` inside
 `StoreError::Io`: still an error, never a success. Transport, status and
@@ -98,7 +100,9 @@ through JSON and back and compare variant and text.
    the server then claims, and honours each judgement only while the
    candidate it offers inside the claim's own transaction is, whole, the
    one judged at that place. From the first that is not, every candidate
-   is deferred and the answer is unsettled; the client judges again. A
+   is deferred. Inside the same transaction the server checks that every
+   judgement was used against the same candidate. A changed offer aborts
+   before any claim or latch is written and the client judges again. A
    queue that moves under eight rounds ends as `StoreError::Contended`.
 2. **The route fence.** While a fenced append's closure runs, a fence
    stands for its run on the calling thread, and each append the closure
@@ -106,17 +110,23 @@ through JSON and back and compare variant and text.
    routes clear and appends inside the backend's own fence, in one step,
    reading peers' pending cool-downs from its own event log. A closure that
    returns success without appending through the store is refused
-   (`FenceUnused`); a fence never applies on another thread.
+   (`FenceUnused`). The fence is removed when the closure returns or
+   unwinds and never applies on another thread.
 3. **The cool-down sync** runs on the server, over its own event log.
 4. **Locks are held by their connection.** An acquired lock is answered
-   with a first line on a connection the server keeps open, and released
-   when that connection closes, by the client dropping its `PortLock` or
-   by its death. A backend whose run and dispatch locks are local files
-   has them held by name in the server, which is its remote clients' one
-   way to it.
+   with a newline-terminated first line and a connection identifier in
+   `X-Brokkr-Lock`. Requests from that client and its clones carry the
+   identifiers of their held guards. The server checks them under the same
+   mutex that invalidates an identifier and releases its lock when the
+   connection closes. Losing a held connection refuses further calls from
+   its holder with `LockLost` until the guard drops. A backend whose run
+   and dispatch locks are local files has them held by name in the server,
+   which is its remote clients' one way to it. The identifiers change
+   across server restarts.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
-   elsewhere is not ended through one (`ProbeHoldUnserved`).
+   elsewhere is not ended through one (`ProbeHoldUnserved`). Settlement
+   checks the named attempts read-only and refuses if any hold still stands.
 
 Enforcement: the claim tests (a moved queue judged again; a growing queue
 ending contended), the fence tests over split stores (clear routes written,
@@ -137,9 +147,10 @@ the scope, so a caller without one learns nothing of the contract. A
 request is one POST with exactly one `Content-Length` and at most one
 `Authorization`, never chunked, its head at most 16 KiB and its body at
 most the configured bound (64 MiB by default); a request that does not
-arrive within the read wait (30 s) is dropped, and connections past the
-bound (64) are answered busy. Before any backend sees an append or a new
-stream, the server verifies its hash chain from the expected head or from
+arrive within one read wait (30 s) for the complete head and body is
+dropped, and connections past the bound (64) are answered busy. Before any
+backend sees an append or a new stream, the server verifies its hash chain
+from the expected head or from
 the start, and the backend then makes every check it makes for a local
 caller, the `expected_head` fence among them.
 

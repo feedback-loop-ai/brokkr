@@ -3,7 +3,12 @@
 //! up to the configured bound, and every answer closing the connection
 //! (decision 0156 ruling 5).
 
+use std::fmt;
 use std::io::{self, Read, Write};
+
+use uuid::Uuid;
+
+use crate::body::LOCK_HEADER;
 
 /// The largest request head read, in bytes.
 const HEAD_MAX: usize = 16 * 1024;
@@ -84,12 +89,23 @@ impl Unread {
 }
 
 /// A request read whole.
-#[derive(Debug)]
 pub(crate) struct Request {
     pub(crate) path: String,
     /// The bearer token, when the request presents one.
     pub(crate) token: Option<Vec<u8>>,
     pub(crate) body: Vec<u8>,
+    pub(crate) locks: Vec<Uuid>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = self.token.as_ref().map_or("None", |_| "Some(<redacted>)");
+        f.debug_struct("Request")
+            .field("path", &self.path)
+            .field("token", &format_args!("{token}"))
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 /// What the head says of the body and the caller.
@@ -97,6 +113,7 @@ struct Head {
     path: String,
     length: Option<usize>,
     token: Option<Vec<u8>>,
+    locks: Option<Vec<Uuid>>,
 }
 
 fn cut(_: io::Error) -> Unread {
@@ -115,6 +132,7 @@ pub(crate) fn read_request(stream: &mut impl Read, body_max: usize) -> Result<Re
         path: head.path,
         token: head.token,
         body: read_body(stream, rest, length)?,
+        locks: head.locks.unwrap_or_default(),
     })
 }
 
@@ -124,7 +142,11 @@ fn read_head(stream: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>), Unread> {
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            let rest = bytes.split_off(end + 4);
+            let length = end + 4;
+            if length > HEAD_MAX {
+                return Err(Unread::HeadTooLarge);
+            }
+            let rest = bytes.split_off(length);
             return Ok((bytes, rest));
         }
         if bytes.len() > HEAD_MAX {
@@ -150,6 +172,7 @@ fn parse_head(bytes: &[u8]) -> Result<Head, Unread> {
         path,
         length: None,
         token: None,
+        locks: None,
     };
     for header in request.headers.iter() {
         read_header(&mut head, header.name, header.value)?;
@@ -172,6 +195,15 @@ fn read_header(head: &mut Head, name: &str, value: &[u8]) -> Result<(), Unread> 
     if name.eq_ignore_ascii_case("authorization") {
         let token = value.strip_prefix(b"Bearer ").unwrap_or_default().to_vec();
         return once(&mut head.token, token);
+    }
+    if name.eq_ignore_ascii_case(LOCK_HEADER) {
+        let proofs = std::str::from_utf8(value).map_err(|_| Unread::Malformed)?;
+        let proofs = proofs
+            .split(',')
+            .map(Uuid::parse_str)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Unread::Malformed)?;
+        return once(&mut head.locks, proofs);
     }
     Ok(())
 }
@@ -210,10 +242,10 @@ pub(crate) fn write_answer(stream: &mut impl Write, status: Status, body: &[u8])
 
 /// Write a held answer's head and its first line, as one chunk of a body
 /// that ends when the connection closes.
-pub(crate) fn write_held(stream: &mut impl Write, line: &[u8]) -> io::Result<()> {
+pub(crate) fn write_held(stream: &mut impl Write, line: &[u8], proof: Uuid) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\
-         Connection: close\r\n\r\n{:x}\r\n",
+         {LOCK_HEADER}: {proof}\r\nConnection: close\r\n\r\n{:x}\r\n",
         line.len() + 1
     );
     stream.write_all(head.as_bytes())?;

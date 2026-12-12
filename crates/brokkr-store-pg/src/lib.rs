@@ -25,9 +25,9 @@ use brokkr_store::ports::OffsetDateTime;
 #[cfg(test)]
 use brokkr_store::ports::StoredProjectionRun;
 use brokkr_store::ports::{
-    read_verified_log, ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply, CoordinationStore,
-    DynJournal, EventLog, Journal, Judge, PortLockOutcome, ProjectionParity, ProjectionStore,
-    RunMetadata, VerifiedRun,
+    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply,
+    CoordinationStore, DynJournal, EventLog, Journal, Judge, PortLockOutcome, ProjectionParity,
+    ProjectionStore, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -334,7 +334,16 @@ macro_rules! impl_pg_coordination_store {
                 ask: &ClaimRequest<'_>,
                 judge: Judge<'_>,
             ) -> Result<ClaimOutcome, StoreError> {
-                self.$field.claim_next(ask, judge)
+                self.claim_next_checked(ask, judge, &mut |_| Ok(()))
+            }
+
+            fn claim_next_checked(
+                &self,
+                ask: &ClaimRequest<'_>,
+                judge: Judge<'_>,
+                check: ClaimCheck<'_>,
+            ) -> Result<ClaimOutcome, StoreError> {
+                self.$field.claim_next(ask, judge, check)
             }
 
             fn apply_cooldowns(
@@ -498,6 +507,14 @@ macro_rules! impl_pg_coordination_store {
                 _run_id: &str,
                 _settled: &[String],
                 _now: OffsetDateTime,
+            ) -> Result<(), StoreError> {
+                Ok(())
+            }
+
+            fn check_probe_holds(
+                &self,
+                _run_id: &str,
+                _settled: &[String],
             ) -> Result<(), StoreError> {
                 Ok(())
             }

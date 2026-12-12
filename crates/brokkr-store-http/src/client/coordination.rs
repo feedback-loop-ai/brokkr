@@ -298,6 +298,10 @@ impl CoordinationStore for HttpStore {
         self.call(Op::Cooldown(CooldownOp::SettleProbeHolds), &req)
     }
 
+    fn check_probe_holds(&self, run_id: &str, settled: &[String]) -> Result<(), StoreError> {
+        self.settle_probe_holds(run_id, settled, OffsetDateTime::UNIX_EPOCH)
+    }
+
     /// The route fence travels with the closure's own append: while
     /// `append` runs on this thread, each append it makes to `run_id`
     /// through this store is checked clear and written by the server in

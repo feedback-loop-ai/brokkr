@@ -77,6 +77,10 @@ pub(super) fn port_lock(locked: Locked) -> PortLockOutcome {
 }
 
 impl EventLog for HttpStore {
+    fn remote_address(&self) -> Option<&str> {
+        Some(self.inner.endpoint.base())
+    }
+
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
         let req = ManifestReq {
             run_id: run_id.to_string(),
@@ -199,23 +203,31 @@ impl ProjectionStore for HttpStore {
         self.call(Op::Projection(ProjectionOp::ListRuns), &Empty {})
     }
 
-    /// Ship `log`'s verified runs whole, and rebuild the served projection
-    /// from them on the server.
+    /// Rebuild over the served log in its projection transaction. A log
+    /// from another store ships its verified runs whole.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        let runs = read_verified_log(log)?
-            .into_iter()
-            .map(|run| ShippedRun {
-                run_id: run.run_id,
-                manifest: run.manifest,
-                metadata: run.metadata,
-                events: run.events,
-            })
-            .collect();
+        let runs = if log.remote_address() == self.remote_address() {
+            None
+        } else {
+            Some(shipped_runs(log)?)
+        };
         self.call(
             Op::Projection(ProjectionOp::RebuildFrom),
             &RebuildReq { runs },
         )
     }
+}
+
+fn shipped_runs(log: &dyn EventLog) -> Result<Vec<ShippedRun>, StoreError> {
+    Ok(read_verified_log(log)?
+        .into_iter()
+        .map(|run| ShippedRun {
+            run_id: run.run_id,
+            manifest: run.manifest,
+            metadata: run.metadata,
+            events: run.events,
+        })
+        .collect())
 }
 
 /// Each candidate the server offered, in its order, judged by `judge`

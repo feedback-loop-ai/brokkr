@@ -4,7 +4,7 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_core::fold::Status;
-use brokkr_store::ports::{ClaimLease, EventLog, RunMetadata};
+use brokkr_store::ports::{ClaimLease, EventLog, ProjectionStore, RunMetadata};
 use brokkr_store::{ManifestRefusal, NewEntry, StoreError};
 use serde_json::json;
 
@@ -18,8 +18,7 @@ use crate::wire::WireError;
 use crate::HttpStoreError;
 
 use super::{
-    http_refusal, journal, manifest, next, outcome, over_http, parity, sealed, shown, start,
-    started, Dyn, Local, Served,
+    http_refusal, journal, manifest, next, parity, sealed, start, started, Dyn, Local, Served,
 };
 use crate::Scope;
 
@@ -67,7 +66,7 @@ fn a_run_is_created_appended_and_read_back_as_directly() {
 
 #[test]
 fn an_append_over_a_moved_head_is_refused_as_head_moved() {
-    let refused = parity(|j: &Dyn<'_>| {
+    parity(|j: &Dyn<'_>| {
         let first = start(j, "run-h");
         let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
         let log = j.event_log();
@@ -78,12 +77,18 @@ fn an_append_over_a_moved_head_is_refused_as_head_moved() {
         )
         .unwrap();
         let again = next(&first, EventType::PhaseEntered, json!({"phase": "b"}));
-        outcome(log.append_envelopes("run-h", (1, &first.event_hash), &[again]))
+        let refusal = log
+            .append_envelopes("run-h", (1, &first.event_hash), &[again])
+            .unwrap_err();
+        assert!(matches!(
+            refusal,
+            StoreError::HeadMoved {
+                expected_seq: 1,
+                found_seq: 2
+            }
+        ));
+        assert_eq!(refusal.to_string(), "head moved: expected seq 1, found 2");
     });
-    assert_eq!(
-        refused,
-        Err("HeadMoved: head moved: expected seq 1, found 2".to_string())
-    );
 }
 
 fn append_after_terminal(j: &Dyn<'_>) -> StoreError {
@@ -99,16 +104,17 @@ fn append_after_terminal(j: &Dyn<'_>) -> StoreError {
 
 #[test]
 fn an_append_after_a_terminal_event_is_refused_as_after_terminal() {
-    let _shown = parity(|j: &Dyn<'_>| shown(&append_after_terminal(j)));
-    let refused = over_http(append_after_terminal);
-    assert!(matches!(
-        refused,
-        StoreError::AfterTerminal {
-            status: Status::Completed,
-            event_type: EventType::PhaseEntered,
-            ..
-        }
-    ));
+    parity(|j| {
+        let refused = append_after_terminal(j);
+        assert!(matches!(
+            refused,
+            StoreError::AfterTerminal {
+                run_id,
+                status: Status::Completed,
+                event_type: EventType::PhaseEntered,
+            } if run_id == "run-t"
+        ));
+    });
 }
 
 #[test]
@@ -158,37 +164,34 @@ fn a_broken_chain_is_refused_by_the_server_before_the_backend_sees_it() {
 
 #[test]
 fn the_log_refuses_what_it_refuses_directly() {
-    let refused = parity(|j: &Dyn<'_>| {
+    parity(|j| {
         let log = j.event_log();
         let first = start(j, "run-x");
-        (
-            outcome(log.create_run("run-x", &manifest("f"))),
-            outcome(log.create_run_with_events("run-x", &manifest("f"), &[first])),
-            outcome(log.head("absent")),
-            outcome(log.manifest("absent")),
-            outcome(log.create_run("run-m", &json!({"engine": 7}))),
-        )
-    });
-    assert_eq!(
-        refused.0,
-        Err("RunExists: run 'run-x' already exists".to_string())
-    );
-    assert_eq!(
-        refused.3,
-        Err("RunNotFound: run 'absent' not found".to_string())
-    );
-    let local = Local::new();
-    let err = local
-        .ports
-        .create_run("run-m", &json!({"engine": 7}))
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        StoreError::InvalidManifest {
-            reason: ManifestRefusal::EngineNotString,
-            ..
+        for refused in [
+            log.create_run("run-x", &manifest("f")).unwrap_err(),
+            log.create_run_with_events("run-x", &manifest("f"), &[first])
+                .unwrap_err(),
+        ] {
+            assert_eq!(refused.to_string(), "run 'run-x' already exists");
+            assert!(matches!(refused, StoreError::RunExists(run) if run == "run-x"));
         }
-    ));
+        let missing = [
+            log.head("absent").unwrap_err(),
+            log.manifest("absent").unwrap_err(),
+        ];
+        for refused in missing {
+            assert_eq!(refused.to_string(), "run 'absent' not found");
+            assert!(matches!(refused, StoreError::RunNotFound(run) if run == "absent"));
+        }
+        let err = log.create_run("run-m", &json!({"engine": 7})).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::InvalidManifest {
+                run_id,
+                reason: ManifestRefusal::EngineNotString,
+            } if run_id == "run-m"
+        ));
+    });
 }
 
 #[test]
@@ -249,10 +252,20 @@ fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
     let rebuilt = parity(|j: &Dyn<'_>| {
         let first = start(j, "run-r");
         let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
-        j.event_log()
-            .append_envelopes("run-r", (1, &first.event_hash), &[second])
-            .unwrap();
-        let events = j.projections().rebuild_from(j.event_log()).unwrap();
+        let log = j.event_log();
+        log.append_envelopes(
+            "run-r",
+            (1, &first.event_hash),
+            std::slice::from_ref(&second),
+        )
+        .unwrap();
+        let source = ShippedLog::new(vec![ShippedRun {
+            run_id: "run-r".into(),
+            manifest: log.manifest("run-r").unwrap(),
+            metadata: log.run_metadata("run-r").unwrap(),
+            events: vec![first, second],
+        }]);
+        let events = j.projections().rebuild_from(&source).unwrap();
         (events, j.projections().list_runs().unwrap())
     });
     assert_eq!(rebuilt.0, 2);
@@ -362,4 +375,129 @@ fn the_shipped_log_reads_its_runs_and_refuses_every_write() {
             Some(HttpStoreError::ShippedLogWrite)
         ));
     }
+}
+
+#[test]
+fn a_null_projection_manifest_is_refused_without_creating_a_listing() {
+    super::split_parity(|j| {
+        let projections = j.projections();
+        let err = projections
+            .apply_envelopes("run-null", Some(&serde_json::Value::Null), &[])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::InvalidManifest { run_id, reason: ManifestRefusal::NotAnObject }
+                if run_id == "run-null"
+        ));
+        assert_eq!(projections.list_runs().unwrap(), Vec::new());
+    });
+}
+
+fn seat_refusal(error: StoreError) -> brokkr_store::SeatRecordError {
+    let StoreError::SeatRecord(record) = error else {
+        panic!("expected a seat record refusal, got {error:?}");
+    };
+    record
+}
+
+#[test]
+fn a_sealed_malformed_checkpoint_returns_the_typed_seat_record_refusal() {
+    parity(|j| {
+        let first = start(j, "run-record");
+        let bad = next(
+            &first,
+            EventType::EffectCheckpointed,
+            json!({"checkpoint": {"step": "seat-turn", "turn": 1, "content": "private prose"}}),
+        );
+        let log = j.event_log();
+        let err = log
+            .append_envelopes("run-record", (1, &first.event_hash), &[bad])
+            .unwrap_err();
+        let record = seat_refusal(err);
+        assert_eq!(record.seq, 2);
+        assert_eq!(record.path, "/");
+        assert_eq!(
+            record.contract,
+            brokkr_store::SeatRecordVersion::V9.contract()
+        );
+        assert_eq!(record.settled_member, None);
+        assert_eq!(log.head("run-record").unwrap().0, 1);
+        record
+    });
+}
+
+#[test]
+fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
+    use std::sync::mpsc;
+    use std::thread;
+
+    let (received, first_request) = mpsc::channel();
+    let (projected, peer_done) = mpsc::channel();
+    let served = Served::split_first(Some(Box::new(move |server, mut stream| {
+        let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+        let read = request.path == Op::Log(LogOp::ListRunIds).path();
+        let answer = || server.answer(&request);
+        let old_snapshot = read.then(answer);
+        received.send(()).unwrap();
+        peer_done.recv().unwrap();
+        let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
+            panic!("expected a whole response");
+        };
+        crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+    })));
+    let reindexing = served.client(Scope::Admin);
+    let rebuilding = thread::spawn(move || journal(&reindexing).reindex().unwrap());
+    first_request.recv().unwrap();
+    let peer = served.client(Scope::Worker);
+    let event = start(&journal(&peer), "run-peer");
+    peer.apply_envelopes("run-peer", Some(&manifest("feat")), &[event])
+        .unwrap();
+    projected.send(()).unwrap();
+    assert_eq!(rebuilding.join().unwrap(), 1);
+    assert_eq!(peer.list_runs().unwrap()[0].0, "run-peer");
+}
+
+#[test]
+fn a_settled_member_refusal_preserves_the_tag_the_caller_can_retry() {
+    parity(|j| {
+        let first = start(j, "run-panel");
+        let marker = next(
+            &first,
+            EventType::EffectCheckpointed,
+            json!({
+                "attempt_id": "panel",
+                "checkpoint": {"step": "panel-member-finished", "member": "alpha",
+                    "outcome": "succeeded", "model": "m", "authored": "engine"}
+            }),
+        );
+        let log = j.event_log();
+        log.append_envelopes(
+            "run-panel",
+            (first.seq, &first.event_hash),
+            std::slice::from_ref(&marker),
+        )
+        .unwrap();
+        let event = next(
+            &marker,
+            EventType::EffectFailed,
+            json!({
+                "attempt_id": "panel",
+                "settled_members": {"alpha": {"not_a_result": true}}
+            }),
+        );
+        let err = log
+            .append_envelopes("run-panel", (marker.seq, &marker.event_hash), &[event])
+            .unwrap_err();
+        let record = seat_refusal(err);
+        assert_eq!(record.seq, 3);
+        assert_eq!(
+            record.settled_member.as_deref().map(String::as_str),
+            Some("alpha")
+        );
+        assert_eq!(
+            log.head("run-panel").unwrap(),
+            (marker.seq, marker.event_hash)
+        );
+        record
+    });
 }

@@ -38,6 +38,10 @@ impl Endpoint {
         })
     }
 
+    pub(super) fn base(&self) -> &str {
+        &self.base
+    }
+
     /// The URL of the contract path `path`.
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)

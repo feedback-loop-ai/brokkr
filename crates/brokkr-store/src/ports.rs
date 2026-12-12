@@ -67,8 +67,8 @@ pub use append_ops::{
     verify_decoded_head, verify_stored_head, BoundedAppendChecks, FirstStarted, StoredHeadRow,
 };
 pub use claim_next::{
-    screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest,
-    Claimed, Judge, Judgement, Pending, Screened,
+    screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimCheck, ClaimOutcome,
+    ClaimRequest, Claimed, Judge, Judgement, Pending, Screened,
 };
 pub use fs_log::FsEventLog;
 pub use journal::{DynJournal, Journal, NewEvent};
@@ -663,6 +663,12 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
 /// optimistic `(seq, hash)` head fence and serve streams in sequence order;
 /// domain validation and hashing remain in [`Journal`].
 pub trait EventLog {
+    /// A remote log's normalized store address, when its projection can read
+    /// that same log on the server. In-process logs have no remote address.
+    fn remote_address(&self) -> Option<&str> {
+        None
+    }
+
     /// Persist a new run record with its immutable manifest, refusing a
     /// duplicate `run_id` with [`StoreError::RunExists`] and an invalid
     /// manifest (see [`ManifestRefusal`]) with [`StoreError::InvalidManifest`].
@@ -850,6 +856,17 @@ pub trait CoordinationStore {
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError>;
 
+    /// Like [`Self::claim_next`], with a final check on the screened queue
+    /// inside the same transaction. A refusal from `check` writes nothing.
+    fn claim_next_checked(
+        &self,
+        _ask: &ClaimRequest<'_>,
+        _judge: Judge<'_>,
+        _check: ClaimCheck<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+
     /// Derive and idempotently persist provider cooldowns from committed
     /// `envelopes` belonging to `run_id`, returning newly inserted row count.
     fn apply_cooldowns(&self, run_id: &str, envelopes: &[EventEnvelope])
@@ -979,6 +996,16 @@ pub trait CoordinationStore {
         answered: bool,
         now: OffsetDateTime,
     ) -> Result<(), StoreError>;
+
+    /// Refuse if any of the named attempts still holds a probe, without
+    /// ending it. Backends unable to check refuse instead of clearing a hold.
+    fn check_probe_holds(&self, _run_id: &str, settled: &[String]) -> Result<(), StoreError> {
+        if settled.is_empty() {
+            Ok(())
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        }
+    }
 
     /// Reap standing probe holds for settled attempts of `run_id`.
     fn settle_probe_holds(
