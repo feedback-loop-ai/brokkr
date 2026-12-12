@@ -1448,19 +1448,25 @@ call reached the hook, and its entry in `web-turns.log` or `web25-turns.log`.
   15 tools with `update_steps` added) name no fetch tool.
 - **Native tool calls enter the journal without their arguments or queries.**
   Every `search_web` hook log carries `toolCall.args.query`, and the stream's
-  `tool_info.parameters` carries the same query. Each native tool step that ran
-  (`DONE`) or failed after the turn's gate admitted it (`ERROR`) enters the
-  journal as a `seat-turn` row, and a held `search_web` call is stamped with
-  its tool, capability (`web-search`), dialect (`agy-native-search`) and an
-  attempt-owned call id derived from the stream's `(conversation_id, step_index)`
-  pair (unique per call within one attempt and shared by `ACTIVE` and terminal
-  rows across the recordings; rejoined streams continue `step_index` without
-  replaying earlier turns' steps, as in `l2c-19` and `l2c-22`). Its search
-  query and tool arguments are not journaled, by the seat record's rule. MCP
-  calls through `call_mcp_tool` are not observed by this reader because agy
-  carries the server and tool names only in `call_mcp_tool`'s arguments, which
-  the reader does not read, and a generic call type is not treated as a tool
-  name.
+  `tool_info.parameters` carries the same query. A native tool call yields a
+  `seat-turn` row only once its step reads a terminal state — `DONE`, or `ERROR`
+  after the turn's gate admitted the tool (a call left at `ACTIVE`, as
+  `l2-14-kill-group` records, yields no row, and an unadmitted `ERROR` yields
+  none). A `search_web` call is stamped with its tool, capability (`web-search`),
+  dialect (`agy-native-search`) and an attempt-owned call id derived from the
+  stream's `(conversation_id, step_index)` pair (unique per call within one
+  attempt and shared by `ACTIVE` and terminal rows across the recordings;
+  rejoined streams continue `step_index` without replaying earlier turns' steps,
+  as in `l2c-19` and `l2c-22`) only under a held `web-search` capability (when
+  unheld, as `web25-01-off-search` records, it is refused and yields no
+  checkpoint). For a tool step the reader reads `step_type`, `state`,
+  `tool_name` (strict string when present), `conversation_id`, `step_index`,
+  and on a confirmed rejoin `usage` (not read on a cold turn), and does not
+  read `tool_info`; its search query and tool arguments are not journaled, by
+  the seat record's rule. MCP calls through `call_mcp_tool` are not observed by
+  this reader because agy carries the server and tool names only in
+  `call_mcp_tool`'s arguments, which the reader does not read, and a generic
+  call type is not treated as a tool name.
 - **A model with search and a shell may try to fetch a search result with the
   shell.** In `web-05-on-allow-search`, after `search_web` ran, the model called
   `run_command` with `curl` on the returned redirect URL; the gate denied it
