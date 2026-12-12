@@ -33,13 +33,15 @@ const LANDING_LINE: u64 = 17;
 /// Closed list of `Last written` cells for journal `reader` or `retired` rows
 /// whose loader does not dispatch by engine line (decision 0082 ruling 3).
 /// Entries stay when their row retires.
-const JOURNAL_LAST_WRITTEN: [(&str, &str); 3] = [
+const JOURNAL_LAST_WRITTEN: [(&str, &str); 4] = [
     // Superseded by `brokkr.dialect/v2` in `7e129dadf8` (`Cargo.toml` 0.8.0).
     ("contracts/dialect.v1.schema.json", "0.8"),
     // Superseded by `brokkr.dialect/v3` in `5bc8cf305a` (`Cargo.toml` 0.10.0).
     ("contracts/dialect.v2.schema.json", "0.10"),
     // Superseded by `provider-wait/v2` in `db77b7347e` (`Cargo.toml` 0.16.1, shipped in 0.17.0).
     ("contracts/provider-wait.v1.schema.json", "0.16"),
+    // Gate-read v1 was written by Slice 1 (#1656, Cargo.toml 0.18.0).
+    ("contracts/gate-read.v1.schema.json", "0.18"),
 ];
 
 const EXTENDS_PREFIX: &str = "Extends the reader of:";

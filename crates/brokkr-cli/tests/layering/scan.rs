@@ -13,7 +13,7 @@ const ROOTS: [&str; 3] = ["std", "core", "alloc"];
 /// the pure crates may name, each a whole module or a single item, and
 /// each one they use today. Every other path under a root is refused,
 /// the root itself included.
-const PURE_STD: [&str; 10] = [
+const PURE_STD: [&str; 11] = [
     "cell",
     "cmp::Reverse",
     "collections::BTreeMap",
@@ -24,6 +24,8 @@ const PURE_STD: [&str; 10] = [
     // record type without holding one (#998).
     "marker::PhantomData",
     "mem",
+    // A translated finding locator must be a positive line number (#1088).
+    "num::NonZeroU64",
     "rc",
     "str",
 ];
