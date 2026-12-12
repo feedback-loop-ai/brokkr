@@ -32,7 +32,8 @@ interrupted.
    its kept ID, creation timestamp and working directory. A visit from a
    different working directory declines the offer and starts cold. A refused
    rejoined stream retracts its retained root. A creation warning
-   or unresolved path fails the seat. The isolated argv and completed
+   reported by the harness or a harness-side unknown session fails the
+   seat. The isolated argv and completed
    assistant checks apply on every visit. An interrupted visit can be
    rejoined once the root has been confirmed and recorded.
    **Enforcement binding:** the adapter declares the measured standing and
@@ -47,6 +48,16 @@ interrupted.
    **Enforcement binding:** view replay tests cover the recorded
    sessions and the CLI test exercises an outside path and a symlink.
 
+4. **An unqualified offer starts cold.** Pi and OpenCode use the shared
+   qualification in decision 0161. Installed-version drift and an unreadable
+   version decline with `unverified-harness` when decision 0149 admits the
+   launch. A missing, unreadable or changed retained file or identity row
+   declines with `instance-changed`, as for OpenCode's unavailable local store.
+   The cold launch records the refusal even if its stream fails or the turn
+   is refused. No root is confirmed from an unverified installed version.
+   **Enforcement binding:** the pi replay suite exercises these declines,
+   their cold launch rows and the isolated single version probe.
+
 ## Consequences
 
 The existing seat-record fields carry the declared kind and address.
@@ -56,7 +67,7 @@ the Linux pi 1.9.0 measurements in the adapter's unboxed work shape.
 
 The public Rust API adds the pi-session constants and path validation in
 `brokkr_core::seat` (`PI_TRANSCRIPT_KIND`, `is_pi_session_id` and
-`pi_session_file_id`), `PI_REJOIN_SHAPE` and `TranscriptKind::PiSession`
-in `brokkr_protocol::adapter_data`, `brokkr_protocol::DeclaredTranscriptKind::PiSession`,
+`pi_session_file_id`), `AdapterKind::kept_rejoin_standing` and
+`TranscriptKind::PiSession` in `brokkr_protocol::adapter_data`, `brokkr_protocol::DeclaredTranscriptKind::PiSession`,
 and `brokkr_view::transcript::TranscriptKind::PiSession`. Decision 0161
 replaced the original private input key with the shared kept-session key.

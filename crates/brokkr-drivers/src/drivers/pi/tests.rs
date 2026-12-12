@@ -729,6 +729,20 @@ fn assert_argv(plan: &PiPlan, session: [&str; 2], [effort, grants]: [&str; 2]) {
 const RESUME_ID: &str = "7f3c2a10-0000-4000-8000-00000000b001";
 const KILLED_ID: &str = "7f3c2a10-0000-4000-8000-00000000c001";
 
+fn sealed_pi_resume() -> crate::native_controls::SealedServing {
+    use crate::native_controls::{SealedAssessment, SealedServing};
+
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert(REJOIN_STANDING.1.into(), SealedAssessment::Measured);
+    sealed.isolation.measured_versions = vec![VERSION.into()];
+    sealed
+}
+
 struct SessionReplay {
     dir: tempfile::TempDir,
     bin: String,
@@ -769,6 +783,7 @@ exit "$(cat status)"
         std::fs::write(dir.path().join("version"), recording!("version", "ndjson")).unwrap();
         let input = json!({
             KEPT_SESSION_HOME: dir.path().join("scratch"),
+            crate::native_controls::SERVING_INPUTS: sealed_pi_resume().value(),
             "boundary": "not applicable",
             "hands": "none",
             "resume_context": {
@@ -928,12 +943,15 @@ fn recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header() {
     assert_rejoin_inputs(&fake, &ctx);
     let plan = PiDriver.plan_launch(&ctx, false).unwrap();
     assert_argv(&plan, ["--session", path.to_str().unwrap()], ["off", ""]);
-    assert!(matches!(
-        PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::Session(
-            session::StoreError::Locked(_)
-        )))
-    ));
+    let contended = PiDriver.plan_launch(&ctx, false).unwrap();
+    assert_eq!(
+        kept_turn(&contended)
+            .retained
+            .refusal
+            .as_ref()
+            .map(Decline::token),
+        Some("instance-changed")
+    );
     drop(plan);
     for stream in [replay!("resume-warm"), replay!("resume-by-path-other-cwd")] {
         fake.set_turn(stream);
@@ -958,17 +976,7 @@ fn recorded_cold_root_rejoins_by_exact_path_and_checks_the_whole_header() {
 
 #[test]
 fn pi_rejoin_uses_one_isolated_observation_for_the_guard_and_the_root() {
-    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
-    let (mut fake, argv, _) = SessionReplay::offered();
-    let mut sealed = SealedServing::default();
-    sealed.isolation.cold = SealedAssessment::Measured;
-    sealed.isolation.replacement = SealedAssessment::Measured;
-    sealed
-        .isolation
-        .resume
-        .insert(REJOIN_STANDING.1.into(), SealedAssessment::Measured);
-    sealed.isolation.measured_versions = vec![VERSION.into()];
-    fake.input[SERVING_INPUTS] = sealed.value();
+    let (fake, argv, _) = SessionReplay::offered();
     let ctx = fake.context(&argv, Some(RESUME_ID));
     fake.set_turn(replay!("resume-warm"));
     let (result, rows) = fake.drive(&ctx, "");
@@ -979,13 +987,11 @@ fn pi_rejoin_uses_one_isolated_observation_for_the_guard_and_the_root() {
     assert_eq!(rows[1]["root_session"]["harness_version"], VERSION);
 
     let version = fake.dir.path().join("version");
+    fake.set_turn(replay!("resume-cold"));
     std::fs::write(&version, "1.9.1\n").unwrap();
-    let (result, rows) = fake.drive(&ctx, "");
-    assert!(matches!(
-        result,
-        Err(DriverError::PiLaunch(LaunchError::Resume))
-    ));
-    assert!(rows.is_empty());
+    assert_pi_version_decline(&fake, &ctx);
+    std::fs::remove_file(&version).unwrap();
+    assert_pi_version_decline(&fake, &ctx);
 
     std::fs::write(version, "2.0.0\n").unwrap();
     let (result, rows) = fake.drive(&ctx, "");
@@ -997,42 +1003,55 @@ fn pi_rejoin_uses_one_isolated_observation_for_the_guard_and_the_root() {
     assert!(rows.is_empty());
     assert_eq!(
         std::fs::read_to_string(fake.dir.path().join("version-calls")).unwrap(),
-        "version\nversion\nversion\nversion\n"
+        "version\nversion\nversion\nversion\nversion\n"
     );
 }
 
+fn assert_pi_version_decline(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
+    let (result, rows) = fake.drive(ctx, RESUME_ID);
+    let invocation = result.unwrap();
+    assert_eq!(answer(&invocation), "NOTED");
+    assert_eq!(invocation.launch, crate::adapters::LaunchTerminal::Cold);
+    let row = assert_decline_row(&rows, "unverified-harness");
+    assert_eq!(invocation.session_meta["transcript"]["kind"], "pi-session");
+    assert_eq!(row.get("root_session"), None);
+}
+
+fn assert_decline_row<'a>(rows: &'a [Value], token: &str) -> &'a Value {
+    let mut starts = rows.iter().filter(|row| row["step"] == "harness-started");
+    let row = starts
+        .next()
+        .expect("a cold launch row records the decline");
+    assert_eq!(row["launch"], "cold");
+    assert_eq!(row["resume_refusal"], token);
+    assert_eq!(starts.next(), None);
+    row
+}
+
 fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
-    assert_bad_store_identity(fake, ctx);
     let bound = [crate::adapters::tests::binding("PI_TEST", RESUME_ID)];
+    let (masked, _) = fake.drive(
+        &LaunchContext {
+            bindings: &bound,
+            ..*ctx
+        },
+        "",
+    );
     assert!(matches!(
-        PiDriver.plan_launch(
-            &LaunchContext {
-                bindings: &bound,
-                ..*ctx
-            },
-            false
-        ),
+        masked,
         Err(DriverError::PiLaunch(LaunchError::MaskedAddress))
     ));
     let mut bad = fake.input.clone();
     bad["resume_context"]["originating_harness_version"] = json!("1.9.1");
-    assert!(matches!(
-        PiDriver.plan_launch(
-            &LaunchContext {
-                input: &bad,
-                ..*ctx
-            },
-            false
-        ),
-        Err(DriverError::PiLaunch(LaunchError::Resume))
-    ));
-    let foreign = fake
-        .dir
-        .path()
-        .join("scratch")
-        .canonicalize()
-        .unwrap()
-        .join("foreign");
+    assert_plan_decline(
+        &LaunchContext {
+            input: &bad,
+            ..*ctx
+        },
+        "unverified-harness",
+    );
+
+    let foreign = fake.input[KEPT_SESSION_HOME].as_str().unwrap();
     for (field, value, session) in [
         ("provider_id", json!("foreign"), ctx.session),
         (
@@ -1041,51 +1060,146 @@ fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
             ctx.session,
         ),
         ("persistence_home", json!(fake.dir.path()), ctx.session),
-        ("persistence_home", json!(foreign), ctx.session),
+        (
+            "persistence_home",
+            json!(Path::new(foreign).join("foreign")),
+            ctx.session,
+        ),
         ("provider_id", json!("-malformed"), Some("-malformed")),
     ] {
         bad = fake.input.clone();
         bad["resume_context"]["owned_target"][field] = value;
-        assert!(matches!(
-            PiDriver.plan_launch(
-                &LaunchContext {
-                    session,
-                    input: &bad,
-                    ..*ctx
-                },
-                false
-            ),
-            Err(DriverError::PiLaunch(LaunchError::Session(
-                session::StoreError::Address
-            )))
-        ));
-    }
-    bad["resume_context"]["owned_target"] = Value::Null;
-    assert!(matches!(
-        PiDriver.plan_launch(
+        assert_plan_decline(
             &LaunchContext {
+                session,
                 input: &bad,
                 ..*ctx
             },
-            false
-        ),
-        Err(DriverError::PiLaunch(LaunchError::Target))
-    ));
+            "instance-changed",
+        );
+    }
+    bad["resume_context"]["owned_target"] = Value::Null;
+    assert_plan_decline(
+        &LaunchContext {
+            input: &bad,
+            ..*ctx
+        },
+        "instance-changed",
+    );
 }
 
-fn assert_bad_store_identity(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
-    let owned = &fake.input["resume_context"]["owned_target"];
-    let sidecar =
-        Path::new(owned["persistence_home"].as_str().unwrap()).join(session::IDENTITY_FILE);
-    let kept = std::fs::read_to_string(&sidecar).unwrap();
-    std::fs::write(&sidecar, kept.trim_end()).unwrap();
+fn assert_plan_decline(ctx: &LaunchContext<'_>, token: &str) {
+    let plan = plan_with(ctx, false, || RESUME_ID.into()).unwrap();
+    let turn = kept_turn(&plan);
+    assert!(matches!(turn.start, session::Start::Cold { .. }));
+    assert_eq!(
+        turn.retained.refusal.as_ref().map(Decline::token),
+        Some(token)
+    );
+}
+
+#[test]
+fn pi_declines_when_the_kept_file_or_its_identity_is_lost() {
+    let (fake, argv, file) = SessionReplay::offered();
+    let ctx = fake.context(&argv, Some(RESUME_ID));
+    for path in [file.clone(), file.with_file_name(session::IDENTITY_FILE)] {
+        let kept = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (cold, rows) = fake.drive(&ctx, RESUME_ID);
+        assert_eq!(answer(&cold.unwrap()), "NOTED");
+        assert_decline_row(&rows, "instance-changed");
+
+        std::fs::write(&path, "unreadable identity\n").unwrap();
+        assert_plan_decline(&ctx, "instance-changed");
+
+        std::fs::write(&path, kept.replacen(RESUME_ID, "another-id", 1)).unwrap();
+        assert_plan_decline(&ctx, "instance-changed");
+        std::fs::write(path, kept).unwrap();
+    }
+}
+
+#[test]
+fn pi_declines_unavailable_restrictions_and_unmeasured_gate_inputs() {
+    let (fake, argv, _) = SessionReplay::offered();
+    let ctx = fake.context(&argv, Some(RESUME_ID));
+    let shape_path = format!("/resume_context/assessment/{}", REJOIN_STANDING.1);
+    for (pointer, value, token) in [
+        (
+            "/hands".into(),
+            json!("harness"),
+            "restrictions-unavailable",
+        ),
+        (shape_path.clone(), Value::Null, "unsupported-resume"),
+        (
+            format!("{shape_path}/classes"),
+            json!(["gate"]),
+            "restrictions-unavailable",
+        ),
+        (
+            format!("{shape_path}/identity/applies_to"),
+            json!("1.9.1"),
+            "unverified-harness",
+        ),
+        (
+            format!("{shape_path}/identity/applies_to"),
+            Value::Null,
+            "unverified-harness",
+        ),
+    ] {
+        let mut input = fake.input.clone();
+        *input.pointer_mut(&pointer).unwrap() = value;
+        let (result, rows) = fake.drive(
+            &LaunchContext {
+                input: &input,
+                ..ctx
+            },
+            RESUME_ID,
+        );
+        assert_eq!(answer(&result.unwrap()), "NOTED");
+        assert_eq!(assert_decline_row(&rows, token).get("root_session"), None);
+    }
+}
+
+#[test]
+fn pi_declines_even_when_the_cold_stream_fails_or_refuses_before_publication() {
+    let (fake, argv, _) = SessionReplay::offered();
+    let ctx = fake.context(&argv, Some(RESUME_ID));
+    std::fs::write(fake.dir.path().join("version"), "1.9.1\n").unwrap();
+    let provider_error = recording!("resume-cold", "ndjson")
+        .replace("\"stopReason\":\"stop\"", "\"stopReason\":\"error\"");
+    for (stdout, expected) in [
+        (
+            "not JSON\n",
+            "stream_unmeasured: pi's stdout did not carry a complete JSONL turn",
+        ),
+        (
+            provider_error.as_str(),
+            "api_error: pi refused the turn: provider error",
+        ),
+    ] {
+        fake.set_turn(synthetic(stdout));
+        let (result, rows) = fake.drive(&ctx, RESUME_ID);
+        assert_eq!(words(&result.unwrap()), expected);
+        let row = assert_decline_row(&rows, "unverified-harness");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(row.get("root_session"), None);
+    }
+    let bindings = [crate::adapters::tests::binding(
+        "PI_TEST",
+        "unverified-harness",
+    )];
+    let (masked, rows) = fake.drive(
+        &LaunchContext {
+            bindings: &bindings,
+            ..ctx
+        },
+        RESUME_ID,
+    );
     assert!(matches!(
-        PiDriver.plan_launch(ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::Session(
-            session::StoreError::Header
-        )))
+        masked,
+        Err(DriverError::PiLaunch(LaunchError::MaskedAddress))
     ));
-    std::fs::write(sidecar, kept).unwrap();
+    assert!(rows.is_empty());
 }
 
 #[test]
@@ -1339,12 +1453,13 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
     sealed.isolation.measured_versions = vec![VERSION.into()];
     fake.input[SERVING_INPUTS] = sealed.value();
     fake.input["resume_context"]["originating_harness_version"] = json!(VERSION);
-    let (offered, rows) = fake.drive(&fake.context(&argv, Some(RESUME_ID)), "");
-    assert!(matches!(
-        offered,
-        Err(DriverError::PiLaunch(LaunchError::Resume))
-    ));
-    assert!(rows.is_empty());
+    let (offered, rows) = fake.drive(&fake.context(&argv, Some(RESUME_ID)), RESUME_ID);
+    let offered = offered.unwrap();
+    assert_eq!(answer(&offered), "NOTED");
+    assert_eq!(offered.launch, crate::adapters::LaunchTerminal::Cold);
+    let row = assert_decline_row(&rows, "unsupported-resume");
+    assert_eq!(offered.session_meta["transcript"]["kind"], "pi-session");
+    assert_eq!(row.get("root_session"), None);
 
     let ctx = fake.context(&argv, None);
     let (unmasked, rows) = fake.drive(&ctx, RESUME_ID);
@@ -1353,7 +1468,7 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
     assert_eq!(rows[1].get("root_session"), None);
     assert_eq!(
         std::fs::read_to_string(fake.dir.path().join("version-calls")).unwrap(),
-        "version\nversion\n"
+        "version\nversion\nversion\n"
     );
     let (only_transcript, _) = fake.drive(
         &LaunchContext {
@@ -1381,10 +1496,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
     let ctx = fake.context(argv, None);
     let probe = plan_with(&ctx, true, || RESUME_ID.into()).unwrap();
-    assert!(matches!(
-        probe.turn,
-        TurnPlan::Unretained { declined: false }
-    ));
+    assert!(matches!(probe.turn, TurnPlan::Unretained { decline: None }));
 
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;

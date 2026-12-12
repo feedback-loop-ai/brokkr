@@ -9,7 +9,8 @@ use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{Invocation, LaunchTerminal};
-use crate::drivers::opencode::launch::{check_managed, Decline, LaunchError, Pin, Plan};
+use crate::drivers::kept_rejoin::{track_launch, Decline};
+use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
 use crate::drivers::LaunchContext;
 use crate::hands::SERVER_NAME;
 use crate::secret;
@@ -154,34 +155,35 @@ pub(crate) fn invoke(
     observed_version: Option<String>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
-    let proof = session::TurnProof::prepare(&mut plan, ctx, observed_version)?;
+    let (outcome, started) = track_launch(emit, |emit| {
+        invoke_turn(&mut plan, ctx, observed_version, emit)
+    });
+    if !started {
+        session::publish_decline(&plan, ctx.bindings, &mut *emit)?;
+    }
+    outcome
+}
+
+fn invoke_turn(
+    plan: &mut Plan,
+    ctx: &LaunchContext<'_>,
+    observed_version: Option<String>,
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<Invocation, TurnError> {
+    let proof = session::TurnProof::prepare(plan, ctx, observed_version)?;
     if let Some(decline) = &plan.decline {
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
     check_managed(&plan.managed)?;
-    let turn = run_turn(&plan, ctx, emit);
-    let mut fold = match turn {
-        Ok(TurnOutcome::Fold(fold)) => fold,
-        Ok(TurnOutcome::Refused(invocation)) => {
-            session::publish_decline(&plan, ctx.bindings, emit)?;
-            return Ok(invocation);
-        }
-        Err(error) => {
-            session::publish_decline(&plan, ctx.bindings, emit)?;
-            return Err(error);
-        }
+    let mut fold = match run_turn(plan, ctx, emit)? {
+        TurnOutcome::Fold(fold) => fold,
+        TurnOutcome::Refused(invocation) => return Ok(invocation),
     };
-    let confirmed = match proof.complete(&plan, ctx, &fold) {
-        Ok(confirmed) => confirmed,
-        Err(error) => {
-            session::publish_decline(&plan, ctx.bindings, emit)?;
-            return Err(error);
-        }
-    };
+    let confirmed = proof.complete(plan, ctx, &fold)?;
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     let id = std::mem::take(&mut fold.session);
     let mut invocation = answer(fold, &plan.pin, ctx.bindings);
-    confirmed.publish(&plan, ctx, id, &mut invocation, emit)?;
+    confirmed.publish(plan, ctx, id, &mut invocation, emit)?;
     Ok(invocation)
 }
 

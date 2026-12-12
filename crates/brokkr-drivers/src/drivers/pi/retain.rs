@@ -6,7 +6,7 @@ use brokkr_core::seat::PI_TRANSCRIPT_KIND;
 use serde_json::Value;
 
 use super::session::{Header, Session, Start};
-use super::{DriverError, Invocation, LaunchError, PROVIDER};
+use super::{Decline, DriverError, Invocation, LaunchError, PROVIDER};
 use crate::adapters::row::Ident;
 use crate::adapters::step::Emitted;
 use crate::adapters::{probe, AdapterKind, LaunchHold, LaunchPlan, RootSession};
@@ -16,7 +16,7 @@ use crate::transcript::{Kind, Transcript};
 pub(super) struct Publication {
     pub(super) transcript: bool,
     pub(super) version: Option<String>,
-    pub(super) refusal: Option<&'static str>,
+    pub(super) refusal: Option<Decline>,
 }
 
 pub(super) struct Published {
@@ -129,7 +129,11 @@ impl Publication {
             .expect("validated session filename");
         let transcript = Transcript::retained(Kind::PiSession, home, name);
         let address = transcript.value();
-        let mut plan = LaunchPlan::cold(Vec::new(), PI_TRANSCRIPT_KIND, self.refusal);
+        let mut plan = LaunchPlan::cold(
+            Vec::new(),
+            PI_TRANSCRIPT_KIND,
+            self.refusal.as_ref().map(Decline::token),
+        );
         plan.rejoining = offered.map(str::to_owned);
         let mut hold = LaunchHold::new(PROVIDER, plan);
         let id = &session.header.id;
@@ -169,6 +173,20 @@ impl Prepared {
             transcript: self.transcript,
         }
     }
+}
+
+pub(super) fn publish_decline(
+    reason: &Decline,
+    bindings: &[BoundSecret],
+    mut emit: impl FnMut(&Emitted),
+) -> Result<(), LaunchError> {
+    let plan = LaunchPlan::cold(Vec::new(), PI_TRANSCRIPT_KIND, Some(reason.token()));
+    let mut hold = LaunchHold::new(PROVIDER, plan);
+    if masks(&hold.build_launch_row(false, None, None), bindings) {
+        return Err(LaunchError::MaskedAddress);
+    }
+    hold.finish(&mut emit);
+    Ok(())
 }
 
 fn masks(row: &Emitted, bindings: &[BoundSecret]) -> bool {

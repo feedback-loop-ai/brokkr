@@ -473,7 +473,7 @@ fn recorded_export_refuses_another_session_in_one_message() {
 
 #[test]
 fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
-    use crate::drivers::opencode::launch::{Decline, LaunchError};
+    use crate::drivers::opencode::launch::LaunchError;
 
     let dir = tempfile::tempdir().unwrap();
     let mut plan = plan_in(
@@ -489,7 +489,10 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
         (Decline::Restrictions, "restrictions-unavailable"),
         (Decline::Version, "unverified-harness"),
         (Decline::Gate("unverified-harness"), "unverified-harness"),
-        (Decline::Target(LaunchError::Target), "instance-changed"),
+        (
+            Decline::instance_changed(LaunchError::Target),
+            "instance-changed",
+        ),
         (
             Decline::Directory {
                 kept: "/old".into(),
@@ -498,7 +501,7 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
             "instance-changed",
         ),
         (
-            Decline::Export(TurnError::UnknownSession),
+            Decline::instance_changed(TurnError::UnknownSession),
             "instance-changed",
         ),
     ] {

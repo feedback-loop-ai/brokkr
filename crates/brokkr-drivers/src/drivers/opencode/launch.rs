@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapters::{self, mcp};
+use crate::drivers::kept_rejoin::{Decline, Rule};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::hands::SERVER_NAME;
 
@@ -28,6 +29,11 @@ const REJOIN_STANDING: ((&str, &str), &str) = {
     standing
 };
 const VERSION: &str = "1.19.6";
+pub(crate) const REJOIN: Rule = Rule {
+    kind: DeclaredTranscriptKind::OpencodeSession,
+    standing: REJOIN_STANDING,
+    version: VERSION,
+};
 
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
 const CATALOG: &[u8] = include_bytes!("catalog-pin.json");
@@ -75,38 +81,6 @@ pub(crate) enum LaunchError {
     Composition(String),
     #[error("{}", .0.at_launch())]
     Isolation(#[from] mcp::McpRefusal),
-}
-
-/// A rejected offer, with the existing seat-record refusal token and its
-/// diagnostic. A cold launch still has to pass all ordinary launch checks.
-#[derive(Debug, Error)]
-pub(crate) enum Decline {
-    #[error("{}", self.token())]
-    Unsupported,
-    #[error("{}", self.token())]
-    Restrictions,
-    #[error("{}", self.token())]
-    Version,
-    #[error("{}", self.token())]
-    Gate(&'static str),
-    #[error("{token}: {0}", token = self.token())]
-    Target(#[from] LaunchError),
-    #[error("{}: kept directory '{}' differs from attempt working directory '{}'", self.token(), .kept.display(), .attempt.display())]
-    Directory { kept: PathBuf, attempt: PathBuf },
-    #[error("{token}: {0}", token = self.token())]
-    Export(#[source] crate::adapters::opencode::TurnError),
-}
-
-impl Decline {
-    pub(crate) fn token(&self) -> &'static str {
-        match self {
-            Self::Unsupported => "unsupported-resume",
-            Self::Restrictions => "restrictions-unavailable",
-            Self::Version => "unverified-harness",
-            Self::Gate(token) => token,
-            Self::Target(_) | Self::Directory { .. } | Self::Export(_) => "instance-changed",
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -323,19 +297,20 @@ impl Plan {
         }
         let (declared, durable) = declared_home(ctx, boxed)?;
         let standing = resume_qualified(ctx, declared, isolated)?;
+        let qualify = standing.is_ok() && durable.is_some();
         let directory = working_directory(ctx.workdir)?;
         let engine = stage(ctx)?;
         let StoreChoice {
             offered,
             store,
             decline,
-        } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), &standing)?;
+        } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
         let env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
         let argv = argv(ctx.bin, &pin, &directory, offered.as_deref(), boxed)?;
         Ok(Self {
             store,
             transcript: declared && durable.is_some(),
-            qualify: standing.is_ok() && durable.is_some(),
+            qualify,
             offered,
             decline,
             durable,
@@ -350,12 +325,12 @@ impl Plan {
     }
 
     pub(crate) fn decline_rejoin(&mut self, bin: &str, reason: Decline) -> Result<(), LaunchError> {
+        self.offered = None;
+        self.decline = Some(reason);
         self.store = Store::cold(self.durable.as_ref(), self.engine.path())?;
         self.env
             .insert("OPENCODE_DB".into(), self.store.database().into());
         self.argv = argv(bin, &self.pin, &self.directory, None, false)?;
-        self.offered = None;
-        self.decline = Some(reason);
         Ok(())
     }
 }
@@ -364,9 +339,7 @@ fn declared_home(
     ctx: &LaunchContext<'_>,
     boxed: bool,
 ) -> Result<(bool, Option<DurableHome>), LaunchError> {
-    let declared = !boxed
-        && DeclaredTranscriptKind::read_from(ctx.input)?
-            == Some(DeclaredTranscriptKind::OpencodeSession);
+    let declared = !boxed && DeclaredTranscriptKind::read_from(ctx.input)? == Some(REJOIN.kind);
     let home = ctx.input.get(KEPT_SESSION_HOME).filter(|_| declared);
     let durable = home
         .map(|home| {
@@ -388,7 +361,7 @@ fn choose_store(
     directory: &Path,
     engine: &Path,
     durable: Option<&DurableHome>,
-    standing: &Result<(), Decline>,
+    standing: Result<(), Decline>,
 ) -> Result<StoreChoice, LaunchError> {
     let decline = match ctx.session {
         Some(id) => match rejoin(ctx, id, directory, durable, standing) {
@@ -415,22 +388,7 @@ fn resume_qualified(
     transcript: bool,
     isolated: bool,
 ) -> Result<Result<(), Decline>, LaunchError> {
-    use adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
-    let (standing, shape) = REJOIN_STANDING;
-    let declared = DeclaredTranscriptKind::read_root_session_from(ctx.input)?
-        == Some(DeclaredTranscriptKind::OpencodeSession);
-    let assessment = if !transcript || !declared {
-        Err(Decline::Unsupported)
-    } else if !isolated || standing_markers(ctx.input) != Some(standing) {
-        Err(Decline::Restrictions)
-    } else {
-        match resume_gate(ctx.input, shape) {
-            ResumeGate::Enabled { applies_to } if applies_to == VERSION => Ok(()),
-            ResumeGate::Enabled { .. } => Err(Decline::Version),
-            ResumeGate::Disabled(token) => Err(Decline::Gate(token)),
-        }
-    };
-    Ok(assessment)
+    Ok(REJOIN.assess(ctx.input, transcript, isolated)?)
 }
 
 fn rejoin(
@@ -438,19 +396,14 @@ fn rejoin(
     id: &str,
     directory: &Path,
     durable: Option<&DurableHome>,
-    standing: &Result<(), Decline>,
+    standing: Result<(), Decline>,
 ) -> Result<Store, Decline> {
-    if let Err(decline) = standing {
-        return Err(Decline::Gate(decline.token()));
-    }
-    let version = ctx
-        .input
-        .pointer("/resume_context/originating_harness_version");
-    if version.and_then(serde_json::Value::as_str) != Some(VERSION) {
-        return Err(Decline::Version);
-    }
-    let store = Store::rejoin(ctx, id, durable.ok_or(LaunchError::Target)?)?;
-    let kept = adapters::opencode::kept_directory(&store, id)?;
+    REJOIN.offer(ctx.input, standing)?;
+    let durable = durable
+        .ok_or(LaunchError::Target)
+        .map_err(Decline::instance_changed)?;
+    let store = Store::rejoin(ctx, id, durable).map_err(Decline::instance_changed)?;
+    let kept = adapters::opencode::kept_directory(&store, id).map_err(Decline::instance_changed)?;
     if kept != directory {
         return Err(Decline::Directory {
             kept,
@@ -485,10 +438,6 @@ fn argv(
         argv = argv.args(["-s", id, "--dir", directory]);
     }
     Ok(argv.build())
-}
-
-pub(crate) fn measured_version() -> &'static str {
-    VERSION
 }
 
 fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<(Hands<'a>, bool), LaunchError> {

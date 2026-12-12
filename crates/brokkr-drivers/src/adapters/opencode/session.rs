@@ -10,9 +10,8 @@ use super::export::Export;
 use super::{spawn_fed_clean, without_ansi, Emitted, Fold, Plan, TurnError};
 use crate::adapters::spawn::FoldDisposition;
 use crate::adapters::stderr::{CapturedStderr, StderrEnd};
-use crate::drivers::opencode::launch::{
-    check_managed, measured_version, Decline, LaunchError, Store,
-};
+use crate::drivers::kept_rejoin::Decline;
+use crate::drivers::opencode::launch::{check_managed, LaunchError, Store, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
 
@@ -43,26 +42,28 @@ impl TurnProof {
         ctx: &LaunchContext<'_>,
         observed_version: Option<String>,
     ) -> Result<Self, TurnError> {
-        let version =
-            observed_version.filter(|version| plan.qualify && version == measured_version());
+        let observed = REJOIN.observed(plan.qualify, observed_version);
         let Some(id) = &plan.offered else {
             return Ok(Self {
                 before: None,
-                version,
+                version: observed.ok(),
             });
         };
-        if version.is_none() {
-            plan.decline_rejoin(ctx.bin, Decline::Version)?;
-            return Ok(Self {
-                before: None,
-                version,
-            });
-        }
+        let version = match observed {
+            Ok(version) => Some(version),
+            Err(reason) => {
+                plan.decline_rejoin(ctx.bin, reason)?;
+                return Ok(Self {
+                    before: None,
+                    version: None,
+                });
+            }
+        };
         let before = match preflight(plan, ctx, id) {
             Ok(export) => Some(export),
             Err(TurnError::UnknownSession) => return Err(TurnError::UnknownSession),
             Err(error) => {
-                plan.decline_rejoin(ctx.bin, Decline::Export(error))?;
+                plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
                 None
             }
         };

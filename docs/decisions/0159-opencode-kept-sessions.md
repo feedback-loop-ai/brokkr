@@ -53,7 +53,7 @@ the project's existing read boundary and keeps the view crate pure.
 - `brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND`
 - `brokkr_core::seat::is_opencode_session_id`
 - `brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession`
-- `brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING`
+- `brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing`
 - `brokkr_protocol::DeclaredTranscriptKind::OpencodeSession`
 - `brokkr_view::transcript::TranscriptKind::OpencodeSession`
 

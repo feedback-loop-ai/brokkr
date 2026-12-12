@@ -31,6 +31,15 @@ A cooldown probe has no retained home.
    and opencode's per-attempt placement and transcript-based hold in
    0159 ruling 1. Their session identity and confirmation rules stand.
 
+5. The adapter descriptor pairs each kept-session driver's measured
+   standing with its resume shape. The engine reads that pair when it
+   makes an offer. Pi and OpenCode use one driver qualification rule for
+   declared transcript and root kinds, sealed resume isolation, that
+   standing, the resume gate, and exact originating and observed versions.
+   An unqualified offer starts cold and records the applicable refusal
+   token. Decision 0149 still refuses an incompatible major version, and
+   boxed launches refuse an offer before any store opens.
+
 The protocol exposes the private input key and the descriptor's
 kept-session placement fact. The view's reference-aware projection
 checks opencode's export identity against the retained locator.

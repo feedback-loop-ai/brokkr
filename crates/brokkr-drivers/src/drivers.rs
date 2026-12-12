@@ -28,6 +28,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
 pub(crate) mod exec;
+pub(crate) mod kept_rejoin;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qoder;

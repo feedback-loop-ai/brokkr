@@ -4,21 +4,19 @@
 
 use std::{io, path::Path};
 
-use brokkr_core::seat::PI_TRANSCRIPT_KIND;
 use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::kept_rejoin::{track_launch, Decline, Rule};
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
-use crate::adapters::resume_gate::standing_markers;
 use crate::adapters::spawn::spawn_fed_in;
+use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::{plain, streamed_lines};
-use crate::adapters::{
-    originating_harness_version, resume_gate, Invocation, LaunchHold, LaunchPlan, ResumeGate,
-};
+use crate::adapters::Invocation;
 use crate::hands::SERVER_NAME;
 use crate::overrides::Override;
 use crate::secret;
@@ -42,6 +40,11 @@ const REJOIN_STANDING: ((&str, &str), &str) = {
     standing
 };
 const VERSION: &str = "1.9.0";
+const REJOIN: Rule = Rule {
+    kind: DeclaredTranscriptKind::PiSession,
+    standing: REJOIN_STANDING,
+    version: VERSION,
+};
 const MCP_FILE: &str = "mcp.json";
 const GATE_FILE: &str = "allow-gate.js";
 const GATE: &str = include_str!("pi/allow-gate.js");
@@ -51,10 +54,6 @@ pub(crate) struct PiDriver;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {
-    #[error(
-        "pi rejoin requires the declared unboxed pi 1.9.0 resume shape and its originating version"
-    )]
-    Resume,
     #[error("boxed pi runs without a session and cannot resume")]
     BoxedResume,
     #[error("pi's recorded session address intersects a bound secret")]
@@ -102,14 +101,14 @@ impl Hands {
     }
 }
 
-struct Controls<'a> {
-    pin: &'a str,
-    effort: &'a str,
-    grants: Option<&'a str>,
+struct Controls {
+    pin: String,
+    effort: String,
+    grants: Option<String>,
 }
 
-impl<'a> Controls<'a> {
-    fn read(seat: &'a SeatArgv) -> Result<Self, LaunchError> {
+impl Controls {
+    fn read(seat: &SeatArgv) -> Result<Self, LaunchError> {
         let pin = seat.model.as_deref().ok_or(LaunchError::Pin)?;
         if pin.len() > 80
             || !pin
@@ -124,9 +123,13 @@ impl<'a> Controls<'a> {
             _ => return Err(LaunchError::Arguments),
         };
         Ok(Self {
-            pin,
-            effort: seat.effort.as_deref().unwrap_or(DEFAULT_THINKING),
-            grants,
+            pin: pin.to_owned(),
+            effort: seat
+                .effort
+                .as_deref()
+                .unwrap_or(DEFAULT_THINKING)
+                .to_owned(),
+            grants: grants.map(str::to_owned),
         })
     }
 
@@ -180,16 +183,16 @@ impl<'a> Controls<'a> {
             "--no-themes",
             "--offline",
             MODEL_FLAG,
-            self.pin,
+            &self.pin,
             THINKING_FLAG,
-            self.effort,
+            &self.effort,
         ]);
         let argv = if boxed {
             argv
         } else {
             argv.args(["--tools", "read,bash,edit,write", "-e"])
                 .arg(format!("{dir}/{GATE_FILE}"))
-                .args([ALLOW_FLAG, self.grants.unwrap_or_default()])
+                .args([ALLOW_FLAG, self.grants.as_deref().unwrap_or_default()])
         };
         argv.build()
     }
@@ -201,14 +204,13 @@ pub(crate) struct PiPlan {
     command: Vec<String>,
     probe_command: Vec<String>,
     workdir: String,
-    pin: String,
-    effort: String,
+    controls: Controls,
     turn: TurnPlan,
 }
 
 enum TurnPlan {
     Kept(Box<KeptTurn>),
-    Unretained { declined: bool },
+    Unretained { decline: Option<Decline> },
     Boxed(&'static [&'static str]),
 }
 
@@ -227,11 +229,18 @@ impl TurnPlan {
                     ctx, home, isolated, workdir, new_id,
                 )?)),
                 None => TurnPlan::Unretained {
-                    declined: ctx.session.is_some(),
+                    decline: ctx.session.map(|_| Decline::Unsupported),
                 },
             },
             Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
         })
+    }
+    fn decline(&self) -> Option<&Decline> {
+        match self {
+            Self::Kept(kept) => kept.retained.refusal.as_ref(),
+            Self::Unretained { decline } => decline.as_ref(),
+            Self::Boxed(_) => None,
+        }
     }
 }
 
@@ -239,7 +248,8 @@ struct KeptTurn {
     start: session::Start,
     retained: retain::Publication,
     qualify: bool,
-    retraction: Option<crate::adapters::step::Emitted>,
+    root: std::path::PathBuf,
+    cold_id: String,
 }
 
 impl KeptTurn {
@@ -255,30 +265,27 @@ impl KeptTurn {
             .map(Path::new)
             .filter(|path| path.is_absolute())
             .ok_or(LaunchError::Scratch)?;
-        let (mut retained, qualify) = publication(ctx, isolated)?;
+        let (mut retained, standing) = publication(ctx, isolated)?;
         let root = session::root(path)?;
-        let offered = match ctx.session {
-            Some(id) => Some(session::Start::rejoin(
-                &root,
-                id,
-                Target::from_input(ctx.input)?,
-            )?),
-            None => None,
-        };
-        let start = match offered {
-            Some(session::Start::Rejoin(session)) if session.header.cwd != workdir => {
-                retained.refusal = Some("instance-changed");
-                session::Start::cold(&root, new_id())?
+        let qualify = standing.is_ok();
+        let offered = ctx.session.map(|id| {
+            REJOIN.offer(ctx.input, standing)?;
+            open_offer(&root, id, ctx.input, workdir)
+        });
+        let cold_id = new_id();
+        let start = match offered.transpose() {
+            Ok(Some(start)) => start,
+            declined => {
+                retained.refusal = declined.err();
+                session::Start::cold(&root, cold_id.clone())?
             }
-            Some(start) => start,
-            None => session::Start::cold(&root, new_id())?,
         };
-        let retraction = retain::Publication::retraction(&start, ctx.bindings)?;
         Ok(Self {
             start,
             retained,
             qualify,
-            retraction,
+            root,
+            cold_id,
         })
     }
 
@@ -298,6 +305,23 @@ impl KeptTurn {
             .ok()
             .flatten()
     }
+}
+
+fn open_offer(
+    root: &Path,
+    id: &str,
+    input: &Value,
+    workdir: &str,
+) -> Result<session::Start, Decline> {
+    let target = Target::from_input(input).map_err(Decline::instance_changed)?;
+    let session = session::Session::reopen(root, id, target).map_err(Decline::instance_changed)?;
+    if session.header.cwd != workdir {
+        return Err(Decline::Directory {
+            kept: session.header.cwd.into(),
+            attempt: workdir.into(),
+        });
+    }
+    Ok(session::Start::Rejoin(session))
 }
 
 impl HarnessDriver for PiDriver {
@@ -346,39 +370,59 @@ impl HarnessDriver for PiDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        if let TurnPlan::Kept(kept) = &mut plan.turn {
-            kept.retained.version = run
-                .observed_version
-                .take()
-                .filter(|version| kept.qualify && version == VERSION);
-            if ctx.session.is_some() && kept.retained.version.is_none() {
-                return Err(LaunchError::Resume.into());
+        let observed = run.observed_version.take();
+        let (outcome, started) = track_launch(run.emit, |emit| {
+            plan.observe_version(ctx.bin, observed)
+                .and_then(|()| plan.run_turn(ctx, emit))
+        });
+        if let Some(reason) = plan.turn.decline().filter(|_| !started) {
+            retain::publish_decline(reason, ctx.bindings, &mut *run.emit)?;
+        }
+        outcome
+    }
+}
+
+impl PiPlan {
+    fn observe_version(&mut self, bin: &str, observed: Option<String>) -> Result<(), DriverError> {
+        if let TurnPlan::Kept(kept) = &mut self.turn {
+            match REJOIN.observed(kept.qualify, observed) {
+                Ok(version) => kept.retained.version = Some(version),
+                Err(reason) if kept.start.rejoining().is_some() => {
+                    kept.retained.refusal = Some(reason);
+                    kept.start =
+                        session::Start::cold(&kept.root, std::mem::take(&mut kept.cold_id))
+                            .map_err(LaunchError::from)?;
+                    self.command = self.controls.command(bin, &self.agent_dir, &self.turn)?;
+                }
+                Err(_) => {}
             }
         }
+        Ok(())
+    }
+
+    fn run_turn(
+        &self,
+        ctx: &LaunchContext<'_>,
+        emit: &mut dyn FnMut(&Emitted),
+    ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
-        let env = agent_environment(&plan.agent_dir);
-        let (shape, kept) = match &plan.turn {
+        let env = agent_environment(&self.agent_dir);
+        let (shape, kept) = match &self.turn {
             TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept.as_ref())),
             TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
-            TurnPlan::Unretained { declined } => {
-                if *declined {
-                    let launch = LaunchPlan::cold(
-                        Vec::new(),
-                        PI_TRANSCRIPT_KIND,
-                        Some("unsupported-resume"),
-                    );
-                    LaunchHold::new(PROVIDER, launch).finish(&mut |row| (run.emit)(row));
-                }
-                (fold::Shape::Unchecked, None)
-            }
+            TurnPlan::Unretained { .. } => (fold::Shape::Unchecked, None),
         };
+        let retraction = kept
+            .map(|kept| retain::Publication::retraction(&kept.start, ctx.bindings))
+            .transpose()?
+            .flatten();
         let fed = spawn_fed_in(
-            &plan.command,
+            &self.command,
             ctx.prompt,
-            (&plan.workdir, &env),
+            (&self.workdir, &env),
             ctx.bindings,
         )?;
-        let mut fold = fold::Fold::new(&plan.pin, &plan.effort, shape);
+        let mut fold = fold::Fold::new(&self.controls.pin, &self.controls.effort, shape);
         let mut early = None;
         let turn = streamed_lines(
             fed,
@@ -386,10 +430,9 @@ impl HarnessDriver for PiDriver {
             |fold, bytes| {
                 fold.read(bytes, &mut |header, event| {
                     if early.is_none() {
-                        early =
-                            kept.and_then(|kept| kept.early_cold(header, ctx.bindings, run.emit));
+                        early = kept.and_then(|kept| kept.early_cold(header, ctx.bindings, emit));
                     }
-                    (run.emit)(event);
+                    emit(event);
                 })
             },
             fold::Fold::observed,
@@ -397,9 +440,9 @@ impl HarnessDriver for PiDriver {
         let header = fold.header.take();
         let invocation = fold.finish(turn, ctx.bindings, || {
             if let Some(early) = early.as_mut() {
-                early.invalidate(run.emit);
-            } else if let Some(row) = kept.and_then(|kept| kept.retraction.as_ref()) {
-                (run.emit)(row);
+                early.invalidate(emit);
+            } else if let Some(row) = retraction.as_ref() {
+                emit(row);
             }
         })?;
         let Some(kept) = kept else {
@@ -411,7 +454,7 @@ impl HarnessDriver for PiDriver {
             early,
             invocation,
             ctx.bindings,
-            run.emit,
+            emit,
         )
     }
 }
@@ -447,8 +490,7 @@ fn plan_with(
         command,
         probe_command,
         workdir,
-        pin: controls.pin.to_owned(),
-        effort: controls.effort.to_owned(),
+        controls,
         turn,
     })
 }
@@ -467,35 +509,25 @@ impl<'a> Target<'a> {
 fn publication(
     ctx: &LaunchContext<'_>,
     isolation: &mcp::Isolated,
-) -> Result<(retain::Publication, bool), LaunchError> {
-    let declares = |kind| kind == Some(DeclaredTranscriptKind::PiSession);
-    let transcript =
-        DeclaredTranscriptKind::read_from(ctx.input).map_err(|_| LaunchError::Declaration)?;
-    let root = DeclaredTranscriptKind::read_root_session_from(ctx.input)
+) -> Result<(retain::Publication, Result<(), Decline>), LaunchError> {
+    let transcript = DeclaredTranscriptKind::read_from(ctx.input)
+        .map_err(|_| LaunchError::Declaration)?
+        == Some(REJOIN.kind);
+    let assessment = REJOIN
+        .assess(
+            ctx.input,
+            transcript,
+            isolation.resumes_sealed(PROVIDER, REJOIN.standing.1),
+        )
         .map_err(|_| LaunchError::Declaration)?;
-    let transcript = declares(transcript);
-    let qualify = transcript
-        && declares(root)
-        && measured(ctx.input)
-        && isolation.resumes(PROVIDER, REJOIN_STANDING.1);
-    if ctx.session.is_some()
-        && (!qualify || originating_harness_version(ctx.input) != Some(VERSION))
-    {
-        return Err(LaunchError::Resume);
-    }
     Ok((
         retain::Publication {
             transcript,
             version: None,
             refusal: None,
         },
-        qualify,
+        assessment,
     ))
-}
-
-fn measured(input: &Value) -> bool {
-    standing_markers(input) == Some(REJOIN_STANDING.0)
-        && matches!(resume_gate(input, REJOIN_STANDING.1), ResumeGate::Enabled { applies_to } if applies_to == VERSION)
 }
 
 fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError> {

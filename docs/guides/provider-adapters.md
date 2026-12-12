@@ -1561,8 +1561,9 @@ the seat's secret bindings); a same-major unmeasured version or an unreadable
 a new major stays possible. An adapter with no declared MCP shapes is exempt
 from the major-version guard. Other version checks, such as the exact-version
 check on `dsh` hands seats, still run. Drivers that qualify a live rejoin
-reuse the single probe and still decline cold with `unverified-harness` on
-any version other than the declared one.
+reuse the single probe. If the major-version guard admits the launch,
+Pi and OpenCode decline an offered kept root with `unverified-harness`
+when the observed version differs from the declared one or cannot be read.
 
 ## Hands
 

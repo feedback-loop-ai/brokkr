@@ -100,33 +100,6 @@ impl Start {
         })
     }
 
-    pub(super) fn rejoin(root: &Path, id: &str, target: Target<'_>) -> Result<Self, StoreError> {
-        let home = Path::new(target.persistence_home);
-        if target.provider_id != id
-            || !is_pi_session_id(id)
-            || pi_session_file_id(target.persistence_locator) != Some(id)
-            || home.parent() != Some(root)
-            || !home
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(STORE_PREFIX))
-        {
-            return Err(StoreError::Address);
-        }
-        let dir = open_dir(home)?;
-        lock(&dir)?;
-        let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
-        kept.check(id, None)?;
-        let path = home.join(target.persistence_locator);
-        let FileHeader::Session(header) = read_row(open_child(&dir, target.persistence_locator)?)?;
-        header.check(id, Some(&kept))?;
-        Ok(Self::Rejoin(Session {
-            header: kept,
-            path,
-            dir,
-        }))
-    }
-
     pub(super) fn home(&self) -> &Path {
         match self {
             Self::Cold { home, .. } => home,
@@ -156,6 +129,33 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn reopen(root: &Path, id: &str, target: Target<'_>) -> Result<Self, StoreError> {
+        let home = Path::new(target.persistence_home);
+        if target.provider_id != id
+            || !is_pi_session_id(id)
+            || pi_session_file_id(target.persistence_locator) != Some(id)
+            || home.parent() != Some(root)
+            || !home
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(STORE_PREFIX))
+        {
+            return Err(StoreError::Address);
+        }
+        let dir = open_dir(home)?;
+        lock(&dir)?;
+        let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
+        kept.check(id, None)?;
+        let path = home.join(target.persistence_locator);
+        let FileHeader::Session(header) = read_row(open_child(&dir, target.persistence_locator)?)?;
+        header.check(id, Some(&kept))?;
+        Ok(Self {
+            header: kept,
+            path,
+            dir,
+        })
+    }
+
     pub(super) fn locate(home: &Path, observed: &Header) -> Result<Self, StoreError> {
         let dir = open_dir(home)?;
         let name = locate_name(home, &observed.id)?;

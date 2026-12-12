@@ -54,6 +54,30 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
 }
 
 #[test]
+fn opencode_records_a_decline_if_the_late_launch_check_refuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("unused-opencode");
+    with_context(root, &bin, "", |mut ctx| {
+        ctx.session = Some("previous");
+        let managed = root.join("opencode.json");
+        let plan = Plan::build(&ctx, root).unwrap();
+        fs::write(&managed, "{}").unwrap();
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
+        assert!(
+            matches!(outcome, Err(TurnError::Launch(LaunchError::Managed(path))) if path == managed)
+        );
+        assert_eq!(
+            rows,
+            [
+                json!({"step":"harness-started","harness":"opencode","launch":"cold","resume_refusal":"unsupported-resume"})
+            ]
+        );
+    });
+}
+
+#[test]
 fn opencode_pre_session_refusals_keep_their_class_and_mask() {
     let rate_limited = json!({
         "type": "error",
