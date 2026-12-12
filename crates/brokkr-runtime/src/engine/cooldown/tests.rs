@@ -628,6 +628,49 @@ fn a_rate_limit_waits_for_the_probe_then_retries() {
 }
 
 #[test]
+fn opencode_cooldown_probe_receives_no_durable_home() {
+    use crate::engine::capability_tests::provision_tests::survey_tests::installed;
+
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("driver.sh");
+    let command = standard_command(dir.path());
+    std::fs::write(&script, format!("#!/bin/sh\n{}\n", command[2])).unwrap();
+    let binary = installed(dir.path(), "driver", &script);
+    let opencode = [binary.to_str().unwrap(), "driver", "opencode"].map(str::to_owned);
+    let (dir, mut engine, _now) = seated!(@in dir, single_body(opencode.to_vec()), work(2));
+    crate::engine::seat_tree::HOME.set(Some(dir.path().canonicalize().unwrap()));
+
+    crate::engine::kept_sessions::tests::install_test_adapters(&mut engine, dir.path());
+    engine.bundle.sites.entry("work".into()).or_default().hands =
+        crate::bundle::HandsState::NoHands;
+
+    engine.drive().unwrap();
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let inputs = start_inputs(dir.path(), "work");
+    let [first, probe, retry] = inputs.as_slice() else {
+        panic!("expected three driver starts, got {inputs:?}");
+    };
+    assert_eq!(probe["probe"], true);
+    let root = engine
+        .keyed()
+        .unwrap()
+        .path()
+        .join(crate::engine::SEAT_SCRATCH);
+    let key = brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
+    let first_home = std::path::Path::new(first["input"][key].as_str().unwrap());
+    assert_eq!(
+        first_home.parent(),
+        Some(root.join(first["attempt_id"].as_str().unwrap()).as_path())
+    );
+    assert_eq!(retry["input"][key], first["input"][key]);
+    assert_eq!(probe["input"].get(key), None);
+}
+
+#[test]
 fn the_cap_parks_naming_the_cool_down_and_starts_no_third_attempt() {
     own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 2);

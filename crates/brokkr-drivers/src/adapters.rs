@@ -29,6 +29,7 @@ mod discovery;
 mod dsh_effort;
 mod dsh_hands;
 pub(crate) mod dsh_pin;
+mod hands_prompt;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
 mod dsh_native;
@@ -44,6 +45,7 @@ mod final_check;
 mod gate_read;
 pub(crate) mod lost;
 pub(crate) mod mcp;
+pub use mcp::host_config_root;
 pub(crate) mod probe;
 mod prompt_stage;
 use prompt_stage::stage_prompt_for;
@@ -68,7 +70,7 @@ mod round430_tests;
 mod route_credential;
 mod route_overlay;
 #[cfg(test)]
-use dsh_overlay::{
+use dsh_overlay::tests::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
 pub(crate) mod row;
@@ -186,11 +188,9 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 ///
 /// `resume` is **offer receipt** only (decision 0056 ruling 4): the adapter
 /// knows what a handle is, correlates it, and decides whether to resume or
-/// decline based on its measured execution shape. All five resuming model
-/// adapters (including Agy's `--conversation` rejoin on 1.5.20, #1227, #1492,
-/// for `stream-work-site` and `stream-work-site-boxed`) declare receipt
-/// (#226); Exec and Qoder (`--no-session-persistence`, #1178) declare none
-/// and are never handed a handle.
+/// decline based on its measured execution shape. Resuming model adapters
+/// declare receipt (#226).
+/// Qoder and Exec declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -206,81 +206,6 @@ fn driver_name(kind: AdapterKind) -> String {
 /// The workspace tool the generic boxed paragraph names when no provider
 /// declaration applies — the tool `brokkr hands serve` has always served.
 pub const DEFAULT_WORKSPACE_TOOL: &str = "mcp__brokkr__workspace";
-
-/// The engine-supplied notice for this invocation, when the input carries
-/// a valid one. Read only inside the boxed arm of [`hands_paragraph`], so
-/// an unboxed seat never consults it. The carrier is written by the engine
-/// alone; an absent or malformed one supplies nothing.
-fn applicable_notice(input: &Value) -> Option<HandsNotice> {
-    input
-        .get("hands_notice")
-        .and_then(|value| HandsNotice::parse(value).ok())
-}
-
-/// The discovery paragraph (decision 0069): which tool is the
-/// workspace, how to load it when the harness has deferred it, and that
-/// the native writes the box refuses are refused by design.
-fn discovery_paragraph(notice: &HandsNotice) -> String {
-    format!(
-        "\n\nYour workspace tool is `{workspace}`. If it is not listed, use `{discovery}` to \
-         load it before doing workspace work. Native shell and apply_patch writes are refused \
-         by design; this is not a blocker. Use the workspace tool for all workspace writes, \
-         including the result file.",
-        workspace = notice.workspace_tool(),
-        discovery = notice.discovery_tool(),
-    )
-}
-
-/// The hands paragraph a model-backed seat reads inside its result
-/// contract (decision 0043; decision 0046 rulings 3 and 4). Keyed off
-/// the input's `hands` marker and `boundary` word:
-///
-/// - `hands: boxed` — the workspace tool is the seat's write path into
-///   the box, whatever the boxed word is. The tool is the one the
-///   provider's notice declares, when one applies, and otherwise the one
-///   `brokkr hands serve` has always served; the discovery paragraph
-///   follows it when a notice applies;
-/// - `boundary: harness` — the harness's own sandbox stands, no
-///   workspace tool is served, and the result reaches the engine through
-///   the door the input names: a file the seat writes, under whatever its
-///   sandbox lets it write, or the seat's final message, which it captures;
-/// - `boundary: open` — nothing of Brokkr's stands; the seat writes the
-///   file;
-/// - neither — no paragraph, as before the box existed.
-fn hands_paragraph(input: &Value) -> String {
-    let word = input.get("boundary").and_then(Value::as_str);
-    if input.get("hands").and_then(Value::as_str) == Some("boxed") {
-        let notice = applicable_notice(input);
-        let workspace = notice
-            .as_ref()
-            .map_or(DEFAULT_WORKSPACE_TOOL, HandsNotice::workspace_tool);
-        let discovery = notice.as_ref().map(discovery_paragraph).unwrap_or_default();
-        return format!(
-            "\n\nYour hands are boxed: write the worktree, and this result file, \
-         through the `{workspace}` tool. Your \
-         harness's own shell runs outside the box and cannot write here — a \
-         file written through it never reaches the engine. Write the result \
-         file with the workspace tool.{discovery}"
-        );
-    }
-    match word {
-        Some("harness") if last_message_door(input) => "\n\nYour hands stand under the \
-         `harness` boundary: no workspace tool of Brokkr's is served, and you run under \
-         your harness's own read-only sandbox. Your FINAL message must be exactly the \
-         result object above and nothing else — the harness writes that message to the \
-         result path, so you do not write the file yourself."
-            .to_string(),
-        Some("harness") => "\n\nYour hands stand under the `harness` boundary: no workspace \
-         tool of Brokkr's is served, and you run under your harness's own sandbox, which \
-         may let you write more than the result path above. Write that file yourself."
-            .to_string(),
-        Some("open") => "\n\nYour hands stand under the `open` boundary: nothing of \
-         Brokkr's stands between you and the machine, and no workspace tool is served. \
-         Write the result file yourself."
-            .to_string(),
-        _ => String::new(),
-    }
-}
 
 /// Whether the seat's result reaches the engine through its harness's
 /// capture of the final message rather than a file the seat writes
@@ -400,7 +325,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
         AdapterKind::Exec => String::new(),
         _ => format!(
             "{}{}",
-            hands_paragraph(input),
+            hands_prompt::paragraph(input, kind),
             discovery::capabilities_contract(input)
         ),
     };
@@ -795,7 +720,7 @@ pub(crate) fn run_cli(
 /// closed vocabulary. Constructed only from an observation of the
 /// harness naming its own session, never from what we asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RootSession {
+pub(crate) struct RootSession {
     kind: &'static str,
     id: String,
     harness_version: String,
@@ -804,7 +729,12 @@ struct RootSession {
 }
 
 impl RootSession {
-    fn new(kind: &'static str, id: String, harness_version: String, persistent: bool) -> Self {
+    pub(crate) fn new(
+        kind: &'static str,
+        id: String,
+        harness_version: String,
+        persistent: bool,
+    ) -> Self {
         Self {
             kind,
             id,
@@ -812,6 +742,11 @@ impl RootSession {
             wrapper_digest: None,
             persistent,
         }
+    }
+
+    pub(crate) fn retract(&mut self) -> Emitted {
+        self.persistent = false;
+        Emitted::new(Step::RootRetracted, json!({"root_session": self.value()}))
     }
 
     fn value(&self) -> Value {
@@ -894,7 +829,7 @@ impl LaunchPlan {
 
 /// What an observed root did to a launch that was waiting for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
+pub(crate) enum Confirmation {
     /// The provider named the exact root we offered: this is a rejoin.
     Resumed,
     /// A fresh session opened and named itself. Cold — even when the
@@ -997,7 +932,7 @@ impl LaunchHold {
     /// Shared by [`Self::confirm`] and drivers whose `persistent` flag and
     /// transcript address are only settled after the turn finishes keeping
     /// its files (`agy`, #1227).
-    fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
+    pub(crate) fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
         if let Some(outcome) = self.outcome {
             // The root is latched: a later, different root is a
             // delegated child or a second session, never a correction of
@@ -1028,7 +963,7 @@ impl LaunchHold {
 
     /// Publish a launch whose `root_session` and `transcript` address were
     /// settled after the turn finished keeping its state (`agy`, #1227).
-    fn publish_settled(
+    pub(crate) fn publish_settled(
         &mut self,
         root: Option<RootSession>,
         address: Option<Value>,
@@ -1095,7 +1030,7 @@ impl LaunchHold {
     /// Build the exact `harness-started` row [`Self::publish`] emits, shared
     /// with preflight masking checks so the check judges the same row that is
     /// published (decision 0071 ruling 5).
-    fn build_launch_row(
+    pub(crate) fn build_launch_row(
         &self,
         resumed: bool,
         root: Option<&RootSession>,
@@ -1150,14 +1085,10 @@ impl LaunchHold {
 
     /// Retract a published root using the existing non-persistent root record.
     /// The newest owner then prevents a later offer from using the launch row.
-    fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
+    pub(crate) fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
         self.outcome = Some(Confirmation::Mismatch);
         if let Some(root) = &mut self.confirmed {
-            root.persistent = false;
-            emit(&Emitted::new(
-                Step::RootRetracted,
-                json!({"root_session": root.value()}),
-            ));
+            emit(&root.retract());
         }
     }
 
@@ -2940,6 +2871,7 @@ fn dsh_launch_with_gate<'a>(
             input,
             ctx.probe,
             ctx.bindings,
+            false,
         )
         .map_err(DshPlanRefusal::Version)?;
         Ok(version.observed(ctx.bindings))
@@ -2971,7 +2903,8 @@ fn dsh_launch_with_gate<'a>(
     } = qualified;
     let transcript = Transcript::dsh_at(persistence_home.clone());
     let locator = planned_dsh_locator(&transcript, &root).map_err(DshPlanRefusal::Transcript)?;
-    let overlay = dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection)?;
+    let overlay =
+        dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection, (workdir, input))?;
     let overlay_path = overlay.path().to_string_lossy();
     let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();
@@ -3711,8 +3644,8 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
-/// before it. Claude, Lanetally, Codex, Dsh and Agy pass it to their launch;
-/// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
+/// before it. Resuming drivers pass it to their launch.
+/// Qoder and Exec declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,

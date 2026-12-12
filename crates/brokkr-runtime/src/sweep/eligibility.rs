@@ -5,8 +5,8 @@
 //! engine's shape. A row whose tree is gone closes as gone only once its
 //! run has ended too; an absent tree of a live run keeps its row. The pass
 //! and the dry run read this one derivation, so they can never disagree on
-//! what a pass would remove. The only typed reading kept beside the rule
-//! words a conclude's keep; no other cause is keyed on.
+//! what a pass would remove. A successful attempt that owns a kept-session
+//! home stays until its run ends (decision 0161).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -64,6 +64,8 @@ struct Folded {
     /// Every attempt an event the fold applies names, and the terminal
     /// events that ended it.
     attempts: HashMap<String, Attempt>,
+    /// The attempts owning the run's kept-session homes.
+    kept_session_trees: HashSet<String>,
     /// Every attempt a late event names: the fold keeps and shows such an
     /// event and never applies it, and its process stood after the run
     /// ended, so a tree that stands at its path stays. A gone tree has
@@ -236,6 +238,11 @@ fn folded(events: &[EventEnvelope]) -> Result<Folded, KeptReason> {
         terminal: matches!(state.run, Run::Completed | Run::Stopped),
         effects,
         attempts,
+        kept_session_trees: crate::engine::kept_sessions::owners(events, &state)
+            .map_err(|_| KeptReason::RunDoesNotFold)?
+            .into_values()
+            .map(|owner| owner.attempt.to_owned())
+            .collect(),
         late: late_attempts(events, &state),
     })
 }
@@ -451,7 +458,9 @@ fn present(folded: &Folded, row: &SeatTree) -> Option<KeptReason> {
     match folded.attempts.get(&row.attempt_id) {
         None => Some(KeptReason::NoEventNamesAttempt),
         Some(Attempt::Unended) => Some(KeptReason::NoTerminalEvent),
-        Some(Attempt::Terminal(terminal)) if terminal.succeeded_only() => None,
+        Some(Attempt::Terminal(terminal)) if terminal.succeeded_only() => (!folded.terminal
+            && folded.kept_session_trees.contains(&row.attempt_id))
+        .then_some(KeptReason::Held(HeldReason::RunNotEnded)),
         // The one typed reading kept: a conclude's acceptance is named, so
         // the keep's words can say the attempt was closed under an accepted
         // stop.

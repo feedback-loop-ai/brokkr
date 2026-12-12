@@ -188,6 +188,12 @@ name = "heap_dsh"
 [[test]]
 name = "heap_agy"
 
+[[test]]
+name = "heap_pi"
+
+[[test]]
+name = "heap_opencode"
+
 # The fleet page's (decision 0089 ruling 9): dhat's peak beside SQLite's own
 # high-water, for the console's first page at two journal sizes.
 [[test]]

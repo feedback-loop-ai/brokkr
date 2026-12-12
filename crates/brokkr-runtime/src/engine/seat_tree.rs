@@ -132,7 +132,7 @@ thread_local! {
 /// sequence shares one attempt's tree, so each after the first re-enters
 /// the 0700 leaf the first made; a wider leaf is observed and refused,
 /// not narrowed: this path repairs nothing it did not make (0001, #1091).
-fn kept(anchor: &Anchor, below: &Path) -> std::io::Result<OwnedFd> {
+pub(super) fn kept(anchor: &Anchor, below: &Path) -> std::io::Result<OwnedFd> {
     private_dir(anchor, below, Existing::Keep)
 }
 
@@ -160,7 +160,7 @@ fn anchored(attempt: &str, keyed: &Keyed) -> Result<Anchor, Unready> {
 /// is read from the descriptor, never by the path, which a link could
 /// redirect (#1091), and that descriptor is returned, for the spawn to be
 /// held to ([`unchanged`]).
-fn private_with(
+pub(super) fn private_with(
     make: fn(&Anchor, &Path) -> std::io::Result<OwnedFd>,
     attempt: &str,
     anchor: &Anchor,
@@ -190,15 +190,22 @@ fn private_with(
 /// reaches it, walked from the anchor following no link, refuses.
 fn unchanged(attempt: &str, anchor: &Anchor, held: [(&Path, OwnedFd); 2]) -> Result<(), Unready> {
     for (below, fd) in held {
-        brokkr_hands::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| {
-            Unready::Changed {
-                attempt: attempt.to_string(),
-                path: anchor.path().join(below),
-                cause,
-            }
-        })?;
+        recheck_dir(attempt, anchor, below, &fd)?;
     }
     Ok(())
+}
+
+pub(super) fn recheck_dir(
+    attempt: &str,
+    anchor: &Anchor,
+    below: &Path,
+    fd: &OwnedFd,
+) -> Result<(), Unready> {
+    brokkr_hands::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| Unready::Changed {
+        attempt: attempt.to_string(),
+        path: anchor.path().join(below),
+        cause,
+    })
 }
 
 /// What an unboxed seat's preparation step yielded: the four states
@@ -406,7 +413,7 @@ fn find_executable_in_path(path: &OsStr, binary: &str) -> Option<PathBuf> {
 }
 
 /// Record the rooted attempt before opening or making its scratch tree.
-fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, Unready> {
+pub(super) fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, Unready> {
     let keyed = engine.keyed().ok_or_else(|| Unready::Homeless {
         attempt: ids.attempt.to_string(),
     })?;

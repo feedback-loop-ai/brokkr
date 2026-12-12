@@ -871,7 +871,14 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
     assert_eq!(pi.models.len(), 4);
     assert_eq!(pi.judges, Vec::<String>::new());
-    assert_eq!(pi.hands, None);
+    assert_eq!(pi.hands, Some(Vec::new()));
+    assert_eq!(
+        pi.mcp.carries("pi"),
+        Err(crate::agents::Uncarried {
+            provider: "pi".into(),
+            reason: "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported.".into(),
+        })
+    );
 
     provisional_office_refusals(&workspace, "pi-deepseek-flash", "pi");
 
@@ -900,19 +907,31 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn pi_admits_cold_isolation_and_refuses_a_boxed_seat() {
+fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
     let office = workspace.path("agents/researcher.json");
     let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
     body["hands"] = json!("workspace");
     std::fs::write(office, body.to_string()).unwrap();
-    let Err(refused @ CompileError::Invalid(_)) = si2(&workspace) else {
-        panic!("expected a boxed pi seat to be refused");
+    let boxed = si2(&workspace).unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
+    else {
+        panic!("a single seat");
     };
-    assert!(refused
-        .to_string()
-        .contains("provider declares hands unsupported"));
+    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "pi",
+            "--",
+            "--model",
+            "deepseek/deepseek-flash",
+            "--thinking",
+            "high"
+        ]
+    );
 }
 
 #[test]
@@ -1554,19 +1573,27 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
     compiled
 }
 
-#[test]
-fn the_opencode_example_serves_only_listed_work_offices() {
+const OPENCODE_ALIAS: &str = "opencode-qwen4-max";
+
+fn opencode_workspace(hands: bool) -> Workspace {
     let workspace = Workspace::new();
     let example = shipped().join("docs/examples/adapters/opencode.json");
     std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
-    let alias = "opencode-qwen4-max";
-    workspace.agent("researcher", &[alias]);
+    workspace.agent("researcher", &[OPENCODE_ALIAS]);
     let path = workspace.path("agents/researcher.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    agent["efforts"] = json!({(alias): "high"});
+    agent["efforts"] = json!({(OPENCODE_ALIAS): "high"});
     agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
+    if hands {
+        agent["hands"] = json!("workspace");
+    }
     std::fs::write(path, agent.to_string()).unwrap();
+    workspace
+}
 
+#[test]
+fn the_opencode_example_serves_only_listed_work_offices() {
+    let workspace = opencode_workspace(false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
     assert_eq!(opencode.models.len(), 4);
@@ -1575,7 +1602,7 @@ fn the_opencode_example_serves_only_listed_work_offices() {
         opencode.models.keys().collect::<Vec<_>>()
     );
     assert_eq!(opencode.judges, Vec::<String>::new());
-    assert_eq!(opencode.hands, None);
+    assert_eq!(opencode.hands, Some(Vec::new()));
 
     let admitted = workspace
         .compile(seat("researcher", "work"), &["researcher"])
@@ -1599,5 +1626,32 @@ fn the_opencode_example_serves_only_listed_work_offices() {
         ]
     );
 
-    provisional_office_refusals(&workspace, alias, "opencode");
+    provisional_office_refusals(&workspace, OPENCODE_ALIAS, "opencode");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
+    let workspace = opencode_workspace(true);
+    let compiled = si2(&workspace).unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
+    else {
+        panic!("one candidate");
+    };
+    assert_eq!(
+        crate::bundle::mcp::McpIntent::of_candidate(&candidates[0]),
+        Some(crate::bundle::mcp::McpIntent::Hands)
+    );
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "alibaba-token-plan/qwen4-max",
+            "--variant",
+            "high"
+        ]
+    );
 }

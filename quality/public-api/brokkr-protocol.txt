@@ -12,7 +12,10 @@ pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
+pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
+pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
+pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
@@ -130,6 +133,8 @@ pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::CodexThread
 pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
 pub brokkr_protocol::adapter_data::TranscriptKind::None
+pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
+pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
 impl brokkr_protocol::adapter_data::TranscriptKind
 pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::VersionCompatibility
@@ -160,6 +165,7 @@ pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
+pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
@@ -1140,7 +1146,9 @@ pub brokkr_protocol::Cleanup::Unresolved
 pub brokkr_protocol::Cleanup::Unresolved::reason: brokkr_protocol::process::Unsettled
 pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
+pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
+pub brokkr_protocol::DeclaredTranscriptKind::PiSession
 impl brokkr_protocol::DeclaredTranscriptKind
 pub fn brokkr_protocol::DeclaredTranscriptKind::is_agy_conversation(&self) -> bool
 pub fn brokkr_protocol::DeclaredTranscriptKind::parse(&str) -> core::result::Result<Self, brokkr_protocol::InvalidDeclaredTranscriptKind>

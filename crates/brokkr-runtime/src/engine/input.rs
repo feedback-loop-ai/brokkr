@@ -81,7 +81,7 @@ impl Engine {
                 EngineError::Invariant("selector has body", detail)
             })?;
         let workdir = self.workdir();
-        let codex = runs_codex(body);
+        let codex = runs_driver(body, "codex");
         // A Codex seat's profile is built from its workdir, so a workdir no
         // text can name refuses before any lossy spelling of it is written.
         if codex {
@@ -299,29 +299,29 @@ pub(super) fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     })
 }
 
-/// Whether any driver `body` runs is Codex's: a step's or a member's alike.
-fn runs_codex(body: ExecutableBody<'_>) -> bool {
+/// Whether any site in the body can dispatch this driver.
+fn runs_driver(body: ExecutableBody<'_>, kind: &str) -> bool {
     match body {
-        ExecutableBody::Invocation(invocation) => invokes_codex(invocation),
+        ExecutableBody::Invocation(invocation) => invokes_driver(invocation, kind),
         ExecutableBody::Sequence { steps } => steps.iter().any(|step| match &step.body {
-            StepBody::Invocation(invocation) => invokes_codex(invocation),
+            StepBody::Invocation(invocation) => invokes_driver(invocation, kind),
             StepBody::Dialect { .. } => false,
         }),
     }
 }
 
-/// Whether `invocation` runs Codex's driver at any site: an inline command,
+/// Whether `invocation` runs this driver at any site: an inline command,
 /// or any agent candidate's, a fallback's included, that dispatches it. A
 /// candidate's harness is the one its dispatched command runs, never its
 /// provider's name (operator ruling of 2026-10-23).
-fn invokes_codex<C>(invocation: &Invocation<C>) -> bool {
+fn invokes_driver<C>(invocation: &Invocation<C>, expected: &str) -> bool {
     let dispatches = |command: &[String]| {
         matches!(
             Dispatch::of(command),
-            Dispatch::Driver { kind: "codex", .. }
+            Dispatch::Driver { kind, .. } if kind == expected
         )
     };
-    let codex = |command: &[String], candidates: &[Candidate]| {
+    let includes = |command: &[String], candidates: &[Candidate]| {
         dispatches(command)
             || candidates
                 .iter()
@@ -332,10 +332,10 @@ fn invokes_codex<C>(invocation: &Invocation<C>) -> bool {
             command,
             candidates,
             ..
-        } => codex(command, candidates),
+        } => includes(command, candidates),
         Invocation::Panel { members, .. } => members
             .iter()
-            .any(|member| codex(&member.command, &member.candidates)),
+            .any(|member| includes(&member.command, &member.candidates)),
     }
 }
 

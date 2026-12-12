@@ -90,6 +90,7 @@ pub use launch_refusal::{
 };
 mod isolation;
 pub(crate) mod journal;
+pub(crate) mod kept_sessions;
 pub use isolation::{sealed_isolation, serving_inputs};
 pub use journal::EngineStore;
 use journal::JournalFence;

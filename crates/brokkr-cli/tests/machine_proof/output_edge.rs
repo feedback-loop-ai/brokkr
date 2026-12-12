@@ -92,6 +92,7 @@ fn the_output_edge_masks_with_the_shared_masker_and_serializes_once() {
     assert_eq!(served("Guard::new("), ledgers.concat());
     let adapters = PathBuf::from("brokkr-drivers/src/adapters.rs");
     let probe = PathBuf::from("brokkr-drivers/src/adapters/probe.rs");
+    // Kept-session address checks reach the shared masker through seat_row.
     let mut json_masks = [
         at(&ledger, "masked"),
         at(&probe, "seat_row"),

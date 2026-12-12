@@ -95,6 +95,7 @@ pub fn brokkr_drivers::adapters::dsh_composite(&brokkr_drivers::adapters::DshSea
 pub fn brokkr_drivers::adapters::dsh_composite_prepared(&brokkr_drivers::adapters::DshPrepared) -> core::result::Result<brokkr_drivers::adapters::DshComposite, brokkr_drivers::adapters::CompositeError>
 pub fn brokkr_drivers::adapters::dsh_served(core::option::Option<&brokkr_protocol::native_controls::SealedIsolation>, bool, core::option::Option<&str>, bool) -> core::result::Result<brokkr_drivers::adapters::DshServed, brokkr_drivers::adapters::DshRefusal>
 pub fn brokkr_drivers::adapters::holds_dotenv(&std::path::Path) -> bool
+pub fn brokkr_drivers::adapters::host_config_root(&str, &serde_json::value::Value) -> core::io::error::Result<std::path::PathBuf>
 pub fn brokkr_drivers::adapters::lanetally_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_drivers::adapters::render_prompt(&serde_json::value::Value, brokkr_protocol::adapter_data::kind::AdapterKind) -> core::result::Result<alloc::string::String, brokkr_drivers::adapters::StartRefusal>
 pub fn brokkr_drivers::adapters::resume_enabled(&serde_json::value::Value, &str) -> bool
