@@ -3,6 +3,7 @@
 //! for rows its `WHERE` clause must skip, and the mock refuses statements it
 //! does not model (`#1455` Slice 2B).
 
+use crate::claim::NEXT_PENDING_SQL as CLAIM_WALK;
 use crate::test_support::{CooldownDbRow, LatchDbRow, MockPgServer, QueueRow};
 use crate::{PgClient, PgError};
 
@@ -344,23 +345,10 @@ fn mock_schema_bump_and_alter_model_only_what_postgres_would_do() {
 #[test]
 fn mock_claim_walk_skips_only_the_entry_a_standing_latch_names() {
     let (_srv, mut client) = two_pending_latched([(1, latch(1, false))]);
-    let found = rows(&mut client, CLAIM_WALK, &[None, None, None]);
+    let found = rows(&mut client, CLAIM_WALK, &[None, None, None, Some("2")]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0][0].as_deref(), Some("2"));
 }
-
-/// The claim's walk of one realm's pending entries, as `claim.rs` states it.
-const CLAIM_WALK: &str = "SELECT id, payload, priority, added_at,
-            (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = brokkr_queue_entries.id)
-     FROM brokkr_queue_entries
-     WHERE status = 'pending'
-       AND realm IS NOT DISTINCT FROM $3
-       AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)
-       AND ($1::bigint IS NULL OR priority < $1::bigint
-            OR (priority = $1::bigint AND id > $2::bigint))
-     ORDER BY priority DESC, id ASC
-     FOR UPDATE SKIP LOCKED
-     LIMIT 1";
 
 #[test]
 fn mock_claim_walk_reads_one_realm_and_refuses_a_walk_that_names_none() {
@@ -373,7 +361,8 @@ fn mock_claim_walk_reads_one_realm_and_refuses_a_walk_that_names_none() {
         .unwrap()
         .queue_realms
         .insert(1, "alpha".into());
-    let first = |client: &mut PgClient, realm| rows(client, CLAIM_WALK, &[None, None, realm]);
+    let first =
+        |client: &mut PgClient, realm| rows(client, CLAIM_WALK, &[None, None, realm, Some("2")]);
     assert_eq!(
         first(&mut client, Some("alpha"))[0][0].as_deref(),
         Some("1")
@@ -381,6 +370,11 @@ fn mock_claim_walk_reads_one_realm_and_refuses_a_walk_that_names_none() {
     assert_eq!(first(&mut client, None)[0][0].as_deref(), Some("2"));
     assert!(first(&mut client, Some("beta")).is_empty());
     let unscoped = CLAIM_WALK.replace("AND realm IS NOT DISTINCT FROM $3", "");
-    let refused = client.query(&unscoped, &[None, None]).unwrap_err();
+    let refused = client
+        .in_transaction(
+            |tx| tx.query(&unscoped, &[None, None, None, Some("2")]),
+            std::convert::identity,
+        )
+        .unwrap_err();
     assert!(matches!(refused, PgError::Server { .. }), "{refused:?}");
 }

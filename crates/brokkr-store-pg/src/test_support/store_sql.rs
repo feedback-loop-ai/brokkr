@@ -589,16 +589,20 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
     // unhandled-SQL refusal, never silently served.
     let claim_walk = "priority < $1::bigint OR (priority = $1::bigint AND id > $2::bigint)) \
                       ORDER BY priority DESC, id ASC FOR UPDATE SKIP LOCKED";
-    if norm.contains(claim_walk) && norm.contains("AND realm IS NOT DISTINCT FROM $3 AND") {
+    if norm.contains(claim_walk)
+        && norm.contains("AND realm IS NOT DISTINCT FROM $3 AND id <= $4::bigint AND")
+    {
         let after = params[0]
             .as_ref()
             .map(|_| (pi64(params, 0), pi64(params, 1)));
         let realm = params[2].as_deref();
+        let bound = pi64(params, 3);
         let rows = db
             .queue_entries
             .iter()
             .filter(|(id, e)| {
-                e.2 == "pending"
+                **id <= bound
+                    && e.2 == "pending"
                     && super::realm_sql::in_realm(db, **id, realm)
                     && !db.locked_queue_ids.contains(id)
                     && !db

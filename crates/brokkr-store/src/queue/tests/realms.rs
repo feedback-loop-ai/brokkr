@@ -37,11 +37,17 @@ fn at(realm: &str) -> Option<String> {
     Some(realm.to_string())
 }
 
-fn downgrade(conn: &Connection) {
+pub(crate) fn downgrade_to_v8(conn: &Connection) {
     conn.execute_batch(
         "DROP TRIGGER queue_entries_realm_fixed;
          DROP INDEX queue_entries_realm;
          ALTER TABLE queue_entries DROP COLUMN realm;
+         WITH arrival AS (
+             SELECT entry_id, ROW_NUMBER() OVER (ORDER BY priority DESC, entry_id) AS place
+             FROM queue_entries WHERE position IS NOT NULL
+         )
+         UPDATE queue_entries SET position = arrival.place
+         FROM arrival WHERE queue_entries.entry_id = arrival.entry_id;
          UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
     )
     .unwrap();
@@ -54,11 +60,7 @@ fn legacy_positions_keep_a_new_entry_behind_its_realms_earlier_work() {
     add(&mut store, Some("beta"), 1, 0, &[]);
     add(&mut store, Some("beta"), 2, 0, &[]);
     let alpha = add(&mut store, Some("alpha"), 3, 0, &[]);
-    downgrade(&store.conn);
-    store
-        .conn
-        .execute("UPDATE queue_entries SET position = entry_id", [])
-        .unwrap();
+    downgrade_to_v8(&store.conn);
     drop(store);
 
     let mut store = opened_whole(&path);
@@ -74,7 +76,7 @@ fn a_version_8_queue_gains_its_realms_from_the_launches_it_holds() {
     add(&mut store, Some("alpha"), 1, 0, &[]);
     add(&mut store, None, 2, 0, &[]);
     queue(&mut store, 1);
-    downgrade(&store.conn);
+    downgrade_to_v8(&store.conn);
     assert_eq!(
         placed(&store),
         [
@@ -102,6 +104,25 @@ fn a_version_8_queue_gains_its_realms_from_the_launches_it_holds() {
         filled(&store.conn),
         [(1, at("alpha")), (2, None), (3, None)]
     );
+}
+
+#[test]
+fn sqlite_repin_refuses_an_invalid_realm_without_releasing_the_latch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut store) = journal_after(dir.path(), "");
+    let entry = add(&mut store, Some("alpha"), 1, 0, &[]);
+    store
+        .queue_latch(entry, "drift", store.queue_entry(entry).unwrap().seen(), BY)
+        .unwrap();
+    let before = store.queue_entry(entry).unwrap();
+    let payload = r#"{"map":{"named":{"realm":"ALPHA"}}}"#;
+    let refused = store
+        .queue_repin(entry, payload, before.seen(), BY)
+        .unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(realm)) if realm == "ALPHA")
+    );
+    assert_eq!(store.queue_entry(entry).unwrap(), before);
 }
 
 #[test]

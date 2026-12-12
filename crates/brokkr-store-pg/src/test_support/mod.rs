@@ -193,6 +193,7 @@ struct LockTable {
     held: BTreeMap<i64, (u64, usize)>,
     session_held: BTreeMap<i64, (u64, usize)>,
     waiters: BTreeMap<i64, usize>,
+    candidate_rows: BTreeMap<u64, BTreeSet<i64>>,
 }
 
 #[derive(Default)]
@@ -263,6 +264,19 @@ impl MockPgServer {
             t.waiters.get(&key).copied().unwrap_or(0) > 0
         })
         .1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn locked_candidates(&self) -> Vec<i64> {
+        self.locks
+            .0
+            .lock()
+            .unwrap()
+            .candidate_rows
+            .values()
+            .flatten()
+            .copied()
+            .collect()
     }
 
     pub fn url(&self) -> String {
@@ -403,6 +417,7 @@ fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
+    table.candidate_rows.remove(&conn_id);
     cvar.notify_all();
 }
 
@@ -410,6 +425,7 @@ fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
+    table.candidate_rows.remove(&conn_id);
     table.session_held.retain(|_, (owner, _)| *owner != conn_id);
     cvar.notify_all();
 }
@@ -605,6 +621,35 @@ fn run_on_query_hook(db: &mut MockDb, norm: &str) {
     }
 }
 
+fn exec_candidate_savepoint(table: &Mutex<LockTable>, conn_id: u64, norm: &str) -> Option<SqlRes> {
+    let tag = match norm {
+        "SAVEPOINT queue_candidate" => "SAVEPOINT",
+        "ROLLBACK TO SAVEPOINT queue_candidate" => {
+            table.lock().unwrap().candidate_rows.remove(&conn_id);
+            "ROLLBACK"
+        }
+        _ => return None,
+    };
+    Some(Ok((vec![], tag.into())))
+}
+
+fn note_candidate_lock(table: &Mutex<LockTable>, conn_id: u64, norm: &str, res: &SqlRes) {
+    if !norm.ends_with("FOR UPDATE SKIP LOCKED LIMIT 1") {
+        return;
+    }
+    if let Ok((rows, _)) = res {
+        for row in rows {
+            table
+                .lock()
+                .unwrap()
+                .candidate_rows
+                .entry(conn_id)
+                .or_default()
+                .insert(pi64(row, 0));
+        }
+    }
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -622,6 +667,9 @@ fn exec_sql(
         if release_locks {
             release_conn_locks(locks, conn_id);
         }
+        return res;
+    }
+    if let Some(res) = exec_candidate_savepoint(&locks.0, conn_id, &norm) {
         return res;
     }
     if has_nul_param(params) {
@@ -675,7 +723,11 @@ fn exec_sql(
     if let Some(res) = exec_schema(read_view, &norm, params) {
         return res;
     }
-    exec_event_log(read_view, &norm, params)
+    let res = exec_event_log(read_view, &norm, params);
+    if tx.active {
+        note_candidate_lock(&locks.0, conn_id, &norm, &res);
+    }
+    res
 }
 
 fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {

@@ -4,6 +4,8 @@
 mod encoding;
 mod realms;
 pub(crate) use encoding::{decode_pg_text, encode_pg_text, jsonb_param};
+#[cfg(test)]
+pub(crate) use realms::UNFILLED_SQL;
 
 use std::collections::BTreeMap;
 

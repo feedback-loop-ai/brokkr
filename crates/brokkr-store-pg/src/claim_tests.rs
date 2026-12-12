@@ -368,74 +368,53 @@ fn a_blank_worker_or_a_bad_instant_is_refused_before_the_transaction() {
 }
 
 #[test]
-fn competing_claims_wait_for_the_mark_lock_and_leave_distinct_marks() {
-    use std::sync::{mpsc, Barrier};
-    use std::time::Duration;
-
+fn competing_claims_lock_before_selecting_and_marking_a_realm() {
     let (srv, first_conn) = store();
     let first = put(&first_conn, 0, &[]);
-    let second = put(&first_conn, 0, &[]);
+    let same_realm = put(&first_conn, 0, &[]);
+    let other_realm = first_conn
+        .enqueue(
+            &NewEntry {
+                payload: r#"{"map":{"named":{"realm":"beta"}}}"#,
+                priority: 0,
+                waits: &[],
+            },
+            NOW,
+        )
+        .unwrap();
     let second_conn = PgStore::connect(&srv.config()).unwrap();
     let mut gate = crate::wire::PgClient::connect(&srv.config()).unwrap();
+    let key = crate::locks::advisory_key("queue-claim-mark", "");
     gate.query("BEGIN", &[]).unwrap();
-    crate::locks::lock_advisory_xact(
-        &mut gate,
-        crate::locks::advisory_key("queue-claim-mark", ""),
-    )
-    .unwrap();
+    crate::locks::lock_advisory_xact(&mut gate, key).unwrap();
 
     let (send, receive) = mpsc::channel();
-    let screened = Barrier::new(3);
-    std::thread::scope(|scope| {
-        for (conn, id, worker) in [
-            (first_conn, first, "first"),
-            (second_conn, second, "second"),
-        ] {
-            let (send, screened) = (send.clone(), &screened);
+    thread::scope(|scope| {
+        for (conn, worker) in [(first_conn, "first"), (second_conn, "second")] {
+            let send = send.clone();
             scope.spawn(move || {
-                let result = claim_after_screen(&conn, id, worker, screened);
-                send.send(result).unwrap();
+                let mut judge = |candidate: &ClaimCandidate<'_>| {
+                    send.send(candidate.id).unwrap();
+                    Judgement::Admit
+                };
+                let outcome = conn.claim_next(&ask(worker, 1), &mut judge).unwrap();
+                assert!(matches!(outcome, ClaimOutcome::Claimed(_)));
             });
         }
-        screened.wait();
-        let before_commit = receive.recv_timeout(Duration::from_millis(250));
+        let waited = srv.wait_for_advisory_waiter_within(key, Duration::from_secs(2));
+        let before_commit = receive.try_recv();
+        let marks_before_commit = srv.db.lock().unwrap().queue_claim_marks.clone();
         gate.query("COMMIT", &[]).unwrap();
-        assert_eq!(before_commit.unwrap_err(), mpsc::RecvTimeoutError::Timeout);
+        assert!(waited, "a claim should wait for the turn lock");
+        assert_eq!(before_commit, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(marks_before_commit, Default::default());
     });
-    let mut claimed: Vec<_> = receive
-        .try_iter()
-        .map(|result| match result.unwrap() {
-            ClaimOutcome::Claimed(claim) => claim.id,
-            other => panic!("expected a claim, found {other:?}"),
-        })
-        .collect();
-    claimed.sort();
-    assert_eq!(claimed, [first, second]);
-
-    let mut marks: Vec<_> = srv
-        .db
-        .lock()
-        .unwrap()
-        .queue_claim_marks
-        .values()
-        .copied()
-        .collect();
-    marks.sort();
-    assert_eq!(marks, [1, 2]);
-}
-
-fn claim_after_screen(
-    store: &PgStore,
-    id: EntryId,
-    worker: &str,
-    screened: &std::sync::Barrier,
-) -> Result<ClaimOutcome, StoreError> {
-    let mut judge = |candidate: &ClaimCandidate<'_>| {
-        if candidate.id != id {
-            return Judgement::Defer;
-        }
-        screened.wait();
-        Judgement::Admit
-    };
-    store.claim_next(&ask(worker, 1), &mut judge)
+    let offered: Vec<_> = receive.try_iter().collect();
+    assert_eq!(offered, [first, other_realm]);
+    let db = srv.db.lock().unwrap();
+    assert_eq!(
+        db.queue_claim_marks,
+        [(first.0, 1), (other_realm.0, 2)].into()
+    );
+    assert_eq!(db.queue_entries[&same_realm.0].2, "pending");
 }

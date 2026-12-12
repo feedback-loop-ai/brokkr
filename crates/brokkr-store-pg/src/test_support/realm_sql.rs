@@ -35,24 +35,20 @@ pub(super) fn exec_realms(
                 .map(|(realm, mark)| vec![realm, Some(mark.to_string())])
                 .collect()
         }
-        "SELECT realm, MIN(id) FROM brokkr_queue_entries WHERE status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '') GROUP BY realm" => {
-            let mut oldest = std::collections::BTreeMap::new();
-            for (id, _) in db.queue_entries.iter().filter(|(_, row)| waiting(row)) {
-                oldest.entry(db.queue_realms.get(id).cloned()).or_insert(*id);
+        "SELECT realm, MIN(id), MAX(id) FROM brokkr_queue_entries WHERE status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '') GROUP BY realm" => {
+            let mut bounds = std::collections::BTreeMap::new();
+            for (&id, _) in db.queue_entries.iter().filter(|(_, row)| waiting(row)) {
+                let (_, newest) = bounds.entry(db.queue_realms.get(&id).cloned()).or_insert((id, id));
+                *newest = id;
             }
-            oldest
+            bounds
                 .into_iter()
-                .map(|(realm, id)| vec![realm, Some(id.to_string())])
+                .map(|(realm, (oldest, newest))| vec![realm, Some(oldest.to_string()), Some(newest.to_string())])
                 .collect()
         }
-        sql if sql.starts_with("SELECT e.id, e.payload, latest.payload, original.finding ")
-            && sql.contains("AND released_by = first_pin.operator AND released_reason = first_pin.reason")
-            && sql.ends_with("WHERE e.realm IS NULL ORDER BY e.id ASC") => db
-            .queue_entries
-            .iter()
-            .filter(|(id, _)| !db.queue_realms.contains_key(id))
-            .map(|(&id, row)| migration_row(db, id, &row.0))
-            .collect(),
+        sql if sql.starts_with("SELECT e.id, e.payload, latest.payload, original.finding ") => {
+            return Some(migration_rows(db, sql));
+        }
         "UPDATE brokkr_queue_entries SET realm = $2 WHERE id = $1::bigint" => {
             let realm = params[1].clone().expect("a filled realm");
             db.queue_realms.insert(pi64(params, 0), realm);
@@ -69,17 +65,40 @@ pub(super) fn mark_claim(db: &mut MockDb, id: i64) {
     db.queue_claim_marks.insert(id, next);
 }
 
-fn migration_row(db: &MockDb, id: i64, payload: &str) -> Vec<Option<String>> {
+fn migration_rows(db: &MockDb, sql: &str) -> SqlRes {
+    let ordering = sql.split_once(
+        "AND released_by = first_pin.operator AND released_reason = first_pin.reason ORDER BY seq ",
+    );
+    let newest_first = match ordering.map(|(_, tail)| tail) {
+        Some("ASC LIMIT 1 ) original ON TRUE WHERE e.realm IS NULL ORDER BY e.id ASC") => false,
+        Some("DESC LIMIT 1 ) original ON TRUE WHERE e.realm IS NULL ORDER BY e.id ASC") => true,
+        _ => return Err(("0A000".into(), format!("unhandled realm migration: {sql}"))),
+    };
+    let rows = db
+        .queue_entries
+        .iter()
+        .filter(|(id, _)| !db.queue_realms.contains_key(id))
+        .map(|(&id, row)| migration_row(db, id, &row.0, newest_first))
+        .collect();
+    Ok((rows, "SELECT".into()))
+}
+
+fn migration_row(db: &MockDb, id: i64, payload: &str, newest_first: bool) -> Vec<Option<String>> {
     let mut pins = db.queue_repins.values().filter(|pin| pin.0 == id);
     let first = pins.next();
     let latest = pins.next_back().or(first);
     let finding = first.and_then(|pin| {
-        db.queue_latches.values().rev().find(|latch| {
+        let mut released = db.queue_latches.values().filter(|latch| {
             latch.0 == id
                 && latch.5.as_ref() == Some(&pin.2)
                 && latch.6.as_ref() == Some(&pin.3)
                 && latch.7.as_ref() == Some(&pin.4)
-        })
+        });
+        if newest_first {
+            released.next_back()
+        } else {
+            released.next()
+        }
     });
     vec![
         Some(id.to_string()),

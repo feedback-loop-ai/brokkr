@@ -91,7 +91,11 @@ designs were weighed:
    listing and is skipped for claims. A claim is marked by the seq of its
    `claim` command in SQLite and by `claim_mark`, one past every mark
    written, in PostgreSQL. PostgreSQL takes a transaction lock before
-   reading the current maximum and writing the mark. Neither mark is
+   reading realm turns and holds it through the mark write. The claim
+   walks up to the latest waiting id it observed and releases deferred
+   row locks before trying another candidate. The SQLite dispatcher
+   advances the realm's turn only when a claim passes its recheck.
+   Neither mark is
    cleared by a reclaim or a hold, so a failed start does not hand its
    realm another first turn. Every candidate passes the one admission
    judge (waits, latches, cool-downs, provider and route ceilings, the run

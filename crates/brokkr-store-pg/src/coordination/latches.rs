@@ -2,7 +2,7 @@
 //! decision 0068, decision 0148).
 
 use brokkr_store::ports::now_rfc3339;
-use brokkr_store::{Attribution, EntryId, Latch, QueueRefusal, Seen, StoreError};
+use brokkr_store::{realm_of_payload, Attribution, EntryId, Latch, QueueRefusal, Seen, StoreError};
 
 use crate::error::PgError;
 use crate::schema::encode_pg_text;
@@ -147,6 +147,7 @@ pub(crate) fn queue_repin(
     client.in_transaction(
         |tx| {
             lock_waiting_entry_and_verify_seen(tx, entry, &id_str, seen, true)?;
+            realm_of_payload(payload)?;
             tx.query(
                 UPDATE_QUEUE_REPIN_SQL,
                 &[Some(id_str.as_str()), Some(enc_payload.as_ref())],

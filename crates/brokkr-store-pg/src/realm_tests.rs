@@ -200,25 +200,64 @@ fn postgres_refuses_an_invalid_pinned_realm_name() {
     );
 }
 
+#[test]
+fn postgres_repin_refuses_an_invalid_realm_without_releasing_the_latch() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let entry = put(&store, Some("alpha"), 0, &[]);
+    store
+        .queue_latch(entry, "drift", brokkr_store::Seen::default(), BY)
+        .unwrap();
+    let seen = store.queue_entry(entry).unwrap().seen();
+    let result = store.queue_repin(entry, &launch(Some("ALPHA")), seen, BY);
+    assert!(matches!(
+        result, Err(StoreError::Queue(QueueRefusal::InvalidRealmName(realm))) if realm == "ALPHA"
+    ));
+    assert_eq!(offered(&store), []);
+    assert_eq!(srv.db.lock().unwrap().queue_repins.len(), 0);
+    assert_eq!(
+        store.queue_entry(entry).unwrap().payload,
+        launch(Some("alpha"))
+    );
+}
+
+#[test]
+fn postgres_claim_bounds_its_walk_and_releases_deferred_rows() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let writer = PgStore::connect(&srv.config()).unwrap();
+    let alpha = put(&store, Some("alpha"), 0, &[]);
+    let beta = put(&store, Some("beta"), 0, &[]);
+    let mut offers = Vec::new();
+    let mut judge = |candidate: &ClaimCandidate<'_>| {
+        offers.push((candidate.id, srv.locked_candidates()));
+        if candidate.id == beta {
+            Judgement::Admit
+        } else {
+            // Model a producer keeping alpha supplied while it is judged.
+            if offers.len() <= 3 {
+                put(&writer, Some("alpha"), 0, &[]);
+            }
+            Judgement::Defer
+        }
+    };
+    let outcome = store.claim_next(&ask("worker"), &mut judge).unwrap();
+    assert!(matches!(outcome, ClaimOutcome::Claimed(claim) if claim.id == beta));
+    assert_eq!(offers, [(alpha, vec![alpha.0]), (beta, vec![beta.0])]);
+}
+
+const LATER_LATCH: &str = r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"beta","now":"gamma"}}]}"#;
+
 fn version_four_repin(finding: Option<&str>) -> MockPgServer {
     MockPgServer::seeded(4, |db| {
-        let pin = launch(Some("beta"));
-        db.queue_entries.insert(
-            1,
-            (
-                pin.clone(),
-                0,
-                "pending".into(),
-                None,
-                None,
-                None,
-                NOW.into(),
-            ),
-        );
-        db.queue_repins.insert(
-            1,
-            (1, pin, BY.operator.into(), BY.reason.into(), NOW.into()),
-        );
+        let replaced = launch(Some("gamma"));
+        db.queue_entries.insert(1, pending(replaced.clone()));
+        for (seq, payload) in [(1, launch(Some("beta"))), (2, replaced)] {
+            db.queue_repins.insert(
+                seq,
+                (1, payload, BY.operator.into(), BY.reason.into(), NOW.into()),
+            );
+        }
         if let Some(finding) = finding {
             let released = |text: &str| {
                 (
@@ -232,8 +271,8 @@ fn version_four_repin(finding: Option<&str>) -> MockPgServer {
                     Some(NOW.into()),
                 )
             };
-            db.queue_latches.insert(1, released("superseded finding"));
-            db.queue_latches.insert(2, released(finding));
+            db.queue_latches.insert(1, released(finding));
+            db.queue_latches.insert(2, released(LATER_LATCH));
         }
     })
 }
@@ -259,8 +298,21 @@ fn postgres_migrates_a_repinned_entry_to_its_original_realm() {
         let store = PgStore::connect(&srv.config()).unwrap();
         let entry = store.queue_entry(EntryId(1)).unwrap();
         assert_eq!(entry.realm.as_deref(), was);
-        assert_eq!(entry.payload, launch(Some("beta")));
+        assert_eq!(entry.payload, launch(Some("gamma")));
     }
+
+    // Exercise the alternate order through the mock wire. This control
+    // returns the second latch if the migration reverses its tie-break.
+    let srv = version_four_repin(Some("first latch"));
+    let mut pg = crate::PgClient::connect(&srv.config()).unwrap();
+    let sql = crate::schema::UNFILLED_SQL;
+    let tail = "ORDER BY seq ASC LIMIT 1\n    ) original";
+    let reversed = sql.replace(tail, "ORDER BY seq DESC LIMIT 1\n    ) original");
+    let rows = pg.query(&reversed, &[]).unwrap().rows;
+    assert_eq!(rows[0].get_str(3).unwrap(), LATER_LATCH);
+    let unmodeled = sql.replace(tail, "ORDER BY seq ASC LIMIT 2\n    ) original");
+    let refused = pg.query(&unmodeled, &[]).unwrap_err();
+    assert!(matches!(refused, PgError::Server { sqlstate, .. } if sqlstate == "0A000"));
 }
 
 #[test]

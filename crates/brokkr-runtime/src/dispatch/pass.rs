@@ -23,6 +23,7 @@ use brokkr_store::{Attribution, Claim, EntryId, Generation, StartRefusal, Store,
 use super::lock::Dispatcher;
 use super::reconcile::{reconcile, Settled};
 use super::start::{self, Spawn, SpawnFailed, Spawned};
+use crate::admission::turns::TurnQueue;
 use crate::admission::{self, AdmissionError, Host, Judged, Reason, Standing};
 use crate::launch::LaunchError;
 use crate::sweep::{self, SweepError, Swept};
@@ -382,26 +383,29 @@ where
         host_secrets,
         launch: watch.launch,
     };
-    for judged in judged {
+    let mut turns = TurnQueue::new(judged.into_iter().map(|judged| {
         let Judged {
             entry,
             launch,
             room,
             ..
         } = judged;
-        let Some(room) = room else {
-            continue;
-        };
-        observe(Stage::Start);
-        let admitted = start::Admitted {
+        let realm = entry.realm.clone();
+        let admitted = room.map(|room| start::Admitted {
             entry,
             launch,
             room,
-        };
+        });
+        (realm, admitted)
+    }));
+    while let Some(admitted) = turns.next(|admitted| (admitted.entry.priority, admitted.entry.id)) {
+        observe(Stage::Start);
         let left = &mut passed.left;
         let outcome = start::start(store, dispatcher, admitted, &shared, &mut seams, left)?;
-        if !record_start(passed, outcome) {
-            break;
+        match record_start(passed, outcome) {
+            NextTurn::Advance => turns.finish_turn(),
+            NextTurn::Retain => {}
+            NextTurn::Stop => break,
         }
     }
     Ok(())
@@ -443,26 +447,34 @@ fn reconcile_once(
     }
 }
 
-/// Take one entry's start into the report. A contention, a claim that
-/// could not be judged or a stop ends the pass's claims; every other outcome lets
-/// the next entry be judged.
-fn record_start(passed: &mut Passed, outcome: start::Outcome) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum NextTurn {
+    Advance,
+    Retain,
+    Stop,
+}
+
+/// Record a start and decide whether the realm still has its turn.
+fn record_start(passed: &mut Passed, outcome: start::Outcome) -> NextTurn {
     match outcome {
         start::Outcome::Started(started) => passed.started.push(started),
-        start::Outcome::ClaimRefused(refused) => passed.claims_refused.push(refused),
         start::Outcome::Reclaimed(reclaimed) => passed.reclaimed.push(reclaimed),
         start::Outcome::Held(held) => passed.held.push(held),
+        start::Outcome::ClaimRefused(refused) => {
+            passed.claims_refused.push(refused);
+            return NextTurn::Retain;
+        }
         start::Outcome::Contended(contended) => {
             passed.contended.push(contended);
-            return false;
+            return NextTurn::Stop;
         }
         start::Outcome::Admission(error) => {
             passed.admission_refused = Some(error);
-            return false;
+            return NextTurn::Stop;
         }
-        start::Outcome::Stopped => return false,
+        start::Outcome::Stopped => return NextTurn::Stop,
     }
-    true
+    NextTurn::Advance
 }
 
 /// The runs reconciliation handed back to spawn: write each `spawn` row and

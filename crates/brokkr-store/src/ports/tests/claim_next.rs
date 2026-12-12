@@ -376,19 +376,26 @@ fn sqlite_refuses_an_invalid_pinned_realm_name() {
 fn version_8_split_queue_reads_its_realms_before_migrating_on_open() {
     let (_dir, path, coord) = split_queue();
     let first = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let second = put_in(&coord, "beta", 0, &[]).unwrap();
     drop(coord);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(
-        "DROP TRIGGER queue_entries_realm_fixed;
-         DROP INDEX queue_entries_realm;
-         ALTER TABLE queue_entries DROP COLUMN realm;
-         UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
-    )
-    .unwrap();
+    crate::queue::downgrade_to_v8(&conn);
+    let legacy_place: i64 = conn
+        .query_row(
+            "SELECT position FROM queue_entries WHERE entry_id = ?1",
+            [second.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(legacy_place, 2);
     assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
 
     let old = SqliteCoordinationStore::list_queue_read_only(&path).unwrap();
-    assert_eq!((old[0].id, old[0].realm.as_deref()), (first, Some("alpha")));
+    let labeled: Vec<_> = old
+        .iter()
+        .map(|entry| (entry.id, entry.realm.as_deref()))
+        .collect();
+    assert_eq!(labeled, [(first, Some("alpha")), (second, Some("beta"))]);
     assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
     let coord = SqliteCoordinationStore::open(&path).unwrap();
     assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(9));
@@ -400,7 +407,7 @@ fn version_8_split_queue_reads_its_realms_before_migrating_on_open() {
         .iter()
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(ids, [first, next]);
+    assert_eq!(ids, [first, second, next]);
 }
 
 #[test]
