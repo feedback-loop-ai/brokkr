@@ -327,6 +327,7 @@ fn dsh_id(bound: bool) {
     assert_eq!(
         fold_dsh_line(
             init.to_string(),
+            crate::adapter_data::DshStreamMode::LegacyPlugin,
             &mut watch,
             &mut hold,
             &mut meta,

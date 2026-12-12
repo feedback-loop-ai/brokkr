@@ -486,6 +486,10 @@ fn every_rebuild_refusal_variant_reads_as_it_always_has() {
  "a rejoin its driver declines, an argument a rejoin cannot carry",
  ),
  (
+ RebuildRefusal::CodexRejoinRestrictionsUnavailable,
+ "a rejoin its driver declines, restrictions unavailable",
+ ),
+ (
  RebuildRefusal::DshMissingOverlayOrPrompt,
  "no staged overlay or no prompt, which every dsh command carries",
  ),

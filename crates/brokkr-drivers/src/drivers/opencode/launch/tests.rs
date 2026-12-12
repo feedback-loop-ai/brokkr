@@ -1,0 +1,344 @@
+use serde_json::{json, Value};
+
+use super::*;
+use crate::adapter_data::AdapterKind;
+use crate::drivers::SeatArgv;
+use crate::native_controls::{SealedAssessment, SealedBoundary, SealedServing, SERVING_INPUTS};
+
+const MODEL: &str = "alibaba-token-plan/qwen4-max";
+const EFFORT: &str = "high";
+
+fn plan(root: &Path, args: &[&str], session: Option<&str>) -> Result<Plan, LaunchError> {
+    let input = json!({"scratch_dir": root.join("scratch")});
+    plan_in(root, root.to_str().unwrap(), args, &input, session)
+}
+
+fn plan_in(
+    root: &Path,
+    workdir: &str,
+    args: &[&str],
+    input: &Value,
+    session: Option<&str>,
+) -> Result<Plan, LaunchError> {
+    let extra: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+    Plan::build(
+        &LaunchContext {
+            bin: "opencode",
+            seat: &seat,
+            prompt: "Reply READY",
+            workdir,
+            input,
+            session,
+            bindings: &[],
+            idempotency_key: None,
+        },
+        &root.join("managed"),
+    )
+}
+
+fn config(plan: &Plan) -> Value {
+    serde_json::from_str(plan.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap()).unwrap()
+}
+
+fn golden_config() -> Value {
+    json!({
+        "enabled_providers": ["alibaba-token-plan"],
+        "provider": {"alibaba-token-plan": {"options": {"baseURL": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"}}},
+        "permission": {
+            "*": "allow", "bash": {"*": "deny"}, "external_directory": "deny", "doom_loop": "deny",
+            "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"}
+        },
+        "tools": {"webfetch": false},
+        "snapshot": false
+    })
+}
+
+#[test]
+fn launch_with_grants_and_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let instructions = root.join("AGENTS.md");
+    fs::write(&instructions, "House word: MARLIN").unwrap();
+    let launch = plan(
+        &root,
+        &[
+            "-m",
+            MODEL,
+            "--variant",
+            EFFORT,
+            GRANTS_FLAG,
+            "cargo *,gh pr view *",
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        launch.argv,
+        [
+            "opencode",
+            "run",
+            "--pure",
+            "--format",
+            "json",
+            "--title",
+            "Brokkr",
+            "-m",
+            MODEL,
+            "--variant",
+            EFFORT
+        ]
+    );
+    let mut expected = golden_config();
+    expected["instructions"] = json!([instructions]);
+    expected["permission"]["bash"] =
+        json!({"*": "deny", "cargo *": "allow", "gh pr view *": "allow"});
+    assert_eq!(config(&launch), expected);
+    let home = Path::new(&launch.env["HOME"]);
+    assert_eq!(home.parent(), Some(root.join("scratch").as_path()));
+    let xdg = Path::new(&launch.env["XDG_CONFIG_HOME"]);
+    assert_eq!(xdg, home.join("config"));
+    assert_eq!(
+        fs::metadata(xdg.join("opencode"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    assert_eq!(
+        fs::read(Path::new(&launch.env["OPENCODE_MODELS_PATH"])).unwrap(),
+        CATALOG
+    );
+}
+
+#[test]
+fn launch_without_grants_or_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
+    assert_eq!(config(&launch), golden_config());
+    let expected = [
+        "HOME",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DISABLE_AUTOUPDATE",
+        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS",
+        "OPENCODE_DISABLE_MODELS_FETCH",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+        "OPENCODE_MODELS_PATH",
+        "OPENCODE_PURE",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+    ];
+    let fixed = |name| !["PATH", "LANG", "LC_ALL", "ALIBABA_TOKEN_PLAN_API_KEY"].contains(&name);
+    assert_eq!(
+        launch
+            .env
+            .keys()
+            .map(String::as_str)
+            .filter(|name| fixed(name))
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn launch_uses_only_the_named_provider_key_and_host_basics() {
+    let hostile = BTreeMap::from([
+        ("PATH", "/usr/bin:/bin"),
+        ("ALIBABA_TOKEN_PLAN_API_KEY", "example-key"),
+        ("OPENCODE_CONFIG", "project.json"),
+        ("OPENCODE_PERMISSION", "{}"),
+        ("OPENCODE_DB", "other.db"),
+        ("HOME", "/operator"),
+        ("DEEPSEEK_API_KEY", "other-key"),
+    ]);
+    let env = child_environment(BTreeMap::new(), "ALIBABA_TOKEN_PLAN_API_KEY", |name| {
+        hostile.get(name).map(OsString::from)
+    });
+    assert_eq!(
+        env,
+        BTreeMap::from([
+            ("ALIBABA_TOKEN_PLAN_API_KEY".into(), "example-key".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ])
+    );
+}
+
+#[test]
+fn launch_refuses_unpinned_efforts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (model, effort) in [("deepseek/deepseek-flash", "medium"), (MODEL, "max")] {
+        assert!(matches!(
+            plan(dir.path(), &["-m", model, "--variant", effort], None),
+            Err(LaunchError::Effort { model: m, effort: e }) if m == model && e == effort
+        ));
+    }
+}
+
+#[test]
+fn managed_config_is_refused_before_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let managed = dir.path().join("managed");
+    fs::create_dir(&managed).unwrap();
+    for name in ["opencode.json", "opencode.jsonc"] {
+        let path = managed.join(name);
+        fs::write(&path, "{}").unwrap();
+        assert!(
+            matches!(plan(dir.path(), &args, None), Err(LaunchError::Managed(file)) if file == path)
+        );
+        assert!(!dir.path().join("scratch").exists());
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(plan(dir.path(), &args, None).unwrap().argv[1], "run");
+}
+
+#[test]
+fn pin_and_grants_only_admit_the_seat_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let pin = ["-m", MODEL, "--variant", EFFORT];
+    assert!(matches!(
+        plan(root, &pin, Some("session")),
+        Err(LaunchError::Resume)
+    ));
+    assert!(matches!(
+        plan(root, &pin[..2], None),
+        Err(LaunchError::MissingPin)
+    ));
+    assert!(matches!(
+        plan(root, &["-m", "opencode/big-pickle", "--variant", EFFORT], None),
+        Err(LaunchError::Model(model)) if model == "opencode/big-pickle"
+    ));
+    assert!(matches!(
+        plan(root, &[pin.as_slice(), &["--auto"]].concat(), None),
+        Err(LaunchError::Options(words)) if words == "--auto"
+    ));
+    assert!(matches!(
+        plan(root, &[pin.as_slice(), &["--auto", "cargo *"]].concat(), None),
+        Err(LaunchError::Options(words)) if words == "--auto cargo *"
+    ));
+    for glob in [
+        "*",
+        "cargo  test *",
+        "cargo *; touch *",
+        "cargo * && touch *",
+        "cargo $(touch) *",
+    ] {
+        assert!(matches!(
+            plan(root, &[pin.as_slice(), &[GRANTS_FLAG, glob]].concat(), None),
+            Err(LaunchError::Grant(words)) if words == glob
+        ));
+    }
+}
+
+#[test]
+fn product_catalog_equals_the_controller_pin() {
+    assert_eq!(
+        CATALOG,
+        include_bytes!(
+            "../../../../../../docs/evidence/adapters/opencode-cli-1-19/catalog-pin.json"
+        )
+    );
+}
+
+#[test]
+fn opencode_defaults_to_the_current_workdir_and_stages_without_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = plan_in(
+        dir.path(),
+        "",
+        &["-m", MODEL, "--variant", EFFORT],
+        &json!({}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(launch.directory, std::env::current_dir().unwrap());
+    assert_eq!(
+        Path::new(&launch.env["HOME"]).parent(),
+        Some(std::env::temp_dir().as_path())
+    );
+}
+
+#[test]
+fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let managed = root.join("managed");
+    fs::write(&managed, "").unwrap();
+    assert!(matches!(
+        plan(root, &args, None),
+        Err(LaunchError::ConfigCheck(file, error))
+            if file == managed.join("opencode.json") && error.kind() == std::io::ErrorKind::NotADirectory
+    ));
+    fs::remove_file(managed).unwrap();
+    fs::write(root.join("scratch"), "").unwrap();
+    assert!(matches!(
+        plan(root, &args, None),
+        Err(LaunchError::Stage(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+}
+
+#[test]
+fn opencode_composition_keeps_the_verified_argv() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let authored = ["-m", MODEL, "--variant", EFFORT];
+    let fragment = [GRANTS_FLAG, "cargo *"];
+    let args = [authored.as_slice(), fragment.as_slice()].concat();
+    let raw = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let mut input = json!({
+        "native_controls": {
+            "inventory": "known", "provider": "opencode", "harness": "opencode",
+            "on": [], "off": ["web-fetch", "web-search"], "guards": [], "argv": []
+        },
+        "launch_arguments": {"authored": authored, "managed": fragment},
+        "scratch_dir": root.join("scratch")
+    });
+    let composed = adapters::composed_launch("opencode", &raw, &input).unwrap();
+    assert_eq!(composed.extra, raw);
+    assert_eq!(composed.managed, Vec::<String>::new());
+    let launch = plan_in(root, root.to_str().unwrap(), &args, &input, None).unwrap();
+    assert_eq!(
+        config(&launch)["permission"]["bash"],
+        json!({"*":"deny","cargo *":"allow"})
+    );
+
+    input["native_controls"]["argv"] = json!(["--auto"]);
+    assert!(matches!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None),
+        Err(LaunchError::Options(words)) if words == format!("-m {MODEL} --variant {EFFORT} {GRANTS_FLAG} cargo * --auto")
+    ));
+}
+
+#[test]
+fn opencode_admits_only_a_sealed_empty_server_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    let input = json!({SERVING_INPUTS: sealed.value()});
+    assert_eq!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None)
+            .unwrap()
+            .argv[1],
+        "run"
+    );
+
+    sealed.spec = Some(crate::hands::HandsSpec::default());
+    sealed.dialect.stands = Some(SealedBoundary::Namespace);
+    sealed.isolation.servers = SealedServers::Hands;
+    let input = json!({SERVING_INPUTS: sealed.value()});
+    assert!(matches!(
+        plan_in(root, root.to_str().unwrap(), &args, &input, None),
+        Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
+            provider: "opencode"
+        }))
+    ));
+}

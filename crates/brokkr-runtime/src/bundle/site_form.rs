@@ -479,6 +479,7 @@ const SEAT_KEYS: &[&str] = &[
     "from",
     "snapshot",
     "replay",
+    "gate_read",
 ];
 
 const BODY_KEYS: &[&str] = &[

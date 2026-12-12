@@ -1,0 +1,164 @@
+{
+  "info": {
+    "id": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+    "slug": "swift-wizard",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/named1",
+    "path": "var/tmp/probe-opencode/work/named1",
+    "title": "Exact READY reply request",
+    "agent": "build",
+    "model": {
+      "id": "qwen4-max",
+      "providerID": "alibaba-token-plan",
+      "variant": "high"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 7306,
+      "output": 3,
+      "reasoning": 12,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796907450508,
+      "updated": 1796907454925
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796907450541
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "alibaba-token-plan",
+          "modelID": "qwen4-max",
+          "variant": "high"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_26007c0ad0018iy4H1QyGx8grw",
+        "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Reply with exactly READY\"",
+          "id": "prt_26007c0b3001YnC6n0quOU1WI1",
+          "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+          "messageID": "msg_26007c0ad0018iy4H1QyGx8grw"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_26007c0ad0018iy4H1QyGx8grw",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "variant": "high",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/named1",
+          "root": "/"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 7321,
+          "input": 7306,
+          "output": 3,
+          "reasoning": 12,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "qwen4-max",
+        "providerID": "alibaba-token-plan",
+        "time": {
+          "created": 1796907451119,
+          "completed": 1796907454910
+        },
+        "finish": "stop",
+        "id": "msg_26007c2ee001ov8PfU2r01Y5Z7",
+        "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe"
+      },
+      "parts": [
+        {
+          "type": "step-start",
+          "id": "prt_26007d0e0001MdZ4Q8bB4zE3pB",
+          "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+          "messageID": "msg_26007c2ee001ov8PfU2r01Y5Z7"
+        },
+        {
+          "type": "reasoning",
+          "text": "The user is asking me to respond with exactly \"READY\".",
+          "time": {
+            "start": 1796907454690,
+            "end": 1796907454895
+          },
+          "id": "prt_26007d0e2001FJPSX2M26Aql7M",
+          "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+          "messageID": "msg_26007c2ee001ov8PfU2r01Y5Z7"
+        },
+        {
+          "type": "text",
+          "text": "READY",
+          "time": {
+            "start": 1796907454897,
+            "end": 1796907454904
+          },
+          "id": "prt_26007d1b1001a6sXTin7IC4aH1",
+          "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+          "messageID": "msg_26007c2ee001ov8PfU2r01Y5Z7"
+        },
+        {
+          "reason": "stop",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7321,
+            "input": 7306,
+            "output": 3,
+            "reasoning": 12,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_26007d1bb001oLIHVysK7ZWgL5",
+          "sessionID": "ses_d9ff83f73ffedbvLKvvlzZwqLe",
+          "messageID": "msg_26007c2ee001ov8PfU2r01Y5Z7"
+        }
+      ]
+    }
+  ]
+}

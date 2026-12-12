@@ -55,9 +55,13 @@ impl Engine {
     /// check accepted a head that reads.
     fn covered_of(&self, effect_id: &str, covering: Covering) -> Option<Value> {
         let head = self.observed_head_of(effect_id)?;
+        let dirty = self
+            .active_gate_read
+            .as_ref()
+            .map_or(DIRTY_UNTIL_THE_TREE_CHECK, |active| active.worktree_dirty);
         let covered = match covering {
-            Covering::Head => Covered::commit(head, DIRTY_UNTIL_THE_TREE_CHECK)?,
-            Covering::HeadDigest => Covered::digest_of(head, DIRTY_UNTIL_THE_TREE_CHECK),
+            Covering::Head => Covered::commit(head, dirty)?,
+            Covering::HeadDigest => Covered::digest_of(head, dirty),
         };
         Some(serde_json::to_value(covered).expect("a covered record serializes"))
     }
@@ -109,13 +113,15 @@ impl Engine {
     /// never a fresh read; an effect with no such observation records
     /// neither.
     pub(super) fn stamp_covered(&mut self, event_type: EventType, mut payload: Value) -> Value {
-        let covering = match event_type {
-            EventType::EffectSucceeded
-            | EventType::EffectFailed
-            | EventType::EffectIndeterminate => self.covering.take(),
-            _ => None,
-        };
+        let terminal = matches!(
+            event_type,
+            EventType::EffectSucceeded | EventType::EffectFailed | EventType::EffectIndeterminate
+        );
+        let covering = terminal.then(|| self.covering.take()).flatten();
         if event_type != EventType::EffectSucceeded {
+            if terminal {
+                self.active_gate_read = None;
+            }
             return payload;
         }
         // The row's mark that its result is this engine's admitted
@@ -124,6 +130,7 @@ impl Engine {
         brokkr_core::findings::stamp_authored(&mut payload);
         let effect_id = payload.get("effect_id").and_then(Value::as_str);
         let stamps = effect_id.map(|effect_id| self.stamps(effect_id, covering, false));
+        self.active_gate_read = None;
         let result = payload.get_mut("result").and_then(Value::as_object_mut);
         if let (Some(stamps), Some(result)) = (stamps, result) {
             result.extend(stamps);

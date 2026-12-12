@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::super::{argv_for, Engine, EngineError};
 use super::{
     dialect_attempt_outcome, dialect_step_replay_facts, expand_dialect_argv, needs_change,
-    retained_stderr, SequenceRun, StepAt, StepInputKind, StepRun, StepVerdict, Unproven,
+    retained_stderr, Carried, SequenceRun, StepAt, StepInputKind, StepRun, StepVerdict, Unproven,
 };
 use crate::bundle::{dialect_results, DialectExecution};
 
@@ -23,12 +23,14 @@ impl Engine {
         run: &SequenceRun,
         at: &StepAt,
         execution: &DialectExecution,
-        nearest_change: Option<&str>,
+        carried: &Carried,
     ) -> Result<StepVerdict<StepRun>, EngineError> {
+        let nearest_change = carried.nearest_change.as_deref();
         if needs_change(execution) && nearest_change.is_none() {
             return self.end_indeterminate(
                 run,
                 at,
+                carried,
                 "cannot expand {change} because no preceding successful result carries it",
                 Unproven::Proven,
             );

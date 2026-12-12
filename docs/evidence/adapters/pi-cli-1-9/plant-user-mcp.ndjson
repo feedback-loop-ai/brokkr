@@ -1,0 +1,2 @@
+Added global MCP server "user-sentinel" in /var/tmp/probe-pi/homeI/.pi/agent/mcp.json.
+Check it with: pi mcp list

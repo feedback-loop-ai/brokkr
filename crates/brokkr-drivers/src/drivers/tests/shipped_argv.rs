@@ -254,7 +254,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
         "workspace-write",
     ]);
     let seat = SeatArgv::parse_for(AdapterKind::Codex, &extra);
-    let res_input = resume_input(CODEX_SHAPE, "0.162.1", workdir);
+    let res_input = resume_input_standing(CODEX_SHAPE, "0.162.1", "harness", "none", workdir);
     let res_ctx = LaunchContext {
         session: Some("thread-resume-1"),
         ..launch_ctx(&resume_rec, &seat, workdir, &res_input)
@@ -428,8 +428,7 @@ fn assert_qoder_argv(dir: &Path, workdir: &str, log: &Path) {
     );
 }
 
-/// Exhaustively verify exact outgoing launch argv for every [`AdapterKind`] in
-/// [`AdapterKind::ALL`] (plus shipped resume and gate shapes) through
+/// Exhaustively verify exact outgoing launch argv for every shipped harness shape (plus shipped resume and gate shapes) through
 /// `Driver::of(kind).invoke(...)`.
 #[test]
 fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
@@ -498,6 +497,9 @@ fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
             AdapterKind::Dsh => assert_dsh_argv(dir.path(), workdir, &log),
             AdapterKind::Agy => assert_agy_argv(dir.path(), &work, workdir, &log),
             AdapterKind::Qoder => assert_qoder_argv(dir.path(), workdir, &log),
+            AdapterKind::Opencode => {} // The example is not shipped in any recipe.
+            // The example has its own goldens and is not hired by a shipped recipe.
+            AdapterKind::Pi => continue,
         }
     }
 }

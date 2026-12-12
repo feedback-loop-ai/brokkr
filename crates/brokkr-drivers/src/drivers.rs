@@ -2,8 +2,7 @@
 //! dispatched statically through [`AdapterKind`] (decision 0071 rulings 2 and
 //! 10; decision 0133).
 //!
-//! All seven built-in harness kinds (`claude`, `lanetally`, `exec`, `codex`,
-//! `dsh`, `qoder`, `agy`) implement [`HarnessDriver`] under this module and
+//! The built-in harnesses implement [`HarnessDriver`] under this module and
 //! dispatch statically through [`Driver::of`] with zero wildcards (#347).
 
 use std::io::BufRead;
@@ -14,7 +13,9 @@ use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::mcp::McpRefusal;
 use crate::adapters::probe::{self, ProbeAnswer};
 use crate::adapters::row::Row;
-use crate::adapters::spawn::{spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted};
+use crate::adapters::spawn::{
+    spawn_fed_in, ConcludeError, FedChild, FoldDisposition, Unstarted, VersionCacheGuard,
+};
 use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::Unconcluded;
 use crate::adapters::{lost, Invocation, LaunchHold, LaunchPlan};
@@ -27,12 +28,16 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
 pub(crate) mod exec;
+pub(crate) mod opencode;
+pub(crate) mod pi;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
+pub(crate) use version_check::VersionProbeTarget;
 
 /// Failure while staging a prompt file for an `exec` command template
 /// (decision 0071 ruling 8, #353).
@@ -99,6 +104,22 @@ pub(crate) enum DriverError {
     MaskedAgy(String),
     #[error("{0}")]
     MaskedQoder(String),
+    #[error("{0}")]
+    MaskedOpencode(String),
+    #[error(transparent)]
+    PiLaunch(#[from] pi::LaunchError),
+    #[error("{0}")]
+    PiTurn(PreSessionRefusal),
+    #[error(
+        "refusing to invoke the agent CLI: installed {harness} version {observed} differs from \
+         measured {measured} (different major version is not compatible); re-measure the harness \
+         and update the adapter before launching"
+    )]
+    IncompatibleHarnessVersion {
+        harness: &'static str,
+        observed: String,
+        measured: String,
+    },
 }
 
 impl From<ConcludeError> for DriverError {
@@ -234,6 +255,29 @@ pub(crate) trait HarnessDriver {
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
 
+    /// Pre-spawn refusals that run after planning and before spawning any
+    /// harness child (including `--version`), so no harness process starts for
+    /// a launch main refuses without one (#1240 H2).
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// The executable, working directory and environment for the pre-launch
+    /// major-version `--version` check (#1240 H1), matching the session
+    /// process exactly, or `None` for harnesses that run no versioned agent
+    /// CLI (`exec`).
+    fn version_probe_target<'a>(
+        &self,
+        _plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        None
+    }
+
     /// Classify a pre-session provider refusal on one stream row (decisions
     /// 0053 and 0103).
     fn classify_refusal(&self, _event: &Row<'_>) -> Option<PreSessionRefusal> {
@@ -265,6 +309,8 @@ pub(crate) enum Driver {
     Codex(codex::CodexDriver),
     Dsh(dsh::DshDriver),
     Qoder(qoder::QoderDriver),
+    Opencode(opencode::OpencodeDriver),
+    Pi(pi::PiDriver),
     Agy(agy::AgyDriver),
 }
 
@@ -277,6 +323,8 @@ impl Driver {
             AdapterKind::Codex => Self::Codex(codex::CodexDriver),
             AdapterKind::Dsh => Self::Dsh(dsh::DshDriver),
             AdapterKind::Qoder => Self::Qoder(qoder::QoderDriver),
+            AdapterKind::Opencode => Self::Opencode(opencode::OpencodeDriver),
+            AdapterKind::Pi => Self::Pi(pi::PiDriver),
             AdapterKind::Agy => Self::Agy(agy::AgyDriver),
         }
     }
@@ -288,6 +336,8 @@ impl Driver {
             Self::Codex(driver) => driver.binary_override(),
             Self::Dsh(driver) => driver.binary_override(),
             Self::Qoder(driver) => driver.binary_override(),
+            Self::Opencode(driver) => driver.binary_override(),
+            Self::Pi(driver) => driver.binary_override(),
             Self::Agy(driver) => driver.binary_override(),
         }
     }
@@ -299,6 +349,8 @@ impl Driver {
             Self::Codex(driver) => driver.driver_name(),
             Self::Dsh(driver) => driver.driver_name(),
             Self::Qoder(driver) => driver.driver_name(),
+            Self::Opencode(driver) => driver.driver_name(),
+            Self::Pi(driver) => driver.driver_name(),
             Self::Agy(driver) => driver.driver_name(),
         }
     }
@@ -310,6 +362,8 @@ impl Driver {
             Self::Codex(driver) => driver.provider_name(),
             Self::Dsh(driver) => driver.provider_name(),
             Self::Qoder(driver) => driver.provider_name(),
+            Self::Opencode(driver) => driver.provider_name(),
+            Self::Pi(driver) => driver.provider_name(),
             Self::Agy(driver) => driver.provider_name(),
         }
     }
@@ -321,6 +375,8 @@ impl Driver {
             Self::Codex(driver) => driver.supports_resume(),
             Self::Dsh(driver) => driver.supports_resume(),
             Self::Qoder(driver) => driver.supports_resume(),
+            Self::Opencode(driver) => driver.supports_resume(),
+            Self::Pi(driver) => driver.supports_resume(),
             Self::Agy(driver) => driver.supports_resume(),
         }
     }
@@ -332,6 +388,8 @@ impl Driver {
             Self::Codex(driver) => driver.advertises_probe(),
             Self::Dsh(driver) => driver.advertises_probe(),
             Self::Qoder(driver) => driver.advertises_probe(),
+            Self::Opencode(driver) => driver.advertises_probe(),
+            Self::Pi(driver) => driver.advertises_probe(),
             Self::Agy(driver) => driver.advertises_probe(),
         }
     }
@@ -343,6 +401,8 @@ impl Driver {
             Self::Codex(driver) => driver.default_sentinels(),
             Self::Dsh(driver) => driver.default_sentinels(),
             Self::Qoder(driver) => driver.default_sentinels(),
+            Self::Opencode(driver) => driver.default_sentinels(),
+            Self::Pi(driver) => driver.default_sentinels(),
             Self::Agy(driver) => driver.default_sentinels(),
         }
     }
@@ -354,6 +414,8 @@ impl Driver {
             Self::Codex(driver) => driver.classify_refusal(event),
             Self::Dsh(driver) => driver.classify_refusal(event),
             Self::Qoder(driver) => driver.classify_refusal(event),
+            Self::Opencode(driver) => driver.classify_refusal(event),
+            Self::Pi(driver) => driver.classify_refusal(event),
             Self::Agy(driver) => driver.classify_refusal(event),
         }
     }
@@ -365,6 +427,8 @@ impl Driver {
             Self::Codex(driver) => driver.is_probe_answer(event),
             Self::Dsh(driver) => driver.is_probe_answer(event),
             Self::Qoder(driver) => driver.is_probe_answer(event),
+            Self::Opencode(driver) => driver.is_probe_answer(event),
+            Self::Pi(driver) => driver.is_probe_answer(event),
             Self::Agy(driver) => driver.is_probe_answer(event),
         }
     }
@@ -380,6 +444,8 @@ impl Driver {
             Self::Codex(driver) => invoke_driver(&driver, ctx, run),
             Self::Dsh(driver) => invoke_driver(&driver, ctx, run),
             Self::Qoder(driver) => invoke_driver(&driver, ctx, run),
+            Self::Opencode(driver) => invoke_driver(&driver, ctx, run),
+            Self::Pi(driver) => invoke_driver(&driver, ctx, run),
             Self::Agy(driver) => invoke_driver(&driver, ctx, run),
         }
     }
@@ -390,7 +456,17 @@ fn invoke_driver<D: HarnessDriver>(
     ctx: &LaunchContext<'_>,
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
-    let plan = driver.plan_launch(ctx, run.probe.requested())?;
+    let _version_cache = VersionCacheGuard::enter();
+    let probe = run.probe.requested();
+    let plan = driver.plan_launch(ctx, probe)?;
+    driver.pre_spawn_check(&plan, ctx)?;
+    version_check::check_launch_version(
+        driver.provider_name(),
+        driver.version_probe_target(&plan, ctx).as_ref(),
+        ctx.input,
+        probe,
+        ctx.bindings,
+    )?;
     driver.execute(plan, ctx, run)
 }
 
@@ -581,7 +657,7 @@ fn read_stream_rows<D: HarnessDriver, S, R: BufRead>(
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let row = Row::new(&event, sink.bindings);
+        let row = Row::with_raw_line(&event, line, sink.bindings);
         let answer = sink.probe.requested() && driver.is_probe_answer(&row);
         let mut forward = |data: &Emitted| watch(data);
         let folded = probe::fold_capturing(sink.probe, answer, &mut forward, |emit| {

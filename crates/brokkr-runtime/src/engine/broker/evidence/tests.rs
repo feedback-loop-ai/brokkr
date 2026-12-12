@@ -477,6 +477,16 @@ fn every_internal_refusal_keeps_its_cause_or_its_words() {
         unrooted.to_string(),
         "an unrooted refusal keeps its own words"
     );
+    let private_git = crate::engine::private_git::PrivateGitError::Scope(
+        brokkr_hands::hands::ScopeRefusal::MalformedGitFile {
+            workspace_git: at.join(".git"),
+        },
+    );
+    assert_eq!(
+        unadmitted(Unadmitted::PrivateGit(private_git.clone())).to_string(),
+        private_git.to_string(),
+        "a private-git refusal keeps its own words"
+    );
 }
 
 /// 1020b: each new refusal states its case in the operator's words.
