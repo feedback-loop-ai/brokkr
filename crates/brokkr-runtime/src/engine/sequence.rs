@@ -689,7 +689,12 @@ impl Engine {
         carried: &mut Carried,
         evidence: StepEvidence<'_>,
     ) -> Result<StepVerdict<()>, EngineError> {
-        if let Some(problem) = vocabulary_problem(at.step, result) {
+        let gate_read = self
+            .bundle
+            .seats
+            .get(run.phase())
+            .is_some_and(|seat| seat.gate_read.is_some());
+        if let Some(problem) = vocabulary_problem(at.step, result, gate_read) {
             let vocab = StepEvidence {
                 record: evidence.record,
                 start_failures: &[],

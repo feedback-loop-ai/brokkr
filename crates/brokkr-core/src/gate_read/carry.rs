@@ -1,14 +1,15 @@
 //! Decision 0109 ruling 5. Place prior findings in the read the engine
 //! can prove, and retain locators in the revision the visit covered.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::findings::{Finding, FindingKey, Line};
+use crate::findings::{blocking, Finding, FindingKey, Line};
 use crate::policy::Severity;
 
-use super::{present, GateReadPlan, PriorGateVerdict, WholeReadTrigger};
+use super::{present, GateReadPlan, GateReadRecordError, WholeReadTrigger};
 
 /// The observation of a standing finding against the old side of a delta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,16 +44,16 @@ impl From<&Finding> for CarriedFinding {
 
 pub(super) fn hydrate(
     records: &[CarriedFinding],
-    prior: Option<&PriorGateVerdict>,
-) -> Vec<Finding> {
-    let Some(prior) = prior else {
-        return Vec::new();
-    };
+    prior: &mut BTreeMap<FindingKey, &Finding>,
+) -> Result<Vec<Finding>, GateReadRecordError> {
     records
         .iter()
-        .filter_map(|record| {
-            let finding = prior.findings.iter().find(|f| f.key() == record.key)?;
-            Some(finding.clone().at_line(record.line))
+        .map(|record| {
+            let finding = prior
+                .remove(&record.key)
+                .filter(|finding| !blocking(finding))
+                .ok_or(GateReadRecordError::InvalidFindingPartition)?;
+            Ok(finding.clone().at_line(record.line))
         })
         .collect()
 }
@@ -116,11 +117,11 @@ fn place(
     match placement(&finding) {
         FindingPlacement::Inside => Ok(Placed::Inside(finding)),
         FindingPlacement::Outside { .. }
-            if finding.severity() >= threshold.unwrap_or(Severity::Medium) =>
+            if blocking(&finding) || threshold.is_some_and(|floor| finding.severity() >= floor) =>
         {
             Err(WholeReadTrigger::OutsideThreshold)
         }
-        FindingPlacement::Unplaceable if finding.severity() > Severity::Low => {
+        FindingPlacement::Unplaceable if blocking(&finding) => {
             Err(WholeReadTrigger::UnplaceableFinding)
         }
         FindingPlacement::Outside { translated_line } => Ok(Placed::Carried(

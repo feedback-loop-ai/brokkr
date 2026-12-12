@@ -2,21 +2,22 @@
 //! and verified Git blobs (decision 0109 ruling 5).
 
 use std::num::NonZeroU64;
-use std::process::Output;
+use std::path::Path;
+use std::process::Command;
 
 use brokkr_core::findings::Finding;
-use brokkr_core::gate_read::{FindingPlacement, GateReadPlan};
+use brokkr_core::gate_read::{FindingPlacement, GateReadPlan, WholeReadTrigger};
 use brokkr_core::policy::Severity;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{diff_patch_args, git_commit_output, git_stdout, objects};
+use super::{diff_patch_args, git_cmd, objects::ObjectReader, read_bounded_patch};
 
 pub(super) fn place(
     plan: GateReadPlan,
     changed: &[String],
     threshold: Option<Severity>,
-    run_git: impl Fn(&[&str]) -> Option<Output>,
+    objects: &mut ObjectReader<'_>,
 ) -> GateReadPlan {
     let GateReadPlan::Delta {
         since_head,
@@ -27,13 +28,22 @@ pub(super) fn place(
         return plan;
     };
     let (since, head) = (since_head.clone(), current_head.clone());
-    plan.place_findings(threshold, |finding| {
-        locate(&run_git, &since, &head, changed, finding).unwrap_or(FindingPlacement::Unplaceable)
-    })
+    let placed = plan.place_findings(threshold, |finding| {
+        locate(objects, &since, &head, changed, finding).unwrap_or(FindingPlacement::Unplaceable)
+    });
+    if objects.exceeded() {
+        return GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaBytesGt,
+            since_head: Some(since),
+            current_head: Some(head),
+            worktree_dirty: false,
+        };
+    }
+    placed
 }
 
 fn locate(
-    run_git: &impl Fn(&[&str]) -> Option<Output>,
+    objects: &mut ObjectReader<'_>,
     since: &str,
     head: &str,
     changed: &[String],
@@ -44,7 +54,7 @@ fn locate(
     if path.split('/').any(|part| matches!(part, "" | ".")) {
         return None;
     }
-    let old_len = blob_lines(run_git, since, path)?;
+    let old_len = blob_lines(objects, since, path)?;
     let line = finding.line();
     if line.is_some_and(|line| line > old_len) {
         return None;
@@ -54,43 +64,70 @@ fn locate(
         .is_ok();
     let mut translation = line;
     if touched {
-        let args = diff_patch_args(since, head);
-        let patch = git_stdout(run_git, &[args.as_slice(), &[path]].concat())?;
-        let locator = hunk_placement(&patch, line)?;
-        match locator {
-            FindingPlacement::Inside => return Some(locator),
-            FindingPlacement::Outside { translated_line } => {
-                translation = Some(translated_line.get())
-            }
-            FindingPlacement::Unplaceable => return None,
+        let patch = path_patch(&mut objects.command(), since, head, path)?;
+        match hunk_placement(patch.as_bytes(), line)? {
+            HunkPlacement::Inside => return Some(FindingPlacement::Inside),
+            HunkPlacement::Outside(translated_line) => translation = Some(translated_line.get()),
         }
     }
     let translated_line = translation?;
-    let new_len = blob_lines(run_git, head, path)?;
+    let new_len = blob_lines(objects, head, path)?;
     if translated_line > new_len {
         return None;
     }
     located_line(translated_line)
+        .map(|translated_line| FindingPlacement::Outside { translated_line })
 }
 
-fn blob_lines(
-    run_git: &impl Fn(&[&str]) -> Option<Output>,
-    commit: &str,
-    path: &str,
-) -> Option<u64> {
-    let spec = format!("{commit}:{path}");
-    let id = git_commit_output(run_git, &["rev-parse", "--verify", "--quiet", &spec])?;
-    let blob = objects::verified(run_git, "blob", &id)?;
+fn blob_lines(objects: &mut ObjectReader<'_>, commit: &str, path: &str) -> Option<u64> {
+    let blob = objects.commit_blob(commit, path)?;
     let lines = blob.iter().filter(|&&byte| byte == b'\n').count();
     let partial = blob.last().is_some_and(|&last| last != b'\n');
     Some((lines + usize::from(partial)) as u64)
 }
 
-fn hunk_placement(patch: &[u8], line: Option<u64>) -> Option<FindingPlacement> {
+/// Check the exact bytes that will be published. Require each standing
+/// locator to fall inside its path's patch and that patch to occur in the
+/// complete rendering, including its Git file header. A config change
+/// between Git reads can only refuse this delta.
+pub(super) fn covers_standing(
+    repo: &Path,
+    safe_directory: bool,
+    since: &str,
+    head: &str,
+    patch: &str,
+    standing: &[Finding],
+) -> bool {
+    standing.iter().all(|finding| {
+        let path = finding.file().to_string();
+        let Some(file_patch) = path_patch(&mut git_cmd(repo, safe_directory), since, head, &path)
+        else {
+            return false;
+        };
+        matches!(
+            hunk_placement(file_patch.as_bytes(), finding.line()),
+            Some(HunkPlacement::Inside)
+        ) && patch.contains(&file_patch)
+    })
+}
+
+fn path_patch(cmd: &mut Command, since: &str, head: &str, path: &str) -> Option<String> {
+    let bytes = read_bounded_patch(cmd.args(diff_patch_args(since, head)).arg(path)).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let start = text.find("\ndiff --git ")?;
+    Some(text[start..].to_owned())
+}
+
+enum HunkPlacement {
+    Inside,
+    Outside(NonZeroU64),
+}
+
+fn hunk_placement(patch: &[u8], line: Option<u64>) -> Option<HunkPlacement> {
     let mut translated = line;
     for row in patch.split(|&byte| byte == b'\n') {
         if row.starts_with(b"deleted file mode ") {
-            return Some(FindingPlacement::Inside);
+            return Some(HunkPlacement::Inside);
         }
         let Some(header) = row.strip_prefix(b"@@ ") else {
             continue;
@@ -100,17 +137,19 @@ fn hunk_placement(patch: &[u8], line: Option<u64>) -> Option<FindingPlacement> {
         let old = parse_range(ranges.next()?.strip_prefix('-')?)?;
         let new = parse_range(ranges.next()?.strip_prefix('+')?)?;
         if old.contains(&line) {
-            return Some(FindingPlacement::Inside);
+            return Some(HunkPlacement::Inside);
         }
         if old.end <= line {
             translated = new.end.checked_add(line - old.end);
         }
     }
-    translated.and_then(located_line)
+    translated
+        .and_then(located_line)
+        .map(HunkPlacement::Outside)
 }
 
-fn located_line(line: u64) -> Option<FindingPlacement> {
-    NonZeroU64::new(line).map(|translated_line| FindingPlacement::Outside { translated_line })
+fn located_line(line: u64) -> Option<NonZeroU64> {
+    NonZeroU64::new(line)
 }
 
 fn parse_range(text: &str) -> Option<std::ops::Range<u64>> {

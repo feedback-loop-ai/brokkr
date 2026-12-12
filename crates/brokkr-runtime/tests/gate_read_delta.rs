@@ -1777,3 +1777,44 @@ fn non_adopting_gate_keeps_the_legacy_request_and_verdict_bytes() {
     assert_eq!(brokkr_core::canonical::to_bytes(&verdict),
         br#"{"checked_head":"<head>","covered":{"dirty":true,"head_digest":"<digest>","kind":"head"},"inputs":{},"notes":"whole","result":"clean"}"#);
 }
+
+#[test]
+fn opted_sequence_refuses_understated_findings_before_the_next_gate() {
+    let case = GateReadWorkspace::new();
+    let log = case.log_dir.join("understated.jsonl");
+    let step = case.bundle_dir.join("step.py");
+    write_review_driver(
+        &step,
+        &log,
+        r#"
+record_visit({"seat": inp.get("seat")})
+if visit_num == 1:
+    send_result({"result": "fail", "inputs": {"max_residual_severity": "low"},
+                 "findings": [about_app("high")]})
+else:
+    send_result({"result": "pass", "inputs": {"max_residual_severity": "none"}})
+"#,
+    );
+    let imp = case.bundle_dir.join("imp.py");
+    write_implement_driver(&imp, &case.log_dir.join("count"), "pass", r#""ok""#);
+    write_seq_snapshot_bundle(case.dir.path(), &case.bundle_dir, &step, &imp);
+    let descriptor = case.bundle_dir.join("bundle.json");
+    let mut bundle: Value = serde_json::from_slice(&std::fs::read(&descriptor).unwrap()).unwrap();
+    bundle["seats"]["verify"]["inputs"] = json!(["max_residual_severity"]);
+    std::fs::write(descriptor, bundle.to_string()).unwrap();
+
+    let engine = case.drive(case.compile_bundle(), "understated.db", "understated step");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(
+        fold(&events).unwrap().run.status(),
+        Status::AwaitingOperator
+    );
+    assert_eq!(read_visits(&log, true).len(), 1);
+    let failure = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .unwrap_or_else(|| panic!("missing refusal in {events:?}"));
+    assert!(failure.payload["reason"].as_str().unwrap().contains(
+        "declared max_residual_severity 'low' is below blocking finding severity 'high' (decision 0109 ruling 5)"
+    ), "{:?}", failure.payload);
+}

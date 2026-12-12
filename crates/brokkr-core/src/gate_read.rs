@@ -198,6 +198,11 @@ pub enum GitDiffObservation {
         current_head: String,
         worktree_dirty: bool,
     },
+    /// Verifying ancestry exceeded the cumulative object byte limit.
+    ObjectBudgetExceeded {
+        current_head: String,
+        worktree_dirty: bool,
+    },
     /// Current HEAD was read, and the worktree has uncommitted tracked state,
     /// an untracked path no tracked ignore rule hides, or `assume-unchanged`
     /// or `skip-worktree` state
@@ -218,6 +223,7 @@ impl GitDiffObservation {
             Self::Unreadable => None,
             Self::HeadOnly { current_head, .. } => current_head.as_deref(),
             Self::AncestorLost { current_head, .. }
+            | Self::ObjectBudgetExceeded { current_head, .. }
             | Self::WorktreeDirty { current_head }
             | Self::Delta { current_head, .. } => Some(current_head.as_str()),
         }
@@ -226,9 +232,9 @@ impl GitDiffObservation {
     fn worktree_dirty(&self) -> bool {
         match self {
             Self::Unreadable | Self::WorktreeDirty { .. } => true,
-            Self::HeadOnly { worktree_dirty, .. } | Self::AncestorLost { worktree_dirty, .. } => {
-                *worktree_dirty
-            }
+            Self::HeadOnly { worktree_dirty, .. }
+            | Self::AncestorLost { worktree_dirty, .. }
+            | Self::ObjectBudgetExceeded { worktree_dirty, .. } => *worktree_dirty,
             Self::Delta { .. } => false,
         }
     }
@@ -328,19 +334,22 @@ impl GateReadPlan {
     /// Reconstruct a [`GateReadPlan`] purely from its journaled
     /// [`GateReadRecord`] and the prior settled verdict before that effect
     /// (for deterministic seat-input rebuild on execution/recovery).
-    pub fn from_record(record: &GateReadRecord, prior: Option<&PriorGateVerdict>) -> Self {
+    pub fn from_record(
+        record: &GateReadRecord,
+        prior: Option<&PriorGateVerdict>,
+    ) -> Result<Self, GateReadRecordError> {
         match record {
             GateReadRecord::Full {
                 trigger,
                 since_head,
                 current_head,
                 worktree_dirty,
-            } => Self::Full {
+            } => Ok(Self::Full {
                 trigger: *trigger,
                 since_head: since_head.clone(),
                 current_head: current_head.clone(),
                 worktree_dirty: *worktree_dirty,
-            },
+            }),
             GateReadRecord::Delta {
                 since_head,
                 current_head,
@@ -348,32 +357,41 @@ impl GateReadPlan {
                 changed_files_total,
                 standing_findings,
                 carried_findings,
-            } => Self::Delta {
-                since_head: since_head.clone(),
-                current_head: current_head.clone(),
-                changed_files: changed_files.clone(),
-                changed_files_total: *changed_files_total,
-                standing_findings: hydrate_standing_findings(standing_findings, prior),
-                carried_findings: carry::hydrate(carried_findings, prior),
-            },
+            } => {
+                let mut by_key = prior
+                    .into_iter()
+                    .flat_map(|verdict| &verdict.findings)
+                    .map(|finding| (finding.key(), finding))
+                    .collect();
+                let standing_findings = hydrate_standing_findings(standing_findings, &mut by_key)?;
+                let carried_findings = carry::hydrate(carried_findings, &mut by_key)?;
+                if !by_key.is_empty() {
+                    return Err(GateReadRecordError::InvalidFindingPartition);
+                }
+                Ok(Self::Delta {
+                    since_head: since_head.clone(),
+                    current_head: current_head.clone(),
+                    changed_files: changed_files.clone(),
+                    changed_files_total: *changed_files_total,
+                    standing_findings,
+                    carried_findings,
+                })
+            }
         }
     }
 }
 
 fn hydrate_standing_findings(
     refs: &[FindingKey],
-    prior: Option<&PriorGateVerdict>,
-) -> Vec<Finding> {
-    let Some(prior) = prior else {
-        return Vec::new();
-    };
-    let by_key: BTreeMap<FindingKey, &Finding> = prior
-        .findings
-        .iter()
-        .map(|finding| (finding.key(), finding))
-        .collect();
+    prior: &mut BTreeMap<FindingKey, &Finding>,
+) -> Result<Vec<Finding>, GateReadRecordError> {
     refs.iter()
-        .filter_map(|key| by_key.get(key).copied().cloned())
+        .map(|key| {
+            prior
+                .remove(key)
+                .cloned()
+                .ok_or(GateReadRecordError::InvalidFindingPartition)
+        })
         .collect()
 }
 
@@ -429,6 +447,15 @@ pub fn plan_gate_read(
             worktree_dirty,
         } => GateReadPlan::Full {
             trigger: WholeReadTrigger::AncestorLost,
+            since_head: Some(since_head.to_string()),
+            current_head: Some(current_head),
+            worktree_dirty,
+        },
+        GitDiffObservation::ObjectBudgetExceeded {
+            current_head,
+            worktree_dirty,
+        } => GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaBytesGt,
             since_head: Some(since_head.to_string()),
             current_head: Some(current_head),
             worktree_dirty,

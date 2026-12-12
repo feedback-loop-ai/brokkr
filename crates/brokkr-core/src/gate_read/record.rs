@@ -86,6 +86,8 @@ pub enum GateReadRecordError {
          changed_files_total >= changed_files.len(), and no trigger"
     )]
     InvalidDelta,
+    #[error("gate_read delta finding references do not partition the prior findings into standing findings and nonblocking carries")]
+    InvalidFindingPartition,
     #[error("gate_read commit id '{field}' must be 40 or 64 lowercase hex characters")]
     InvalidCommitId { field: &'static str },
 }

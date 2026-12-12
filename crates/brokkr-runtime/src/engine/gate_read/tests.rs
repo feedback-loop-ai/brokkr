@@ -32,6 +32,15 @@ fn plan_for_request(
     super::plan_for_request(repo, safe_directory, events, (phase, None), policy)
 }
 
+fn observe_git_diff(
+    repo: &Path,
+    prior_head: Option<&str>,
+    safe_directory: bool,
+) -> GitDiffObservation {
+    let mut objects = objects::ObjectReader::new(repo, safe_directory);
+    super::observe_git_diff(repo, prior_head, safe_directory, &mut objects)
+}
+
 fn init_repo_on_main() -> (tempfile::TempDir, PathBuf, String) {
     let dir = canonical_tempdir();
     let repo = dir.path().join("repo");
@@ -704,7 +713,7 @@ fn observe_stubbed_git(
             |_| WorktreeState::Clean,
         ),
         run_git,
-        |_, _| true,
+        |_, _| Ancestry::Proven,
         |args| git_stdout(&run_git, args),
     )
 }
@@ -1572,5 +1581,223 @@ fn gate_read_abort_propagates_a_journal_refusal() {
             )) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
         ),
         "{error:?}"
+    );
+}
+
+#[test]
+fn patch_regeneration_refuses_a_standing_line_dropped_by_git_config() {
+    let (dir, repo, _) = init_repo_on_main();
+    let lines = (1..=30)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let since = commit_file(&repo, "base.txt", &lines, "long base");
+    let edit = lines
+        .replace("line 4\n", "first edit\n")
+        .replace("line 24\n", "second edit\n");
+    let head = commit_file(&repo, "base.txt", &edit, "two hunks");
+    let mut events = env_with_prior_verdict("review", &since);
+    events[1].payload["result"]["findings"][0]["line"] = json!(14);
+    events[1].payload["result"]["findings"][0]["severity"] = json!("high");
+
+    git(&repo, &["config", "diff.interHunkContext", "15"]);
+    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
+    let GateReadPlan::Delta {
+        standing_findings, ..
+    } = &plan
+    else {
+        panic!("joined hunks must cover the standing finding: {plan:?}");
+    };
+    assert_eq!(
+        standing_findings
+            .iter()
+            .map(Finding::line)
+            .collect::<Vec<_>>(),
+        [Some(14)]
+    );
+    let initial = dir.path().join("initial.patch");
+    write_patch_summary(&repo, false, &plan, &initial).unwrap();
+    let original = std::fs::read_to_string(initial).unwrap();
+    assert!(original.lines().any(|line| line == " line 14"));
+    assert!(!carry::covers_standing(
+        &repo,
+        false,
+        &since,
+        &head,
+        "",
+        standing_findings
+    ));
+    assert!(!carry::covers_standing(
+        &repo,
+        false,
+        &since,
+        &since,
+        &original,
+        standing_findings
+    ));
+
+    git(&repo, &["config", "diff.interHunkContext", "0"]);
+    let regenerated = dir.path().join("regenerated.patch");
+    let refusal = write_patch_summary(&repo, false, &plan, &regenerated).unwrap_err();
+    assert!(matches!(
+        refusal,
+        GateReadPatchError::IncompleteDelta {
+            since_head,
+            current_head,
+            reason: "generated diff no longer covers a standing finding",
+        } if since_head == since && current_head == head
+    ));
+    assert!(!regenerated.exists());
+}
+
+#[test]
+fn an_untouched_high_finding_blocks_below_a_critical_return_threshold() {
+    let (_dir, repo, _) = init_repo_on_main();
+    let since = commit_file(&repo, "other.txt", "critical problem\n", "base for fix");
+    let head = commit_file(&repo, "other.txt", "fixed\n", "fix critical problem");
+    let mut events = env_with_prior_verdict("review", &since);
+    let findings = events[1].payload["result"]["findings"]
+        .as_array_mut()
+        .unwrap();
+    findings[0]["severity"] = json!("high");
+    findings.push(json!({
+        "id": "critical", "site": "d".repeat(64), "file": "other.txt", "line": 1,
+        "summary": "critical problem", "severity": "critical", "security": false,
+    }));
+    assert_eq!(
+        super::plan_for_request(
+            &repo,
+            false,
+            &events,
+            ("review", Some(Severity::Critical)),
+            &delta_policy()
+        ),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::OutsideThreshold,
+            since_head: Some(since),
+            current_head: Some(head),
+            worktree_dirty: false,
+        },
+    );
+}
+
+#[test]
+fn recovery_refuses_unknown_or_omitted_carried_findings() {
+    let head = "a".repeat(40);
+    let mut events = env_with_prior_verdict("review", &head);
+    let key = json!({"site": "d".repeat(64), "id": "base"});
+    events.push(gate_event(
+        4,
+        EventType::EffectRequested,
+        json!({
+            "effect_id": "e1", "phase": "review",
+            "gate_read": {
+                "mode": "delta", "since_head": head, "current_head": head,
+                "changed_files": [], "changed_files_total": 0, "standing_findings": [],
+                "carried_findings": [{"key": key, "line": 1}]
+            }
+        }),
+    ));
+    let restored = plan_for_existing_effect(&events, "review", "e1")
+        .unwrap()
+        .unwrap()
+        .plan;
+    assert!(
+        matches!(restored, GateReadPlan::Delta { carried_findings, .. }
+        if carried_findings.len() == 1 && carried_findings[0].key() == serde_json::from_value(key.clone()).unwrap())
+    );
+    for carries in [
+        json!([{"key": {"site": "d".repeat(64), "id": "absent"}, "line": 1}]),
+        json!([]),
+    ] {
+        events[3].payload["gate_read"]["carried_findings"] = carries;
+        let refusal = plan_for_existing_effect(&events, "review", "e1").unwrap_err();
+        assert_eq!(refusal, GateReadRecordError::InvalidFindingPartition);
+        assert_eq!(refusal.to_string(),
+            "gate_read delta finding references do not partition the prior findings into standing findings and nonblocking carries");
+    }
+    events[1].payload["result"]["findings"][0]["severity"] = json!("high");
+    events[3].payload["gate_read"]["carried_findings"] = json!([{"key": key, "line": 1}]);
+    assert_eq!(
+        plan_for_existing_effect(&events, "review", "e1").unwrap_err(),
+        GateReadRecordError::InvalidFindingPartition
+    );
+}
+
+#[test]
+fn verified_ancestry_refuses_a_mismatched_intermediate_commit() {
+    let (_dir, repo, since) = init_repo_on_main();
+    let middle = commit_file(&repo, "middle.txt", "middle\n", "middle");
+    let head = commit_file(&repo, "head.txt", "head\n", "head");
+    let events = env_with_prior_verdict("review", &since);
+    let plan = || plan_for_request(&repo, false, &events, "review", &delta_policy());
+    assert_eq!(plan().mode(), GateReadMode::Delta);
+
+    let forged = git(
+        &repo,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            &since,
+            "-m",
+            "forged middle",
+        ],
+    );
+    let loose = |id: &str| repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    std::fs::remove_file(loose(&middle)).unwrap();
+    std::fs::copy(loose(&forged), loose(&middle)).unwrap();
+    assert_eq!(
+        git(&repo, &["cat-file", "commit", &middle]),
+        git(&repo, &["cat-file", "commit", &forged])
+    );
+    assert_eq!(
+        plan(),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::AncestorLost,
+            since_head: Some(since),
+            current_head: Some(head),
+            worktree_dirty: false,
+        }
+    );
+}
+
+#[test]
+fn oversized_commit_message_requires_a_whole_read() {
+    let (dir, repo, since) = init_repo_on_main();
+    let message = dir.path().join("message");
+    std::fs::write(&message, "x".repeat(17 * 1024 * 1024)).unwrap();
+    git(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-F",
+            message.to_str().unwrap(),
+        ],
+    );
+    assert_object_budget_full(&repo, &since);
+}
+
+#[test]
+fn old_and_new_finding_blobs_share_one_object_budget() {
+    let (_dir, repo, _) = init_repo_on_main();
+    let text = "stable line\n".repeat(900_000);
+    let since = commit_file(&repo, "base.txt", &format!("old\n{text}"), "large base");
+    commit_file(&repo, "base.txt", &format!("new\n{text}"), "small patch");
+    assert_object_budget_full(&repo, &since);
+}
+
+fn assert_object_budget_full(repo: &Path, since: &str) {
+    let mut events = env_with_prior_verdict("review", since);
+    events[1].payload["result"]["findings"][0]["line"] = json!(100);
+    assert_eq!(
+        plan_for_request(repo, false, &events, "review", &delta_policy()),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaBytesGt,
+            since_head: Some(since.into()),
+            current_head: Some(git(repo, &["rev-parse", "HEAD"])),
+            worktree_dirty: false,
+        }
     );
 }

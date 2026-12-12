@@ -2,21 +2,61 @@
 //! repository metadata describes a different graph.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::process::Output;
+use std::path::Path;
+use std::process::Command;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_read::is_commit_id;
 
-use super::git_stdout;
+use super::{git_cmd, git_commit_output, read_bounded_output};
 
 const MAX_COMMITS: usize = 1_000;
+const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) fn verified(
-    run_git: &impl Fn(&[&str]) -> Option<Output>,
-    kind: &str,
-    id: &str,
-) -> Option<Vec<u8>> {
-    let bytes = git_stdout(run_git, &["cat-file", kind, id])?;
+pub(super) struct ObjectReader<'a> {
+    repo: &'a Path,
+    safe_directory: bool,
+    remaining: Option<usize>,
+}
+
+impl<'a> ObjectReader<'a> {
+    pub(super) fn new(repo: &'a Path, safe_directory: bool) -> Self {
+        Self {
+            repo,
+            safe_directory,
+            remaining: Some(MAX_OBJECT_BYTES),
+        }
+    }
+
+    pub(super) fn command(&self) -> Command {
+        git_cmd(self.repo, self.safe_directory)
+    }
+
+    pub(super) fn exceeded(&self) -> bool {
+        self.remaining.is_none()
+    }
+
+    pub(super) fn commit_blob(&mut self, commit: &str, path: &str) -> Option<Vec<u8>> {
+        self.remaining?;
+        let spec = format!("{commit}:{path}");
+        let id = git_commit_output(
+            &|args| self.command().args(args).output().ok(),
+            &["rev-parse", "--verify", "--quiet", &spec],
+        )?;
+        self.read("blob", &id)
+    }
+
+    pub(super) fn read(&mut self, kind: &str, id: &str) -> Option<Vec<u8>> {
+        let remaining = self.remaining?;
+        let bytes =
+            read_bounded_output(self.command().args(["cat-file", kind, id]), remaining).ok()?;
+        self.remaining = remaining.checked_sub(bytes.len());
+        self.remaining?;
+        verified(bytes, kind, id)
+    }
+}
+
+fn verified(bytes: Vec<u8>, kind: &str, id: &str) -> Option<Vec<u8>> {
     has_identity(kind, id, &bytes).then_some(bytes)
 }
 
@@ -78,7 +118,6 @@ fn object_id(bytes: &[u8], width: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::gate_read::tests::ok_out;
 
     #[test]
     fn both_object_formats_verify_type_and_payload() {
@@ -87,10 +126,9 @@ mod tests {
             "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
         ];
         for id in empty {
-            assert_eq!(verified(&|_| ok_out(b""), "blob", id), Some(Vec::new()));
-            assert_eq!(verified(&|_| ok_out(b"x"), "blob", id), None);
-            assert_eq!(verified(&|_| ok_out(b""), "commit", id), None);
-            assert_eq!(verified(&|_| None, "blob", id), None);
+            assert_eq!(verified(Vec::new(), "blob", id), Some(Vec::new()));
+            assert_eq!(verified(b"x".to_vec(), "blob", id), None);
+            assert_eq!(verified(Vec::new(), "commit", id), None);
         }
     }
 

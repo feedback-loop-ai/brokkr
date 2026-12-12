@@ -529,7 +529,7 @@ fn gate_read_record_round_trip_and_refusals() {
     );
     assert_eq!(
         GateReadPlan::from_record(&full_rec, Some(&prior)),
-        full_plan
+        Ok(full_plan)
     );
 
     let delta_plan = GateReadPlan::Delta {
@@ -550,14 +550,12 @@ fn gate_read_record_round_trip_and_refusals() {
     );
     assert_eq!(
         GateReadPlan::from_record(&delta_rec, Some(&prior)),
-        delta_plan
+        Ok(delta_plan)
     );
-    match GateReadPlan::from_record(&delta_rec, None) {
-        GateReadPlan::Delta {
-            standing_findings, ..
-        } => assert!(standing_findings.is_empty()),
-        other => panic!("expected Delta, got {other:?}"),
-    }
+    assert_eq!(
+        GateReadPlan::from_record(&delta_rec, None),
+        Err(GateReadRecordError::InvalidFindingPartition)
+    );
 
     let bad_cases = [
         json!({"gate_read": null}),
@@ -1094,14 +1092,36 @@ fn return_threshold_and_unplaceable_blockers_force_whole_reads() {
             .trigger(),
         Some(WholeReadTrigger::UnplaceableFinding)
     );
-    let carried = plan.place_findings(Some(Severity::Critical), outside);
-    let record = carried.to_record();
-    let wire = json!({"gate_read": record});
-    assert_eq!(wire["gate_read"]["standing_findings"], json!([]));
-    assert_eq!(wire["gate_read"]["carried_findings"][0]["line"], 50);
     assert_eq!(
-        GateReadPlan::from_record(&GateReadRecord::read(&wire).unwrap().unwrap(), Some(&prior)),
-        carried
+        plan.place_findings(Some(Severity::Critical), outside)
+            .to_record()
+            .trigger(),
+        Some(WholeReadTrigger::OutsideThreshold)
+    );
+    let low = PriorGateVerdict {
+        findings: vec![sample_finding("low", "src/lib.rs", "low", false)],
+        ..prior
+    };
+    let plan = plan_gate_read(
+        &delta_policy(None, &[]),
+        Some(&low),
+        GitDiffObservation::Delta {
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/other.rs".into()],
+            patch: PatchObservation::Complete,
+        },
+    );
+    assert_eq!(
+        plan.clone()
+            .place_findings(Some(Severity::Low), outside)
+            .to_record()
+            .trigger(),
+        Some(WholeReadTrigger::OutsideThreshold)
+    );
+    let carried = plan.place_findings(Some(Severity::Critical), outside);
+    assert_eq!(
+        GateReadPlan::from_record(&carried.to_record(), Some(&low)),
+        Ok(carried)
     );
 }
 
