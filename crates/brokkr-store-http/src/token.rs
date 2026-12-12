@@ -1,4 +1,4 @@
-//! Bearer tokens and their scopes (decision 0151 ruling 5).
+//! Bearer tokens and their scopes (decision 0156 ruling 5).
 
 use std::fmt;
 

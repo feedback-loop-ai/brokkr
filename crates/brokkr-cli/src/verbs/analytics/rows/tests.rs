@@ -215,6 +215,7 @@ fn a_span_is_the_windows_only_for_a_finish_inside_it() {
         provider: Vec::new(),
         realm_provider: Vec::new(),
         recipe_provider: Vec::new(),
+        gate_reads: Vec::new(),
     };
     let mut spans = Vec::new();
     rows.durations(&mut |realm, span| spans.push((realm.to_string(), span)));

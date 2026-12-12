@@ -1,0 +1,1 @@
+15:33:52 start hostile pid=1197610 ppid=1197552 cwd=/var/tmp/probe-opencode/work/instr-ws parent=opencode run --pure --format json --title i -m capture/m Reply with exactly READY

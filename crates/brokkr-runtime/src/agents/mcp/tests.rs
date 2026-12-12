@@ -709,7 +709,12 @@ fn citation_ok(provider: &str, shape: Option<(&McpShape, AxisKind)>, text: &str)
             contains_token(text, CLAUDE_RESUME_DOC)
                 && required.iter().all(|need| contains_token(text, need))
         }
-        None => (text.contains("U0 ") || text.contains("U0b")) && !text.contains(CLAUDE_RESUME_DOC),
+        None => {
+            (text.contains("U0 ")
+                || text.contains("U0b")
+                || (provider == "codex" && text.contains("codex-resume-0-166.md")))
+                && !text.contains(CLAUDE_RESUME_DOC)
+        }
     }
 }
 
@@ -803,7 +808,8 @@ fn the_shipped_declarations_pin_only_recorded_observations() {
                     row(Replacement, Boxed, "0.164.0", [m, m, m, m]),
                     row(Replacement, Harness, "0.164.0", [m, m, m, m]),
                     row(Replacement, NoHands, "0.164.0", [m, m, m, m]),
-                    row(resume("work-site"), NoHands, "0.164.0", [m, d, d, d]),
+                    row(resume("boxed-workspace"), Boxed, "0.166.0", [m, m, m, m]),
+                    row(resume("work-site"), NoHands, "0.166.0", [m, m, m, m]),
                 ]
             ),
             (
@@ -941,10 +947,9 @@ fn u0b_scopes_and_limitations_ride_in_the_verdicts_they_qualify() {
     let etc = "so U9c2 refuses such a host";
     let x29b = "without a model (ruling 5(a))";
     let pending = "the model-driven X29b is pending";
-    let read_only =
-        "U0b measured this axis on no workspace-write rejoin, the class this work shape is served";
-    let x19w = "pass 6's X19w (workspace-write; X13c the control)";
+    let doc = "docs/evidence/adapters/codex-resume-0-166.md";
     let rejoin = || shape(resume("work-site"), NoHands);
+    let boxed_rejoin = || shape(resume("boxed-workspace"), Boxed);
     let required = [
         (text(&codex, shape(Cold, Boxed), ambient), vec![etc]),
         (
@@ -966,27 +971,29 @@ fn u0b_scopes_and_limitations_ride_in_the_verdicts_they_qualify() {
                 "cross-run limits stand",
             ],
         ),
-        (
-            text(&codex, rejoin(), ambient),
-            vec![cloud, "X20, a rejoin with hands, was not measured", x19w],
-        ),
-        (
-            text(&codex, rejoin(), write),
-            vec![read_only, "X25 saw the read-only class re-imposed"],
-        ),
-        (
-            text(&codex, rejoin(), store),
-            vec![
-                read_only,
-                "X25 the re-imposed brokkr profile denied the store",
-            ],
-        ),
+        (text(&codex, rejoin(), ambient), vec![doc, cloud]),
+        (text(&codex, rejoin(), write), vec![doc, "workspace-write"]),
+        (text(&codex, rejoin(), store), vec![doc, "EBUSY"]),
         (
             text(&codex, rejoin(), process),
+            vec![doc, "4 /proc entries"],
+        ),
+        (text(&codex, boxed_rejoin(), ambient), vec![doc, cloud]),
+        (
+            text(&codex, boxed_rejoin(), write),
             vec![
-                read_only,
-                "X25 codex's native shell found no process canary",
+                doc,
+                "native_inside_file: absent",
+                "outside_host_visible: no",
             ],
+        ),
+        (
+            text(&codex, boxed_rejoin(), store),
+            vec![doc, "Permission denied"],
+        ),
+        (
+            text(&codex, boxed_rejoin(), process),
+            vec![doc, "box_pid1: bwrap"],
         ),
         (
             text(&codex, shape(Cold, Harness), store),
@@ -1243,7 +1250,7 @@ fn replacement_quotes_d06_pass_8_and_d07(isolation: McpIsolation) {
 /// Whether a measured line opens by citing its cells: U0's, U0b's or
 /// #896's.
 fn cited(line: &str) -> bool {
-    ["U0 ", "U0b ", "#896 "]
+    ["U0 ", "U0b ", "#896 ", "2026-12-08 "]
         .iter()
         .any(|cell| line.starts_with(cell))
 }
@@ -1277,6 +1284,8 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
     let replacement = shape(McpInvocation::Replacement, McpHands::NoHands);
     let boxed = shape(McpInvocation::Cold, McpHands::Boxed);
     let boxed_replacement = shape(McpInvocation::Replacement, McpHands::Boxed);
+    let resume_boxed = shape(resume("headless-boxed"), McpHands::Boxed);
+    let resume_work = shape(resume("headless-work"), McpHands::NoHands);
     assert_eq!(
         declaration(&dsh.mcp),
         (
@@ -1286,6 +1295,8 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
                 (cold.clone(), "0.1.5-rc.1".into(), [m, d, u, m]),
                 (boxed_replacement.clone(), "0.2.1-rc.2".into(), [m, d, d, d]),
                 (replacement.clone(), "0.2.1-rc.2".into(), [m, d, d, d]),
+                (resume_boxed.clone(), "0.2.2-rc.5".into(), [m, m, m, m]),
+                (resume_work.clone(), "0.2.2-rc.5".into(), [m, m, u, m]),
             ]
         )
     );
@@ -1314,18 +1325,28 @@ fn dsh_declares_only_its_own_cold_and_replacement_shapes_and_inherits_nothing() 
     let absent = [
         macos(&boxed),
         macos(&boxed_replacement),
+        macos(&resume_boxed),
+        macos(&resume_work),
         shape(McpInvocation::Cold, McpHands::Harness),
-        shape(resume("headless-work"), McpHands::NoHands),
         macos(&cold),
         macos(&replacement),
     ]
     .map(|shape| dsh.mcp.isolation(&shape));
     let none = every(&McpAxis::Unmeasured(McpUnmeasured::Absent));
-    assert_eq!(absent, [(); 6].map(|()| none.clone()));
-    let headless = dsh.resume.shape("headless-work").unwrap();
+    assert_eq!(absent, [(); 7].map(|()| none.clone()));
+    let headless_work = dsh.resume.shape("headless-work").unwrap();
+    let headless_boxed = dsh.resume.shape("headless-boxed").unwrap();
     assert_eq!(
-        (dsh.hands.as_deref(), headless.status),
-        (Some(&[][..]), crate::agents::ResumeStatus::Unmeasured)
+        (
+            dsh.hands.as_deref(),
+            headless_work.status,
+            headless_boxed.status
+        ),
+        (
+            Some(&[][..]),
+            crate::agents::ResumeStatus::Supported,
+            crate::agents::ResumeStatus::Supported,
+        )
     );
 
     // Claude's cell, a hands mode dsh lacks, the boxed shape without the

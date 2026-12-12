@@ -1,7 +1,7 @@
 //! The server's HTTP/1.1, as thin as the contract needs: one POST per
 //! connection, its head bounded, its body exactly `Content-Length` bytes
 //! up to the configured bound, and every answer closing the connection
-//! (decision 0151 ruling 5).
+//! (decision 0156 ruling 5).
 
 use std::io::{self, Read, Write};
 

@@ -1,5 +1,5 @@
 //! [`HttpStore`]: the storage ports over the `/v1` contract (decision
-//! 0151 rulings 2 to 4).
+//! 0156 rulings 2 to 4).
 //!
 //! Each port method is one POST of a closed JSON body, answered with its
 //! JSON result (200), a typed store refusal (409), or a refusal of the
@@ -42,7 +42,7 @@ const ANSWER_WAIT: Duration = Duration::from_secs(300);
 
 /// The storage ports of a store served over HTTP: [`EventLog`],
 /// [`ProjectionStore`] and [`CoordinationStore`] each a POST to the
-/// store's `/v1` contract (decision 0151).
+/// store's `/v1` contract (decision 0156).
 ///
 /// Clones share one connection pool and one table of route fences, so a
 /// [`Journal`] built over clones of one store keeps a fenced append inside

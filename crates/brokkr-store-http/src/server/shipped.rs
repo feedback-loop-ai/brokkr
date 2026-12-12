@@ -1,6 +1,6 @@
 //! The log a projection is rebuilt from over HTTP: the client's verified
 //! runs, shipped whole, read here as an [`EventLog`] that refuses every
-//! write (decision 0151 ruling 2).
+//! write (decision 0156 ruling 2).
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;

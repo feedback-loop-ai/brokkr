@@ -19,6 +19,7 @@ use crate::doctor::version::{invocation_version, tool_probed, VersionAnswer};
 use crate::doctor::{dsh_provider_line_with, no_composite};
 
 const CLAUDE_MEASURED_VERSIONS: &str = "2.1.287, 2.1.308, 2.1.316, 2.1.336";
+const CODEX_MEASURED_VERSIONS: &str = "0.164.0, 0.166.0";
 
 /// Fake version probe for tests about other doctor behaviour: answers a
 /// version each shipped adapter actually measured so incompatible-major rows
@@ -203,7 +204,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
             raw: b"codex-cli\t9.0.0\n",
             shown: "codex-cli9.0.0",
             serves_text: codex_serves,
-            measured: "0.164.0",
+            measured: CODEX_MEASURED_VERSIONS,
         },
         // F1 case 2: blank first line with another major on the second (`\n9.0.0\n`)
         MissingCase {
@@ -311,7 +312,7 @@ fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
             b"9.0.0\t(dsh)\n",
             "MISSING  dsh: 9.0.0(dsh) · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
              (no declared wrapper_digest) · observed 9.0.0 differs from measured \
-             0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)",
+             {MEASURED} (different major version is not compatible)",
             false,
         ),
         (
@@ -319,7 +320,7 @@ fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
             b"\n9.0.0\n",
             "MISSING  dsh: 9.0.0 · {SERVES} · composite unreadable: the DSH layout is unreadable: no dsh home \
              (no declared wrapper_digest) · observed 9.0.0 differs from measured \
-             0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)",
+             {MEASURED} (different major version is not compatible)",
             false,
         ),
         (
@@ -344,31 +345,33 @@ fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
         assert_eq!(healthy, expected_healthy, "{name}");
         assert_eq!(
             row,
-            expected_template.replace("{SERVES}", &dsh_serves),
+            expected_template
+                .replace("{SERVES}", &dsh_serves)
+                .replace("{MEASURED}", &DSH_MEASURED.join(", ")),
             "{name}"
         );
     }
 }
 
 #[test]
-fn all_measured_versions_equal_keeps_row_unchanged_even_with_leading_banner() {
+fn the_shipped_codex_resume_version_keeps_the_row_unchanged_with_a_leading_banner() {
     let codex = shipped_adapter("codex");
     let (row, healthy, presence) = run_provider(
         &codex,
-        |_| Probed::Answered("codex-cli 0.164.0".into()).into(),
+        |_| Probed::Answered("codex-cli 0.166.0".into()).into(),
         no_composite,
     );
     assert!(healthy);
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "ok       codex: codex-cli 0.164.0 · serves astra (gpt-6.2-astra), \
+        "ok       codex: codex-cli 0.166.0 · serves astra (gpt-6.2-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
     );
 }
 
 #[test]
-fn compatible_against_one_measured_version_warns_and_names_both() {
+fn an_unmeasured_codex_version_warns_and_names_both_measured_versions() {
     let codex = shipped_adapter("codex");
     let (row, healthy, presence) = run_provider(
         &codex,
@@ -379,9 +382,11 @@ fn compatible_against_one_measured_version_warns_and_names_both() {
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
+        format!(
+            "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
- observed 0.159.0 differs from measured 0.164.0 (same major, compatible)"
+ observed 0.159.0 differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)"
+        )
     );
 }
 
@@ -650,6 +655,8 @@ fn dsh_observed(
     }
 }
 
+const DSH_MEASURED: [&str; 3] = ["0.1.5-rc.1", "0.2.1-rc.2", "0.2.2-rc.5"];
+
 const DSH_OK_SUFFIX: &str = "composite deadbeef plugin feedface (no declared wrapper_digest)";
 const DSH_WARN_SUFFIX: &str =
     "composite deadbeef plugin feedface (differs from the declared wrapper_digest feedface)";
@@ -666,20 +673,21 @@ fn dsh_composite_warn(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
 fn dsh_row_follows_all_four_version_answers() {
     let dsh = shipped_adapter("dsh");
     let dsh_serves = serves(&dsh);
+    let measured = DSH_MEASURED.join(", ");
 
-    // 1. Same (shipped dsh.json has 0.1.5-rc.1 and 0.2.1-rc.2; F3 accepts match 0.2.1-rc.2)
+    // 1. Same (the current DSH release is measured by the shipped record).
     let (row, healthy, _) = run_provider(
         &dsh,
-        |_| Probed::Answered("0.2.1-rc.2".into()).into(),
+        |_| Probed::Answered("0.2.2-rc.5".into()).into(),
         dsh_composite_ok,
     );
     assert!(healthy);
     assert_eq!(
         row,
-        format!("ok       dsh: 0.2.1-rc.2 · {dsh_serves} · {DSH_OK_SUFFIX}")
+        format!("ok       dsh: 0.2.2-rc.5 · {dsh_serves} · {DSH_OK_SUFFIX}")
     );
 
-    // 2. Compatible (guide sample 0.1.5-rc.2 differs from both 0.1.5-rc.1 and 0.2.1-rc.2)
+    // 2. Compatible (the guide sample is outside the measured versions).
     let (row, healthy, _) = run_provider(
         &dsh,
         |_| Probed::Answered("0.1.5-rc.2".into()).into(),
@@ -690,7 +698,7 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "warn     dsh: 0.1.5-rc.2 · {dsh_serves} · {DSH_OK_SUFFIX} · \
- observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 0.1.5-rc.2 differs from measured {measured} \
              (same major, compatible)"
         )
     );
@@ -706,7 +714,8 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "warn     dsh: 0.2.1.4 · {dsh_serves} · {DSH_OK_SUFFIX} · \
- observed '0.2.1.4' cannot be compared with measured '0.1.5-rc.1', '0.2.1-rc.2'"
+ observed '0.2.1.4' cannot be compared with measured {}",
+            format_args!("'{}'", DSH_MEASURED.join("', '"))
         )
     );
 
@@ -721,7 +730,7 @@ fn dsh_row_follows_all_four_version_answers() {
         row,
         format!(
             "MISSING  dsh: 1.0.0 · {dsh_serves} · {DSH_OK_SUFFIX} · \
- observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 1.0.0 differs from measured {measured} \
  (different major version is not compatible)"
         )
     );
@@ -731,6 +740,7 @@ fn dsh_row_follows_all_four_version_answers() {
 fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
     let dsh = shipped_adapter("dsh");
     let dsh_serves = serves(&dsh);
+    let measured = DSH_MEASURED.join(", ");
 
     // Same (F3 match on shipped dsh.json) + already warning composite keeps the warning byte for byte
     let (row, healthy, _) = run_provider(
@@ -755,7 +765,7 @@ fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
         row,
         format!(
             "warn     dsh: 0.1.5-rc.2 · {dsh_serves} · {DSH_WARN_SUFFIX} · \
- observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 0.1.5-rc.2 differs from measured {measured} \
              (same major, compatible)"
         )
     );
@@ -771,7 +781,7 @@ fn a_row_that_warned_already_keeps_its_reason_and_gains_the_version_result() {
         row,
         format!(
             "MISSING  dsh: 1.0.0 · {dsh_serves} · {DSH_WARN_SUFFIX} · \
- observed 1.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 \
+ observed 1.0.0 differs from measured {measured} \
  (different major version is not compatible)"
         )
     );
@@ -853,7 +863,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "MISSING  codex: {} · {codex_serves} · observed 9.0.0 differs from measured 0.164.0 (different major version is not compatible)",
+            "MISSING  codex: {} · {codex_serves} · observed 9.0.0 differs from measured {CODEX_MEASURED_VERSIONS} (different major version is not compatible)",
             "a".repeat(4096)
         )
     );
@@ -882,7 +892,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured 0.164.0 (same major, compatible)",
+            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)",
             "a".repeat(4088)
         )
     );
@@ -909,7 +919,8 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "MISSING  dsh: 9.0.0 · {dsh_serves} · composite unreadable: the DSH layout is unreadable: no dsh home (no declared wrapper_digest) · observed 9.0.0 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 (different major version is not compatible)"
+            "MISSING  dsh: 9.0.0 · {dsh_serves} · composite unreadable: the DSH layout is unreadable: no dsh home (no declared wrapper_digest) · observed 9.0.0 differs from measured {} (different major version is not compatible)",
+            DSH_MEASURED.join(", ")
         )
     );
 }

@@ -34,6 +34,7 @@ pub use managed::{
 };
 
 mod config;
+mod dsh;
 mod inline;
 mod launch_refusal;
 mod managed;
@@ -823,6 +824,14 @@ impl Grammar {
         Ok(Command { nodes })
     }
 
+    fn refuse_positional<T>(&self, argv: &[String], at: usize, cause: &str) -> Result<T, Problem> {
+        let token = argv.get(at).map_or("", String::as_str);
+        Err(Problem {
+            label: POSITIONAL_LABEL.to_string(),
+            ..self.problem(at, token, cause)
+        })
+    }
+
     /// Parse a complete serving command after its binary (rebuild unit
     /// 10): the subcommand and trailing positionals the engine places,
     /// each at a fixed position, and the options between them under this
@@ -839,15 +848,10 @@ impl Grammar {
     /// (design D6).
     pub fn parse_final(&self, argv: &[String]) -> Result<Final, Problem> {
         let word = |at: usize| argv.get(at).map(String::as_str);
-        let refuse = |at: usize, cause: &str| {
-            Err(Problem {
-                label: POSITIONAL_LABEL.to_string(),
-                ..self.problem(at, word(at).unwrap_or_default(), cause)
-            })
-        };
+        let refuse = |at, cause| self.refuse_positional(argv, at, cause);
         match super::descriptor::final_argv(self.harness) {
             super::descriptor::FinalArgvShape::CodexExec => {}
-            super::descriptor::FinalArgvShape::DshFixed => return self.parse_dsh_final(argv),
+            super::descriptor::FinalArgvShape::DshFixed => return dsh::parse_dsh_final(self, argv),
             super::descriptor::FinalArgvShape::Flat => {
                 return Ok(Final {
                     subcommands: Vec::new(),
@@ -901,87 +905,6 @@ impl Grammar {
             overlay: None,
             prompt: None,
         })
-    }
-
-    /// DSH's complete serving command after its binary (rebuild unit 13;
-    /// design D6), exactly as its driver builds and spawns it: `--profile
-    /// headless --patch <overlay>`, then nothing, or `--output-format
-    /// stream-json` and then `--new` or `--session <id>`, and last the
-    /// seat's prompt, which the driver appends as the one positional it
-    /// forwards (stdin is null; rebuild unit 13-fix, F5). The seat's model,
-    /// effort and route ride the one staged overlay, never an argument, so
-    /// every part stands at a fixed position and no option is parsed. The
-    /// shape is told by the command's length alone, so the prompt is data
-    /// whatever it spells — an option, a session flag or nothing — and any
-    /// other length, or a part of any other spelling, refuses at its
-    /// position with the positional label. The overlay is a path that does
-    /// not read as an option, and the session a plain identifier.
-    fn parse_dsh_final(&self, argv: &[String]) -> Result<Final, Problem> {
-        let word = |at: usize| argv.get(at).map(String::as_str);
-        let refuse = |at: usize, cause: &str| {
-            Err(Problem {
-                label: POSITIONAL_LABEL.to_string(),
-                ..self.problem(at, word(at).unwrap_or_default(), cause)
-            })
-        };
-        for (at, fixed) in ["--profile", "headless", "--patch"].into_iter().enumerate() {
-            if word(at) != Some(fixed) {
-                return refuse(
-                    at,
-                    "stands where the '--profile headless --patch' lead a dsh serving command \
-                     opens with belongs",
-                );
-            }
-        }
-        let overlay = match word(3) {
-            Some(path) if !path.is_empty() && !reads_as_option(path) => path.to_string(),
-            _ => {
-                return refuse(
-                    3,
-                    "stands where the path of the one staged overlay belongs, and is none",
-                )
-            }
-        };
-        let placed = |session: Option<String>, prompt: &String| {
-            Ok(Final {
-                subcommands: Vec::new(),
-                command: Command::default(),
-                session,
-                overlay: Some(overlay.clone()),
-                prompt: Some(prompt.clone()),
-            })
-        };
-        match argv {
-            [_, _, _, _] => {
-                return refuse(
-                    4,
-                    "stands where the seat's prompt, the one positional a dsh serving command \
-                     ends with, belongs, and is none",
-                )
-            }
-            [_, _, _, _, prompt] => return placed(None, prompt),
-            _ => {}
-        }
-        for (at, fixed) in [(4, "--output-format"), (5, "stream-json")] {
-            if word(at) != Some(fixed) {
-                return refuse(
-                    at,
-                    "stands after the overlay, where only the seat's prompt as the last argument, \
-                     or '--output-format stream-json', belongs",
-                );
-            }
-        }
-        match &argv[6..] {
-            [new, prompt] if new == "--new" => placed(None, prompt),
-            [flag, id, prompt] if flag == "--session" && plain_session(id) => {
-                placed(Some(id.clone()), prompt)
-            }
-            _ => refuse(
-                6,
-                "stands where '--new', or '--session' and a plain session identifier of ASCII \
-                 letters, digits and dashes, and then the seat's prompt, end a dsh serving command",
-            ),
-        }
     }
 }
 

@@ -1,0 +1,153 @@
+{
+  "info": {
+    "id": "ses_d9ff7e529ffeymwU4up1TY0JwG",
+    "slug": "eager-panda",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/badvar",
+    "path": "var/tmp/probe-opencode/work/badvar",
+    "title": "Exact READY reply instruction",
+    "agent": "build",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "bogus"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0.000859242,
+    "tokens": {
+      "input": 5683,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 1664,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796907473622,
+      "updated": 1796907475339
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796907473658
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash",
+          "variant": "bogus"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_260081afa001ni9nVIz9hUnTPQ",
+        "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Reply with exactly READY\"",
+          "id": "prt_260081b01001Vtu8hiQ2VOKSda",
+          "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG",
+          "messageID": "msg_260081afa001ni9nVIz9hUnTPQ"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_260081afa001ni9nVIz9hUnTPQ",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "variant": "bogus",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/badvar",
+          "root": "/"
+        },
+        "cost": 0.000859242,
+        "tokens": {
+          "total": 7350,
+          "input": 5683,
+          "output": 3,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 1664
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796907474230,
+          "completed": 1796907475323
+        },
+        "finish": "stop",
+        "id": "msg_260081d36001RvMbC2apK8vu0F",
+        "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG"
+      },
+      "parts": [
+        {
+          "type": "step-start",
+          "id": "prt_2600820880014sWXjBVEECBrAj",
+          "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG",
+          "messageID": "msg_260081d36001RvMbC2apK8vu0F"
+        },
+        {
+          "type": "text",
+          "text": "READY",
+          "time": {
+            "start": 1796907475302,
+            "end": 1796907475316
+          },
+          "id": "prt_260082166001V9teTDxGXeVAQD",
+          "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG",
+          "messageID": "msg_260081d36001RvMbC2apK8vu0F"
+        },
+        {
+          "reason": "stop",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7350,
+            "input": 5683,
+            "output": 3,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 1664
+            }
+          },
+          "cost": 0.000859242,
+          "id": "prt_260082177001E3CdlSMMZXeqq6",
+          "sessionID": "ses_d9ff7e529ffeymwU4up1TY0JwG",
+          "messageID": "msg_260081d36001RvMbC2apK8vu0F"
+        }
+      ]
+    }
+  ]
+}
