@@ -16,7 +16,7 @@ use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 #[cfg(target_os = "linux")]
 use crate::adapters::dsh_launch_with;
 use crate::adapters::step::{Emitted, Step};
-use crate::adapters::{run_seat_with, LaunchTerminal};
+use crate::adapters::{start::run_seat_with, LaunchTerminal};
 #[cfg(target_os = "linux")]
 use crate::env_guard::EnvGuard;
 use crate::hands::HandsSpec;

@@ -166,9 +166,9 @@ use row::{FoldInput, Ident, Row};
 pub(crate) use serving::serving_command;
 use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
-use start::serve_io;
+use start::run_seat_unread;
 #[cfg(test)]
-use start::{run_seat_unread, run_seat_with};
+use start::serve_io;
 use start::{start_prompt, Confine, SeatStart};
 use stderr::{CapturedStderr, StderrCapture};
 
@@ -3729,7 +3729,7 @@ fn run_seat(
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
     lost::answered(send, |mut send| {
-        run_started(
+        run_seat_with(
             kind,
             gate,
             start,
@@ -3764,7 +3764,7 @@ fn run_seat(
 /// drives a real synthetic child through here meets production's own
 /// terminal rule, not a copy of it.
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
-fn run_started(
+fn run_seat_with(
     kind: AdapterKind,
     gate: Result<(), OverrideError>,
     start: SeatStart,
