@@ -36,7 +36,7 @@ fn with_context<T>(
 fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnError> {
     with_context(root, bin, prompt, |ctx| {
         let plan = Plan::build(&ctx, &root.join("managed"))?;
-        invoke(&plan, &ctx, &mut |_| {})
+        invoke(plan, &ctx, None, &mut |_| {})
     })
 }
 
@@ -44,13 +44,74 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("stream.ndjson"), rows).unwrap();
-    fs::write(root.join("export.json"), EXPORT).unwrap();
+    fs::write(root.join("export.json"), exported()).unwrap();
     let fake = executable(
         root,
         "fake-opencode",
         &format!("#!/bin/sh\nset -eu\n{body}\n"),
     );
     invoke_at(root, &fake, "Reply READY")
+}
+
+#[test]
+fn opencode_records_a_decline_if_the_late_launch_check_refuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("unused-opencode");
+    with_context(root, &bin, "", |mut ctx| {
+        ctx.session = Some("previous");
+        let managed = root.join("opencode.json");
+        let plan = Plan::build(&ctx, root).unwrap();
+        fs::write(&managed, "{}").unwrap();
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
+        assert!(
+            matches!(outcome, Err(TurnError::Launch(LaunchError::Managed(path))) if path == managed)
+        );
+        assert_eq!(
+            rows,
+            [
+                json!({"step":"harness-started","harness":"opencode","launch":"cold","resume_refusal":"unsupported-resume"})
+            ]
+        );
+    });
+}
+
+#[test]
+fn opencode_publishes_an_addressless_decline_with_none_bound() {
+    let (outcome, rows) = cold_decline_with_secret("none");
+    assert!(matches!(outcome, Err(TurnError::Row)));
+    assert_eq!(
+        rows,
+        [
+            json!({"step":"harness-started","harness":"opencode","launch":"cold","resume_refusal":"unsupported-resume"})
+        ]
+    );
+}
+
+#[test]
+fn opencode_refuses_to_publish_a_masked_cold_decline() {
+    let (outcome, rows) = cold_decline_with_secret("unsupported-resume");
+    assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
+    assert!(rows.is_empty());
+}
+
+fn cold_decline_with_secret(secret: &str) -> (Result<Invocation, TurnError>, Vec<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
+    with_context(root, &fake, "", |ctx| {
+        let bindings = [binding("REFUSAL", secret)];
+        let ctx = LaunchContext {
+            session: Some(SESSION),
+            bindings: &bindings,
+            ..ctx
+        };
+        let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
+        (outcome, rows)
+    })
 }
 
 #[test]
@@ -111,7 +172,7 @@ fn opencode_rejects_bad_rows_and_provider_errors_after_work() {
         run_stream("invalid JSON", "cat stream.ndjson"),
         Err(TurnError::Row)
     ));
-    let started = STREAM.lines().next().unwrap();
+    let started = stream().lines().next().unwrap();
     let provider_error = json!({
         "type": "error",
         "sessionID": SESSION,
@@ -152,19 +213,19 @@ fn opencode_launch_and_export_failures_cannot_answer() {
             if error.kind() == io::ErrorKind::BrokenPipe
     ));
 
-    let invocation = run_stream(STREAM, "cat stream.ndjson; exit 7").unwrap();
+    let invocation = run_stream(stream(), "cat stream.ndjson; exit 7").unwrap();
     assert_eq!(invocation.exit_code, 7);
     assert_eq!(invocation.answer, None);
     assert_eq!(invocation.refusal, None);
 
     let body = r#"if [ "$1" = export ]; then cat export.json; exit 7; fi
 cat stream.ndjson"#;
-    assert!(matches!(run_stream(STREAM, body), Err(TurnError::Export)));
-    let answered = run_stream(STREAM, &body.replace("exit 7", "exit 0")).unwrap();
+    assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
+    let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
     assert_eq!(answered.answer, Some(json!("READY")));
     assert!(matches!(
         run_stream(
-            STREAM,
+            stream(),
             "cat stream.ndjson; printf 'permission requested: bash; auto-rejecting\\n' >&2"
         ),
         Err(TurnError::SoftDenial)
@@ -225,16 +286,18 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
     let root = dir.path();
     let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
     with_context(root, &fake, "Reply READY", |ctx| {
-        let bindings = [binding("REDACT", "session")];
-        let resumed = LaunchContext {
+        let bindings = [binding("REDACT", QWEN)];
+        let extra = ["-m", QWEN, "--variant", "unverified"].map(str::to_string);
+        let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+        let unverified = LaunchContext {
             bindings: &bindings,
-            session: Some("ses_old"),
+            seat: &seat,
             ..ctx
         };
         assert!(matches!(
-            OpencodeDriver.plan_launch(&resumed, false),
+            OpencodeDriver.plan_launch(&unverified, false),
             Err(DriverError::MaskedOpencode(words))
-                if words == "opencode level 1 does not resume a [secret:REDACT]"
+                if words == "opencode model '[secret:REDACT]' does not offer effort 'unverified'"
         ));
 
         let bindings = [binding("REDACT", "unreadable")];
@@ -252,5 +315,126 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
             Err(DriverError::MaskedOpencode(words))
                 if words == "opencode wrote an [secret:REDACT] stream row"
         ));
+    });
+}
+
+#[test]
+fn opencode_refuses_to_retract_a_masked_unknown_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let fake = executable(
+        &root,
+        "missing-session",
+        "#!/bin/sh\n[ \"$1\" = export ] || exit 2\nprintf 'Error: Session not found\\n' >&2\nexit 1\n",
+    );
+    with_context(&root, &fake, "", |ctx| {
+        let mut input = kept_rejoin_input(&root);
+        let managed = root.join("managed");
+        let cold = Plan::build(
+            &LaunchContext {
+                input: &input,
+                ..ctx
+            },
+            &managed,
+        )
+        .unwrap();
+        fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
+        let mut export: Value = serde_json::from_str(exported()).unwrap();
+        export["info"]["directory"] = json!(root);
+        cold.store
+            .publish(&serde_json::to_vec(&export).unwrap())
+            .unwrap();
+        input["resume_context"]["owned_target"] = json!({
+            "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
+        });
+        drop(cold);
+
+        let bindings = [binding("SESSION", SESSION)];
+        let ctx = LaunchContext {
+            input: &input,
+            session: Some(SESSION),
+            bindings: &bindings,
+            ..ctx
+        };
+        let plan = Plan::build(&ctx, &managed).unwrap();
+        assert_eq!(plan.offered.as_deref(), Some(SESSION), "{:?}", plan.decline);
+
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, Some(REJOIN.version.into()), &mut |event| {
+            rows.push(event.row.clone());
+        });
+        assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
+        assert!(rows.is_empty());
+    });
+}
+
+fn kept_rejoin_input(root: &Path) -> Value {
+    use crate::adapter_data::KEPT_SESSION_HOME;
+    use crate::drivers::opencode::launch::tests::durable_attempt;
+    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+
+    let ((boundary, hands), shape) = REJOIN.standing;
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert(shape.into(), SealedAssessment::Measured);
+    let mut input = json!({
+        KEPT_SESSION_HOME: durable_attempt(root),
+        "boundary": boundary, "hands": hands,
+        "resume_context": {
+            "originating_harness_version": REJOIN.version,
+            "assessment": {
+                (shape): {
+                    "status": "supported", "identity": {"applies_to": REJOIN.version},
+                    "classes": ["work"], "boundaries": [boundary], "hands": hands,
+                    "evidence": {"accounting": "resume-warm"}
+                }
+            }
+        },
+        (SERVING_INPUTS): sealed.value(),
+    });
+    let context = input["resume_context"].as_object_mut().unwrap();
+    REJOIN.kind.write_into(context);
+    REJOIN.kind.write_root_session_into(context);
+    input
+}
+
+#[test]
+fn opencode_only_classifies_a_missing_session_on_a_rejoin() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(
+        root,
+        "opencode",
+        r#"#!/bin/sh
+if [ -f report-missing ]; then printf 'Error: Session not found\n' >&2; fi
+exit 1
+"#,
+    );
+    let marker = root.join("report-missing");
+    fs::write(&marker, "").unwrap();
+    with_context(root, &fake, "", |ctx| {
+        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        for offered in [None, Some(SESSION.to_owned())] {
+            plan.offered = offered;
+            match (plan.offered.as_deref(), run_turn(&plan, &ctx, &mut |_| {})) {
+                (None, Ok(TurnOutcome::Refused(invocation))) => {
+                    assert_eq!(invocation.exit_code, 1);
+                    assert_eq!(invocation.answer, None);
+                }
+                (Some(SESSION), Err(TurnError::UnknownSession(id))) => assert_eq!(id, SESSION),
+                _ => panic!("a missing-session diagnostic was misclassified"),
+            }
+        }
+        fs::remove_file(&marker).unwrap();
+        let invocation = match run_turn(&plan, &ctx, &mut |_| {}) {
+            Ok(TurnOutcome::Refused(invocation)) => invocation,
+            _ => panic!("a plain exit on rejoin must carry its exit code"),
+        };
+        assert_eq!(invocation.exit_code, 1);
+        assert_eq!(invocation.answer, None);
     });
 }

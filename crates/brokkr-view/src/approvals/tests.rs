@@ -1,5 +1,5 @@
 //! Unit tests for `brokkr_view::approvals` and approval rows in `operator_trail`
-//! (proposed decision 0147, #1608).
+//! (decision 0147, #1608).
 
 use brokkr_core::approval::{
     ApprovalAction, ApprovalConsumption, ApprovalGrant, ApprovalId, ApprovalParkEvidence,

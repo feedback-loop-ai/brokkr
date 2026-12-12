@@ -1294,7 +1294,7 @@ const STAGED: [&str; 3] = ["tok\"9z", "tok\\9z", "tok\t9z"];
 /// What the child of [`what_a_seat_prints_or_sends_carries_no_bound_value`]
 /// runs: four late errors of split secrets behind a folded turn or a
 /// delivered result, one of a pin bound to [`ONCE`] behind a fallback line
-/// splitting it, and a staging error for each of [`STAGED`].
+/// splitting it, and a launch with an unusable inherited temporary directory for each of [`STAGED`].
 #[cfg(unix)]
 fn printed_cases() {
     let late = |stdout: &str, stderr: &str, delivered: bool, pin: &str, bound: &str| {
@@ -1336,24 +1336,25 @@ fn printed_cases() {
     assert!(result.exists() && dir.path().join("exited").exists());
     for bound in STAGED {
         let dir = tempfile::tempdir().unwrap();
-        let bin = fake_qoder(dir.path(), TOOL_LESS, "", None, 0);
+        let result = dir.path().join("result.json");
+        let bin = fake_qoder(dir.path(), TOOL_LESS, "", Some(&result), 0);
         let unstaged = Path::new("/nonexistent").join(bound);
         let vars = [("TMPDIR", unstaged.as_path())];
         let messages = run_bound(dir.path(), &bin, &["-m", "Fast"], &vars, bound);
-        let sent = (&crate::ResultStatus::Failed, Some(UNSTAGED.to_string()));
-        assert_eq!(error_of(&messages), Some(sent), "{bound:?}");
-        let (debug, json) = (format!("{bound:?}"), Value::from(bound).to_string());
-        for form in [bound, &debug[1..debug.len() - 1], &json[1..json.len() - 1]] {
-            assert!(!UNSTAGED.contains(form), "{form}");
-        }
+        assert_eq!(
+            error_of(&messages),
+            Some((&crate::ResultStatus::Succeeded, None)),
+            "{bound:?}"
+        );
+        assert!(result.exists());
     }
 }
 
 /// V4, Y2 and Y4, captured: run in a child of its own, seats whose Qoder
 /// fell back behind a folded turn or a delivered result end lost, and what
 /// `lost::invocation_failed` prints is each late error with its bound
-/// value masked exactly once; seats whose temporary directory names a
-/// bound value are sent the staging error in fixed words. The parent reads
+/// value masked exactly once. Seats whose inherited temporary directory
+/// names a bound value still launch from the fixed host temporary root. The parent reads
 /// the child's stderr.
 #[cfg(unix)]
 #[test]

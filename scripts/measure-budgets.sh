@@ -45,6 +45,8 @@ report() {
   report cargo test --locked -p brokkr-cli --test heap_codex
   report cargo test --locked -p brokkr-cli --test heap_dsh
   report cargo test --locked -p brokkr-cli --test heap_agy
+  report cargo test --locked -p brokkr-cli --test heap_pi
+  report cargo test --locked -p brokkr-cli --test heap_opencode
   report cargo test --locked -p brokkr-cli --test heap_fleet
   report cargo test --locked -p brokkr-cli --test heap_open
   report cargo test --locked -p brokkr-cli --test heap_run_view

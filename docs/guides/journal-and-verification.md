@@ -515,7 +515,7 @@ each command's flags.
 
 When a recipe declares an opt-in `"approvals"` gate on a working phase (such
 as `ship`), the engine checks the run's approval ledger before starting any
-seat attempt for that phase (proposed decision
+seat attempt for that phase (decision
 [0147](../decisions/0147-digest-bound-single-use-operator-approvals.md)).
 Each approval binds the exact `run_id`, `action`, `candidate_commit`,
 `candidate_tree`, `bundle_digest`, `policy_digest`, and `risk_tier`, counts
