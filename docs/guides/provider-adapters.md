@@ -724,8 +724,8 @@ Level 1 adds an adapter and `brokkr driver pi`. Copy the
 [example adapter](../examples/adapters/pi.json) into your world's
 adapters directory. `brokkr init` leaves it to the operator to install.
 List the review or implement office under `provisional_offices` in
-`realms.json`. All four models are provisional, and gates refuse them.
-The site's hands determine which launch a listed office uses.
+`realms.json`. All seven models are provisional, and gates refuse them.
+The Google AI Ultra aliases require boxed hands.
 
 | Alias | Pinned model |
 | --- | --- |
@@ -733,6 +733,9 @@ The site's hands determine which launch a listed office uses.
 | `pi-deepseek-v4-pro` | `deepseek/deepseek-v4-pro` |
 | `pi-glm54` | `qwen-token-plan/glm-5.4` |
 | `pi-qwen4-max` | `qwen-token-plan/qwen4-max` |
+| `pi-gemini4-neon` | `google-ai-ultra/gemini-4-neon` |
+| `pi-gemini4-carbon` | `google-ai-ultra/gemini-4-carbon` |
+| `pi-gemini4-hydrogen` | `google-ai-ultra/gemini-4-hydrogen` |
 
 Supply `DEEPSEEK_API_KEY` for DeepSeek or pass the operator's DashScope
 key as `QWEN_TOKEN_PLAN_TEAM_API_KEY` for Qwen's built-in token-plan
@@ -764,6 +767,35 @@ pi can silently clamp a level, so a request for `xhigh` served as
 Token counts are summed across assistant messages. Cost is shown as
 “not reported” because pi computes its dollar figure from its local
 catalogue and the token-plan prices there are zero.
+
+#### Google AI Ultra
+
+Sign in with `pi auth login google-ai-ultra`. Before each launch, the driver
+copies only the `google-ai-ultra` entry from the parent's `$PI_CODING_AGENT_DIR/auth.json`
+or, when that setting is empty or unset, `$HOME/.pi/agent/auth.json`. The
+copy is mode 0600 in the private agent directory. Pi can refresh the
+copy in place and retains the refresh token, so the operator's file
+needs no write-back.
+
+An unboxed seat needs a later, explicit operator grant. Pi's native read
+tool can reach the refresh token and the DPoP private key in its agent
+directory. The compiler refuses an unboxed hire it can resolve, and the
+driver checks for boxed hands before staging the credential.
+
+Neon and Hydrogen accept `low`, `medium`, `high` and `xhigh`. Carbon
+accepts `low`, `medium` and `high`. The driver's model table refuses
+other levels before launch. The stream check compares pi's selected
+provider and model to the pin. Google's API supplies no served model
+identifier in the pi stream.
+
+Cost is not reported. The output count already includes reasoning
+tokens. A 429 with the plan allowance wording is a quota refusal,
+classified as rate-limited on the pre-session refusal path.
+Google's third-party pilot ends 2027-01-09. The operator allows
+repository content for the wager and provisional seats. Any promotion
+requires a new decision on repository content. Google may log and review
+prompts and responses under its Unpaid Services terms.
+[Pi 1.9.0 Ultra measurements](../evidence/adapters/pi-cli-1-9-google-ai-ultra.md)
 
 #### An unboxed pi seat’s retained session
 

@@ -15,7 +15,9 @@ use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
+use super::auth::SIGN_IN;
 use super::session::{Header, IdentityMismatch, Start};
+use super::{split_route, PI_ULTRA_ROUTE};
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -136,6 +138,8 @@ impl Usage {
 enum Refusal {
     #[error("api_error: pi refused the turn: {0}")]
     Provider(String),
+    #[error("quota_exhausted: pi's Google AI Ultra plan allowance was reached: {0}")]
+    Quota(String),
     #[error("aborted: pi aborted the turn")]
     Aborted,
     #[error("model_substituted: the seat pinned '{pin}' and pi served '{served}'")]
@@ -144,8 +148,10 @@ enum Refusal {
     Effort { asked: String, served: String },
     #[error("effort_refused: pi reported Invalid thinking level")]
     InvalidThinking,
-    #[error("not_logged_in: pi found no API key; set {0}")]
+    #[error("not_logged_in: pi found no API key; {0}")]
     SignedOut(&'static str),
+    #[error("not_logged_in: pi found no {PI_ULTRA_ROUTE} credential; run `{SIGN_IN}`")]
+    UltraSignedOut,
     #[error("launch_refused: pi reported Unknown option")]
     UnknownOption,
     #[error("launch_refused: pi exited {0}")]
@@ -173,8 +179,36 @@ impl Refusal {
         let words = plain_evidence(self.to_string().as_bytes(), bindings);
         let words = secret::mask_projected(&words, bindings);
         let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
-        PreSessionRefusal::from_parts(RefusalClass::Other, words, None, None)
+        let (class, status) = if matches!(self, Self::Quota(_)) {
+            (RefusalClass::RateLimit, Some(429))
+        } else {
+            (RefusalClass::Other, None)
+        };
+        PreSessionRefusal::from_parts(class, words, status, None)
     }
+}
+
+/// Pi reports the allowance in Google's error text (decision 0162).
+/// A per-minute or other 429 keeps the ordinary provider error.
+fn provider_error(pin: &str, words: String) -> Refusal {
+    if split_route(pin).0 == Some(PI_ULTRA_ROUTE)
+        && matches!(words.split_once([' ', ':']), Some(("429", _)))
+        && allowance_reached(&words)
+    {
+        return Refusal::Quota(words);
+    }
+    Refusal::Provider(words)
+}
+
+fn allowance_reached(words: &str) -> bool {
+    ["reached your monthly ", "reached today's "]
+        .iter()
+        .filter_map(|phrase| words.split_once(phrase))
+        .any(|(_, detail)| {
+            detail
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|word| matches!(word, "allowance" | "limit"))
+        })
 }
 
 #[derive(PartialEq, Eq)]
@@ -364,9 +398,8 @@ impl<'a> Fold<'a> {
     fn assistant(&mut self, message: Assistant) -> Result<(), Refusal> {
         match message.stop_reason {
             StopReason::Error => {
-                return Err(Refusal::Provider(
-                    message.error_message.unwrap_or("provider error".into()),
-                ));
+                let words = message.error_message.unwrap_or("provider error".into());
+                return Err(provider_error(self.pin, words));
             }
             StopReason::Aborted => {
                 return Err(Refusal::Provider(
@@ -434,12 +467,14 @@ impl<'a> Fold<'a> {
             return Some(Refusal::InvalidThinking);
         }
         if observed.said("No API key found for") {
-            let key = if self.pin.starts_with("qwen-token-plan/") {
-                "QWEN_TOKEN_PLAN_TEAM_API_KEY"
-            } else {
-                "DEEPSEEK_API_KEY"
-            };
-            return Some(Refusal::SignedOut(key));
+            return Some(match split_route(self.pin).0 {
+                Some(PI_ULTRA_ROUTE) => Refusal::UltraSignedOut,
+                Some("qwen-token-plan") => Refusal::SignedOut("set QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+                Some("qwen-token-plan-individual") => {
+                    Refusal::SignedOut("set QWEN_TOKEN_PLAN_API_KEY")
+                }
+                _ => Refusal::SignedOut("set DEEPSEEK_API_KEY"),
+            });
         }
         if self.rejoining() {
             if observed.said("No project session found with id") {
