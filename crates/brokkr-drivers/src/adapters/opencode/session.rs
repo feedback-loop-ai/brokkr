@@ -5,12 +5,12 @@ use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
 };
 
-use super::super::{Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
+use super::super::{AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
 use super::export::Export;
 use super::{spawn_fed_clean, without_ansi, Emitted, Fold, Plan, TurnError};
 use crate::adapters::spawn::FoldDisposition;
 use crate::adapters::stderr::{CapturedStderr, StderrEnd};
-use crate::drivers::kept_rejoin::Decline;
+use crate::drivers::kept_rejoin::{masks, Decline};
 use crate::drivers::opencode::launch::{check_managed, LaunchError, Store, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
@@ -155,11 +155,9 @@ fn check_address(
     transcript: &Transcript,
     bindings: &[secret::BoundSecret],
 ) -> Result<(), TurnError> {
-    let mut row = launch.row.clone();
-    secret::mask_json(&mut row, bindings);
-    let mut address = transcript.value();
-    secret::mask_json(&mut address, bindings);
-    if row != launch.row || address != transcript.value() {
+    if masks(AdapterKind::Opencode, launch, bindings)
+        || masks(AdapterKind::Opencode, &transcript.emitted(), bindings)
+    {
         return Err(TurnError::MaskedAddress);
     }
     Ok(())

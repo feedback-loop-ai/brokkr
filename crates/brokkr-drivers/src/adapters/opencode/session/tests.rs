@@ -73,11 +73,9 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
 #[test]
 fn opencode_refuses_to_emit_a_masked_decline() {
     let mut rows = Vec::new();
-    for secret in ["unsupported-resume", "none"] {
-        let refusal = emit_decline(&[binding("REFUSAL", secret)], &mut rows);
-        assert!(matches!(refusal, Err(TurnError::MaskedAddress)));
-        assert!(rows.is_empty());
-    }
+    let refusal = emit_decline(&[binding("REFUSAL", "unsupported-resume")], &mut rows);
+    assert!(matches!(refusal, Err(TurnError::MaskedAddress)));
+    assert!(rows.is_empty());
     emit_decline(&[], &mut rows).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["resume_refusal"], "unsupported-resume");

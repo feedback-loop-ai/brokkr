@@ -78,12 +78,30 @@ fn opencode_records_a_decline_if_the_late_launch_check_refuses() {
 }
 
 #[test]
+fn opencode_publishes_an_addressless_decline_with_none_bound() {
+    let (outcome, rows) = cold_decline_with_secret("none");
+    assert!(matches!(outcome, Err(TurnError::Row)));
+    assert_eq!(
+        rows,
+        [
+            json!({"step":"harness-started","harness":"opencode","launch":"cold","resume_refusal":"unsupported-resume"})
+        ]
+    );
+}
+
+#[test]
 fn opencode_refuses_to_publish_a_masked_cold_decline() {
+    let (outcome, rows) = cold_decline_with_secret("unsupported-resume");
+    assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
+    assert!(rows.is_empty());
+}
+
+fn cold_decline_with_secret(secret: &str) -> (Result<Invocation, TurnError>, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
     with_context(root, &fake, "", |ctx| {
-        let bindings = [binding("REFUSAL", "unsupported-resume")];
+        let bindings = [binding("REFUSAL", secret)];
         let ctx = LaunchContext {
             session: Some(SESSION),
             bindings: &bindings,
@@ -92,9 +110,8 @@ fn opencode_refuses_to_publish_a_masked_cold_decline() {
         let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
         let mut rows = Vec::new();
         let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
-        assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
-        assert!(rows.is_empty());
-    });
+        (outcome, rows)
+    })
 }
 
 #[test]
@@ -304,21 +321,43 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
 #[test]
 fn opencode_refuses_to_retract_a_masked_unknown_session() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let root = dir.path().canonicalize().unwrap();
     let fake = executable(
-        root,
+        &root,
         "missing-session",
         "#!/bin/sh\n[ \"$1\" = export ] || exit 2\nprintf 'Error: Session not found\\n' >&2\nexit 1\n",
     );
-    with_context(root, &fake, "", |ctx| {
+    with_context(&root, &fake, "", |ctx| {
+        let mut input = kept_rejoin_input(&root);
+        let managed = root.join("managed");
+        let cold = Plan::build(
+            &LaunchContext {
+                input: &input,
+                ..ctx
+            },
+            &managed,
+        )
+        .unwrap();
+        fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
+        let mut export: Value = serde_json::from_str(exported()).unwrap();
+        export["info"]["directory"] = json!(root);
+        cold.store
+            .publish(&serde_json::to_vec(&export).unwrap())
+            .unwrap();
+        input["resume_context"]["owned_target"] = json!({
+            "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
+        });
+        drop(cold);
+
         let bindings = [binding("SESSION", SESSION)];
         let ctx = LaunchContext {
+            input: &input,
+            session: Some(SESSION),
             bindings: &bindings,
             ..ctx
         };
-        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-        plan.offered = Some(SESSION.to_owned());
-        plan.qualify = true;
+        let plan = Plan::build(&ctx, &managed).unwrap();
+        assert_eq!(plan.offered.as_deref(), Some(SESSION), "{:?}", plan.decline);
 
         let mut rows = Vec::new();
         let outcome = invoke(plan, &ctx, Some(REJOIN.version.into()), &mut |event| {
@@ -327,6 +366,40 @@ fn opencode_refuses_to_retract_a_masked_unknown_session() {
         assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
         assert!(rows.is_empty());
     });
+}
+
+fn kept_rejoin_input(root: &Path) -> Value {
+    use crate::adapter_data::KEPT_SESSION_HOME;
+    use crate::drivers::opencode::launch::tests::durable_attempt;
+    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+
+    let ((boundary, hands), shape) = REJOIN.standing;
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert(shape.into(), SealedAssessment::Measured);
+    let mut input = json!({
+        KEPT_SESSION_HOME: durable_attempt(root),
+        "boundary": boundary, "hands": hands,
+        "resume_context": {
+            "originating_harness_version": REJOIN.version,
+            "assessment": {
+                (shape): {
+                    "status": "supported", "identity": {"applies_to": REJOIN.version},
+                    "classes": ["work"], "boundaries": [boundary], "hands": hands,
+                    "evidence": {"accounting": "resume-warm"}
+                }
+            }
+        },
+        (SERVING_INPUTS): sealed.value(),
+    });
+    let context = input["resume_context"].as_object_mut().unwrap();
+    REJOIN.kind.write_into(context);
+    REJOIN.kind.write_root_session_into(context);
+    input
 }
 
 #[test]

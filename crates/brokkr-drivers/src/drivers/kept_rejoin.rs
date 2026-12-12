@@ -11,8 +11,7 @@ use brokkr_protocol::adapter_data::AdapterKind;
 use crate::adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::{originating_harness_version, probe, LaunchHold, LaunchPlan, RootSession};
-use crate::secret::{mask_json, BoundSecret};
-use crate::transcript::Transcript;
+use crate::secret::BoundSecret;
 
 #[derive(Debug, Error)]
 pub(crate) enum Decline {
@@ -139,14 +138,12 @@ pub(crate) fn publish_decline<E>(
         return Ok(());
     };
     let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
-    let mut hold = LaunchHold::new(driver.command_name(), plan);
-    let address = Transcript::none().value();
-    let mut projected = address.clone();
-    mask_json(&mut projected, bindings);
-    if masks(driver, &hold.build_launch_row(false, None, None), bindings) || projected != address {
+    let hold = LaunchHold::new(driver.command_name(), plan);
+    let row = hold.build_launch_row(false, None, None);
+    if masks(driver, &row, bindings) {
         return Err(masked);
     }
-    hold.finish(&mut emit);
+    emit(&row);
     Ok(())
 }
 

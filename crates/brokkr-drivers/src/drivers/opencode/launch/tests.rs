@@ -438,7 +438,7 @@ fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
     assert_eq!((cold.qualify, cold.transcript), (false, false));
 }
 
-pub(super) fn durable_attempt(root: &Path) -> PathBuf {
+pub(crate) fn durable_attempt(root: &Path) -> PathBuf {
     let keyed = brokkr_hands::hands::Keyed::of(root, &root.join("workspace/.forge"));
     keyed.anchor().unwrap();
     keyed

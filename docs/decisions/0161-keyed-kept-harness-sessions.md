@@ -46,8 +46,12 @@ A cooldown probe has no retained home.
    drivers use the same publication rule to record its refusal token. When
    the provider reports an unknown session, both drivers refuse the attempt
    and publish the same root retraction record, which clears the offer for
-   the next visit. Decision 0149 still refuses an incompatible major version,
-   and boxed launches refuse an offer before any store opens.
+   the next visit. Both drivers apply `kept_rejoin::masks`, the shared seat
+   projection check, to each row they would emit when publishing a kept
+   address, a decline, or an unknown-session retraction. A masked
+   unknown-session retraction leaves the offer in place until the site's
+   bindings change. Decision 0149 still refuses an incompatible major
+   version, and boxed launches refuse an offer before any store opens.
 
 The protocol exposes the private input key and the descriptor's
 kept-session placement fact. The view's reference-aware projection
