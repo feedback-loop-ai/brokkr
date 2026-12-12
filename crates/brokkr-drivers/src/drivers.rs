@@ -27,7 +27,9 @@ pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
+mod durable_home;
 pub(crate) mod exec;
+pub(crate) mod kept_rejoin;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qoder;
@@ -148,6 +150,7 @@ pub(crate) struct LaunchContext<'a> {
 /// [`Driver::invoke`] (decision 0071 ruling 10; decision 0133).
 pub(crate) struct DriverRun<'a> {
     pub(crate) probe: &'a mut ProbeAnswer,
+    pub(crate) observed_version: Option<String>,
     pub(crate) emit: &'a mut dyn FnMut(&Emitted),
     pub(crate) stage: &'a mut dyn FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 }
@@ -158,7 +161,12 @@ impl<'a> DriverRun<'a> {
         emit: &'a mut dyn FnMut(&Emitted),
         stage: &'a mut dyn FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
     ) -> Self {
-        Self { probe, emit, stage }
+        Self {
+            probe,
+            observed_version: None,
+            emit,
+            stage,
+        }
     }
 }
 
@@ -276,6 +284,12 @@ pub(crate) trait HarnessDriver {
         _ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
         None
+    }
+
+    /// Whether this launch uses an observed version to qualify a kept root,
+    /// even when the serving plan seals no measured versions.
+    fn qualifies_rejoin(&self, _plan: &Self::Plan) -> bool {
+        false
     }
 
     /// Classify a pre-session provider refusal on one stream row (decisions
@@ -457,15 +471,24 @@ fn invoke_driver<D: HarnessDriver>(
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
     let _version_cache = VersionCacheGuard::enter();
-    let probe = run.probe.requested();
-    let plan = driver.plan_launch(ctx, probe)?;
+    let plan = driver.plan_launch(ctx, run.probe.requested())?;
+    invoke_planned(driver, plan, ctx, run)
+}
+
+fn invoke_planned<D: HarnessDriver>(
+    driver: &D,
+    plan: D::Plan,
+    ctx: &LaunchContext<'_>,
+    run: &mut DriverRun<'_>,
+) -> Result<Invocation, DriverError> {
     driver.pre_spawn_check(&plan, ctx)?;
-    version_check::check_launch_version(
+    run.observed_version = version_check::check_launch_version(
         driver.provider_name(),
         driver.version_probe_target(&plan, ctx).as_ref(),
         ctx.input,
-        probe,
+        run.probe.requested(),
         ctx.bindings,
+        driver.qualifies_rejoin(&plan),
     )?;
     driver.execute(plan, ctx, run)
 }

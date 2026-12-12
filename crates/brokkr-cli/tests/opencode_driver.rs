@@ -4,28 +4,44 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use brokkr_protocol::hands_data::HandsSpec;
+use brokkr_protocol::native_controls::{
+    SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers, SealedServing,
+    SERVING_INPUTS,
+};
 use brokkr_protocol::process::{DriverProcess, SpawnEnv};
 use brokkr_protocol::{AttemptOutcome, AttemptReport, Cleanup};
 use serde_json::{json, Value};
 
+use crate::driver_dispatch::adapter_recording;
 use crate::qoder_driver::write_mode;
 
 const PIN: &str = "alibaba-token-plan/qwen4-max";
-const STREAM: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson");
-const EXPORT: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson");
+const EXPORT_SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+
+fn recording(name: &str) -> String {
+    adapter_recording(&Path::new("../../docs/evidence/adapters/opencode-cli-1-19").join(name))
+}
 
 fn fake(root: &Path) {
     std::fs::write(root.join("charter.md"), "Reply with READY.").unwrap();
-    std::fs::write(root.join("stream.ndjson"), STREAM).unwrap();
-    std::fs::write(root.join("export.json"), EXPORT).unwrap();
+    std::fs::write(
+        root.join("stream.ndjson"),
+        recording("pin-qwen4max-high.ndjson"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.json"),
+        recording("pin-export-qwen4max.ndjson"),
+    )
+    .unwrap();
+    std::fs::write(root.join("expected-session"), EXPORT_SESSION).unwrap();
     write_mode(
         &root.join("fake-opencode"),
         br#"#!/bin/sh
 set -eu
 if [ "$1" = export ]; then
-    [ "$2" = ses_d9fd5b642ffexUjTKfosNJTGQB ]
+    [ "$2" = "$(cat expected-session)" ]
     [ "$HOME" = "$(cat engine-home)" ]
     touch did-export
     if [ -f refused-export ]; then exit 7; fi
@@ -33,9 +49,14 @@ if [ "$1" = export ]; then
     exit 0
 fi
 [ "$1" = run ]
-[ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}${OPENCODE_DB+x}" ]
+[ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}" ]
+[ "$OPENCODE_DB" != foreign.db ]
+[ -d "$(dirname "$OPENCODE_DB")" ]
 printf '%s' "$HOME" > engine-home
 cat > prompt
+if [ -f run.stderr ] && [ "$3" = --print-logs ]; then
+    cat run.stderr >&2
+fi
 if [ -f fork ]; then
     setsid sh -c 'echo $$ > child.pid; exec sleep 20' </dev/null >/dev/null 2>&1 &
     while [ ! -s child.pid ]; do sleep 0.02; done
@@ -69,18 +90,15 @@ fn driver(root: &Path, effort: &str, deadline: Duration) -> DriverProcess {
 }
 
 fn run(driver: DriverProcess, root: &Path, checkpoint: impl FnMut(&Value)) -> AttemptReport {
-    driver.run_attempt(
-        "test",
-        "effect",
-        "attempt",
-        "work",
-        json!({
-            "feature": "test turn", "phase": "work", "workdir": root,
-            "result_path": root.join("result.json"), "allowed_results": ["complete"],
-            "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
-        }),
-        checkpoint,
-    )
+    driver.run_attempt("test", "effect", "attempt", "work", start(root), checkpoint)
+}
+
+fn start(root: &Path) -> Value {
+    json!({
+        "feature": "test turn", "phase": "work", "workdir": root,
+        "result_path": root.join("result.json"), "allowed_results": ["complete"],
+        "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
+    })
 }
 
 #[test]
@@ -103,7 +121,7 @@ fn fake_opencode_answers_only_after_the_export_agrees() {
         let home = std::fs::read_to_string(root.join("engine-home")).unwrap();
         assert_eq!(
             Path::new(&home).parent(),
-            Some(root.join("scratch").as_path())
+            Some(Path::new("/tmp").canonicalize().unwrap().as_path())
         );
         match (effort, failed_export, report.outcome) {
             ("high", false, AttemptOutcome::Succeeded { result }) => {
@@ -137,6 +155,108 @@ fn fake_opencode_answers_only_after_the_export_agrees() {
             }
             outcome => panic!("unexpected outcome {outcome:?}"),
         }
+    }
+}
+
+fn boxed_start(root: &Path) -> Value {
+    let sealed = SealedServing {
+        dialect: SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        spec: Some(HandsSpec::default()),
+        isolation: SealedIsolation {
+            cold: SealedAssessment::Measured,
+            servers: SealedServers::Hands,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut input = start(root);
+    input["hands"] = json!("boxed");
+    input["boundary"] = json!("namespace");
+    input["artifact_root"] = json!(root.join("artifacts"));
+    input[SERVING_INPUTS] = sealed.value();
+    input
+}
+
+fn fake_boxed(root: &Path, stream: &str, stderr: &str) {
+    fake(root);
+    let first: Value = serde_json::from_str(stream.lines().next().unwrap()).unwrap();
+    let session = first["sessionID"].as_str().unwrap();
+    // The boxed recordings have no export. Pair them with the level 1
+    // export, retargeted to the session and effort this fake serves.
+    let export = recording("pin-export-qwen4max.ndjson")
+        .replace(EXPORT_SESSION, session)
+        .replace(r#""high""#, r#""low""#);
+    std::fs::write(root.join("stream.ndjson"), stream).unwrap();
+    std::fs::write(root.join("run.stderr"), stderr).unwrap();
+    std::fs::write(root.join("expected-session"), session).unwrap();
+    std::fs::write(root.join("export.json"), export).unwrap();
+}
+
+#[test]
+fn boxed_opencode_checks_startup_before_exporting_the_answer() {
+    let name = "opencode_driver::boxed_opencode_checks_startup_before_exporting_the_answer";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let boxed = recording("l3-hands-qwen4max.ndjson");
+    let failed = recording("l3-mcp-start-failure.ndjson");
+    let stderr = recording("l3-mcp-start-failure.stderr");
+    let failure = stderr.replace("key=brokkr-hands ", "key=brokkr ");
+    for (stream, stderr, tool, refused) in [
+        (
+            boxed.as_str(),
+            "",
+            Some("brokkr-hands_workspace_exec"),
+            false,
+        ),
+        (failed.as_str(), stderr.as_str(), None, false),
+        (failed.as_str(), failure.as_str(), None, true),
+    ] {
+        let (_temp, root) = crate::qoder_driver::root();
+        fake_boxed(&root, stream, stderr);
+        let report = driver(&root, "low", Duration::from_secs(8)).run_attempt(
+            "test",
+            "effect",
+            "attempt",
+            "work",
+            boxed_start(&root),
+            |_| {},
+        );
+        assert_eq!(report.cleanup, Cleanup::Settled);
+        assert_eq!(root.join("did-export").exists(), !refused, "{report:?}");
+        let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
+        assert!(prompt.contains("Your hands are boxed: write the worktree, and this result file, through the `brokkr_workspace` tool."), "{prompt:?}");
+        let call = report
+            .checkpoints
+            .iter()
+            .find(|row| row["step"] == "seat-turn");
+        assert_eq!(call.and_then(|row| row["tool"].as_str()), tool);
+        if refused {
+            assert!(
+                matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+                "{report:?}"
+            );
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode's workspace hands server did not start"),
+                "{report:?}"
+            );
+        } else {
+            let AttemptOutcome::Succeeded { result } = report.outcome else {
+                panic!("boxed turn did not succeed: {report:?}");
+            };
+            assert_eq!(result["result"], "complete");
+        }
+        assert!(!report.stderr.contains("timestamp="), "{}", report.stderr);
+        assert!(
+            !report.stderr.contains("server unavailable"),
+            "{}",
+            report.stderr
+        );
     }
 }
 
@@ -198,4 +318,629 @@ fn opencode_attempt_reaps_setsid_children_on_end_kill_and_deadline() {
             end_with_setsid_child(end);
         }
     }
+}
+
+const RESUME_SESSION: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
+
+fn history(root: &Path) {
+    std::fs::write(root.join("charter.md"), "Use the code word.").unwrap();
+    std::fs::write(root.join("cold.ndjson"), recording("resume-cold.ndjson")).unwrap();
+    std::fs::write(root.join("warm.ndjson"), recording("resume-warm.ndjson")).unwrap();
+    std::fs::write(
+        root.join("unknown.stderr"),
+        recording("resume-unknown-id.stderr"),
+    )
+    .unwrap();
+    let mut history: Value =
+        serde_json::from_str(&recording("session-export-resumed.ndjson")).unwrap();
+    // The recorded run used default effort. The fake's export states the
+    // explicit high pin required by production while replaying the raw stream.
+    history["info"]["directory"] = json!(root);
+    history["info"]["model"]["variant"] = json!("high");
+    let messages = history["messages"].as_array_mut().unwrap();
+    messages.truncate(4);
+    messages[1]["info"]["variant"] = json!("high");
+    messages[3]["info"]["variant"] = json!("high");
+    let mut cold = history.clone();
+    cold["messages"].as_array_mut().unwrap().truncate(2);
+    std::fs::write(root.join("cold.json"), cold.to_string()).unwrap();
+    std::fs::write(root.join("warm.json"), history.to_string()).unwrap();
+    history["messages"][3]["info"]["variant"] = json!("low");
+    std::fs::write(root.join("wrong-pin.json"), history.to_string()).unwrap();
+}
+
+fn fake_resume(root: &Path) {
+    write_mode(
+        &root.join("fake-opencode"),
+        br#"#!/bin/sh
+set -eu
+[ -n "$OPENCODE_DB" ]
+[ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}" ]
+case "$1" in
+--version)
+    [ -r "$OPENCODE_MODELS_PATH" ]
+    printf 'version\n' >> version-calls
+    if [ -f drift ]; then printf '1.19.7\n'; else printf '1.19.6\n'; fi
+    ;;
+export)
+    [ "$2" = ses_d9fec988dffegkFyftU7NRmQvj ]
+    if [ -f unknown-export ]; then cat unknown.stderr >&2; exit 1; fi
+    if [ -f unavailable-export ] && [ "$(cat unavailable-export)" = "$OPENCODE_DB" ]; then exit 7; fi
+    cat "$OPENCODE_DB"
+    ;;
+run)
+    printf '%s\n' "$@" > argv
+    cat >/dev/null
+    if [ "$#" = 10 ]; then
+        printf '%s' "$HOME" > cold-home
+        printf '%s' "$OPENCODE_DB" > kept-db
+        cp cold.json "$OPENCODE_DB"
+        cat cold.ndjson
+    else
+        [ "$HOME" != "$(cat cold-home)" ]
+        [ "$OPENCODE_DB" = "$(cat kept-db)" ]
+        if [ -f unknown ]; then cat unknown.stderr >&2; exit 1; fi
+        if [ -f rate-limit ]; then
+            printf '%s\n' '{"type":"error","sessionID":"ses_d9fec988dffegkFyftU7NRmQvj","error":{"name":"APIError","data":{"statusCode":429}}}'
+            exit 1
+        fi
+        if [ -f exit-seven ]; then exit 7; fi
+        if [ -f wrong-pin ]; then cp wrong-pin.json "$OPENCODE_DB"; fi
+        if [ -f append ]; then cp warm.json "$OPENCODE_DB"; fi
+        cat warm.ndjson
+    fi
+    printf '{"result":"complete"}' > result.json
+    ;;
+esac
+"#,
+        0o755,
+    );
+}
+
+fn resume_root() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (temp, root) = crate::qoder_driver::root();
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    (temp, workspace)
+}
+
+fn kept_home(root: &Path) -> std::path::PathBuf {
+    let home = root.parent().unwrap().join("engine-user");
+    std::fs::create_dir_all(&home).unwrap();
+    let keyed = brokkr_hands::hands::Keyed::of(&home, &root.join(".forge"));
+    keyed
+        .path()
+        .join(brokkr_hands::hands::SEAT_SCRATCH)
+        .join("00000000-0000-0000-0000-000000000001")
+        .join("kept-test-seat")
+}
+
+fn resume_attempt(root: &Path, offer: Option<&Value>) -> AttemptReport {
+    resume_attempt_at(root, root, offer, |_| {})
+}
+
+fn resume_attempt_at(
+    root: &Path,
+    workdir: &Path,
+    offer: Option<&Value>,
+    tune: impl FnOnce(&mut Value),
+) -> AttemptReport {
+    use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+
+    let binary = root.join("fake-opencode").to_string_lossy().into_owned();
+    let process = DriverProcess::spawn(
+        &crate::built_argv!([
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "deepseek/deepseek-flash",
+            "--variant",
+            "high"
+        ]),
+        root,
+        Some(Duration::from_secs(8)),
+        &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
+    )
+    .unwrap();
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert("work-site".into(), SealedAssessment::Measured);
+    let mut context = json!({
+        "declared_transcript_kind": "opencode-session",
+        "declared_root_session_kind": "opencode-session",
+        "assessment": {
+            "work-site": {
+                "status": "supported", "identity": {"applies_to": "1.19.6"},
+                "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
+                "evidence": {"accounting": "resume-warm"}
+            }
+        }
+    });
+    let offered = offer.map(|launch| {
+        let id = launch["root_session"]["id"].as_str().unwrap();
+        context["originating_harness_version"] = launch["root_session"]["harness_version"].clone();
+        context["owned_target"] = json!({
+            "provider_id": id,
+            "persistence_locator": launch["transcript"]["locator"],
+            "persistence_home": launch["transcript"]["home"],
+        });
+        id.to_string()
+    });
+    let mut input = json!({
+        "feature": "session replay", "phase": "work", "workdir": workdir,
+        "result_path": workdir.join("result.json"), "allowed_results": ["complete"],
+        (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
+        "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
+        "boundary": "not applicable", "hands": "none", "resume_context": context,
+        (SERVING_INPUTS): sealed.value(),
+    });
+    tune(&mut input);
+    process.run_attempt_resuming("test", "effect", "attempt", "work", input, offered, |_| {})
+}
+
+fn replay(root: &Path) -> Value {
+    history(root);
+    fake_resume(root);
+    let report = resume_attempt(root, None);
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    launch(&report).clone()
+}
+
+fn launch(report: &AttemptReport) -> &Value {
+    report
+        .checkpoints
+        .iter()
+        .find(|row| row.get("launch").is_some())
+        .unwrap()
+}
+
+fn store_home(cold: &Value) -> &Path {
+    Path::new(cold["transcript"]["home"].as_str().unwrap())
+}
+
+fn record_cold_attempt(root: &Path, cold: &Value) -> brokkr_store::Store {
+    use brokkr_core::envelope::EventType;
+
+    let mut store = brokkr_store::Store::open(&root.join("sweep.db")).unwrap();
+    let run = "run-opencode";
+    let effect = "effect";
+    let tree = store_home(cold).parent().unwrap().parent().unwrap();
+    let attempt = tree.file_name().unwrap().to_str().unwrap();
+    let manifest = json!({"engine": brokkr_runtime::bundle::ENGINE_VERSION});
+    store.create_run(run, "resume", "test", &manifest).unwrap();
+    for (kind, payload, id) in [
+        (
+            EventType::RunStarted,
+            json!({"feature":"resume", "manifest":manifest}),
+            None,
+        ),
+        (EventType::PhaseEntered, json!({"phase":"work"}), None),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id":effect, "seat":"work"}),
+            None,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id":effect, "attempt_id":attempt, "kept_session_sites": ["test-seat"]}),
+            Some(attempt),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({"effect_id":effect, "attempt_id":attempt, "checkpoint":cold}),
+            Some(attempt),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({"effect_id":effect, "result":{"result":"complete"}}),
+            Some(attempt),
+        ),
+    ] {
+        store
+            .append_next(run, kind, payload, None, id.map(str::to_owned))
+            .unwrap();
+    }
+    store
+        .record_seat_tree(run, effect, attempt, tree.parent().unwrap())
+        .unwrap();
+    store
+}
+
+fn sweep_opencode_scratch(root: &Path) {
+    let out = crate::built::brokkr(["queue", "sweep", "--db"])
+        .arg(root.join("sweep.db"))
+        .current_dir(root)
+        .env("TMPDIR", root)
+        .env("HOME", root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end() {
+    let name = "opencode_driver::opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let home = store_home(&cold);
+    let mut store = record_cold_attempt(&root, &cold);
+
+    sweep_opencode_scratch(&root);
+    assert_eq!(
+        std::fs::read_to_string(home.join("session-export.json")).unwrap(),
+        std::fs::read_to_string(root.join("cold.json")).unwrap()
+    );
+    assert_eq!(store.tree_sweeps().unwrap().len(), 0);
+
+    std::fs::write(root.join("append"), "").unwrap();
+    let warm = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(warm.outcome, AttemptOutcome::Succeeded { .. }),
+        "{warm:?}"
+    );
+    assert_eq!(launch(&warm)["launch"], "resumed");
+    assert_eq!(launch(&warm)["transcript"], cold["transcript"]);
+
+    store
+        .append_next(
+            "run-opencode",
+            brokkr_core::envelope::EventType::RunCompleted,
+            json!({}),
+            None,
+            None,
+        )
+        .unwrap();
+    sweep_opencode_scratch(&root);
+    assert_eq!(
+        std::fs::metadata(home).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let swept = store.tree_sweeps().unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].path, home.parent().unwrap().parent().unwrap());
+}
+
+#[test]
+fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
+    let name =
+        "opencode_driver::fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    assert_eq!(cold["launch"], "cold");
+    assert_eq!(
+        cold["root_session"],
+        json!({
+            "id": RESUME_SESSION, "kind": "opencode-session", "harness_version": "1.19.6", "persistent": true,
+        })
+    );
+    assert_eq!(cold["transcript"]["locator"], RESUME_SESSION);
+    let home = store_home(&cold);
+    assert_eq!(home.parent(), Some(kept_home(&root).as_path()));
+    assert!(!home.starts_with(&root));
+    assert_eq!(
+        std::fs::read_to_string(home.join("session-export.json")).unwrap(),
+        std::fs::read_to_string(root.join("cold.json")).unwrap()
+    );
+
+    for (mode, words) in [
+        ("unknown", "Session not found"),
+        ("wrong-pin", "names 'deepseek/deepseek-flash (low)'"),
+        ("no-append", "does not show the current turn appended"),
+        ("unknown-export", "Session not found"),
+    ] {
+        std::fs::write(root.join(mode), "").unwrap();
+        std::fs::copy(root.join("cold.json"), home.join("sessions.db")).unwrap();
+        let report = resume_attempt(&root, Some(&cold));
+        assert!(report
+            .checkpoints
+            .iter()
+            .all(|row| row.get("launch").is_none()));
+        assert!(
+            matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+            "{report:?}"
+        );
+        assert!(report.stderr.contains(words), "{mode}: {report:?}");
+        let mut expected = cold["root_session"].clone();
+        expected["persistent"] = json!(false);
+        if matches!(mode, "unknown" | "unknown-export") {
+            assert_eq!(report.checkpoints.last().unwrap()["step"], "root-retracted");
+            assert_eq!(report.checkpoints.last().unwrap()["root_session"], expected);
+        }
+        std::fs::remove_file(root.join(mode)).unwrap();
+    }
+
+    std::fs::write(root.join("append"), "").unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    let warm = launch(&report);
+    assert_eq!(warm["launch"], "resumed");
+    assert_eq!(warm["root_session"], cold["root_session"]);
+    assert_eq!(warm["transcript"], cold["transcript"]);
+    let argv = std::fs::read_to_string(root.join("argv")).unwrap();
+    assert_eq!(
+        argv.lines().collect::<Vec<_>>(),
+        [
+            "run",
+            "--pure",
+            "--format",
+            "json",
+            "--title",
+            "Brokkr",
+            "-m",
+            "deepseek/deepseek-flash",
+            "--variant",
+            "high",
+            "-s",
+            RESUME_SESSION,
+            "--dir",
+            root.to_str().unwrap()
+        ]
+    );
+}
+
+fn assert_cold_decline(root: &Path, offer: &Value, report: &AttemptReport, reason: &str) {
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    let launched = launch(report);
+    assert_eq!(launched["launch"], "cold");
+    assert_eq!(launched["resume_refusal"], reason);
+    assert_ne!(launched["transcript"]["home"], offer["transcript"]["home"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("argv"))
+            .unwrap()
+            .lines()
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn opencode_declines_unqualified_offers_and_runs_cold() {
+    let name = "opencode_driver::opencode_declines_unqualified_offers_and_runs_cold";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let drift = root.join("drift");
+    std::fs::write(&drift, "").unwrap();
+    let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+        input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
+            json!(["1.19.6"]);
+    });
+    assert_cold_decline(&root, &cold, &report, "unverified-harness");
+    assert_eq!(launch(&report).get("root_session"), None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("version-calls")).unwrap(),
+        "version\nversion\n"
+    );
+    std::fs::remove_file(drift).unwrap();
+
+    for (field, value, reason) in [
+        (
+            "/resume_context/originating_harness_version",
+            json!("1.19.5"),
+            "unverified-harness",
+        ),
+        (
+            "/resume_context/assessment/work-site/identity/applies_to",
+            json!("1.19.5"),
+            "unverified-harness",
+        ),
+        (
+            "/resume_context/assessment",
+            json!({}),
+            "unsupported-resume",
+        ),
+        ("/boundary", json!("namespace"), "restrictions-unavailable"),
+        (
+            "/resume_context/owned_target/persistence_locator",
+            json!("ses_other"),
+            "instance-changed",
+        ),
+    ] {
+        let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+            *input.pointer_mut(field).unwrap() = value;
+        });
+        assert_cold_decline(&root, &cold, &report, reason);
+    }
+
+    let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
+        input
+            .as_object_mut()
+            .unwrap()
+            .remove(brokkr_protocol::adapter_data::KEPT_SESSION_HOME);
+    });
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert_eq!(launch(&report).get("root_session"), None);
+
+    let database = store_home(&cold).join("sessions.db");
+    let unavailable = root.join("unavailable-export");
+    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("opencode export could not be read for the turn"),
+        "{report:?}"
+    );
+    std::fs::remove_file(unavailable).unwrap();
+
+    let mut changed: Value = serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
+    changed["info"]["directory"] = json!(root.join("moved"));
+    std::fs::write(&database, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("opencode export names a different session directory"),
+        "{report:?}"
+    );
+
+    std::fs::remove_file(database).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert_cold_decline(&root, &cold, &report, "instance-changed");
+    assert!(
+        report
+            .stderr
+            .contains("could not open the kept session store"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn opencode_declines_a_rejoin_from_another_workdir() {
+    let name = "opencode_driver::opencode_declines_a_rejoin_from_another_workdir";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    history(&elsewhere);
+
+    let report = resume_attempt_at(&root, &elsewhere, Some(&cold), |_| {});
+    assert_cold_decline(&elsewhere, &cold, &report, "instance-changed");
+    let words = format!(
+        "kept directory '{}' differs from attempt working directory '{}'",
+        root.display(),
+        elsewhere.display()
+    );
+    assert!(report.stderr.contains(&words), "{report:?}");
+}
+
+#[test]
+fn opencode_masks_the_declined_workdir_diagnostic() {
+    let name = "opencode_driver::opencode_masks_the_declined_workdir_diagnostic";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let secret = "private-directory-1654";
+    let elsewhere = root.join(secret);
+    std::fs::create_dir(&elsewhere).unwrap();
+    history(&elsewhere);
+    let secrets_file = root.join("test-secrets.env");
+    brokkr_hands::secret::store_set(&secrets_file, "DECLINE_PATH", secret).unwrap();
+
+    let report = resume_attempt_at(&root, &elsewhere, Some(&cold), |input| {
+        input["secrets"] = json!(["DECLINE_PATH"]);
+        input["secrets_file"] = json!(secrets_file);
+    });
+    assert_cold_decline(&elsewhere, &cold, &report, "instance-changed");
+    assert_eq!(
+        report.stderr.lines().find(|line| line.starts_with("opencode rejoin declined: ")),
+        Some(format!(
+            "opencode rejoin declined: instance-changed: kept directory '{}' differs from attempt working directory '{}'",
+            root.display(),
+            root.join("[secret:DECLINE_PATH]").display(),
+        ).as_str()),
+    );
+    assert!(!report.stderr.contains(secret));
+}
+
+#[test]
+fn opencode_rejoin_classifies_provider_refusal_and_nonzero_exit() {
+    let name = "opencode_driver::opencode_rejoin_classifies_provider_refusal_and_nonzero_exit";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let rate_limit = root.join("rate-limit");
+    std::fs::write(&rate_limit, "").unwrap();
+
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert!(!report.accepted);
+    assert_eq!(report.checkpoints, Vec::<Value>::new());
+    let refusal = report.refusal.unwrap();
+    assert_eq!(refusal.class(), brokkr_protocol::RefusalClass::RateLimit);
+    assert_eq!(refusal.status(), Some(429));
+    assert_eq!(refusal.words(), "opencode reported APIError (HTTP 429)");
+    std::fs::remove_file(rate_limit).unwrap();
+
+    std::fs::write(root.join("exit-seven"), "").unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(&report.outcome, AttemptOutcome::Failed { error } if error.contains("7")),
+        "{report:?}"
+    );
+    assert_eq!(report.refusal, None);
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
+}
+
+#[test]
+fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
+    use brokkr_view::transcript::{LegacyProvenance, TranscriptKind, Unavailable};
+    use brokkr_view::{Subject, Transcript};
+
+    let (_temp, root) = crate::qoder_driver::root();
+    let home = root.join("kept");
+    std::fs::create_dir(&home).unwrap();
+    let name = brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE;
+    let path = home.join(name);
+    let outside = root.join(name);
+    let subject = Subject {
+        tab: 0,
+        realm: None,
+        run: "recorded-opencode".into(),
+        key: "work".into(),
+        reference: Some(Transcript {
+            kind: "opencode-session".into(),
+            locator: RESUME_SESSION.into(),
+            home: home.to_str().unwrap().into(),
+        }),
+        provenance: LegacyProvenance::Other,
+        legacy_id: None,
+        working: false,
+    };
+    let history = recording("session-export-resumed.ndjson");
+    std::fs::write(&outside, &history).unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    let refused = brokkr_cli::read_local(&subject, None);
+    assert_eq!(refused.unavailable, Some(Unavailable::UnsafePath));
+    assert_eq!(refused.turns.len(), 0);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &history).unwrap();
+
+    let read = brokkr_cli::read_local(&subject, None);
+    assert_eq!(read.unavailable, None);
+    assert_eq!(read.kind, Some(TranscriptKind::OpencodeSession));
+    assert_eq!(read.path.as_deref(), path.to_str());
+    assert_eq!(read.turns[3].blocks[2].text, "PELICAN");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), history);
 }

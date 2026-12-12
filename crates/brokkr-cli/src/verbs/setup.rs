@@ -538,10 +538,13 @@ pub(crate) fn resolve_driver(
             .into());
         }
     };
-    let adapter = brokkr_drivers::adapters::AdapterKind::parse(dispatched).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unknown driver '{dispatched}'; known: claude, lanetally, codex, dsh, qoder, agy, exec"
-        )
+    use brokkr_drivers::adapters::AdapterKind;
+    let adapter = AdapterKind::parse(dispatched).ok_or_else(|| {
+        let known = AdapterKind::ALL
+            .iter()
+            .map(|kind| kind.command_name())
+            .collect::<Vec<_>>();
+        anyhow::anyhow!("unknown driver '{dispatched}'; known: {}", known.join(", "))
     })?;
     let extra = driver_payload(adapter, args);
     if extra.as_slice() != tail {

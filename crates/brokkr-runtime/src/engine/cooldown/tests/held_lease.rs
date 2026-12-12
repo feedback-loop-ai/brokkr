@@ -73,6 +73,8 @@ impl Root {
 fn held_at_its_end() -> (tempfile::TempDir, Engine, Arc<Mutex<OffsetDateTime>>, Root) {
     let (dir, engine, now) =
         super::held_route::held_at_its_end(Probed::BarrierRefuse, |dir, engine| {
+            // The lease ordering is under test. Give the fixture the usual process deadline.
+            engine.bundle.seats.get_mut("work").unwrap().limits = super::support::work(2);
             let _stand = Coordinated::at(&super::lease::home(dir));
             engine.drive().unwrap();
         });
@@ -84,7 +86,7 @@ fn held_at_its_end() -> (tempfile::TempDir, Engine, Arc<Mutex<OffsetDateTime>>, 
 #[test]
 fn a_probes_renewed_hold_is_committed_before_its_lease_is_released() {
     own_engine!();
-    let (_dir, mut engine, now, root) = held_at_its_end();
+    let (dir, mut engine, now, root) = held_at_its_end();
     let probe_at = *now.lock().unwrap();
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let (watch, run_id) = (Arc::clone(&seen), engine.run_id.clone());
@@ -101,7 +103,12 @@ fn a_probes_renewed_hold_is_committed_before_its_lease_is_released() {
         let _stand = Coordinated::at(&root.home);
         engine.drive().unwrap();
     }
-    assert_eq!(standing(&engine), (Status::Running, 0));
+    assert_eq!(
+        standing(&engine),
+        (Status::Running, 0),
+        "{}",
+        witness(&engine, dir.path())
+    );
     let seen = seen.lock().unwrap().clone();
     let end = ordinary_end(
         (engine.store.cooldown("claude", "first", probe_at))

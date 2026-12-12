@@ -305,6 +305,7 @@ impl Engine {
                 // Each member's OWN offer and stamps, never the panel's:
                 // selection is per site, not per aggregate (proposed
                 // decision 0056 ruling 1).
+                selection.kept_sessions.stamp(&site, &mut input);
                 let plan = selection.plan(&site);
                 if let Some(plan) = plan {
                     plan.attach_resume_context(&mut input);
