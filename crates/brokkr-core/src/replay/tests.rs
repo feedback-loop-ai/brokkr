@@ -80,6 +80,22 @@ fn worktree_reach_requires_boxed_hands_network_off_and_no_writes_capability() {
         read_worktree_reach(Some(&manifest), "implement"),
         WorktreeReach::WorktreeOnly
     );
+    let mut proxied = manifest.clone();
+    proxied["egress"] = json!({"implement": "b".repeat(64)});
+    assert_eq!(
+        read_worktree_reach(Some(&proxied), "implement"),
+        WorktreeReach::BeyondWorktree(ReachGap::NetworkOn)
+    );
+    proxied["egress"] = json!(false);
+    assert_eq!(
+        read_worktree_reach(Some(&proxied), "implement"),
+        WorktreeReach::BeyondWorktree(ReachGap::UnreadableManifest)
+    );
+    proxied["egress"] = json!({"review": "b".repeat(64)});
+    assert_eq!(
+        read_worktree_reach(Some(&proxied), "implement"),
+        WorktreeReach::WorktreeOnly
+    );
     // Inline site absent from capabilities.sites holds no writes capability.
     let mut inline = manifest.clone();
     inline["capabilities"]["sites"] = json!({});

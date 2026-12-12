@@ -673,6 +673,7 @@ fn engine_class(error: EngineError) -> Class {
         | EngineError::HeldWait(_)
         | EngineError::Dispatch(_)
         | EngineError::Unreleased(_)
+        | EngineError::EgressBoundary { .. }
         | EngineError::Unspelled(_)) => Class::Start(LaunchError::Engine(error)),
     }
 }

@@ -23,6 +23,8 @@ use super::tls::{
 use super::*;
 use crate::secret::bound_for_test;
 
+mod namespace_tests;
+
 // Test-only P-256 ECDSA root CA and leaf server certificates/keys for
 // `DNS:api.example.test` and `DNS:other.example.test` (valid 2020-01-01 to
 // 2050-01-01). Never compiled outside `#[cfg(test)]`.
@@ -1158,6 +1160,7 @@ fn client_write_disconnect_preserves_upstream_status_across_head_and_body_paths(
         &mut expired_client,
         HttpMethod::Get,
         &ProxyConfig::default(),
+        &[],
     ) else {
         panic!("client disconnect after upstream responded must preserve upstream status");
     };
@@ -1206,6 +1209,7 @@ fn client_write_disconnect_preserves_upstream_status_across_head_and_body_paths(
             &mut short_client,
             HttpMethod::Get,
             &ProxyConfig::default(),
+            &[],
         )
         .unwrap_or_else(|_| panic!("{label}: client write failure must preserve upstream status"));
         assert_eq!(status, 201, "{label}");
@@ -1249,6 +1253,7 @@ fn eof_response_upstream_timeout_fails_after_egress() {
         &mut ok_client,
         HttpMethod::Get,
         &ProxyConfig::default(),
+        &[],
     ) else {
         panic!("upstream read timeout during EOF body must fail with RelayError");
     };
@@ -1308,6 +1313,7 @@ fn assert_pre_egress_write_failure(upstream: &mut super::tls::UpstreamStream) {
         super::http::OutboundRequest {
             target: up_target(),
             method: HttpMethod::Get,
+            matched: None,
             head: zeroize::Zeroizing::new(
                 b"GET / HTTP/1.1\r\nHost: up.example.test\r\n\r\n".to_vec(),
             ),

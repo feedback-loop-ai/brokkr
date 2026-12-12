@@ -2,6 +2,7 @@
 //! bundle manifest so resume/retry refusals name the exact drift (files,
 //! crew binding, boundary, or capability authority).
 
+use brokkr_core::egress::MANIFEST_FIELD;
 use serde_json::{Map, Value};
 
 /// Describe the first identity difference between a pinned manifest and the
@@ -28,6 +29,9 @@ pub(super) fn manifest_diff(pinned: &Value, current: &Value) -> String {
         if !pinned_files.contains_key(path) {
             diffs.push(format!("added: {path}"));
         }
+    }
+    if pinned.get(MANIFEST_FIELD) != current.get(MANIFEST_FIELD) {
+        return "hands.egress differs from the policy digest pinned at run start".to_string();
     }
     if diffs.is_empty() {
         if let Some(diff) = crate::bundle::crew::manifest_diff(pinned, current) {

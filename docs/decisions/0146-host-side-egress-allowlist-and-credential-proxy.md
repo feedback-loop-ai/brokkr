@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-08
 
-Built: partial (#1609)
+Built: partial (#1609) — A1 and A2 namespace exec wiring; model hands and Slice B remain
 Amends: 0012
 
 ## Context
@@ -19,16 +19,17 @@ hosts.
 
 Issue `#1609` advances `#216` ("The network inside the namespace box is a list,
 not a switch") and `#1461` in incremental slices:
-- **Slice A1 (built here):** pure closed egress allowlist and credential-binding
+- **Slice A1 (built):** pure closed egress allowlist and credential-binding
   policy model plus shared private/local/SSRF IP classifier in
   `brokkr-core::egress` (re-exported via `brokkr-protocol::hands_data::egress`
   and shared with `brokkr-store-pg`), together with the bounded, TLS-backed
   host-side `EgressProxy` library seam in `brokkr-hands::egress` reusing the
   workspace's existing `rustls`, `rustls-pki-types`, `webpki-roots`, and
   `zeroize` crates with zero new registry packages in `Cargo.lock`.
-- **Slice A2 (unbuilt):** wiring `hands.egress` through recipe/bundle schemas,
-  run manifests, engine launch (`--unshare-net` socket mount), and journal
-  decision recording.
+- **Slice A2 (partial):** `hands.egress` through recipe/bundle declarations,
+  run manifests, namespace exec launch, and journal decision recording.
+  Model-harness hands and cooldown probe launches still require a checked
+  socket transport.
 - **Slice B (`boundary: microvm`):** remains outside this decision so the proxy
   contract stays tight and independently provable.
 
@@ -192,3 +193,46 @@ not a switch") and `#1461` in incremental slices:
    no equivalent authenticated close. Exceeding `max_response_body_bytes`
    closes the client socket and records `UpstreamFailedAfterEgress` with
    `ResponseTooLarge`.
+
+## Slice A2 rulings
+
+4. **R4 — Recipe opt-in and resume identity.** A workspace hands object can
+   declare `egress` only with isolated networking. The containing recipe is
+   parsed strictly before the closed policy is decoded and validated. The
+   local manifest's `egress` map pins one canonical policy digest per
+   adopting site. Resume compares that map as part of the compiled bundle
+   identity. With no declaration, the key is absent. The numbered
+   manifest and effect extension schemas await operator acceptance under
+   decision 0082 ruling 1.
+
+5. **R5 — Namespace exec launch.** An adopting exec site's attempt owns one
+   host proxy. A credential name in a rule is an explicit declaration for
+   resolution from the run's sealed decision 0012 store. The ordinary
+   `secrets` field remains refused on boxed seats. The Linux namespace
+   exec wrapper uses `--unshare-net` and mounts the held socket descriptor
+   read-only at `/run/brokkr-egress.sock`. The seat receives
+   `EGRESS_PROXY_SOCKET` and each credential's placeholder. When the driver
+   returns, including after a watchdog kill, the engine joins the proxy
+   before recording its final evidence. A failed spawn drops the proxy.
+   The replay fence treats a site with a pinned egress policy as capable of
+   external effects, even with its direct network isolated.
+   `container`, `harness`, `open`, `seatbelt`, and namespace launches
+   without the sealed exec transport refuse egress. `microvm` is Slice B
+   and has no current launch boundary.
+
+6. **R6 — Attempt evidence.** The host writes an additive `egress` record
+   on `effect/checkpointed`, outside the seat checkpoint. It carries
+   the site, typed decisions and counts beyond the cap. A parsed request
+   records its method and a matched rule records its index and the longest
+   matching configured prefix. Headers, query strings, and request bodies
+   stay out of the evidence. Composite attempts share the record budget
+   across declared sites. `brokkr runs inspect` counts all outcomes,
+   including the counted overflow.
+
+7. **R7 — HTTP response framing.** Upstream `Transfer-Encoding`, including
+   chunked responses, remains refused with `UpstreamProtocolError`.
+   Close-delimited TLS continues to require `close_notify`. The host also
+   refuses verbatim reflections of a bound secret in the response head
+   or body. Body scanning retains a bounded suffix across read boundaries.
+   An operator who binds a credential to an origin trusts that origin
+   with the credential, including any transformations the origin can make.

@@ -518,6 +518,7 @@ pub brokkr_core::egress::EgressDenyReason::RawCredentialRejected
 pub brokkr_core::egress::EgressDenyReason::ResponseTooLarge
 pub brokkr_core::egress::EgressDenyReason::UnexpectedPlaceholder
 pub brokkr_core::egress::EgressDenyReason::UpstreamConnectFailed
+pub brokkr_core::egress::EgressDenyReason::UpstreamCredentialRejected
 pub brokkr_core::egress::EgressDenyReason::UpstreamProtocolError
 pub brokkr_core::egress::EgressDenyReason::UpstreamTlsFailed
 impl brokkr_core::egress::EgressDenyReason
@@ -558,6 +559,20 @@ pub brokkr_core::egress::CredentialBinding::header_name: alloc::string::String
 pub brokkr_core::egress::CredentialBinding::placeholder_token: core::option::Option<alloc::string::String>
 pub brokkr_core::egress::CredentialBinding::scheme: core::option::Option<alloc::string::String>
 pub brokkr_core::egress::CredentialBinding::secret_name: alloc::string::String
+pub struct brokkr_core::egress::EgressCounts
+pub brokkr_core::egress::EgressCounts::allowed: u64
+pub brokkr_core::egress::EgressCounts::denied: u64
+pub brokkr_core::egress::EgressCounts::upstream_failed_after_egress: u64
+impl brokkr_core::egress::EgressCounts
+pub fn brokkr_core::egress::EgressCounts::add(&mut self, Self)
+pub fn brokkr_core::egress::EgressCounts::record(&mut self, &brokkr_core::egress::EgressDecision)
+pub fn brokkr_core::egress::EgressCounts::total(self) -> u64
+pub struct brokkr_core::egress::EgressEvidence
+pub brokkr_core::egress::EgressEvidence::decisions: alloc::vec::Vec<brokkr_core::egress::EgressRecord>
+pub brokkr_core::egress::EgressEvidence::dropped: brokkr_core::egress::EgressCounts
+pub struct brokkr_core::egress::EgressMatch
+pub brokkr_core::egress::EgressMatch::path_prefix: core::option::Option<alloc::string::String>
+pub brokkr_core::egress::EgressMatch::rule_index: usize
 pub struct brokkr_core::egress::EgressPolicy
 pub brokkr_core::egress::EgressPolicy::rules: alloc::vec::Vec<brokkr_core::egress::EgressRule>
 impl brokkr_core::egress::EgressPolicy
@@ -566,6 +581,10 @@ pub fn brokkr_core::egress::EgressPolicy::canonical_json(&self) -> core::result:
 pub fn brokkr_core::egress::EgressPolicy::evaluate(&self, &brokkr_core::egress::EgressRequest<'_>) -> core::result::Result<brokkr_core::egress::RuleMatch<'_>, brokkr_core::egress::EgressDenyReason>
 pub fn brokkr_core::egress::EgressPolicy::parse_json(&str) -> core::result::Result<Self, brokkr_core::egress::EgressPolicyError>
 pub fn brokkr_core::egress::EgressPolicy::validate(&self) -> core::result::Result<(), brokkr_core::egress::EgressPolicyError>
+pub struct brokkr_core::egress::EgressRecord
+pub brokkr_core::egress::EgressRecord::decision: brokkr_core::egress::EgressDecision
+pub brokkr_core::egress::EgressRecord::denied_method: core::option::Option<brokkr_core::egress::HttpMethod>
+pub brokkr_core::egress::EgressRecord::matched: core::option::Option<brokkr_core::egress::EgressMatch>
 pub struct brokkr_core::egress::EgressRequest<'a>
 pub brokkr_core::egress::EgressRequest::host: &'a str
 pub brokkr_core::egress::EgressRequest::method: brokkr_core::egress::HttpMethod
@@ -584,8 +603,10 @@ impl brokkr_core::egress::EgressTarget
 pub fn brokkr_core::egress::EgressTarget::sanitized(&str, u16) -> Self
 pub struct brokkr_core::egress::RuleMatch<'a>
 pub brokkr_core::egress::RuleMatch::normalized_host: alloc::string::String
+pub brokkr_core::egress::RuleMatch::path_prefix: core::option::Option<&'a str>
 pub brokkr_core::egress::RuleMatch::rule: &'a brokkr_core::egress::EgressRule
 pub brokkr_core::egress::RuleMatch::rule_index: usize
+pub const brokkr_core::egress::MANIFEST_FIELD: &str
 pub fn brokkr_core::egress::is_blocked_egress_ipv4_octets([u8; 4]) -> bool
 pub fn brokkr_core::egress::is_blocked_egress_ipv6_segments([u16; 8]) -> bool
 pub fn brokkr_core::egress::is_http_token(&str) -> bool

@@ -52,6 +52,8 @@ pub struct ContainerHandsPolicy {
 /// rulings 2 and 3; decision 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ContainerHandsError {
+    #[error("hands.egress requires namespace; container cannot mount the proxy socket")]
+    EgressUnsupported,
     #[error(
         "the `container` boundary requires running inside a detected outer container \
          (or explicit \"attest_outer_container\": true in container.json / --attest-host); \
@@ -162,6 +164,9 @@ pub(crate) fn validate_container_hands_in(
     policy: ContainerHandsPolicy,
     outer_container_detected: bool,
 ) -> Result<(), ContainerHandsError> {
+    if spec.egress.is_some() {
+        return Err(ContainerHandsError::EgressUnsupported);
+    }
     if !outer_container_detected && !policy.attest_outer_container {
         return Err(ContainerHandsError::UnverifiedHost);
     }
@@ -272,6 +277,9 @@ fn prepare_call(
     session_dir: &Path,
     allowlist: &EnvAllowlist,
 ) -> Result<(tempfile::TempDir, BTreeMap<String, String>), String> {
+    if spec.egress.is_some() {
+        return Err(ContainerHandsError::EgressUnsupported.to_string());
+    }
     io_context(std::fs::create_dir_all(session_dir), "container session")?;
     let made = tempfile::Builder::new()
         .prefix("container-call-")

@@ -21,8 +21,9 @@ use super::error::EngineError;
 use super::journal::{EngineStore, JournalFence};
 use super::phase_guard::tag_member;
 use super::resume;
-use super::selection::{received, SitePlan};
+use super::selection::{received, DriverRun, SitePlan};
 use super::site_spawn::{stamp_boundary, SiteSpawn};
+use super::{verdict, Engine};
 use crate::agents::kinds::UNDECLARED;
 use crate::bundle::{Bundle, ENGINE_VERSION};
 
@@ -58,6 +59,7 @@ pub(super) enum RawDriverRun {
     Ran {
         report: Box<AttemptReport>,
         stamp: Option<Box<resume::SiteContext>>,
+        egress: Option<brokkr_core::egress::EgressEvidence>,
     },
 }
 
@@ -78,7 +80,12 @@ impl DriverRunner<'_> {
             .held
             .map(|held| Door::of(held, call.driver_seat, self.begun));
         let site = (self.bundle, call.driver_seat);
-        let (process, input, _verify_tmp) = match crate::snapshot::spawn_site_isolated(
+        let crate::snapshot::IsolatedSite {
+            process,
+            input,
+            _verify_tmp,
+            proxy,
+        } = match crate::snapshot::spawn_site_isolated(
             site,
             call.spawn,
             &call.input,
@@ -111,9 +118,11 @@ impl DriverRunner<'_> {
         };
         let mut calls = Calls::of(facts, call.spawn, call.attempt_id, stamp.as_ref());
         let sink = Checkpoints::new(self.store, &mut self.fence.current_cause, attempt);
+        let mut egress = None;
+        let evidence = &mut egress;
         let report = sink.drive(
-            |forward| {
-                received(process.run_attempt_resuming(
+            move |forward| {
+                let report = received(process.run_attempt_resuming(
                     ENGINE_VERSION,
                     call.effect_id,
                     call.attempt_id,
@@ -121,7 +130,9 @@ impl DriverRunner<'_> {
                     input,
                     session_ref,
                     forward,
-                ))
+                ));
+                *evidence = proxy.map(brokkr_hands::egress::EgressProxy::shutdown_evidence);
+                report
             },
             |sink, mut checkpoint| {
                 let observed_call = calls.consume(&mut checkpoint);
@@ -140,6 +151,72 @@ impl DriverRunner<'_> {
         Ok(RawDriverRun::Ran {
             report: Box::new(report),
             stamp: stamp.map(Box::new),
+            egress,
         })
+    }
+}
+
+impl Engine {
+    /// Spawn one driver and run one attempt, journaling its live
+    /// checkpoints as they stream — member-tagged when `member_tag`
+    /// names a sequence step. `plan` is this site's resume plan: the
+    /// session it may rejoin, offered to a driver that declares it can
+    /// receive one (decision 0030, proposed 0056 ruling 4), and the two
+    /// engine stamps every checkpoint of a planned site carries. Every
+    /// structural site of a body is planned — an exec single or member
+    /// included, whose rows name `not applicable` as their model and are
+    /// stamped like any other and never offered anything, since no root
+    /// is ever confirmed on them. `None` only for a dialect step, which
+    /// spawns no driver and is stamped with neither. Appends NO terminal
+    /// effect event: the caller owns the attempt's conclusion.
+    #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
+    pub(super) fn run_driver(
+        &mut self,
+        effect_id: &str,
+        attempt_id: &str,
+        driver_seat: &str,
+        spawn: &SiteSpawn,
+        input: Value,
+        deadline: std::time::Duration,
+        member_tag: Option<&str>,
+        plan: Option<&SitePlan>,
+    ) -> Result<DriverRun, EngineError> {
+        let (workdir, begun) = (self.workdir(), self.begun(spawn)?);
+        let boundary = self.site_boundary(driver_seat);
+        let runner = DriverRunner {
+            bundle: &self.bundle,
+            run_id: &self.run_id,
+            workdir: &workdir,
+            boundary,
+            held: self.held.as_ref(),
+            begun: begun.as_ref(),
+            store: &mut self.store,
+            fence: &mut self.fence,
+            idempotency_key: &mut self.active_idempotency_key,
+        };
+        let call = DriverCall {
+            effect_id,
+            attempt_id,
+            driver_seat,
+            spawn,
+            input,
+            deadline,
+            member_tag,
+            plan,
+        };
+        let (report, stamp) = match runner.run(call)? {
+            RawDriverRun::SpawnFailed(msg) => return Ok(DriverRun::SpawnFailed(msg)),
+            RawDriverRun::Ran {
+                report,
+                stamp,
+                egress,
+            } => {
+                self.record_egress([effect_id, attempt_id, driver_seat], egress)?;
+                (*report, stamp.map(|s| *s))
+            }
+        };
+        let report = self.folded([effect_id, attempt_id, driver_seat], spawn, begun, report)?;
+        let judged = verdict::judged(report, stamp.as_ref(), driver_seat);
+        Ok(DriverRun::Ran(judged.journaled()))
     }
 }

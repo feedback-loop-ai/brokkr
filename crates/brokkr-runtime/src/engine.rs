@@ -151,6 +151,7 @@ use operator::{
     operator_supersede_racing, riding_attempt, stop_as, stop_racing_as, FENCE_ATTEMPTS,
 };
 
+pub(crate) mod egress;
 mod error;
 mod phase_guard;
 mod selection;
@@ -1029,62 +1030,6 @@ impl Engine {
         gid: u32,
     ) -> bool {
         self.site_composer.network_narrowing(env, env_os, uid, gid)
-    }
-
-    /// Spawn one driver and run one attempt, journaling its live
-    /// checkpoints as they stream — member-tagged when `member_tag`
-    /// names a sequence step. `plan` is this site's resume plan: the
-    /// session it may rejoin, offered to a driver that declares it can
-    /// receive one (decision 0030, proposed 0056 ruling 4), and the two
-    /// engine stamps every checkpoint of a planned site carries. Every
-    /// structural site of a body is planned — an exec single or member
-    /// included, whose rows name `not applicable` as their model and are
-    /// stamped like any other and never offered anything, since no root
-    /// is ever confirmed on them. `None` only for a dialect step, which
-    /// spawns no driver and is stamped with neither. Appends NO terminal
-    /// effect event: the caller owns the attempt's conclusion.
-    #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
-    fn run_driver(
-        &mut self,
-        effect_id: &str,
-        attempt_id: &str,
-        driver_seat: &str,
-        spawn: &SiteSpawn,
-        input: Value,
-        deadline: std::time::Duration,
-        member_tag: Option<&str>,
-        plan: Option<&SitePlan>,
-    ) -> Result<DriverRun, EngineError> {
-        let (workdir, begun) = (self.workdir(), self.begun(spawn)?);
-        let boundary = self.site_boundary(driver_seat);
-        let runner = single_seat::DriverRunner {
-            bundle: &self.bundle,
-            run_id: &self.run_id,
-            workdir: &workdir,
-            boundary,
-            held: self.held.as_ref(),
-            begun: begun.as_ref(),
-            store: &mut self.store,
-            fence: &mut self.fence,
-            idempotency_key: &mut self.active_idempotency_key,
-        };
-        let call = single_seat::DriverCall {
-            effect_id,
-            attempt_id,
-            driver_seat,
-            spawn,
-            input,
-            deadline,
-            member_tag,
-            plan,
-        };
-        let (report, stamp) = match runner.run(call)? {
-            single_seat::RawDriverRun::SpawnFailed(msg) => return Ok(DriverRun::SpawnFailed(msg)),
-            single_seat::RawDriverRun::Ran { report, stamp } => (*report, stamp.map(|s| *s)),
-        };
-        let report = self.folded([effect_id, attempt_id, driver_seat], spawn, begun, report)?;
-        let judged = verdict::judged(report, stamp.as_ref(), driver_seat);
-        Ok(DriverRun::Ran(judged.journaled()))
     }
 }
 

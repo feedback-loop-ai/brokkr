@@ -851,6 +851,15 @@ pub(crate) fn append_egress_header(
     out.extend_from_slice(b"\r\n");
 }
 
+/// Longest suffix a streaming scanner may still need to inspect.
+pub(crate) fn secret_scan_tail(bindings: &[BoundSecret]) -> usize {
+    bindings
+        .iter()
+        .map(|binding| binding.secret.bytes.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0)
+}
+
 /// Whether `haystack` contains the raw bytes of any non-empty bound secret.
 pub(crate) fn contains_bound_secret(haystack: &[u8], bindings: &[BoundSecret]) -> bool {
     bindings.iter().any(|binding| {

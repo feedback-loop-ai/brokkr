@@ -1031,6 +1031,7 @@ impl BoxedFixture {
             network: false,
             binds: Vec::new(),
             max_cpus,
+            egress: None,
         };
         let facts = crate::hands::git_facts(&work);
         let reach = crate::hands::seal(&spec, &home, &work, &facts, None);

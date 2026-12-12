@@ -75,6 +75,9 @@ pub use super::operator::SettleRefusal;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
+    /// The selected realm boundary cannot carry a checked egress socket.
+    #[error("seat '{site}' requires hands.egress, which boundary '{boundary}' cannot mount")]
+    EgressBoundary { site: String, boundary: Boundary },
     #[error(transparent)]
     Entry(#[from] crate::bundle::entry::EntryError),
     #[error(transparent)]
@@ -289,6 +292,7 @@ pub(crate) fn built_boundary(boundary: Boundary) -> Result<BuiltBoundary, &'stat
 /// only when the bundle asks for a box at all, because a bundle with no
 /// hands site asks nothing of the machine.
 pub(super) fn refuse_unbuilt(bundle: &Bundle) -> Result<(), EngineError> {
+    super::egress::check_boundary(bundle)?;
     match unbuilt_slice(bundle.boundary) {
         Some(slice) if !bundle.hands.is_empty() => Err(EngineError::UnbuiltBoundary {
             boundary: bundle.boundary,

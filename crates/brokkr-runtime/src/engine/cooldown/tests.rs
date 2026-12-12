@@ -112,6 +112,7 @@ fn started_with_reach(
             network: false,
             binds: Vec::new(),
             max_cpus: None,
+            egress: None,
         };
         for site in sites {
             compiled.hands.insert((*site).to_string(), spec.clone());

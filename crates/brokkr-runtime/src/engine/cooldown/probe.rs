@@ -680,6 +680,17 @@ impl Engine {
         wait: &ProviderWait,
     ) -> Probe {
         let ends = deadline.ends;
+        if self
+            .bundle
+            .hands
+            .get(at.site_name)
+            .is_some_and(|spec| spec.egress.is_some())
+        {
+            let refused = Probe::Parked(Park::ruled(
+                "hands.egress refuses a cool-down probe without an attempt proxy".to_string(),
+            ));
+            return self.end_the_hold(wait, refused);
+        }
         if ends <= self.now() {
             let late = Late::park(wait, ends);
             return self.end_the_hold(wait, late);

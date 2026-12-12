@@ -101,7 +101,7 @@ pub enum ReachGap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreeReach {
     /// Boxed hands (`namespace`, `seatbelt`, or `container`), `network: false`,
-    /// no writable host binds (`ro`/`overlay` only), and no held capability of
+    /// no egress policy, no writable host binds (`ro`/`overlay` only), and no held capability of
     /// class `writes`.
     WorktreeOnly,
     /// Reach is not proven confined to the worktree; automatic retry of a
@@ -309,13 +309,15 @@ pub fn read_replay_declaration(manifest: Option<&Value>, site_label: &str) -> Re
 /// Read whether `site_label`'s reach is proven confined to its worktree from
 /// the run's pinned manifest (decision 0006's 2026-10-11 addendum, ruling 2).
 ///
-/// All three facts must hold; any missing or malformed fact fails closed to
+/// Each required fact must hold; missing or malformed evidence fails closed to
 /// [`WorktreeReach::BeyondWorktree`].
 pub fn read_worktree_reach(manifest: Option<&Value>, site_label: &str) -> WorktreeReach {
     let Some(manifest) = manifest.and_then(Value::as_object) else {
         return WorktreeReach::BeyondWorktree(ReachGap::UnreadableManifest);
     };
-    if let Err(gap) = check_hands(manifest, site_label) {
+    if let Err(gap) =
+        check_hands(manifest, site_label).and_then(|()| check_egress(manifest, site_label))
+    {
         return WorktreeReach::BeyondWorktree(gap);
     }
     if let Err(gap) = check_boundary(manifest, site_label) {
@@ -325,6 +327,20 @@ pub fn read_worktree_reach(manifest: Option<&Value>, site_label: &str) -> Worktr
         return WorktreeReach::BeyondWorktree(gap);
     }
     WorktreeReach::WorktreeOnly
+}
+
+fn check_egress(
+    manifest: &serde_json::Map<String, Value>,
+    site_label: &str,
+) -> Result<(), ReachGap> {
+    let Some(pins) = manifest.get(crate::egress::MANIFEST_FIELD) else {
+        return Ok(());
+    };
+    let pins = pins.as_object().ok_or(ReachGap::UnreadableManifest)?;
+    if pins.contains_key(site_label) {
+        return Err(ReachGap::NetworkOn);
+    }
+    Ok(())
 }
 
 fn check_hands(

@@ -516,6 +516,10 @@ pub brokkr_view::Decision::severity: core::option::Option<brokkr_core::policy::R
 pub struct brokkr_view::Disabled
 pub brokkr_view::Disabled::action: brokkr_view::Unavailable
 pub brokkr_view::Disabled::reason: &'static str
+pub struct brokkr_view::EgressSummary
+pub brokkr_view::EgressSummary::counts: brokkr_core::egress::evidence::EgressCounts
+pub brokkr_view::EgressSummary::dropped: brokkr_core::egress::evidence::EgressCounts
+pub brokkr_view::EgressSummary::text: alloc::string::String
 pub struct brokkr_view::FactUnion
 impl brokkr_view::FactUnion
 pub fn brokkr_view::FactUnion::new(alloc::vec::Vec<alloc::boxed::Box<dyn brokkr_view::FactSource>>) -> brokkr_view::FactUnion
@@ -863,6 +867,7 @@ pub brokkr_view::RunView::clarify: core::option::Option<brokkr_view::Clarify>
 pub brokkr_view::RunView::commands: alloc::vec::Vec<brokkr_view::Offered>
 pub brokkr_view::RunView::crew: core::option::Option<brokkr_view::CrewView>
 pub brokkr_view::RunView::dashboard: brokkr_view::Dashboard
+pub brokkr_view::RunView::egress: core::option::Option<brokkr_view::EgressSummary>
 pub brokkr_view::RunView::entry: core::option::Option<brokkr_view::EntryView>
 pub brokkr_view::RunView::event_count: usize
 pub brokkr_view::RunView::gate_reads: core::option::Option<brokkr_view::gate_reads::GateReadSummary>

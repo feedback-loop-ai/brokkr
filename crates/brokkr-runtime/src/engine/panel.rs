@@ -379,10 +379,9 @@ impl Engine {
                         let door = (bundle, held, begun.as_ref());
                         // A member whose driver did not spawn started no
                         // broker: nothing of it is folded (CR3).
-                        match run.report(door, &workdir, deadline, effect_id, attempt_id, forward) {
-                            DriverRun::Ran(report) => (name, report, begun),
-                            DriverRun::SpawnFailed(error) => (name, unspawned(&error), None),
-                        }
+                        let (run, egress) =
+                            run.report(door, &workdir, deadline, effect_id, attempt_id, forward);
+                        (name, begun, run, egress)
                     })
                 })
                 .collect();
@@ -403,7 +402,23 @@ impl Engine {
                 .collect()
         });
         let settled = sink.settle();
-        self.settle_members([effect_id, attempt_id], runs, reports, settled, tag_prefix)
+        let mut evidence = Vec::new();
+        let reports = reports
+            .into_iter()
+            .map(|(name, begun, run, egress)| {
+                evidence.push(egress);
+                match run {
+                    DriverRun::Ran(report) => (name, report, begun),
+                    DriverRun::SpawnFailed(error) => (name, unspawned(&error), None),
+                }
+            })
+            .collect();
+        let members =
+            self.settle_members([effect_id, attempt_id], runs, reports, settled, tag_prefix)?;
+        for (run, egress) in runs.iter().zip(evidence) {
+            self.record_egress([effect_id, attempt_id, &run.driver_seat], egress)?;
+        }
+        Ok(members)
     }
 
     /// The members' `reports`, in declared order beside their `runs`, each
@@ -555,7 +570,7 @@ impl MemberRun {
         effect_id: &str,
         attempt_id: &str,
         on_checkpoint: impl FnMut(&Value),
-    ) -> DriverRun {
+    ) -> (DriverRun, Option<brokkr_core::egress::EgressEvidence>) {
         let door = held.map(|held| Door::of(held, &self.driver_seat, begun));
         let spawned = crate::snapshot::spawn_site_isolated(
             (bundle, &self.driver_seat),
@@ -567,11 +582,16 @@ impl MemberRun {
         );
         // The door's own input, carrying the charter text it verified for
         // this member.
-        let (process, input, _verify_tmp) = match spawned {
+        let crate::snapshot::IsolatedSite {
+            process,
+            input,
+            _verify_tmp,
+            proxy,
+        } = match spawned {
             Ok(spawned) => spawned,
-            Err(refused) => return DriverRun::SpawnFailed(refused),
+            Err(refused) => return (DriverRun::SpawnFailed(refused), None),
         };
-        DriverRun::Ran(super::received(process.run_attempt_resuming(
+        let report = super::received(process.run_attempt_resuming(
             ENGINE_VERSION,
             effect_id,
             attempt_id,
@@ -582,7 +602,11 @@ impl MemberRun {
             // the locator rides the member's private `resume_context`.
             self.offer.as_ref().map(|offer| offer.provider_id.clone()),
             on_checkpoint,
-        )))
+        ));
+        (
+            DriverRun::Ran(report),
+            proxy.map(brokkr_hands::egress::EgressProxy::shutdown_evidence),
+        )
     }
 
     /// What this member's own harness declares (decision 0075 ruling 2).

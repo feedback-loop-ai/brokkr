@@ -111,12 +111,14 @@ fn an_admitted_spec_reads_as_its_exact_hands() {
                 mask: Vec::new(),
             }],
             max_cpus: None,
+            egress: None,
         },
     );
     let capped = HandsSpec {
         network: false,
         binds: Vec::new(),
         max_cpus: Some(4),
+        egress: None,
     };
     admitted(spec(json!({"max_cpus": 4})), capped.clone());
     assert_eq!(HandsSpec::parse(&capped.to_value()), Ok(capped));
@@ -149,7 +151,7 @@ fn every_spec_refusal_reads_as_it_always_has() {
             SpecRefusal::UnknownKey {
                 key: "artifacts".to_string(),
             },
-            "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus",
+            "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus, egress",
         ),
         (SpecRefusal::Kind, "hands.kind must be \"workspace\""),
         (

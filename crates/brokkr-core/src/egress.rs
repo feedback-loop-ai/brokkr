@@ -5,8 +5,14 @@
 //! digest support for opt-in manifest pinning. Non-adopting bundles omit
 //! egress policy and remain byte-identical.
 
+mod evidence;
 mod ip;
 mod validate;
+
+pub use evidence::{EgressCounts, EgressEvidence, EgressMatch, EgressRecord};
+
+/// Optional per-site policy digest map in a local run manifest.
+pub const MANIFEST_FIELD: &str = "egress";
 
 #[cfg(test)]
 mod tests;
@@ -131,6 +137,7 @@ pub struct RuleMatch<'a> {
     pub rule_index: usize,
     pub rule: &'a EgressRule,
     pub normalized_host: String,
+    pub path_prefix: Option<&'a str>,
 }
 
 /// Closed refusal taxonomy emitted by [`EgressPolicy::evaluate`] and the
@@ -157,6 +164,7 @@ pub enum EgressDenyReason {
     UpstreamConnectFailed,
     UpstreamTlsFailed,
     UpstreamProtocolError,
+    UpstreamCredentialRejected,
     ConcurrencyLimitReached,
 }
 
@@ -182,6 +190,7 @@ impl EgressDenyReason {
             | Self::UpstreamConnectFailed
             | Self::UpstreamTlsFailed
             | Self::UpstreamProtocolError
+            | Self::UpstreamCredentialRejected
             | Self::ResponseTooLarge => "502 Bad Gateway",
             Self::ConcurrencyLimitReached => "503 Service Unavailable",
         }
@@ -327,11 +336,12 @@ impl EgressPolicy {
                 request.method,
                 path_only,
             ) {
-                Ok(()) => {
+                Ok(path_prefix) => {
                     return Ok(RuleMatch {
                         rule_index,
                         rule,
                         normalized_host,
+                        path_prefix,
                     });
                 }
                 Err(depth) => deepest = deepest.max(depth),
@@ -388,13 +398,13 @@ impl MatchDepth {
     }
 }
 
-fn match_rule(
-    rule: &EgressRule,
+fn match_rule<'r>(
+    rule: &'r EgressRule,
     normalized_host: &str,
     port: u16,
     method: HttpMethod,
     path_only: &str,
-) -> Result<(), MatchDepth> {
+) -> Result<Option<&'r str>, MatchDepth> {
     if rule.host != normalized_host {
         return Err(MatchDepth::Host);
     }
@@ -406,13 +416,13 @@ fn match_rule(
             return Err(MatchDepth::Method);
         }
     }
-    if let Some(prefixes) = &rule.path_prefixes {
-        let matched = prefixes
-            .iter()
-            .any(|prefix| validate::path_matches_prefix(path_only, prefix));
-        if !matched {
-            return Err(MatchDepth::Path);
-        }
-    }
-    Ok(())
+    let Some(prefixes) = &rule.path_prefixes else {
+        return Ok(None);
+    };
+    prefixes
+        .iter()
+        .filter(|prefix| validate::path_matches_prefix(path_only, prefix))
+        .max_by_key(|prefix| prefix.len())
+        .map(|prefix| Some(prefix.as_str()))
+        .ok_or(MatchDepth::Path)
 }

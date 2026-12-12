@@ -41,7 +41,9 @@ pub use approval::ApprovalCompileError;
 mod assemble;
 mod capability_record;
 pub mod chain;
+mod hands;
 pub use chain::ChainError;
+use hands::record_hands;
 mod charters;
 pub mod compose;
 pub mod crew;
@@ -180,6 +182,12 @@ pub enum CompileError {
     /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; decision 0154).
     #[error("bundle: {0}")]
     GateRead(#[from] GateReadCompileError),
+    /// A seat's declared egress policy is invalid or conflicts with direct network access.
+    #[error("bundle: seat '{site}' {source}")]
+    Egress {
+        site: String,
+        source: brokkr_protocol::hands_data::SpecRefusal,
+    },
 }
 impl From<chain::ChainError> for CompileError {
     fn from(error: chain::ChainError) -> Self {
@@ -3890,45 +3898,6 @@ pub(crate) fn layer_drift(bundle: &Bundle, directory: &Path) -> Option<(String, 
         .map(|key| (name.to_string(), format!("added: {key}")))
 }
 
-/// Decision 0043: record one site's hands — the agent's when the site
-/// names an agent, the site's own `hands` value when it is inline. A
-/// site with hands and secret bindings is refused under every boundary: the
-/// `namespace` box clears the environment, and a binding that cannot reach
-/// its seat is a binding silently dropped.
-fn record_hands(
-    what: &str,
-    raw: &Value,
-    from_agent: Option<HandsSpec>,
-    secrets: &[String],
-    sites: &mut BTreeMap<String, SiteFacts>,
-) -> Result<(), CompileError> {
-    let spec = match (from_agent, raw.get("hands")) {
-        (Some(spec), _) => Some(spec),
-        (None, Some(declared)) => Some(HandsSpec::parse(declared).map_err(|problem| {
-            CompileError::Invalid(format!("seat '{what}' hands: {problem} (decision 0043)"))
-        })?),
-        (None, None) => None,
-    };
-    let state = match spec {
-        Some(spec) => {
-            if !secrets.is_empty() {
-                return Err(CompileError::Invalid(format!(
-                    "seat '{what}' declares hands and secret bindings {secrets:?}; under \
-                     every boundary a seat with hands receives no binding, as the \
-                     `namespace` box clears the environment (decision 0043)"
-                )));
-            }
-            HandsState::Hands(spec)
-        }
-        // The declaration was read successfully and establishes no
-        // hands: an affirmative fact, distinct from an unregistered or
-        // unresolved site (design D10 F1).
-        None => HandsState::NoHands,
-    };
-    site_facts(sites, what).hands = state;
-    Ok(())
-}
-
 /// One executable site's asks at its own canonical class (GP1), read once
 /// for every candidate it resolves against: what the site itself declares,
 /// never its container's class, a neighbour's or its execution label.
@@ -4237,6 +4206,7 @@ fn manifest_for(
         manifest["hands"] = Value::Object(specs);
         manifest["boundary"] = Value::Object(boundaries);
     }
+    self::hands::pin_manifest(hands, &mut manifest)?;
     // Absent for every non-selecting bundle: v6 identity is preserved.
     if !select.is_empty() {
         manifest["select"] = Value::Object(select.clone());

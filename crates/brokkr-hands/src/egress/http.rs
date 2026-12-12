@@ -8,7 +8,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use zeroize::Zeroizing;
 
 use crate::hands_data::egress::{
-    is_http_token, EgressDecision, EgressDenyReason, EgressRequest, EgressTarget, HttpMethod,
+    is_http_token, EgressDecision, EgressDenyReason, EgressMatch, EgressRecord, EgressRequest,
+    EgressTarget, HttpMethod,
 };
 use crate::secret;
 
@@ -80,6 +81,7 @@ pub(super) struct ParsedRequest {
 pub(super) struct OutboundRequest {
     pub(super) target: EgressTarget,
     pub(super) method: HttpMethod,
+    pub(super) matched: Option<EgressMatch>,
     pub(super) head: Zeroizing<Vec<u8>>,
     pub(super) body: Zeroizing<Vec<u8>>,
 }
@@ -143,7 +145,14 @@ pub(crate) fn handle_client(
         Ok(m) => m,
         Err(reason) => {
             let target = EgressTarget::sanitized(&parsed.raw_host, parsed.port);
-            deny_and_reply(reader.into_inner(), state, Some(target), reason);
+            deny_request(
+                reader.into_inner(),
+                state,
+                Some(target),
+                Some(parsed.method),
+                None,
+                reason,
+            );
             return;
         }
     };
@@ -153,13 +162,28 @@ pub(crate) fn handle_client(
         port: parsed.port,
     };
     let cred = state.resolved_credentials[matched.rule_index].as_ref();
-    let outbound = match prepare_outbound(&mut reader, &parsed, target.clone(), cred, state) {
+    let evidence = EgressMatch {
+        rule_index: matched.rule_index,
+        path_prefix: matched
+            .path_prefix
+            .filter(|prefix| !secret::contains_bound_secret(prefix.as_bytes(), &state.secrets))
+            .map(str::to_string),
+    };
+    let mut outbound = match prepare_outbound(&mut reader, &parsed, target.clone(), cred, state) {
         Ok(out) => out,
         Err(reason) => {
-            deny_and_reply(reader.into_inner(), state, Some(target), reason);
+            deny_request(
+                reader.into_inner(),
+                state,
+                Some(target),
+                Some(parsed.method),
+                Some(evidence),
+                reason,
+            );
             return;
         }
     };
+    outbound.matched = Some(evidence);
 
     forward_to_upstream(reader.into_inner(), deadline, state, outbound);
 }
@@ -191,6 +215,7 @@ fn prepare_outbound(
     Ok(OutboundRequest {
         target,
         method: parsed.method,
+        matched: None,
         head,
         body,
     })
@@ -214,7 +239,14 @@ fn forward_to_upstream(
             let target = outbound.target;
             drop(outbound.head);
             drop(outbound.body);
-            deny_and_reply(client, state, Some(target), reason);
+            deny_request(
+                client,
+                state,
+                Some(target),
+                Some(outbound.method),
+                outbound.matched,
+                reason,
+            );
             return;
         }
     };
@@ -230,6 +262,7 @@ pub(super) fn forward_connected_upstream(
     let OutboundRequest {
         target,
         method,
+        matched,
         head,
         body,
     } = outbound;
@@ -238,10 +271,12 @@ pub(super) fn forward_connected_upstream(
     drop(body);
     if send_res.is_err() {
         if !upstream.wrote_upstream_bytes() {
-            deny_and_reply(
+            deny_request(
                 client,
                 state,
                 Some(target),
+                Some(method),
+                matched,
                 EgressDenyReason::UpstreamProtocolError,
             );
         } else {
@@ -250,6 +285,7 @@ pub(super) fn forward_connected_upstream(
                 state,
                 target,
                 method,
+                matched,
                 RelayError {
                     reason: EgressDenyReason::UpstreamProtocolError,
                     response_head_written: false,
@@ -259,15 +295,19 @@ pub(super) fn forward_connected_upstream(
         return;
     }
 
-    match relay_response(upstream, client, method, &state.config) {
+    match relay_response(upstream, client, method, &state.config, &state.secrets) {
         Ok(status) => {
-            state.record(EgressDecision::Allowed {
-                target,
-                method,
-                status,
+            state.record(EgressRecord {
+                decision: EgressDecision::Allowed {
+                    target,
+                    method,
+                    status,
+                },
+                denied_method: None,
+                matched,
             });
         }
-        Err(err) => fail_after_egress(client, state, target, method, err),
+        Err(err) => fail_after_egress(client, state, target, method, matched, err),
     }
 }
 
@@ -277,10 +317,25 @@ pub(crate) fn deny_and_reply(
     target: Option<EgressTarget>,
     reason: EgressDenyReason,
 ) {
+    deny_request(client, state, target, None, None, reason);
+}
+
+fn deny_request(
+    client: &mut DeadlinedClient,
+    state: &ProxyState,
+    target: Option<EgressTarget>,
+    denied_method: Option<HttpMethod>,
+    matched: Option<EgressMatch>,
+    reason: EgressDenyReason,
+) {
     // Sanitizing or case-normalizing a host can produce bytes absent from the raw head.
     let target = target
         .filter(|target| !secret::contains_bound_secret(target.host.as_bytes(), &state.secrets));
-    state.record(EgressDecision::Denied { target, reason });
+    state.record(EgressRecord {
+        decision: EgressDecision::Denied { target, reason },
+        denied_method,
+        matched,
+    });
     write_error_response(client, reason);
 }
 
@@ -289,12 +344,17 @@ fn fail_after_egress(
     state: &ProxyState,
     target: EgressTarget,
     method: HttpMethod,
+    matched: Option<EgressMatch>,
     err: RelayError,
 ) {
-    state.record(EgressDecision::UpstreamFailedAfterEgress {
-        target,
-        method,
-        reason: err.reason,
+    state.record(EgressRecord {
+        decision: EgressDecision::UpstreamFailedAfterEgress {
+            target,
+            method,
+            reason: err.reason,
+        },
+        denied_method: None,
+        matched,
     });
     if err.response_head_written {
         client.shutdown();

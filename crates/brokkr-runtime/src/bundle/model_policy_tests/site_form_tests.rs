@@ -93,3 +93,6 @@ fn an_unknown_aggregate_names_the_vocabulary() {
         "bundle: seat 'work' unknown aggregate 'majority'; known: unanimous-pass, review-panel"
     );
 }
+
+#[path = "egress_tests.rs"]
+mod egress_tests;

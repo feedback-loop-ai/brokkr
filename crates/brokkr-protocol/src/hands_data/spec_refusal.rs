@@ -21,8 +21,8 @@ pub enum SpecRefusal {
     /// The object names `boundary`, which only a realm declares.
     #[error("hands names 'boundary'; {BOUNDARY_IS_THE_REALMS}")]
     Boundary,
-    /// The object names a key outside `kind`, `network`, `binds` and `max_cpus`.
-    #[error("hands has unknown key '{key}'; known: kind, network, binds, max_cpus")]
+    /// The object names a key outside the closed vocabulary.
+    #[error("hands has unknown key '{key}'; known: kind, network, binds, max_cpus, egress")]
     UnknownKey { key: String },
     /// The object's `kind` is absent, not a string, or not `workspace`.
     #[error("hands.kind must be \"workspace\"")]
@@ -36,6 +36,15 @@ pub enum SpecRefusal {
     /// The object's `binds` is present and not an array.
     #[error("hands.binds must be an array")]
     BindsNotArray,
+    /// Proxy egress requires the host network to be unshared.
+    #[error("hands.egress requires hands.network=false (decision 0146)")]
+    EgressWithNetwork,
+    /// The egress document does not decode as a closed policy.
+    #[error("hands.egress must be a closed egress policy object (decision 0146)")]
+    EgressShape,
+    /// The decoded policy violates an allowlist invariant.
+    #[error("hands.egress: {reason} (decision 0146)")]
+    EgressPolicy { reason: String },
     /// A `binds` entry refused in its own cause.
     #[error(transparent)]
     Bind(BindRefusal),

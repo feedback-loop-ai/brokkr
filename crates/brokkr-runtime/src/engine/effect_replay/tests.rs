@@ -706,6 +706,7 @@ fn boxed_panel_with_rw_bind_parks_without_replay_while_ro_bind_retries() {
                 mask: Vec::new(),
             }],
             max_cpus: None,
+            egress: None,
         };
         compiled.hands.insert("work:ran".to_string(), spec.clone());
         compiled
@@ -776,6 +777,7 @@ fn hands_spec_to_value_bind_modes_round_trip_through_worktree_reach() {
                 mask: Vec::new(),
             }],
             max_cpus: None,
+            egress: None,
         };
         let manifest = json!({
             "hands": { "work": spec.to_value() },

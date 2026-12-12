@@ -5,7 +5,10 @@
 
 use std::io::{BufReader, Read, Write};
 
+use zeroize::Zeroizing;
+
 use crate::hands_data::egress::{EgressDenyReason, HttpMethod};
+use crate::secret::{contains_bound_secret, BoundSecret};
 
 use super::http::{
     collect_connection_tokens, has_bare_ctl, is_hop_by_hop, parse_content_length_value,
@@ -16,6 +19,8 @@ use super::{DeadlinedClient, ProxyConfig};
 
 /// Maximum number of interim `1xx` responses skipped before a final `>= 200`
 /// response must arrive.
+mod scrub;
+
 const MAX_INTERIM_RESPONSES: usize = 8;
 
 struct ParsedResponse {
@@ -53,26 +58,32 @@ pub(super) fn relay_response(
     client: &mut DeadlinedClient,
     request_method: HttpMethod,
     config: &ProxyConfig,
+    secrets: &[BoundSecret],
 ) -> Result<u16, RelayError> {
     let mut reader = BufReader::with_capacity(COPY_BUF_BYTES, upstream);
-    let parsed =
-        read_final_response_head(&mut reader, request_method, config).map_err(|reason| {
-            RelayError {
-                reason,
-                response_head_written: false,
-            }
-        })?;
-    let out = serialize_response_head(&parsed);
+    let parsed = read_final_response_head(&mut reader, request_method, config, secrets).map_err(
+        |reason| RelayError {
+            reason,
+            response_head_written: false,
+        },
+    )?;
+    let out = Zeroizing::new(serialize_response_head(&parsed));
+    check_response_bytes(&out, secrets).map_err(|reason| RelayError {
+        reason,
+        response_head_written: false,
+    })?;
     if client.write_all(&out).is_err() {
         client.shutdown();
         return Ok(parsed.status);
     }
 
     if !is_bodyless_response(request_method, parsed.status) {
-        let body_res = match parsed.content_length {
-            Some(cl) => copy_exact_bounded(&mut reader, client, cl),
-            None => copy_eof_bounded(&mut reader, client, config.max_response_body_bytes),
+        let mut writer = scrub::BodyWriter::new(client, secrets);
+        let copied = match parsed.content_length {
+            Some(cl) => copy_exact_bounded(&mut reader, &mut writer, cl),
+            None => copy_eof_bounded(&mut reader, &mut writer, config.max_response_body_bytes),
         };
+        let body_res = writer.finish(copied);
         match body_res {
             Ok(BodyCopyOutcome::Complete) => {}
             Ok(BodyCopyOutcome::ClientWriteFailed) => {
@@ -95,16 +106,18 @@ fn read_final_response_head<R: Read>(
     reader: &mut BufReader<R>,
     request_method: HttpMethod,
     config: &ProxyConfig,
+    secrets: &[BoundSecret],
 ) -> Result<ParsedResponse, EgressDenyReason> {
     let mut interim_count = 0usize;
     loop {
         let head = match read_head_bounded(reader, config.max_response_header_bytes) {
-            Ok(Some(bytes)) => bytes,
+            Ok(Some(bytes)) => Zeroizing::new(bytes),
             Ok(None) | Err(HeadReadError::Truncated | HeadReadError::Io) => {
                 return Err(EgressDenyReason::UpstreamProtocolError);
             }
             Err(HeadReadError::TooLarge) => return Err(EgressDenyReason::ResponseTooLarge),
         };
+        check_response_bytes(&head, secrets)?;
         let parsed = parse_response(&head, request_method, config.max_response_body_bytes)?;
         if parsed.status == 101 {
             return Err(EgressDenyReason::UpstreamProtocolError);
@@ -118,6 +131,13 @@ fn read_final_response_head<R: Read>(
         }
         return Ok(parsed);
     }
+}
+
+fn check_response_bytes(bytes: &[u8], secrets: &[BoundSecret]) -> Result<(), EgressDenyReason> {
+    if contains_bound_secret(bytes, secrets) {
+        return Err(EgressDenyReason::UpstreamCredentialRejected);
+    }
+    Ok(())
 }
 
 fn serialize_response_head(parsed: &ParsedResponse) -> Vec<u8> {
@@ -212,7 +232,7 @@ fn copy_exact_bounded<R: Read, W: Write>(
     writer: &mut W,
     mut remaining: u64,
 ) -> Result<BodyCopyOutcome, EgressDenyReason> {
-    let mut buf = [0u8; COPY_BUF_BYTES];
+    let mut buf = Zeroizing::new([0u8; COPY_BUF_BYTES]);
     while remaining > 0 {
         let want = remaining.min(COPY_BUF_BYTES as u64) as usize;
         let n = reader
@@ -234,11 +254,11 @@ fn copy_eof_bounded<R: Read, W: Write>(
     writer: &mut W,
     max_bytes: u64,
 ) -> Result<BodyCopyOutcome, EgressDenyReason> {
-    let mut buf = [0u8; COPY_BUF_BYTES];
+    let mut buf = Zeroizing::new([0u8; COPY_BUF_BYTES]);
     let mut total = 0u64;
     loop {
         let n = reader
-            .read(&mut buf)
+            .read(buf.as_mut())
             .map_err(|_| EgressDenyReason::UpstreamProtocolError)?;
         if n == 0 {
             return Ok(BodyCopyOutcome::Complete);

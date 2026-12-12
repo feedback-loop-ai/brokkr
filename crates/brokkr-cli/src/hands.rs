@@ -163,6 +163,7 @@ pub(crate) enum SpecRefusalKind {
     MaxCpus,
     Network,
     BindsNotArray,
+    Egress,
     Bind(BindRefusalKind),
 }
 
@@ -177,6 +178,9 @@ impl From<SpecRefusal> for SpecRefusalKind {
             SpecRefusal::MaxCpus { .. } => Self::MaxCpus,
             SpecRefusal::Network { .. } => Self::Network,
             SpecRefusal::BindsNotArray => Self::BindsNotArray,
+            SpecRefusal::EgressWithNetwork
+            | SpecRefusal::EgressShape
+            | SpecRefusal::EgressPolicy { .. } => Self::Egress,
             SpecRefusal::Bind(bind) => Self::Bind(bind.into()),
         }
     }
@@ -193,6 +197,7 @@ impl fmt::Display for SpecRefusalKind {
             Self::MaxCpus => f.write_str("MaxCpus"),
             Self::Network => f.write_str("Network"),
             Self::BindsNotArray => f.write_str("BindsNotArray"),
+            Self::Egress => f.write_str("Egress"),
             Self::Bind(bind) => write!(f, "{bind}"),
         }
     }

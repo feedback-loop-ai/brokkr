@@ -16,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::bundle::Bundle;
-use crate::engine::{spawn_site, Door, SiteSpawn};
+use crate::engine::{egress, spawn_site, Door, SiteSpawn};
 use crate::phase_name;
 
 /// Environment variables pointed at the isolated verification scratch directory.
@@ -213,6 +213,13 @@ pub(super) fn prepare_verify_spawn_in<'a>(
 /// [`VerifyTempDir`] outside `workdir` whenever `driver_seat` is an unboxed
 /// `verify` step. The caller holds the returned guard until the step ends so
 /// dropping it removes the temporary directory cleanly (#1571).
+pub(crate) struct IsolatedSite {
+    pub(crate) process: DriverProcess,
+    pub(crate) input: Value,
+    pub(crate) _verify_tmp: Option<VerifyTempDir>,
+    pub(crate) proxy: Option<brokkr_hands::egress::EgressProxy>,
+}
+
 pub(crate) fn spawn_site_isolated(
     (bundle, driver_seat): (&Bundle, &str),
     spawn: &SiteSpawn,
@@ -220,8 +227,20 @@ pub(crate) fn spawn_site_isolated(
     workdir: &Path,
     deadline: std::time::Duration,
     door: Option<Door<'_>>,
-) -> Result<(DriverProcess, Value, Option<VerifyTempDir>), String> {
-    let (guard, effective) = prepare_verify_spawn(driver_seat, bundle.boundary, spawn, workdir)?;
+) -> Result<IsolatedSite, String> {
+    let (guard, mut effective) =
+        prepare_verify_spawn(driver_seat, bundle.boundary, spawn, workdir)?;
+    let egress =
+        egress::prepare(bundle, driver_seat, &effective).map_err(|error| error.to_string())?;
+    let proxy = egress.map(|(proxy, env)| {
+        effective.to_mut().env = env;
+        proxy
+    });
     let (process, input) = spawn_site(bundle, &effective, input, workdir, deadline, door)?;
-    Ok((process, input, guard))
+    Ok(IsolatedSite {
+        process,
+        input,
+        _verify_tmp: guard,
+        proxy,
+    })
 }

@@ -647,6 +647,9 @@ pub(crate) fn inspect(
             );
         }
     }
+    if let Some(egress) = &view.egress {
+        push_line(&mut out, &format!("     egress  {}", egress.text));
+    }
     if let Some(gate_reads) = &view.gate_reads {
         push_line(
             &mut out,

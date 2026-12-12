@@ -264,6 +264,18 @@ impl Workspace<'_> {
             .map(|(_, path, fd)| (path, fd))
             .chain(files);
         opened.extend(private.map(|(path, fd)| (path, Some(fd))));
+        if let Some(handoff) = crate::egress::handoff::Handoff::for_spec(spec)? {
+            let fd = handoff.open()?;
+            namespace.mount(
+                Mount::RoBind,
+                &handoff.socket,
+                crate::egress::SANDBOX_EGRESS_SOCKET,
+            );
+            for (key, value) in handoff.env {
+                namespace.setenv(&key, &value);
+            }
+            opened.push((handoff.socket, Some(fd)));
+        }
         let held = namespace.held(opened)?;
         #[cfg(test)]
         let checked = namespace.checked();

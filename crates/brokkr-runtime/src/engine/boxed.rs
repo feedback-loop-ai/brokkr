@@ -713,6 +713,11 @@ pub(super) fn boxed_spawn(
     super::SiteSpawn {
         rewalk,
         refusal,
+        egress_reach: (exec
+            && spec.egress.is_some()
+            && site.boundary == super::BuiltBoundary::Namespace)
+            .then(|| site.boxed.2.cloned().map(Box::new))
+            .flatten(),
         ..super::SiteSpawn::of(parts)
     }
 }

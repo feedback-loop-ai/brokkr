@@ -240,6 +240,10 @@ pub enum brokkr_protocol::hands_data::SpecRefusal
 pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::BindRefusal)
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
 pub brokkr_protocol::hands_data::SpecRefusal::Boundary
+pub brokkr_protocol::hands_data::SpecRefusal::EgressPolicy
+pub brokkr_protocol::hands_data::SpecRefusal::EgressPolicy::reason: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::EgressShape
+pub brokkr_protocol::hands_data::SpecRefusal::EgressWithNetwork
 pub brokkr_protocol::hands_data::SpecRefusal::Kind
 pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus
 pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus::got: alloc::string::String
@@ -289,6 +293,7 @@ pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::HandsBoundaryError(pub alloc::string::String)
 pub struct brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands_data::Bind>
+pub brokkr_protocol::hands_data::HandsSpec::egress: core::option::Option<brokkr_core::egress::EgressPolicy>
 pub brokkr_protocol::hands_data::HandsSpec::max_cpus: core::option::Option<usize>
 pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec

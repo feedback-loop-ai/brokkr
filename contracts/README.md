@@ -1439,3 +1439,12 @@ for gate seats opting into delta return reads, recording `mode` (`full` or
 on `full`, `since_head`/`current_head`, bounded `changed_files` and
 `changed_files_total`, and `standing_findings` `(site, id)` references on
 `delta`. Absent on non-adopting runs.
+
+## Namespace hands egress (proposed decision 0146)
+
+The local run manifest can carry an optional `egress` map of compiled site
+names to canonical policy digests. The optional `egress` evidence on
+`effect/checkpointed` is host-authored and sits outside the seat's record.
+The numbered manifest and checkpoint schemas await the operator's
+acceptance under decision 0082 ruling 1. The frozen schemas retain their
+published shapes.

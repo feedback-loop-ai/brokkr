@@ -161,6 +161,7 @@ impl Fixture {
                 ),
             ],
             max_cpus: None,
+            egress: None,
         };
         let site = engine.bundle.sites.entry("work".into()).or_default();
         inline_site(site, crate::bundle::McpIntent::Hands);

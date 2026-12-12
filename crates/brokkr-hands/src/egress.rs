@@ -11,6 +11,7 @@
 //! and opaque-placeholder-to-secret header substitution. All threads and
 //! sockets are cleanly shut down, joined, and removed on shutdown or drop.
 
+pub(crate) mod handoff;
 mod http;
 mod response;
 mod ssrf;
@@ -42,6 +43,7 @@ pub use crate::hands_data::egress::{
     CredentialBinding, EgressDecision, EgressDenyReason, EgressPolicy, EgressPolicyError,
     EgressRequest, EgressTarget, HttpMethod, RuleMatch,
 };
+use crate::hands_data::egress::{EgressEvidence, EgressRecord};
 use crate::hands_data::HandsSpec;
 use crate::secret::{self, BoundSecret, EgressSecretError};
 
@@ -139,17 +141,31 @@ impl SeatEgressConfig {
     /// egress socket at [`SANDBOX_EGRESS_SOCKET`] strictly when `spec.network`
     /// is `false` (`--unshare-net` active: zero direct-network exposure).
     pub fn bwrap_mount_args(&self, spec: &HandsSpec) -> Result<Vec<String>, EgressProxyError> {
-        if spec.network {
-            return Err(EgressProxyError::DirectNetworkEnabled);
-        }
-        let ProxyEndpoint::UnixSocket(host_socket) = &self.endpoint else {
-            return Err(EgressProxyError::NotUnixEndpoint);
-        };
+        let host_socket = self.unix_socket(spec)?;
         Ok(vec![
             "--bind".to_string(),
             host_socket.to_string_lossy().into_owned(),
             SANDBOX_EGRESS_SOCKET.to_string(),
         ])
+    }
+
+    /// Pass the namespace wrapper its proxy mount and placeholder environment.
+    /// The wrapper clears the entire outer environment before entering the box.
+    pub fn namespace_handoff(
+        &self,
+        spec: &HandsSpec,
+    ) -> Result<(&'static str, String), EgressProxyError> {
+        handoff::Handoff::encode(self.unix_socket(spec)?, &self.env)
+    }
+
+    fn unix_socket(&self, spec: &HandsSpec) -> Result<&std::path::Path, EgressProxyError> {
+        if spec.network {
+            return Err(EgressProxyError::DirectNetworkEnabled);
+        }
+        let ProxyEndpoint::UnixSocket(socket) = &self.endpoint else {
+            return Err(EgressProxyError::NotUnixEndpoint);
+        };
+        Ok(socket)
     }
 
     /// Replace `{{egress:HTTP_PROXY}}` / `{{egress:SOCKET}}` and
@@ -218,11 +234,6 @@ pub(crate) struct ResolvedCredential {
     pub(crate) expected_header_value: String,
 }
 
-struct DecisionLog {
-    decisions: Vec<EgressDecision>,
-    dropped: usize,
-}
-
 pub(crate) struct ProxyState {
     pub(crate) policy: EgressPolicy,
     pub(crate) secrets: Vec<BoundSecret>,
@@ -232,7 +243,7 @@ pub(crate) struct ProxyState {
     pub(crate) config: ProxyConfig,
     pub(crate) connector: UpstreamConnector,
     pub(crate) active_sockets: Arc<ActiveSockets>,
-    log: Mutex<DecisionLog>,
+    log: Mutex<EgressEvidence>,
     active_connections: AtomicUsize,
 }
 
@@ -258,29 +269,31 @@ impl ProxyState {
             config,
             connector,
             active_sockets: Arc::new(ActiveSockets::new()),
-            log: Mutex::new(DecisionLog {
-                decisions: Vec::new(),
-                dropped: 0,
-            }),
+            log: Mutex::new(EgressEvidence::default()),
             active_connections: AtomicUsize::new(0),
         };
         Ok((state, placeholders))
     }
 
-    pub(crate) fn record(&self, decision: EgressDecision) {
+    pub(crate) fn record(&self, record: EgressRecord) {
         let mut guard = self.log.lock().expect("egress decision log lock");
         if guard.decisions.len() < self.config.max_decision_records {
-            guard.decisions.push(decision);
+            guard.decisions.push(record);
         } else {
-            guard.dropped += 1;
+            guard.dropped.record(&record.decision);
         }
     }
 
     fn snapshot(&self) -> ProxySummary {
         let guard = self.log.lock().expect("egress decision log lock");
+        let dropped = guard.dropped;
         ProxySummary {
-            decisions: guard.decisions.clone(),
-            dropped_decisions: guard.dropped,
+            decisions: guard
+                .decisions
+                .iter()
+                .map(|record| record.decision.clone())
+                .collect(),
+            dropped_decisions: dropped.total() as usize,
         }
     }
 }
@@ -437,6 +450,12 @@ impl EgressProxy {
     pub fn shutdown(mut self) -> ProxySummary {
         self.stop_and_join();
         self.state.snapshot()
+    }
+
+    /// Stop the attempt proxy and take its typed journal evidence.
+    pub fn shutdown_evidence(mut self) -> EgressEvidence {
+        self.stop_and_join();
+        std::mem::take(&mut *self.state.log.lock().expect("egress decision log lock"))
     }
 
     fn stop_and_join(&mut self) {

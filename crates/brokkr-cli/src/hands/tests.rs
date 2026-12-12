@@ -1257,6 +1257,7 @@ fn spec_duplicate_cases() -> Vec<(&'static str, &'static str, HandsSpec)> {
         network,
         binds,
         max_cpus: None,
+        egress: None,
     };
     vec![
         (
@@ -1366,6 +1367,7 @@ fn assert_spec_spelling_parity() {
             mask: vec!["secret".to_string()],
         }],
         max_cpus: None,
+        egress: None,
     };
     let mut cases: Vec<(&str, &str, Result<HandsSpec, RefusalClass>)> = vec![
         ("bare workspace", r#""workspace""#, Ok(HandsSpec::default())),
@@ -1432,6 +1434,7 @@ fn hands_serve_cli_parses_protocol_serve_args_and_exported_options() {
             mask: vec!["credentials.toml".to_string()],
         }],
         max_cpus: None,
+        egress: None,
     };
     let sealed: Sealed = serde_json::from_str(&reach(work)).unwrap();
 

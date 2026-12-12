@@ -715,7 +715,7 @@ pub(super) fn charter_pins(sites: &BTreeMap<String, SiteFacts>) -> CharterPins {
 /// (`additionalProperties: false`).
 pub(super) fn manifest_hands_spec(spec: &brokkr_hands::hands::HandsSpec) -> Value {
     let mut manifest = spec.clone();
-    manifest.max_cpus = None;
+    (manifest.max_cpus, manifest.egress) = (None, None);
     manifest.to_value()
 }
 

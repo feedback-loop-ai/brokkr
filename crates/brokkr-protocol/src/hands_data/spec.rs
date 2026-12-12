@@ -1,6 +1,7 @@
 //! What a site declares under `hands` (decision 0043), read once into its
 //! type and refused by name.
 
+use brokkr_core::egress::EgressPolicy;
 use serde_json::{json, Map, Value};
 
 use super::{BindRefusal, SpecRefusal};
@@ -53,6 +54,7 @@ pub struct HandsSpec {
     pub network: bool,
     pub binds: Vec<Bind>,
     pub max_cpus: Option<usize>,
+    pub egress: Option<EgressPolicy>,
 }
 
 impl HandsSpec {
@@ -77,7 +79,7 @@ impl HandsSpec {
         if object.contains_key("boundary") {
             return Err(SpecRefusal::Boundary);
         }
-        let known = ["kind", "network", "binds", "max_cpus"];
+        let known = ["kind", "network", "binds", "max_cpus", "egress"];
         if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
             return Err(SpecRefusal::UnknownKey { key: key.clone() });
         }
@@ -117,6 +119,10 @@ impl HandsSpec {
             network,
             binds,
             max_cpus,
+            egress: object
+                .get("egress")
+                .map(|raw| egress(raw, network))
+                .transpose()?,
         })
     }
 
@@ -141,8 +147,26 @@ impl HandsSpec {
         if let Some(max_cpus) = self.max_cpus {
             object.insert("max_cpus".to_string(), json!(max_cpus));
         }
+        if let Some(policy) = &self.egress {
+            object.insert("egress".to_string(), json!(policy));
+        }
         Value::Object(object)
     }
+}
+
+/// The containing document has already passed canonical strict parsing.
+fn egress(raw: &Value, network: bool) -> Result<EgressPolicy, SpecRefusal> {
+    if network {
+        return Err(SpecRefusal::EgressWithNetwork);
+    }
+    let policy: EgressPolicy =
+        serde_json::from_value(raw.clone()).map_err(|_| SpecRefusal::EgressShape)?;
+    policy
+        .validate()
+        .map_err(|error| SpecRefusal::EgressPolicy {
+            reason: error.to_string(),
+        })?;
+    Ok(policy)
 }
 
 impl Bind {

@@ -239,6 +239,7 @@ pub fn brokkr_hands::egress::EgressProxy::decisions(&self) -> brokkr_hands::egre
 pub fn brokkr_hands::egress::EgressProxy::endpoint(&self) -> &brokkr_hands::egress::ProxyEndpoint
 pub fn brokkr_hands::egress::EgressProxy::seat_config(&self) -> brokkr_hands::egress::SeatEgressConfig
 pub fn brokkr_hands::egress::EgressProxy::shutdown(self) -> brokkr_hands::egress::ProxySummary
+pub fn brokkr_hands::egress::EgressProxy::shutdown_evidence(self) -> brokkr_core::egress::evidence::EgressEvidence
 pub fn brokkr_hands::egress::EgressProxy::start(brokkr_core::egress::EgressPolicy, alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, brokkr_hands::egress::ProxyListen, brokkr_hands::egress::ProxyConfig) -> core::result::Result<Self, brokkr_hands::egress::EgressProxyError>
 impl core::fmt::Debug for brokkr_hands::egress::EgressProxy
 pub fn brokkr_hands::egress::EgressProxy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -266,6 +267,7 @@ pub brokkr_hands::egress::SeatEgressConfig::env: alloc::vec::Vec<(alloc::string:
 impl brokkr_hands::egress::SeatEgressConfig
 pub fn brokkr_hands::egress::SeatEgressConfig::apply_to_env(&self, &mut alloc::vec::Vec<(alloc::string::String, alloc::string::String)>)
 pub fn brokkr_hands::egress::SeatEgressConfig::bwrap_mount_args(&self, &brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_hands::egress::EgressProxyError>
+pub fn brokkr_hands::egress::SeatEgressConfig::namespace_handoff(&self, &brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<(&'static str, alloc::string::String), brokkr_hands::egress::EgressProxyError>
 pub fn brokkr_hands::egress::SeatEgressConfig::placeholder_for(&self, &str) -> core::option::Option<&str>
 pub fn brokkr_hands::egress::SeatEgressConfig::substitute_placeholders(&self, &str) -> alloc::string::String
 impl core::fmt::Debug for brokkr_hands::egress::SeatEgressConfig
@@ -364,6 +366,7 @@ pub brokkr_hands::hands::CleanupReason::Io(alloc::string::String)
 pub brokkr_hands::hands::CleanupReason::NotADirectory
 pub brokkr_hands::hands::CleanupReason::OverlapsCommonDir
 pub enum brokkr_hands::hands::ContainerHandsError
+pub brokkr_hands::hands::ContainerHandsError::EgressUnsupported
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore::path: std::path::PathBuf
 pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds

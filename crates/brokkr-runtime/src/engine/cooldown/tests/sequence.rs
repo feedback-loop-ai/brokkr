@@ -472,6 +472,7 @@ fn a_step_panels_refused_member_records_its_tag_and_probes_its_own_spawn() {
             network: false,
             binds: Vec::new(),
             max_cpus: None,
+            egress: None,
         }),
         "executing bundle must bind genuine namespace hands for the worktree-only sibling"
     );

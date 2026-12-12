@@ -63,6 +63,8 @@ pub struct SiteSpawn {
     /// this site's own binding and no other. `None` for a spawn no compiled
     /// site owns, or a site without a charter.
     pub charter: Option<CharterPin>,
+    /// The engine-sealed namespace reached by an egress-enabled exec launch.
+    pub egress_reach: Option<Box<Sealed>>,
 }
 
 /// The engine-private input key the sealed launch record rides under,
@@ -77,7 +79,7 @@ impl SiteSpawn {
     }
 
     /// A spawn of exactly these segments, their concatenation its argv.
-    pub(super) fn of(segments: Vec<Segment>) -> SiteSpawn {
+    pub(crate) fn of(segments: Vec<Segment>) -> SiteSpawn {
         SiteSpawn {
             argv: flatten(&segments),
             env: SpawnEnv::Inherit,
@@ -88,6 +90,7 @@ impl SiteSpawn {
             serving: None,
             class: None,
             charter: None,
+            egress_reach: None,
         }
     }
 
