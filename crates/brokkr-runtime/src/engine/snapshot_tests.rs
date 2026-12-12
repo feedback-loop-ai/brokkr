@@ -576,6 +576,7 @@ fn seed_verify_delta(
         changed_files: vec!["changed.txt".into()],
         changed_files_total: 1,
         standing_findings: Vec::new(),
+        carried_findings: Vec::new(),
     };
     let request = GateReadRequest::new(plan, &events, "verify-effect", state.seq + 1);
     let input = engine

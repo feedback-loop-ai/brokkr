@@ -146,6 +146,8 @@ pub struct Agent {
     /// Decision 0109 ruling 11: the results the office may report, where
     /// it names them. Inherited through `extends`, never an overlay key.
     pub results: Option<Vec<String>>,
+    /// Whether this office always takes a whole gate read (decision 0109 ruling 11).
+    pub security: bool,
     /// sha256 over the canonical definition JSON.
     pub digest: String,
     /// The definition as written, for `brokkr library agents show`.

@@ -30,13 +30,13 @@ invariants:
   `follow_ups`. Slice 1 delivers prior `standing_findings` to the delta
   reviewer without hunk-level reclassification, locator translation, or
   automatic `follow_ups` carrying, deferring Ruling 5 carry semantics to a
-  follow-up slice.
+  follow-up slice (built in Slice 2 (#1088)).
 - **Ruling 6 (prior-visit rule):** 0109 ruling 6 requires `clean_prior` to
   force a whole read when `findings` and `follow_ups` are both empty, and
   `unkeyed_result` for prior verdicts without `covered`. Slice 1 keys return
   visits on any prior settled gate verdict for the phase carrying a valid
   commit head (`missing_prior_head` when absent), deferring `clean_prior` and
-  `unkeyed_result` split enforcement to a follow-up slice.
+  `unkeyed_result` split enforcement to a follow-up slice (built in Slice 2 (#1088)).
 - **Ruling 7 (`covered` and prior `worktree_dirty`):** 0109 ruling 7 requires
   `covered.dirty` on every code gate and `artifacts` covering on spec gates,
   forcing `worktree_dirty` whenever either the prior visit or current visit saw
@@ -76,7 +76,8 @@ invariants:
   (`diff.ignoreSubmodules=none`). Remaining Slice 1 departures from ruling 9
   deferred to a follow-up slice:
   1. Ancestry is checked via `git merge-base --is-ancestor` rather than a
-     1,000-commit verified parent walk over hashed commit objects.
+     1,000-commit verified parent walk over hashed commit objects
+     (built in Slice 2 (#1088)).
   2. Git diffs and cleanliness checks run directly in the operated worktree
      with hardened configuration (`core.hooksPath=/dev/null`,
      `core.fsmonitor=false`, `core.useBuiltinFSMonitor=false`,
@@ -102,7 +103,7 @@ invariants:
   admits `security-hold`, and any sole `review` gate seat. Ruling 11's first
   criterion, an agent declaring `security: true`, is deferred. The agent
   schema rejects `security` as an unknown field, so an agent cannot use it to
-  declare its class in this slice.
+  declare its class in this slice (built in Slice 2 (#1088)).
 - **Snapshot ordering:** With `snapshot: true` and `gate_read: { "mode": "delta" }`,
   the engine plans the read at `effect/requested`. The dispatch-time
   `snapshot::run` happens later. When implementers leave changes uncommitted,

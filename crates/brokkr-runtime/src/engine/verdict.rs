@@ -130,10 +130,13 @@ impl Engine {
         brokkr_core::findings::stamp_authored(&mut payload);
         let effect_id = payload.get("effect_id").and_then(Value::as_str);
         let stamps = effect_id.map(|effect_id| self.stamps(effect_id, covering, false));
-        self.active_gate_read = None;
+        let active = self.active_gate_read.take();
         let result = payload.get_mut("result").and_then(Value::as_object_mut);
         if let (Some(stamps), Some(result)) = (stamps, result) {
             result.extend(stamps);
+            if let Some(active) = active {
+                super::gate_read::stamp_follow_ups(result, active.carried_findings);
+            }
         }
         payload
     }

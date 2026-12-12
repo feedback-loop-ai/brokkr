@@ -208,7 +208,7 @@ fn an_overlay_that_hides_a_change_or_reaches_past_one_level_is_refused() {
         (
             json!({"extends": "base", "models": ["opus"], "limits": {"max_attempts": 1}}),
             "<scoped> has unknown key 'limits'; known keys: extends, models, efforts, \
-             charter, inputs, tools, hands, replaces",
+             charter, inputs, tools, hands, replaces, security",
         ),
         (
             json!({"extends": "base", "efforts": {"opus": "high"}}),
@@ -264,7 +264,7 @@ fn an_offices_results_are_inherited_through_extends_and_no_overlay_writes_them()
     assert_eq!(
         fixture.refusal(&overlay),
         "<scoped> has unknown key 'results'; known keys: extends, models, efforts, \
-         charter, inputs, tools, hands, replaces"
+         charter, inputs, tools, hands, replaces, security"
     );
     for (results, expected) in [
         (

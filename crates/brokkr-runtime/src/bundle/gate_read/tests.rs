@@ -2,10 +2,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use brokkr_core::findings::ResidualPair;
-use brokkr_core::gate_read::GateReadPolicyMode;
+use brokkr_core::gate_read::{GateReadPolicy, GateReadPolicyMode};
 use serde_json::json;
 
-use super::{parse_seat_gate_read, GateReadCompileError};
+use super::GateReadCompileError;
+use serde_json::Value;
+
+fn parse_seat_gate_read(
+    phase: &str,
+    raw: &Value,
+    gate: &GateAssessment,
+    results: &[String],
+    body: &SeatBody,
+) -> Result<Option<GateReadPolicy>, CompileError> {
+    super::parse_seat_gate_read(phase, raw, gate, results, body, |_| false)
+}
 use crate::bundle::aggregate::{Aggregate, MemberLaw};
 use crate::bundle::gate::{GateAssessment, WorkSite};
 use crate::bundle::{

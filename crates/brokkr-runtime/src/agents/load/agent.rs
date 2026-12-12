@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use super::{contained, invalid, name_map, named, string, string_array, LibraryError};
 
 /// The keys an agent definition may write, in the order their steps read.
-pub(super) const KEYS: [&str; 11] = [
+pub(super) const KEYS: [&str; 12] = [
     "description",
     "charter",
     "models",
@@ -26,7 +26,16 @@ pub(super) const KEYS: [&str; 11] = [
     "limits",
     "inputs",
     "results",
+    "security",
 ];
+
+pub(super) fn security(map: &Map<String, Value>, what: &str) -> Result<bool, LibraryError> {
+    match map.get("security") {
+        None => Ok(false),
+        Some(Value::Bool(security)) => Ok(*security),
+        Some(_) => invalid(format!("{what} 'security' must be a boolean")),
+    }
+}
 
 /// The office's capability requests, absent reading as none.
 pub(super) fn capabilities(

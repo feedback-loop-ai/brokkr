@@ -64,6 +64,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # the incremental digest. The locked package brokkr-core and brokkr-protocol
 # already take: a new edge, not a new package or version.
 sha2 = { workspace = true }
+sha1dc = "0.1.5"
 thiserror = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }

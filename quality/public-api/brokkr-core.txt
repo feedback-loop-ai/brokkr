@@ -791,6 +791,8 @@ pub brokkr_core::findings::WordRefusal::Absent::word: alloc::string::String
 pub brokkr_core::findings::WordRefusal::BlockingFinding
 pub brokkr_core::findings::WordRefusal::BlockingFinding::word: alloc::string::String
 pub brokkr_core::findings::WordRefusal::Findings
+pub brokkr_core::findings::WordRefusal::MissingFindingInput
+pub brokkr_core::findings::WordRefusal::MissingFindingInput::input: brokkr_core::findings::ResidualInput
 pub brokkr_core::findings::WordRefusal::ResidualSeverity
 pub brokkr_core::findings::WordRefusal::ResidualSeverity::severity: brokkr_core::policy::Severity
 pub brokkr_core::findings::WordRefusal::ResidualSeverity::word: alloc::string::String
@@ -798,6 +800,10 @@ pub brokkr_core::findings::WordRefusal::SecurityFinding
 pub brokkr_core::findings::WordRefusal::SecurityFinding::word: alloc::string::String
 pub brokkr_core::findings::WordRefusal::SecurityResidual
 pub brokkr_core::findings::WordRefusal::SecurityResidual::word: alloc::string::String
+pub brokkr_core::findings::WordRefusal::UnderstatedSecurity
+pub brokkr_core::findings::WordRefusal::UnderstatedSeverity
+pub brokkr_core::findings::WordRefusal::UnderstatedSeverity::reported: brokkr_core::policy::Severity
+pub brokkr_core::findings::WordRefusal::UnderstatedSeverity::required: brokkr_core::policy::Severity
 pub brokkr_core::findings::WordRefusal::Unreadable
 pub brokkr_core::findings::WordRefusal::Unreadable::input: brokkr_core::findings::ResidualInput
 pub brokkr_core::findings::WordRefusal::Unreadable::word: alloc::string::String
@@ -824,6 +830,8 @@ pub fn brokkr_core::findings::Finding::line(&self) -> core::option::Option<u64>
 pub fn brokkr_core::findings::Finding::security(&self) -> bool
 pub fn brokkr_core::findings::Finding::severity(&self) -> brokkr_core::policy::Severity
 pub fn brokkr_core::findings::Finding::summary(&self) -> &brokkr_core::findings::Summary
+impl core::convert::From<&brokkr_core::findings::Finding> for brokkr_core::gate_read::CarriedFinding
+pub fn brokkr_core::gate_read::CarriedFinding::from(&brokkr_core::findings::Finding) -> Self
 pub struct brokkr_core::findings::FindingId(_)
 impl core::convert::From<brokkr_core::findings::FindingId> for alloc::string::String
 pub fn alloc::string::String::from(brokkr_core::findings::FindingId) -> alloc::string::String
@@ -867,6 +875,7 @@ pub const brokkr_core::findings::AUTHORED: &str
 pub fn brokkr_core::findings::admit(&mut serde_json::value::Value, core::option::Option<brokkr_core::findings::Reporter<'_>>) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_core::findings::Finding>>, brokkr_core::findings::AdmissionRefusal>
 pub fn brokkr_core::findings::admit_live(&mut serde_json::value::Value, core::option::Option<brokkr_core::findings::Reporter<'_>>) -> core::result::Result<(), brokkr_core::findings::LiveRefusal>
 pub fn brokkr_core::findings::bind(&str, &[brokkr_core::findings::Finding], core::option::Option<&serde_json::map::Map<alloc::string::String, serde_json::value::Value>>, brokkr_core::findings::ResidualPair) -> core::result::Result<(), brokkr_core::findings::WordRefusal>
+pub fn brokkr_core::findings::bind_gate_read(&serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &str, brokkr_core::findings::ResidualPair) -> core::result::Result<(), brokkr_core::findings::WordRefusal>
 pub fn brokkr_core::findings::bind_journaled(&serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &str, brokkr_core::findings::ResidualPair) -> core::result::Result<(), brokkr_core::findings::WordRefusal>
 pub fn brokkr_core::findings::by_the_engine(&serde_json::value::Value) -> bool
 pub fn brokkr_core::findings::journal(&mut serde_json::value::Value, &[brokkr_core::findings::Finding])
@@ -1088,6 +1097,11 @@ pub type brokkr_core::gate_read::glob::DeltaGlob::Error = brokkr_core::gate_read
 pub fn brokkr_core::gate_read::glob::DeltaGlob::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
 impl core::fmt::Display for brokkr_core::gate_read::glob::DeltaGlob
 pub fn brokkr_core::gate_read::glob::DeltaGlob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_core::gate_read::FindingPlacement
+pub brokkr_core::gate_read::FindingPlacement::Inside
+pub brokkr_core::gate_read::FindingPlacement::Outside
+pub brokkr_core::gate_read::FindingPlacement::Outside::translated_line: core::num::nonzero::NonZeroU64
+pub brokkr_core::gate_read::FindingPlacement::Unplaceable
 pub enum brokkr_core::gate_read::GateReadInput
 pub brokkr_core::gate_read::GateReadInput::Delta
 pub brokkr_core::gate_read::GateReadInput::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
@@ -1108,6 +1122,7 @@ impl brokkr_core::gate_read::GateReadMode
 pub const fn brokkr_core::gate_read::GateReadMode::as_str(self) -> &'static str
 pub enum brokkr_core::gate_read::GateReadPlan
 pub brokkr_core::gate_read::GateReadPlan::Delta
+pub brokkr_core::gate_read::GateReadPlan::Delta::carried_findings: alloc::vec::Vec<brokkr_core::findings::Finding>
 pub brokkr_core::gate_read::GateReadPlan::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::gate_read::GateReadPlan::Delta::changed_files_total: usize
 pub brokkr_core::gate_read::GateReadPlan::Delta::current_head: alloc::string::String
@@ -1123,6 +1138,8 @@ pub fn brokkr_core::gate_read::GateReadPlan::from_record(&brokkr_core::gate_read
 pub fn brokkr_core::gate_read::GateReadPlan::mode(&self) -> brokkr_core::gate_read::GateReadMode
 pub fn brokkr_core::gate_read::GateReadPlan::to_input(&self, alloc::string::String) -> brokkr_core::gate_read::GateReadInput
 pub fn brokkr_core::gate_read::GateReadPlan::to_record(&self) -> brokkr_core::gate_read::GateReadRecord
+impl brokkr_core::gate_read::GateReadPlan
+pub fn brokkr_core::gate_read::GateReadPlan::place_findings(self, core::option::Option<brokkr_core::policy::Severity>, impl core::ops::function::FnMut(&brokkr_core::findings::Finding) -> brokkr_core::gate_read::FindingPlacement) -> Self
 pub enum brokkr_core::gate_read::GateReadPolicyError
 pub brokkr_core::gate_read::GateReadPolicyError::DeltaOptionOnFull
 pub brokkr_core::gate_read::GateReadPolicyError::DeltaOptionOnFull::field: &'static str
@@ -1135,6 +1152,7 @@ pub brokkr_core::gate_read::GateReadPolicyMode::Delta
 pub brokkr_core::gate_read::GateReadPolicyMode::Full
 pub enum brokkr_core::gate_read::GateReadRecord
 pub brokkr_core::gate_read::GateReadRecord::Delta
+pub brokkr_core::gate_read::GateReadRecord::Delta::carried_findings: alloc::vec::Vec<brokkr_core::gate_read::CarriedFinding>
 pub brokkr_core::gate_read::GateReadRecord::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::gate_read::GateReadRecord::Delta::changed_files_total: usize
 pub brokkr_core::gate_read::GateReadRecord::Delta::current_head: alloc::string::String
@@ -1186,18 +1204,26 @@ pub brokkr_core::gate_read::PatchObservation::ExceedsMaxBytes
 pub brokkr_core::gate_read::PatchObservation::IncompleteBinary
 pub enum brokkr_core::gate_read::WholeReadTrigger
 pub brokkr_core::gate_read::WholeReadTrigger::AncestorLost
+pub brokkr_core::gate_read::WholeReadTrigger::CleanPrior
 pub brokkr_core::gate_read::WholeReadTrigger::DeltaBytesGt
 pub brokkr_core::gate_read::WholeReadTrigger::DeltaFilesGt
 pub brokkr_core::gate_read::WholeReadTrigger::DeltaIncomplete
 pub brokkr_core::gate_read::WholeReadTrigger::DeltaTouches
 pub brokkr_core::gate_read::WholeReadTrigger::FirstVisit
 pub brokkr_core::gate_read::WholeReadTrigger::MissingPriorHead
+pub brokkr_core::gate_read::WholeReadTrigger::OutsideThreshold
+pub brokkr_core::gate_read::WholeReadTrigger::StandingSecurity
+pub brokkr_core::gate_read::WholeReadTrigger::UnkeyedResult
+pub brokkr_core::gate_read::WholeReadTrigger::UnplaceableFinding
 pub brokkr_core::gate_read::WholeReadTrigger::UnreadableGit
 pub brokkr_core::gate_read::WholeReadTrigger::WorktreeDirty
 impl brokkr_core::gate_read::WholeReadTrigger
 pub const fn brokkr_core::gate_read::WholeReadTrigger::as_str(self) -> &'static str
 impl core::fmt::Display for brokkr_core::gate_read::WholeReadTrigger
 pub fn brokkr_core::gate_read::WholeReadTrigger::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_core::gate_read::CarriedFinding
+impl core::convert::From<&brokkr_core::findings::Finding> for brokkr_core::gate_read::CarriedFinding
+pub fn brokkr_core::gate_read::CarriedFinding::from(&brokkr_core::findings::Finding) -> Self
 pub struct brokkr_core::gate_read::DeltaGlob
 impl brokkr_core::gate_read::glob::DeltaGlob
 pub fn brokkr_core::gate_read::glob::DeltaGlob::as_str(&self) -> &str
@@ -1218,8 +1244,12 @@ impl brokkr_core::gate_read::GateReadPolicy
 pub fn brokkr_core::gate_read::GateReadPolicy::is_delta(&self) -> bool
 pub struct brokkr_core::gate_read::PriorGateVerdict
 pub brokkr_core::gate_read::PriorGateVerdict::findings: alloc::vec::Vec<brokkr_core::findings::Finding>
+pub brokkr_core::gate_read::PriorGateVerdict::findings_readable: bool
+pub brokkr_core::gate_read::PriorGateVerdict::has_covered: bool
 pub brokkr_core::gate_read::PriorGateVerdict::head: core::option::Option<alloc::string::String>
 pub brokkr_core::gate_read::PriorGateVerdict::worktree_dirty: bool
+impl brokkr_core::gate_read::PriorGateVerdict
+pub fn brokkr_core::gate_read::PriorGateVerdict::delta_base(&self) -> core::option::Option<&str>
 pub const brokkr_core::gate_read::MAX_CHANGED_FILES_LIST: usize
 pub fn brokkr_core::gate_read::is_commit_id(&str) -> bool
 pub fn brokkr_core::gate_read::plan_gate_read(&brokkr_core::gate_read::GateReadPolicy, core::option::Option<&brokkr_core::gate_read::PriorGateVerdict>, brokkr_core::gate_read::GitDiffObservation) -> brokkr_core::gate_read::GateReadPlan
@@ -1663,6 +1693,7 @@ pub fn brokkr_core::policy::Machine::compose_junction_chain(&[brokkr_core::polic
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
+pub fn brokkr_core::policy::Machine::gate_return_threshold(&self, &str) -> core::option::Option<brokkr_core::policy::Severity>
 pub fn brokkr_core::policy::Machine::reads_counter(&self, &str, &str) -> bool
 pub fn brokkr_core::policy::Machine::seat_inputs(&self, &str) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_core::policy::Machine::visit_phases(&self, &str) -> alloc::vec::Vec<alloc::string::String>
@@ -2630,6 +2661,7 @@ pub fn brokkr_core::policy::Machine::compose_junction_chain(&[brokkr_core::polic
 impl brokkr_core::policy::Machine
 pub fn brokkr_core::policy::Machine::evaluate(&self, &str, &str, &serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> brokkr_core::policy::Outcome
 pub fn brokkr_core::policy::Machine::from_table(&serde_json::value::Value) -> core::result::Result<brokkr_core::policy::Machine, brokkr_core::policy::PolicyError>
+pub fn brokkr_core::policy::Machine::gate_return_threshold(&self, &str) -> core::option::Option<brokkr_core::policy::Severity>
 pub fn brokkr_core::policy::Machine::reads_counter(&self, &str, &str) -> bool
 pub fn brokkr_core::policy::Machine::seat_inputs(&self, &str) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_core::policy::Machine::visit_phases(&self, &str) -> alloc::vec::Vec<alloc::string::String>

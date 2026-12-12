@@ -192,6 +192,20 @@ enum Condition {
     EnumIn { name: String, allowed: Vec<String> },
 }
 
+fn gate_threshold(condition: &Condition) -> Option<Severity> {
+    match condition {
+        Condition::SeverityAbove {
+            name,
+            threshold_rank,
+        } if name == "max_residual_severity" => Severity::ALL.get(threshold_rank + 1).copied(),
+        Condition::SeverityAbove { .. }
+        | Condition::SeverityAtMost { .. }
+        | Condition::Flag { .. }
+        | Condition::CounterGte { .. }
+        | Condition::EnumIn { .. } => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Rule {
     pub id: String,
@@ -267,6 +281,23 @@ impl Machine {
             shippable_from,
             rules,
         })
+    }
+
+    /// Lowest residual severity that a backward return rule can match
+    /// via its `max_residual_severity_above` condition (decision 0109 ruling 5).
+    pub fn gate_return_threshold(&self, phase: &str) -> Option<Severity> {
+        let before = self.phases.iter().position(|name| name == phase)?;
+        self.rules
+            .iter()
+            .filter(|rule| rule.from == phase)
+            .filter(|rule| {
+                rule.next.as_ref().is_some_and(|next| {
+                    self.phases[..before].contains(next) && !self.terminal.contains(next)
+                })
+            })
+            .flat_map(|rule| &rule.when)
+            .filter_map(gate_threshold)
+            .min()
     }
 
     /// First matching rule wins, in table order (deny-before-allow is a

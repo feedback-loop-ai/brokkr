@@ -18,7 +18,7 @@ use crate::findings::{Covered, CoveredHead, EngineWritten, Finding, FindingKey};
 // The planner and journal share provenance fields. A plan carries full
 // findings, while its record retains only their stable keys.
 macro_rules! gate_read_provenance {
-    ($(#[$meta:meta])* $name:ident, $finding:ty) => {
+    ($(#[$meta:meta])* $name:ident, $finding:ty, $carried:ty) => {
         $(#[$meta])*
         pub enum $name {
             Full {
@@ -33,13 +33,16 @@ macro_rules! gate_read_provenance {
                 changed_files: Vec<String>,
                 changed_files_total: usize,
                 standing_findings: Vec<$finding>,
+                carried_findings: Vec<$carried>,
             },
         }
     };
 }
 
+mod carry;
 pub mod glob;
 mod record;
+pub use carry::{CarriedFinding, FindingPlacement};
 pub use glob::{DeltaGlob, GlobError};
 use record::present;
 pub use record::{
@@ -161,6 +164,8 @@ impl GateReadPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorGateVerdict {
     pub head: Option<String>,
+    pub has_covered: bool,
+    pub findings_readable: bool,
     pub worktree_dirty: bool,
     pub findings: Vec<Finding>,
 }
@@ -232,7 +237,7 @@ impl GitDiffObservation {
 gate_read_provenance! {
     /// Deterministic read plan for a gate visit computed by [`plan_gate_read`].
     #[derive(Debug, Clone, PartialEq, Eq)]
-    GateReadPlan, Finding
+    GateReadPlan, Finding, Finding
 }
 
 gate_read_provenance! {
@@ -244,7 +249,7 @@ gate_read_provenance! {
         try_from = "record::RawGateReadRecord",
         into = "record::RawGateReadRecord"
     )]
-    GateReadRecord, FindingKey
+    GateReadRecord, FindingKey, CarriedFinding
 }
 
 impl GateReadPlan {
@@ -276,12 +281,14 @@ impl GateReadPlan {
                 changed_files,
                 changed_files_total,
                 standing_findings,
+                carried_findings,
             } => GateReadRecord::Delta {
                 since_head: since_head.clone(),
                 current_head: current_head.clone(),
                 changed_files: changed_files.clone(),
                 changed_files_total: *changed_files_total,
                 standing_findings: standing_findings.iter().map(Finding::key).collect(),
+                carried_findings: carried_findings.iter().map(CarriedFinding::from).collect(),
             },
         }
     }
@@ -305,6 +312,7 @@ impl GateReadPlan {
                 changed_files,
                 changed_files_total,
                 standing_findings,
+                ..
             } => GateReadInput::Delta {
                 since_head: since_head.clone(),
                 current_head: current_head.clone(),
@@ -339,12 +347,14 @@ impl GateReadPlan {
                 changed_files,
                 changed_files_total,
                 standing_findings,
+                carried_findings,
             } => Self::Delta {
                 since_head: since_head.clone(),
                 current_head: current_head.clone(),
                 changed_files: changed_files.clone(),
                 changed_files_total: *changed_files_total,
                 standing_findings: hydrate_standing_findings(standing_findings, prior),
+                carried_findings: carry::hydrate(carried_findings, prior),
             },
         }
     }
@@ -371,7 +381,8 @@ fn hydrate_standing_findings(
 ///
 /// Trigger precedence (fail-closed):
 /// 1. `first_visit` — no prior settled gate verdict exists for this phase.
-/// 2. `missing_prior_head` — prior settled verdict carried no commit head.
+/// 2. The prior verdict must be keyed, have a commit head, and have a
+///    readable non-empty standing set with no security finding.
 /// 3. `unreadable_git` — repository HEAD/ancestry/diff could not be read.
 /// 4. `ancestor_lost` — prior reviewed commit is no longer an ancestor of HEAD.
 /// 5. `worktree_dirty` — either the current or prior visit observed a dirty worktree.
@@ -389,22 +400,21 @@ pub fn plan_gate_read(
 ) -> GateReadPlan {
     let current_head = git.current_head().map(str::to_string);
     let current_dirty = git.worktree_dirty();
-    let Some(prior) = prior else {
+    if let Some(trigger) = prior_trigger(prior) {
         return GateReadPlan::Full {
-            trigger: WholeReadTrigger::FirstVisit,
-            since_head: None,
+            trigger,
+            since_head: prior
+                .and_then(PriorGateVerdict::valid_head)
+                .map(str::to_owned),
             current_head,
             worktree_dirty: current_dirty,
         };
-    };
-    let Some(since_head) = prior.head.as_deref().filter(|h| is_commit_id(h)) else {
-        return GateReadPlan::Full {
-            trigger: WholeReadTrigger::MissingPriorHead,
-            since_head: None,
-            current_head,
-            worktree_dirty: current_dirty,
-        };
-    };
+    }
+    let prior = prior.expect("a delta candidate has a prior verdict");
+    let since_head = prior
+        .head
+        .as_deref()
+        .expect("a delta candidate has a valid head");
     match git {
         GitDiffObservation::Unreadable | GitDiffObservation::HeadOnly { .. } => {
             GateReadPlan::Full {
@@ -486,6 +496,7 @@ fn decide_delta_triggers(
         changed_files: bounded,
         changed_files_total: total,
         standing_findings: prior.findings.clone(),
+        carried_findings: Vec::new(),
     }
 }
 
@@ -578,26 +589,69 @@ fn extract_verdict(result: &Value, requested_dirty: Option<bool>) -> PriorGateVe
     let covered = result
         .get(EngineWritten::Covered.field())
         .map(Covered::deserialize);
-    let findings = result.get("findings").map(Vec::<Finding>::deserialize);
-    let (Ok(covered), Ok(findings)) = (covered.transpose(), findings.transpose()) else {
-        return PriorGateVerdict {
-            head: checked,
-            worktree_dirty: true,
-            findings: Vec::new(),
-        };
-    };
+    let covered = covered.transpose().ok().flatten();
     let covered_head = covered.as_ref().and_then(|c| match c.head() {
         CoveredHead::Commit(commit) => Some(commit.clone()),
         CoveredHead::Digest(_) => None,
     });
-    let covered_dirty = covered.as_ref().map(Covered::dirty);
-    let worktree_dirty = requested_dirty.unwrap_or(false) || covered_dirty.unwrap_or(false);
-    let findings = findings.unwrap_or_default();
+    let covered_dirty = covered.as_ref().map(Covered::dirty).unwrap_or(true);
+    let mut findings = Vec::new();
+    let findings_readable = read_findings(result, "findings", &mut findings)
+        && read_findings(result, EngineWritten::FollowUps.field(), &mut findings);
     PriorGateVerdict {
         head: checked.or(covered_head),
-        worktree_dirty,
+        has_covered: covered.is_some(),
+        findings_readable,
+        worktree_dirty: requested_dirty.unwrap_or(false) || covered_dirty || !findings_readable,
         findings,
     }
+}
+
+fn read_findings(result: &Value, field: &str, findings: &mut Vec<Finding>) -> bool {
+    match result.get(field).map(Vec::<Finding>::deserialize) {
+        None => true,
+        Some(Ok(mut read)) => {
+            findings.append(&mut read);
+            true
+        }
+        Some(Err(_)) => false,
+    }
+}
+
+impl PriorGateVerdict {
+    fn valid_head(&self) -> Option<&str> {
+        self.head.as_deref().filter(|head| is_commit_id(head))
+    }
+
+    /// The base worth observing for a delta, after prior-verdict whole-read triggers.
+    pub fn delta_base(&self) -> Option<&str> {
+        if prior_trigger(Some(self)).is_some() {
+            return None;
+        }
+        self.head.as_deref()
+    }
+}
+
+fn prior_trigger(prior: Option<&PriorGateVerdict>) -> Option<WholeReadTrigger> {
+    let Some(prior) = prior else {
+        return Some(WholeReadTrigger::FirstVisit);
+    };
+    if !prior.has_covered {
+        return Some(WholeReadTrigger::UnkeyedResult);
+    }
+    if prior.valid_head().is_none() {
+        return Some(WholeReadTrigger::MissingPriorHead);
+    }
+    if !prior.findings_readable {
+        return Some(WholeReadTrigger::UnplaceableFinding);
+    }
+    if prior.findings.iter().any(Finding::security) {
+        return Some(WholeReadTrigger::StandingSecurity);
+    }
+    if prior.findings.is_empty() {
+        return Some(WholeReadTrigger::CleanPrior);
+    }
+    None
 }
 
 fn fallback_reviewed_head(payload: &Value) -> Option<String> {
