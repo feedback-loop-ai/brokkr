@@ -478,7 +478,7 @@ impl Engine {
         } else {
             Protects::Nothing
         };
-        let git = hands::git_facts(&workdir);
+        let git = hands::git_facts_for(&workdir, self.hands_boundary());
         let private_git = if self.has_boxed_writer(site, body) {
             let policy = if gate {
                 hands::BranchPolicy::AllowDetached

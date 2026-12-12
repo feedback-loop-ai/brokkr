@@ -826,7 +826,7 @@ impl Engine {
         let gate_read = seat.and_then(|s| s.gate_read.as_ref()).map(|policy| {
             let plan = gate_read::plan_for_request(
                 &self.repo,
-                heads::safe_directory_scoped(&self.bundle),
+                gate_read::GitTrust::for_bundle(&self.bundle),
                 events,
                 &phase,
                 policy,

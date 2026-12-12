@@ -186,8 +186,8 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
 /// the pre-attempt gate observation span so `git diff` / `git status` never
 /// execute an untrusted `clean` filter on a modified tracked file.
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    verify_repository(repo)?;
-    refuse_active_content_filters(repo)?;
+    verify_repository(repo, git_in_worktree(repo))?;
+    refuse_active_content_filters(|| git_in_worktree(repo))?;
     let git_dir = git_dir_path(repo)?;
     refuse_in_progress_operation(&git_dir)?;
     Ok(git_dir)
@@ -421,8 +421,7 @@ fn commit_index_and_head(
     Ok(new_head)
 }
 
-pub(crate) fn verify_repository(repo: &Path) -> Result<(), SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+pub(crate) fn verify_repository(repo: &Path, mut cmd: Command) -> Result<(), SnapshotError> {
     cmd.args(["rev-parse", "--show-toplevel"]);
     let out = git_output(cmd, "rev-parse")?;
     if !out.status.success() {
@@ -461,14 +460,16 @@ enum ContentFilterCheck {
 /// scopes (`local`, `worktree`, `command`, etc.) are refused unconditionally;
 /// ambient `system`/`global` drivers (such as runner-wide `git-lfs`) are
 /// refused when bound to any candidate path by `git check-attr filter`.
-pub(crate) fn refuse_active_content_filters(repo: &Path) -> Result<(), SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+pub(crate) fn refuse_active_content_filters(
+    git: impl Fn() -> Command,
+) -> Result<(), SnapshotError> {
+    let mut cmd = git();
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     let stdout = git_stdout(cmd, "config")?;
     match classify_content_filters(&stdout) {
         ContentFilterCheck::Clear => Ok(()),
         ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
-        ContentFilterCheck::CheckAmbient(ambient) => match bound_ambient_filter(repo, &ambient)? {
+        ContentFilterCheck::CheckAmbient(ambient) => match bound_ambient_filter(&git, &ambient)? {
             Some(key) => Err(SnapshotError::ContentFilterConfigured { key }),
             None => Ok(()),
         },
@@ -521,10 +522,10 @@ fn classify_content_filters(stdout: &[u8]) -> ContentFilterCheck {
 }
 
 fn bound_ambient_filter(
-    repo: &Path,
+    git: impl Fn() -> Command,
     ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> Result<Option<String>, SnapshotError> {
-    let mut ls = git_in_worktree(repo);
+    let mut ls = git();
     ls.args([
         "ls-files",
         "-z",
@@ -536,7 +537,7 @@ fn bound_ambient_filter(
     if paths.is_empty() {
         return Ok(None);
     }
-    let mut check = git_in_worktree(repo);
+    let mut check = git();
     check.args(["check-attr", "--stdin", "-z", "filter"]);
     let attrs = git_stdout_with_stdin(check, &paths, "check-attr")?;
     Ok(first_bound_ambient_filter(&attrs, ambient_drivers))

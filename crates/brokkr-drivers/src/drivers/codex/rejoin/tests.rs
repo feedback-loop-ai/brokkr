@@ -844,7 +844,7 @@ fn boxed_container_uses_outer_policy_and_keeps_resume_qualification() {
             &seat,
             workdir,
             session,
-            &input,
+            (&input, &[]),
             |_| false,
             Sandboxing::Mounts,
         )

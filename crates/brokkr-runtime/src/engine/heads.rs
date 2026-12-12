@@ -314,7 +314,8 @@ impl Engine {
         // A delta gate read refuses active content filters (#1088), so a
         // filtered tree never passes as unchanged.
         if self.active_gate_read.is_some() {
-            crate::snapshot::refuse_active_content_filters(&self.repo).ok()?;
+            use super::gate_read::{check_content_filters, GitTrust};
+            check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle)).ok()?;
         }
         if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
             (&self.trees, &self.private_git)

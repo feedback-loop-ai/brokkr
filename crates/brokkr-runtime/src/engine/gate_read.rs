@@ -172,7 +172,7 @@ fn is_effect_request(event: &EventEnvelope, effect_id: &str) -> bool {
 /// gate seat.
 pub(super) fn plan_for_request(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     events: &[EventEnvelope],
     phase: &str,
     policy: &GateReadPolicy,
@@ -182,7 +182,7 @@ pub(super) fn plan_for_request(
         .as_ref()
         .and_then(|v| v.head.as_deref())
         .filter(|h| is_commit_id(h));
-    let git = observe_git_diff(repo, prior_head, safe_directory);
+    let git = observe_git_diff(repo, prior_head, trust);
     plan_gate_read(policy, prior.as_ref(), git)
 }
 
@@ -241,17 +241,55 @@ pub(super) fn forward_input(target: &mut Value, seat_input: &Value) {
     }
 }
 
-/// Hardened Git command: disables repo hooks, fsmonitor, and replace refs so
-/// host-side delta reads never execute repository-configured scripts.
-fn git_cmd(repo: &Path, safe_directory: bool) -> Command {
-    if safe_directory {
-        return git_in_worktree(repo);
+/// Which ownership policy applies to the host's gate-read Git observations.
+#[derive(Clone, Copy)]
+pub(super) enum GitTrust {
+    Ownership,
+    VerifySnapshot,
+    Container,
+}
+
+impl GitTrust {
+    pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
+        if bundle.boundary == brokkr_core::realms::Boundary::Container {
+            Self::Container
+        } else if super::heads::safe_directory_scoped(bundle) {
+            Self::VerifySnapshot
+        } else {
+            Self::Ownership
+        }
     }
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo);
+}
+
+/// Disable repo hooks, fsmonitor, and replace refs on all gate-read paths.
+fn git_cmd(repo: &Path, trust: GitTrust) -> Command {
+    use brokkr_hands::hands::{git_command_for, HandsBoundary};
+
+    let boundary = match trust {
+        GitTrust::Ownership => HandsBoundary::Namespace,
+        GitTrust::VerifySnapshot => return git_in_worktree(repo),
+        GitTrust::Container => HandsBoundary::Container,
+    };
+    let mut cmd = git_command_for(repo, boundary);
     cmd.env_remove("GIT_INDEX_FILE");
     apply_git_hardening(&mut cmd);
     cmd
+}
+
+/// Gate-read preflights share the snapshot checks and keep their original
+/// command outside container. Under container, every read uses exact trust.
+fn preflight_git(repo: &Path, trust: GitTrust) -> Command {
+    match trust {
+        GitTrust::Container => git_cmd(repo, trust),
+        GitTrust::Ownership | GitTrust::VerifySnapshot => git_in_worktree(repo),
+    }
+}
+
+pub(super) fn check_content_filters(
+    repo: &Path,
+    trust: GitTrust,
+) -> Result<(), crate::snapshot::SnapshotError> {
+    refuse_active_content_filters(|| preflight_git(repo, trust))
 }
 
 /// Observe repository HEAD, worktree cleanliness (on every visit including
@@ -260,37 +298,37 @@ fn git_cmd(repo: &Path, safe_directory: bool) -> Command {
 pub(super) fn observe_git_diff(
     repo: &Path,
     prior_head: Option<&str>,
-    safe_directory: bool,
+    trust: GitTrust,
 ) -> GitDiffObservation {
-    let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
+    let run_git = |args: &[&str]| git_cmd(repo, trust).args(args).output().ok();
     observe_git_diff_with(
         prior_head,
-        observe_worktree(repo, safe_directory, true),
+        observe_worktree(repo, trust, true),
         run_git,
-        |args| read_bounded_patch(git_cmd(repo, safe_directory).args(args)).ok(),
+        |args| read_bounded_patch(git_cmd(repo, trust).args(args)).ok(),
     )
 }
 
 /// Whether `repo` is clean of tracked edits, non-`.forge` untracked files,
 /// `assume-unchanged` entries, and `skip-worktree` entries.
-pub(super) fn is_worktree_clean(repo: &Path, safe_directory: bool) -> bool {
-    observe_worktree(repo, safe_directory, true) == WorktreeState::Clean
+pub(super) fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
+    observe_worktree(repo, trust, true) == WorktreeState::Clean
 }
 
 /// Filter preflight must precede Git's first worktree inspection. In particular,
 /// disabling global attributes still leaves repository attributes active.
-fn observe_worktree(repo: &Path, safe_directory: bool, allow_forge: bool) -> WorktreeState {
-    if refuse_active_content_filters(repo).is_err() {
+fn observe_worktree(repo: &Path, trust: GitTrust, allow_forge: bool) -> WorktreeState {
+    if check_content_filters(repo, trust).is_err() {
         return WorktreeState::Unreadable;
     }
-    let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
+    let run_git = |args: &[&str]| git_cmd(repo, trust).args(args).output().ok();
     let check_ignore = |stdin: &[u8]| {
-        let mut cmd = git_cmd(repo, safe_directory);
+        let mut cmd = git_cmd(repo, trust);
         cmd.args(CHECK_IGNORE_ARGS);
         run_with_stdin(cmd, stdin).ok()
     };
     worktree_state(&run_git, check_ignore, allow_forge, |gitlinks| {
-        observe_submodules(repo, safe_directory, &run_git, gitlinks)
+        observe_submodules(repo, trust, &run_git, gitlinks)
     })
 }
 
@@ -311,7 +349,7 @@ const CHECK_IGNORE_ARGS: [&str; 7] = [
 /// runs before Git inspects that worktree.
 fn observe_submodules(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     run_git: &impl Fn(&[&str]) -> Option<Output>,
     gitlinks: Vec<&[u8]>,
 ) -> WorktreeState {
@@ -329,10 +367,10 @@ fn observe_submodules(
             Err(_) => return WorktreeState::Unreadable,
             Ok(_) => {}
         }
-        if verify_repository(&submodule).is_err() {
+        if verify_repository(&submodule, preflight_git(&submodule, trust)).is_err() {
             return WorktreeState::Unreadable;
         }
-        let state = observe_worktree(&submodule, safe_directory, false);
+        let state = observe_worktree(&submodule, trust, false);
         if state != WorktreeState::Clean {
             return state;
         }
@@ -754,7 +792,7 @@ fn is_git_binary_notice(line: &str) -> bool {
 /// at `path`, refusing symlinks in its path and publishing only a complete file.
 pub(super) fn write_patch_summary(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     plan: &GateReadPlan,
     path: &Path,
 ) -> Result<(), GateReadPatchError> {
@@ -767,19 +805,13 @@ pub(super) fn write_patch_summary(
     else {
         return Ok(());
     };
-    let text = render_patch_summary(
-        repo,
-        safe_directory,
-        since_head,
-        current_head,
-        *changed_files_total,
-    )?;
+    let text = render_patch_summary(repo, trust, since_head, current_head, *changed_files_total)?;
     patch_file::write(repo, path, &text)
 }
 
 fn render_patch_summary(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     since_head: &str,
     current_head: &str,
     changed_files_total: usize,
@@ -789,14 +821,13 @@ fn render_patch_summary(
             "# Empty delta: no changed files between {since_head} and {current_head}\n"
         ));
     }
-    let bytes = read_bounded_patch(
-        git_cmd(repo, safe_directory).args(diff_patch_args(since_head, current_head)),
-    )
-    .map_err(|err| GateReadPatchError::GitDiff {
-        since_head: since_head.to_string(),
-        current_head: current_head.to_string(),
-        detail: err.to_string(),
-    })?;
+    let bytes =
+        read_bounded_patch(git_cmd(repo, trust).args(diff_patch_args(since_head, current_head)))
+            .map_err(|err| GateReadPatchError::GitDiff {
+                since_head: since_head.to_string(),
+                current_head: current_head.to_string(),
+                detail: err.to_string(),
+            })?;
     match classify_patch_bytes(&bytes) {
         PatchObservation::Complete => {
             Ok(String::from_utf8(bytes).expect("classify_patch_bytes verified valid UTF-8"))

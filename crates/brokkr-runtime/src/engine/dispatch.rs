@@ -559,7 +559,7 @@ impl Engine {
         let patch_path = request.patch_path(&self.run_local(), at.effect_id);
         if let Err(err) = super::gate_read::write_patch_summary(
             &self.repo,
-            super::heads::safe_directory_scoped(&self.bundle),
+            super::gate_read::GitTrust::for_bundle(&self.bundle),
             &request.plan,
             &patch_path,
         ) {

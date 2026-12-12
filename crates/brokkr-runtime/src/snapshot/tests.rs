@@ -1226,7 +1226,7 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
     let empty_dir = test_tempdir();
     git_ok(empty_dir.path(), &["init", "-q"]);
     assert_eq!(
-        bound_ambient_filter(empty_dir.path(), &expected_ambient).unwrap(),
+        bound_ambient_filter(|| git_in_worktree(empty_dir.path()), &expected_ambient).unwrap(),
         None
     );
 }
@@ -1299,11 +1299,14 @@ fn snapshot_refuses_active_content_filters_without_executing_them() {
 
     // Bound ambient filter lookup works directly on a real repo with `.gitattributes`.
     let lfs_ambient = BTreeMap::from([(b"lfs".to_vec(), b"filter.lfs.clean".to_vec())]);
-    assert_eq!(bound_ambient_filter(repo, &lfs_ambient).unwrap(), None);
+    assert_eq!(
+        bound_ambient_filter(|| git_in_worktree(repo), &lfs_ambient).unwrap(),
+        None
+    );
     std::fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
     std::fs::write(repo.join("asset.bin"), "payload\n").unwrap();
     assert_eq!(
-        bound_ambient_filter(repo, &lfs_ambient).unwrap(),
+        bound_ambient_filter(|| git_in_worktree(repo), &lfs_ambient).unwrap(),
         Some("filter.lfs.clean".to_string())
     );
 
@@ -1312,7 +1315,7 @@ fn snapshot_refuses_active_content_filters_without_executing_them() {
     let broken = broken_dir.path();
     init_repo_without_identity(broken);
     std::fs::write(broken.join(".git/config"), "[broken\n").unwrap();
-    let err = refuse_active_content_filters(broken).unwrap_err();
+    let err = refuse_active_content_filters(|| git_in_worktree(broken)).unwrap_err();
     assert!(
         matches!(err, SnapshotError::GitFailed { step: "config", .. }),
         "expected GitFailed for corrupt config, got {err:?}"

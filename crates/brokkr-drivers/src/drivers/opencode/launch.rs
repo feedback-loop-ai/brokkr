@@ -200,7 +200,11 @@ impl Plan {
             .and_then(serde_json::Value::as_str);
         let engine = stage(scratch)?;
         let env = environment(engine.path(), &config)?;
-        let env = child_environment(env, &pin.key, |name| std::env::var_os(name));
+        let mut env = child_environment(env, &pin.key, |name| std::env::var_os(name));
+        if mcp::sealed_container(ctx.input).is_some() {
+            let (key, value) = crate::hands::environment::seat_git_environment_for(&directory);
+            env.insert(key.into(), value.into());
+        }
         let argv = ArgvBuilder::new(ctx.bin)
             .args([
                 "run",
