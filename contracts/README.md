@@ -1439,3 +1439,16 @@ for gate seats opting into delta return reads, recording `mode` (`full` or
 on `full`, `since_head`/`current_head`, bounded `changed_files` and
 `changed_files_total`, and `standing_findings` `(site, id)` references on
 `delta`. Absent on non-adopting runs.
+
+
+### Gate read provenance v2 (decision 0109, Slice 2)
+
+`gate-read.v2.schema.json` extends the optional `effect/requested` payload
+at `event_schema: 1`. Every v1 record still reads. Whole reads can also
+record `unkeyed_result`, `clean_prior`, `standing_security`,
+`unplaceable_finding` or `outside_threshold`. A delta's optional
+`carried_findings` lists each prior finding's key and its line in
+`current_head`, when the engine could establish the locator. The engine
+rebuilds the carry from those references and the prior settled verdict.
+Only findings within the delta are offered for re-judgement in new
+requests. The existing seat-record v7 `follow_ups` field holds the carry.

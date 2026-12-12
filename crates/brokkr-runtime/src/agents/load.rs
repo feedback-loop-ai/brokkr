@@ -462,6 +462,7 @@ fn parse_agent(root: &Path, name: &str, path: &Path) -> Result<Agent, LibraryErr
     let access = access::parse(map, &what)?;
     let limits = parse_limits(map, &what)?;
     let (inputs, results) = agent::declared(map, &what)?;
+    let security = agent::security(map, &what)?;
     super::charter_data::check_office(&charter_bytes, &capabilities, &what, &charter_rel)?;
     Ok(Agent {
         name: name.to_string(),
@@ -480,6 +481,7 @@ fn parse_agent(root: &Path, name: &str, path: &Path) -> Result<Agent, LibraryErr
         limits,
         inputs,
         results,
+        security,
         digest: sha256_hex(&source),
         source,
     })

@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use super::GateReadRecord;
+use super::{CarriedFinding, GateReadRecord};
 use crate::findings::{Finding, FindingKey};
 
 /// The taken read mode for a single gate visit.
@@ -32,6 +32,11 @@ impl GateReadMode {
 #[serde(rename_all = "snake_case")]
 pub enum WholeReadTrigger {
     FirstVisit,
+    UnkeyedResult,
+    CleanPrior,
+    StandingSecurity,
+    UnplaceableFinding,
+    OutsideThreshold,
     MissingPriorHead,
     UnreadableGit,
     AncestorLost,
@@ -46,6 +51,11 @@ impl WholeReadTrigger {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::FirstVisit => "first_visit",
+            Self::UnkeyedResult => "unkeyed_result",
+            Self::CleanPrior => "clean_prior",
+            Self::StandingSecurity => "standing_security",
+            Self::UnplaceableFinding => "unplaceable_finding",
+            Self::OutsideThreshold => "outside_threshold",
             Self::MissingPriorHead => "missing_prior_head",
             Self::UnreadableGit => "unreadable_git",
             Self::AncestorLost => "ancestor_lost",
@@ -67,7 +77,7 @@ impl fmt::Display for WholeReadTrigger {
 /// Why a journaled `gate_read` record failed typed validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GateReadRecordError {
-    #[error("gate_read record does not match gate-read/v1 shape: {0}")]
+    #[error("gate_read record does not match gate-read/v1 or v2 shape: {0}")]
     Shape(String),
     #[error("gate_read full record must carry a trigger and no delta fields")]
     InvalidFull,
@@ -138,6 +148,12 @@ pub(super) struct RawGateReadRecord {
         skip_serializing_if = "Option::is_none"
     )]
     standing_findings: Option<Vec<FindingKey>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    carried_findings: Option<Vec<CarriedFinding>>,
 }
 
 impl TryFrom<RawGateReadRecord> for GateReadRecord {
@@ -160,6 +176,7 @@ fn parse_full_record(raw: RawGateReadRecord) -> Result<GateReadRecord, GateReadR
     if raw.changed_files.is_some()
         || raw.changed_files_total.is_some()
         || raw.standing_findings.is_some()
+        || raw.carried_findings.is_some()
     {
         return Err(GateReadRecordError::InvalidFull);
     }
@@ -197,6 +214,7 @@ fn parse_delta_record(raw: RawGateReadRecord) -> Result<GateReadRecord, GateRead
         changed_files,
         changed_files_total: total,
         standing_findings: findings,
+        carried_findings: raw.carried_findings.unwrap_or_default(),
     })
 }
 
@@ -217,6 +235,7 @@ impl From<GateReadRecord> for RawGateReadRecord {
                 changed_files: None,
                 changed_files_total: None,
                 standing_findings: None,
+                carried_findings: None,
             },
             GateReadRecord::Delta {
                 since_head,
@@ -224,6 +243,7 @@ impl From<GateReadRecord> for RawGateReadRecord {
                 changed_files,
                 changed_files_total,
                 standing_findings,
+                carried_findings,
             } => Self {
                 mode: GateReadMode::Delta,
                 trigger: None,
@@ -233,6 +253,7 @@ impl From<GateReadRecord> for RawGateReadRecord {
                 changed_files: Some(changed_files),
                 changed_files_total: Some(changed_files_total),
                 standing_findings: Some(standing_findings),
+                carried_findings: (!carried_findings.is_empty()).then_some(carried_findings),
             },
         }
     }

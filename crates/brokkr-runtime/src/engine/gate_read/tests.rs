@@ -22,6 +22,16 @@ use repo_fixture::{commit_file, git, submodule_heads};
 
 use crate::gate_read_invocation_fixture::single_invocation;
 
+fn plan_for_request(
+    repo: &Path,
+    safe_directory: bool,
+    events: &[EventEnvelope],
+    phase: &str,
+    policy: &GateReadPolicy,
+) -> GateReadPlan {
+    super::plan_for_request(repo, safe_directory, events, (phase, None), policy)
+}
+
 fn init_repo_on_main() -> (tempfile::TempDir, PathBuf, String) {
     let dir = canonical_tempdir();
     let repo = dir.path().join("repo");
@@ -61,7 +71,10 @@ fn env_with_prior_verdict(phase: &str, head: &str) -> Vec<brokkr_core::EventEnve
         gate_event(
             2,
             EventType::EffectSucceeded,
-            json!({"effect_id": "e0", "result": {"result": "residual", "checked_head": head, "findings": []}}),
+            json!({"effect_id": "e0", "result": {"result": "residual", "checked_head": head, "covered": {"kind": "head", "head": head, "dirty": false}, "findings": [{
+                "id": "base", "site": "d".repeat(64), "file": "base.txt", "line": 1,
+                "summary": "standing", "severity": "low", "security": false
+            }]}}),
         ),
         gate_event(
             3,
@@ -90,7 +103,10 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     let (_dir, repo, base_head) = init_repo_on_main();
     assert_eq!(
         observe_git_diff(&repo, Some(fake_sha), true),
-        GitDiffObservation::Unreadable
+        GitDiffObservation::AncestorLost {
+            current_head: base_head.clone(),
+            worktree_dirty: false,
+        }
     );
 
     git(&repo, &["checkout", "-q", "-b", "feature"]);
@@ -194,6 +210,7 @@ fn git_mv_out_of_protected_dir_emits_source_path_and_triggers_delta_touches() {
             changed_files: vec!["contracts/x.json".into(), "other/x.json".into()],
             changed_files_total: 2,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &patch_path,
     )
@@ -346,6 +363,7 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
             ],
             changed_files_total: 4,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &tricky_patch,
     )
@@ -553,6 +571,7 @@ fn attach_input_renders_prompt_end_to_end_and_existing_effect_fails_closed_on_ma
         changed_files: vec!["src/lib.rs".into()],
         changed_files_total: 1,
         standing_findings: vec![finding],
+        carried_findings: Vec::new(),
     };
     let mut delta_input = full_input.clone();
     attach_input(&mut delta_input, &delta_plan, patch_path).unwrap();
@@ -643,7 +662,7 @@ fn plan_for_existing_effect_reconstructs_and_fails_closed_on_malformed() {
     assert!(plan_for_existing_effect(&[bad_ev], "correctness", "e1").is_err());
 }
 
-fn ok_out(bytes: &[u8]) -> Option<std::process::Output> {
+pub(super) fn ok_out(bytes: &[u8]) -> Option<std::process::Output> {
     use std::os::unix::process::ExitStatusExt;
     Some(std::process::Output {
         status: std::process::ExitStatus::from_raw(0),
@@ -685,6 +704,7 @@ fn observe_stubbed_git(
             |_| WorktreeState::Clean,
         ),
         run_git,
+        |_, _| true,
         |args| git_stdout(&run_git, args),
     )
 }
@@ -695,7 +715,6 @@ fn observe_git_diff_with_covers_all_fail_closed_and_status_branches() {
     let head_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     for (arg, reply) in [
         ("rev-parse", None),
-        ("merge-base", None),
         ("status", None),
         ("status", fail_out(1)),
         ("--others", None),
@@ -961,6 +980,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
             changed_files: vec!["big.txt".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &big_patch,
     )
@@ -1004,6 +1024,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
             changed_files: vec!["secret.rs".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &bin_patch,
     )
@@ -1120,6 +1141,7 @@ fn plan_for_existing_effect_reads_last_effect_requested_on_retry() {
             changed_files: vec!["src/lib.rs".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         }
     );
 }
@@ -1131,6 +1153,7 @@ fn delta_plan(since: &str, current: &str, changed: &[&str]) -> GateReadPlan {
         changed_files: changed.iter().map(|path| (*path).into()).collect(),
         changed_files_total: changed.len(),
         standing_findings: vec![],
+        carried_findings: Vec::new(),
     }
 }
 

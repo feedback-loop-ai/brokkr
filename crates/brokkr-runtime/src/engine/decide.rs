@@ -10,7 +10,7 @@ use std::path::Path;
 
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::envelope::EventType;
-use brokkr_core::findings::{bind_journaled, CheckedHead, ResidualPair};
+use brokkr_core::findings::{bind_gate_read, bind_journaled, CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
 use brokkr_core::policy::{Outcome, RuleSeverity, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
 use brokkr_core::realms::LEGACY_REALM_KEY;
@@ -559,8 +559,13 @@ fn word_problem(phase: &str, seat: &Seat, state: &RunState, raw_result: &Value) 
     let object = raw_result.as_object().expect("checked above");
     let word = object["result"].as_str().expect("checked above");
     let pair = ResidualPair::declared_in(&seat.inputs);
+    let bind = if seat.gate_read.is_some() {
+        bind_gate_read
+    } else {
+        bind_journaled
+    };
     (binds_its_word(phase, seat, state))
-        .then(|| bind_journaled(object, word, pair).err())
+        .then(|| bind(object, word, pair).err())
         .flatten()
         .map(|refusal| format!("the seat's word was refused: {refusal}"))
 }

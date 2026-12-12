@@ -828,7 +828,7 @@ impl Engine {
                 &self.repo,
                 heads::safe_directory_scoped(&self.bundle),
                 events,
-                &phase,
+                (&phase, self.bundle.machine.gate_return_threshold(&phase)),
                 policy,
             );
             gate_read::GateReadRequest::new(plan, events, &effect_id, state.seq + 1)

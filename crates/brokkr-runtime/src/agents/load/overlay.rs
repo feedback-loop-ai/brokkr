@@ -51,8 +51,8 @@ impl Power {
 
 /// The keys an overlay may write: what it is an overlay OF, the chain it
 /// hires, and the replacements it states.
-const OVERLAY_KEYS: [&str; 8] = [
-    "extends", "models", "efforts", "charter", "inputs", "tools", "hands", "replaces",
+const OVERLAY_KEYS: [&str; 9] = [
+    "extends", "models", "efforts", "charter", "inputs", "tools", "hands", "replaces", "security",
 ];
 
 /// The definition `source` stands for: itself when it extends nothing,
@@ -66,11 +66,29 @@ pub(super) fn effective(root: &Path, what: &str, source: Value) -> Result<Value,
     let base_name = extended(overlay, what)?;
     let mut merged = base(root, what, &base_name)?;
     merge_chain(&mut merged, overlay);
+    merge_security(&mut merged, overlay, what)?;
     let reasons = replaces(overlay, what)?;
     for power in Power::ALL {
         merge_power(&mut merged, overlay, &reasons, power, what, &base_name)?;
     }
     Ok(Value::Object(merged))
+}
+
+/// Security office is inherited and may only be added by an overlay (0109 ruling 11).
+fn merge_security(
+    merged: &mut Map<String, Value>,
+    overlay: &Map<String, Value>,
+    what: &str,
+) -> Result<(), LibraryError> {
+    if let Some(value) = overlay.get("security") {
+        if super::agent::security(merged, what)? && value == &Value::Bool(false) {
+            return invalid(format!(
+                "{what} cannot unset its base agent's 'security' office"
+            ));
+        }
+        merged.insert("security".into(), value.clone());
+    }
+    Ok(())
 }
 
 /// The base an overlay names under `extends`: a valid agent name, and

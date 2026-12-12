@@ -119,7 +119,7 @@ pub enum WordError {
 /// [`AdmissionRefusal::Malformed`], so the reason stays inside the module.
 #[derive(Debug, Error)]
 #[error("not a positive line number")]
-struct NotALine;
+pub(crate) struct NotALine;
 
 /// A seat's stable identifier for one finding.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -198,7 +198,13 @@ impl TryFrom<String> for Summary {
 /// A finding's positive, one-based line number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-struct Line(u64);
+pub(crate) struct Line(u64);
+
+impl From<std::num::NonZeroU64> for Line {
+    fn from(line: std::num::NonZeroU64) -> Self {
+        Self(line.get())
+    }
+}
 
 impl TryFrom<u64> for Line {
     type Error = NotALine;
@@ -311,6 +317,15 @@ impl Finding {
     /// The one-based line it was reported at, when the seat named one.
     pub fn line(&self) -> Option<u64> {
         self.line.map(u64::from)
+    }
+
+    pub(crate) fn locator(&self) -> Option<Line> {
+        self.line
+    }
+
+    pub(crate) fn at_line(mut self, line: Option<Line>) -> Self {
+        self.line = line;
+        self
     }
 
     pub fn summary(&self) -> &Summary {
@@ -429,7 +444,7 @@ mod word;
 
 pub use covered::{CheckedHead, Covered, CoveredHead};
 pub use marker::{admit_live, by_the_engine, stamp_authored, EngineMarker, LiveRefusal, AUTHORED};
-pub use word::{bind, bind_journaled, ResidualInput, ResidualPair, WordRefusal};
+pub use word::{bind, bind_gate_read, bind_journaled, ResidualInput, ResidualPair, WordRefusal};
 
 #[cfg(test)]
 mod tests;

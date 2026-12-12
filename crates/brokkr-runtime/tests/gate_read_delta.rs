@@ -35,6 +35,9 @@ def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
+def about_app(severity="low", line=1, finding_id="bug-1"):
+    return {{"id": finding_id, "file": "src/app.rs", "line": line, "summary": "check me", "severity": severity, "security": False}}
+
 def succeeded(word, notes, findings=None):
     result = {{"result": word, "inputs": {{}}, "notes": notes}}
     if findings is not None:
@@ -288,7 +291,7 @@ fn verify_e2e_journal_and_views(
     state: &brokkr_core::fold::RunState,
 ) {
     let schema_json: Value = serde_json::from_slice(
-        &std::fs::read(root.join("contracts/gate-read.v1.schema.json")).unwrap(),
+        &std::fs::read(root.join("contracts/gate-read.v2.schema.json")).unwrap(),
     )
     .unwrap();
     let validator = jsonschema::draft7::new(&schema_json).unwrap();
@@ -569,7 +572,7 @@ phase = inp["phase"]
 same_phase = sum(1 for v in visits if v["phase"] == phase)
 record_visit({"phase": phase})
 word = "changes_requested" if (phase == "plan__spec_review" and same_phase == 0) else "clean"
-succeeded(word, phase, [])
+succeeded(word, phase, [about_app()] if word == "changes_requested" else [])
 "#,
     );
     let imp_counter = dir.join("chain_impl_cnt.txt");
@@ -631,7 +634,7 @@ if visit_num < 5:
             "file": "src/app.rs",
             "line": 1,
             "summary": "missing check",
-            "severity": "high",
+            "severity": "low",
             "security": False
         }]
     }
@@ -757,7 +760,7 @@ if {deduplicates} and visit_num == 2:
     sys.stdin.readline()
     sys.exit(0)
 word = "residual" if visit_num == 1 else "clean"
-succeeded(word, f"v{{visit_num}}", [])
+succeeded(word, f"v{{visit_num}}", [about_app()] if visit_num == 1 else [])
 "#,
             deduplicates = u8::from(deduplicates),
         ),
@@ -905,7 +908,7 @@ fn dirty_worktree_with_unchanged_head_triggers_full_worktree_dirty_end_to_end() 
         r#"
 record_visit({"visit": visit_num})
 word = "residual" if visit_num == 1 else "clean"
-succeeded(word, "ok", [])
+succeeded(word, "ok", [about_app()] if visit_num == 1 else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("dirty_imp.txt");
@@ -1000,7 +1003,7 @@ fn run_two_visit_gate_read(
         r#"
 record_visit({"visit": visit_num, "patch": read_patch(gate_read), "input": inp})
 word = "residual" if visit_num == 1 else "clean"
-findings = [{"id": "bug-1", "file": "src/app.rs", "line": 1, "summary": "check me", "severity": "high", "security": False}] if visit_num == 1 else []
+findings = [about_app()] if visit_num == 1 else []
 succeeded(word, f"v{visit_num}", findings)
 "#,
     );
@@ -1151,7 +1154,7 @@ fn literal_pathspec_names_over_100_files_and_rendered_prompt_end_to_end() {
         "{delta_prompt}"
     );
     assert!(
-        delta_prompt.contains("bug-1 [high] src/app.rs:1: check me"),
+        delta_prompt.contains("Standing findings (0): none"),
         "{delta_prompt}"
     );
     assert!(
@@ -1207,7 +1210,7 @@ fn prior_visit_dirty_worktree_forces_full_worktree_dirty_on_clean_return_visit()
         r#"
 record_visit({"visit": visit_num})
 word = "residual" if visit_num < 3 else "clean"
-succeeded(word, f"v{visit_num}", [])
+succeeded(word, f"v{visit_num}", [about_app()] if visit_num < 3 else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("prior_dirty_imp.txt");
@@ -1452,7 +1455,7 @@ fn all_gate_sequence_and_snapshot_verify_deliver_delta_end_to_end() {
         r#"
 record_visit({"seat": inp.get("seat")})
 word = "fail" if len(visits) < 2 else "pass"
-succeeded(word, "step", [])
+succeeded(word, "step", [about_app()] if word == "fail" else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("seq_imp.txt");
@@ -1558,4 +1561,219 @@ fn deduplicated_gate_retry_publishes_fresh_delta_without_overwriting_prior_patch
         .unwrap()
         .contains("+fn main() { /* commit C */ }"));
     assert_eq!(std::fs::read_to_string(prior_path).unwrap(), prior_patch);
+}
+
+#[test]
+fn a_clean_prior_with_no_findings_reads_whole_on_return() {
+    let case = GateReadWorkspace::new();
+    let review_log = case.log_dir.join("clean_prior.jsonl");
+    let review_driver = case.bundle_dir.join("clean_prior.py");
+    write_review_driver(
+        &review_driver,
+        &review_log,
+        r#"
+record_visit({"visit": visit_num})
+succeeded("residual" if visit_num == 1 else "clean", "no keyed findings")
+"#,
+    );
+    let work_driver = case.bundle_dir.join("work.py");
+    write_python_driver(&work_driver, "succeeded('done', 'ok')");
+    write_e2e_bundle(
+        case.dir.path(),
+        &case.bundle_dir,
+        &review_driver,
+        &work_driver,
+    );
+
+    let engine = case.drive(case.compile_bundle(), "clean.db", "clean prior");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let visits = read_visits(&review_log, false);
+    assert_eq!(visits.len(), 2);
+    assert_full_read(&visits[1], "clean_prior");
+}
+
+#[test]
+fn a_typed_security_agent_refuses_delta_and_an_overlay_cannot_clear_it() {
+    let case = GateReadWorkspace::new();
+    let driver = case.bundle_dir.join("test.py");
+    write_python_driver(&driver, "succeeded('clean', 'ok')");
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &driver, &driver);
+    let agents = case.dir.path().join("agents");
+    let agent = agents.join("e2e-rev.json");
+    let plain = std::fs::read(&agent).unwrap();
+    let mut definition: Value = serde_json::from_slice(&plain).unwrap();
+    definition["security"] = json!(true);
+    let write = |path: &Path, value: &Value| std::fs::write(path, value.to_string()).unwrap();
+    write(&agents.join("security-office.json"), &definition);
+    for declaration in [definition, json!({"extends": "security-office"})] {
+        write(&agent, &declaration);
+        assert!(matches!(
+            compile_bundle(case.dir.path(), &case.bundle_dir),
+            Err(CompileError::GateRead(GateReadCompileError::SecurityClassSeat {
+                phase, reason: "agent declares 'security: true'"
+            })) if phase == "correctness"
+        ));
+    }
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": false}),
+    );
+    let refusal = brokkr_runtime::agents::Library::load(&agents).unwrap_err();
+    assert!(
+        matches!(refusal, brokkr_runtime::agents::LibraryError::Invalid(text)
+        if text.ends_with("cannot unset its base agent's 'security' office"))
+    );
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": null}),
+    );
+    assert!(matches!(brokkr_runtime::agents::Library::load(&agents),
+        Err(brokkr_runtime::agents::LibraryError::Invalid(text)) if text.ends_with("'security' must be a boolean")));
+    let mut base: Value = serde_json::from_slice(&plain).unwrap();
+    base["security"] = json!(false);
+    write(&agents.join("security-office.json"), &base);
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": true}),
+    );
+    assert!(matches!(
+        compile_bundle(case.dir.path(), &case.bundle_dir),
+        Err(CompileError::GateRead(
+            GateReadCompileError::SecurityClassSeat { .. }
+        ))
+    ));
+}
+
+#[test]
+fn hunk_carry_translates_and_survives_until_a_read_covers_it() {
+    let case = GateReadWorkspace::new();
+    let path = "src/app.rs";
+    let lines = (1..=50)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    repo_fixture::commit_file(&case.repo, path, &lines, "long file");
+    repo_fixture::commit_file(&case.repo, "src/delete.rs", "one\n", "deletable file");
+    let log = case.log_dir.join("carry.jsonl");
+    let review = case.bundle_dir.join("carry.py");
+    write_review_driver(
+        &review,
+        &log,
+        r#"
+record_visit({"visit": visit_num})
+findings = []
+if visit_num == 1:
+    deleted = {**about_app(finding_id="deleted"), "file": "src/delete.rs"}
+    findings = [about_app(line=3, finding_id="context"), about_app(line=10, finding_id="shifted"),
+                deleted, about_app(line=51, finding_id="unplaceable")]
+succeeded("clean" if visit_num == 4 else "residual", "visit", findings)
+"#,
+    );
+    let work = case.bundle_dir.join("carry_work.py");
+    write_implement_driver(
+        &work,
+        &case.log_dir.join("count"),
+        r#"
+path = os.path.join(wd, "src/app.rs")
+with open(path) as src:
+    lines = src.readlines()
+if n in (2, 3, 4):
+    if n == 2:
+        lines = [f"prefix {i}\n" for i in range(20)] + lines
+        run_git("rm", "src/delete.rs", quiet=True)
+    else:
+        lines[9 if n == 3 else 30] = f"changed on work visit {n}\n"
+    with open(path, "w") as src:
+        src.writelines(lines)
+    run_git("add", "src/app.rs")
+    run_git("commit", "-q", "-m", "change")
+"#,
+        r#""ok""#,
+    );
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &review, &work);
+    let engine = case.drive(case.compile_bundle(), "carry.db", "carry");
+    assert_hunk_carry(&engine, &log);
+}
+
+fn assert_hunk_carry(engine: &Engine, log: &Path) {
+    let visits = read_visits(log, false);
+    assert_eq!(visits.len(), 4);
+    let rejudged = |at: usize| {
+        visits[at]["gate_read"]["standing_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["id"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rejudged(1), ["context", "deleted"]);
+    assert_eq!(rejudged(2), [] as [&str; 0]);
+    assert_eq!(rejudged(3), ["shifted"]);
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let verdicts = events
+        .iter()
+        .filter(|event| event.event_type == EventType::EffectSucceeded)
+        .map(|event| &event.payload["result"])
+        .filter(|result| result["notes"] == "visit")
+        .collect::<Vec<_>>();
+    for verdict in &verdicts[1..3] {
+        assert_eq!(verdict["follow_ups"][0]["id"], "shifted");
+        assert_eq!(verdict["follow_ups"][0]["line"], 30);
+        assert_eq!(verdict["follow_ups"][1]["id"], "unplaceable");
+        assert!(verdict["follow_ups"][1].get("line").is_none());
+    }
+    assert_eq!(verdicts[3]["follow_ups"].as_array().unwrap().len(), 1);
+    assert_eq!(verdicts[3]["follow_ups"][0]["id"], "unplaceable");
+}
+
+#[test]
+fn non_adopting_gate_keeps_the_legacy_request_and_verdict_bytes() {
+    let case = GateReadWorkspace::new();
+    let review = case.bundle_dir.join("whole.py");
+    write_python_driver(&review, "succeeded('clean', 'whole')");
+    let work = case.bundle_dir.join("work.py");
+    write_python_driver(&work, "succeeded('done', 'ok')");
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &review, &work);
+    let path = case.bundle_dir.join("bundle.json");
+    let mut recipe: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    recipe["seats"]["correctness"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gate_read");
+    std::fs::write(path, recipe.to_string()).unwrap();
+
+    let engine = case.drive(case.compile_bundle(), "whole.db", "whole");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let request = events
+        .iter()
+        .find(|event| {
+            event.event_type == EventType::EffectRequested
+                && event.payload["phase"] == "correctness"
+        })
+        .unwrap();
+    let result = events
+        .iter()
+        .find(|event| {
+            event.event_type == EventType::EffectSucceeded
+                && event.payload["effect_id"] == request.payload["effect_id"]
+        })
+        .unwrap();
+    let mut request = request.payload.clone();
+    for field in ["effect_id", "idempotency_key", "input_digest"] {
+        assert!(request[field].is_string());
+        request[field] = json!("<dynamic>");
+    }
+    assert_eq!(brokkr_core::canonical::to_bytes(&request),
+        br#"{"effect_id":"<dynamic>","idempotency_key":"<dynamic>","input_digest":"<dynamic>","phase":"correctness","seat":"correctness"}"#);
+    let mut verdict = result.payload["result"].clone();
+    let head = git(&case.repo, &["rev-parse", "HEAD"]);
+    let head_digest = brokkr_core::canonical::sha256_bytes(head.as_bytes());
+    assert_eq!(verdict["checked_head"], head);
+    assert_eq!(verdict["covered"]["head_digest"], head_digest);
+    verdict["checked_head"] = json!("<head>");
+    verdict["covered"]["head_digest"] = json!("<digest>");
+    assert_eq!(brokkr_core::canonical::to_bytes(&verdict),
+        br#"{"checked_head":"<head>","covered":{"dirty":true,"head_digest":"<digest>","kind":"head"},"inputs":{},"notes":"whole","result":"clean"}"#);
 }

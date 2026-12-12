@@ -19,14 +19,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
+use brokkr_core::findings::Finding;
 use brokkr_core::gate_read::{
     is_commit_id, plan_gate_read, prior_verdict, GateReadMode, GateReadPlan, GateReadPolicy,
     GateReadRecord, GateReadRecordError, GitDiffObservation, PatchObservation,
 };
+use brokkr_core::policy::Severity;
 use serde_json::Value;
 use thiserror::Error;
 
+mod carry;
+pub(super) use carry::stamp_follow_ups;
 mod dispatch;
+mod objects;
 mod patch_file;
 
 use super::input::{spelled, RunPath, Unspelled};
@@ -67,18 +72,25 @@ pub(super) struct ActiveGateRead {
     /// True measured worktree cleanliness observed for this opting visit
     /// (`true` if dirty at request or dispatch/arm; stamped on `covered.dirty`).
     pub(super) worktree_dirty: bool,
+    pub(super) carried_findings: Vec<Finding>,
 }
 
 impl ActiveGateRead {
     pub(super) fn from_plan(plan: &GateReadPlan) -> Self {
         match plan {
-            GateReadPlan::Delta { current_head, .. } => Self {
+            GateReadPlan::Delta {
+                current_head,
+                carried_findings,
+                ..
+            } => Self {
                 planned_delta_head: Some(current_head.clone()),
                 worktree_dirty: false,
+                carried_findings: carried_findings.clone(),
             },
             GateReadPlan::Full { worktree_dirty, .. } => Self {
                 planned_delta_head: None,
                 worktree_dirty: *worktree_dirty,
+                carried_findings: Vec::new(),
             },
         }
     }
@@ -174,16 +186,21 @@ pub(super) fn plan_for_request(
     repo: &Path,
     safe_directory: bool,
     events: &[EventEnvelope],
-    phase: &str,
+    phase: (&str, Option<Severity>),
     policy: &GateReadPolicy,
 ) -> GateReadPlan {
+    let (phase, threshold) = phase;
     let prior = prior_verdict(events, phase);
-    let prior_head = prior
-        .as_ref()
-        .and_then(|v| v.head.as_deref())
-        .filter(|h| is_commit_id(h));
+    let prior_head = prior.as_ref().and_then(|verdict| verdict.delta_base());
     let git = observe_git_diff(repo, prior_head, safe_directory);
-    plan_gate_read(policy, prior.as_ref(), git)
+    let changed = match &git {
+        GitDiffObservation::Delta { changed_files, .. } => changed_files.clone(),
+        _ => Vec::new(),
+    };
+    let plan = plan_gate_read(policy, prior.as_ref(), git);
+    carry::place(plan, &changed, threshold, |args| {
+        git_cmd(repo, safe_directory).args(args).output().ok()
+    })
 }
 
 /// Reconstruct the journaled [`GateReadPlan`] for an already-requested
@@ -244,13 +261,15 @@ pub(super) fn forward_input(target: &mut Value, seat_input: &Value) {
 /// Hardened Git command: disables repo hooks, fsmonitor, and replace refs so
 /// host-side delta reads never execute repository-configured scripts.
 fn git_cmd(repo: &Path, safe_directory: bool) -> Command {
-    if safe_directory {
-        return git_in_worktree(repo);
-    }
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo);
-    cmd.env_remove("GIT_INDEX_FILE");
-    apply_git_hardening(&mut cmd);
+    let mut cmd = if safe_directory {
+        git_in_worktree(repo)
+    } else {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(repo).env_remove("GIT_INDEX_FILE");
+        apply_git_hardening(&mut cmd);
+        cmd
+    };
+    cmd.env("GIT_NO_LAZY_FETCH", "1");
     cmd
 }
 
@@ -267,6 +286,7 @@ pub(super) fn observe_git_diff(
         prior_head,
         observe_worktree(repo, safe_directory, true),
         run_git,
+        |since, head| is_ancestor(since, head, |id| objects::verified(&run_git, "commit", id)),
         |args| read_bounded_patch(git_cmd(repo, safe_directory).args(args)).ok(),
     )
 }
@@ -345,6 +365,7 @@ fn observe_git_diff_with(
     prior_head: Option<&str>,
     wt: WorktreeState,
     run_git: impl Fn(&[&str]) -> Option<Output>,
+    ancestry: impl FnOnce(&str, &str) -> bool,
     read_patch: impl Fn(&[&str]) -> Option<Vec<u8>>,
 ) -> GitDiffObservation {
     let current_head = git_commit_output(&run_git, &["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -358,15 +379,11 @@ fn observe_git_diff_with(
     let Some(current_head) = current_head else {
         return GitDiffObservation::Unreadable;
     };
-    match is_ancestor(&run_git, since_head, &current_head) {
-        Ancestry::Yes => {}
-        Ancestry::No => {
-            return GitDiffObservation::AncestorLost {
-                current_head,
-                worktree_dirty,
-            };
-        }
-        Ancestry::Unreadable => return GitDiffObservation::Unreadable,
+    if !ancestry(since_head, &current_head) {
+        return GitDiffObservation::AncestorLost {
+            current_head,
+            worktree_dirty,
+        };
     }
     match wt {
         WorktreeState::Clean => {}
@@ -415,21 +432,8 @@ fn observe_patch(
     Some(classify_patch_bytes(&bytes))
 }
 
-enum Ancestry {
-    Yes,
-    No,
-    Unreadable,
-}
-
-fn is_ancestor(run_git: &impl Fn(&[&str]) -> Option<Output>, since: &str, head: &str) -> Ancestry {
-    let Some(out) = run_git(&["merge-base", "--is-ancestor", since, head]) else {
-        return Ancestry::Unreadable;
-    };
-    match out.status.code() {
-        Some(0) => Ancestry::Yes,
-        Some(1) => Ancestry::No,
-        _ => Ancestry::Unreadable,
-    }
+fn is_ancestor(since: &str, head: &str, read_commit: impl FnMut(&str) -> Option<Vec<u8>>) -> bool {
+    objects::proves_ancestry(since, head, read_commit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -683,7 +687,7 @@ fn diff_has_gitlink(
     Some(gitlink)
 }
 
-fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 17] {
+fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 25] {
     [
         "-c",
         "core.attributesFile=/dev/null",
@@ -699,6 +703,14 @@ fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 
         "--no-renames",
         "--stat",
         "--patch",
+        "--unified=3",
+        "--output-indicator-new=+",
+        "--output-indicator-old=-",
+        "--output-indicator-context= ",
+        "--no-color",
+        "--no-relative",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         since_head,
         current_head,
         "--",

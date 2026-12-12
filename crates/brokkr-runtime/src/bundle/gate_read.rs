@@ -47,6 +47,7 @@ pub(super) fn parse_seat_gate_read(
     gate: &GateAssessment,
     results: &[String],
     body: &SeatBody,
+    security: impl Fn(&str) -> bool,
 ) -> Result<Option<GateReadPolicy>, CompileError> {
     let Some(value) = raw.get("gate_read") else {
         return Ok(None);
@@ -65,7 +66,7 @@ pub(super) fn parse_seat_gate_read(
     if !policy.is_delta() {
         return Ok(None);
     }
-    if let Some(reason) = security_class_reason(phase, results, body) {
+    if let Some(reason) = security_class_reason(phase, results, body, &security) {
         return Err(GateReadCompileError::SecurityClassSeat {
             phase: phase.to_string(),
             reason,
@@ -75,7 +76,15 @@ pub(super) fn parse_seat_gate_read(
     Ok(Some(policy))
 }
 
-fn security_class_reason(phase: &str, results: &[String], body: &SeatBody) -> Option<&'static str> {
+fn security_class_reason(
+    phase: &str,
+    results: &[String],
+    body: &SeatBody,
+    security: &impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    if body_has_security_agent(body, security) {
+        return Some("agent declares 'security: true'");
+    }
     if admits_security_hold(results) || body_admits_security_hold(body) {
         return Some("seat admits 'security-hold'");
     }
@@ -119,6 +128,28 @@ fn body_admits_security_hold(body: &SeatBody) -> bool {
                     .is_some_and(body_admits_security_hold)
         }
     }
+}
+
+fn body_has_security_agent(body: &SeatBody, security: &impl Fn(&str) -> bool) -> bool {
+    match body {
+        SeatBody::Invocation(inv) => invocation_has_security_agent(inv, security),
+        SeatBody::Sequence { steps } => steps.iter().any(|step| match &step.body {
+            StepBody::Invocation(inv) => invocation_has_security_agent(inv, security),
+            StepBody::Dialect { .. } => false,
+        }),
+        SeatBody::Select { cases, default } => cases
+            .values()
+            .chain(default.as_deref())
+            .any(|body| body_has_security_agent(body, security)),
+    }
+}
+
+fn invocation_has_security_agent<C>(inv: &Invocation<C>, security: &impl Fn(&str) -> bool) -> bool {
+    inv.chains(None).iter().any(|(_, candidates)| {
+        candidates
+            .iter()
+            .any(|candidate| security(&candidate.agent))
+    })
 }
 
 /// Decision 0109 ruling 11 clause 3: a `review` body whose selected execution
