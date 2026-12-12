@@ -282,10 +282,10 @@ impl Engine {
         self.provisioned_body(at, input, timed, observed, selection, provision)
     }
 
-    fn record_snapshot_failure(
+    fn record_unready(
         &mut self,
         at: &Dispatch<'_>,
-        err: &crate::snapshot::SnapshotError,
+        err: &impl std::fmt::Display,
     ) -> Result<(), EngineError> {
         self.record_attempt_setup_failure(at, &err.to_string())
     }
@@ -417,7 +417,7 @@ impl Engine {
         (gate_effect, container_ro, defer_ro): (bool, bool, bool),
     ) -> Result<Option<(bool, bool)>, EngineError> {
         if let Some(err) = preflight_err {
-            self.record_snapshot_failure(at, &err)?;
+            self.record_unready(at, &err)?;
             return Ok(None);
         }
         if !self.prepare_gate_read_patch(at, gate_read)? {
@@ -478,6 +478,11 @@ impl Engine {
         if !self.verify_approved_target_before_launch(at)? {
             return Ok(());
         }
+        selection.kept_sessions = match super::kept_sessions::prepare(self, at, &selection, &input)
+        {
+            Ok(homes) => homes,
+            Err(error) => return self.record_unready(at, &error),
+        };
         let hands = self.runtime_hands(at.site_name);
         // Sealed once its plans are provisioned, as members and steps are
         // (U7d2): the brokers it is served with are their pins. The probe
@@ -620,6 +625,7 @@ impl Engine {
         let mut single = self.compose_single(at, selection, input, hands);
         let link = selection.get(&None);
         self.mark_serving(at.site_name, link, (brokers, hands), single.as_mut(), input);
+        selection.kept_sessions.stamp(&None, input);
         single
     }
 
@@ -738,6 +744,7 @@ impl Engine {
                 serde_json::to_value(&answers).expect("a probe answer is four serializable fields");
         }
         selection.carry = carry;
+        super::kept_sessions::record_sites(&selection, &mut started);
         Ok((selection, started))
     }
 

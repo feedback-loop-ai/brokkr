@@ -17,6 +17,73 @@ use crate::drivers::{
     SeatArgv,
 };
 
+pub(crate) fn adapter_recording(directory: &str, name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(directory)
+            .join(name),
+    )
+    .unwrap()
+}
+
+// A replay can borrow its evidence across assertions without reading it
+// before the test runs. Each call site owns its recording's storage.
+macro_rules! cached_adapter_recording {
+    ($harness:literal, $name:expr) => {{
+        static RECORDING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        RECORDING
+            .get_or_init(|| $crate::drivers::tests::helpers::adapter_recording($harness, $name))
+            .as_str()
+    }};
+}
+
+pub(crate) use cached_adapter_recording;
+
+pub(crate) fn expose_kept_anchor(anchor: &Path) -> brokkr_hands::protected::Unprotected {
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let mode = 0o750;
+    fs::set_permissions(anchor, fs::Permissions::from_mode(mode)).unwrap();
+    brokkr_hands::protected::Unprotected::Exposed {
+        at: anchor.to_path_buf(),
+        owner: anchor.metadata().unwrap().uid(),
+        mode,
+    }
+}
+
+pub(crate) fn assert_exposed_kept_anchor(
+    driver: crate::adapter_data::AdapterKind,
+    error: &dyn std::error::Error,
+    expected: &brokkr_hands::protected::Unprotected,
+) {
+    assert_eq!(
+        error.source().and_then(|cause| cause.downcast_ref()),
+        Some(expected)
+    );
+    let provider = driver.command_name();
+    assert_eq!(
+        error.to_string(),
+        format!("{provider} could not place the durable store: {expected}")
+    );
+}
+
+pub(crate) fn assert_linked_kept_site(driver: AdapterKind, error: &dyn std::error::Error) {
+    let source = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+        .expect("the kept-home refusal preserves the directory walk error");
+    assert!(matches!(
+        source.raw_os_error(),
+        Some(libc::ENOTDIR | libc::ELOOP)
+    ));
+    let name = driver.command_name();
+    assert_eq!(
+        error.to_string(),
+        format!("{name} could not open the kept session home: {source}")
+    );
+}
+
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
 }

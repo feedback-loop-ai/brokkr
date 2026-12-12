@@ -108,6 +108,17 @@ fn source(home: &Path, kind: &str, locator: &str, body: &str) -> (brokkr_view::T
                 ),
             )
         }
+        "pi-session" => {
+            let home = home.canonicalize().unwrap();
+            let file = home.join(locator);
+            std::fs::write(&file, body).unwrap();
+            let reference = brokkr_view::Transcript {
+                kind: kind.to_string(),
+                locator: locator.to_string(),
+                home: home.to_str().unwrap().to_string(),
+            };
+            (reference, file.to_str().unwrap().to_string())
+        }
         other => panic!("unknown kind {other}"),
     }
 }
@@ -1655,4 +1666,33 @@ fn mask_secrets_masks_turn_timestamp_across_all_surfaces_for_agy_claude_and_code
         .unwrap();
     let codex_doc = check_all_surfaces(&codex_world, 0, &[TS], &["hello codex"]);
     assert_eq!(codex_doc["turns"][0]["ts"], "[secret:TS_SECRET]");
+}
+
+#[test]
+fn pi_driver_transcript_is_read_from_its_recorded_store_only() {
+    let recorded = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/pi-cli-1-9/sessions/resume-session.jsonl"),
+    )
+    .unwrap();
+    let locator = "retained_7f3c2a10-0000-4000-8000-00000000b001.jsonl";
+    let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
+    let world = make_world_with_manifest("pi-session", locator, &recorded, "home", manifest);
+    let read = || {
+        let out = command(&world, &["--json"]);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(read()["turns"][1]["blocks"][1]["text"], "NOTED");
+    let outside = world.dir.path().join(locator);
+    std::fs::rename(&world.path, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &world.path).unwrap();
+    let refused = read();
+    assert_eq!(refused["unavailable"], "unsafe-path");
+    assert_eq!(refused["turns"], json!([]));
+    std::fs::remove_file(&world.path).unwrap();
+    std::fs::rename(outside, &world.path).unwrap();
+    let outside_home = world.dir.path().join("other-home");
+    std::fs::rename(&world.home, &outside_home).unwrap();
+    std::os::unix::fs::symlink(outside_home, &world.home).unwrap();
+    assert_eq!(read()["unavailable"], "unsafe-path");
 }

@@ -59,15 +59,7 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(
-        silent,
-        [
-            AdapterKind::Qoder,
-            AdapterKind::Opencode,
-            AdapterKind::Exec,
-            AdapterKind::Pi
-        ]
-    );
+    assert_eq!(silent, [AdapterKind::Qoder, AdapterKind::Exec]);
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -123,14 +115,16 @@ fn the_same_exec_start_with_no_resume_spawns_its_command() {
 #[test]
 fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
     let receivers = declaring(true);
-    let five = [
+    let expected = [
         AdapterKind::Claude,
         AdapterKind::Lanetally,
         AdapterKind::Codex,
         AdapterKind::Dsh,
+        AdapterKind::Opencode,
         AdapterKind::Agy,
+        AdapterKind::Pi,
     ];
-    assert_eq!(receivers, five);
+    assert_eq!(receivers, expected);
     for kind in receivers {
         let correlation = ("effect".to_string(), "attempt".to_string());
         let held = reoffered(kind, &OfferState::None, true, correlation, Some(HANDLE));
@@ -141,4 +135,41 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
             "{kind:?} did not hold the offer"
         );
     }
+}
+
+#[test]
+fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/guides/provider-adapters.md"),
+    )
+    .unwrap();
+    let section = guide.split_once("## Resume —").unwrap().1;
+    let silent = declaring(false);
+    let names: Vec<_> = silent.iter().map(|kind| kind.command_name()).collect();
+    assert!(section.contains(&format!(
+        "Only `{}` declare no `resume` receipt.",
+        names.join("` and `")
+    )));
+    let rows: Vec<_> = section
+        .lines()
+        .filter_map(|row| {
+            if row.starts_with("| `") && row.contains("declares no `resume` receipt") {
+                row.split('`').nth(1)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(rows, names);
+    let source = include_str!("../../adapters.rs");
+    let title: Vec<_> = silent.iter().map(|kind| format!("{kind:?}")).collect();
+    let expected = format!("/// {} declare no `resume` receipt.", title.join(" and "));
+    assert_eq!(
+        source
+            .lines()
+            .filter(|line| line.starts_with(&expected))
+            .count(),
+        2
+    );
 }

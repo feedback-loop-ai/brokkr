@@ -15,10 +15,12 @@ use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
+use super::session::{Header, IdentityMismatch, Start};
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event {
-    Session,
+    Session(Header),
     MessageEnd {
         message: Message,
     },
@@ -45,9 +47,29 @@ enum Event {
 #[serde(tag = "role", rename_all = "camelCase")]
 enum Message {
     Assistant(Box<Assistant>),
-    System,
+    System {
+        #[serde(flatten)]
+        declaration: ToolDeclaration,
+    },
     User,
     ToolResult,
+}
+
+/// Preserve level 1's informational system messages. Only boxed turns
+/// interpret a declaration and refuse it if it cannot be decoded.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolDeclaration {
+    Tools {
+        #[serde(rename = "toolsAdded", default)]
+        tools_added: Vec<DeclaredTool>,
+    },
+    Malformed(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct DeclaredTool {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -128,12 +150,22 @@ enum Refusal {
     UnknownOption,
     #[error("launch_refused: pi exited {0}")]
     Exit(i32),
+    #[error("resume_refused: pi reported that it would create a new session")]
+    Create,
+    #[error("resume_refused: pi did not find the offered session")]
+    UnknownSession,
+    #[error(transparent)]
+    Identity(#[from] IdentityMismatch),
     #[error("stream_unmeasured: pi's stdout did not carry a complete JSONL turn")]
     Stream,
     #[error("stream_unconfirmed: pi's stderr did not reach EOF")]
     Stderr,
     #[error("answer_missing: pi completed no assistant answer")]
     NoAnswer,
+    #[error("hands_unconfirmed: pi declared tools [{declared}], expected [{expected}]")]
+    HandsUnconfirmed { declared: String, expected: String },
+    #[error("hands_unconfirmed: pi started tool '{tool}', expected [{expected}]")]
+    UnexpectedTool { tool: String, expected: String },
 }
 
 impl Refusal {
@@ -152,23 +184,93 @@ enum Position {
     Settled,
 }
 
+pub(super) struct BoxedTools<'a> {
+    expected: &'a [&'a str],
+    confirmed: bool,
+}
+
+impl BoxedTools<'_> {
+    fn verify(&mut self, event: &Event) -> Result<(), Refusal> {
+        match event {
+            Event::MessageEnd {
+                message: Message::System { declaration },
+            } => {
+                let ToolDeclaration::Tools { tools_added } = declaration else {
+                    return Err(Refusal::Stream);
+                };
+                let names = tools_added.iter().map(|tool| tool.name.as_str());
+                if !names.clone().eq(self.expected.iter().copied()) {
+                    return Err(self.refused(&names.collect::<Vec<_>>().join(", ")));
+                }
+                self.confirmed = true;
+            }
+            Event::MessageEnd {
+                message: Message::Assistant(_),
+            }
+            | Event::ToolExecutionStart { .. }
+            | Event::ToolExecutionEnd { .. }
+            | Event::AgentSettled { aborted: false }
+                if !self.confirmed =>
+            {
+                return Err(self.refused(""));
+            }
+            Event::ToolExecutionStart { tool_name, .. }
+                if !self.expected.contains(&tool_name.as_str()) =>
+            {
+                return Err(Refusal::UnexpectedTool {
+                    tool: tool_name.clone(),
+                    expected: self.expected.join(", "),
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn refused(&self, declared: &str) -> Refusal {
+        Refusal::HandsUnconfirmed {
+            declared: declared.into(),
+            expected: self.expected.join(", "),
+        }
+    }
+}
+
+pub(super) enum Shape<'a> {
+    Kept(&'a Start),
+    Boxed(BoxedTools<'a>),
+    Unchecked,
+}
+
+impl<'a> Shape<'a> {
+    pub(super) fn boxed(expected: &'a [&'a str]) -> Self {
+        Self::Boxed(BoxedTools {
+            expected,
+            confirmed: false,
+        })
+    }
+}
+
 pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
+    shape: Shape<'a>,
+    pub(super) header: Option<Header>,
     position: Position,
     usage: Usage,
     messages: u64,
     answer: String,
     final_message: bool,
     worked: bool,
-    refusal: Option<PreSessionRefusal>,
+    refusal: Option<Refusal>,
 }
 
 impl<'a> Fold<'a> {
-    pub(super) fn new(pin: &'a str, effort: &'a str) -> Self {
+    pub(super) fn new(pin: &'a str, effort: &'a str, shape: Shape<'a>) -> Self {
         Self {
             pin,
             effort,
+            shape,
+            header: None,
             position: Position::Opening,
             usage: Usage::default(),
             messages: 0,
@@ -186,25 +288,39 @@ impl<'a> Fold<'a> {
     pub(super) fn read(
         &mut self,
         bytes: &[u8],
-        bindings: &[BoundSecret],
-        emit: &mut dyn FnMut(&Emitted),
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
     ) -> Line {
         let folded = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::Stream)
-            .and_then(|event| self.event(event, emit));
+            .and_then(|event| {
+                if let Shape::Boxed(boxed) = &mut self.shape {
+                    boxed.verify(&event)?;
+                }
+                self.event(event, emit)
+            });
         match folded {
             Ok(()) => Line::Read,
             Err(refusal) => {
-                self.refusal = Some(refusal.masked(bindings));
+                self.refusal = Some(refusal);
                 Line::Unsettled
             }
         }
     }
 
-    fn event(&mut self, event: Event, emit: &mut dyn FnMut(&Emitted)) -> Result<(), Refusal> {
+    fn event(
+        &mut self,
+        event: Event,
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
+    ) -> Result<(), Refusal> {
         match (&self.position, event) {
-            (Position::Opening, Event::Session) => self.position = Position::Active,
-            (Position::Opening | Position::Settled, _) | (_, Event::Session) => {
+            (Position::Opening, Event::Session(header)) => {
+                if let Shape::Kept(start) = self.shape {
+                    start.check(&header)?;
+                }
+                self.header = Some(header);
+                self.position = Position::Active;
+            }
+            (Position::Opening | Position::Settled, _) | (_, Event::Session(_)) => {
                 return Err(Refusal::Stream);
             }
             (_, Event::MessageEnd { message }) => {
@@ -297,11 +413,19 @@ impl<'a> Fold<'a> {
         Ok(())
     }
 
-    fn tool(&mut self, step: Step, mut row: Value, emit: &mut dyn FnMut(&Emitted)) {
+    fn tool(
+        &mut self,
+        step: Step,
+        mut row: Value,
+        emit: &mut dyn FnMut(Option<&Header>, &Emitted),
+    ) {
         self.worked = true;
         row["model"] = json!(self.pin);
         row["effort"] = json!(self.effort);
-        emit(&Emitted::new(step, row));
+        emit(
+            self.header.as_ref().filter(|_| self.observed()),
+            &Emitted::new(step, row),
+        );
     }
 
     fn stderr_refusal(&self, turn: &Turn) -> Option<Refusal> {
@@ -317,10 +441,22 @@ impl<'a> Fold<'a> {
             };
             return Some(Refusal::SignedOut(key));
         }
+        if self.rejoining() {
+            if observed.said("No project session found with id") {
+                return Some(Refusal::Create);
+            }
+            if observed.said("No session found matching") {
+                return Some(Refusal::UnknownSession);
+            }
+        }
         if observed.said("Unknown option") {
             return Some(Refusal::UnknownOption);
         }
         None
+    }
+
+    fn rejoining(&self) -> bool {
+        matches!(self.shape, Shape::Kept(start) if start.rejoining().is_some())
     }
 
     fn end_refusal(&self, turn: &Turn) -> Option<Refusal> {
@@ -362,16 +498,35 @@ impl<'a> Fold<'a> {
         ])
     }
 
+    fn retracts_root(&self, end: Option<&Refusal>) -> bool {
+        // An interrupted process can leave a resumable partial turn. A
+        // specific refusal, including one reported at EOF, invalidates a rejoin.
+        self.refusal.is_some()
+            || (self.rejoining() && end.is_some_and(|end| !matches!(end, Refusal::Exit(_))))
+    }
+
     pub(super) fn finish(
         self,
         turn: Turn,
         bindings: &[BoundSecret],
+        retract: impl FnOnce(),
     ) -> Result<Invocation, DriverError> {
-        let refusal = self.refusal.clone().or_else(|| {
-            self.end_refusal(&turn)
-                .map(|refusal| refusal.masked(bindings))
-        });
-        if let Some(late) = refusal.as_ref().filter(|_| self.worked) {
+        let rejoining = self.rejoining();
+        let meta = self.meta();
+        let end = self.end_refusal(&turn);
+        if self.retracts_root(end.as_ref()) {
+            retract();
+        }
+        let refusal = match end {
+            Some(Refusal::Create) => end,
+            _ => self.refusal.or(end),
+        };
+        let definitive = matches!(refusal, Some(Refusal::Identity(_)));
+        let refusal = refusal.map(|refusal| refusal.masked(bindings));
+        if let Some(late) = refusal
+            .as_ref()
+            .filter(|_| definitive || self.worked || rejoining)
+        {
             // The shared pre-session refusal path cannot classify a seat
             // that already emitted work. Reject any result file it wrote.
             return Err(DriverError::PiTurn(late.clone()));
@@ -381,7 +536,7 @@ impl<'a> Fold<'a> {
         } else {
             (
                 turn.exit_code,
-                self.meta(),
+                meta,
                 Some(json!({
                     "text": secret::mask_projected(&self.answer, bindings)
                 })),
