@@ -46,8 +46,8 @@ use beside::{beside_once, Beside};
 pub(crate) use beside::{latch_conn, repin_conn};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
 pub(crate) use cooldown::hold::{
-    append_clear_fenced_conn, end_probe_coordination, end_probe_journal, hold_probe_coordination,
-    hold_probe_journal, settle_probe_holds_conn, PendingSync,
+    append_clear_fenced_conn, check_probe_holds_conn, end_probe_coordination, end_probe_journal,
+    hold_probe_coordination, hold_probe_journal, settle_probe_holds_conn, PendingSync,
 };
 use cooldown::in_force;
 pub(crate) use cooldown::{

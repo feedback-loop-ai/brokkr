@@ -26,8 +26,8 @@ use crate::event_index::{IndexFault, IndexReading};
 use crate::start::Row;
 use crate::summary::Listed;
 use crate::{
-    damage, event_index, import, origin, patiently, queue, refuse_existing, seat_summary, start,
-    summary, terminal, Cooldown, QueueEntry, Store, StoreError,
+    damage, event_index, import, origin, patiently, refuse_existing, seat_summary, start, summary,
+    terminal, Cooldown, QueueEntry, Store, StoreError,
 };
 
 use super::sqlite_coord_ops::{
@@ -40,8 +40,8 @@ use super::sqlite_probes::{
 use super::{
     checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log,
     started_feature, started_feature_of, validate_append_batch, validate_append_batch_bounded,
-    validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, ClaimOutcome,
-    ClaimRequest, CoordinationStore, EventLog, Judge, ProjectionStore, VerifiedRun,
+    validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, CoordinationStore,
+    EventLog, ProjectionStore, VerifiedRun,
 };
 
 const RUN_CLAIM_LEASE_PREFIX: &str = "run_claim_lease:";
@@ -790,17 +790,6 @@ impl CoordinationStore for SqlitePorts<'_> {
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
         self.store().cooldowns_in_force(parsed)
-    }
-
-    fn claim_next(
-        &self,
-        ask: &ClaimRequest<'_>,
-        judge: Judge<'_>,
-    ) -> Result<ClaimOutcome, StoreError> {
-        let store = self.store();
-        patiently("queue_claim", store.patience, &store.path, || {
-            queue::claim_next_at_journal(&store.conn, ask, &mut *judge)
-        })
     }
 
     delegate_sqlite_coordination_common!(coord_ops);

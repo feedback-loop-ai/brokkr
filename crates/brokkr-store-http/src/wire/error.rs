@@ -10,7 +10,7 @@
 
 use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_core::fold::Status;
-use brokkr_store::{ManifestRefusal, StoreError};
+use brokkr_store::{ManifestRefusal, SeatRecordError, SeatRecordVersion, StoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::HttpStoreError;
@@ -34,7 +34,7 @@ pub(crate) enum WireError {
         event_type: EventType,
     },
     Contended {
-        waited_ms: u64,
+        waited_ms: u128,
     },
     Clock {
         now: String,
@@ -46,6 +46,8 @@ pub(crate) enum WireError {
     Log(WireLogRefusal),
     Entry(WireEntryRefusal),
     Claim(WireClaimRefusal),
+    ProbeHoldUnserved,
+    LockLost,
     Other {
         message: String,
     },
@@ -66,6 +68,7 @@ pub(crate) enum WireStatus {
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum WireLogRefusal {
     Chain(WireChain),
+    SeatRecord(WireSeatRecord),
     InvalidManifest {
         run_id: String,
         reason: WireManifestRefusal,
@@ -95,6 +98,33 @@ pub(crate) enum WireLogRefusal {
         run_id: String,
         seq: u64,
     },
+}
+
+/// The seat record refusal includes the exact tag a caller may retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WireSeatRecord {
+    seq: u64,
+    path: String,
+    contract: WireSeatContract,
+    settled_member: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct WireSeatContract(&'static str);
+
+impl<'de> Deserialize<'de> for WireSeatContract {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        use SeatRecordVersion::*;
+        let contract = String::deserialize(input)?;
+        [V1, V2, V3, V4, V5, V6, V7, V8, V9]
+            .into_iter()
+            .map(SeatRecordVersion::contract)
+            .find(|&known| known == contract)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("unknown seat record contract"))
+    }
 }
 
 /// [`ChainError`] on the wire.
@@ -140,9 +170,7 @@ impl From<StoreError> for WireError {
                 status: status.into(),
                 event_type,
             },
-            StoreError::Contended { waited_ms, .. } => Self::Contended {
-                waited_ms: u64::try_from(waited_ms).unwrap_or(u64::MAX),
-            },
+            StoreError::Contended { waited_ms, .. } => Self::Contended { waited_ms },
             StoreError::Clock { now } => Self::Clock { now },
             StoreError::ProjectionLag { run_id, source } => Self::ProjectionLag {
                 run_id,
@@ -157,6 +185,12 @@ impl From<StoreError> for WireError {
 /// The event log's refusals, and every other error as its text.
 fn log_of(err: StoreError) -> WireError {
     let refusal = match err {
+        StoreError::SeatRecord(record) => WireLogRefusal::SeatRecord(WireSeatRecord {
+            seq: record.seq,
+            path: record.path,
+            contract: WireSeatContract(record.contract),
+            settled_member: record.settled_member.map(|member| *member),
+        }),
         StoreError::Chain(chain) => WireLogRefusal::Chain(chain.into()),
         StoreError::InvalidManifest { run_id, reason } => WireLogRefusal::InvalidManifest {
             run_id,
@@ -210,7 +244,7 @@ impl WireError {
             },
             Self::Contended { waited_ms } => StoreError::Contended {
                 operation: op,
-                waited_ms: u128::from(waited_ms),
+                waited_ms,
             },
             Self::Clock { now } => StoreError::Clock { now },
             Self::ProjectionLag { run_id, source } => StoreError::ProjectionLag {
@@ -220,6 +254,8 @@ impl WireError {
             Self::Log(refusal) => refusal.into(),
             Self::Entry(refusal) => StoreError::Queue(refusal.into()),
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),
+            Self::LockLost => HttpStoreError::LockLost(op).into(),
+            Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
             Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
         }
     }
@@ -229,6 +265,12 @@ impl From<WireLogRefusal> for StoreError {
     fn from(refusal: WireLogRefusal) -> Self {
         match refusal {
             WireLogRefusal::Chain(chain) => StoreError::Chain(chain.into()),
+            WireLogRefusal::SeatRecord(record) => StoreError::SeatRecord(SeatRecordError {
+                seq: record.seq,
+                path: record.path,
+                contract: record.contract.0,
+                settled_member: record.settled_member.map(Box::new),
+            }),
             WireLogRefusal::InvalidManifest { run_id, reason } => StoreError::InvalidManifest {
                 run_id,
                 reason: reason.into(),

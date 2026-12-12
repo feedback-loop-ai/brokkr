@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use super::aggregate_bound;
 use super::{aggregate, time_of, Cooldown, CooldownAggregate, LAST_SECOND};
-use crate::queue::judged::{Backend, BoundBackend};
+use crate::queue::judged::{holds_v7, Backend, BoundBackend};
 use crate::queue::lift::{answer_probe_in, start_probe_in};
 use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
 use crate::queue::{ProbePairMismatch, QueueRefusal, UnsettledHold, UnwrittenHold};
@@ -683,6 +683,20 @@ pub(crate) fn end_probe_coordination(
     let conn = store.conn();
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     end_probe_tx(BoundBackend::coordination_tx(&tx), held, answered, now)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Read standing holds under one SQLite snapshot, with no writes.
+pub(crate) fn check_probe_holds_conn(
+    conn: &Connection,
+    run_id: &str,
+    attempts: &[String],
+) -> Result<(), StoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+    if cool_downs_stored(&tx)?.is_some_and(holds_v7) {
+        unsettled(&tx, run_id, attempts)?;
+    }
     tx.commit()?;
     Ok(())
 }

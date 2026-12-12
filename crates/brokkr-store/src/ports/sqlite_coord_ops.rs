@@ -24,14 +24,13 @@ use super::pending_cooldown::{
     mark_pending_writer, read_pending_cooldowns, sync_pending_in_tx, try_lock_cooldown_append_file,
 };
 use super::{
-    extract_cooldowns, parse_clock, validate_cooldown_envelopes, CooldownApply, CooldownBatch,
-    PortLock, PortLockOutcome,
+    extract_cooldowns, parse_clock, validate_cooldown_envelopes, ClaimCheck, ClaimOutcome,
+    ClaimRequest, CooldownApply, CooldownBatch, Judge, PortLock, PortLockOutcome,
 };
 
-pub(super) enum SqliteCoordTarget<'a> {
-    Journal(&'a Connection),
-    Coordination(&'a super::SqliteCoordinationStore),
-}
+mod target;
+
+pub(super) use target::SqliteCoordTarget;
 
 pub(super) struct SqliteCoordOps<'a> {
     pub(super) target: SqliteCoordTarget<'a>,
@@ -41,10 +40,7 @@ pub(super) struct SqliteCoordOps<'a> {
 
 impl<'a> SqliteCoordOps<'a> {
     fn conn(&self) -> &'a Connection {
-        match self.target {
-            SqliteCoordTarget::Journal(conn) => conn,
-            SqliteCoordTarget::Coordination(store) => store.conn(),
-        }
+        self.target.conn()
     }
 }
 
@@ -72,6 +68,17 @@ pub(super) fn apply_derived(
 }
 
 impl SqliteCoordOps<'_> {
+    pub(super) fn claim_next_checked(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+        check: ClaimCheck<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        patiently("queue_claim", self.patience, self.path, || {
+            self.target.claim_next(ask, &mut *judge, &mut *check)
+        })
+    }
+
     pub(super) fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
         let _ = parse_clock(now)?;
         let by = Attribution {
@@ -309,6 +316,16 @@ impl SqliteCoordOps<'_> {
     ) -> Result<(), StoreError> {
         patiently("settle_probe_holds", self.patience, self.path, || {
             queue::settle_probe_holds_conn(self.conn(), run_id, settled, now)
+        })
+    }
+
+    pub(super) fn check_probe_holds(
+        &self,
+        run_id: &str,
+        settled: &[String],
+    ) -> Result<(), StoreError> {
+        patiently("check_probe_holds", self.patience, self.path, || {
+            queue::check_probe_holds_conn(self.conn(), run_id, settled)
         })
     }
 
@@ -552,6 +569,21 @@ impl SqliteCoordOps<'_> {
 
 macro_rules! delegate_sqlite_coordination_common {
     ($method:ident) => {
+        fn claim_next(
+            &self,
+            ask: &crate::ports::ClaimRequest<'_>,
+            judge: crate::ports::Judge<'_>,
+        ) -> Result<crate::ports::ClaimOutcome, crate::StoreError> {
+            self.claim_next_checked(ask, judge, &mut |_| Ok(()))
+        }
+        fn claim_next_checked(
+            &self,
+            ask: &crate::ports::ClaimRequest<'_>,
+            judge: crate::ports::Judge<'_>,
+            check: crate::ports::ClaimCheck<'_>,
+        ) -> Result<crate::ports::ClaimOutcome, crate::StoreError> {
+            self.$method().claim_next_checked(ask, judge, check)
+        }
         fn enqueue(
             &self,
             entry: &crate::NewEntry<'_>,
@@ -659,6 +691,13 @@ macro_rules! delegate_sqlite_coordination_common {
             now: time::OffsetDateTime,
         ) -> Result<(), crate::StoreError> {
             self.$method().settle_probe_holds(run_id, settled, now)
+        }
+        fn check_probe_holds(
+            &self,
+            run_id: &str,
+            settled: &[String],
+        ) -> Result<(), crate::StoreError> {
+            self.$method().check_probe_holds(run_id, settled)
         }
         fn append_clear_fenced(
             &self,

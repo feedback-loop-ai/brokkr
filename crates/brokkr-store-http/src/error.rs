@@ -79,6 +79,12 @@ pub enum HttpStoreError {
          held it"
     )]
     FenceUnused(String),
+    /// An acquired response that carries no valid connection proof.
+    #[error("the store returned an acquired lock without a valid connection proof")]
+    LockProof,
+    /// A connection that held one of this client's locks was lost.
+    #[error("the store refused {0} because this client lost a held lock connection")]
+    LockLost(&'static str),
     /// A probe hold, which no HTTP store takes or ends.
     #[error("probe holds are not served over HTTP; no probe hold is taken, ended or renewed")]
     ProbeHoldUnserved,

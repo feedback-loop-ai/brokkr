@@ -1254,6 +1254,10 @@ fn v3_no_table_append_round_and_fenced_clear() {
         )
         .unwrap();
     let v3_ports = SqlitePorts::new(&v3_store);
+    let forwarded: &dyn CoordinationStore = &&v3_ports;
+    forwarded
+        .check_probe_holds("run-cd", &["old-attempt".to_owned()])
+        .unwrap();
     let now_v3 = OffsetDateTime::from_unix_timestamp(1_850_000_200).unwrap();
     let v3_round = CooldownRound {
         run_id: "run-cd",

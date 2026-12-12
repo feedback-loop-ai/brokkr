@@ -3,13 +3,13 @@
 
 use std::num::NonZeroU32;
 
-use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
+use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
 use brokkr_store::{
     Attribution, EntryId, EntryState, Generation, NewEntry, QueueRefusal, StartRefusal, StoreError,
     Wait, WaitOn,
 };
 
-use super::{outcome, over_http, parity, start, Dyn};
+use super::{over_http, parity, start, Dyn};
 
 const NOW: &str = "2026-12-10T00:00:00Z";
 
@@ -172,30 +172,52 @@ fn a_claim_whose_queue_shrank_is_judged_again_on_what_the_claim_reads() {
 }
 
 #[test]
-fn a_claim_whose_queue_grows_under_every_round_ends_contended() {
-    let (err, rounds) = over_http(|j: &Dyn<'_>| {
-        let c = j.coordination();
-        let generation = c.dispatch_hold(7).unwrap();
-        enqueue(j, "a", 0, &[]);
-        let mut rounds = 0;
-        let mut judge = |candidate: &brokkr_store::ports::ClaimCandidate<'_>| {
-            if candidate.payload == "a" {
-                rounds += 1;
-                enqueue(j, "more", 0, &[]);
-            }
+fn a_claim_whose_queue_grows_under_every_round_ends_contended_without_latching() {
+    let served = super::Served::start();
+    let client = served.client(crate::Scope::Worker);
+    let peer = served.client(crate::Scope::Admin);
+    let j = super::journal(&peer);
+    let generation = client.dispatch_hold(7).unwrap();
+    let a = enqueue(&j, "a", 0, &[]);
+    let b = enqueue(&j, "b", 0, &[]);
+    let mut rounds = 0;
+    let mut judge = |candidate: &brokkr_store::ports::ClaimCandidate<'_>| {
+        if candidate.id == b {
+            rounds += 1;
+            enqueue(&j, "more", -1, &[]);
+        }
+        if candidate.id == a {
+            Judgement::Latch("drift".to_owned())
+        } else {
             Judgement::Defer
-        };
-        let err = c.claim_next(&ask("w", generation), &mut judge).unwrap_err();
-        (err, rounds)
-    });
-    assert_eq!(rounds, 8);
-    assert!(err.is_contention());
+        }
+    };
+    let err = client
+        .claim_next(&ask("w", generation), &mut judge)
+        .unwrap_err();
     assert!(matches!(
         err,
         StoreError::Contended {
             operation: "claim_next",
             ..
         }
+    ));
+    assert_eq!(client.queue_entry(a).unwrap().latch, None);
+    assert_eq!(rounds, 8);
+    let invalid = crate::body::ClaimReq {
+        ask: crate::body::AskReq::of(&ask("", generation)),
+        judged: Vec::new(),
+    };
+    let op = crate::op::Op::Claim(crate::op::ClaimOp::ClaimNext);
+    assert!(matches!(
+        client.call::<_, crate::body::ClaimReply>(op, &invalid),
+        Err(StoreError::Queue(QueueRefusal::BlankWorker))
+    ));
+    let failure = std::io::Error::other("read failed");
+    let reply = crate::server::dispatch::claim_reply(Err(failure.into()));
+    assert!(matches!(
+        reply,
+        Err(StoreError::Io(error)) if error.to_string() == "read failed"
     ));
 }
 
@@ -282,17 +304,17 @@ fn a_linked_claim_is_adopted_and_spawned_as_directly() {
 
 #[test]
 fn the_queue_refuses_over_http_with_the_refusals_it_gives_directly() {
-    let refused = parity(|j: &Dyn<'_>| {
+    parity(|j| {
         let c = j.coordination();
         let generation = c.dispatch_hold(7).unwrap();
         let admit = &mut |_: &brokkr_store::ports::ClaimCandidate<'_>| Judgement::Admit;
-        let blank = outcome(c.claim_next(&ask(" ", generation), admit));
-        let superseded = outcome(c.claim_next(&ask("w", Generation(9)), admit));
-        enqueue(j, "a", 0, &[]);
+        let blank = c.claim_next(&ask(" ", generation), admit).unwrap_err();
+        let superseded = c.claim_next(&ask("w", Generation(9)), admit).unwrap_err();
+        let a = enqueue(j, "a", 0, &[]);
         enqueue(j, "b", 0, &[]);
         c.claim_next(&ask("w", generation), admit).unwrap();
-        let in_flight = outcome(c.claim_next(&ask("w", generation), admit));
-        let unknown = outcome(c.queue_entry(EntryId(99)));
+        let in_flight = c.claim_next(&ask("w", generation), admit).unwrap_err();
+        let unknown = c.queue_entry(EntryId(99)).unwrap_err();
         let new = NewEntry {
             payload: "c",
             priority: 0,
@@ -301,35 +323,41 @@ fn the_queue_refuses_over_http_with_the_refusals_it_gives_directly() {
                 on: WaitOn::Completed,
             }],
         };
-        let unknown_wait = outcome(c.enqueue(&new, NOW));
-        let clock = outcome(c.active_cooldowns("not a time"));
-        (blank, superseded, in_flight, unknown, unknown_wait, clock)
+        let unknown_wait = c.enqueue(&new, NOW).unwrap_err();
+        for (error, expected) in [
+            (blank, QueueRefusal::BlankWorker),
+            (superseded, QueueRefusal::Superseded(Generation(9))),
+            (in_flight, QueueRefusal::InFlight(a)),
+            (unknown, QueueRefusal::UnknownEntry(EntryId(99))),
+            (unknown_wait, QueueRefusal::UnknownWait(EntryId(99))),
+        ] {
+            let StoreError::Queue(refused) = error else {
+                panic!("expected {expected:?}, got {error:?}");
+            };
+            assert_eq!(refused, expected);
+        }
+        let clock = c.active_cooldowns("not a time").unwrap_err();
+        assert!(matches!(clock, StoreError::Clock { now } if now == "not a time"));
     });
-    assert_eq!(
-        refused.0,
-        Err(format!("Queue: {}", QueueRefusal::BlankWorker))
-    );
-    assert_eq!(
-        refused.1,
-        Err(format!(
-            "Queue: {}",
-            QueueRefusal::Superseded(Generation(9))
-        ))
-    );
-    assert_eq!(
-        refused.2,
-        Err(format!("Queue: {}", QueueRefusal::InFlight(EntryId(1))))
-    );
-    assert_eq!(
-        refused.3,
-        Err(format!(
-            "Queue: {}",
-            QueueRefusal::UnknownEntry(EntryId(99))
-        ))
-    );
-    assert_eq!(
-        refused.4,
-        Err(format!("Queue: {}", QueueRefusal::UnknownWait(EntryId(99))))
-    );
-    assert!(refused.5.unwrap_err().starts_with("Clock: "));
+}
+
+#[test]
+fn a_repin_refusal_carries_the_replacement_latch() {
+    parity(|j| {
+        let c = j.coordination();
+        let entry = enqueue(j, "a", 0, &[]);
+        let queued = c.queue_entry(entry).unwrap().seen();
+        c.queue_latch(entry, "original finding", queued, by())
+            .unwrap();
+        let original = c.queue_entry(entry).unwrap().seen();
+        c.queue_latch(entry, "a peer's finding", original, by())
+            .unwrap();
+        let standing = c.queue_entry(entry).unwrap().latch;
+        let err = c.queue_repin(entry, "b", original, by()).unwrap_err();
+        let StoreError::Queue(refusal) = err else {
+            panic!("expected LatchMoved, got {err:?}");
+        };
+        assert_eq!(refusal, QueueRefusal::LatchMoved { entry, standing });
+        refusal
+    });
 }

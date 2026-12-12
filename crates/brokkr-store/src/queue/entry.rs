@@ -202,6 +202,11 @@ pub struct Latch {
 }
 
 impl Latch {
+    /// The revision of the command that recorded this finding.
+    pub fn seq(&self) -> i64 {
+        self.seq
+    }
+
     /// Construct a [`Latch`] from an external storage port backend.
     pub fn new(seq: i64, finding: String) -> Self {
         Self { seq, finding }

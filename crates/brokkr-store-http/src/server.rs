@@ -10,19 +10,22 @@
 //! and the hash chain among them, so a remote caller can do no less than
 //! a local one.
 
-use std::io;
+use std::collections::BTreeSet;
+use std::io::{self, Read};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{CoordinationStore, EventLog, ProjectionStore};
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::body::{LockReply, Refusal};
 use crate::op::Op;
 use crate::token::Tokens;
+use crate::wire::WireError;
 use crate::{HttpStoreError, Scope, Token};
 
 pub(crate) mod dispatch;
@@ -109,12 +112,18 @@ impl Reply {
 
 /// The `/v1` contract served over one backend.
 pub struct Server<B> {
-    backend: Mutex<B>,
+    backend: Mutex<Backend<B>>,
     ports: fn(&B) -> Ports<'_>,
     tokens: Tokens,
     config: ServerConfig,
     leases: Leases,
     open: AtomicUsize,
+}
+
+/// Lock release and a request relying on that lock share the backend mutex.
+struct Backend<B> {
+    value: B,
+    locks: BTreeSet<Uuid>,
 }
 
 impl<B: EventLog + ProjectionStore + CoordinationStore + Send> Server<B> {
@@ -135,7 +144,10 @@ impl<B: Send> Server<B> {
         config: ServerConfig,
     ) -> Result<Server<B>, HttpStoreError> {
         Ok(Server {
-            backend: Mutex::new(backend),
+            backend: Mutex::new(Backend {
+                value: backend,
+                locks: BTreeSet::new(),
+            }),
             ports,
             tokens: Tokens::new(&config.tokens)?,
             config,
@@ -168,30 +180,38 @@ impl<B: Send> Server<B> {
     }
 
     /// Read, answer and close one connection.
-    fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(self.config.read_wait));
-        match http::read_request(&mut stream, self.config.body_max) {
+    pub(crate) fn connection(&self, mut stream: TcpStream) {
+        let mut reader = RequestRead {
+            stream: &mut stream,
+            started: Instant::now(),
+            wait: self.config.read_wait,
+        };
+        match http::read_request(&mut reader, self.config.body_max) {
             Ok(request) => {
-                let reply = self.answer(request.token.as_deref(), &request.path, &request.body);
-                let _ = send(&mut stream, reply);
+                let reply = self.answer(&request);
+                let _ = send(self, &mut stream, reply);
             }
             Err(unread) => {
                 let (status, text) = unread.answer();
-                refuse(stream, Reply::refusal(status, text));
+                refuse(stream, status, text);
             }
         }
     }
 
     /// The answer to one request: its token first, then its path, then its
     /// scope, so a caller without a token learns nothing of the contract.
-    fn answer(&self, token: Option<&[u8]>, path: &str, body: &[u8]) -> Reply {
-        let Some(scope) = token.and_then(|token| self.tokens.scope_of(token)) else {
+    pub(crate) fn answer(&self, request: &http::Request) -> Reply {
+        let Some(scope) = request
+            .token
+            .as_deref()
+            .and_then(|token| self.tokens.scope_of(token))
+        else {
             return Reply::refusal(
                 Status::Unauthorized,
                 "the request's bearer token is refused",
             );
         };
-        let Some(op) = Op::parse(path) else {
+        let Some(op) = Op::parse(&request.path) else {
             return Reply::refusal(
                 Status::NotFound,
                 "no operation of the contract is at that path",
@@ -203,8 +223,46 @@ impl<B: Send> Server<B> {
                 "the token's scope does not cover that operation",
             );
         }
-        let backend = self.backend.lock().unwrap_or_else(PoisonError::into_inner);
-        dispatch::dispatch((self.ports)(&backend), &self.leases, op, body)
+        let backend = self.backend();
+        if request
+            .locks
+            .iter()
+            .any(|proof| !backend.locks.contains(proof))
+        {
+            return Reply::json(Status::Conflict, &WireError::LockLost);
+        }
+        dispatch::dispatch(
+            (self.ports)(&backend.value),
+            &self.leases,
+            op,
+            &request.body,
+        )
+    }
+
+    fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
+        self.backend.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Read each part of a request within the same deadline.
+struct RequestRead<'a> {
+    stream: &'a mut TcpStream,
+    started: Instant,
+    wait: Duration,
+}
+
+impl Read for RequestRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.wait.saturating_sub(self.started.elapsed());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let read = self.stream.read(buf);
+        if self.started.elapsed() >= self.wait {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        read
     }
 }
 
@@ -216,31 +274,43 @@ const DRAIN_MAX: u64 = 64 * 1024;
 /// Answer a connection past the bound busy.
 fn turn_away(stream: TcpStream) {
     let busy = "the store is serving all the connections it may";
-    refuse(stream, Reply::refusal(Status::Busy, busy));
+    refuse(stream, Status::Busy, busy);
 }
 
 /// Answer a request that was not read whole: the answer first, then what
 /// is left of the request drained, bounded, so the client reads the
 /// answer rather than a reset.
-fn refuse(mut stream: TcpStream, reply: Reply) {
-    let _ = send(&mut stream, reply);
+fn refuse(mut stream: TcpStream, status: Status, text: &str) {
+    let body = serde_json::to_vec(&Refusal {
+        refusal: text.to_owned(),
+    })
+    .expect("a refusal is plain JSON");
+    let _ = http::write_answer(&mut stream, status, &body);
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let _ = stream.set_read_timeout(Some(DRAIN_WAIT));
     let _ = io::copy(&mut io::Read::take(&mut stream, DRAIN_MAX), &mut io::sink());
 }
 
-/// Send `reply`; a held lock's connection stays open until the client
-/// closes it, and the lock is released then.
-fn send(stream: &mut TcpStream, reply: Reply) -> io::Result<()> {
+/// Send the response. A held connection lives until the transport closes.
+fn send<B: Send>(server: &Server<B>, stream: &mut TcpStream, reply: Reply) -> io::Result<()> {
     match reply {
         Reply::Whole(status, body) => http::write_answer(stream, status, &body),
         Reply::Held(hold) => {
-            let line = serde_json::to_vec(&LockReply::Acquired).expect("a lock reply is JSON");
-            http::write_held(stream, &line)?;
-            stream.set_read_timeout(None)?;
-            let _ = io::copy(stream, &mut io::sink());
+            let proof = Uuid::new_v4();
+            server.backend().locks.insert(proof);
+            let result = hold_connection(stream, proof);
+            let mut backend = server.backend();
+            backend.locks.remove(&proof);
             drop(hold);
-            Ok(())
+            result
         }
     }
+}
+
+fn hold_connection(stream: &mut TcpStream, proof: Uuid) -> io::Result<()> {
+    let line = serde_json::to_vec(&LockReply::Acquired).expect("a lock reply is JSON");
+    http::write_held(stream, &line, proof)?;
+    stream.set_read_timeout(None)?;
+    let _ = io::copy(stream, &mut io::sink());
+    Ok(())
 }

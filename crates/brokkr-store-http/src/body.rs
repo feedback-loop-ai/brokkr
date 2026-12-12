@@ -16,6 +16,10 @@ use crate::wire::{
     WireWait,
 };
 
+/// A held connection issues a proof in this header. Subsequent requests
+/// from its holder send the comma-separated proofs of its live guards.
+pub(crate) const LOCK_HEADER: &str = "x-brokkr-lock";
+
 /// No arguments.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,8 +118,20 @@ pub(crate) struct PendingReadReq {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplyReq {
     pub(crate) run_id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) manifest: Option<Value>,
     pub(crate) envelopes: Vec<EventEnvelope>,
+}
+
+/// Decode present fields as their own type, leaving absence to the field default.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 /// One verified run of the log a projection is rebuilt from.
@@ -128,11 +144,16 @@ pub(crate) struct ShippedRun {
     pub(crate) events: Vec<EventEnvelope>,
 }
 
-/// The verified log a projection is rebuilt from, shipped whole.
+/// An omitted log selects the server's own verified log.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RebuildReq {
-    pub(crate) runs: Vec<ShippedRun>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) runs: Option<Vec<ShippedRun>>,
 }
 
 /// A claim's worker, lease generation and instant.

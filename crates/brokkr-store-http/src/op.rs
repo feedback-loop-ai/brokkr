@@ -114,7 +114,7 @@ pub(crate) enum LockOp {
 
 impl Op {
     /// Every operation, in the table's order.
-    fn all() -> impl Iterator<Item = Op> {
+    pub(crate) fn all() -> impl Iterator<Item = Op> {
         let log = LogOp::ALL.into_iter().map(Op::Log);
         let projection = ProjectionOp::ALL.into_iter().map(Op::Projection);
         let claim = ClaimOp::ALL.into_iter().map(Op::Claim);

@@ -9,7 +9,7 @@
 //! store's own host and nowhere else.
 
 use std::fmt;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -20,8 +20,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use ureq::http::Response;
 use ureq::{Agent, Body};
+use uuid::Uuid;
 
-use crate::body::{FenceReq, LockReply, Refusal};
+use crate::body::{FenceReq, LockReply, Refusal, LOCK_HEADER};
 use crate::endpoint::Endpoint;
 use crate::op::{LockOp, Op};
 use crate::wire::WireError;
@@ -62,6 +63,7 @@ struct Client {
     token: Token,
     agent: Agent,
     fences: Mutex<Vec<Fence>>,
+    locks: Mutex<Vec<Uuid>>,
 }
 
 /// A route fence standing on one thread while its fenced append runs.
@@ -70,6 +72,29 @@ struct Fence {
     run_id: String,
     routes: FenceReq,
     used: bool,
+}
+
+/// The top fence for this thread, removed on both return and unwind.
+struct StandingFence<'a> {
+    store: &'a HttpStore,
+    thread: ThreadId,
+}
+
+impl StandingFence<'_> {
+    fn position(&self, fences: &[Fence]) -> usize {
+        fences
+            .iter()
+            .rposition(|fence| fence.thread == self.thread)
+            .expect("the fence this call stood")
+    }
+}
+
+impl Drop for StandingFence<'_> {
+    fn drop(&mut self) {
+        let mut fences = self.store.fences();
+        let at = self.position(&fences);
+        fences.remove(at);
+    }
 }
 
 /// What a lock request came to on the client.
@@ -107,6 +132,7 @@ impl HttpStore {
                 token,
                 agent: Agent::new_with_config(config),
                 fences: Mutex::new(Vec::new()),
+                locks: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -114,11 +140,22 @@ impl HttpStore {
     /// POST `req` to `op`, without reading the answer.
     fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
         let body = serde_json::to_vec(req).expect("a request body is plain JSON");
-        self.inner
+        let mut request = self
+            .inner
             .agent
             .post(self.inner.endpoint.url(&op.path()))
             .header("Authorization", self.inner.token.bearer())
-            .content_type("application/json")
+            .content_type("application/json");
+        let proofs = self
+            .inner
+            .locks()
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>();
+        if !proofs.is_empty() {
+            request = request.header(LOCK_HEADER, proofs.join(","));
+        }
+        request
             .send(&body[..])
             .map_err(|source| HttpStoreError::Transport {
                 op: op.name(),
@@ -152,13 +189,29 @@ impl HttpStore {
             let body = read(op, &mut response)?;
             return Err(refused(op, status, &body));
         }
+        let proof = response
+            .headers()
+            .get(LOCK_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|proof| Uuid::parse_str(proof).ok());
         let mut held = BufReader::new(response.into_body().into_reader());
         let mut line = Vec::new();
         let _ = std::io::Read::take(&mut held, LOCK_LINE_MAX)
             .read_until(b'\n', &mut line)
             .map_err(StoreError::Io)?;
         Ok(match decode(op, &line)? {
-            LockReply::Acquired => Locked::Acquired(PortLock::new(move || drop(held))),
+            LockReply::Acquired => {
+                if !line.ends_with(b"\n") {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+                }
+                let proof = proof.ok_or(HttpStoreError::LockProof)?;
+                self.inner.locks().push(proof);
+                let client = Arc::clone(&self.inner);
+                Locked::Acquired(PortLock::new(move || {
+                    client.locks().retain(|held| *held != proof);
+                    drop(held);
+                }))
+            }
             LockReply::Contended => Locked::Contended,
             LockReply::Unneeded => Locked::Unneeded,
         })
@@ -179,15 +232,17 @@ impl HttpStore {
             routes,
             used: false,
         });
+        let stood = StandingFence {
+            store: self,
+            thread,
+        };
         let appended = append();
-        let mut fences = self.fences();
-        let at = fences
-            .iter()
-            .rposition(|fence| fence.thread == thread)
-            .expect("the fence this call stood");
-        let fence = fences.remove(at);
+        let used = {
+            let fences = self.fences();
+            fences[stood.position(&fences)].used
+        };
         match appended {
-            Ok(_) if !fence.used => Err(HttpStoreError::FenceUnused(fence.run_id).into()),
+            Ok(_) if !used => Err(HttpStoreError::FenceUnused(run_id.to_string()).into()),
             appended => appended,
         }
     }
@@ -209,6 +264,12 @@ impl HttpStore {
             .fences
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Client {
+    fn locks(&self) -> std::sync::MutexGuard<'_, Vec<Uuid>> {
+        self.locks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

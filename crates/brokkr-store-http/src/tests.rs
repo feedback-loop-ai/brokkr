@@ -108,6 +108,8 @@ fn split_ports(split: &Split) -> Ports<'_> {
     }
 }
 
+type FirstRequest<B> = Box<dyn FnOnce(&Server<B>, TcpStream) + Send>;
+
 impl Served {
     pub(crate) fn start() -> Served {
         Served::with(config())
@@ -117,28 +119,40 @@ impl Served {
         let local = Local::new();
         let path = local._dir.path().join("forge.db");
         let server = Server::new(local.ports, config).unwrap();
-        Served::serving(server, local._dir, path)
+        Served::serving(server, local._dir, path, None)
     }
 
     /// A server over split stores.
     pub(crate) fn split() -> Served {
+        Self::split_first(None)
+    }
+
+    fn split_first(first: Option<FirstRequest<Split>>) -> Served {
         let split = Split::new();
         let path = split._dir.path().join("queue.db");
         let server = Server::with_ports(split, split_ports, config()).unwrap();
-        Served::serving(server, (), path)
+        Served::serving(server, (), path, first)
     }
 
     fn serving<B: Send + 'static>(
         server: Server<B>,
         kept: impl Send + 'static,
         path: PathBuf,
+        first: Option<FirstRequest<B>>,
     ) -> Served {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let serving = thread::spawn(move || {
-            server.serve(&listener, &stopping);
+            thread::scope(|scope| {
+                if let Some(first) = first {
+                    let (stream, _) = listener.accept().unwrap();
+                    let server = &server;
+                    scope.spawn(move || first(server, stream));
+                }
+                server.serve(&listener, &stopping);
+            });
             drop(kept);
         });
         Served {
@@ -218,20 +232,6 @@ pub(crate) fn split_parity<T: Debug + PartialEq>(scenario: impl Fn(&Dyn<'_>) -> 
     let direct = scenario(&split.journal());
     assert_eq!(over_http, direct);
     over_http
-}
-
-/// A store error by its variant's name and its text, so two errors compare.
-pub(crate) fn shown(err: &StoreError) -> String {
-    let variant = format!("{err:?}");
-    let name = variant.split(['(', ' ', '{']).next().unwrap().to_string();
-    format!("{name}: {err}")
-}
-
-/// A result by its value or its shown error.
-pub(crate) fn outcome<T: Debug>(result: Result<T, StoreError>) -> Result<String, String> {
-    result
-        .map(|value| format!("{value:?}"))
-        .map_err(|err| shown(&err))
 }
 
 /// The HTTP refusal an HTTP store error carries, if it carries one.

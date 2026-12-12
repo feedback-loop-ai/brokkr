@@ -5,6 +5,7 @@ use brokkr_store::{EntryId, Generation, QueueRefusal, StoreError, UnwrittenHold}
 use serde::{Deserialize, Serialize};
 
 use super::WireError;
+use crate::wire::WireLatch;
 
 /// The refusals of a command on one queue entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,12 +17,26 @@ pub(crate) enum WireEntryRefusal {
     AlreadyHeld(i64),
     NotHeld(i64),
     Held(i64),
-    Claimed { entry: i64, run: String },
+    Claimed {
+        entry: i64,
+        run: String,
+    },
     Dropped(i64),
     Unstarted(i64),
-    RunTaken { run: String, entry: i64 },
-    PinMoved { entry: i64 },
-    Unmeasured { entry: i64 },
+    RunTaken {
+        run: String,
+        entry: i64,
+    },
+    PinMoved {
+        entry: i64,
+    },
+    LatchMoved {
+        entry: i64,
+        standing: Option<WireLatch>,
+    },
+    Unmeasured {
+        entry: i64,
+    },
 }
 
 /// The refusals of a claim, a start's route fence and a cool-down lift.
@@ -74,6 +89,9 @@ impl From<WireHold> for Box<UnwrittenHold> {
 /// A queue refusal on the wire: an entry command's, a claim's, or its
 /// text.
 pub(super) fn wire_of(refusal: QueueRefusal) -> WireError {
+    if matches!(refusal, QueueRefusal::ProbeHoldUnsettled(_)) {
+        return WireError::ProbeHoldUnserved;
+    }
     entry_of(refusal)
         .map(WireError::Entry)
         .or_else(|refusal| claim_of(refusal).map(WireError::Claim))
@@ -99,6 +117,10 @@ fn entry_of(refusal: QueueRefusal) -> Result<WireEntryRefusal, QueueRefusal> {
         QueueRefusal::RunTaken { run, entry } => WireEntryRefusal::RunTaken {
             run,
             entry: entry.0,
+        },
+        QueueRefusal::LatchMoved { entry, standing } => WireEntryRefusal::LatchMoved {
+            entry: entry.0,
+            standing: standing.as_ref().map(Into::into),
         },
         QueueRefusal::PinMoved { entry } => WireEntryRefusal::PinMoved { entry: entry.0 },
         QueueRefusal::Unmeasured { entry } => WireEntryRefusal::Unmeasured { entry: entry.0 },
@@ -148,6 +170,10 @@ impl From<WireEntryRefusal> for QueueRefusal {
             WireEntryRefusal::RunTaken { run, entry } => Self::RunTaken {
                 run,
                 entry: EntryId(entry),
+            },
+            WireEntryRefusal::LatchMoved { entry, standing } => Self::LatchMoved {
+                entry: EntryId(entry),
+                standing: standing.map(Into::into),
             },
             WireEntryRefusal::PinMoved { entry } => Self::PinMoved {
                 entry: EntryId(entry),
