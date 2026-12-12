@@ -39,6 +39,19 @@ macro_rules! cached_adapter_recording {
 
 pub(crate) use cached_adapter_recording;
 
+pub(crate) fn expose_kept_anchor(anchor: &Path) -> brokkr_hands::protected::Unprotected {
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let mode = 0o750;
+    fs::set_permissions(anchor, fs::Permissions::from_mode(mode)).unwrap();
+    brokkr_hands::protected::Unprotected::Exposed {
+        at: anchor.to_path_buf(),
+        owner: anchor.metadata().unwrap().uid(),
+        mode,
+    }
+}
+
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
 }

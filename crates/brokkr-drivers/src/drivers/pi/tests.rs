@@ -1408,6 +1408,7 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     }
     assert!(!control.exists());
 
+    DurableHome::open(&home).unwrap();
     let other = dir.path().join("elsewhere");
     std::fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&other, scratch).unwrap();
@@ -1417,8 +1418,48 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     let root = dir.path().canonicalize().unwrap();
     let linked = root.join("linked-root");
     std::os::unix::fs::symlink(&other, &linked).unwrap();
-    assert_rejected(json!(linked.join(home.strip_prefix(&root).unwrap())));
+    let input = json!({KEPT_SESSION_HOME: linked.join(home.strip_prefix(&root).unwrap())});
+    let ctx = launch_ctx("pi", &seat, workdir, &input);
+    assert!(matches!(
+        PiDriver.plan_launch(&ctx, false),
+        Err(DriverError::PiLaunch(LaunchError::Protected(
+            brokkr_hands::protected::Unprotected::Linked(path)
+        ))) if path == linked
+    ));
     assert_eq!(other.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn pi_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
+    use crate::drivers::tests::helpers::expose_kept_anchor;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = keyed_pi_home(dir.path());
+    let anchor = home.ancestors().nth(3).unwrap();
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &strings(&[MODEL_FLAG, FLASH]));
+    let workdir = dir.path().to_str().unwrap();
+    let launch = |path: &Path| {
+        let input = json!({KEPT_SESSION_HOME: path});
+        PiDriver.plan_launch(&launch_ctx("pi", &seat, workdir, &input), false)
+    };
+
+    let alias = home.with_file_name(Path::new(".").join(home.file_name().unwrap()));
+    assert!(matches!(
+        launch(&alias),
+        Err(DriverError::PiLaunch(LaunchError::Target))
+    ));
+    assert_eq!(
+        anchor.symlink_metadata().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    DurableHome::open(&home).unwrap();
+    let expected = expose_kept_anchor(anchor);
+    assert!(matches!(
+        launch(&home),
+        Err(DriverError::PiLaunch(LaunchError::Protected(cause))) if cause == expected
+    ));
+    assert_eq!(anchor.read_dir().unwrap().count(), 0);
 }
 
 #[test]

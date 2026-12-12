@@ -50,11 +50,20 @@ impl DurableHome {
             .filter(|name| seat_name(name))
             .ok_or(HomeError::Address)?;
         let site = Path::new(SEAT_SCRATCH).join(id).join(name);
-        let anchor = keyed.anchor()?;
-        if home.as_os_str() != anchor.path().join(&site).as_os_str() {
+        if home.as_os_str() != keyed.path().join(&site).as_os_str() {
             return Err(HomeError::Address);
         }
+        let anchor = keyed.anchor()?;
         Ok(Self { anchor, site })
+    }
+
+    /// Keep a driver's address error and carry through the protected-walk cause.
+    pub(crate) fn open_for_launch<E: From<Unprotected>>(home: &Path, target: E) -> Result<Self, E> {
+        match Self::open(home) {
+            Ok(home) => Ok(home),
+            Err(HomeError::Address) => Err(target),
+            Err(HomeError::Protected(cause)) => Err(cause.into()),
+        }
     }
 
     /// Recheck the site's directory before the driver uses any path below it.

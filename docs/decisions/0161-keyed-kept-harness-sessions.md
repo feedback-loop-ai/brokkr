@@ -23,9 +23,11 @@ A cooldown probe has no retained home.
    before making a directory inside it. The protected walk checks every
    component without following symbolic links and keeps the tree outside
    the writable workspace. The driver receives the private input key
-   kept_session_home after the walk succeeds. Pi and OpenCode reopen that
-   address from its keyed anchor, require its exact spelling, and create
-   or reopen stores below it without following symbolic links.
+   kept_session_home after the walk succeeds. Pi and OpenCode require its
+   exact spelling before opening the keyed anchor, then create or reopen
+   stores below it without following symbolic links. Both drivers refuse an
+   address mismatch as a target error and preserve the cause when the
+   protected walk to the anchor refuses.
 3. Sweep holds the owning tree for the live run. After the run ends,
    decision 0104's usual seat-tree eligibility applies. The sweep reads
    the recorded site ownership and takes paths only from seat-tree rows.

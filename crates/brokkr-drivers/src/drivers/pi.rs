@@ -63,6 +63,8 @@ pub(crate) enum LaunchError {
     Declaration,
     #[error("pi cannot use the supplied kept session address")]
     Target,
+    #[error("pi could not place the durable store: {0}")]
+    Protected(#[from] brokkr_hands::protected::Unprotected),
     #[error(transparent)]
     Session(#[from] session::StoreError),
     #[error("pi requires a plain provider/model pin with --model")]
@@ -265,7 +267,7 @@ impl KeptTurn {
             .map(Path::new)
             .ok_or(LaunchError::Target)?;
         let (mut retained, standing) = publication(ctx, isolated)?;
-        let root = DurableHome::open(path).map_err(|_| LaunchError::Target)?;
+        let root = DurableHome::open_for_launch(path, LaunchError::Target)?;
         root.check_site().map_err(|_| LaunchError::Target)?;
         let qualify = standing.is_ok();
         let offered = ctx.session.map(|id| {

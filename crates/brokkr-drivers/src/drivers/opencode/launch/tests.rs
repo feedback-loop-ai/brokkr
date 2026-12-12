@@ -497,32 +497,39 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
 
 #[test]
 fn opencode_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
-    use std::os::unix::fs::MetadataExt;
+    use crate::drivers::tests::helpers::expose_kept_anchor;
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let home = durable_attempt(&root);
     let anchor = home.ancestors().nth(3).unwrap();
-    fs::set_permissions(anchor, fs::Permissions::from_mode(0o750)).unwrap();
-    let owner = anchor.metadata().unwrap().uid();
-    let input = json!({
-        KEPT_SESSION_HOME: home,
-        "resume_context": {"declared_transcript_kind": "opencode-session"}
-    });
-
-    assert!(matches!(
+    fs::remove_dir(anchor).unwrap();
+    let launch = |path: &Path| {
+        let input = json!({
+            KEPT_SESSION_HOME: path,
+            "resume_context": {"declared_transcript_kind": "opencode-session"}
+        });
         plan_in(
             &root,
             root.to_str().unwrap(),
             &["-m", MODEL, "--variant", EFFORT],
             &input,
             None,
-        ),
-        Err(LaunchError::Protected(brokkr_hands::protected::Unprotected::Exposed {
-            at,
-            owner: found_owner,
-            mode: 0o750,
-        })) if at == anchor && found_owner == owner
+        )
+    };
+
+    let alias = home.with_file_name(Path::new(".").join(home.file_name().unwrap()));
+    assert!(matches!(launch(&alias), Err(LaunchError::Target)));
+    assert_eq!(
+        anchor.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    DurableHome::open(&home).unwrap();
+    let expected = expose_kept_anchor(anchor);
+    assert!(matches!(
+        launch(&home),
+        Err(LaunchError::Protected(cause)) if cause == expected
     ));
     assert_eq!(fs::read_dir(anchor).unwrap().count(), 0);
 }
