@@ -1186,7 +1186,7 @@ fn run_single_observation_case(
         argv(&["--model", FLASH]),
     );
     let mut messages = Vec::new();
-    crate::adapters::run_seat_with(
+    crate::adapters::start::run_seat_with(
         AdapterKind::Agy,
         Ok(()),
         &start,

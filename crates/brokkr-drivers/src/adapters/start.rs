@@ -234,7 +234,7 @@ pub(crate) fn serve_io(
     super::serve_with(kind, extra, input, output, super::tests::unconfined)
 }
 
-/// [`super::run_started`] over a start not yet read, as the suites drive it.
+/// [`super::run_seat_with`] over a start not yet read, as the suites drive it.
 #[cfg(test)]
 pub(super) fn run_seat_with(
     kind: AdapterKind,
@@ -249,7 +249,7 @@ pub(super) fn run_seat_with(
     ) -> Result<super::Invocation, String>,
 ) {
     match SeatStart::read(start) {
-        Ok(start) => super::run_started(kind, gate, start, send, invoke),
+        Ok(start) => super::run_seat_with(kind, gate, start, send, invoke),
         Err(unstarted) => unstarted.refused(send),
     }
 }
