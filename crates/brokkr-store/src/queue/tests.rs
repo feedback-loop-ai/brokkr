@@ -1712,3 +1712,4 @@ fn the_waiting_page_lists_queued_and_held_entries_newest_first_within_its_limit(
 }
 
 mod realms;
+pub(crate) use realms::downgrade_to_v8;

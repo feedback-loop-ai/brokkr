@@ -140,7 +140,7 @@ fn linked_claimed(root: &Path) -> (crate::launch::tests::claimed::Claimed, Strin
 /// Queue one launch under the named map `realms` writes at `root`, and
 /// answer its entry.
 fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> EntryId {
-    queue_named_entry(store, root, &realms, None, &[])
+    queue_named_entry(store, root, &realms, None, "bundle", &[])
 }
 
 fn queue_named_entry(
@@ -148,6 +148,7 @@ fn queue_named_entry(
     root: &Path,
     realms: &serde_json::Value,
     repo: Option<&Path>,
+    bundle: &str,
     waits: &[brokkr_store::Wait],
 ) -> EntryId {
     use crate::launch::{BundleSource, LaunchRequest, NewRun, QueuedLaunch, RunMap};
@@ -158,7 +159,7 @@ fn queue_named_entry(
     std::fs::write(&map, realms.to_string()).unwrap();
     let request = LaunchRequest {
         workspace: root.to_path_buf(),
-        bundle: BundleSource::Dir("bundle".into()),
+        bundle: BundleSource::Dir(bundle.into()),
         shelf: None,
         journal: root.join("forge.db"),
         repo: repo.map(Path::to_path_buf),
@@ -1012,37 +1013,49 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
         run: "r".into(),
         spawned: Ok(crate::dispatch::Spawned { pid: 1 }),
     };
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Started(started)
-    ));
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Started(started)
+        ),
+        NextTurn::Advance
+    );
     assert_eq!(passed.started.len(), 1);
 
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Reclaimed(Reclaimed {
-            claim,
-            refused: None,
-            count: 0,
-            reason: "r".into(),
-        })
-    ));
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Held(Held {
-            claim,
-            refusal: StartRefusal::Compile,
-            count: 1,
-            reason: "compile: c".into(),
-        })
-    ));
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::ClaimRefused(ClaimRefused {
-            entry: EntryId(1),
-            reason: crate::admission::Reason::OperatorHold,
-        })
-    ));
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Reclaimed(Reclaimed {
+                claim,
+                refused: None,
+                count: 0,
+                reason: "r".into(),
+            })
+        ),
+        NextTurn::Advance
+    );
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Held(Held {
+                claim,
+                refusal: StartRefusal::Compile,
+                count: 1,
+                reason: "compile: c".into(),
+            })
+        ),
+        NextTurn::Advance
+    );
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::ClaimRefused(ClaimRefused {
+                entry: EntryId(1),
+                reason: crate::admission::Reason::OperatorHold,
+            })
+        ),
+        NextTurn::Retain
+    );
     assert_eq!(passed.reclaimed.len(), 1);
     assert_eq!(passed.held.len(), 1);
     assert_eq!(passed.claims_refused.len(), 1);
@@ -1058,7 +1071,7 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
             },
         }),
     );
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
     assert_eq!(passed.contended.len(), 1);
 
     let stop = record_start(
@@ -1067,11 +1080,11 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
             EntryId(1),
         )),
     );
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
     assert!(passed.admission_refused.is_some());
 
     let stop = record_start(&mut passed, crate::dispatch::start::Outcome::Stopped);
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
 }
 
 #[test]
@@ -1730,22 +1743,35 @@ fn the_dispatcher_uses_the_oldest_realms_turn_when_its_head_waits() {
         .store
         .queue_command(prerequisite, brokkr_store::QueueCommand::Hold, by)
         .unwrap();
-    let beta = fixture.root.join("beta");
-    std::fs::create_dir(&beta).unwrap();
-    let realms = json!({
-        "schema": "forge.realms/v7", "journal": "forge.db",
-        "realms": [
-            {"name": "alpha", "path": ".", "default_branch": "main"},
-            {"name": "beta", "path": "beta", "default_branch": "main"}
-        ]
-    });
+    let (beta, realms) = two_realms(&fixture.root);
     let wait = brokkr_store::Wait {
         entry: prerequisite,
         on: brokkr_store::WaitOn::Completed,
     };
-    let blocked = queue_named_entry(&mut fixture.store, &fixture.root, &realms, None, &[wait]);
-    let ready = queue_named_entry(&mut fixture.store, &fixture.root, &realms, None, &[]);
-    let other = queue_named_entry(&mut fixture.store, &fixture.root, &realms, Some(&beta), &[]);
+    let blocked = queue_named_entry(
+        &mut fixture.store,
+        &fixture.root,
+        &realms,
+        None,
+        "bundle",
+        &[wait],
+    );
+    let ready = queue_named_entry(
+        &mut fixture.store,
+        &fixture.root,
+        &realms,
+        None,
+        "bundle",
+        &[],
+    );
+    let other = queue_named_entry(
+        &mut fixture.store,
+        &fixture.root,
+        &realms,
+        Some(&beta),
+        "bundle",
+        &[],
+    );
 
     let passed = one_pass(&mut fixture.store, &dispatcher, &file).0;
     let started: Vec<_> = passed.started.iter().map(|started| started.entry).collect();
@@ -1760,6 +1786,66 @@ fn the_dispatcher_uses_the_oldest_realms_turn_when_its_head_waits() {
             .reasons,
         [Reason::NotStarted(wait)]
     );
+}
+
+fn two_realms(root: &Path) -> (std::path::PathBuf, serde_json::Value) {
+    let beta = root.join("beta");
+    std::fs::create_dir(&beta).unwrap();
+    let realms = json!({
+        "schema": "forge.realms/v7", "journal": "forge.db",
+        "realms": [
+            {"name": "alpha", "path": ".", "default_branch": "main"},
+            {"name": "beta", "path": "beta", "default_branch": "main"}
+        ]
+    });
+    (beta, realms)
+}
+
+#[test]
+fn the_dispatcher_keeps_the_realms_turn_when_its_claim_recheck_refuses() {
+    use crate::admission::capacity::{
+        tests::{route, write_cooling},
+        Capacity,
+    };
+
+    let (mut fixture, _, dispatcher, _) = setup(0);
+    let file = fixture.declare(&ceilings(1, 1, json!({"cloud": route(1, "cloud")})));
+    let (beta, realms) = two_realms(&fixture.root);
+    fixture.seat("cloudy", "cloudy");
+    fixture.copy_bundle("cloud");
+    fixture.seat("one", "one");
+    let store = &mut fixture.store;
+    let head = queue_named_entry(store, &fixture.root, &realms, None, "bundle-cloud", &[]);
+    let ready = queue_named_entry(store, &fixture.root, &realms, None, "bundle", &[]);
+    let other = queue_named_entry(store, &fixture.root, &realms, Some(&beta), "bundle", &[]);
+    let mut writer = Some(Store::open(store.path()).unwrap());
+    let seams = Seams {
+        stands: || {
+            if let Some(mut writer) = writer.take() {
+                write_cooling(&mut writer, "new-cooling");
+            }
+            Ok(())
+        },
+        claims: || true,
+        spawn: spawned_one,
+    };
+
+    let passed = run_pass(store, &dispatcher, &file, seams).unwrap();
+    let started: Vec<_> = passed.started.iter().map(|started| started.entry).collect();
+    assert_eq!(started, [ready]);
+    assert_eq!(
+        passed
+            .claims_refused
+            .iter()
+            .map(|refused| refused.entry)
+            .collect::<Vec<_>>(),
+        [head, other]
+    );
+    assert!(matches!(
+        &passed.claims_refused[0].reason,
+        Reason::Capacity(Capacity::CoolingDown { provider, route, .. })
+            if provider == "beta" && route == "cloud"
+    ));
 }
 
 /// #1192's merge, through the pass and its claim: B waits on `A:merged`.

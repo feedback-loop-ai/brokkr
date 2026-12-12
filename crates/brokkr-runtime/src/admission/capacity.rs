@@ -27,7 +27,7 @@
 //! entry's demand last (decision 0125, [`super::demand`]). Nothing
 //! latches: each pass measures afresh.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::num::NonZeroU32;
@@ -38,8 +38,7 @@ use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{fold, Status};
 use brokkr_core::realms::Boundary;
 use brokkr_store::{
-    Claim, Claiming, Cooldown, CooldownAggregate, EntryState, Generation, QueueEntry, Store, Turns,
-    Wait,
+    Claim, Claiming, Cooldown, CooldownAggregate, EntryState, Generation, QueueEntry, Store, Wait,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,6 +46,7 @@ use thiserror::Error;
 
 use super::demand::{Judge, Machine};
 use super::host::{self, At, HostConfig, Hosting, Place, Provider, Route, RouteClass};
+use super::turns::TurnQueue;
 use super::{awaiting, came_to, AdmissionError, Judged, Reason};
 use crate::capabilities::manifest::ModelPins;
 use crate::launch::{LaunchError, QueuedLaunch};
@@ -256,29 +256,15 @@ fn sized_queue(
 /// Each realm gets its first turn where it first appears in the listing.
 /// On its turn an entry without room leaves the turn to its own realm.
 fn size_turns(queue: &mut [Judged], measure: &Measure<'_>, demand: &mut Judge) -> Vec<usize> {
-    let mut by_realm = BTreeMap::<_, VecDeque<_>>::new();
-    let mut order = Vec::new();
-    for (index, judged) in queue.iter().enumerate() {
-        let realm = &judged.entry.realm;
-        let entries = by_realm.entry(realm.clone()).or_insert_with(|| {
-            order.push(realm.clone());
-            VecDeque::new()
-        });
-        if unstopped(judged) {
-            entries.push_back(index);
-        }
-    }
-
+    let mut turns = TurnQueue::new(queue.iter().enumerate().map(|(index, judged)| {
+        (
+            judged.entry.realm.clone(),
+            unstopped(judged).then_some(index),
+        )
+    }));
     let mut ranks = vec![usize::MAX; queue.len()];
-    let mut turns = Turns::for_claim(order);
     let mut rank = 0;
-    let mut next = |realm: Option<&str>, _| {
-        let realm = realm.map(str::to_string);
-        Ok::<_, std::convert::Infallible>(by_realm.get_mut(&realm).unwrap().pop_front())
-    };
-    while let Ok(Some(index)) =
-        turns.next(&mut next, |&i| (queue[i].entry.priority, queue[i].entry.id))
-    {
+    while let Some(index) = turns.next(|&i| (queue[i].entry.priority, queue[i].entry.id)) {
         let judged = &mut queue[index];
         size_entry(judged, measure, demand);
         if judged.room.is_some() {

@@ -23,7 +23,7 @@ pub(super) const CLAIM_MARK_INDEX: &str =
 const ADD_REALM_SQL: &str = "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS realm TEXT";
 const ADD_CLAIM_MARK_SQL: &str =
     "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS claim_mark BIGINT";
-const UNFILLED_SQL: &str = "SELECT e.id, e.payload, latest.payload, original.finding
+pub(crate) const UNFILLED_SQL: &str = "SELECT e.id, e.payload, latest.payload, original.finding
     FROM brokkr_queue_entries e
     LEFT JOIN LATERAL (
         SELECT payload FROM brokkr_queue_repins WHERE entry_id = e.id ORDER BY seq DESC LIMIT 1
@@ -36,7 +36,7 @@ const UNFILLED_SQL: &str = "SELECT e.id, e.payload, latest.payload, original.fin
         SELECT finding FROM brokkr_queue_latches WHERE entry_id = e.id
           AND released_at = first_pin.recorded_at
           AND released_by = first_pin.operator AND released_reason = first_pin.reason
-        ORDER BY seq DESC LIMIT 1
+        ORDER BY seq ASC LIMIT 1
     ) original ON TRUE
     WHERE e.realm IS NULL ORDER BY e.id ASC";
 const FILL_SQL: &str = "UPDATE brokkr_queue_entries SET realm = $2 WHERE id = $1::bigint";
@@ -105,7 +105,9 @@ struct RealmChange {
 }
 
 /// Version 4 overwrote the launch on a repin. The latch released by the
-/// first repin records the selection it overwrote. Refuse an unwitnessed
+/// first repin records the selection it overwrote. If the release
+/// attribution repeats, its earliest latch still precedes later pins.
+/// Refuse an unwitnessed
 /// overwrite rather than placing an entry in the replacement realm.
 fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgError> {
     let unknown = || {
