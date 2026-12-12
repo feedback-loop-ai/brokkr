@@ -1,6 +1,7 @@
 use super::claude_fold::Source::Claude;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
+use super::run_seat_unread as run_seat;
 use super::*;
 use crate::adapter_data::DshStreamMode;
 use crate::env_guard::EnvGuard;
@@ -635,7 +636,7 @@ fn cli_and_stderr_helpers_cover_empty_stdin_and_unicode_boundaries() {
 #[test]
 fn run_seat_covers_absent_input_and_unparseable_result_evidence() {
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Exec,
         &[],
         &json!({"effect_id":"effect", "attempt_id":"attempt"}),
@@ -655,7 +656,7 @@ fn run_seat_covers_absent_input_and_unparseable_result_evidence() {
     let result = dir.path().join("result.json");
     std::fs::write(&result, "nope").unwrap();
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Exec,
         &["sh".into(), "-c".into(), "cat >/dev/null".into()],
         &json!({
@@ -680,7 +681,7 @@ fn run_seat_covers_absent_input_and_unparseable_result_evidence() {
 
     std::fs::write(&result, "7").unwrap();
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Exec,
         &["sh".into(), "-c".into(), "cat >/dev/null".into()],
         &json!({
@@ -933,10 +934,10 @@ fn lanetally_capture_constant_is_inserted_after_the_session_meta_extend() {
     env.set("BROKKR_LANETALLY_BIN", &shim);
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let mut bodies = Vec::new();
-    run_seat_unread(AdapterKind::Lanetally, &[], &start, None, &mut |b| {
+    run_seat(AdapterKind::Lanetally, &[], &start, None, &mut |b| {
         bodies.push(b)
     });
-    run_seat_unread(AdapterKind::Claude, &[], &start, None, &mut |b| {
+    run_seat(AdapterKind::Claude, &[], &start, None, &mut |b| {
         bodies.push(b)
     });
     let finished: Vec<&Value> = bodies
@@ -1032,7 +1033,7 @@ fn dialect_exec_turns_command_output_and_state_into_a_typed_result() {
     };
     let run = |extra: &[&str], dialect: Value| {
         let mut bodies = Vec::new();
-        run_seat_unread(
+        run_seat(
             AdapterKind::Exec,
             &extra
                 .iter()
@@ -4662,7 +4663,7 @@ fn an_unsettled_codex_rejoin_is_never_accepted_even_when_it_delivers_a_result() 
         input["result_path"] = json!(result);
         let mut messages = Vec::new();
         with_codex_bin(&mut env, &shim, || {
-            run_seat_unread(
+            run_seat(
                 AdapterKind::Codex,
                 &["--sandbox".to_string(), "read-only".into()],
                 &json!({
@@ -4737,7 +4738,7 @@ fn an_unsettled_claude_rejoin_is_never_accepted_even_when_it_delivers_a_result()
         input["result_path"] = json!(result);
         env.set("BROKKR_CLAUDE_BIN", &shim);
         let mut messages = Vec::new();
-        run_seat_unread(
+        run_seat(
             AdapterKind::Claude,
             &seat_argv,
             &json!({
@@ -7568,7 +7569,7 @@ fn a_dsh_seat_journals_its_declined_offer_and_flushes_its_held_rows_on_a_failed_
 
     let result = dir.path().join("result.json");
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Dsh,
         &[],
         &json!({
@@ -7641,7 +7642,7 @@ fn an_unsupported_dsh_offer_takes_exactly_one_independently_safe_cold_launch() {
     env.set("BROKKR_DSH_BIN", &shim);
     env.set("DSH_HOME", dir.path());
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Dsh,
         &[],
         &json!({
@@ -9337,7 +9338,7 @@ printf '%s' '{message}' > "$capture"
         assert!(prompt.contains("final message"));
         let mut messages = Vec::new();
         with_codex_bin(&mut env, &shim, || {
-            run_seat_unread(
+            run_seat(
                 AdapterKind::Codex,
                 &[
                     "--sandbox".into(),
@@ -9476,7 +9477,7 @@ printf '{"type":"result","is_error":true,"error":"rate_limit","result":"You have
     let result = dir.path().join("result.json");
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Claude,
         &[],
         &json!({
@@ -9537,7 +9538,7 @@ printf '{"type":"error","message":"stream error: still refused"}\n'
     let result = dir.path().join("result.json");
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &shim, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -9648,7 +9649,7 @@ fn an_exec_that_cannot_spawn_accepts_once_and_fails_after_its_launch_row() {
     let dir = tempfile::tempdir().unwrap();
     let result = dir.path().join("result.json");
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Exec,
         &["forge-command-does-not-exist".into()],
         &json!({
@@ -9707,7 +9708,7 @@ printf '{"type":"error","message":"stream error: rate limit"}\n'
     let result = dir.path().join("result.json");
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &shim, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -9757,7 +9758,7 @@ fn a_codex_that_cannot_spawn_reports_no_launch_and_keeps_its_accepted() {
     let missing = dir.path().join("codex-does-not-exist");
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &missing, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -9873,7 +9874,7 @@ fn a_harness_that_errs_and_then_works_keeps_its_session_and_its_result() {
     );
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &shim, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -9943,7 +9944,7 @@ fn the_pre_session_rows_are_held_until_the_first_turn_and_then_flushed_in_order(
     );
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &shim, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -10016,7 +10017,7 @@ fn a_refusal_never_discards_a_session_that_delivered_its_result() {
     );
     let mut messages = Vec::new();
     with_codex_bin(&mut env, &shim, || {
-        run_seat_unread(
+        run_seat(
             AdapterKind::Codex,
             &[],
             &json!({
@@ -18266,7 +18267,7 @@ fn a_bound_claude_seat_runs_and_journals_only_the_secret_name() {
     );
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Claude,
         &[],
         &json!({
@@ -18320,7 +18321,7 @@ fn a_refusal_that_quotes_a_bound_value_is_journaled_masked() {
     let result = dir.path().join("result.json");
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Claude,
         &[],
         &json!({
@@ -18393,7 +18394,7 @@ fn run_bound_claude(
     );
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let mut messages = Vec::new();
-    run_seat_unread(
+    run_seat(
         AdapterKind::Claude,
         &[],
         &json!({
