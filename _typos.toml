@@ -34,6 +34,11 @@ extend-exclude = [
   # that overlay: an encoding cuts letters anywhere ("ND", "OT"), never
   # prose (#1277).
   "docs/evidence/adapters/dsh-hands-1277/*base64url*",
+  # A capture endpoint's recorded request headers and opencode's session
+  # exports: session, trace and message ids, cut anywhere ("ba", "iz"),
+  # never prose (#1652).
+  "docs/evidence/adapters/*/*requests/*.headers.txt",
+  "docs/evidence/adapters/*/*export*.json",
 ]
 
 [default]

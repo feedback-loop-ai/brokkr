@@ -1,0 +1,32 @@
+{
+ "model": "gemini-4-neon",
+ "input": [
+  {
+   "type": "user_input",
+   "content": [
+    {
+     "type": "text",
+     "text": "Reply with exactly READY"
+    }
+   ]
+  }
+ ],
+ "stream": true,
+ "store": false,
+ "system_instruction": {
+  "elided": "same as ultra-cap-neon-default.requests/req-1.json $.system_instruction",
+  "chars": 6740,
+  "sha256": "1db779c4b17b3d0a0b865aad425d90c93d55119beeee13bf7330c61a489291d0"
+ },
+ "tools": {
+  "elided": "same as requests-shared/tools-google.json",
+  "chars": 15273,
+  "sha256": "c8a44135dc19a900f1dcd85c732f384055916f21ed1d71262d3be8b052f5e5e2",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "generation_config": {
+  "max_output_tokens": 65536,
+  "thinking_level": "high",
+  "thinking_summaries": "auto"
+ }
+}

@@ -1,0 +1,74 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as allow-list-two.requests/req-1.json $.messages[0].content",
+    "chars": 6757,
+    "sha256": "66551e4a70d97cd6120fd5b7c5b7310d4daf06dd92cad382646b67490466ff2f"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1\"}"
+     }
+    },
+    {
+     "id": "call_1_1",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"touch p3.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_2",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"rm -f p3.txt.nope\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "app.env\n"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_1",
+   "content": "(no output, exit code 0)"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_2",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

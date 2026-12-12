@@ -1,0 +1,32 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as pin-cap-seat-tools-allowlist.requests/req-1.json $.messages[0].content",
+    "chars": 3703,
+    "sha256": "bc85848d1fba492b1e6f2bd93bb1ad52eb67a6372c7c95d5ef4784fe7da03469"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as pin-cap-seat-tools-allowlist.requests/req-1.json $.tools",
+  "chars": 8936,
+  "sha256": "62af606b8eb492d6bbf51a61756812269c0fc6bf9c34e246bef0b25b40057518",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000,
+ "reasoning_effort": "high",
+ "thinking": {
+  "type": "enabled"
+ }
+}

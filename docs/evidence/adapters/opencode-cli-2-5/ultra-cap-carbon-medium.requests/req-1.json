@@ -1,0 +1,32 @@
+{
+ "model": "gemini-4-carbon",
+ "input": [
+  {
+   "type": "user_input",
+   "content": [
+    {
+     "type": "text",
+     "text": "Reply with exactly READY"
+    }
+   ]
+  }
+ ],
+ "stream": true,
+ "store": false,
+ "system_instruction": {
+  "elided": "same as ultra-cap-carbon-default.requests/req-1.json $.system_instruction",
+  "chars": 6744,
+  "sha256": "a235164d2b8b35819f61de76d8a65039b1abaec0fbfdf428d798acbca9278f93"
+ },
+ "tools": {
+  "elided": "same as requests-shared/tools-google.json",
+  "chars": 15273,
+  "sha256": "c8a44135dc19a900f1dcd85c732f384055916f21ed1d71262d3be8b052f5e5e2",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "generation_config": {
+  "max_output_tokens": 32768,
+  "thinking_level": "medium",
+  "thinking_summaries": "auto"
+ }
+}

@@ -1,0 +1,13 @@
+run pid=3462214 sleep pid=3464786 found after 2s
+    PID    PPID    PGID     SID COMMAND
+3464786 3464779 3464779 3464681 sleep 45
+kill -KILL -3462211
+turn returned after 2.293114549s, exit 137
+sleep child alive at +3s?
+    PID    PPID    PGID     SID COMMAND
+no
+slept.txt: ls: cannot access '/var/tmp/probe-opencode2/work/killed-turn-setsid-group-kill/slept.txt': No such file or directory
+after the group SIGKILL (+~55 s):
+    PID    PPID    PGID     SID     ELAPSED COMMAND
+3464785       1 3464785 3464785       00:59 sh -c sleep 60; echo escaped > escaped.txt
+escaped.txt at +67s: escaped

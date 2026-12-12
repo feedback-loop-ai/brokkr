@@ -1,0 +1,117 @@
+{
+  "info": {
+    "id": "ses_d94c55408ffeXGzr3MeVFT6yve",
+    "projectID": "3f12b36454efcf8e8a3c8c5e359ca2732324b550",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "cost": 7.5e-7,
+    "tokens": {
+      "input": 1,
+      "output": 1,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "interrupted",
+    "time": {
+      "created": 1797095336964,
+      "updated": 1797095344587,
+      "busy": 1797095338280,
+      "idle": 1797095344591
+    },
+    "title": "killed-turn",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/killed-turn"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b3aac11001UjfU5uhroDqXqY",
+      "time": {
+        "created": 1797095338294
+      },
+      "text": "run it",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b3ab140001kTAdo8u47r0VkB",
+      "time": {
+        "created": 1797095338312,
+        "firstToken": 1797095338358,
+        "streamed": 1797095338366,
+        "completed": 1797095344587
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_1_0",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 45 && echo slept > slept.txt"
+            },
+            "error": {
+              "type": "tool.execution",
+              "message": "[no output; output file: /var/tmp/probe-opencode2/homes/kill/.local/share/opencode/shell/3f12b36454efcf8e8a3c8c5e359ca2732324b550/sh_26b3ab183001aYRZfysH3KcqX0.out]\n\nCommand interrupted by the user (shell ID: sh_26b3ab183001aYRZfysH3KcqX0)."
+            },
+            "metadata": {
+              "shellID": "sh_26b3ab183001aYRZfysH3KcqX0",
+              "interrupted": true,
+              "truncated": false,
+              "notice": "[no output; output file: /var/tmp/probe-opencode2/homes/kill/.local/share/opencode/shell/3f12b36454efcf8e8a3c8c5e359ca2732324b550/sh_26b3ab183001aYRZfysH3KcqX0.out]\n\nCommand interrupted by the user (shell ID: sh_26b3ab183001aYRZfysH3KcqX0)."
+            }
+          },
+          "time": {
+            "created": 1797095338359,
+            "ran": 1797095338364,
+            "completed": 1797095344576
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 7.5e-7,
+      "tokens": {
+        "input": 1,
+        "output": 1,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_26b3ac9cf001YfsnvUcmo161iz",
+      "time": {
+        "created": 1797095344591
+      },
+      "type": "idle",
+      "outcome": "interrupted"
+    }
+  ]
+}
