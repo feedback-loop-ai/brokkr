@@ -26,8 +26,8 @@ use crate::body::{
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
 use crate::wire::{
-    cooldowns_of, waits_from, WireCandidate, WireCooldownApply, WireDisposal, WireEffectLifts,
-    WireError, WireHeld, WireQueueEntry, WireRoundAppend,
+    cooldowns_of, waits_from, PortRefusal, Text, WireCandidate, WireCooldownApply, WireDisposal,
+    WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
 
@@ -71,10 +71,16 @@ fn journal(
 }
 
 /// Answer `op` over `ports`.
-pub(crate) fn dispatch(ports: Ports<'_>, leases: &Leases, op: Op, body: &[u8]) -> Reply {
+pub(crate) fn dispatch(
+    ports: Ports<'_>,
+    leases: &Leases,
+    log_id: uuid::Uuid,
+    op: Op,
+    body: &[u8],
+) -> Reply {
     match op {
-        Op::Log(op) => log(ports, op, body),
-        Op::Projection(op) => projection(ports, op, body),
+        Op::Log(op) => log(ports, op, body, log_id),
+        Op::Projection(op) => projection(ports, op, body, log_id),
         Op::Claim(op) => claim(ports.coordination, op, body),
         Op::Entry(op) => entry(ports.coordination, op, body),
         Op::Cooldown(op) => cooldown(ports, op, body),
@@ -137,7 +143,7 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq) -> Result<(), StoreError>
         .map(drop)
 }
 
-fn log(ports: Ports<'_>, op: LogOp, body: &[u8]) -> Reply {
+fn log(ports: Ports<'_>, op: LogOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
     let log = ports.event_log;
     match op {
         LogOp::CreateRun => answer(body, |r: ManifestReq| {
@@ -164,19 +170,21 @@ fn log(ports: Ports<'_>, op: LogOp, body: &[u8]) -> Reply {
         LogOp::RunMetadata => answer(body, |r: RunReq| log.run_metadata(&r.run_id)),
         LogOp::RunClaimLease => answer(body, |r: RunReq| log.run_claim_lease(&r.run_id)),
         LogOp::ListRunIds => answer(body, |_: Empty| log.list_run_ids()),
+        LogOp::Identity => answer(body, |_: Empty| Ok(Text(log_id))),
     }
 }
 
-fn projection(ports: Ports<'_>, op: ProjectionOp, body: &[u8]) -> Reply {
+fn projection(ports: Ports<'_>, op: ProjectionOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
     let projection = ports.projections;
     match op {
         ProjectionOp::ApplyEnvelopes => answer(body, |r: ApplyReq| {
             projection.apply_envelopes(&r.run_id, r.manifest.as_ref(), &r.envelopes)
         }),
         ProjectionOp::ListRuns => answer(body, |_: Empty| projection.list_runs()),
-        ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| match r.runs {
-            Some(runs) => projection.rebuild_from(&ShippedLog::new(runs)),
-            None => projection.rebuild_from(ports.event_log),
+        ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| match r {
+            RebuildReq::Served { id } if id.0 == log_id => projection.rebuild_from(ports.event_log),
+            RebuildReq::Served { .. } => Err(PortRefusal::DifferentLog.into_store()),
+            RebuildReq::Shipped { runs } => projection.rebuild_from(&ShippedLog::new(runs)),
         }),
     }
 }
@@ -188,17 +196,16 @@ fn candidates(
     ask: &AskReq,
 ) -> Result<Vec<WireCandidate>, StoreError> {
     let mut offered = Vec::new();
-    let _deferred = coordination.claim_next(&ask.ask(), &mut |candidate| {
-        offered.push(WireCandidate::from(candidate));
-        Judgement::Defer
-    })?;
+    let _deferred = coordination.claim_next_checked(
+        &ask.ask(),
+        &mut |candidate| {
+            offered.push(WireCandidate::from(candidate));
+            Judgement::Defer
+        },
+        &mut |_| Ok(()),
+    )?;
     Ok(offered)
 }
-
-/// A changed offer aborts the transaction before it writes a claim or latch.
-#[derive(Debug, thiserror::Error)]
-#[error("the queue changed since it was offered")]
-struct OfferMoved;
 
 fn claim_judged(
     coordination: &dyn CoordinationStore,
@@ -221,7 +228,7 @@ fn claim_judged(
         if matched.get() && offered as usize == judged_count {
             Ok(())
         } else {
-            Err(std::io::Error::other(OfferMoved).into())
+            Err(PortRefusal::OfferMoved.into_store())
         }
     };
     claim_reply(coordination.claim_next_checked(&req.ask.ask(), &mut judge, &mut check))
@@ -235,16 +242,10 @@ pub(crate) fn claim_reply(
             outcome: outcome.into(),
             settled: true,
         }),
-        Err(StoreError::Io(err))
-            if err
-                .get_ref()
-                .is_some_and(|source| source.is::<OfferMoved>()) =>
-        {
-            Ok(ClaimReply {
-                outcome: ClaimOutcome::Empty.into(),
-                settled: false,
-            })
-        }
+        Err(err) if PortRefusal::OfferMoved.matches(&err) => Ok(ClaimReply {
+            outcome: ClaimOutcome::Empty.into(),
+            settled: false,
+        }),
         Err(err) => Err(err),
     }
 }

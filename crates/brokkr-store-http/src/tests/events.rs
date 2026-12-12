@@ -4,7 +4,7 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_core::fold::Status;
-use brokkr_store::ports::{ClaimLease, EventLog, ProjectionStore, RunMetadata};
+use brokkr_store::ports::{ClaimLease, EventLog, Journal, ProjectionStore, RunMetadata};
 use brokkr_store::{ManifestRefusal, NewEntry, StoreError};
 use serde_json::json;
 
@@ -249,27 +249,38 @@ fn a_run_created_under_a_claim_lease_records_the_lease() {
 
 #[test]
 fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
-    let rebuilt = parity(|j: &Dyn<'_>| {
-        let first = start(j, "run-r");
-        let second = next(&first, EventType::PhaseEntered, json!({"phase": "a"}));
-        let log = j.event_log();
-        log.append_envelopes(
-            "run-r",
-            (1, &first.event_hash),
-            std::slice::from_ref(&second),
-        )
-        .unwrap();
-        let source = ShippedLog::new(vec![ShippedRun {
-            run_id: "run-r".into(),
-            manifest: log.manifest("run-r").unwrap(),
-            metadata: log.run_metadata("run-r").unwrap(),
-            events: vec![first, second],
-        }]);
-        let events = j.projections().rebuild_from(&source).unwrap();
-        (events, j.projections().list_runs().unwrap())
-    });
-    assert_eq!(rebuilt.0, 2);
-    assert_eq!(rebuilt.1.len(), 1);
+    let rebuild = |j: &Dyn<'_>, source: &dyn EventLog| {
+        let event = start(j, "run-served");
+        j.projections()
+            .apply_envelopes("run-served", Some(&manifest("feat")), &[event])
+            .unwrap();
+        let events = j.projections().rebuild_from(source).unwrap();
+        assert_eq!(events, 1);
+        assert_eq!(
+            j.projections().list_runs().unwrap(),
+            vec![(
+                "run-shipped".into(),
+                "feat".into(),
+                "2026-12-10T00:00:01Z".into()
+            )]
+        );
+        assert_eq!(j.event_log().list_run_ids().unwrap(), ["run-served"]);
+    };
+    let local = Local::new();
+    start(&journal(&local.ports), "run-shipped");
+    assert_eq!(local.ports.remote_address(), None);
+    super::split_parity(|j| rebuild(j, &local.ports));
+
+    let remote = Served::start();
+    let source = remote.client(Scope::Worker);
+    start(&journal(&source), "run-shipped");
+    let target = Served::split();
+    let source = Box::new(source);
+    assert_eq!(
+        EventLog::remote_address(&source),
+        Some(remote.url().as_str())
+    );
+    rebuild(&journal(&target.client(Scope::Admin)), &source);
 }
 
 /// The server's own refusal of `body` at `op` over `ports`.
@@ -277,6 +288,7 @@ fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> Wi
     let reply = dispatch(
         ports,
         &Leases::default(),
+        uuid::Uuid::nil(),
         Op::Log(op),
         body.to_string().as_bytes(),
     );
@@ -393,6 +405,20 @@ fn a_null_projection_manifest_is_refused_without_creating_a_listing() {
     });
 }
 
+#[test]
+fn an_absent_projection_manifest_applies_a_first_event() {
+    super::split_parity(|j| {
+        let event = started("run-absent", &manifest("feat"));
+        let projections = j.projections();
+        projections
+            .apply_envelopes("run-absent", None, &[event])
+            .unwrap();
+        let runs = projections.list_runs().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, "run-absent");
+    });
+}
+
 fn seat_refusal(error: StoreError) -> brokkr_store::SeatRecordError {
     let StoreError::SeatRecord(record) = error else {
         panic!("expected a seat record refusal, got {error:?}");
@@ -433,20 +459,31 @@ fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
 
     let (received, first_request) = mpsc::channel();
     let (projected, peer_done) = mpsc::channel();
-    let served = Served::split_first(Some(Box::new(move |server, mut stream| {
-        let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
-        let read = request.path == Op::Log(LogOp::ListRunIds).path();
-        let answer = || server.answer(&request);
-        let old_snapshot = read.then(answer);
-        received.send(()).unwrap();
-        peer_done.recv().unwrap();
-        let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
-            panic!("expected a whole response");
-        };
-        crate::server::http::write_answer(&mut stream, status, &body).unwrap();
-    })));
+    let served = Served::split_after(Some((
+        1,
+        Box::new(move |server, mut stream| {
+            let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+            let read = request.path == Op::Log(LogOp::ListRunIds).path();
+            let answer = || server.answer(&request);
+            let old_snapshot = read.then(answer);
+            received.send(()).unwrap();
+            peer_done.recv().unwrap();
+            let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
+                panic!("expected a whole response");
+            };
+            crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+        }),
+    )));
     let reindexing = served.client(Scope::Admin);
-    let rebuilding = thread::spawn(move || journal(&reindexing).reindex().unwrap());
+    let alias = served.url().replace("127.0.0.1", "localhost");
+    let source = crate::HttpStore::connect(&alias, super::token(Scope::Read)).unwrap();
+    assert_eq!(EventLog::remote_address(&&source), Some(alias.as_str()));
+    assert_eq!(reindexing.remote_address(), Some(served.url().as_str()));
+    let rebuilding = thread::spawn(move || {
+        Journal::new(&source, &reindexing, &reindexing)
+            .reindex()
+            .unwrap()
+    });
     first_request.recv().unwrap();
     let peer = served.client(Scope::Worker);
     let event = start(&journal(&peer), "run-peer");

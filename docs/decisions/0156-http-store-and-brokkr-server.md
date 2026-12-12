@@ -59,10 +59,18 @@ of operations, with each path and scope, is written once and read by both
 sides. A port type `brokkr-store` gives no serde is mirrored field for
 field with a total conversion each way; an instant travels as whole Unix
 nanoseconds and a wait as its `ENTRY:CONDITION` text, so a value that does
-not convert back is refused at decode. A rebuild that names another log ships its
-verified runs whole. For the served log, the client omits the runs, and the
-backend reads its own log inside the projection write transaction. A change to
-a body, a path or a meaning is a `/v2`, never an edit of `/v1`.
+not convert back is refused at decode. An apply with no manifest omits
+the field. An explicit JSON null is a supplied manifest and is refused as
+`InvalidManifest(NotAnObject)`. This corrects the unpublished draft, which
+encoded absence as null.
+
+A rebuild uses the authenticated read-only `event-log/identity` operation to
+get a remote source's serving-instance identifier. The destination accepts
+that identifier only when it serves the source itself, so URL aliases rebuild
+from the same log inside the projection write transaction. When the source is
+local or the destination reports a different log, the rebuild ships the
+source's verified runs whole. A change to a published body, path or meaning
+is a `/v2`, never an edit of `/v1`.
 
 Answers: `200` with the result; `409` with a typed store refusal (ruling
 3); `400` for a body or request that does not read; `401`, `403`, `404`,
@@ -104,6 +112,10 @@ through JSON and back and compare variant and text.
    judgement was used against the same candidate. A changed offer aborts
    before any claim or latch is written and the client judges again. A
    queue that moves under eight rounds ends as `StoreError::Contended`.
+   A server backed by another HTTP store applies its final check to one
+   upstream offer and leaves retrying a moved offer to the initiating
+   client. The upstream backend still verifies the offer inside its
+   own transaction.
 2. **The route fence.** While a fenced append's closure runs, a fence
    stands for its run on the calling thread, and each append the closure
    makes to that run through the store carries it: the server checks the

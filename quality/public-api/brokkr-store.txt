@@ -221,6 +221,7 @@ pub fn brokkr_store::ports::FsEventLog::manifest(&self, &str) -> core::result::R
 pub fn brokkr_store::ports::FsEventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 pub struct brokkr_store::ports::Journal<E, P, C>
@@ -322,6 +323,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::manifest(&self, &str) -> core::res
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePorts
@@ -470,6 +472,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::manifest(&self, &str) -> core::resu
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'_>
@@ -777,6 +780,7 @@ pub fn brokkr_store::ports::EventLog::manifest(&self, &str) -> core::result::Res
 pub fn brokkr_store::ports::EventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::EventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store::ports::FsEventLog
@@ -791,6 +795,7 @@ pub fn brokkr_store::ports::FsEventLog::manifest(&self, &str) -> core::result::R
 pub fn brokkr_store::ports::FsEventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store::ports::OwnedSqlitePorts
@@ -805,6 +810,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::manifest(&self, &str) -> core::res
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store::ports::SqlitePorts<'_>
@@ -819,6 +825,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::manifest(&self, &str) -> core::resu
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_address(&self) -> core::option::Option<&str>
+pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::EventLog + ?core::marker::Sized> brokkr_store::ports::EventLog for &T
@@ -833,6 +840,7 @@ pub fn &T::manifest(&self, &str) -> core::result::Result<serde_json::value::Valu
 pub fn &T::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn &T::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn &T::remote_address(&self) -> core::option::Option<&str>
+pub fn &T::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn &T::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn &T::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::EventLog + ?core::marker::Sized> brokkr_store::ports::EventLog for alloc::boxed::Box<T>
@@ -847,6 +855,7 @@ pub fn alloc::boxed::Box<T>::manifest(&self, &str) -> core::result::Result<serde
 pub fn alloc::boxed::Box<T>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::remote_address(&self) -> core::option::Option<&str>
+pub fn alloc::boxed::Box<T>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
 pub trait brokkr_store::ports::ProjectionStore
@@ -1208,6 +1217,8 @@ pub brokkr_store::SeatRecordVersion::V8
 pub brokkr_store::SeatRecordVersion::V9
 impl brokkr_store::SeatRecordVersion
 pub fn brokkr_store::SeatRecordVersion::contract(self) -> &'static str
+pub fn brokkr_store::SeatRecordVersion::from_contract(&str) -> core::option::Option<Self>
+impl brokkr_store::SeatRecordVersion
 pub fn brokkr_store::SeatRecordVersion::of_engine(&str) -> brokkr_store::SeatRecordVersion
 pub enum brokkr_store::SeatRows
 pub brokkr_store::SeatRows::Current(alloc::vec::Vec<brokkr_core::seat::row::SeatRow>)
