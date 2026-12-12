@@ -276,20 +276,11 @@ impl HarnessDriver for ClaudeDriver {
     }
 
     fn driver_name(&self) -> String {
-        match self.flavor {
-            ClaudeFlavor::Plain => "claude-code".to_string(),
-            // The Claude Code harness through LaneTally's session-capture
-            // wrapper; the ledger discriminator is the checkpoint's `capture`
-            // field, never this (forgeable) step-name stem.
-            ClaudeFlavor::Lanetally => "claude-lanetally".to_string(),
-        }
+        self.kind().capability_name().to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        match self.flavor {
-            ClaudeFlavor::Plain => "claude",
-            ClaudeFlavor::Lanetally => "lanetally",
-        }
+        self.kind().command_name()
     }
 
     fn supports_resume(&self) -> bool {
@@ -356,7 +347,7 @@ impl HarnessDriver for ClaudeDriver {
     ) -> Result<Invocation, DriverError> {
         let state = open_claude_stream(self.transcript_kind(), plan.rejoining.as_deref())?;
         let held = HeldLaunch {
-            harness: "claude",
+            harness: AdapterKind::Claude.checkpoint_harness(),
             plan,
         };
         run_held(

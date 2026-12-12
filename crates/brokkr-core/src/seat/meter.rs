@@ -22,7 +22,7 @@ pub(crate) fn is_turn_step(step: Option<&str>) -> bool {
 /// Whether `step` is a finishing session checkpoint (`*-session-finished`):
 /// the one home shared by [`Meter::of`], seat rows, and `seat_costs`
 /// (decision 0071 ruling 5).
-pub(crate) fn is_finishing_step(step: Option<&str>) -> bool {
+pub fn is_finishing_step(step: Option<&str>) -> bool {
     step.is_some_and(|step| step.ends_with("-session-finished"))
 }
 

@@ -29,11 +29,13 @@ impl HarnessDriver for QoderDriver {
     }
 
     fn driver_name(&self) -> String {
-        "qoder-cli".to_string()
+        crate::adapter_data::AdapterKind::Qoder
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "qoder"
+        crate::adapter_data::AdapterKind::Qoder.command_name()
     }
 
     fn plan_launch(

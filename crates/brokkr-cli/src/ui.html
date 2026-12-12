@@ -241,6 +241,11 @@ function applyRunsPane() {
 const FAVICON_IDLE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 150 150'%3E%3Crect width='150' height='150' rx='30' fill='%2345e08c'/%3E%3Cpath d='M26 96h40l-13 26h44l-13-26h26V66H38l-10-24h94v24' fill='%2312101a'/%3E%3C/svg%3E";
 const FAVICON_FORGING = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 150 150'%3E%3Crect width='150' height='150' rx='30' fill='%237c5cff'/%3E%3Cpath d='M26 96h40l-13 26h44l-13-26h26V66H38l-10-24h94v24' fill='%2312101a'/%3E%3C/svg%3E";
 
+/* view-palette:start */
+// The server turns the model's typed vocabulary into the console palette.
+const PALETTE = /* view-palette */{};
+/* view-palette:end */
+
 /* run-list:start */
 // A run's word and why: brokkr-view serves the word as `status_word`
 // (decision 0102 ruling 5), so the page paints it and decides none
@@ -258,10 +263,7 @@ function setForging(forging) {
   document.getElementById('favicon').href = forging ? FAVICON_FORGING : FAVICON_IDLE;
 }
 
-// The two fixed class allowlists. A model carries a closed-set key; the
-// page looks it up here before anything touches className.
-const BADGE_CLASS = { '': '', running: 'running', completed: 'completed',
-                      stopped: 'stopped', awaiting_operator: 'awaiting_operator',
+const BADGE_CLASS = { ...PALETTE.badges,
                       green: 'tone-green', yellow: 'tone-yellow', cyan: 'tone-cyan',
                       red: 'tone-red', dim: 'tone-dim', bold: 'tone-bold' };
 
@@ -272,7 +274,7 @@ const BADGE_CLASS = { '': '', running: 'running', completed: 'completed',
 // serves the page; a run with no ending wears what it wants, and a live run
 // is bold. The keys are the model's closed words; anything else is dim.
 const ENDING_TONE = /* ending-tone */{};
-const LIVE_WORDS = ['running', 'waiting'];
+const LIVE_WORDS = [PALETTE.running, PALETTE.waiting];
 const WANTS_TONE = { ruling: 'yellow', action: 'cyan' };
 function toneOf(model) {
   const lookup = (table, key) => (Object.hasOwn(table, key) ? table[key] : 'dim');
@@ -289,9 +291,6 @@ function groupOf(model) {
   return toneOf(model) === 'bold' ? GROUPS[1] : GROUPS[2];
 }
 /* run-tone:end */
-const KNOWN_STATUS = ['completed', 'stopped', 'awaiting_operator', ...LIVE_WORDS];
-const NODE_CLASS = { 'on-phosphor': 'on-phosphor', 'in-active': 'in-active',
-                     'on-halt': 'on-halt', 'on-park': 'on-park' };
 
 // The server supplies the terminal renderer's ranges for format marks.
 const DISPLAY_FORMAT_MARKS = /(?!format-marks)(?!)/gu;
@@ -322,7 +321,7 @@ function badge(text, classKey) {
 }
 
 function nodeCls(classKey) {
-  return Object.hasOwn(NODE_CLASS, classKey) ? NODE_CLASS[classKey] : 'in-active';
+  return Object.hasOwn(PALETTE.nodes, classKey) ? PALETTE.nodes[classKey] : PALETTE.nodes[PALETTE.active];
 }
 
 // A wide table scrolls inside its own container instead of clipping
@@ -465,6 +464,10 @@ function row(cells) {
 }
 
 /* run-graph:start */
+function phaseCls(status) {
+  return Object.hasOwn(PALETTE.phases, status) ? PALETTE.phases[status] : PALETTE.default_phase;
+}
+
 // Every road back the rail can draw, as [landing, departure] pairs of
 // phase INDICES. The pairs themselves are `phase.returns` — derived
 // once in brokkr-view from the ruling that sent the run BACK, already
@@ -504,8 +507,7 @@ function renderLoops(detail, view, id) {
     selectedPhase = null;
   }
   const summary = view.summary ?? {};
-  const word = runWord(summary);
-  const status = KNOWN_STATUS.includes(word) ? word : null;
+  const status = runWord(summary);
   const pulsing = LIVE_WORDS.includes(status);
   const drillable = new Set(view.participants.map((part) => part.key));
   // The rail carries structure, not the leaf's facts: a node reads as
@@ -637,10 +639,7 @@ function renderLoops(detail, view, id) {
     svg.appendChild(hitG);
 
     if (seg.plain) {
-      const cls = !isCurrent ? 'on-visited'
-        : status === 'stopped' ? 'on-halt'
-        : status === 'awaiting_operator' ? 'on-park'
-        : 'on-phosphor';
+      const cls = isCurrent ? phaseCls(status) : PALETTE.visited_phase;
       if (isCurrent && pulsing) {
         const halo = svgEl('circle', 'halo halo-on');
         halo.setAttribute('cx', seg.cx);
@@ -658,7 +657,7 @@ function renderLoops(detail, view, id) {
         if (j > 0) edge(seg.cols[j - 1].exit, c.entry);
         const drawNode = (n, x, y) => {
           const g = svgEl('g', 'hit');
-          const live = n.state === 'active' && pulsing;
+          const live = n.state === PALETTE.active && pulsing;
           if (live) {
             const halo = svgEl('circle', 'halo halo-on');
             halo.setAttribute('cx', x);
@@ -667,7 +666,7 @@ function renderLoops(detail, view, id) {
             g.appendChild(halo);
           }
           const cn = svgEl('circle',
-            nodeCls(n.state_class) + (live ? ' loop-pulse' : ''));
+            nodeCls(n.state) + (live ? ' loop-pulse' : ''));
           cn.setAttribute('cx', x);
           cn.setAttribute('cy', y);
           cn.setAttribute('r', 5);
@@ -733,10 +732,7 @@ function renderLoops(detail, view, id) {
 
     // Phase name on its own shared baseline; current phase takes the
     // run-status color, selected takes violet.
-    const stateCls = !isCurrent ? ''
-      : status === 'stopped' ? ' on-halt'
-      : status === 'awaiting_operator' ? ' on-park'
-      : ' on-phosphor';
+    const stateCls = isCurrent ? ' ' + phaseCls(status) : '';
     const nameG = svgEl('g', 'hit');
     nameG.appendChild(svgEl('title', null, phaseTip(seg)));
     const label = svgEl('text', 'phase' + stateCls +
@@ -1221,7 +1217,7 @@ function renderTranscriptView(view) {
           transcriptBox.appendChild(el('p', 'cause', block.text));
         } else {
           transcriptBox.appendChild(el('div',
-            'tr-msg ' + (turn.role === 'assistant' ? 'tr-a' : 'tr-u'), block.text));
+            'tr-msg ' + (turn.role === PALETTE.assistant ? 'tr-a' : 'tr-u'), block.text));
         }
       }
     }

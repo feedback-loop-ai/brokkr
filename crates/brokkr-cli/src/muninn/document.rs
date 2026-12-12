@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::queue::Offer;
 use super::{Cited, CitedCrossing};
 use crate::realms::{ConsumedView, Published};
-use brokkr_view::Ledger;
+use brokkr_view::{Ledger, SeatStatus};
 
 /// The dossier the seat reads.
 #[derive(Serialize)]
@@ -113,7 +113,7 @@ pub(crate) struct SeatRow {
     pub cost_usd: Option<f64>,
     pub phase: Option<String>,
     pub seat: String,
-    pub status: String,
+    pub status: SeatStatus,
 }
 
 /// One realm's crossings: both lists always written, empty included.

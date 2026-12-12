@@ -9,6 +9,7 @@ use crate::tests::run_state::{run_state, standing};
 use brokkr_core::fold::{RunState, Status};
 use brokkr_core::{EventEnvelope, EventType};
 use brokkr_store::Store;
+use brokkr_view::{transcript::Role, NodeState};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
@@ -235,7 +236,7 @@ pub(super) fn read_of(turns: Vec<Turn>, truncated: bool) -> TranscriptRead {
 pub(super) fn turns_of(count: usize) -> Vec<Turn> {
     (0..count)
         .map(|index| Turn {
-            role: format!("turn {index}"),
+            role: Role::Assistant,
             ts: T1.to_string(),
             blocks: vec![brokkr_view::transcript::Block {
                 kind: BlockKind::Text,
@@ -951,7 +952,7 @@ fn the_participant_level_shows_the_stream_the_resume_line_and_the_transcript() {
     // the shared full-session line rendered verbatim.
     views.transcript = Some(read_of(
         vec![Turn {
-            role: "assistant".to_string(),
+            role: Role::Assistant,
             ts: T1.to_string(),
             blocks: vec![brokkr_view::transcript::Block {
                 kind: BlockKind::Text,
@@ -1427,7 +1428,7 @@ fn the_shell_watches_a_transcript_only_while_its_seat_is_working() {
     // The same seat, still working: now there is prose still landing.
     let mut live = views_with("intake");
     for part in &mut live.run.as_mut().unwrap().participants {
-        part.status = "working".to_string();
+        part.status = brokkr_view::SeatStatus::Working;
         part.working = true;
     }
     assert!(subject_of(&tui, &live).unwrap().working);
@@ -1584,7 +1585,7 @@ fn a_filtered_fleet_a_stopped_run_a_bare_fork_and_a_whole_transcript_all_draw() 
     let mut views = views;
     views.transcript = Some(read_of(
         vec![Turn {
-            role: "user".to_string(),
+            role: Role::User,
             ts: T0.to_string(),
             blocks: vec![brokkr_view::transcript::Block {
                 kind: BlockKind::Tool,
@@ -1610,12 +1611,11 @@ fn a_filtered_fleet_a_stopped_run_a_bare_fork_and_a_whole_transcript_all_draw() 
 // rendered buffer, and the drawn frames are asserted through
 // `TestBackend`.
 
-fn gnode(label: &str, state: &str, class: &str) -> Node {
+fn gnode(label: &str, state: NodeState) -> Node {
     Node {
         label: label.to_string(),
         key: format!("key:{label}"),
-        state: state.to_string(),
-        state_class: class.to_string(),
+        state,
         served: brokkr_view::ModelAtBoundary {
             model: brokkr_view::Cell {
                 text: "—".to_string(),
@@ -1632,7 +1632,7 @@ fn gnode(label: &str, state: &str, class: &str) -> Node {
 }
 
 fn gnode_with_model(label: &str, model: &str) -> Node {
-    let mut node = gnode(label, "finished", "on-phosphor");
+    let mut node = gnode(label, NodeState::Finished);
     node.served.model = brokkr_view::Cell {
         text: model.to_string(),
         absent: false,
@@ -1674,9 +1674,9 @@ fn triage_name_carries_its_ruled_strategy() {
     assert_eq!(name_text(&phase, None), "triage · engine");
 }
 
-fn members(count: usize, class: &str) -> Vec<Node> {
+fn members(count: usize, state: NodeState) -> Vec<Node> {
     (0..count)
-        .map(|index| gnode(&format!("m{index}"), "finished", class))
+        .map(|index| gnode(&format!("m{index}"), state))
         .collect()
 }
 
@@ -1694,14 +1694,11 @@ fn rail_phases() -> Vec<Phase> {
                 gcolumn(
                     Some("positions"),
                     vec![
-                        gnode("simplicity", "finished", "on-phosphor"),
-                        gnode("robustness", "active", "in-active"),
+                        gnode("simplicity", NodeState::Finished),
+                        gnode("robustness", NodeState::Active),
                     ],
                 ),
-                gcolumn(
-                    Some("review"),
-                    vec![gnode("only", "finished", "on-phosphor")],
-                ),
+                gcolumn(Some("review"), vec![gnode("only", NodeState::Finished)]),
             ],
         ),
         gphase("verify", 1, true, Vec::new()),
@@ -1783,23 +1780,31 @@ fn the_node_vocabulary_is_a_closed_set_with_one_named_fallback() {
 
     // A phase's own node: the console's `phase.current × summary.status`
     // branch, transliterated.
-    assert_eq!(class_for_phase(false, "running"), Class::Visited);
-    assert_eq!(class_for_phase(true, "running"), Class::Current);
-    assert_eq!(class_for_phase(true, "completed"), Class::Current);
-    assert_eq!(class_for_phase(true, "awaiting_operator"), Class::Park);
-    assert_eq!(class_for_phase(true, "stopped"), Class::Failed);
+    assert_eq!(
+        class_for_phase(false, Some(Status::Running)),
+        Class::Visited
+    );
+    assert_eq!(class_for_phase(true, Some(Status::Running)), Class::Current);
+    assert_eq!(
+        class_for_phase(true, Some(Status::Completed)),
+        Class::Current
+    );
+    assert_eq!(
+        class_for_phase(true, Some(Status::AwaitingOperator)),
+        Class::Park
+    );
+    assert_eq!(class_for_phase(true, Some(Status::Stopped)), Class::Failed);
     // AC-look-2: a status outside the known set renders QUIET, never
     // live — a named divergence from `ui.html`, which falls to green.
-    assert_eq!(class_for_phase(true, "reticulating"), Class::Unknown);
-    assert_eq!(class_for_phase(true, ""), Class::Unknown);
+    assert_eq!(class_for_phase(true, None), Class::Unknown);
 
     // A node inside a phase: the console's `NODE_CLASS` allowlist.
-    assert_eq!(class_for_node("on-phosphor"), Class::Finished);
-    assert_eq!(class_for_node("in-active"), Class::Active);
-    assert_eq!(class_for_node("on-park"), Class::Park);
-    assert_eq!(class_for_node("on-halt"), Class::Failed);
+    assert_eq!(class_for_node(NodeState::Finished), Class::Finished);
+    assert_eq!(class_for_node(NodeState::Active), Class::Active);
+    assert_eq!(class_for_node(NodeState::Indeterminate), Class::Park);
+    assert_eq!(class_for_node(NodeState::Failed), Class::Failed);
     assert_eq!(
-        class_for_node("a class name from a journal"),
+        class_for_node(NodeState::Unknown),
         Class::Unknown,
         "no journal string reaches this table"
     );
@@ -1812,27 +1817,30 @@ fn the_node_vocabulary_is_a_closed_set_with_one_named_fallback() {
     // The worst member speaks for a column drawn as one node.
     assert_eq!(
         worst(&[
-            gnode("a", "finished", "on-phosphor"),
-            gnode("b", "failed", "on-halt")
+            gnode("a", NodeState::Finished),
+            gnode("b", NodeState::Failed)
         ]),
         1
     );
     assert_eq!(
-        worst(&[gnode("a", "x", "on-park"), gnode("b", "failed", "on-halt")]),
+        worst(&[
+            gnode("a", NodeState::Indeterminate),
+            gnode("b", NodeState::Failed)
+        ]),
         1
     );
     assert_eq!(
         worst(&[
-            gnode("a", "active", "in-active"),
-            gnode("b", "x", "on-phosphor")
+            gnode("a", NodeState::Active),
+            gnode("b", NodeState::Finished)
         ]),
         0,
         "a working member outranks a finished one"
     );
     assert_eq!(
         worst(&[
-            gnode("a", "active", "in-active"),
-            gnode("b", "x", "who knows")
+            gnode("a", NodeState::Active),
+            gnode("b", NodeState::Unknown)
         ]),
         1,
         "and an unrecognised one outranks a working one"
@@ -1840,11 +1848,11 @@ fn the_node_vocabulary_is_a_closed_set_with_one_named_fallback() {
     assert_eq!(worst(&[]), 0, "a column the derivation left empty");
 
     assert_eq!(
-        column_label(&gcolumn(Some("positions"), members(1, "on-phosphor"))),
+        column_label(&gcolumn(Some("positions"), members(1, NodeState::Finished))),
         "positions"
     );
     assert_eq!(
-        column_label(&gcolumn(None, members(1, "on-phosphor"))),
+        column_label(&gcolumn(None, members(1, NodeState::Finished))),
         "m0"
     );
     assert_eq!(column_label(&gcolumn(None, Vec::new())), "");
@@ -2087,7 +2095,7 @@ fn a_fork_wider_than_its_lane_budget_counts_what_it_could_not_draw() {
         "panel",
         1,
         true,
-        vec![gcolumn(None, members(6, "on-phosphor"))],
+        vec![gcolumn(None, members(6, NodeState::Finished))],
     )];
     // Height 7: one row is the box row, one the names, one the rail,
     // leaving two lane rows a side — four of the six members.
@@ -2115,7 +2123,7 @@ fn a_fork_wider_than_its_lane_budget_counts_what_it_could_not_draw() {
         "panel",
         1,
         true,
-        vec![gcolumn(Some("three"), members(3, "on-phosphor"))],
+        vec![gcolumn(Some("three"), members(3, NodeState::Finished))],
     )];
     let plan = plan_of(&phases, None, "running", 80, 8);
     let join = &plan.segments[0].joins[0];
@@ -2184,7 +2192,7 @@ fn the_rail_window_is_derived_from_the_cursor_and_marks_what_it_elides() {
             .map(|index| {
                 gcolumn(
                     None,
-                    vec![gnode(&format!("step{index}"), "x", "on-phosphor")],
+                    vec![gnode(&format!("step{index}"), NodeState::Finished)],
                 )
             })
             .collect(),
@@ -2985,7 +2993,10 @@ fn the_transcript_cursor_moves_over_turns_and_survives_an_appending_refresh() {
     grown.transcript = Some(read_of(turns_of(5), false));
     let (index, turn) = selected_turn(&tui, &grown).expect("the cursor survives");
     assert_eq!(index, 1);
-    assert_eq!(turn.role, "turn 1", "the SAME turn, not a shifted one");
+    assert_eq!(
+        turn.blocks[0].text, "prose of turn 1",
+        "the SAME turn, not a shifted one"
+    );
 
     // A transcript that shrank below the key selects nothing, and the
     // cursor restarts from the top when it moves — like every list.
@@ -3001,7 +3012,7 @@ fn enter_on_a_transcript_turn_opens_the_whole_turn_in_the_reader() {
     let mut views = views();
     views.transcript = Some(read_of(
         vec![Turn {
-            role: "assistant".to_string(),
+            role: Role::Assistant,
             ts: T1.to_string(),
             blocks: vec![
                 brokkr_view::transcript::Block {
@@ -3054,7 +3065,7 @@ fn enter_with_no_turn_selected_opens_the_whole_transcript() {
     let pair = || {
         vec![
             Turn {
-                role: "user".to_string(),
+                role: Role::User,
                 ts: T0.to_string(),
                 blocks: vec![brokkr_view::transcript::Block {
                     kind: BlockKind::Text,
@@ -3062,7 +3073,7 @@ fn enter_with_no_turn_selected_opens_the_whole_transcript() {
                 }],
             },
             Turn {
-                role: "assistant".to_string(),
+                role: Role::Assistant,
                 ts: T1.to_string(),
                 blocks: vec![
                     brokkr_view::transcript::Block {
@@ -3253,8 +3264,8 @@ fn a_hostile_transcript_turn_renders_inert_in_the_reader() {
     let mut views = views();
     views.transcript = Some(read_of(
         vec![Turn {
-            role: "assis\u{202E}tant\x07".to_string(),
-            ts: "\x1b]0;pwn\x07 late".to_string(),
+            role: Role::Assistant,
+            ts: "\x1b]0;pwn\x07 la\u{202E}te".to_string(),
             blocks: vec![brokkr_view::transcript::Block {
                 kind: BlockKind::Text,
                 text: "prose\x1b[2Jwith\rescapes".to_string(),
@@ -3276,7 +3287,7 @@ fn a_hostile_transcript_turn_renders_inert_in_the_reader() {
         "{frame}"
     );
     assert!(
-        frame.contains("assis<U+202E>tant") && frame.contains("pwn"),
+        frame.contains("la<U+202E>te") && frame.contains("pwn"),
         "{frame}"
     );
 }
@@ -3752,14 +3763,11 @@ fn box_phases() -> Vec<Phase> {
                 gcolumn(
                     Some("positions"),
                     vec![
-                        gnode("simplicity", "finished", "on-phosphor"),
-                        gnode("robustness", "active", "in-active"),
+                        gnode("simplicity", NodeState::Finished),
+                        gnode("robustness", NodeState::Active),
                     ],
                 ),
-                gcolumn(
-                    Some("review"),
-                    vec![gnode("only", "finished", "on-phosphor")],
-                ),
+                gcolumn(Some("review"), vec![gnode("only", NodeState::Finished)]),
             ],
         ),
         gphase("verify", 1, true, Vec::new()),
@@ -3783,12 +3791,9 @@ fn seq_phases() -> Vec<Phase> {
             1,
             false,
             vec![
-                gcolumn(
-                    Some("compile"),
-                    vec![gnode("rustc", "finished", "on-phosphor")],
-                ),
-                gcolumn(Some("link"), vec![gnode("ld", "finished", "on-phosphor")]),
-                gcolumn(Some("strip"), vec![gnode("sym", "active", "in-active")]),
+                gcolumn(Some("compile"), vec![gnode("rustc", NodeState::Finished)]),
+                gcolumn(Some("link"), vec![gnode("ld", NodeState::Finished)]),
+                gcolumn(Some("strip"), vec![gnode("sym", NodeState::Active)]),
             ],
         ),
         gphase("verify", 1, true, Vec::new()),
@@ -5076,9 +5081,9 @@ fn read_kind(
     )
 }
 
-fn text_turn(role: &str, text: &str) -> Turn {
+fn text_turn(role: Role, text: &str) -> Turn {
     Turn {
-        role: role.to_string(),
+        role,
         ts: T1.to_string(),
         blocks: vec![brokkr_view::transcript::Block {
             kind: BlockKind::Text,
@@ -5230,7 +5235,7 @@ fn codex_and_dsh_turns_are_browsed_and_opened_with_the_existing_keys() {
 #[test]
 fn a_turn_taller_than_the_pane_opens_whole_and_scrolls() {
     let long = "x".repeat(4_000);
-    let mut tall = text_turn("assistant", &long);
+    let mut tall = text_turn(Role::Assistant, &long);
     tall.blocks.push(brokkr_view::transcript::Block {
         kind: BlockKind::Tool,
         text: "Write · specs/interactive-tui/spec.md".to_string(),
@@ -5265,9 +5270,9 @@ fn the_highlighted_turn_number_agrees_with_the_cli_turn_sequence() {
     apply(&mut tui, &views, Key::Char('j'));
     let (index, turn) = selected_turn(&tui, &views).expect("a turn is selected");
     assert_eq!(index + 1, 3);
-    assert_eq!(turn.role, "turn 2");
+    assert_eq!(turn.blocks[0].text, "prose of turn 2");
     let frame = frame_of(&tui, &views, 120, 30);
-    assert!(frame.contains("#3 turn 2"), "{frame}");
+    assert!(frame.contains("#3 assistant"), "{frame}");
     apply(&mut tui, &views, Key::Enter);
     let one = tui.reading.clone().expect("the selected turn opens");
     assert!(one.starts_with("#3 "), "{one}");
@@ -6261,7 +6266,10 @@ fn replacement_shrink_and_disappearance_invalidate_the_turn_cursor() {
     let two = read_of(turns_of(2), false);
     let appended = read_of(turns_of(4), false);
     let reordered = read_of(
-        vec![text_turn("assistant", "other"), text_turn("user", "a")],
+        vec![
+            text_turn(Role::Assistant, "other"),
+            text_turn(Role::User, "a"),
+        ],
         false,
     );
     let mut refused = read_of(Vec::new(), false);

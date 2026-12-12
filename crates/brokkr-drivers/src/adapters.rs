@@ -1709,7 +1709,10 @@ fn fold_dsh_event(
             }
             let mut checkpoint = Map::new();
             checkpoint.insert("turn".into(), Value::from(*turns));
-            checkpoint.insert("harness".into(), Value::String("deepseek".into()));
+            checkpoint.insert(
+                "harness".into(),
+                Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+            );
             checkpoint.insert(
                 "model".into(),
                 Value::String(model.unwrap_or_else(|| MODEL_NOT_REPORTED.to_string())),
@@ -1747,7 +1750,7 @@ fn fold_dsh_event(
                 observation,
                 json!({
                     "turn": *turns,
-                    "harness":"deepseek",
+                    "harness":AdapterKind::Dsh.checkpoint_harness(),
                     "model": model,
                     "effort": effort.shown(session_meta),
                 }),
@@ -3239,7 +3242,10 @@ fn finish_dsh(
     answer: Option<Value>,
     bindings: &[secret::BoundSecret],
 ) -> Result<DshRun, String> {
-    session_meta.insert("harness".into(), Value::String("deepseek".into()));
+    session_meta.insert(
+        "harness".into(),
+        Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+    );
     session_meta.insert("profile".into(), Value::String("headless".into()));
     // Decision 0053: dsh's headless profile puts no refusal on stdout,
     // but its session record's `turn/end` carries the error's machine
@@ -4033,7 +4039,7 @@ fn run_seat_with(
     let mut checkpoint = Map::new();
     checkpoint.insert(
         "step".into(),
-        Value::String(format!("{}-session-finished", driver_name(kind))),
+        Value::String(Step::SessionFinished(kind).as_str().into()),
     );
     checkpoint.insert("exit_code".into(), Value::from(exit_code));
     let result_record = session_meta.clone();

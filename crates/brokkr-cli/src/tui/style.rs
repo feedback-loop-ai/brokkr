@@ -57,7 +57,15 @@ pub(super) fn selected_style(selected: bool) -> Style {
 /// One classification, three renderings of it: `render::tone` is the
 /// table, ANSI is `brokkr runs`' rendering of it, and this is the TUI's.
 pub(super) fn tone_style(status: &str) -> Style {
-    match render::tone(status) {
+    style_of_tone(render::tone(status))
+}
+
+pub(super) fn seat_style(class: brokkr_view::StatusClass) -> Style {
+    style_of_tone(render::seat_tone(class))
+}
+
+fn style_of_tone(tone: Tone) -> Style {
+    match tone {
         Tone::Good => Style::new().fg(Color::Green),
         Tone::Bad => Style::new().fg(Color::Red),
         Tone::Live => Style::new().add_modifier(Modifier::BOLD),

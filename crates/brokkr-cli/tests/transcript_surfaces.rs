@@ -409,7 +409,7 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
         assert!(keys.contains(&index.to_string()));
     }
     for (index, turn) in read.turns.iter().enumerate() {
-        let header = format!("#{} {}  {}", index + 1, turn.role, turn.ts);
+        let header = format!("#{} {}  {}", index + 1, turn.role.into_wire(), turn.ts);
         assert!(whole_door.contains(&header), "{whole_door}");
         for block in &turn.blocks {
             assert!(whole_door.contains(&block.text), "{whole_door}");
@@ -423,7 +423,7 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
     }
     if let Some(index) = selected.filter(|index| *index < read.turns.len()) {
         let turn = &read.turns[index];
-        let header = format!("#{} {}  {}", index + 1, turn.role, turn.ts);
+        let header = format!("#{} {}  {}", index + 1, turn.role.into_wire(), turn.ts);
         assert!(selected_door.contains(&header), "{selected_door}");
         for block in &turn.blocks {
             assert!(selected_door.contains(&block.text), "{selected_door}");
@@ -468,7 +468,12 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
     );
     let rendered = String::from_utf8_lossy(&whole_text.stdout);
     for (index, turn) in read.turns.iter().enumerate() {
-        let header = format!("turn {} · {} · {}", index + 1, turn.role, turn.ts);
+        let header = format!(
+            "turn {} · {} · {}",
+            index + 1,
+            turn.role.into_wire(),
+            turn.ts
+        );
         assert!(rendered.contains(header.trim_end()), "{rendered}");
         for block in &turn.blocks {
             assert!(rendered.contains(&block.text), "{rendered}");
@@ -503,7 +508,12 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
         assert!(selected_text.status.success());
         let rendered = String::from_utf8_lossy(&selected_text.stdout);
         let turn = &read.turns[index];
-        let header = format!("turn {} · {} · {}", index + 1, turn.role, turn.ts);
+        let header = format!(
+            "turn {} · {} · {}",
+            index + 1,
+            turn.role.into_wire(),
+            turn.ts
+        );
         assert!(rendered.contains(header.trim_end()), "{rendered}");
         for block in &turn.blocks {
             assert!(rendered.contains(&block.text), "{rendered}");
@@ -904,7 +914,11 @@ fn a_version_four_session_reaches_every_surface_plain_and_compressed() {
         let read = shared_read(&world);
         assert_eq!(read.path.as_deref(), Some(world.path.as_str()), "{name}");
         assert_eq!(read.turns.len(), 5, "{name}: {read:?}");
-        assert_eq!(read.turns[3].role, "tool", "{name}");
+        assert_eq!(
+            read.turns[3].role,
+            brokkr_view::transcript::Role::Tool,
+            "{name}"
+        );
         assert_eq!(
             read.turns[3].blocks[0].text, "synthetic alpha [call-1]",
             "{name}"
