@@ -1,5 +1,5 @@
 //! End-to-end integration tests for opt-in gate delta return reads
-//! (decision 0109; proposed decision 0154; #1088 Slice 1).
+//! (decision 0109; decision 0154; #1088 Slice 1).
 
 use std::path::{Path, PathBuf};
 

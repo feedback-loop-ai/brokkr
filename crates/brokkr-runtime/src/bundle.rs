@@ -174,10 +174,10 @@ pub enum CompileError {
     /// A recipe outline or ordered chain refusal (decision 0136, Slice 2).
     #[error("bundle: {0}")]
     Chain(Box<chain::ChainError>),
-    /// An opt-in `approvals` gate declaration refusal (proposed decision 0147).
+    /// An opt-in `approvals` gate declaration refusal (decision 0147).
     #[error("bundle: {0}")]
     Approval(#[from] approval::ApprovalCompileError),
-    /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; proposed decision 0154).
+    /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; decision 0154).
     #[error("bundle: {0}")]
     GateRead(#[from] GateReadCompileError),
 }

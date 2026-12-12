@@ -1,6 +1,6 @@
 //! CLI flags for `brokkr runs operator approve` and `brokkr runs operator reject`
 //! (also reachable via the moved alias `brokkr operator approve|reject`;
-//! proposed decision 0147, #1608).
+//! decision 0147, #1608).
 
 #[derive(clap::Args, Default)]
 #[group(skip)]

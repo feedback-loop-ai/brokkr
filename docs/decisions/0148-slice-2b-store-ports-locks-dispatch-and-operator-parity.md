@@ -1,6 +1,6 @@
 # 0148 — Slice 2B store ports: real locks, fenced cooldowns, reconciled dispatch, and operator `--store` parity
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-06
 
 Built: built

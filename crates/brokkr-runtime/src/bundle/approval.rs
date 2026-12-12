@@ -1,5 +1,5 @@
 //! Compile-time parsing, validation, and manifest pinning for opt-in
-//! digest-bound operator approval gates (proposed decision 0147, #1608).
+//! digest-bound operator approval gates (decision 0147, #1608).
 //!
 //! When `approvals` is absent from `bundle.json`, nothing is pinned in the
 //! manifest so non-adopting bundles keep their digest byte for byte.

@@ -1,5 +1,5 @@
 //! CLI handlers for `brokkr runs operator approve` and `brokkr runs operator reject`
-//! (proposed decision 0147, #1608).
+//! (decision 0147, #1608).
 
 use std::path::Path;
 use std::process::ExitCode;

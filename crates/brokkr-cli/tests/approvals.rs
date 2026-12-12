@@ -1,5 +1,5 @@
 //! End-to-end runtime + CLI tests for digest-bound, single-use operator
-//! approvals (proposed decision 0147, #1608):
+//! approvals (decision 0147, #1608):
 //! approve commit A -> mutate to commit B -> approval A automatically rejected
 //! -> approve commit B -> consume succeeds once -> second consume fails closed.
 

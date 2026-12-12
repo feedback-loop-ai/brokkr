@@ -1,6 +1,6 @@
 //! Closed repository-relative path glob grammar for `gate_read.delta_touches`
 //! (base grammar from decision 0109 ruling 10; `[...]` character classes
-//! added by proposed decision 0154).
+//! added by decision 0154).
 //!
 //! Grammar:
 //! - Path segments are separated by `/`. Backslashes, NUL bytes, leading `/`,

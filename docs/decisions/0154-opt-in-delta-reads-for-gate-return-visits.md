@@ -1,6 +1,6 @@
 # 0154 — Opt-in delta reads for gate return visits (Slice 1)
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-08
 
 Built: built

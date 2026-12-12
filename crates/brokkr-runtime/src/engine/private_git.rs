@@ -1,5 +1,5 @@
 //! Private Git common-directory lifecycle for boxed attempts in linked Git
-//! worktrees (decision 0138 ruling 7 and proposed decision 0153, closing #851).
+//! worktrees (decision 0138 ruling 7 and decision 0153, closing #851).
 //!
 //! At admission, any boxed attempt whose workspace is a linked worktree
 //! validates the worktree fail-closed and stages a private common directory

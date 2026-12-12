@@ -1,4 +1,4 @@
-//! Typed fail-closed refusals for operator approvals (proposed decision 0147, #1608).
+//! Typed fail-closed refusals for operator approvals (decision 0147, #1608).
 
 use thiserror::Error;
 

@@ -1,6 +1,6 @@
 # 0145 — Detached Ed25519 signing and offline verification for recovery bundles
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-08
 Built: built
 Amends: 0141

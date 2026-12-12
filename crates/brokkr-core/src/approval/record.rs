@@ -1,5 +1,5 @@
 //! Journal record representations (`operator-approval/v1`) and manifest/event
-//! helpers for operator approvals (proposed decision 0147, #1608).
+//! helpers for operator approvals (decision 0147, #1608).
 
 use std::collections::BTreeMap;
 
@@ -122,7 +122,7 @@ impl ApprovalConsumption {
 }
 
 /// Closed tagged union stored under `operator/commanded.args` for
-/// `command: "approval"` (future schema upon acceptance of proposed decision
+/// `command: "approval"` (future schema upon acceptance of decision
 /// 0147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -179,8 +179,8 @@ pub enum ApprovalGateProblemCode {
 }
 
 /// Typed evidence attached under `evidence.approval_gate_problem` when a gated
-/// phase refuses before quorum evaluation or at driver handoff (proposed
-/// decision 0147).
+/// phase refuses before quorum evaluation or at driver handoff (decision
+/// 0147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalGateProblemEvidence {

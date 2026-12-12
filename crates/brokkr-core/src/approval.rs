@@ -1,8 +1,8 @@
 //! Digest-bound, single-use operator approval records and pure approval ledger
-//! (proposed decision 0147, #1608; research 0014).
+//! (decision 0147, #1608; research 0014).
 //!
 //! Approvals are journaled as additive `operator/commanded` annotations with
-//! `command: "approval"` (future schema upon acceptance of proposed decision
+//! `command: "approval"` (future schema upon acceptance of decision
 //! 0147) at `event_schema: 1`, so `fold` and non-adopting runs stay
 //! byte-identical.
 //!
