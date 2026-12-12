@@ -444,6 +444,7 @@ mod word;
 
 pub use covered::{CheckedHead, Covered, CoveredHead};
 pub use marker::{admit_live, by_the_engine, stamp_authored, EngineMarker, LiveRefusal, AUTHORED};
+pub(crate) use word::blocking;
 pub use word::{bind, bind_gate_read, bind_journaled, ResidualInput, ResidualPair, WordRefusal};
 
 #[cfg(test)]

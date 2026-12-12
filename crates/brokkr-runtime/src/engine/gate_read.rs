@@ -192,15 +192,18 @@ pub(super) fn plan_for_request(
     let (phase, threshold) = phase;
     let prior = prior_verdict(events, phase);
     let prior_head = prior.as_ref().and_then(|verdict| verdict.delta_base());
-    let git = observe_git_diff(repo, prior_head, safe_directory);
+    let mut objects = objects::ObjectReader::new(repo, safe_directory);
+    let git = observe_git_diff(repo, prior_head, safe_directory, &mut objects);
     let changed = match &git {
         GitDiffObservation::Delta { changed_files, .. } => changed_files.clone(),
-        _ => Vec::new(),
+        GitDiffObservation::Unreadable
+        | GitDiffObservation::HeadOnly { .. }
+        | GitDiffObservation::AncestorLost { .. }
+        | GitDiffObservation::ObjectBudgetExceeded { .. }
+        | GitDiffObservation::WorktreeDirty { .. } => Vec::new(),
     };
     let plan = plan_gate_read(policy, prior.as_ref(), git);
-    carry::place(plan, &changed, threshold, |args| {
-        git_cmd(repo, safe_directory).args(args).output().ok()
-    })
+    carry::place(plan, &changed, threshold, &mut objects)
 }
 
 /// Reconstruct the journaled [`GateReadPlan`] for an already-requested
@@ -224,7 +227,7 @@ pub(super) fn plan_for_existing_effect(
     };
     let before = &events[..index];
     let prior = prior_verdict(before, phase);
-    let plan = GateReadPlan::from_record(&record, prior.as_ref());
+    let plan = GateReadPlan::from_record(&record, prior.as_ref())?;
     Ok(Some(GateReadRequest::new(
         plan, before, effect_id, event.seq,
     )))
@@ -276,17 +279,18 @@ fn git_cmd(repo: &Path, safe_directory: bool) -> Command {
 /// Observe repository HEAD, worktree cleanliness (on every visit including
 /// `first_visit`), ancestry from `prior_head`, exact commit-to-commit changed
 /// file list (`prior_head..HEAD`), and complete bounded patch status.
-pub(super) fn observe_git_diff(
+fn observe_git_diff(
     repo: &Path,
     prior_head: Option<&str>,
     safe_directory: bool,
+    objects: &mut objects::ObjectReader<'_>,
 ) -> GitDiffObservation {
     let run_git = |args: &[&str]| git_cmd(repo, safe_directory).args(args).output().ok();
     observe_git_diff_with(
         prior_head,
         observe_worktree(repo, safe_directory, true),
         run_git,
-        |since, head| is_ancestor(since, head, |id| objects::verified(&run_git, "commit", id)),
+        |since, head| is_ancestor(since, head, objects),
         |args| read_bounded_patch(git_cmd(repo, safe_directory).args(args)).ok(),
     )
 }
@@ -365,7 +369,7 @@ fn observe_git_diff_with(
     prior_head: Option<&str>,
     wt: WorktreeState,
     run_git: impl Fn(&[&str]) -> Option<Output>,
-    ancestry: impl FnOnce(&str, &str) -> bool,
+    ancestry: impl FnOnce(&str, &str) -> Ancestry,
     read_patch: impl Fn(&[&str]) -> Option<Vec<u8>>,
 ) -> GitDiffObservation {
     let current_head = git_commit_output(&run_git, &["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -379,11 +383,20 @@ fn observe_git_diff_with(
     let Some(current_head) = current_head else {
         return GitDiffObservation::Unreadable;
     };
-    if !ancestry(since_head, &current_head) {
-        return GitDiffObservation::AncestorLost {
-            current_head,
-            worktree_dirty,
-        };
+    match ancestry(since_head, &current_head) {
+        Ancestry::Proven => {}
+        Ancestry::Lost => {
+            return GitDiffObservation::AncestorLost {
+                current_head,
+                worktree_dirty,
+            }
+        }
+        Ancestry::BudgetExceeded => {
+            return GitDiffObservation::ObjectBudgetExceeded {
+                current_head,
+                worktree_dirty,
+            }
+        }
     }
     match wt {
         WorktreeState::Clean => {}
@@ -432,8 +445,20 @@ fn observe_patch(
     Some(classify_patch_bytes(&bytes))
 }
 
-fn is_ancestor(since: &str, head: &str, read_commit: impl FnMut(&str) -> Option<Vec<u8>>) -> bool {
-    objects::proves_ancestry(since, head, read_commit)
+enum Ancestry {
+    Proven,
+    Lost,
+    BudgetExceeded,
+}
+
+fn is_ancestor(since: &str, head: &str, objects: &mut objects::ObjectReader<'_>) -> Ancestry {
+    if objects::proves_ancestry(since, head, |id| objects.read("commit", id)) {
+        Ancestry::Proven
+    } else if objects.exceeded() {
+        Ancestry::BudgetExceeded
+    } else {
+        Ancestry::Lost
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -725,20 +750,22 @@ enum PatchReadError {
     Git(std::process::ExitStatus),
 }
 
-/// Bound both readers to one byte beyond the limit. Stderr has no pipe to
-/// fill while stdout is read. Always reap the child, including on read failure.
 fn read_bounded_patch(cmd: &mut Command) -> Result<Vec<u8>, PatchReadError> {
+    read_bounded_output(cmd, MAX_PATCH_BYTES)
+}
+
+/// Read at most one byte beyond the limit. Stderr has no pipe to fill
+/// while stdout is read. Always reap the child, including on read failure.
+fn read_bounded_output(cmd: &mut Command, limit: usize) -> Result<Vec<u8>, PatchReadError> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let stdout = child.stdout.take().expect("piped git stdout");
     let mut bytes = Vec::new();
-    let read = stdout
-        .take(MAX_PATCH_BYTES as u64 + 1)
-        .read_to_end(&mut bytes);
-    if !matches!(read, Ok(0..=MAX_PATCH_BYTES)) {
+    let read = stdout.take(limit as u64 + 1).read_to_end(&mut bytes);
+    if !read.as_ref().is_ok_and(|&len| len <= limit) {
         let _ = child.kill();
     }
     let status = child.wait()?;
-    if read? > MAX_PATCH_BYTES || status.success() {
+    if read? > limit || status.success() {
         Ok(bytes)
     } else {
         Err(PatchReadError::Git(status))
@@ -774,6 +801,7 @@ pub(super) fn write_patch_summary(
         since_head,
         current_head,
         changed_files_total,
+        standing_findings,
         ..
     } = plan
     else {
@@ -786,6 +814,20 @@ pub(super) fn write_patch_summary(
         current_head,
         *changed_files_total,
     )?;
+    if !carry::covers_standing(
+        repo,
+        safe_directory,
+        since_head,
+        current_head,
+        &text,
+        standing_findings,
+    ) {
+        return Err(GateReadPatchError::IncompleteDelta {
+            since_head: since_head.clone(),
+            current_head: current_head.clone(),
+            reason: "generated diff no longer covers a standing finding",
+        });
+    }
     patch_file::write(repo, path, &text)
 }
 

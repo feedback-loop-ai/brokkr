@@ -1134,7 +1134,7 @@ pub brokkr_core::gate_read::GateReadPlan::Full::since_head: core::option::Option
 pub brokkr_core::gate_read::GateReadPlan::Full::trigger: brokkr_core::gate_read::WholeReadTrigger
 pub brokkr_core::gate_read::GateReadPlan::Full::worktree_dirty: bool
 impl brokkr_core::gate_read::GateReadPlan
-pub fn brokkr_core::gate_read::GateReadPlan::from_record(&brokkr_core::gate_read::GateReadRecord, core::option::Option<&brokkr_core::gate_read::PriorGateVerdict>) -> Self
+pub fn brokkr_core::gate_read::GateReadPlan::from_record(&brokkr_core::gate_read::GateReadRecord, core::option::Option<&brokkr_core::gate_read::PriorGateVerdict>) -> core::result::Result<Self, brokkr_core::gate_read::GateReadRecordError>
 pub fn brokkr_core::gate_read::GateReadPlan::mode(&self) -> brokkr_core::gate_read::GateReadMode
 pub fn brokkr_core::gate_read::GateReadPlan::to_input(&self, alloc::string::String) -> brokkr_core::gate_read::GateReadInput
 pub fn brokkr_core::gate_read::GateReadPlan::to_record(&self) -> brokkr_core::gate_read::GateReadRecord
@@ -1171,6 +1171,7 @@ pub enum brokkr_core::gate_read::GateReadRecordError
 pub brokkr_core::gate_read::GateReadRecordError::InvalidCommitId
 pub brokkr_core::gate_read::GateReadRecordError::InvalidCommitId::field: &'static str
 pub brokkr_core::gate_read::GateReadRecordError::InvalidDelta
+pub brokkr_core::gate_read::GateReadRecordError::InvalidFindingPartition
 pub brokkr_core::gate_read::GateReadRecordError::InvalidFull
 pub brokkr_core::gate_read::GateReadRecordError::Shape(alloc::string::String)
 pub enum brokkr_core::gate_read::GitDiffObservation
@@ -1184,6 +1185,9 @@ pub brokkr_core::gate_read::GitDiffObservation::Delta::patch: brokkr_core::gate_
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::current_head: core::option::Option<alloc::string::String>
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::worktree_dirty: bool
+pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded
+pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded::current_head: alloc::string::String
+pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded::worktree_dirty: bool
 pub brokkr_core::gate_read::GitDiffObservation::Unreadable
 pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty
 pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty::current_head: alloc::string::String

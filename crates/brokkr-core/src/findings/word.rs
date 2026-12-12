@@ -177,7 +177,7 @@ pub enum WordRefusal {
 }
 
 /// Whether `finding` blocks: a severity above `low`, or a security flag.
-fn blocking(finding: &Finding) -> bool {
+pub(crate) fn blocking(finding: &Finding) -> bool {
     finding.severity() > Severity::Low || finding.security()
 }
 

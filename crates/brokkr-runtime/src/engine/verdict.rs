@@ -3,10 +3,13 @@
 //! the compiled site that reported them, before the result is joined
 //! into a panel's aggregate or journaled, and a result the admission
 //! refuses fails its attempt with the refusal named, never repaired
-//! (decision 0001). No word is refused here and no routing moves.
+//! (decision 0001). Sequence settlement and decision share the word binding.
 
 use brokkr_core::envelope::EventType;
-use brokkr_core::findings::{CheckedHead, Covered, CoveredHead, EngineWritten, Finding};
+use brokkr_core::findings::{
+    bind_gate_read, bind_journaled, CheckedHead, Covered, CoveredHead, EngineWritten, Finding,
+    ResidualPair, WordRefusal,
+};
 use brokkr_core::fold::{RunState, StepObservation, StepRecords};
 use brokkr_protocol::{AttemptOutcome, AttemptReport};
 use serde::Deserialize;
@@ -562,6 +565,20 @@ impl Admitted {
             brokkr_core::findings::journal(result, findings);
         }
         self.report
+    }
+}
+
+/// Select the same word binding for intermediate and terminal gate verdicts.
+pub(super) fn bind_word(
+    result: &Map<String, Value>,
+    word: &str,
+    pair: ResidualPair,
+    gate_read: bool,
+) -> Result<(), WordRefusal> {
+    if gate_read {
+        bind_gate_read(result, word, pair)
+    } else {
+        bind_journaled(result, word, pair)
     }
 }
 
