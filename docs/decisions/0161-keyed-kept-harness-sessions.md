@@ -36,8 +36,8 @@ A cooldown probe has no retained home.
    0159 ruling 1. Their session identity and confirmation rules stand.
 
 5. The adapter descriptor pairs each kept-session driver's measured
-   standing with its resume shape. The engine reads that pair when it
-   makes an offer. Pi and OpenCode use one driver qualification rule for
+   standing with its resume shape. The engine requires the declared standing
+   when placing a home or offering a kept root. Pi and OpenCode use one driver qualification rule for
    declared transcript and root kinds, sealed resume isolation, that
    standing, the resume gate, and exact originating and observed versions.
    An unqualified offer starts cold and records the applicable refusal

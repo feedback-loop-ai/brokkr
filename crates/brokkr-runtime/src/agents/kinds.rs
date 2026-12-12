@@ -201,9 +201,11 @@ pub(crate) struct Standing {
 }
 
 impl SeatKinds {
-    pub(crate) fn keeps_sessions_in_engine_tree(&self) -> bool {
+    pub(crate) fn keeps_sessions_in_engine_tree(&self, standing: Option<Standing>) -> bool {
         self.driver
-            .is_some_and(AdapterKind::keeps_sessions_in_engine_tree)
+            .filter(|kind| kind.keeps_sessions_in_engine_tree())
+            .and_then(AdapterKind::kept_rejoin_standing)
+            .is_some_and(|((boundary, hands), _)| standing == Some(Standing { boundary, hands }))
             && self.declared_root_session_kind().is_some()
     }
 
@@ -310,7 +312,13 @@ impl SeatKinds {
             return false;
         };
         adapter.rejoin.as_ref().is_some_and(|(root_kind, shapes)| {
-            root_kind == kind && rejoins_declared_root(self.driver, standing, shapes)
+            root_kind == kind
+                && rejoins_declared_root(
+                    self.driver,
+                    standing,
+                    shapes,
+                    AdapterKind::kept_rejoin_standing,
+                )
         })
     }
 
@@ -449,13 +457,14 @@ fn codex_rejoins(kind: &str, standing: Option<Standing>, adapter: Option<&Adapte
 /// ruling Y1); Agy reaches it only at a standing listed in
 /// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
 /// covers the site — a declaration can narrow this and cannot widen it (#1492,
-/// decision 0075 addendum of 2026-12-01, rule R5). A driver with a kept rejoin
-/// standing uses its descriptor's pair. Otherwise any named `supported`
-/// shape that covers the site is sufficient.
+/// decision 0075 addendum of 2026-12-01, rule R5). An engine-kept root requires
+/// the descriptor's standing and paired shape. Other adapters can use any
+/// named `supported` shape that covers the site.
 fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,
     rejoin: &ResumeAssessment,
+    kept_standing: impl FnOnce(AdapterKind) -> Option<((&'static str, &'static str), &'static str)>,
 ) -> bool {
     let covers = |shape: &ResumeShape| {
         shape.covers(
@@ -464,9 +473,10 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
-    if let Some(((boundary, hands), shape)) = driver.and_then(AdapterKind::kept_rejoin_standing) {
-        return standing == (Standing { boundary, hands })
-            && rejoin.shape(shape).is_some_and(covers);
+    if let Some(driver) = driver.filter(|kind| kind.keeps_sessions_in_engine_tree()) {
+        return kept_standing(driver).is_some_and(|((boundary, hands), shape)| {
+            standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
+        });
     }
     match driver {
         Some(AdapterKind::Qoder) => false,

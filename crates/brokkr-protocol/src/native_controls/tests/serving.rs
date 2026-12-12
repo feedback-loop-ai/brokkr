@@ -4,6 +4,18 @@
 
 use super::*;
 
+#[test]
+fn engine_kept_descriptors_require_a_rejoin_standing() {
+    for entry in crate::native_controls::descriptor::ALL {
+        assert_eq!(
+            entry.kept_rejoin_standing.is_some(),
+            entry.keeps_sessions_in_engine_tree,
+            "{}",
+            entry.command_name,
+        );
+    }
+}
+
 /// Sealed serving inputs carrying every member: a permission flag, each
 /// fragment with its tokens unexpanded, an empty-string argument and a
 /// repeat kept as written, a typed hands declaration with a bind, and an

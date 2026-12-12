@@ -1443,8 +1443,25 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
         let measured = ResumeAssessment::new(BTreeMap::from([(paired.into(), shape)]));
         let standing = Standing { boundary, hands };
 
-        assert!(rejoins_declared_root(Some(driver), standing, &measured));
-        assert!(!rejoins_declared_root(Some(driver), standing, &renamed));
+        let lookup = AdapterKind::kept_rejoin_standing;
+        assert!(rejoins_declared_root(
+            Some(driver),
+            standing,
+            &measured,
+            lookup
+        ));
+        assert!(!rejoins_declared_root(
+            Some(driver),
+            standing,
+            &renamed,
+            lookup
+        ));
+        assert!(!rejoins_declared_root(
+            Some(driver),
+            standing,
+            &measured,
+            |_| None
+        ));
     }
 }
 
@@ -1463,6 +1480,12 @@ fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
     assert!(loaded.declares(Member::Transcript, PI_TRANSCRIPT_KIND));
     assert!(loaded.declares(Member::RootSession, PI_TRANSCRIPT_KIND));
     assert!(loaded.rejoins(PI_TRANSCRIPT_KIND, unboxed));
+    assert!(loaded.keeps_sessions_in_engine_tree(unboxed));
+    let wrong_boundary = unboxed.map(|standing| Standing {
+        boundary: "harness",
+        ..standing
+    });
+    assert!(!loaded.keeps_sessions_in_engine_tree(wrong_boundary));
     assert!(!loaded.rejoins(PI_TRANSCRIPT_KIND, None));
     for boundary in ["namespace", "not applicable"] {
         assert!(!loaded.rejoins(

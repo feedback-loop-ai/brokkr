@@ -71,11 +71,10 @@ pub(crate) fn owners<'a>(
 fn declared(selection: &Selection) -> impl Iterator<Item = (&Site, &str)> {
     selection.plans.iter().filter_map(|(site, plan)| {
         let context = &plan.context;
-        (context.kinds.keeps_sessions_in_engine_tree()
-            && context
-                .standing
-                .is_some_and(|standing| standing.hands == "none"))
-        .then_some((site, context.site_ref.as_str()))
+        context
+            .kinds
+            .keeps_sessions_in_engine_tree(context.standing)
+            .then_some((site, context.site_ref.as_str()))
     })
 }
 
