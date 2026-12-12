@@ -1,0 +1,4 @@
+# turn: ultra-natural-refresh  home: /var/tmp/probe-pi/homes/ultra-natural-refresh  cwd: /var/tmp/probe-pi/work/ultra-natural-refresh  stdin: /var/tmp/probe-pi/ctl/prompt-ready.txt  timeout: 180  date: 2026-12-12T18:04:14Z
+# agent dir: the snapshot entry-only copy, its access token inside pi's 5-minute refresh window (not edited: it aged naturally)
+# env names: HOME PATH TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME PI_CODING_AGENT_DIR; wrapped in strace -f -e trace=openat,rename,renameat2,mkdir,rmdir
+pi -p --mode json --no-session --agent-dir /var/tmp/probe-pi/engine/ultra-agent-snapshot --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --offline --model google-ai-ultra/gemini-4-neon --thinking low --tools read\,bash\,edit\,write -e /var/tmp/probe-pi/engine/ultra-agent-snapshot/allow-gate.js --allow-bash ''
