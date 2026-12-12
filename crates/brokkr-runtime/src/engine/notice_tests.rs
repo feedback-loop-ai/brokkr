@@ -1534,7 +1534,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
                      replay, gate_read";
     let hands_key =
         "bundle: seat 'work' hands: hands has unknown key 'notice'; known: kind, network, \
-         binds, max_cpus (decision 0043)"
+         binds, max_cpus, egress (decision 0043)"
             .to_string();
     // A site that names an agent cannot amend its hands at all, so a
     // notice written there never reaches a hands parser.
@@ -1576,7 +1576,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
         (
             "member hands.notice forged",
             "bundle: seat 'work:m' hands: hands has unknown key 'notice'; known: kind, network, \
-             binds, max_cpus (decision 0043)"
+             binds, max_cpus, egress (decision 0043)"
                 .to_string(),
         ),
         (
@@ -1612,7 +1612,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
             "office hands.notice",
             format!(
                 "bundle: agent 'claude-boxed' ({}) 'hands': hands has unknown key 'notice'; \
-                 known: kind, network, binds, max_cpus",
+                 known: kind, network, binds, max_cpus, egress",
                 office_path.display()
             ),
         ),
