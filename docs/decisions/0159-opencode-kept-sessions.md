@@ -1,6 +1,6 @@
 # 0159 — OpenCode keeps a transcript and rejoins its confirmed root
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-10
 Built: built
 Superseded in part by: 0161
