@@ -1,8 +1,7 @@
 use super::*;
 use crate::transcript::{project as project_snapshot, BlockKind, Snapshot, TranscriptKind};
 
-#[path = "../tests/recording.rs"]
-mod recordings;
+use crate::transcript::tests::recording as recordings;
 
 fn recording(name: &str) -> String {
     recordings::read("../../docs/evidence/adapters/opencode-cli-1-19", name)

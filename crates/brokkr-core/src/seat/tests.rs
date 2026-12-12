@@ -843,3 +843,44 @@ fn opencode_session_id_requires_a_nonempty_bounded_suffix() {
     assert!(!is_opencode_session_id("ses_"));
     assert!(!is_opencode_session_id(&format!("ses_{}", "a".repeat(77))));
 }
+
+#[test]
+fn a_pi_session_id_is_alphanumeric_at_both_ends_with_inner_hyphens_and_at_most_eighty_bytes() {
+    for valid in ["a", "a1", "a-b", "019ab3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b"] {
+        assert!(is_pi_session_id(valid), "{valid}");
+    }
+    assert!(is_pi_session_id(&"a".repeat(80)));
+    assert!(!is_pi_session_id(&"a".repeat(81)));
+    for invalid in ["", "-a", "a-", "a_b", "a.b", "a b", "a/b", "é"] {
+        assert!(!is_pi_session_id(invalid), "{invalid}");
+    }
+}
+
+#[test]
+fn a_pi_session_file_names_its_exact_id_and_nothing_else() {
+    assert_eq!(
+        pi_session_file_id("2026-12-10T13-21-00-000Z_019ab3c4-5d6e.jsonl"),
+        Some("019ab3c4-5d6e")
+    );
+    // The id is what follows the last underscore.
+    assert_eq!(pi_session_file_id("a_b_c1.jsonl"), Some("c1"));
+    // The whole basename may be eighty bytes and no more.
+    let longest = format!("{}_{}.jsonl", "p".repeat(80 - "_id1.jsonl".len()), "id1");
+    assert_eq!(longest.len(), 80);
+    assert_eq!(pi_session_file_id(&longest), Some("id1"));
+    let longer = format!("p{longest}");
+    assert_eq!(pi_session_file_id(&longer), None);
+    for refused in [
+        "stamp_id1.json",
+        "stamp-id1.jsonl",
+        "_id1.jsonl",
+        "stamp_.jsonl",
+        "stamp_-id1.jsonl",
+        "stamp_id_1x.jsonl.bak",
+        "dir/stamp_id1.jsonl",
+        "dir\\stamp_id1.jsonl",
+        "..\u{0}_id1.jsonl",
+    ] {
+        assert_eq!(pi_session_file_id(refused), None, "{refused:?}");
+    }
+}
