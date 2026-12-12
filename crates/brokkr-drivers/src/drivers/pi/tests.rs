@@ -1377,7 +1377,7 @@ fn assert_pi_locator_grammar() {
     assert_eq!(pi_session_file_id("first_A-9.jsonl"), Some("A-9"));
 }
 
-fn keyed_pi_home(temp: &Path) -> std::path::PathBuf {
+pub(super) fn keyed_pi_home(temp: &Path) -> std::path::PathBuf {
     use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
 
     let root = temp.canonicalize().unwrap();
