@@ -3,6 +3,14 @@
 use serde::Serialize;
 
 macro_rules! words {
+    (all; $(#[$attribute:meta])* pub enum $name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
+        words! { $(#[$attribute])* pub enum $name { $($variant => $word),+ } }
+
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+        }
+    };
     ($(#[$attribute:meta])* pub enum $name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
         $(#[$attribute])*
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,6 +50,7 @@ impl SeatStatus {
 }
 
 words! {
+    all;
     /// The class of a status or ruling badge.
     pub enum StatusClass {
         Neutral => "",
@@ -53,6 +62,7 @@ words! {
 }
 
 words! {
+    all;
     /// The state of a rail node, ordered worst first for collapsed columns.
     #[derive(Ord, PartialOrd)]
     pub enum NodeState {

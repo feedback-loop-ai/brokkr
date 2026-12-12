@@ -20,15 +20,16 @@ struct Palette {
 }
 
 pub(super) fn palette() -> String {
-    use NodeState::{Active, Failed, Finished, Indeterminate, Unknown};
-    use StatusClass::{AwaitingOperator, Completed, Neutral, Running, Stopped};
+    use NodeState::{Active, Failed, Finished, Indeterminate};
+    use StatusClass::{AwaitingOperator, Running, Stopped};
     serde_json::to_string(&Palette {
         active: Active,
         assistant: Role::Assistant,
         waiting: Standing::Waiting.label(),
         running: Running,
-        badges: [Neutral, Running, Completed, Stopped, AwaitingOperator]
-            .into_iter()
+        badges: StatusClass::ALL
+            .iter()
+            .copied()
             .map(|class| (class.as_str(), class.as_str()))
             .collect(),
         visited_phase: "on-visited",
@@ -37,8 +38,9 @@ pub(super) fn palette() -> String {
             .into_iter()
             .map(|(class, state)| (class.as_str(), node_class(state)))
             .collect(),
-        nodes: [Failed, Indeterminate, Unknown, Active, Finished]
-            .into_iter()
+        nodes: NodeState::ALL
+            .iter()
+            .copied()
             .map(|state| (state.as_str(), node_class(state)))
             .collect(),
     })
@@ -53,3 +55,6 @@ fn node_class(state: NodeState) -> &'static str {
         NodeState::Finished => "on-phosphor",
     }
 }
+
+#[cfg(test)]
+mod tests;

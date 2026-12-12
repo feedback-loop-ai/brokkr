@@ -394,7 +394,9 @@ pub(super) fn ended_word(row: &RunRow) -> &'static str {
 /// 0064 ruling 6), except that a stale run is quiet, never live.
 pub(super) fn tone_of(row: &RunRow, need: Option<&Need>) -> Style {
     match need {
-        Some(stale @ Need::Stale { .. }) => tone_style(stale.label()),
+        Some(Need::Stale { .. }) => {
+            shade_style(render::ending::Shade::Toned(brokkr_core::ending::Tone::Dim))
+        }
         Some(Need::Parked | Need::Quarantined(_) | Need::Stopping { .. }) | None => {
             shade_style(render::ending::painted(row).0)
         }

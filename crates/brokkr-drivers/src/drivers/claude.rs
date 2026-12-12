@@ -347,7 +347,7 @@ impl HarnessDriver for ClaudeDriver {
     ) -> Result<Invocation, DriverError> {
         let state = open_claude_stream(self.transcript_kind(), plan.rejoining.as_deref())?;
         let held = HeldLaunch {
-            harness: AdapterKind::Claude.checkpoint_harness(),
+            harness: self.kind().checkpoint_harness(),
             plan,
         };
         run_held(

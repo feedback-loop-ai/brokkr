@@ -321,7 +321,7 @@ function badge(text, classKey) {
 }
 
 function nodeCls(classKey) {
-  return Object.hasOwn(PALETTE.nodes, classKey) ? PALETTE.nodes[classKey] : PALETTE.nodes[PALETTE.active];
+  return PALETTE.nodes[classKey];
 }
 
 // A wide table scrolls inside its own container instead of clipping

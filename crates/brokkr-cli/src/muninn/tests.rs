@@ -422,6 +422,27 @@ fn parked_dossier() -> Dossier {
 // ------------------------------------------------------------- the dossier
 
 #[test]
+fn the_dossier_counts_a_provider_wait_as_running() {
+    let (_dir, db) = crate::tests::cooling::mixed_cooling_journal();
+    let mut store = Store::open(&db).unwrap();
+    store.create_run("r2", "live", "self", &json!({})).unwrap();
+    store
+        .append_next(
+            "r2",
+            EventType::RunStarted,
+            json!({"feature": "live"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let derived = dossier(&store, NOW).unwrap();
+
+    assert_eq!(derived.value["fleet"]["runs"], 2);
+    assert_eq!(derived.value["fleet"]["running"], 2);
+    assert_eq!(derived.value["fleet"]["awaiting_operator"], 0);
+}
+
+#[test]
 fn the_dossier_is_derived_from_the_view_models_and_carries_its_citations() {
     let derived = parked_dossier();
     assert_eq!(derived.value["dossier_version"], 1);

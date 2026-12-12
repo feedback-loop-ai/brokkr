@@ -1,16 +1,33 @@
 {
-  "full_session": null,
+  "full_session": "full session: claude --resume abcd-1234",
   "legacy": false,
-  "notices": [],
-  "path": null,
+  "notices": [
+    "secrets not masked: no values found in <world>/secrets.env; a value bound from another store, or removed since the run, is shown as written"
+  ],
+  "path": "<world>/home/.claude/projects/project/abcd-1234.jsonl",
   "run_id": "r222",
   "schema": "brokkr.transcript/v1",
   "seat": "eff1",
   "skipped_lines": 0,
-  "transcript": null,
+  "transcript": {
+    "home": "<world>/home/.claude/projects",
+    "kind": "claude-session",
+    "locator": "abcd-1234"
+  },
   "truncated": false,
   "turn": null,
-  "turns": [],
-  "unavailable": "no-reference",
+  "turns": [
+    {
+      "blocks": [
+        {
+          "kind": "text",
+          "text": "hello"
+        }
+      ],
+      "role": "assistant",
+      "ts": "2026-01-01T00:00:01Z"
+    }
+  ],
+  "unavailable": null,
   "unrecognized_records": 0
 }
