@@ -66,6 +66,8 @@ pub(crate) enum LaunchError {
     Target,
     #[error("pi could not place the durable store: {0}")]
     Protected(#[from] brokkr_hands::protected::Unprotected),
+    #[error("pi could not open the kept session home: {0}")]
+    KeptSite(#[source] io::Error),
     #[error(transparent)]
     Session(#[from] session::StoreError),
     #[error("pi requires a plain provider/model pin with --model")]
@@ -79,7 +81,7 @@ pub(crate) enum LaunchError {
     #[error("pi's engine directory cannot be expressed as UTF-8")]
     Unnamed,
     #[error("could not stage pi's private engine directory and launch configuration: {}", .0.kind())]
-    Stage(#[from] io::Error),
+    Stage(#[source] io::Error),
 }
 
 enum Hands {
@@ -273,7 +275,7 @@ impl KeptTurn {
             .ok_or(LaunchError::Target)?;
         let (transcript, standing) = assessment(ctx, isolated, Some(()))?;
         let root = DurableHome::open_for_launch(path, LaunchError::Target)?;
-        root.check_site_for_launch::<LaunchError>()?;
+        root.check_site_for_launch(LaunchError::KeptSite)?;
         let qualify = standing.is_ok();
         let offered = ctx.session.map(|id| {
             REJOIN.offer(ctx.input, standing)?;

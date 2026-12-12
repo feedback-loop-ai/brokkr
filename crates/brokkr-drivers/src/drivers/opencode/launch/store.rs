@@ -31,13 +31,13 @@ struct OwnedTarget {
 impl Store {
     pub(super) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
         if let Some(durable) = durable {
-            let (home, held) = durable.create_store(PREFIX)?;
-            let lease = lock(&held, ".")?;
+            let (home, held) = durable.create_store(PREFIX).map_err(LaunchError::Stage)?;
+            let lease = lock(&held, ".").map_err(LaunchError::Stage)?;
             return Ok(Self { home, lease });
         }
         let home = engine.join("store");
-        fs::create_dir(&home)?;
-        let lease = lock(CWD, &home)?;
+        fs::create_dir(&home).map_err(LaunchError::Stage)?;
+        let lease = lock(CWD, &home).map_err(LaunchError::Stage)?;
         Ok(Self { home, lease })
     }
 

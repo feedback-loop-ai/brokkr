@@ -55,6 +55,8 @@ pub(crate) enum LaunchError {
     KeptStore(#[source] std::io::Error),
     #[error("opencode could not place the durable store: {0}")]
     Protected(#[from] brokkr_hands::protected::Unprotected),
+    #[error("opencode could not open the kept session home: {0}")]
+    KeptSite(#[source] std::io::Error),
     #[error(transparent)]
     TranscriptKind(#[from] brokkr_protocol::InvalidDeclaredTranscriptKind),
     #[error(transparent)]
@@ -74,7 +76,7 @@ pub(crate) enum LaunchError {
     #[error("could not check opencode configuration at '{0}': {1}")]
     ConfigCheck(PathBuf, std::io::Error),
     #[error("could not stage the opencode engine directory: {0}")]
-    Stage(#[from] std::io::Error),
+    Stage(#[source] std::io::Error),
     #[error("could not read or write opencode configuration: {0}")]
     Config(#[from] serde_json::Error),
     #[error("{0}")]
@@ -298,8 +300,8 @@ impl Plan {
         let (declared, durable) = declared_home(ctx, boxed)?;
         let standing = REJOIN.assess(ctx.input, declared, isolated, durable.as_ref())?;
         let qualify = standing.is_ok();
-        let directory = working_directory(ctx.workdir)?;
-        let engine = stage(ctx)?;
+        let directory = working_directory(ctx.workdir).map_err(LaunchError::Stage)?;
+        let engine = stage(ctx).map_err(LaunchError::Stage)?;
         let StoreChoice {
             offered,
             store,
@@ -364,7 +366,7 @@ fn choose_store(
     standing: Result<&DurableHome, Decline>,
 ) -> Result<StoreChoice, LaunchError> {
     if let Some(home) = durable {
-        home.check_site_for_launch::<LaunchError>()?;
+        home.check_site_for_launch(LaunchError::KeptSite)?;
     }
     let decline = match ctx.session {
         Some(id) => match rejoin(ctx, id, directory, standing) {

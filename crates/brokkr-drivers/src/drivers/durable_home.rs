@@ -67,9 +67,13 @@ impl DurableHome {
     }
 
     /// Recheck the site's directory and carry a walk failure through launch.
-    pub(crate) fn check_site_for_launch<E: From<io::Error>>(&self) -> Result<(), E> {
-        let seat = self.open_site()?;
-        unchanged(&self.anchor, &self.site, seat.as_fd()).map_err(E::from)
+    pub(crate) fn check_site_for_launch<E>(
+        &self,
+        kept_site: impl FnOnce(io::Error) -> E,
+    ) -> Result<(), E> {
+        self.open_site()
+            .and_then(|seat| unchanged(&self.anchor, &self.site, seat.as_fd()))
+            .map_err(kept_site)
     }
 
     pub(crate) fn create_store(&self, prefix: &str) -> io::Result<(PathBuf, OwnedFd)> {

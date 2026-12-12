@@ -481,15 +481,17 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&other, link).unwrap();
-        assert!(
-            matches!(
-                plan_in(&root, root.to_str().unwrap(), &["-m", MODEL, "--variant", EFFORT], &input, None),
-                Err(LaunchError::Stage(error))
-                    if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
-            ),
-            "{}",
-            link.display()
+        let result = plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            None,
         );
+        let Err(error @ LaunchError::KeptSite(_)) = result else {
+            panic!("opencode must refuse the kept home at {}", link.display());
+        };
+        crate::drivers::tests::helpers::assert_linked_kept_site(AdapterKind::Opencode, &error);
         assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
         fs::remove_file(link).unwrap();
     }

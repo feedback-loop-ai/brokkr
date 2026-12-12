@@ -68,6 +68,22 @@ pub(crate) fn assert_exposed_kept_anchor(
     );
 }
 
+pub(crate) fn assert_linked_kept_site(driver: AdapterKind, error: &dyn std::error::Error) {
+    let source = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+        .expect("the kept-home refusal preserves the directory walk error");
+    assert!(matches!(
+        source.raw_os_error(),
+        Some(libc::ENOTDIR | libc::ELOOP)
+    ));
+    let name = driver.command_name();
+    assert_eq!(
+        error.to_string(),
+        format!("{name} could not open the kept session home: {source}")
+    );
+}
+
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
 }

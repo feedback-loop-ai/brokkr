@@ -485,7 +485,7 @@ fn boxed_and_standalone_agent_directories_are_private_and_outside_seat_paths() {
     let sessions = keyed_pi_home(dir.path());
     DurableHome::open(&sessions)
         .unwrap()
-        .check_site_for_launch::<LaunchError>()
+        .check_site_for_launch(LaunchError::KeptSite)
         .unwrap();
     for path in [&scratch, &results] {
         std::fs::create_dir_all(path).unwrap();
@@ -1419,11 +1419,11 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     for link in [scratch, home.as_path()] {
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&other, link).unwrap();
-        assert!(matches!(
-            launch(json!(home)),
-            Err(DriverError::PiLaunch(LaunchError::Stage(error)))
-                if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
-        ));
+        let Err(DriverError::PiLaunch(error @ LaunchError::KeptSite(_))) = launch(json!(home))
+        else {
+            panic!("pi must refuse the kept home at {}", link.display());
+        };
+        crate::drivers::tests::helpers::assert_linked_kept_site(AdapterKind::Pi, &error);
         assert_eq!(other.read_dir().unwrap().count(), 0);
         std::fs::remove_file(link).unwrap();
     }
