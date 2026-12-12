@@ -966,7 +966,7 @@ fn pi_rejoin_uses_one_isolated_observation_for_the_guard_and_the_root() {
     sealed
         .isolation
         .resume
-        .insert(PI_REJOIN_SHAPE.into(), SealedAssessment::Measured);
+        .insert(REJOIN_STANDING.1.into(), SealedAssessment::Measured);
     sealed.isolation.measured_versions = vec![VERSION.into()];
     fake.input[SERVING_INPUTS] = sealed.value();
     let ctx = fake.context(&argv, Some(RESUME_ID));
@@ -1407,7 +1407,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         assert!(!kept_turn(&unqualified).qualify);
     }
     let mut input = fake.input.clone();
-    input["resume_context"]["assessment"][PI_REJOIN_SHAPE]["identity"]["applies_to"] =
+    input["resume_context"]["assessment"][REJOIN_STANDING.1]["identity"]["applies_to"] =
         json!("1.9.1");
     let wrong_version = plan_with(
         &LaunchContext {

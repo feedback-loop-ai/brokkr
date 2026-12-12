@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::adapter_data::{KEPT_SESSION_HOME, OPENCODE_REJOIN_STANDING};
+use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -21,6 +21,12 @@ mod store;
 use store::DurableHome;
 pub(crate) use store::Store;
 
+const REJOIN_STANDING: ((&str, &str), &str) = {
+    let Some(standing) = AdapterKind::Opencode.kept_rejoin_standing() else {
+        panic!("missing opencode kept rejoin standing");
+    };
+    standing
+};
 const VERSION: &str = "1.19.6";
 
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
@@ -410,7 +416,7 @@ fn resume_qualified(
     isolated: bool,
 ) -> Result<Result<(), Decline>, LaunchError> {
     use adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
-    let (standing, shape) = OPENCODE_REJOIN_STANDING;
+    let (standing, shape) = REJOIN_STANDING;
     let declared = DeclaredTranscriptKind::read_root_session_from(ctx.input)?
         == Some(DeclaredTranscriptKind::OpencodeSession);
     let assessment = if !transcript || !declared {
@@ -495,7 +501,7 @@ fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<(Hands<'a>, bool), Launc
     };
     Ok((
         hands,
-        isolated.resumes_sealed("opencode", OPENCODE_REJOIN_STANDING.1),
+        isolated.resumes_sealed("opencode", REJOIN_STANDING.1),
     ))
 }
 

@@ -5,7 +5,7 @@
 use std::{io, path::Path};
 
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
-use brokkr_protocol::adapter_data::{KEPT_SESSION_HOME, PI_REJOIN_SHAPE};
+use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,6 +35,12 @@ pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const THINKING_FLAG: &str = "--thinking";
 const ALLOW_FLAG: &str = "--allow-bash";
 const DEFAULT_THINKING: &str = "high";
+const REJOIN_STANDING: ((&str, &str), &str) = {
+    let Some(standing) = AdapterKind::Pi.kept_rejoin_standing() else {
+        panic!("missing pi kept rejoin standing");
+    };
+    standing
+};
 const VERSION: &str = "1.9.0";
 const MCP_FILE: &str = "mcp.json";
 const GATE_FILE: &str = "allow-gate.js";
@@ -471,7 +477,7 @@ fn publication(
     let qualify = transcript
         && declares(root)
         && measured(ctx.input)
-        && isolation.resumes(PROVIDER, PI_REJOIN_SHAPE);
+        && isolation.resumes(PROVIDER, REJOIN_STANDING.1);
     if ctx.session.is_some()
         && (!qualify || originating_harness_version(ctx.input) != Some(VERSION))
     {
@@ -488,8 +494,8 @@ fn publication(
 }
 
 fn measured(input: &Value) -> bool {
-    standing_markers(input) == Some(("not applicable", "none"))
-        && matches!(resume_gate(input, PI_REJOIN_SHAPE), ResumeGate::Enabled { applies_to } if applies_to == VERSION)
+    standing_markers(input) == Some(REJOIN_STANDING.0)
+        && matches!(resume_gate(input, REJOIN_STANDING.1), ResumeGate::Enabled { applies_to } if applies_to == VERSION)
 }
 
 fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError> {

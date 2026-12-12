@@ -15,6 +15,7 @@ impl brokkr_protocol::adapter_data::AdapterKind
 pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
+pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
@@ -166,8 +167,6 @@ pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
-pub const brokkr_protocol::adapter_data::OPENCODE_REJOIN_STANDING: ((&str, &str), &str)
-pub const brokkr_protocol::adapter_data::PI_REJOIN_SHAPE: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize

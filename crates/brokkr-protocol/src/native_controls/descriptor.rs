@@ -110,6 +110,7 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) serving_shape: Option<ServingShape>,
     pub(crate) cold_command: Option<ColdCommand>,
     pub(crate) keeps_sessions_in_engine_tree: bool,
+    pub(crate) kept_rejoin_standing: Option<((&'static str, &'static str), &'static str)>,
     pub(crate) transcript_kind: Option<TranscriptKind>,
     pub(crate) default_route: Option<&'static str>,
     pub(super) grammar: Option<&'static Grammar>,
@@ -128,6 +129,7 @@ static CLAUDE: HarnessDescriptor = HarnessDescriptor {
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Claude),
     keeps_sessions_in_engine_tree: false,
+    kept_rejoin_standing: None,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::CLAUDE_GRAMMAR),
@@ -146,6 +148,7 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Lanetally),
     keeps_sessions_in_engine_tree: false,
+    kept_rejoin_standing: None,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::LANETALLY_GRAMMAR),
@@ -164,6 +167,7 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     serving_shape: Some(ServingShape::Codex),
     cold_command: Some(ColdCommand::Codex),
     keeps_sessions_in_engine_tree: false,
+    kept_rejoin_standing: None,
     transcript_kind: Some(TranscriptKind::CodexThread),
     default_route: None,
     grammar: Some(&grammar::CODEX_GRAMMAR),
@@ -182,6 +186,7 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     serving_shape: Some(ServingShape::Dsh),
     cold_command: Some(ColdCommand::Dsh),
     keeps_sessions_in_engine_tree: false,
+    kept_rejoin_standing: None,
     transcript_kind: Some(TranscriptKind::DshSession),
     default_route: Some(DSH_DEFAULT_ROUTE),
     grammar: Some(&grammar::DSH_GRAMMAR),
@@ -201,6 +206,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     serving_shape: None,
     cold_command: None,
     keeps_sessions_in_engine_tree: false,
+    kept_rejoin_standing: None,
     transcript_kind: None,
     default_route: None,
     grammar: None,
@@ -225,6 +231,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     command_name: "opencode",
     serving_shape: Some(ServingShape::Opencode),
     keeps_sessions_in_engine_tree: true,
+    kept_rejoin_standing: Some(((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site")),
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
 };
@@ -251,6 +258,10 @@ static PI: HarnessDescriptor = HarnessDescriptor {
     command_name: "pi",
     serving_shape: Some(ServingShape::Pi),
     keeps_sessions_in_engine_tree: true,
+    kept_rejoin_standing: Some((
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "print-work-site",
+    )),
     ..OPAQUE_BASE
 };
 

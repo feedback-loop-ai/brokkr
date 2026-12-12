@@ -46,6 +46,13 @@ impl AdapterKind {
         crate::native_controls::descriptor::of(self).keeps_sessions_in_engine_tree
     }
 
+    /// The measured boundary and hands, paired with the shape for rejoining a kept root.
+    pub const fn kept_rejoin_standing(
+        self,
+    ) -> Option<((&'static str, &'static str), &'static str)> {
+        crate::native_controls::descriptor::of(self).kept_rejoin_standing
+    }
+
     /// The word `brokkr driver <word>` names this kind by.
     pub fn command_name(self) -> &'static str {
         crate::native_controls::descriptor::of(self).command_name

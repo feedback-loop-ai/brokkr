@@ -48,10 +48,6 @@ pub use version::{
 
 use crate::native_controls::SealedBoundary;
 
-/// OpenCode's measured unboxed work-site boundary, hands and resume shape.
-pub const OPENCODE_REJOIN_STANDING: ((&str, &str), &str) =
-    ((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site");
-
 /// The site standings measured for an `agy` rejoin through the driver, each
 /// paired as `((boundary, hands), resume_shape)`: the unboxed work seat
 /// (`not applicable`, `none`) with `stream-work-site` (#1227 slice 3,
@@ -76,9 +72,6 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
         "stream-work-site-boxed",
     ),
 ];
-
-/// Pi's measured print-mode resume shape for unboxed work.
-pub const PI_REJOIN_SHAPE: &str = "print-work-site";
 
 /// Private driver input carrying the engine-owned home for this site's kept sessions.
 pub const KEPT_SESSION_HOME: &str = "kept_session_home";

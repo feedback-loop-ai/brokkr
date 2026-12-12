@@ -1424,6 +1424,31 @@ fn codex_rejoin_standings_bind_engine_offers_strictly() {
 }
 
 #[test]
+fn keyed_root_offers_use_the_driver_descriptor_standing() {
+    for (driver, example) in [
+        (AdapterKind::Pi, "../../docs/examples/adapters/pi.json"),
+        (
+            AdapterKind::Opencode,
+            "../../docs/examples/adapters/opencode.json",
+        ),
+    ] {
+        let ((boundary, hands), paired) = driver.kept_rejoin_standing().unwrap();
+        let name = driver.command_name();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+        let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let loaded = loaded_from(&[example]);
+        let adapter = loaded.0.get(name).unwrap();
+        let shape = adapter.resume.shape(paired).unwrap().clone();
+        let renamed = ResumeAssessment::new(BTreeMap::from([("other".into(), shape.clone())]));
+        let measured = ResumeAssessment::new(BTreeMap::from([(paired.into(), shape)]));
+        let standing = Standing { boundary, hands };
+
+        assert!(rejoins_declared_root(Some(driver), standing, &measured));
+        assert!(!rejoins_declared_root(Some(driver), standing, &renamed));
+    }
+}
+
+#[test]
 fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
     use brokkr_core::seat::PI_TRANSCRIPT_KIND;
     let argv = argv(&["{brokkr}", "driver", "pi", "--"]);
@@ -1452,7 +1477,7 @@ fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
     let shape = renamed["resume"]
         .as_object_mut()
         .unwrap()
-        .remove(PI_REJOIN_SHAPE)
+        .remove("print-work-site")
         .unwrap();
     renamed["resume"]["other"] = shape;
     renamed["record_kinds"]["resume_shape"] = json!(["other"]);

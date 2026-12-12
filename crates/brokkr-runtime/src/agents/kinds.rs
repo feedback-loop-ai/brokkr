@@ -18,8 +18,7 @@
 use std::collections::BTreeMap;
 
 use brokkr_protocol::adapter_data::{
-    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS,
-    OPENCODE_REJOIN_STANDING, PI_REJOIN_SHAPE, REJOIN_SEAT_CLASS,
+    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
 };
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
@@ -450,8 +449,9 @@ fn codex_rejoins(kind: &str, standing: Option<Standing>, adapter: Option<&Adapte
 /// ruling Y1); Agy reaches it only at a standing listed in
 /// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
 /// covers the site — a declaration can narrow this and cannot widen it (#1492,
-/// decision 0075 addendum of 2026-12-01, rule R5). Every other driver offers
-/// a declared root where any named `supported` shape covers the site.
+/// decision 0075 addendum of 2026-12-01, rule R5). A driver with a kept rejoin
+/// standing uses its descriptor's pair. Otherwise any named `supported`
+/// shape that covers the site is sufficient.
 fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,
@@ -464,17 +464,12 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
+    if let Some(((boundary, hands), shape)) = driver.and_then(AdapterKind::kept_rejoin_standing) {
+        return standing == (Standing { boundary, hands })
+            && rejoin.shape(shape).is_some_and(covers);
+    }
     match driver {
         Some(AdapterKind::Qoder) => false,
-        Some(AdapterKind::Pi) => {
-            standing.boundary == "not applicable"
-                && standing.hands == "none"
-                && rejoin.shape(PI_REJOIN_SHAPE).is_some_and(covers)
-        }
-        Some(AdapterKind::Opencode) => {
-            let ((boundary, hands), shape) = OPENCODE_REJOIN_STANDING;
-            standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
-        }
         Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),
@@ -484,7 +479,9 @@ fn rejoins_declared_root(
             | AdapterKind::Lanetally
             | AdapterKind::Codex
             | AdapterKind::Dsh
-            | AdapterKind::Exec,
+            | AdapterKind::Exec
+            | AdapterKind::Pi
+            | AdapterKind::Opencode,
         ) => rejoin.0.values().any(covers),
     }
 }
