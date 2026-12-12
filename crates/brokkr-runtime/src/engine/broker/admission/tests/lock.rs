@@ -5,11 +5,11 @@
 
 use std::os::unix::fs::symlink;
 
-use rustix::fs::{fstat, openat, OFlags};
+use rustix::fs::fstat;
 use rustix::io::Errno;
 
 use super::*;
-use crate::engine::broker::root::{locked_existing, locked_with};
+use crate::engine::broker::root::locked_existing;
 use crate::lock_file::tests::exhausted;
 
 /// The refusal `unadmitted` is, as its unknown cause.
@@ -32,26 +32,31 @@ fn refused_as(host: &Host, incoming: &Claim, why: Unopened) {
 #[test]
 fn first_admission_creates_the_lock_exclusively() {
     let host = Host::new();
-    let dir = host.root.dir();
-    assert_eq!(locked_existing(dir, unhurried()).unwrap().map(drop), None);
-
-    let held = locked_with(unhurried(), |flags, mode| {
-        // Model the reported ENOENT on a cold, combined create-or-open.
-        if flags.contains(OFlags::CREATE) && !flags.contains(OFlags::EXCL) {
-            return Err(Errno::NOENT);
-        }
-        openat(dir, LOCK, flags, mode)
-    })
-    .unwrap();
-    let created = fstat(&held).unwrap();
-    drop(held);
-
-    let found = locked_existing(dir, unhurried()).unwrap().unwrap();
-    let reopened = fstat(&found).unwrap();
+    let work = host.worktree("work");
+    let incoming = open(&work, ["run-a", "a1"]);
     assert_eq!(
-        (reopened.st_dev, reopened.st_ino),
-        (created.st_dev, created.st_ino)
+        locked_existing(host.root.dir(), unhurried())
+            .unwrap()
+            .map(drop),
+        None
     );
+
+    let root = Arc::new(
+        coordinated(Some(opened(host.home())), &incoming)
+            .unwrap()
+            .unwrap(),
+    );
+    let created = locked_existing(root.dir(), unhurried())
+        .unwrap()
+        .expect("coordination must initialize the lock before admission");
+    let before = fstat(&created).unwrap();
+    assert_eq!(before.st_mode & 0o777, 0o600);
+    drop(created);
+
+    freed(&admit(&root, &incoming, unhurried()).unwrap());
+    let reopened = locked_existing(root.dir(), unhurried()).unwrap().unwrap();
+    let after = fstat(&reopened).unwrap();
+    assert_eq!((after.st_dev, after.st_ino), (before.st_dev, before.st_ino));
 }
 
 /// Each clause a lock file can fail, planted in the protected root:
@@ -111,13 +116,17 @@ fn an_open_that_meets_emfile_refuses_by_its_errno() {
     freed(&host.admit(&open(&work, ["run-a", "a1"])).unwrap());
     let incoming = open(&work, ["run-a", "a2"]);
 
+    let root = opened(host.home());
     let held = exhausted();
 
     let admitted = host.admit(&incoming);
     let found = locked_existing(host.root.dir(), unhurried());
     let words = admitted.as_ref().map(drop).unwrap_err().to_string();
+    let coordinated = coordinated(Some(root), &incoming);
     drop(held);
-    assert_eq!(cause(admitted), Unknown::Lock(Unopened::Open(Errno::MFILE)));
+    let refusal = Unknown::Lock(Unopened::Open(Errno::MFILE));
+    assert_eq!(coordinated, Err(refusal.clone()));
+    assert_eq!(cause(admitted), refusal);
     assert_eq!(
         found.map(drop),
         Err(Unknown::Lock(Unopened::Open(Errno::MFILE)))
