@@ -2216,8 +2216,8 @@ fn the_shipped_codex_adapter_maps_the_models_its_own_cli_names() {
     // moved to `gpt-6.1-sol`, probed the same way; `gpt-6-1-sol` is
     // refused. On 2026-11-19 the operator moved `sol`, `astra` and
     // `terra` to `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6.1-terra`, the
-    // latest in codex-cli 0.170.0's catalog; `luna` stays. The
-    // pairs live once, in `adapters/codex.json` (#358); what holds here
+    // latest in codex-cli 0.170.0's catalog; `luna` stays. On 2026-12-12
+    // `astra` moved to `gpt-6.3-astra`. The pairs live once, in `adapters/codex.json` (#358); what holds here
     // is what each must satisfy: the id is a `gpt-` slug from codex's
     // own catalog, and the abstract names are codex's own family words —
     // NOT claude tiers, so no fallback chain written for one provider

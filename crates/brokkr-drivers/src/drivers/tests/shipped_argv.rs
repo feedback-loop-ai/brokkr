@@ -167,7 +167,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
     let rec = argv_recorder(dir, "codex-rec", log, rows);
     let extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -188,7 +188,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "--sandbox",
             "workspace-write",
         ])
@@ -202,7 +202,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
     let result_path_str = result_path.to_str().unwrap();
     let gate_extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -225,7 +225,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "--sandbox",
             "read-only",
             "--output-last-message",
@@ -247,7 +247,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
     );
     let extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -272,7 +272,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "thread-resume-1",
             "-",
         ])

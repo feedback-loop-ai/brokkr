@@ -183,7 +183,7 @@ impl Operator {
                 "codex",
                 "--",
                 "--model",
-                "gpt-6.2-astra",
+                "gpt-6.3-astra",
                 "--effort",
                 "high",
             ];
@@ -668,7 +668,7 @@ fn rejoin(bundle: &Bundle, label: &str, shim: &Path) -> Vec<String> {
 /// denies the store, never as `--sandbox` (U9c2).
 fn assert_intact(argv: &[String], label: &str) {
     for expected in [
-        ["--model", "gpt-6.2-astra"],
+        ["--model", "gpt-6.3-astra"],
         ["-c", "model_reasoning_effort=\"high\""],
     ] {
         assert!(
@@ -860,7 +860,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         record["segments"],
         json!([
-            {"origin": "template", "argv": ["--model", "gpt-6.2-astra"]},
+            {"origin": "template", "argv": ["--model", "gpt-6.3-astra"]},
             {"origin": "template", "argv": ["--effort", "high"]},
             {"origin": "hands", "argv": ["--sandbox", "workspace-write"]},
         ])
@@ -886,7 +886,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         copied["segments"],
         json!([{"origin": "authored",
-                "argv": ["--model", "gpt-6.2-astra", "--effort", "high"]},
+                "argv": ["--model", "gpt-6.3-astra", "--effort", "high"]},
                {"origin": "local", "argv": ["--sandbox", "workspace-write"]}])
     );
     assert_eq!(inline.argv[1..], agent.argv[1..]);
@@ -928,7 +928,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         input["launch_record"]["segments"],
         json!([{"origin": "authored",
-                "argv": ["--model", "gpt-6.2-astra", "--effort", "high"]},
+                "argv": ["--model", "gpt-6.3-astra", "--effort", "high"]},
                {"origin": "hands", "argv": codex_hands()}])
     );
     assert_eq!(
@@ -1078,7 +1078,7 @@ fn checked_codex(hands: &[String]) -> Vec<String> {
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
     ]);
     assert_eq!(hands[..2], ["--sandbox", "read-only"]);
     let profile = profile("read-only").to_vec();
@@ -1120,7 +1120,7 @@ fn a_compiled_inline_codex_panel_member_with_hands_passes_the_final_check_as_an_
                 "inline": {"role": "roles/role.md",
                     "hands": {"kind": "workspace", "network": false, "binds": []},
                     "driver": {"command": ["{brokkr}", "driver", "codex", "--",
-                                           "--model", "gpt-6.2-astra", "--effort", "high"]}},
+                                           "--model", "gpt-6.3-astra", "--effort", "high"]}},
                 "agent": {"agent": "searcher"}}},
             "review": {"results": ["clean"], "role": "roles/role.md",
                        "driver": {"command": redrive::exec()}}}}),
@@ -3007,7 +3007,7 @@ fn an_inline_codex_work_seat_and_gate_reach_their_final_commands_with_the_engine
             "door": door,
         })
     };
-    let pins = ["--model", "gpt-6.2-astra", "--effort", "high"];
+    let pins = ["--model", "gpt-6.3-astra", "--effort", "high"];
     // The class is the profile that leads the command (U9c2), and what
     // remains of the fragment, a gate's capture, follows the pins.
     let expected = |segment: &[&str], class: &str, last: &[&str], door: &str| {
@@ -5880,7 +5880,7 @@ fn a_panel_member_and_a_sequence_step_resolve_under_their_own_labels() {
     let site = |asks: Option<Value>| {
         // No authored `--sandbox` (fixture migration of 2026-09-26).
         let mut site = json!({"role": "roles/role.md", "driver": {"command": [
-            "{brokkr}", "driver", "codex", "--", "--model", "gpt-6.2-astra", "--effort", "high"]}});
+            "{brokkr}", "driver", "codex", "--", "--model", "gpt-6.3-astra", "--effort", "high"]}});
         if let Some(asks) = asks {
             site["capabilities"] = asks;
         }
@@ -6257,7 +6257,7 @@ const CODEX_SEAT: [&str; 8] = [
     "codex",
     "--",
     "--model",
-    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "--effort",
     "high",
 ];
@@ -8643,7 +8643,7 @@ fn compile_every_shape_on(
     let root = operator.root();
     let command = |harness: &str| -> Value {
         let model = match harness {
-            "codex" => "gpt-6.2-astra",
+            "codex" => "gpt-6.3-astra",
             "dsh" => "deepseek-v4-flash",
             _ => "claude-opus-5-5",
         };
@@ -8978,7 +8978,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
     ];
     let capture = ["--output-last-message", "/w/result.json"];
     let (lanetally_bin, dsh_bin) = (root.join("lanetally-harness"), root.join("dsh-harness"));
@@ -9430,7 +9430,7 @@ fn an_authored_capability_option_refuses_every_site_shape_of_every_harness() {
         ),
         (
             "codex",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             &["-c", "mcp_servers.x.command=\"y\""],
             "--config",
         ),
@@ -10892,7 +10892,7 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_compiled_codex_site_sh
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
     ];
     // A class is the profile denying the store (U9c2).
     let capture = ["--output-last-message", "/w/result.json"];
@@ -11053,7 +11053,7 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_boxed_codex_site_shape
                 "inline" => {
                     let mut site = json!({"role": "roles/x.md", "hands": hands,
                         "driver": {"command": ["{brokkr}", "driver", "codex", "--", "--model",
-                                               "gpt-6.2-astra", "--effort", "high"]}});
+                                               "gpt-6.3-astra", "--effort", "high"]}});
                     if let Some(asks) = &asks {
                         site["capabilities"] = asks.clone();
                     }
