@@ -1,7 +1,7 @@
 use super::claude_fold::Source::Claude;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
-use super::run_seat_unread as run_seat;
+use super::start::{run_seat_unread as run_seat, run_seat_with};
 use super::*;
 use crate::adapter_data::DshStreamMode;
 use crate::env_guard::EnvGuard;
