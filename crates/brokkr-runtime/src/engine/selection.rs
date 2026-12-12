@@ -71,6 +71,7 @@ pub(super) struct Selection {
     pub(super) carry: Option<carry::CarryPlan>,
     pub(super) candidates: BTreeMap<Site, Candidate>,
     pub(super) plans: BTreeMap<Site, SitePlan>,
+    pub(super) kept_sessions: super::kept_sessions::Homes,
     /// The brokers provisioning sealed, by site label (U7d2).
     pub(super) brokers: BTreeMap<String, Vec<SealedBroker>>,
 }

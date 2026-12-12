@@ -796,16 +796,14 @@ fn inline_codex_pins(root: &Path) -> Vec<(String, String, String)> {
     pins
 }
 
-/// The operator's roster ruling of 2026-09-30 (decision 0045's addendum):
-/// The operator's roster update of 2026-11-19 maps each moved alias, and
-/// the one it kept, to exactly this id in the shipped adapter that declares
-/// it. `init` is held to the shipped files by parity; this pins the files.
+/// Pin the current roster, including the 2026-12-12 Astra update.
+/// `init` is held to the shipped files by parity.
 #[test]
-fn the_shipped_adapters_map_the_2026_11_19_roster_exactly() {
+fn the_shipped_adapters_map_the_roster_exactly() {
     let root = workspace();
     for (adapter, alias, id) in [
         ("codex", "sol", "gpt-6.2-sol"),
-        ("codex", "astra", "gpt-6.2-astra"),
+        ("codex", "astra", "gpt-6.3-astra"),
         ("codex", "terra", "gpt-6.1-terra"),
         ("codex", "luna", "gpt-6-luna"),
         ("claude", "fable", "claude-fable-5-2"),

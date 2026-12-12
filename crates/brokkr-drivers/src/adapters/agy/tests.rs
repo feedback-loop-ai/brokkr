@@ -1390,7 +1390,7 @@ impl World {
         self.set(bin);
         let start = json!({"attempt_id": "attempt", "effect_id": "effect", "input": input});
         let mut messages = Vec::new();
-        super::super::run_seat(
+        super::super::run_seat_unread(
             AdapterKind::Agy,
             &argv(extra),
             &start,
@@ -1527,7 +1527,7 @@ fn an_agy_seat_runs_the_overridden_binary_under_the_engine_home_and_answers_on_i
     assert!(named.starts_with("brokkr-hands-agy-"), "{home}");
     assert_eq!(
         session.parent(),
-        Some(home::parent(&std::env::temp_dir()).as_path())
+        Some(home::parent(&mcp::host_config_root("", &json!({})).unwrap()).as_path())
     );
     assert!(!Path::new(&home).exists(), "{home}");
     let login = world.path("operator").join(LOGIN);

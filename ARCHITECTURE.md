@@ -37,7 +37,7 @@ flowchart TB
     cli --> runtime & view & bridge & core & store & store-pg & protocol & hands & drivers
     runtime --> core & store & protocol & hands
     view --> core
-    bridge --> core & store & runtime
+    bridge --> core & store & runtime & protocol
     store --> core
     store-pg --> core & store
     protocol --> core
@@ -410,23 +410,20 @@ Drivers speak `forge-driver/v1`
 NDJSON over stdio, stdout protocol-only, stderr captured and never
 journaled: the journal names it by content-free evidence alone.
 The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper,
-Qoder CLI, Antigravity CLI (`agy`), opencode, pi and any
-prompt-in/result-file-out harness (`exec`) are built in as `{brokkr}
-driver <kind>` (decision 0009). Inside `brokkr-drivers`, the nine
-built-in `AdapterKind` variants live in eight modules under `drivers/`
-(`claude.rs` serving both `claude` and `lanetally`, alongside `codex.rs`,
-`dsh.rs`, `agy.rs`, `qoder.rs`, `opencode.rs`, `pi.rs` and `exec.rs`)
-behind a crate-private `HarnessDriver` trait dispatched
+Qoder CLI, Antigravity CLI (`agy`), pi, opencode and any
+prompt-in/result-file-out harness (`exec`) are built in as
+`{brokkr} driver <kind>` (decision 0009).
+Inside `brokkr-drivers`, the built-in `AdapterKind` variants use the modules
+under `drivers/`. Claude and LaneTally share `claude.rs`. The other kinds
+each have a module. The crate-private `HarnessDriver` trait is dispatched
 statically over `AdapterKind`, with `SeatArgv` / `ArgvBuilder` and a
 shared held-stream loop (decision 0133), bound
 by the cross-crate harness-dispersion layering gate
 (`brokkr-cli/tests/layering/harness_dispersion.rs`). Before a model
 driver spawns a session it refuses an installed harness whose major
-version differs from any version its adapter measured (decision 0149). The Qoder, agy, opencode and pi adapter declarations ship as
-examples under `docs/examples/adapters/`, not in `adapters/`; opencode
-and pi are provisional, unboxed and never a gate (decisions 0150 and
-0151), while the protocol stays language-neutral for
-third-party drivers. What stands around a seat's
+version differs from any version its adapter measured (decision 0149). Qoder, agy, pi and opencode
+ship their adapter declarations as examples under `docs/examples/adapters/`.
+The protocol stays language-neutral for third-party drivers. What stands around a seat's
 hands is the realm's **boundary** (decision 0046): `namespace`,
 `seatbelt`, `container`, `harness` or `open`, pinned per site, rendered
 *unboxed* under `harness` or `open`; hands-less seats get none. Decision 0008's `driver.confine` is refused

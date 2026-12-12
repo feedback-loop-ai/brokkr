@@ -640,7 +640,7 @@ fn succeeded_result(
     offer: Option<&str>,
 ) -> Value {
     let mut messages = Vec::new();
-    run_seat(kind, extra, start, offer, &mut |m| messages.push(m));
+    run_seat_unread(kind, extra, start, offer, &mut |m| messages.push(m));
     match messages.pop() {
         Some(Body::Result {
             status: ResultStatus::Succeeded,

@@ -463,45 +463,6 @@ fn the_dsh_launch_paths_the_terminator_proof_runs_on_are_the_ones_it_names() {
     );
 }
 
-/// The one shape a log written by the LAUNCHED shim can never report:
-/// the driver staged its seat overlay and then never launched anything,
-/// because there was nothing to launch. The staging directory says so
-/// even though the overlay is gone by the time the driver exits — which
-/// is what makes every "no overlay was staged" absence beside it a fact
-/// about staging rather than a fact about child execution (#226 task
-/// 8.8(d) D1).
-#[test]
-fn dsh_overlay_staging_is_observed_without_any_child_execution() {
-    let admissible = ["--model", DSH_PIN];
-    let fixture = DshFixture::without_a_provider();
-    let observed = fixture.observe(DshPath::EnabledCold, &admissible, None);
-    assert!(
-        observed.launches.is_empty() && observed.overlay.is_empty(),
-        "no child ran, so the launched shim's own log stays empty: {:?} {:?}",
-        observed.launches,
-        observed.overlay
-    );
-    assert!(
-        observed.staging_touched,
-        "and the staging directory still reports the overlay this driver staged"
-    );
-    assert!(
-        observed.staging_left.is_empty(),
-        "which it removed again before exiting: {:?}",
-        observed.staging_left
-    );
-    // The negative control on the same fixture: a payload refused during
-    // admission reaches no staging at all, so the two observations tell
-    // staging-then-cleanup apart from staging that never happened.
-    let refused = fixture.observe(DshPath::EnabledCold, &["--session", "x"], None);
-    assert!(
-        !refused.staging_touched,
-        "an admission refusal stages nothing: {:?}",
-        refused.staging_left
-    );
-    assert_eq!(refused.out.last().expect("a result")["status"], "failed");
-}
-
 #[path = "driver_conformance/dsh_deadline.rs"]
 mod dsh_deadline;
 
@@ -567,21 +528,8 @@ struct DshObservations {
     launches: Vec<String>,
     /// The overlay bytes a launched child was actually handed by `--patch`.
     overlay: String,
-    /// Whether ANYTHING was created in the driver's own temporary
-    /// directory — the seat overlay's home — independently of whether a
-    /// child ever ran.
-    ///
-    /// The overlay is a `tempfile` that is removed before the driver
-    /// exits, so its absence afterwards proves nothing, and the `overlay`
-    /// field above is written only by a launched shim, so it cannot tell
-    /// staging-then-cleanup apart from staging that never happened. The
-    /// directory is stamped into 1990 before each run, and any create or
-    /// unlink inside it moves that stamp to now; a transient file is
-    /// therefore as visible as a surviving one (#226 task 8.8(d) D1).
-    staging_touched: bool,
-    /// Whatever the driver left behind in that directory, which must
-    /// always be nothing: the overlay outlives the child and no longer.
-    staging_left: Vec<PathBuf>,
+    /// The exact patch paths handed to the shim, checked again after exit.
+    patch_paths: Vec<String>,
     /// The seat roots retained under the admitted harness home.
     retained_roots: Vec<PathBuf>,
 }
@@ -608,12 +556,12 @@ impl DshObservations {
             "{label}: no child was launched: {:?}",
             self.launches
         );
-        // Independent of whether a child ever ran: the driver's temporary
-        // directory was never written in at all, so no overlay was staged
-        // — not merely none copied out by a shim that never started.
-        assert!(
-            !self.staging_touched,
-            "{label}: nothing was staged in the driver's temporary directory"
+        // The driver unit test dsh_residual_and_joined_controls_refuse_before_any_observation
+        // checks staging independently of the shim.
+        assert_eq!(
+            self.patch_paths,
+            Vec::<String>::new(),
+            "{label}: no patch reached a child"
         );
         assert!(
             self.overlay.is_empty(),
@@ -645,17 +593,22 @@ impl DshObservations {
             "{label}: one child was launched: {:?}",
             self.launches
         );
-        // The positive control for the absence above: this payload DID
-        // stage, the staging directory says so, and the file itself is
-        // gone by the time anyone can look.
-        assert!(
-            self.staging_touched,
-            "{label}: the driver staged into its temporary directory"
+        let [patch] = self.patch_paths.as_slice() else {
+            panic!(
+                "{label}: expected exactly one staged patch: {:?}",
+                self.patch_paths
+            );
+        };
+        let host_tmp = Path::new("/tmp").canonicalize().unwrap();
+        assert_eq!(
+            Path::new(patch).parent(),
+            Some(host_tmp.as_path()),
+            "{label}"
         );
-        assert!(
-            self.staging_left.is_empty(),
-            "{label}: and left nothing behind: {:?}",
-            self.staging_left
+        assert_eq!(
+            std::fs::symlink_metadata(patch).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound,
+            "{label}: the staged patch is removed when the driver exits"
         );
         assert!(
             self.overlay.contains("root:"),
@@ -691,56 +644,41 @@ struct DshFixture {
     _dsh_home: tempfile::TempDir,
     _operator_home: tempfile::TempDir,
     _evidence: tempfile::TempDir,
-    _staging: tempfile::TempDir,
     workdir: PathBuf,
     dsh_home: PathBuf,
     operator_home: PathBuf,
-    /// The driver child's own `TMPDIR`, watched for staging.
-    staging: PathBuf,
+    /// A seat-reachable `TMPDIR` that must never hold the patch.
+    tmpdir: PathBuf,
     shim: PathBuf,
-    /// What the driver is pointed at as `dsh`. Normally the owned shim;
-    /// a fixture may point it at nothing, which stages an overlay and
-    /// then never launches a child.
-    binary: PathBuf,
     probe_log: PathBuf,
     launch_log: PathBuf,
     overlay_log: PathBuf,
+    patch_path_log: PathBuf,
 }
-
-/// The stamp every run starts its staging directory from, far enough in
-/// the past that no filesystem's timestamp granularity can confuse it
-/// with "now" (POSIX `touch -t [[CC]YY]MMDDhhmm`).
-const STAGING_STAMP: &str = "199001010000";
 
 impl DshFixture {
     fn new() -> Self {
-        Self::pointed_at(None, "exit 1\n")
-    }
-
-    /// The same fixture with no reachable `dsh` at all: the driver still
-    /// stages its seat overlay and then fails to spawn, which is staging
-    /// followed by cleanup with no child execution — the one shape a log
-    /// written by a launched shim can never report.
-    fn without_a_provider() -> Self {
-        Self::pointed_at(Some("dsh-does-not-exist"), "exit 1\n")
+        Self::with_script_ending("exit 1\n")
     }
 
     /// The same fixture whose launched shim never returns. `exec` puts the
     /// stall in the process the driver holds, so a deadline kill reaching
     /// the driver's tree reaches it too.
     fn stalling() -> Self {
-        Self::pointed_at(None, "exec sleep 120\n")
+        Self::with_script_ending("exec sleep 120\n")
     }
 
-    fn pointed_at(missing: Option<&str>, ending: &str) -> Self {
+    fn with_script_ending(ending: &str) -> Self {
         let (workdir_owner, workdir) = canonical_root();
         let (dsh_home_owner, dsh_home) = canonical_root();
         let (operator_home_owner, operator_home) = canonical_root();
         let (evidence_owner, evidence) = canonical_root();
-        let (staging_owner, staging) = canonical_root();
+        let tmpdir = workdir.join("tmp");
+        std::fs::create_dir(&tmpdir).unwrap();
         let probe_log = evidence.join("probes");
         let launch_log = evidence.join("launches");
         let overlay_log = evidence.join("overlay");
+        let patch_path_log = evidence.join("patch-paths");
         // Harmless by construction: it answers a version probe, records
         // what it was asked and what `--patch` handed it, and fails. It
         // never reaches a provider, and a real dsh is unreachable from
@@ -754,61 +692,35 @@ impl DshFixture {
                  printf 'launch\\n' >> '{launches}'\n\
                  prev=\n\
                  for a in \"$@\"; do\n\
-                 \x20 [ \"$prev\" = --patch ] && cat \"$a\" >> '{overlay}'\n\
+                 \x20 if [ \"$prev\" = --patch ]; then\n\
+                 \x20   printf '%s\\n' \"$a\" >> '{patch_paths}'\n\
+                 \x20   cat \"$a\" >> '{overlay}'\n\
+                 \x20 fi\n\
                  \x20 prev=$a\n\
                  done\n\
                  {ending}",
                 probes = probe_log.display(),
                 launches = launch_log.display(),
                 overlay = overlay_log.display(),
+                patch_paths = patch_path_log.display(),
                 version = DSH_SHIM_VERSION,
             ),
         );
-        let binary = match missing {
-            Some(name) => evidence.join(name),
-            None => shim.clone(),
-        };
         Self {
             _workdir: workdir_owner,
             _dsh_home: dsh_home_owner,
             _operator_home: operator_home_owner,
             _evidence: evidence_owner,
-            _staging: staging_owner,
             workdir,
             dsh_home,
             operator_home,
-            staging,
+            tmpdir,
             shim,
-            binary,
             probe_log,
             launch_log,
             overlay_log,
+            patch_path_log,
         }
-    }
-
-    /// Empty the staging directory and stamp it into 1990, so the only
-    /// thing that can move its timestamp forward is the driver creating
-    /// or removing something inside it.
-    fn stamp_staging(&self) {
-        for entry in std::fs::read_dir(&self.staging).unwrap() {
-            let path = entry.unwrap().path();
-            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
-        }
-        let stamped = Command::new("touch")
-            .arg("-t")
-            .arg(STAGING_STAMP)
-            .arg(&self.staging)
-            .status()
-            .expect("the host stamps a directory's timestamp");
-        assert!(stamped.success(), "the staging directory is stamped");
-    }
-
-    /// Whether anything was created or removed in the staging directory
-    /// since it was stamped.
-    fn staging_touched(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let stamped_year_1990 = 700_000_000;
-        std::fs::metadata(&self.staging).unwrap().mtime() > stamped_year_1990
     }
 
     /// The launches and probes the owned shim recorded, readable without
@@ -882,47 +794,23 @@ impl DshFixture {
         );
         messages.push(json!({"proto": "forge-driver/v1", "msg_id": "m4", "type": "shutdown"}));
 
-        self.stamp_staging();
-        let mut child = crate::built::brokkr(["driver"])
+        let mut command = crate::built::brokkr(["driver"]);
+        command
             .arg("dsh")
             .arg("--")
             .args(extra)
-            // Pinned at the shim, for the reason `drive` states: no
-            // conformance run may reach a real dsh.
-            .env("BROKKR_DSH_BIN", &self.binary)
+            // Pinned at the shim, so conformance cannot reach a real dsh.
+            .env("BROKKR_DSH_BIN", &self.shim)
             .env("HOME", &self.operator_home)
             .env("DSH_HOME", &self.dsh_home)
-            // The seat overlay is staged under the driver's own TMPDIR,
-            // which is this fixture's to watch.
-            .env("TMPDIR", &self.staging)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        for message in &messages {
-            writeln!(stdin, "{message}").unwrap();
-        }
-        drop(stdin);
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+            .env("TMPDIR", &self.tmpdir);
+        let output = driver_exchange(&mut command, &messages, "dsh");
         DshObservations {
-            out: String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect(),
+            out: driver_rows(&output),
             probes: log_lines(&self.probe_log),
             launches: log_lines(&self.launch_log),
             overlay: std::fs::read_to_string(&self.overlay_log).unwrap_or_default(),
-            staging_touched: self.staging_touched(),
-            staging_left: std::fs::read_dir(&self.staging)
-                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
-                .unwrap_or_default(),
+            patch_paths: log_lines(&self.patch_path_log),
             retained_roots: match std::fs::read_dir(self.dsh_home.join("sessions").join("brokkr")) {
                 Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
                 Err(_) => Vec::new(),
@@ -1045,6 +933,34 @@ fn session(input: Value) -> [Value; 3] {
     ]
 }
 
+fn driver_exchange(command: &mut Command, messages: &[Value], case: &str) -> std::process::Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in messages {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{case}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn driver_rows(output: &std::process::Output) -> Vec<Value> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 fn drive_charter(kind_args: &[&str], shim: &Path, workdir: &Path, role: &Path) -> Vec<Value> {
     // Every harness home is test-owned. Conformance must never make a
     // driver name (or create under) the operator's real transcript home.
@@ -1060,7 +976,8 @@ fn drive_charter(kind_args: &[&str], shim: &Path, workdir: &Path, role: &Path) -
         "allowed_results": ["resolved"], "context": {},
     });
     let messages = session(input);
-    let mut child = crate::built::brokkr(["driver"])
+    let mut command = crate::built::brokkr(["driver"]);
+    command
         .args(kind_args)
         .env("BROKKR_CLAUDE_BIN", shim)
         // Pinned unconditionally: no conformance test may ever spawn a
@@ -1070,28 +987,10 @@ fn drive_charter(kind_args: &[&str], shim: &Path, workdir: &Path, role: &Path) -
         .env("BROKKR_DSH_BIN", shim)
         .env("HOME", operator_home.path())
         .env("CODEX_HOME", codex_home.path())
-        .env("DSH_HOME", dsh_home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for message in &messages {
-        writeln!(stdin, "{message}").unwrap();
-    }
-    drop(stdin);
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .env("DSH_HOME", dsh_home.path());
+    let output = driver_exchange(&mut command, &messages, kind_args[0]);
     let _ = std::fs::remove_file(&result_path);
-    let parsed: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let parsed = driver_rows(&output);
     // A transcript row proves the selected harness home, not merely the
     // vocabulary. Invalid invocations can refuse before a driver exists.
     if let Some(row) = parsed
@@ -1831,28 +1730,11 @@ fn drive_with_secrets(
     for (key, value) in parent_env {
         command.env(key, value);
     }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for message in &messages {
-        writeln!(stdin, "{message}").unwrap();
-    }
-    drop(stdin);
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let parsed = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    (parsed, String::from_utf8_lossy(&out.stderr).into_owned())
+    let output = driver_exchange(&mut command, &messages, "secret bindings");
+    (
+        driver_rows(&output),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
 #[test]
@@ -2042,30 +1924,12 @@ fn a_resumed_mismatch_is_never_an_accepted_success() {
         let messages = codex_resume_messages(&input, offered);
         let operator_home = tempfile::tempdir().unwrap();
         let codex_home = tempfile::tempdir().unwrap();
-        let mut child = crate::built::brokkr(["driver", "codex", "--", "--sandbox", "read-only"])
+        let mut command = crate::built::brokkr(["driver", "codex", "--", "--sandbox", "read-only"]);
+        command
             .env("BROKKR_CODEX_BIN", &shim)
             .env("HOME", operator_home.path())
-            .env("CODEX_HOME", codex_home.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        for message in &messages {
-            writeln!(stdin, "{message}").unwrap();
-        }
-        drop(stdin);
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{case}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let parsed: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+            .env("CODEX_HOME", codex_home.path());
+        let parsed = driver_rows(&driver_exchange(&mut command, &messages, case));
         assert!(
             std::fs::metadata(&result).is_ok(),
             "{case}: the delivered file is retained for diagnosis"
@@ -2598,30 +2462,12 @@ fn launch_row<'a>(parsed: &'a [Value], word: &str) -> &'a Value {
 fn drive_codex(driver: &[String], shim: &Path, messages: &[Value]) -> Vec<Value> {
     let operator_home = tempfile::tempdir().unwrap();
     let codex_home = tempfile::tempdir().unwrap();
-    let mut child = crate::built::brokkr(driver)
+    let mut command = crate::built::brokkr(driver);
+    command
         .env("BROKKR_CODEX_BIN", shim)
         .env("HOME", operator_home.path())
-        .env("CODEX_HOME", codex_home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for message in messages {
-        writeln!(stdin, "{message}").unwrap();
-    }
-    drop(stdin);
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+        .env("CODEX_HOME", codex_home.path());
+    driver_rows(&driver_exchange(&mut command, messages, "codex"))
 }
 
 // ---------------------------------------------------------------------------
