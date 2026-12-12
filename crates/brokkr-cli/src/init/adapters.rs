@@ -400,7 +400,7 @@ const CODEX: &str = r#"{
   "binary": "codex",
   "driver": ["{brokkr}", "driver", "codex", "--"],
   "models": {
-    "astra": "gpt-6.2-astra",
+    "astra": "gpt-6.3-astra",
     "sol": "gpt-6.2-sol",
     "terra": "gpt-6.1-terra"
   },

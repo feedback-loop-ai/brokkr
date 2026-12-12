@@ -87,7 +87,7 @@ fn a_folder_carrying_older_ids_names_each_and_says_which_differ() {
         [
             "info     claude: fable maps to claude-fable-5-1; this release's init writes \
              claude-fable-5-2",
-            "info     codex: astra maps to gpt-6-astra; this release's init writes gpt-6.2-astra",
+            "info     codex: astra maps to gpt-6-astra; this release's init writes gpt-6.3-astra",
             "info     codex: sol maps to gpt-6.1-sol; this release's init writes gpt-6.2-sol",
             "info     codex: terra maps to gpt-5.6-terra; this release's init writes gpt-6.1-terra",
         ],
@@ -100,6 +100,17 @@ fn a_folder_carrying_older_ids_names_each_and_says_which_differ() {
     );
     assert!(
         rendered.contains("would run fable (claude-fable-5-1) via claude here (chain fable → "),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn astra_on_6_2_names_the_new_scaffold_id() {
+    let root = tempfile::tempdir().unwrap();
+    let rendered = doctor_on(root.path(), &[("codex", "astra", "gpt-6.2-astra")]);
+    assert_eq!(
+        info_lines(&rendered),
+        ["info     codex: astra maps to gpt-6.2-astra; this release's init writes gpt-6.3-astra"],
         "{rendered}"
     );
 }
