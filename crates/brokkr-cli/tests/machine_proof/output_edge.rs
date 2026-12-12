@@ -91,13 +91,10 @@ fn the_output_edge_masks_with_the_shared_masker_and_serializes_once() {
     let ledgers = [at(&ledger, "bind"), at(&ledger, "open_with")];
     assert_eq!(served("Guard::new("), ledgers.concat());
     let adapters = PathBuf::from("brokkr-drivers/src/adapters.rs");
-    let opencode = PathBuf::from("brokkr-drivers/src/adapters/opencode/session.rs");
     let probe = PathBuf::from("brokkr-drivers/src/adapters/probe.rs");
-    // OpenCode checks both the launch row and transcript address before publishing.
+    // Kept-session address checks reach the shared masker through seat_row.
     let mut json_masks = [
         at(&ledger, "masked"),
-        at(&opencode, "check_address"),
-        at(&opencode, "check_address"),
         at(&probe, "seat_row"),
         at(&adapters, "run_seat_with"),
         at(&adapters, "run_seat_with"),
