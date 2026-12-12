@@ -26,6 +26,8 @@ pub brokkr_store_http::HttpStoreError::Transport::op: &'static str
 pub brokkr_store_http::HttpStoreError::Transport::source: ureq::error::Error
 pub brokkr_store_http::HttpStoreError::Unauthorized(&'static str)
 pub brokkr_store_http::HttpStoreError::UrlExtras
+impl core::convert::From<brokkr_store_http::HttpStoreError> for brokkr_store::error::StoreError
+pub fn brokkr_store::error::StoreError::from(brokkr_store_http::HttpStoreError) -> Self
 pub enum brokkr_store_http::Scope
 pub brokkr_store_http::Scope::Admin
 pub brokkr_store_http::Scope::Read
@@ -113,7 +115,7 @@ pub brokkr_store_http::ServerConfig::read_wait: core::time::Duration
 pub brokkr_store_http::ServerConfig::tokens: alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>
 impl brokkr_store_http::ServerConfig
 pub fn brokkr_store_http::ServerConfig::new(alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>) -> brokkr_store_http::ServerConfig
-pub struct brokkr_store_http::Token
+pub struct brokkr_store_http::Token(_)
 impl brokkr_store_http::Token
 pub fn brokkr_store_http::Token::new(alloc::string::String) -> core::result::Result<brokkr_store_http::Token, brokkr_store_http::HttpStoreError>
 impl core::fmt::Debug for brokkr_store_http::Token
