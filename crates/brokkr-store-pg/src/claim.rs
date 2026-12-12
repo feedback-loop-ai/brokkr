@@ -20,7 +20,9 @@ use brokkr_store::ports::{
 use brokkr_store::{Attribution, EntryId, QueueRefusal, Seen, StoreError, Wait};
 
 use crate::config::PgConfig;
-use crate::coordination::{cooldowns_at, decode_entry_state, parse_wait_on, queue_latch_in_tx};
+use crate::coordination::{
+    cooldowns_at, decode_entry_state, parse_wait_on, queue_latch_in_tx, queue_merge_exists,
+};
 use crate::error::PgError;
 use crate::lock_client;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -98,11 +100,15 @@ const NEXT_PENDING_SQL: &str = "SELECT id, payload, priority, added_at,
      ORDER BY priority DESC, id ASC
      FOR UPDATE SKIP LOCKED
      LIMIT 1";
-const AWAITED_SQL: &str = "SELECT w.awaits, w.condition, e.status, e.run_id
+const AWAITED_SQL: &str = concat!(
+    "SELECT w.awaits, w.condition, e.status, e.run_id, ",
+    queue_merge_exists!(),
+    "
      FROM brokkr_queue_waits w
      JOIN brokkr_queue_entries e ON e.id = w.awaits
      WHERE w.entry_id = $1::bigint
-     ORDER BY w.awaits ASC";
+     ORDER BY w.awaits ASC"
+);
 const IN_FLIGHT_SQL: &str = "SELECT id FROM brokkr_queue_entries
      WHERE status = 'launching' AND run_id IS NULL AND claimed_by = $1
      ORDER BY id ASC
@@ -203,7 +209,8 @@ fn awaited(tx: &mut PgClient, id: i64) -> Result<Vec<Awaited>, StoreError> {
         let on = parse_wait_on(row.get_str(1).map_err(PgError::into_store_error)?)?;
         let status = row.get_str(2).map_err(PgError::into_store_error)?;
         let run = row.get_opt_str(3).map_err(PgError::into_store_error)?;
-        let (state, _) = decode_entry_state(status, run, &mut 0)?;
+        let merged = row.get_i64(4).map_err(PgError::into_store_error)? != 0;
+        let (state, _) = decode_entry_state(status, run, merged, &mut 0)?;
         waits.push(Awaited {
             wait: Wait { entry, on },
             state,

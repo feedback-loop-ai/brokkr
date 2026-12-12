@@ -157,6 +157,7 @@ pub struct MockDb {
     pub queue_entries: BTreeMap<i64, QueueRow>,
     pub queue_spawned_at: BTreeMap<i64, String>,
     pub queue_waits: BTreeMap<(i64, i64), String>,
+    pub queue_merges: BTreeMap<i64, Vec<(String, String, String)>>,
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
     pub worktrees: BTreeMap<(String, String), WorktreeDbRow>,

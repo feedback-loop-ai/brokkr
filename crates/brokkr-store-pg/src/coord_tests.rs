@@ -4,8 +4,14 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_store::ports::{ClaimOutcome, Claimed, CoordinationStore, EventLog};
-use brokkr_store::{EntryId, EntryState, NewEntry, QueueRefusal, StoreError, Wait, WaitOn};
+use brokkr_store::ports::{
+    ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, CoordinationStore, EventLog, Judgement,
+    SqlitePorts,
+};
+use brokkr_store::{
+    Attribution, EntryId, EntryState, NewEntry, QueueCommand, QueueRefusal, Store, StoreError,
+    Wait, WaitOn,
+};
 use serde_json::json;
 
 use crate::test_support::{
@@ -26,6 +32,115 @@ fn connect_coord_pair() -> (MockPgServer, PgCoordinationStore, PgStore) {
     let coord = PgCoordinationStore::connect(&cfg).expect("coord");
     let unified = PgStore::connect(&cfg).expect("unified");
     (srv, coord, unified)
+}
+
+const MERGE_BY: Attribution<'_> = Attribution {
+    operator: "reviewer",
+    reason: "PR #42 at abc0123",
+};
+
+fn merge_wait_sequence(
+    coord: &dyn CoordinationStore,
+    log: &dyn EventLog,
+    mut merge: impl FnMut(EntryId) -> Result<(), StoreError>,
+) -> EntryId {
+    let now = "2026-11-27T12:00:00Z";
+    let run = "prerequisite";
+    let prerequisite = coord
+        .enqueue(
+            &NewEntry {
+                payload: "A",
+                priority: 0,
+                waits: &[],
+            },
+            now,
+        )
+        .unwrap();
+    let waits = [format!("{prerequisite}:merged").parse().unwrap()];
+    let dependent = coord
+        .enqueue(
+            &NewEntry {
+                payload: "B",
+                priority: 1,
+                waits: &waits,
+            },
+            now,
+        )
+        .unwrap();
+
+    let err = merge(prerequisite).unwrap_err();
+    assert!(matches!(err, StoreError::Queue(QueueRefusal::Unstarted(id)) if id == prerequisite));
+    assert_eq!(
+        err.to_string(),
+        format!("queue entry {prerequisite} has started no run, so no merge of its work can be recorded")
+    );
+
+    let mut judge = |candidate: &ClaimCandidate<'_>| {
+        if candidate.waits.iter().all(|awaited| {
+            awaited.wait == waits[0]
+                && matches!(awaited.state, EntryState::Claimed { merged: true, .. })
+        }) {
+            Judgement::Admit
+        } else {
+            Judgement::Defer
+        }
+    };
+    let ask = ClaimRequest {
+        worker: "worker",
+        generation: coord.dispatch_hold(17).unwrap(),
+        now,
+    };
+    let mut claim = || coord.claim_next(&ask, &mut judge);
+    assert_eq!(claimed(claim()).id, prerequisite);
+    assert!(matches!(
+        merge(prerequisite),
+        Err(StoreError::Queue(QueueRefusal::Launching(id))) if id == prerequisite
+    ));
+    log.create_run(run, &manifest("prerequisite")).unwrap();
+    coord
+        .queue_link_port(prerequisite, ask.worker, ask.generation, run, "linked")
+        .unwrap();
+    assert_eq!(claim().unwrap(), ClaimOutcome::Deferred { judged: 1 });
+
+    merge(prerequisite).unwrap();
+    let merged = EntryState::Claimed {
+        run: run.into(),
+        merged: true,
+    };
+    assert_eq!(coord.queue_entry(prerequisite).unwrap().state, merged);
+    let listed = coord.list_queue().unwrap();
+    let entry = listed
+        .iter()
+        .find(|entry| entry.id == prerequisite)
+        .unwrap();
+    assert_eq!(entry.state, merged);
+    assert_eq!(claimed(claim()).id, dependent);
+    prerequisite
+}
+
+#[test]
+fn merged_wait_and_unstarted_refusal_match_sqlite() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("journal.db");
+    let sqlite = Store::open(&path).unwrap();
+    let mut sqlite_writer = Store::open(&path).unwrap();
+    let ports = SqlitePorts::new(&sqlite);
+    merge_wait_sequence(&ports, &ports, |entry| {
+        sqlite_writer
+            .queue_command(entry, QueueCommand::Merged, MERGE_BY)
+            .map(|_| ())
+    });
+
+    let (srv, _, pg) = connect_coord_pair();
+    let prerequisite = merge_wait_sequence(&pg, &pg, |entry| pg.queue_merge(entry, MERGE_BY));
+    let db = srv.db.lock().unwrap();
+    assert!(db.created_tables.contains("brokkr_queue_merges"));
+    let [(operator, reason, recorded_at)] = db.queue_merges[&prerequisite.0].as_slice() else {
+        panic!("one merge witness");
+    };
+    assert_eq!(operator, MERGE_BY.operator);
+    assert_eq!(reason, MERGE_BY.reason);
+    brokkr_store::ports::parse_clock(recorded_at).unwrap();
 }
 
 #[test]

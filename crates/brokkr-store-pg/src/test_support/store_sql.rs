@@ -1,3 +1,4 @@
+use super::dispatch_sql::{merge_col, MERGE_EXISTS};
 use super::{pi64, pstr, CooldownDbRow, MockDb, ProjEventRow, SqlRes};
 
 pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
@@ -464,6 +465,7 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
         return Ok((vec![], "INSERT 0 1".into()));
     }
     if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
+        && norm.contains(MERGE_EXISTS)
         && norm.ends_with("WHERE e.id = $1::bigint")
     {
         let id = pi64(params, 0);
@@ -485,6 +487,7 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
         return Ok((rows, "SELECT".into()));
     }
     if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
+        && norm.contains(MERGE_EXISTS)
         && norm.contains("WHERE e.status <> 'dropped'")
     {
         let mut items: Vec<_> = db
@@ -534,6 +537,7 @@ fn queue_entry_snapshot_cols(db: &MockDb, id: i64, e: &super::QueueRow) -> Vec<O
         pin,
         latch.map(|(seq, _)| seq.to_string()),
         latch.map(|(_, l)| l.1.clone()),
+        merge_col(db, id),
     ]
 }
 
@@ -546,7 +550,9 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.starts_with("SELECT w.awaits, w.condition, e.status, e.run_id") {
+    if norm.starts_with("SELECT w.awaits, w.condition, e.status, e.run_id,")
+        && norm.contains(MERGE_EXISTS)
+    {
         let target = pi64(params, 0);
         let rows = db
             .queue_waits
@@ -559,6 +565,7 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
                     Some(c.clone()),
                     Some(awaited.2.clone()),
                     awaited.5.clone(),
+                    merge_col(db, *a),
                 ]
             })
             .collect();

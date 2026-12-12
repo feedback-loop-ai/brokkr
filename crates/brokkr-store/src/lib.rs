@@ -117,6 +117,7 @@ pub use opening::Opened;
 pub use orders::OrderRefusal;
 pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
 pub use ports::ManifestRefusal;
+pub use queue::admit as admit_queue_command;
 pub use queue::{
     claim_stands, AnsweredLift, Attribution, Claim, ClaimFacts, Claiming, Cooldown,
     CooldownAggregate, CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal,
