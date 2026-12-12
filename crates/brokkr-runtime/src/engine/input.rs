@@ -2,10 +2,9 @@
 //! and recovery rebuilds, composed from the journal, the pinned bundle and
 //! the feature alone (#288).
 //!
-//! [`Engine::seat_input`] resolves the seat and its body, then composes in
-//! steps: [`Engine::seat_context`] the context the seat reads,
-//! [`Engine::body_input`] the shape its body runs in, and the marks, the
-//! sealed secret bindings and the house rules beside them.
+//! The typed seat input composes the context the seat reads, the shape its
+//! body runs in, the site marks, the sealed secret bindings, the house rules
+//! and the gate-read plan for seats that opt in.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,7 @@ use brokkr_protocol::seat_input::{
 };
 use serde_json::Value;
 
+use super::gate_read::GateReadRequest;
 use super::sequence::nearest_change;
 use super::{Engine, EngineError};
 use crate::agents::Candidate;
@@ -102,13 +102,26 @@ impl Engine {
     /// match, or the run parks instead of running something else. Its
     /// canonical JSON is [`SeatInput`]'s serde form, so the digest covers
     /// exactly the typed document.
+    #[cfg(test)]
     pub(super) fn seat_input(
         &self,
         state: &RunState,
         phase: &str,
         effect_id: &str,
     ) -> Result<Value, EngineError> {
-        let input = self.requested_input(state, phase, effect_id)?;
+        self.seat_input_with_gate_read(state, phase, effect_id, None)
+    }
+
+    /// Build the canonical JSON with the optional gate-read request recovered
+    /// from the journal, or planned when the effect is first requested.
+    pub(super) fn seat_input_with_gate_read(
+        &self,
+        state: &RunState,
+        phase: &str,
+        effect_id: &str,
+        gate_read: Option<&GateReadRequest>,
+    ) -> Result<Value, EngineError> {
+        let input = self.requested_input(state, phase, effect_id, gate_read)?;
         Ok(serde_json::to_value(input).expect("a seat input serializes to a JSON object"))
     }
 
@@ -117,6 +130,7 @@ impl Engine {
         state: &RunState,
         phase: &str,
         effect_id: &str,
+        gate_read: Option<&GateReadRequest>,
     ) -> Result<SeatInput, EngineError> {
         let seat = self.bundle.seats.get(phase).ok_or_else(|| {
             let detail = format!("no seat for phase '{phase}' (compile enforces this)");
@@ -167,6 +181,13 @@ impl Engine {
             }),
             false => None,
         };
+        let house_rules = self.house_rules()?;
+        let gate_read = gate_read
+            .map(|request| {
+                let patch_path = request.patch_path(&self.run_local(), effect_id);
+                super::gate_read::input_for_plan(&request.plan, &patch_path)
+            })
+            .transpose()?;
         Ok(SeatInput {
             feature: self.feature.clone(),
             phase: phase.to_string(),
@@ -181,8 +202,12 @@ impl Engine {
             hands: standing.as_ref().map(|standing| standing.hands.to_string()),
             scratch_dir: scratch,
             secrets,
-            house_rules: self.house_rules()?,
-            spec_dialect: (self.marks().seat_dialect_text(phase, has_change)).map(str::to_string),
+            house_rules,
+            spec_dialect: self
+                .marks()
+                .seat_dialect_text(phase, has_change)
+                .map(str::to_string),
+            gate_read,
         })
     }
 
@@ -284,6 +309,7 @@ pub struct Unspelled {
 pub(super) enum RunPath {
     Workdir,
     Store,
+    GateReadPatch,
 }
 
 impl RunPath {
@@ -291,12 +317,13 @@ impl RunPath {
         match self {
             Self::Workdir => "seat's workdir",
             Self::Store => "secrets store's path",
+            Self::GateReadPatch => "gate-read patch summary path",
         }
     }
 }
 
 /// `path` as the text a seat's input carries, or refused as `which`.
-fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
+pub(super) fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     path.to_str().ok_or_else(|| Unspelled {
         which,
         path: path.to_path_buf(),

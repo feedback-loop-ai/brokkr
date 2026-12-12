@@ -12,6 +12,10 @@ autotests = false
 [lints]
 workspace = true
 
+[features]
+# Test-only staging helpers shared with brokkr-drivers tests; never enabled in shipped builds.
+test-support = []
+
 # Each integration test file here needs a process of its own, so this crate
 # has no one-binary root (#423); brokkr-cli's `test_targets` refuses a file
 # under tests/ that is not declared below.

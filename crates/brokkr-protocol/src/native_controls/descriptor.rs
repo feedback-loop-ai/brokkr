@@ -214,6 +214,14 @@ static QODER: HarnessDescriptor = HarnessDescriptor {
     ..OPAQUE_BASE
 };
 
+static OPENCODE: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Opencode,
+    command_name: "opencode",
+    serving_shape: Some(ServingShape::Opencode),
+    known_powers: &["web-fetch", "web-search"],
+    ..OPAQUE_BASE
+};
+
 static AGY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Agy,
     command_name: "agy",
@@ -231,9 +239,17 @@ static EXEC: HarnessDescriptor = HarnessDescriptor {
     ..OPAQUE_BASE
 };
 
+static PI: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Pi,
+    command_name: "pi",
+    serving_shape: Some(ServingShape::Pi),
+    ..OPAQUE_BASE
+};
+
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.
-pub(crate) static ALL: [&HarnessDescriptor; 7] =
-    [&CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &AGY, &EXEC];
+pub(crate) static ALL: [&HarnessDescriptor; 9] = [
+    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI,
+];
 
 /// Total static lookup of the descriptor for `kind` (zero wildcards).
 pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
@@ -243,8 +259,10 @@ pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
         AdapterKind::Codex => &CODEX,
         AdapterKind::Dsh => &DSH,
         AdapterKind::Qoder => &QODER,
+        AdapterKind::Opencode => &OPENCODE,
         AdapterKind::Agy => &AGY,
         AdapterKind::Exec => &EXEC,
+        AdapterKind::Pi => &PI,
     }
 }
 

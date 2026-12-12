@@ -63,7 +63,15 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(silent, [AdapterKind::Qoder, AdapterKind::Exec]);
+    assert_eq!(
+        silent,
+        [
+            AdapterKind::Qoder,
+            AdapterKind::Opencode,
+            AdapterKind::Exec,
+            AdapterKind::Pi
+        ]
+    );
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -206,7 +214,6 @@ fn a_start_that_cannot_be_read_is_refused_by_name() {
         assert_eq!(unread, refused, "{start}");
     }
     // On the wire, the refusal is the start's one answer: no `accepted`.
-    let answered = answers(AdapterKind::Exec, &[], json!({"result_path": 7}), false);
     let failed = Message::new(Body::Result {
         refusal: None,
         effect_id: "effect".into(),
@@ -223,6 +230,13 @@ fn a_start_that_cannot_be_read_is_refused_by_name() {
         value.as_object_mut().unwrap().remove("msg_id");
         value
     };
-    assert_eq!(wire(answered.last().unwrap()), wire(&failed));
-    assert_eq!(answered.len(), 2, "capabilities, then the refusal");
+    for kind in [AdapterKind::Exec, AdapterKind::Opencode, AdapterKind::Pi] {
+        let answered = answers(kind, &[], json!({"result_path": 7}), false);
+        assert_eq!(wire(answered.last().unwrap()), wire(&failed), "{kind:?}");
+        assert_eq!(
+            answered.len(),
+            2,
+            "{kind:?} sends capabilities, then the refusal"
+        );
+    }
 }

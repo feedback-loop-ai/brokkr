@@ -80,7 +80,29 @@ reach_record! {
         /// beside the HOME; never read from the artifact root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_state: Option<StateKey> => [serde(default)],
+        /// The staged private Git common directory and read-only control files
+        /// for a boxed seat in a linked worktree (decision 0138 ruling 7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_common: Option<PrivateCommon> => [serde(default, deserialize_with = "driver_private_common")],
     }
+}
+
+reach_record! {
+    /// The staged private Git common directory (`store`) and read-only control
+    /// directory (`trusted`) for a boxed seat in a linked Git worktree
+    /// (decision 0138 ruling 7).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PrivateCommon, DriverPrivateCommon {
+        store: Source => [serde(deserialize_with = "object::one")],
+        trusted: Source => [serde(deserialize_with = "object::one")],
+    }
+}
+
+fn driver_private_common<'de, D: Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<PrivateCommon>, D::Error> {
+    object::optional::<_, DriverPrivateCommon>(reader)
+        .map(|private| private.map(DriverPrivateCommon::into_record))
 }
 
 reach_record! {
@@ -132,7 +154,15 @@ impl Sealed {
             binds,
             store,
             run_state: None,
+            private_common: None,
         }
+    }
+
+    /// Seal the staged private Git common directory beside this reach
+    /// (decision 0138 ruling 7).
+    pub fn with_private_common(mut self, private_common: PrivateCommon) -> Sealed {
+        self.private_common = Some(private_common);
+        self
     }
 
     /// Seal the run state's key beside the HOME (#1091 ar14, W3), so a
@@ -179,11 +209,33 @@ impl Sealed {
         self.run_state.as_ref()
     }
 
+    /// The staged private Git common directory for a linked worktree, where sealed.
+    pub fn private_common(&self) -> Option<&PrivateCommon> {
+        self.private_common.as_ref()
+    }
+
     /// Return a copy of this reach with one additional sealed bind source.
     pub fn with_extra_bind(&self, extra: Source) -> Sealed {
         let mut sealed = self.clone();
         sealed.binds.push(extra);
         sealed
+    }
+}
+
+impl PrivateCommon {
+    /// The staged private Git common directory and read-only control files, as sealed.
+    pub fn new(store: Source, trusted: Source) -> PrivateCommon {
+        PrivateCommon { store, trusted }
+    }
+
+    /// The private common directory bound read-write for the seat.
+    pub fn store(&self) -> &Source {
+        &self.store
+    }
+
+    /// The read-only staged control files directory.
+    pub fn trusted(&self) -> &Source {
+        &self.trusted
     }
 }
 

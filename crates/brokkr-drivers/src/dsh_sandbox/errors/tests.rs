@@ -137,7 +137,7 @@ fn every_scope_refusal_reads_as_it_always_has() {
                 root: workspace.clone(),
             },
             "this seat's workspace /w/inner is a subdirectory of the linked worktree at /w, and \
-             the scoped runner serves a worktree at its own root: the writable root dsh gives \
+             the scoped runner serves a worktree at its own root: the writable root the box gives \
              the seat would not cover the rest of the worktree. Run the seat from /w",
         ),
         (
@@ -163,7 +163,7 @@ fn every_staged_refusal_reads_as_it_always_has() {
                 trusted: path("/tmp/t"),
                 root: path("/tmp"),
             },
-            "the files the dsh runner mounts read-only are staged in /tmp/t, which lies under \
+            "the files the scoped runner mounts read-only are staged in /tmp/t, which lies under \
              /tmp — a path this seat's box can write, so a boxed command could rewrite the very \
              files the mounts stand for",
         ),
@@ -213,14 +213,14 @@ fn every_store_error_reads_as_it_always_has() {
                 backend: "reftable".into(),
             },
             "the repository at /c stores its refs with git's `reftable` backend, and the scoped \
-             dsh runner builds the seat's private common directory by copying the `files` \
+             runner builds the seat's private common directory by copying the `files` \
              backend's ref tree; it will not hand a seat a store whose branches are missing. Run \
              the seat from a standalone checkout, or convert the repository with `git refs \
              migrate --ref-format=files`",
         ),
         (
             StoreError::Staging("no room".into()),
-            "dsh driver: could not stage the seat's private git store: no room",
+            "brokkr seat: could not stage the seat's private git store: no room",
         ),
         (
             StoreError::NoBranch {
@@ -253,8 +253,8 @@ fn every_store_error_reads_as_it_always_has() {
                 now: Some("abc".into()),
             },
             "refs/heads/slice moved on the host while the seat ran: it stood at no commit when \
-             the seat started and stands at abc now. The driver promotes the seat's commits onto \
-             the value the branch had then, and will not overwrite work something else did \
+             the seat started and stands at abc now. The runner promotes the seat's commits onto \
+             the value the ref had then, and will not overwrite work something else did \
              meanwhile",
         ),
         (
@@ -287,7 +287,7 @@ fn every_kept_store_and_row_refusal_reads_as_it_always_has() {
     };
     assert_eq!(
         reclaimed.to_string(),
-        "dsh driver: the promotion refused. The seat's commits are not lost: its private git \
+        "brokkr seat: the promotion refused. The seat's commits are not lost: its private git \
          store is kept at /s, and `git --git-dir=/s log refs/heads/slice` still reads them. \
          Nothing removes that directory afterwards; it is the operator's to delete once the \
          commits are safe"
@@ -301,9 +301,9 @@ fn every_kept_store_and_row_refusal_reads_as_it_always_has() {
     };
     assert_eq!(
         unreclaimed.to_string(),
-        "dsh driver: the promotion refused. The seat's commits are not lost: its private git \
-         store is kept at /s. But the driver could not take that directory back from the box \
-         (EACCES), so it is NOT a repository the driver authored and this refusal will not \
+        "brokkr seat: the promotion refused. The seat's commits are not lost: its private git \
+         store is kept at /s. But the runner could not take that directory back from the box \
+         (EACCES), so it is NOT a repository the runner authored and this refusal will not \
          invite git to read it: a `commondir` the seat left redirects any `--git-dir` at a \
          repository the seat built, whose configuration names the commands git then runs. Take \
          the directory back by hand before reading it — delete every name in it except \

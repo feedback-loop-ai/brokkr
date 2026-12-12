@@ -151,6 +151,16 @@ pub(super) struct Unstarted {
 }
 
 impl SeatStart {
+    /// A synthetic invocation with the same site parsing as a wire start.
+    #[cfg(test)]
+    pub(super) fn for_invocation(input: &Value, probe: bool) -> Self {
+        let mut start = json!({"effect_id": "effect", "attempt_id": "attempt", "input": input});
+        if probe {
+            start["probe"] = json!(true);
+        }
+        Self::read(&start).unwrap()
+    }
+
     /// The start `message` names, or why it launches nothing, in the order
     /// the refusals have always been met: a malformed probe marker (decision
     /// 0103 ruling 4(a)), a missing correlation (#372), then an input whose

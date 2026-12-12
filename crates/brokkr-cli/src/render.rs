@@ -527,6 +527,12 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
                 Safe::new(&part.transcript_cell.text).as_str()
             ),
         );
+        if let Some(gate_read) = &part.gate_read {
+            push_line(
+                &mut out,
+                &format!("    gate read  {}", Safe::new(&gate_read.text).as_str()),
+            );
+        }
         // Which agent resolution selected this seat (decision 0016).
         // The sentence comes from the single
         // derivation; this surface only indents it.
@@ -640,6 +646,12 @@ pub(crate) fn inspect(
                 &format!("     junction  {}", Safe::new(&taken.label()).as_str()),
             );
         }
+    }
+    if let Some(gate_reads) = &view.gate_reads {
+        push_line(
+            &mut out,
+            &format!("     gate reads  {}", Safe::new(&gate_reads.text).as_str()),
+        );
     }
     if let Some(ruling) = &view.ruling {
         inspect::ruling_lines(&mut out, ruling);
