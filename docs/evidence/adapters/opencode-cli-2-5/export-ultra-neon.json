@@ -1,0 +1,104 @@
+{
+  "info": {
+    "id": "ses_d94c07d97ffeA4MtvDoIF28n5m",
+    "projectID": "39b7369868b3526b08fc8102c0a459abe3ec1e9f",
+    "model": {
+      "id": "gemini-4-neon",
+      "providerID": "google-ai-plan",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 2050,
+      "output": 2,
+      "reasoning": 18,
+      "cache": {
+        "read": 2576,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797095654005,
+      "updated": 1797095656768,
+      "busy": 1797095654453,
+      "idle": 1797095656775
+    },
+    "title": "ultra",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/ultra"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b3f827e001M2o2z5LPY0fjS2",
+      "time": {
+        "created": 1797095654464
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b3f8448001piXUlx8kiZ9zUs",
+      "time": {
+        "created": 1797095654477,
+        "firstToken": 1797095656745,
+        "streamed": 1797095656759,
+        "completed": 1797095656768
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "gemini-4-neon",
+        "providerID": "google-ai-plan",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "",
+          "native": {
+            "interactionSignature": "Eo0CCooCAVjVB3urwyhDvu0whHL4feoyz1FsekIyg7+g5BLbiiNQW+UT5oTiIvU+1b+0YvYnHJ+THTdDSC0j/fO88vrVcYbRu6ezmFwdN7ur5egtDGzUhG5eEWjqNo4rIXKA93WtHdzZKkAaZ+VWObD9eJ5IfYAjmC/ve8RroC/BHtiXIXzT9999j5AbiEo2yqRcFi4AGsTBsKoxdUzGhHEgBkpFHFc9h6gJOag1eJ/DQs0XY6ZAkt71p8mVsL0WEFBLtIG5qYFz4TXuypZymUZ5Cev3MMCZy5rtNq4WStHNqnog+D0FPwGgyQd9/Jax8Ar5XrqzJEpKdcD3nXdeiruuhn6r1XEcbprW/N+kVVA="
+          },
+          "time": {
+            "created": 1797095656749,
+            "completed": 1797095656751
+          }
+        },
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "completed",
+      "native": {
+        "interactionId": ""
+      },
+      "cost": 0,
+      "tokens": {
+        "input": 2050,
+        "output": 2,
+        "reasoning": 18,
+        "cache": {
+          "read": 2576,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b3f8d470015OwruVjEi5GHo9",
+      "time": {
+        "created": 1797095656775
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

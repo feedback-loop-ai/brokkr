@@ -1,0 +1,65 @@
+{
+ "model": "qwen4-max",
+ "messages": [
+  {
+   "role": "system",
+   "content": [
+    {
+     "type": "text",
+     "text": {
+      "elided": "same as pin-119-qwen4-max-xhigh-request.requests/req-1.json $.messages[0].content[0].text",
+      "chars": 1808,
+      "sha256": "776544ee10dd6f5b3167ecf0a03b02ad719d19e74291116639c3647bd30cf52d"
+     },
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    },
+    {
+     "type": "text",
+     "text": "# Your Model\n- Name: Qwen4 Max\n- Provider ID: alibaba-token-plan\n- Model ID: qwen4-max"
+    },
+    {
+     "type": "text",
+     "text": {
+      "elided": "same as variant-qwen4-max-default-request.requests/req-1.json $.messages[0].content[2].text",
+      "chars": 4589,
+      "sha256": "217866ed89c25cba1c6ad17da107f380665e00ecfecd104c252e2914b84dc5cc"
+     }
+    },
+    {
+     "type": "text",
+     "text": "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Reply with exactly READY",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ]
+  }
+ ],
+ "tools": {
+  "elided": "same as pin-119-glm-5.4-max-request.requests/req-1.json $.tools",
+  "chars": 15847,
+  "sha256": "2321a42cb5bce48068dcbfe765e68808ae208545a1fa6c56434f218a65e228bf",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_completion_tokens": 256000,
+ "reasoning_effort": "low",
+ "enable_thinking": true
+}

@@ -1,0 +1,24 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as cap-default-tools.requests/req-2.json $.messages[0].content",
+    "chars": 1806,
+    "sha256": "a8382db91f60f816e5a7c3057edc771476ae817e2bd53273577e4bf4ab3add02"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Here is the first message of the conversation:\n\n<message>\nReply with exactly READY\n</message>\n\nReply with only the title."
+  }
+ ],
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "thinking": {
+  "type": "disabled"
+ }
+}

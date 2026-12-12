@@ -1,0 +1,16 @@
+Authorization: <redacted>
+Content-Type: application/json
+User-Agent: opencode/latest/2.5.1/cli
+b3: 1ebd0ffcc3f44c51a10f45ae3356bb02-7a3f507bc8cc4e0d-1-8e371093da29ffbd
+traceparent: 00-1ebd0ffcc3f44c51a10f45ae3356bb02-7a3f507bc8cc4e0d-01
+x-opencode-client: cli
+x-opencode-project: 7bd752787568c5e3789a25a356798996162eb636
+x-opencode-session: ses_d94b6361dffeSd0cpJF4Pz9AZx
+x-opencode-session-id: ses_d94b6361dffeSd0cpJF4Pz9AZx
+x-session-affinity: ses_d94b6361dffeSd0cpJF4Pz9AZx
+x-session-id: ses_d94b6361dffeSd0cpJF4Pz9AZx
+Connection: keep-alive
+Accept: */*
+Host: 127.0.0.1:47061
+Accept-Encoding: gzip, deflate, br, zstd
+Content-Length: 21815

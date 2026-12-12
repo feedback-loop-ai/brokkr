@@ -1,0 +1,14 @@
+#!/bin/bash
+# l3.sh NAME SCRIPT_JSON_OR_- EXTRA_CONFIG_JSON [run args...]: engine shape + hands sentinel server, capture endpoint 47110
+LAB=/var/tmp/probe-opencode2; NAME=$1 SCR=$2 EXTRA=$3; shift 3
+W=$LAB/work/$NAME; rm -rf $W; mkdir -p $W; git -C $W init -q
+CFG=$(python3 -c 'import json,sys; c={"enabled_providers":["deepseek"],"provider":{"deepseek":{"options":{"baseURL":"http://127.0.0.1:47110/v1"}}},
+ "mcp":{"brokkr-hands":{"type":"local","command":__import__("os").environ.get("HANDS_CMD","/usr/bin/python3 -I /var/tmp/probe-opencode2/tools/sentinel.py hands exec").split(),"enabled":True}},"snapshot":False}
+c.update(json.loads(sys.argv[1])); print(json.dumps(c))' "$EXTRA") || exit 1
+H=$LAB/homes/l3-$NAME; rm -rf $H
+$LAB/ctl/cap.sh $NAME 47110 "$SCR" none $H $W 90 - DEEPSEEK_API_KEY=capture-fake "OPENCODE_CONFIG_CONTENT=$CFG" OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_MODELS_PATH=$LAB/ctl/catalog-pin.json OPENCODE_DISABLE_AUTOUPDATE=1 -- opencode run --standalone --format json --title Brokkr -m 'deepseek/deepseek-flash#high' "$@" 'run it' | grep -v markers
+[ -f $LAB/rec/$NAME.requests/req-1.json ] && python3 -c '
+import json,sys,re; d=json.load(open(sys.argv[1])); s=d["messages"][0]["content"]; s=s if isinstance(s,str) else json.dumps(s)
+i=s.find("## Code Mode tools"); print("  codemode catalog:", re.findall(r"^- ([^\n]+)", s[i:i+4000], re.M) if i>=0 else "absent")' $LAB/rec/$NAME.requests/req-1.json
+[ "$SCR" != - ] && python3 -I $LAB/tools/show.py $LAB/rec/$NAME.stdout | cut -c1-300
+echo "  files: $(cd $W; ls | tr '\n' ' ')"

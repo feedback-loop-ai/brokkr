@@ -1,0 +1,10 @@
+2026-12-12T17:05:19Z
+2947816 2947814 2947814 2946971 Sl         00:03 opencode run --format json -m deepseek/deepseek-flash Reply with exactly READY
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/cap
+    env-names: DEEPSEEK_API_KEY HOME OPENCODE_CONFIG_CONTENT PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+2947985 2947816 2947985 2947985 Ssl        00:03 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/cap
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen tcp 127.0.0.1:43565

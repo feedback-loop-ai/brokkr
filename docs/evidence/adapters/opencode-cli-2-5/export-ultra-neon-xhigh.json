@@ -1,0 +1,104 @@
+{
+  "info": {
+    "id": "ses_d94bfe46dffe2OLYanWm2fw6iD",
+    "projectID": "39b7369868b3526b08fc8102c0a459abe3ec1e9f",
+    "model": {
+      "id": "gemini-4-neon",
+      "providerID": "google-ai-plan",
+      "variant": "xhigh"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 4626,
+      "output": 2,
+      "reasoning": 19,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797095693217,
+      "updated": 1797095696231,
+      "busy": 1797095693688,
+      "idle": 1797095696236
+    },
+    "title": "ultra",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/ultra"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b401bab001x9O6RoDOZXAOVn",
+      "time": {
+        "created": 1797095693699
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b401d8c001tjx6EGW8F4bKmD",
+      "time": {
+        "created": 1797095693714,
+        "firstToken": 1797095696214,
+        "streamed": 1797095696223,
+        "completed": 1797095696231
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "gemini-4-neon",
+        "providerID": "google-ai-plan",
+        "variant": "xhigh"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "",
+          "native": {
+            "interactionSignature": "Ev0BCvoBAVjVB3sRZ8RCFvBanYixyCL4LLgg+5TN6Ywx65Gaz67lZ7ZelXKDJStYoethkDl3EO88M2euoFa6C0dqKwDoznwbAitaB/vUBiW/bPl22NLmdt1FwW9ggDGulmoa5PsrVxMwJOPcfQcSYlzr41GYxxJ8c1m+FdJPqsg2XR6sdcQAr1zlkQMNPMuT1CdojvKBDCUenwQEuB8TTKzIXiyjNMG2EpjtCpa1gaz3rBk/AjVBnnkRxm5sTMDTSQtWblwdr40blL8WSZvEfz/1cKwEnUQdstYrIJUFqzQa+mExNWm4x33cd3QYFAUSmw2348ORpz6iFvQ78a2Nvw=="
+          },
+          "time": {
+            "created": 1797095696216,
+            "completed": 1797095696218
+          }
+        },
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "completed",
+      "native": {
+        "interactionId": ""
+      },
+      "cost": 0,
+      "tokens": {
+        "input": 4626,
+        "output": 2,
+        "reasoning": 19,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b40276c001Q9ZW8sjD6k3np3",
+      "time": {
+        "created": 1797095696236
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

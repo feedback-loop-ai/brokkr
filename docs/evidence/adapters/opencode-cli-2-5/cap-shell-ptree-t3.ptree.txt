@@ -1,0 +1,15 @@
+2026-12-12T17:08:16Z
+3178284 3178281 3178281 3177862 Sl         00:02 opencode run --standalone --print-logs --format json --title cap -m deepseek/deepseek-flash run it
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/cap-shell
+    env-names: DEEPSEEK_API_KEY HOME OPENCODE_CONFIG_CONTENT PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+3178376 3178284 3178376 3178376 Ssl        00:02 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/cap-shell
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD OPENCODE_PRINT_LOGS PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen tcp 127.0.0.1:35771
+3180705 3178376 3180705 3180705 Ssl        00:01 /var/tmp/probe-opencode2/homes/cap/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty daemon --runtime-dir /var/tmp/probe-opencode2/homes/cap/.local/state/opencode/pty --name af9fb152-8c14-48d9-8896-b10e2e6939d1
+    exe=/var/tmp/probe-opencode2/homes/cap/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty
+    cwd=/var/tmp/probe-opencode2/work/cap-shell
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PRINT_LOGS PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen u_str /tmp/opencode-pty-1000/66e4877392c13bd3da75baf8a128489d.sock

@@ -1,0 +1,3 @@
+
+ERROR
+  Invalid value for flag --format: "stream-json". Expected: "default" | "json"

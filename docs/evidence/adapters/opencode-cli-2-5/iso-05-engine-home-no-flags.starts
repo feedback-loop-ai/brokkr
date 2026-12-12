@@ -1,0 +1,4 @@
+plugin-load plugin-project
+23:51:19 start abovegit pid=3016838 ppid=3015152 cwd=/var/tmp/probe-opencode2/work/iso/parent/ws parent=/var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+23:51:19 start projectdot pid=3016845 ppid=3015152 cwd=/var/tmp/probe-opencode2/work/iso/parent/ws parent=/var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+23:51:19 start project pid=3016843 ppid=3015152 cwd=/var/tmp/probe-opencode2/work/iso/parent/ws parent=/var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0

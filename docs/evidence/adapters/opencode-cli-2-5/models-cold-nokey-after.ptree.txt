@@ -1,0 +1,6 @@
+2026-12-12T17:01:22Z
+2470721       1 2470721 2470721 Ssl        00:34 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --service
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/homes/models1
+    env-names: HOME no_proxy NO_PROXY PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen tcp 127.0.0.1:49374

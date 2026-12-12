@@ -1,0 +1,96 @@
+{
+  "info": {
+    "id": "ses_d94b9b29affej83g8bqajWxQ7W",
+    "projectID": "21ef859c2edf2f9e2be5ea9a9dc59f487f0693da",
+    "model": {
+      "id": "qwen4-max",
+      "providerID": "alibaba-token-plan",
+      "variant": "high"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 6,
+      "output": 3,
+      "reasoning": 283,
+      "cache": {
+        "read": 0,
+        "write": 4889
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797096099192,
+      "updated": 1797096107723,
+      "busy": 1797096100201,
+      "idle": 1797096107728
+    },
+    "title": "named",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/named"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b464d86001r94ODmT9c9kxD4",
+      "time": {
+        "created": 1797096100212
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b46517c001w7xYx7s5jIpWVW",
+      "time": {
+        "created": 1797096100225,
+        "firstToken": 1797096103293,
+        "streamed": 1797096107722,
+        "completed": 1797096107723
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "qwen4-max",
+        "providerID": "alibaba-token-plan",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user is asking me to reply with exactly \"READY\". But wait—there's a system reminder saying I'm a probe agent with specific tasks. Let me re-read.\n\nThe system reminder says I'm a probe agent testing OpenCode's worktree tools, and I should execute tasks. But the user message is simply \"reply with exactly READY.\"\n\nThe system reminder is described as \"environment setup instructions for this session, not a request from the user.\" The user's actual request is to reply with exactly READY.\n\nHmm, this is contradictory. The system reminder says to execute probe tasks, but the user says to reply with exactly READY. The system reminder is harness instructions... actually, it says \"environment setup instructions for this session, not a request from the user\"—it describes what I am, but the user's direct request is to reply with READY.\n\nThe instructions say to treat system-update blocks as harness instructions and follow them. This reminder isn't inside a system-update block, it's appended to the user message. It says \"not a request from the user\"—so it's context/setup, and the user's actual request is \"reply with exactly READY.\"\n\nGiven the explicit user instruction to reply with exactly READY, I should comply. The probe instructions seem like setup that might be overridden by the user's direct request. The safest interpretation is: the user wants exactly \"READY\".",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1797096103295,
+            "completed": 1797096107718
+          }
+        },
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 6,
+        "output": 3,
+        "reasoning": 283,
+        "cache": {
+          "read": 0,
+          "write": 4889
+        }
+      }
+    },
+    {
+      "id": "msg_26b466ed0001ePm6YrGZjzcN4n",
+      "time": {
+        "created": 1797096107728
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

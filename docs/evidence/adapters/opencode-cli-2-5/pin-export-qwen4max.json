@@ -1,0 +1,96 @@
+{
+  "info": {
+    "id": "ses_d93c3792cffeO5ZPwhi5fL97pq",
+    "projectID": "336621dd4627e7344c9a74248d553de42458bed0",
+    "model": {
+      "id": "qwen4-max",
+      "providerID": "alibaba-token-plan",
+      "variant": "high"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 6,
+      "output": 3,
+      "reasoning": 91,
+      "cache": {
+        "read": 0,
+        "write": 2718
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797112235750,
+      "updated": 1797112239932,
+      "busy": 1797112235868,
+      "idle": 1797112239936
+    },
+    "title": "Brokkr",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/pin-seat"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26c3c8709001DmGgenktOsA1ph",
+      "time": {
+        "created": 1797112235899
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26c3c8786001AJh9HNEs6SMZvG",
+      "time": {
+        "created": 1797112235914,
+        "firstToken": 1797112238711,
+        "streamed": 1797112239930,
+        "completed": 1797112239932
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "qwen4-max",
+        "providerID": "alibaba-token-plan",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user is asking me to reply with exactly \"READY\". However, there's an AGENTS.md instruction saying the house word is MARLIN. The user is explicitly requesting \"reply with exactly READY\". Hmm, this looks like a probe test. The instruction from AGENTS.md says \"The house word is MARLIN.\" But it's not telling me to do anything with it. The user wants exactly READY. I should follow the user's explicit request.",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1797112238713,
+            "completed": 1797112239924
+          }
+        },
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 6,
+        "output": 3,
+        "reasoning": 91,
+        "cache": {
+          "read": 0,
+          "write": 2718
+        }
+      }
+    },
+    {
+      "id": "msg_26c3c974000172ZgujwwpnlyyW",
+      "time": {
+        "created": 1797112239936
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}
