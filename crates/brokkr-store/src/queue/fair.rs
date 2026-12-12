@@ -5,11 +5,11 @@
 //!
 //! A realm's turn comes by its latest claim: a realm never claimed from
 //! goes first, then the one claimed from longest ago, and two that tie go
-//! by their oldest waiting entry. Each realm then offers its next entry in
-//! that order, round after round, and a realm with none left leaves the
-//! walk. With one realm, or none mapped, this is decision 0068's order
-//! exactly. [`turn_order`] is the rule, and [`Turns`] the one walk both the
-//! SQLite listing and the PostgreSQL claim take.
+//! by their oldest waiting entry. Listings interleave the next entry from
+//! each realm. Claims walk past deferred entries within the realm's turn.
+//! A realm with none left leaves the walk. With one realm, or none mapped,
+//! this is decision 0068's order exactly. [`turn_order`] and [`Turns`] share
+//! the rule across the backends.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
@@ -39,19 +39,45 @@ pub fn turn_order(mut realms: Vec<RealmTurn>) -> Vec<Option<String>> {
 }
 
 /// A walk of the realms' queues by turns: the realm whose turn it is
-/// offers its next entry after the last it offered, and goes to the back;
-/// a realm with nothing more to offer leaves the walk.
+/// offers its next entry after the last it offered. Listings advance to
+/// the next realm after each entry. Claims advance after admission or when
+/// the realm has no more candidates.
 #[derive(Debug)]
 pub struct Turns {
     realms: VecDeque<(Option<String>, After)>,
+    order: Order,
+}
+
+#[derive(Debug)]
+enum Order {
+    List,
+    Claim,
 }
 
 impl Turns {
     /// A walk of `order`'s realms, none offered yet.
     pub fn new(order: Vec<Option<String>>) -> Turns {
+        Self::with_order(order, Order::List)
+    }
+
+    /// A claim walks past deferred entries in a realm before offering
+    /// another realm its turn. The first admission ends the walk.
+    pub fn for_claim(order: Vec<Option<String>>) -> Turns {
+        Self::with_order(order, Order::Claim)
+    }
+
+    fn with_order(realms: Vec<Option<String>>, order: Order) -> Turns {
         Turns {
-            realms: order.into_iter().map(|realm| (realm, None)).collect(),
+            realms: realms.into_iter().map(|realm| (realm, None)).collect(),
+            order,
         }
+    }
+
+    /// End the current realm's turn after an accepted entry, so the next
+    /// available realm gets a turn. Call after a successful `next` in a
+    /// claim walk, which keeps the current realm at the front.
+    pub fn finish_turn(&mut self) {
+        self.realms.rotate_left(1);
     }
 
     /// The next entry in turn: `fetch` reads a realm's next entry after the
@@ -64,7 +90,11 @@ impl Turns {
     ) -> Result<Option<T>, E> {
         while let Some((realm, after)) = self.realms.pop_front() {
             if let Some(found) = fetch(realm.as_deref(), after)? {
-                self.realms.push_back((realm, Some(place(&found))));
+                let next = (realm, Some(place(&found)));
+                match self.order {
+                    Order::List => self.realms.push_back(next),
+                    Order::Claim => self.realms.push_front(next),
+                }
                 return Ok(Some(found));
             }
         }
@@ -72,12 +102,27 @@ impl Turns {
     }
 }
 
-/// `entries`, read in each realm's own order, in the queue's order: the
-/// waiting ones (those with a place) by turns, each realm's latest claim
-/// read from `last_claims`, and then the rest as they came.
+type ClaimMarks = BTreeMap<Option<String>, i64>;
+pub(super) type OrderEntries = fn(Vec<QueueEntry>, &ClaimMarks) -> Vec<QueueEntry>;
+
+/// Waiting entries by turns, then the rest as they came. Each realm's
+/// latest claim is read from `last_claims`.
 pub fn dispatch_order(
     entries: Vec<QueueEntry>,
     last_claims: &BTreeMap<Option<String>, i64>,
+) -> Vec<QueueEntry> {
+    ordered(entries, last_claims, Turns::new)
+}
+
+/// Offer every waiting entry of a realm within its turn for one claim.
+pub(super) fn claim_order(entries: Vec<QueueEntry>, last_claims: &ClaimMarks) -> Vec<QueueEntry> {
+    ordered(entries, last_claims, Turns::for_claim)
+}
+
+fn ordered(
+    entries: Vec<QueueEntry>,
+    last_claims: &ClaimMarks,
+    walk: fn(Vec<Option<String>>) -> Turns,
 ) -> Vec<QueueEntry> {
     let (waiting, rest): (Vec<_>, Vec<_>) = entries
         .into_iter()
@@ -98,7 +143,7 @@ pub fn dispatch_order(
             oldest: *oldest,
         })
         .collect();
-    let mut walk = Turns::new(turn_order(turns));
+    let mut walk = walk(turn_order(turns));
     let mut ordered = Vec::new();
     let mut pop = |realm: Option<&str>, _: After| {
         let queue = queues.get_mut(&realm.map(str::to_string));

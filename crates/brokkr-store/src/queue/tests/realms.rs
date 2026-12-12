@@ -37,6 +37,36 @@ fn at(realm: &str) -> Option<String> {
     Some(realm.to_string())
 }
 
+fn downgrade(conn: &Connection) {
+    conn.execute_batch(
+        "DROP TRIGGER queue_entries_realm_fixed;
+         DROP INDEX queue_entries_realm;
+         ALTER TABLE queue_entries DROP COLUMN realm;
+         UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
+    )
+    .unwrap();
+}
+
+#[test]
+fn legacy_positions_keep_a_new_entry_behind_its_realms_earlier_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal_after(dir.path(), "");
+    add(&mut store, Some("beta"), 1, 0, &[]);
+    add(&mut store, Some("beta"), 2, 0, &[]);
+    let alpha = add(&mut store, Some("alpha"), 3, 0, &[]);
+    downgrade(&store.conn);
+    store
+        .conn
+        .execute("UPDATE queue_entries SET position = entry_id", [])
+        .unwrap();
+    drop(store);
+
+    let mut store = opened_whole(&path);
+    let next = add(&mut store, Some("alpha"), 4, 0, &[]);
+    assert_eq!(store.queue_entry(alpha).unwrap().position, Some(1));
+    assert_eq!(store.queue_entry(next).unwrap().position, Some(2));
+}
+
 #[test]
 fn a_version_8_queue_gains_its_realms_from_the_launches_it_holds() {
     let dir = tempfile::tempdir().unwrap();
@@ -44,18 +74,14 @@ fn a_version_8_queue_gains_its_realms_from_the_launches_it_holds() {
     add(&mut store, Some("alpha"), 1, 0, &[]);
     add(&mut store, None, 2, 0, &[]);
     queue(&mut store, 1);
-    store
-        .conn
-        .execute_batch(
-            "DROP TRIGGER queue_entries_realm_fixed;
-             DROP INDEX queue_entries_realm;
-             ALTER TABLE queue_entries DROP COLUMN realm;
-             UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
-        )
-        .unwrap();
+    downgrade(&store.conn);
     assert_eq!(
         placed(&store),
-        [(1, None, Some(1)), (2, None, Some(2)), (3, None, Some(3))]
+        [
+            (1, at("alpha"), Some(1)),
+            (2, None, Some(1)),
+            (3, None, Some(2))
+        ]
     );
     drop(store);
 

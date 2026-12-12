@@ -20,10 +20,11 @@ use std::num::NonZeroU32;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::claim::{Disposal, StartRefusal, Step};
+use super::fair::claim_order;
 use super::holder::latest;
 use super::judged::{Backend, BoundBackend};
 use super::{
-    cooldown, launching_unlinked, leave_order, list_in_tx, queue_stored, record, record_at,
+    cooldown, launching_unlinked, leave_order, ordered_in_tx, queue_stored, record, record_at,
     set_standing, standing, Attribution, EntryId, EntryState, Generation, QueueRefusal, Standing,
 };
 use crate::ports::{
@@ -93,7 +94,7 @@ fn claim_next_bound(
 /// Each entry that waits unheld and unlatched, in dispatch order, with
 /// what its awaited entries have come to.
 fn queued_in_order(tx: &Transaction<'_>) -> Result<Vec<Pending>, StoreError> {
-    let entries = list_in_tx(tx, &mut || {})?;
+    let entries = ordered_in_tx(tx, &mut || {}, claim_order)?;
     let mut queued = Vec::new();
     for entry in entries {
         if entry.state != EntryState::Queued || entry.latch.is_some() {

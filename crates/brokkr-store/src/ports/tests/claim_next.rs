@@ -345,49 +345,153 @@ fn offered(coord: &dyn CoordinationStore, me: &ClaimRequest<'_>) -> Vec<EntryId>
     seen
 }
 
+fn put_in(
+    coord: &dyn CoordinationStore,
+    realm: &str,
+    priority: i64,
+    waits: &[Wait],
+) -> Result<EntryId, StoreError> {
+    let payload = format!(r#"{{"map":{{"named":{{"realm":"{realm}"}}}}}}"#);
+    coord.enqueue(
+        &NewEntry {
+            payload: &payload,
+            priority,
+            waits,
+        },
+        NOW,
+    )
+}
+
+#[test]
+fn sqlite_refuses_an_invalid_pinned_realm_name() {
+    let (_dir, _path, coord) = split_queue();
+    let refused = put_in(&coord, "ALPHA", 0, &[]).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(realm)) if realm == "ALPHA")
+    );
+    assert_eq!(coord.list_queue().unwrap(), []);
+}
+
+#[test]
+fn version_8_split_queue_reads_its_realms_before_migrating_on_open() {
+    let (_dir, path, coord) = split_queue();
+    let first = put_in(&coord, "alpha", 0, &[]).unwrap();
+    drop(coord);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP TRIGGER queue_entries_realm_fixed;
+         DROP INDEX queue_entries_realm;
+         ALTER TABLE queue_entries DROP COLUMN realm;
+         UPDATE meta SET value = '8' WHERE key = 'queue_schema';",
+    )
+    .unwrap();
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
+
+    let old = SqliteCoordinationStore::list_queue_read_only(&path).unwrap();
+    assert_eq!((old[0].id, old[0].realm.as_deref()), (first, Some("alpha")));
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
+    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(9));
+    assert_eq!(coord.list_queue().unwrap(), old);
+    let next = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let ids: Vec<_> = coord
+        .list_queue()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(ids, [first, next]);
+}
+
+#[test]
+fn sqlite_claim_checks_a_realms_ready_entries_behind_its_latched_head() {
+    let (_dir, path, coord) = split_queue();
+    let generation = hold_split_queue(&path);
+    let head = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let next = put_in(&coord, "alpha", 0, &[]).unwrap();
+    put_in(&coord, "beta", 0, &[]).unwrap();
+    coord
+        .queue_latch(
+            head,
+            "drift",
+            coord.queue_entry(head).unwrap().seen(),
+            Attribution {
+                operator: "judge",
+                reason: "drift",
+            },
+        )
+        .unwrap();
+    let mut admit = |candidate: &ClaimCandidate<'_>| {
+        assert_ne!(candidate.id, head);
+        Judgement::Admit
+    };
+    assert_eq!(
+        claimed(
+            coord
+                .claim_next(&ask("worker", generation), &mut admit)
+                .unwrap()
+        )
+        .id,
+        next
+    );
+}
+
 /// Decision 0152 ruling 4: a high-priority batch in one realm takes turns
 /// with every other realm's entries, and a claim from a realm hands the
 /// next turn to another; a wait names an entry of any realm.
 fn takes_turns_across_realms(coord: &dyn CoordinationStore, generation: Generation) {
     let me = ask("worker-a", generation);
-    let launch = |realm: &str| format!(r#"{{"map":{{"named":{{"realm":"{realm}"}}}}}}"#);
-    let put_in = |realm: &str, priority: i64, waits: &[Wait]| {
-        let payload = launch(realm);
-        let entry = NewEntry {
-            payload: &payload,
-            priority,
-            waits,
-        };
-        coord.enqueue(&entry, NOW).unwrap()
-    };
-    let batch: Vec<EntryId> = (0..3).map(|_| put_in("alpha", 9, &[])).collect();
+    let prerequisite = put_in(coord, "alpha", 9, &[]).unwrap();
     let wait = Wait {
-        entry: batch[2],
+        entry: prerequisite,
         on: WaitOn::Completed,
     };
-    let lone = put_in("beta", 0, &[wait]);
-    assert_eq!(offered(coord, &me), [batch[0], lone, batch[1], batch[2]]);
+    let blocked = put_in(coord, "beta", 9, &[wait]).unwrap();
+    let ready = put_in(coord, "beta", 0, &[]).unwrap();
+    let following = put_in(coord, "alpha", 0, &[]).unwrap();
+    assert_eq!(
+        offered(coord, &me),
+        [prerequisite, following, blocked, ready]
+    );
 
-    // Each claim, returned, hands the next turn to the realm whose latest
-    // claim is oldest, whichever realm's oldest entry is older.
-    let claim_and_return = |id: EntryId| {
-        let mut admit = |candidate: &ClaimCandidate<'_>| match candidate.id == id {
-            true => Judgement::Admit,
-            false => Judgement::Defer,
+    let claim_and_return = |expected: EntryId| {
+        let mut admit = |candidate: &ClaimCandidate<'_>| {
+            if candidate.id == blocked {
+                assert_eq!(
+                    candidate.waits,
+                    [Awaited {
+                        wait,
+                        state: EntryState::Queued
+                    }]
+                );
+            }
+            if candidate.waits.is_empty() {
+                Judgement::Admit
+            } else {
+                Judgement::Defer
+            }
         };
-        assert_eq!(claimed(coord.claim_next(&me, &mut admit).unwrap()).id, id);
+        assert_eq!(
+            claimed(coord.claim_next(&me, &mut admit).unwrap()).id,
+            expected
+        );
         coord
-            .queue_reclaim_port(id, "worker-a", generation, "returned")
+            .queue_reclaim_port(expected, "worker-a", generation, "returned")
             .unwrap();
     };
-    claim_and_return(batch[0]);
-    assert_eq!(offered(coord, &me), [lone, batch[0], batch[1], batch[2]]);
-    claim_and_return(lone);
-    assert_eq!(offered(coord, &me), [batch[0], lone, batch[1], batch[2]]);
-    claim_and_return(batch[0]);
-    assert_eq!(offered(coord, &me), [lone, batch[0], batch[1], batch[2]]);
+    claim_and_return(prerequisite);
+    assert_eq!(
+        offered(coord, &me),
+        [blocked, ready, prerequisite, following]
+    );
+    claim_and_return(ready);
+    assert_eq!(
+        offered(coord, &me),
+        [prerequisite, following, blocked, ready]
+    );
+
     let listed = coord.list_queue().unwrap();
-    let beta = listed.iter().find(|entry| entry.id == lone).unwrap();
+    let beta = listed.iter().find(|entry| entry.id == blocked).unwrap();
     assert_eq!(
         (beta.realm.as_deref(), beta.position),
         (Some("beta"), Some(1))

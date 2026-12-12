@@ -17,9 +17,10 @@ pub(crate) enum QueueCmd {
     /// by priority, higher first, then place): each
     /// waiting entry's place in its realm, state, priority,
     /// waits, launch and admission (admissible, or why it waits or is
-    /// held), then the entries that started a run, with it. Only the
-    /// active realm's queue unless `--all-realms`. `--json` emits the view
-    /// model for scripts.
+    /// held), then the entries that started a run, with it. Lists the active
+    /// realm by default. If no realm resolves, lists every realm, warns on
+    /// stderr and labels each row by realm. `--json` emits the view model for
+    /// scripts.
     List(QueueShowArgs),
     /// The provider cool-downs in force now: each provider and route that
     /// admission holds back, until when, and why. `--json` emits them for
@@ -28,14 +29,17 @@ pub(crate) enum QueueCmd {
     /// Judge the queue as `list` shows it, and first latch on each waiting
     /// entry the realm drift found: from then on it is held until the
     /// operator re-pins, re-queues or drops it, whatever the map comes to.
-    /// Each latch is journaled with the reason.
+    /// Each latch is journaled with the reason. Reports latches across the
+    /// whole journal, including realms outside the listing. An unresolved
+    /// repository is refused unless `--realm` or `--all-realms` is given.
     Judge(QueueJudgeArgs),
     /// Put an entry at another place in its realm's queue, among the
     /// entries of its own priority: priority always wins, so a place above
     /// a higher priority or below a lower one leaves it first or last among
     /// its own. Says the place it holds after. An entry of a realm other
     /// than the active one is refused unless `--realm` names it or
-    /// `--all-realms`.
+    /// `--all-realms`. An unresolved repository is refused unless
+    /// `--realm` or `--all-realms` is given.
     Move(QueueMoveArgs),
     /// Keep an entry in its place, not to be started until released.
     Hold(QueueEntryArgs),
@@ -137,7 +141,8 @@ pub(crate) struct QueueListArgs {
 /// Which realms' queues a queue verb covers (decision 0152 ruling 7): the
 /// active realm's by default, resolved from `--realm`, else the realm the
 /// repository at `--repo` (else the working directory) is in the map;
-/// every realm where none resolves, or with `--all-realms`.
+/// every realm with `--all-realms`. Only listings accept an unresolved
+/// repository and report the fallback.
 #[derive(clap::Args, Default)]
 #[group(skip)]
 pub(crate) struct QueueScopeArgs {

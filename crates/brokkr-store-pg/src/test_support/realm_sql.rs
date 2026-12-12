@@ -45,11 +45,13 @@ pub(super) fn exec_realms(
                 .map(|(realm, id)| vec![realm, Some(id.to_string())])
                 .collect()
         }
-        "SELECT id, payload FROM brokkr_queue_entries WHERE realm IS NULL ORDER BY id ASC" => db
+        sql if sql.starts_with("SELECT e.id, e.payload, latest.payload, original.finding ")
+            && sql.contains("AND released_by = first_pin.operator AND released_reason = first_pin.reason")
+            && sql.ends_with("WHERE e.realm IS NULL ORDER BY e.id ASC") => db
             .queue_entries
             .iter()
             .filter(|(id, _)| !db.queue_realms.contains_key(id))
-            .map(|(id, row)| vec![Some(id.to_string()), Some(row.0.clone())])
+            .map(|(&id, row)| migration_row(db, id, &row.0))
             .collect(),
         "UPDATE brokkr_queue_entries SET realm = $2 WHERE id = $1::bigint" => {
             let realm = params[1].clone().expect("a filled realm");
@@ -65,4 +67,24 @@ pub(super) fn exec_realms(
 pub(super) fn mark_claim(db: &mut MockDb, id: i64) {
     let next = db.queue_claim_marks.values().max().copied().unwrap_or(0) + 1;
     db.queue_claim_marks.insert(id, next);
+}
+
+fn migration_row(db: &MockDb, id: i64, payload: &str) -> Vec<Option<String>> {
+    let mut pins = db.queue_repins.values().filter(|pin| pin.0 == id);
+    let first = pins.next();
+    let latest = pins.next_back().or(first);
+    let finding = first.and_then(|pin| {
+        db.queue_latches.values().rev().find(|latch| {
+            latch.0 == id
+                && latch.5.as_ref() == Some(&pin.2)
+                && latch.6.as_ref() == Some(&pin.3)
+                && latch.7.as_ref() == Some(&pin.4)
+        })
+    });
+    vec![
+        Some(id.to_string()),
+        Some(payload.to_string()),
+        latest.map(|pin| pin.1.clone()),
+        finding.map(|latch| latch.1.clone()),
+    ]
 }

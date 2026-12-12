@@ -140,6 +140,16 @@ fn linked_claimed(root: &Path) -> (crate::launch::tests::claimed::Claimed, Strin
 /// Queue one launch under the named map `realms` writes at `root`, and
 /// answer its entry.
 fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> EntryId {
+    queue_named_entry(store, root, &realms, None, &[])
+}
+
+fn queue_named_entry(
+    store: &mut Store,
+    root: &Path,
+    realms: &serde_json::Value,
+    repo: Option<&Path>,
+    waits: &[brokkr_store::Wait],
+) -> EntryId {
     use crate::launch::{BundleSource, LaunchRequest, NewRun, QueuedLaunch, RunMap};
     use crate::realms::World;
     use brokkr_store::{Attribution, NewEntry};
@@ -151,7 +161,7 @@ fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> Ent
         bundle: BundleSource::Dir("bundle".into()),
         shelf: None,
         journal: root.join("forge.db"),
-        repo: None,
+        repo: repo.map(Path::to_path_buf),
         secrets: None,
         host_path: OsString::new(),
         crew: None,
@@ -169,7 +179,7 @@ fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> Ent
             NewEntry {
                 payload: &payload,
                 priority: 0,
-                waits: &[],
+                waits,
             },
             Attribution {
                 operator: "vy",
@@ -1709,6 +1719,47 @@ fn first_run(fixture: &mut Fixture, dispatcher: &Dispatcher, file: &Path) -> Str
 fn started_by(fixture: &mut Fixture, dispatcher: &Dispatcher, file: &Path) -> Vec<EntryId> {
     let passed = one_pass(&mut fixture.store, dispatcher, file).0;
     passed.started.iter().map(|s| s.entry).collect()
+}
+
+#[test]
+fn the_dispatcher_uses_the_oldest_realms_turn_when_its_head_waits() {
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let prerequisite = entries[0];
+    let by = crate::admission::capacity::tests::BY;
+    fixture
+        .store
+        .queue_command(prerequisite, brokkr_store::QueueCommand::Hold, by)
+        .unwrap();
+    let beta = fixture.root.join("beta");
+    std::fs::create_dir(&beta).unwrap();
+    let realms = json!({
+        "schema": "forge.realms/v7", "journal": "forge.db",
+        "realms": [
+            {"name": "alpha", "path": ".", "default_branch": "main"},
+            {"name": "beta", "path": "beta", "default_branch": "main"}
+        ]
+    });
+    let wait = brokkr_store::Wait {
+        entry: prerequisite,
+        on: brokkr_store::WaitOn::Completed,
+    };
+    let blocked = queue_named_entry(&mut fixture.store, &fixture.root, &realms, None, &[wait]);
+    let ready = queue_named_entry(&mut fixture.store, &fixture.root, &realms, None, &[]);
+    let other = queue_named_entry(&mut fixture.store, &fixture.root, &realms, Some(&beta), &[]);
+
+    let passed = one_pass(&mut fixture.store, &dispatcher, &file).0;
+    let started: Vec<_> = passed.started.iter().map(|started| started.entry).collect();
+    assert_eq!(started, [ready]);
+    assert_eq!(state(&fixture.store, other), EntryState::Queued);
+    assert_eq!(
+        passed
+            .waits
+            .iter()
+            .find(|row| row.entry == blocked)
+            .unwrap()
+            .reasons,
+        [Reason::NotStarted(wait)]
+    );
 }
 
 /// #1192's merge, through the pass and its claim: B waits on `A:merged`.

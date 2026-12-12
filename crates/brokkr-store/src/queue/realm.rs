@@ -10,9 +10,11 @@
 //! unmapped or under a map naming the repository no realm, is `None`, kept
 //! as SQL `NULL` and never as a sentinel name that a realm could also hold.
 
+use brokkr_core::realms::is_name;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
+use super::{QueueRefusal, ORDER};
 use crate::schema::holds;
 use crate::StoreError;
 
@@ -44,11 +46,21 @@ struct Pin {
 /// for one that selected none. A payload that is not a launch this reader
 /// knows selects none, so it waits in the queue of entries with no realm
 /// rather than refusing the queue.
-pub fn realm_of_payload(payload: &str) -> Option<String> {
-    let queued: Queued = serde_json::from_str(payload).ok()?;
+pub fn realm_of_payload(payload: &str) -> Result<Option<String>, QueueRefusal> {
+    let Ok(queued) = serde_json::from_str::<Queued>(payload) else {
+        return Ok(None);
+    };
     match queued.map {
-        Map::Unmapped => None,
-        Map::Ambient(pin) | Map::Named(pin) => pin.realm,
+        Map::Unmapped => Ok(None),
+        Map::Ambient(pin) | Map::Named(pin) => pin.realm.map(validate).transpose(),
+    }
+}
+
+fn validate(realm: String) -> Result<String, QueueRefusal> {
+    if is_name(&realm) {
+        Ok(realm)
+    } else {
+        Err(QueueRefusal::InvalidRealmName(realm))
     }
 }
 
@@ -98,10 +110,19 @@ fn backfill(conn: &Connection) -> Result<(), StoreError> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut fill = conn.prepare("UPDATE queue_entries SET realm = ?1 WHERE entry_id = ?2")?;
     for (entry, payload) in rows {
-        if let Some(realm) = realm_of_payload(&payload) {
+        if let Some(realm) = realm_of_payload(&payload)? {
             fill.execute(params![realm, entry])?;
         }
     }
+    conn.execute(
+        &format!("WITH places AS (
+             SELECT entry_id, ROW_NUMBER() OVER (PARTITION BY realm, priority ORDER BY {ORDER}) AS place
+             FROM queue_entries WHERE position IS NOT NULL
+         )
+         UPDATE queue_entries SET position = places.place
+         FROM places WHERE queue_entries.entry_id = places.entry_id"),
+        [],
+    )?;
     Ok(())
 }
 

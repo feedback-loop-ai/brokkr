@@ -6,7 +6,7 @@ use super::realm_of_payload;
 
 #[test]
 fn a_launch_selects_the_realm_its_pin_names_and_no_other() {
-    let read = |launch: serde_json::Value| realm_of_payload(&launch.to_string());
+    let read = |launch: serde_json::Value| realm_of_payload(&launch.to_string()).unwrap();
     let pinned = json!({"realm": "alpha", "source": "realms.json", "digest": "d"});
     let launch = |map| json!({"encoding": "v1", "feature": "f", "map": map});
     assert_eq!(
@@ -21,5 +21,5 @@ fn a_launch_selects_the_realm_its_pin_names_and_no_other() {
     assert_eq!(read(launch(json!("unmapped"))), None);
     assert_eq!(read(launch(json!({"named": {"realm": 42}}))), None);
     assert_eq!(read(json!({"feature": "no map"})), None);
-    assert_eq!(realm_of_payload("launch 1"), None);
+    assert_eq!(realm_of_payload("launch 1"), Ok(None));
 }

@@ -98,8 +98,8 @@ pub use refusal::{
     UnwrittenHold, UnwrittenRow,
 };
 pub(crate) use storage::{
-    has_foreign_queue_triggers, migrate_queue, queue_intact, queue_schema, QUEUE_SCHEMA,
-    QUEUE_SCHEMA_KEY,
+    has_foreign_queue_triggers, migrate_queue, migrate_queue_v8, queue_intact, queue_schema,
+    QUEUE_SCHEMA, QUEUE_SCHEMA_KEY, QUEUE_SCHEMA_V8,
 };
 use storage::{
     latch_row, queue_stored, wait_row, Stored, PINNED_PAYLOAD, PINNED_SEQ, STANDING_LATCH, WAITS,
@@ -285,8 +285,7 @@ fn exists(
 /// in this order, are that realm's queue in its order.
 const ORDER: &str = "priority DESC, position, entry_id";
 
-/// The realm column a stored version holds: version 9's, or none before
-/// it, where every entry stands in the one queue of entries with no realm.
+/// The fixed realm, or the original launch that supplies it before version 9.
 fn realm_column(stored: Stored) -> &'static str {
     match stored {
         Stored::V9 => "realm",
@@ -297,13 +296,23 @@ fn realm_column(stored: Stored) -> &'static str {
         | Stored::V5
         | Stored::V6
         | Stored::V7
-        | Stored::V8 => "NULL",
+        | Stored::V8 => "queue_entries.payload",
     }
 }
 
-/// The column a write reads: every write follows the migration to this
-/// binary's version.
-const REALM: &str = "realm";
+fn read_realm(stored: Stored, column: Option<String>) -> Result<Option<String>, StoreError> {
+    match stored {
+        Stored::V9 => Ok(column),
+        Stored::V1
+        | Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7
+        | Stored::V8 => Ok(realm_of_payload(&column.expect("queued payload"))?),
+    }
+}
 
 /// The completer's page of waiting entries ([`Store::queue_waiting`]):
 /// unclaimed rows in either waiting standing, newest first, within a limit.
@@ -320,7 +329,8 @@ type Waiting = (EntryId, i64, Option<String>);
 /// entry's state is read as a [`Standing`], so one this brokkr does not
 /// know refuses the command rather than being placed. `realm` is the
 /// column [`realm_column`] names.
-fn waiting(conn: &Connection, realm: &str) -> Result<Vec<Waiting>, StoreError> {
+fn waiting(conn: &Connection, stored: Stored) -> Result<Vec<Waiting>, StoreError> {
+    let realm = realm_column(stored);
     let query = format!(
         "SELECT entry_id, state, priority, {realm} FROM queue_entries
          WHERE run_id IS NULL ORDER BY {ORDER}"
@@ -333,11 +343,11 @@ fn waiting(conn: &Connection, realm: &str) -> Result<Vec<Waiting>, StoreError> {
     };
     let mut statement = conn.prepare(&query)?;
     let unclaimed = (statement.query_map([], read)?).collect::<Result<Vec<_>, _>>()?;
-    Ok(unclaimed
+    unclaimed
         .into_iter()
         .filter(|(_, standing)| *standing != Standing::Dropped)
-        .map(|(entry, _)| entry)
-        .collect())
+        .map(|((id, priority, realm), _)| Ok((id, priority, read_realm(stored, realm)?)))
+        .collect()
 }
 
 /// The place `entry` holds in its realm's queue in `order`, from 1; one
@@ -374,7 +384,7 @@ fn leave_order(tx: &Transaction<'_>, entry: EntryId) -> Result<(), StoreError> {
         "UPDATE queue_entries SET position = NULL WHERE entry_id = ?1",
         params![entry.0],
     )?;
-    renumber(tx, &waiting(tx, REALM)?)
+    renumber(tx, &waiting(tx, Stored::V9)?)
 }
 
 fn set_standing(
@@ -465,8 +475,8 @@ pub(crate) fn add_at(
     let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     queue_stored(&tx)?;
     admit_waits(&tx, new.waits)?;
-    let realm = realm_of_payload(new.payload);
-    let end = (waiting(&tx, REALM)?.iter())
+    let realm = realm_of_payload(new.payload)?;
+    let end = (waiting(&tx, Stored::V9)?.iter())
         .filter(|(_, _, other)| *other == realm)
         .count() as u32
         + 1;
@@ -485,7 +495,7 @@ pub(crate) fn add_at(
     let entry = EntryId(tx.last_insert_rowid());
     // Added at the end of its realm's queue, it stands last among its own
     // priority there; the renumber writes that place.
-    let order = waiting(&tx, REALM)?;
+    let order = waiting(&tx, Stored::V9)?;
     renumber(&tx, &order)?;
     let place = place_in(&order, entry);
     for wait in new.waits {
@@ -549,7 +559,7 @@ fn apply(
 /// those of its own priority, so a place across a priority's edge leaves
 /// it at that edge.
 fn move_entry(tx: &Transaction<'_>, entry: EntryId, to: u32) -> Result<u32, StoreError> {
-    let order = waiting(tx, REALM)?;
+    let order = waiting(tx, Stored::V9)?;
     // `admit` moves only a waiting entry, so its realm is read from the
     // order it waits in.
     let realm = (order.iter())
@@ -624,8 +634,9 @@ fn entries(
     between();
     let mut waits = conn.prepare(WAITS)?;
     let mut latches = latched.then(|| conn.prepare(STANDING_LATCH)).transpose()?;
-    let order = waiting(conn, realm)?;
+    let order = waiting(conn, stored)?;
     for entry in &mut listed {
+        entry.realm = read_realm(stored, entry.realm.take())?;
         entry.position = entry.position.map(|_| place_in(&order, entry.id));
         if let Some(latches) = &mut latches {
             entry.latch = latches.query_row([entry.id.0], latch_row).optional()?;
@@ -649,6 +660,14 @@ pub(crate) fn list_in_tx(
     conn: &Connection,
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
+    ordered_in_tx(conn, between, dispatch_order)
+}
+
+fn ordered_in_tx(
+    conn: &Connection,
+    between: &mut dyn FnMut(),
+    order: fair::OrderEntries,
+) -> Result<Vec<QueueEntry>, StoreError> {
     let Some(stored) = queue_stored(conn)? else {
         return Ok(Vec::new());
     };
@@ -659,7 +678,7 @@ pub(crate) fn list_in_tx(
         &Standing::Dropped.word(),
         between,
     )?;
-    Ok(dispatch_order(listed, &last_claims(conn, stored)?))
+    Ok(order(listed, &last_claims(conn, stored)?))
 }
 
 /// Each realm's latest claim, by the seq of its `claim` command: the mark
@@ -676,8 +695,14 @@ fn last_claims(
     );
     let mut statement = conn.prepare(&query)?;
     let claim = claim::Step::Claim.word();
-    let rows = statement.query_map([claim], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let rows = statement.query_map([claim], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?)))?;
+    let mut marks = BTreeMap::<_, i64>::new();
+    for row in rows {
+        let (realm, mark) = row?;
+        let latest = marks.entry(read_realm(stored, realm)?).or_insert(mark);
+        *latest = (*latest).max(mark);
+    }
+    Ok(marks)
 }
 
 /// One entry under one read snapshot, its place read in the same state as

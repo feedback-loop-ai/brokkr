@@ -92,12 +92,19 @@ fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
     )
 }
 
-/// All `brokkr queue list` says on stderr over the backend `label` names.
+/// The notice about admission over the backend `label` names.
 fn unjudged_notice(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
          `move`, `hold`, `drop` and the other commands that change an entry act on the SQLite \
          journal only\n"
+    )
+}
+
+fn unresolved_notice(workspace: &Path) -> String {
+    format!(
+        "no realm resolved for {}; listing every realm\n",
+        workspace.display()
     )
 }
 
@@ -109,9 +116,10 @@ fn cells(table: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-const HEADER: [&str; 9] = [
+const HEADER: [&str; 10] = [
     "PLACE",
     "ENTRY",
+    "REALM",
     "STATE",
     "PRIORITY",
     "AFTER",
@@ -216,13 +224,14 @@ fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
     let (printed, said) = list_of(ws, &["--store", &target]);
     assert_eq!(
         said,
-        unjudged_notice(&format!("fs:{}", store.display())),
+        unjudged_notice(&format!("fs:{}", store.display())) + &unresolved_notice(ws),
         "{printed}"
     );
     let b = ws.join("b").display().to_string();
     let second = [
         "1",
         "2",
+        "-",
         "queued",
         "3",
         "1:completed",
@@ -231,7 +240,9 @@ fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
         "second",
         "unjudged",
     ];
-    let first = ["2", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    let first = [
+        "2", "1", "-", "queued", "0", "-", "-", &b, "first", "unjudged",
+    ];
     assert_eq!(cells(&printed), [HEADER, second, first]);
 
     let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
@@ -275,7 +286,10 @@ fn an_fs_store_with_no_queue_lists_empty_and_creates_nothing() {
 
     let (printed, said) = list_of(ws, &["--store", &target]);
     assert_eq!(printed, "the queue is empty\n");
-    assert_eq!(said, unjudged_notice(&format!("fs:{}", store.display())));
+    assert_eq!(
+        said,
+        unjudged_notice(&format!("fs:{}", store.display())) + &unresolved_notice(ws)
+    );
     let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
     assert_eq!(printed, "[]\n");
     let cooling = cooldowns_of(ws, &["--store", &target]).unwrap();
@@ -429,7 +443,9 @@ fn a_postgres_target_queues_and_reads_without_writing_on_a_read() {
         "the password is never echoed: {said}"
     );
     let b = ws.join("b").display().to_string();
-    let first = ["1", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    let first = [
+        "1", "1", "-", "queued", "0", "-", "-", &b, "first", "unjudged",
+    ];
     assert_eq!(cells(&printed), [HEADER, first]);
     assert_eq!(
         cooldowns_of(ws, &["--store", &url]).unwrap(),
