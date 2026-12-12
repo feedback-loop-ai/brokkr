@@ -1,0 +1,46 @@
+# 0162 — Boxed pi seats on Google AI Ultra
+
+Status: proposed
+Date: 2026-12-12
+Built: built
+
+## Context
+
+Pi 1.9.0 can use Google's third-party AI Ultra pilot, ending 2027-01-09,
+for Gemini 4 Neon, Carbon and Hydrogen. Pi reads and refreshes the
+credential in its configured agent directory. The refresh token and DPoP
+private key let the user renew access. Pi's unboxed native read tool can
+reach that directory. Pi refreshed the credential entry copy in place
+and kept the refresh token.
+[Pi 1.9.0 Ultra measurements](../evidence/adapters/pi-cli-1-9-google-ai-ultra.md)
+
+## Rulings
+
+1. List Neon, Carbon and Hydrogen as provisional work aliases (O2, O3).
+   The example adapter lists no judges, and the provisional admission rules
+   require a listed office and refuse gates. Repository content may go to
+   the wager and provisional seats. Its use after promotion is an
+   operator decision.
+2. Require boxed hands for pi's Ultra route (O1). The compiler checks
+   resolved offices and inline pins. The driver requires the sealed
+   workspace hands before staging a credential or launching any child.
+   An unboxed seat needs a later, explicit operator grant.
+3. Stage only the Ultra entry from the parent's pi agent directory into
+   a new private auth.json with mode 0600 (O3). The driver opens the source
+   for reading and creates a separate file. Missing or unreadable
+   credentials refuse with fixed sign-in advice.
+4. Admit the recorded thinking levels in the driver's Ultra model table.
+   The JSONL fold still requires the pinned provider, model and effort.
+   Pi supplies its own selected model identifier for this route.
+5. The fold classifies a 429 with the plan allowance wording as quota
+   exhausted (O3). A pre-session refusal uses decision 0103's rate-limit
+   class. Other provider errors follow the ordinary refusal path. The
+   fold omits the catalogue cost and carries output tokens as reported,
+   with reasoning tokens already included in that count.
+
+## Consequences
+
+The example adapter remains provisional. Pi refreshes its per-launch copy
+without writing back to the operator's file. Boxed turns use the existing
+cold launch with the engine workspace tool. The existing wire and seat
+record carry the turn's refusal or answer.

@@ -9,6 +9,8 @@
 //! At most one `--` directly behind `<kind>` is consumed as the convention's
 //! separator; any further `--` belongs to `tail`.
 
+use super::{split_route, AdapterKind, PI_ULTRA_ROUTE};
+
 /// The literal token behind the engine executable that marks a decision 0009
 /// driver dispatch (`<engine> driver <kind> [--] ...`).
 pub const DRIVER_VERB: &str = "driver";
@@ -47,6 +49,12 @@ impl<'a> DriverDispatch<'a> {
             }
             _ => DriverDispatch::Raw,
         }
+    }
+
+    /// Whether this launch requires the engine's workspace box (decision 0162).
+    pub fn requires_boxed_hands(self, model_id: &str) -> bool {
+        matches!(self, Self::Driver { kind, .. } if kind == AdapterKind::Pi.command_name())
+            && split_route(model_id).0 == Some(PI_ULTRA_ROUTE)
     }
 }
 

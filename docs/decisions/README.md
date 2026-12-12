@@ -258,6 +258,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0159](0159-opencode-kept-sessions.md) | OpenCode keeps a transcript and rejoins its confirmed root | Run-local store, provider-confirmed rejoin and a retained export for local reading. | accepted | built |
 | [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | accepted | built |
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
+| [0162](0162-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 
 ## Numbers without a decision
 

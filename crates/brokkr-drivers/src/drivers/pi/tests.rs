@@ -85,6 +85,8 @@ macro_rules! replay {
     };
 }
 
+mod ultra;
+
 fn answer(invocation: &Invocation) -> &str {
     assert_eq!(invocation.exit_code, 0);
     assert_eq!(invocation.refusal, None);

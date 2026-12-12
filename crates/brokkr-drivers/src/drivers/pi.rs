@@ -5,7 +5,9 @@
 use std::{io, path::Path};
 
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
-use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
+use brokkr_protocol::adapter_data::{
+    split_route, AdapterKind, KEPT_SESSION_HOME, PI_ULTRA_BOXING, PI_ULTRA_ROUTE,
+};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,7 +25,9 @@ use crate::hands::SERVER_NAME;
 use crate::overrides::Override;
 use crate::secret;
 
+mod auth;
 mod fold;
+mod models;
 mod retain;
 mod session;
 #[cfg(test)]
@@ -46,6 +50,12 @@ pub(crate) struct PiDriver;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {
+    #[error("{PI_ULTRA_BOXING}")]
+    UltraUnboxed,
+    #[error(transparent)]
+    UltraEffort(#[from] models::EffortRefusal),
+    #[error(transparent)]
+    UltraCredential(#[from] auth::StageError),
     #[error("boxed pi runs without a session and cannot resume")]
     BoxedResume,
     #[error("pi's recorded session address intersects a bound secret")]
@@ -80,6 +90,19 @@ enum Hands {
 }
 
 impl Hands {
+    fn check_turn(&self, resume: bool, bash_grants: bool) -> Result<(), LaunchError> {
+        if matches!(self, Self::Native) {
+            return Ok(());
+        }
+        if resume {
+            return Err(LaunchError::BoxedResume);
+        }
+        if bash_grants {
+            return Err(LaunchError::BoxedBash);
+        }
+        Ok(())
+    }
+
     fn stage(&self, dir: &Path) -> io::Result<()> {
         match self {
             Self::Native => std::fs::write(dir.join(GATE_FILE), GATE),
@@ -125,6 +148,10 @@ impl Controls {
                 .to_owned(),
             grants: grants.map(str::to_owned),
         })
+    }
+
+    fn ultra(&self) -> bool {
+        split_route(&self.pin).0 == Some(PI_ULTRA_ROUTE)
     }
 
     fn command(
@@ -486,15 +513,18 @@ fn plan_with(
 ) -> Result<PiPlan, DriverError> {
     let controls = Controls::read(ctx.seat)?;
     let (isolated, hands) = admit(ctx)?;
-    if matches!(hands, Hands::Boxed { .. }) {
-        if ctx.session.is_some() {
-            return Err(LaunchError::BoxedResume.into());
+    let ultra = controls.ultra();
+    if ultra {
+        if matches!(hands, Hands::Native) {
+            return Err(LaunchError::UltraUnboxed.into());
         }
-        if controls.grants.is_some() {
-            return Err(LaunchError::BoxedBash.into());
-        }
+        models::check_effort(&controls.pin, &controls.effort).map_err(LaunchError::from)?;
     }
+    hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
     let dir = stage_host(ctx, &hands)?;
+    if ultra {
+        auth::stage(dir.path()).map_err(LaunchError::from)?;
+    }
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
     let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
