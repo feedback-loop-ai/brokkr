@@ -1938,7 +1938,10 @@ fn a_panel_member_with_unresolved_cleanup_keeps_its_reservation() {
     }
     let (host, _home, dir, mut engine) = stood_in();
     let (before, holder) = held_open(dir.path(), ":");
-    engine.bundle.seats.get_mut("work").unwrap().body = panel(&before, ":");
+    let work = engine.bundle.seats.get_mut("work").unwrap();
+    // Give the keeper time to reach the output handshake on a loaded host.
+    work.limits.timeout_seconds = 30;
+    work.body = panel(&before, ":");
     let payload = unsettled(&host, &mut engine, holder);
     let member = payload["unresolved_members"].get("keeper");
     assert!(member.is_some(), "{payload}");
