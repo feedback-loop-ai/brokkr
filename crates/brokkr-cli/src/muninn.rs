@@ -420,7 +420,7 @@ fn seats_of(view: &brokkr_view::RunView) -> (Vec<SeatRow>, Option<f64>) {
             cost_usd: part.cost,
             phase: part.phase.clone(),
             seat: part.label.clone(),
-            status: part.status.clone(),
+            status: part.status,
         })
         .collect();
     (rows, cost)
@@ -716,10 +716,7 @@ pub(crate) fn validate(dossier: &Dossier, result: &Value) -> Result<Report, Unus
 /// record says nothing rather than claiming zero.
 fn usage(checkpoints: &[Value]) -> Option<Usage<'_>> {
     let session = checkpoints.iter().rev().find(|checkpoint| {
-        checkpoint
-            .get("step")
-            .and_then(Value::as_str)
-            .is_some_and(|step| step.ends_with("-session-finished"))
+        brokkr_core::seat::meter::is_finishing_step(checkpoint.get("step").and_then(Value::as_str))
     })?;
     Some(Usage {
         cost_usd: session.get("total_cost_usd"),

@@ -47,4 +47,26 @@ impl AdapterKind {
     pub fn command_name(self) -> &'static str {
         crate::native_controls::descriptor::of(self).command_name
     }
+
+    /// The built-in capability label, before any host display override.
+    pub fn capability_name(self) -> &'static str {
+        crate::native_controls::descriptor::of(self)
+            .driver_names
+            .capability
+    }
+
+    /// The finish step written to journals, independent of host configuration.
+    pub fn session_finished(self) -> &'static str {
+        crate::native_controls::descriptor::of(self)
+            .driver_names
+            .finished
+    }
+
+    /// The harness identity carried by checkpoint metadata.
+    pub fn checkpoint_harness(self) -> &'static str {
+        let descriptor = crate::native_controls::descriptor::of(self);
+        descriptor
+            .checkpoint_harness
+            .unwrap_or(descriptor.command_name)
+    }
 }

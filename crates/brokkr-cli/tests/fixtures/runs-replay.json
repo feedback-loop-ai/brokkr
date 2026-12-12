@@ -1,0 +1,24 @@
+{
+  "chain": "verified",
+  "events": 4,
+  "replay": "deterministic",
+  "state": {
+    "consecutive_failures": {},
+    "cursor": "EffectInFlight { effect_id: \"eff1\", attempt_id: \"att1\", seat: \"review\", failed_attempts: 0 }",
+    "detail": null,
+    "ending": null,
+    "ending_cited": null,
+    "feature": "feat",
+    "last_decision": null,
+    "late_tail": null,
+    "park_reason": null,
+    "phase": "intake",
+    "run_id": "r222",
+    "seq": 4,
+    "standing": "running",
+    "status": "running",
+    "status_word": "running",
+    "strategy": null,
+    "wants": null
+  }
+}

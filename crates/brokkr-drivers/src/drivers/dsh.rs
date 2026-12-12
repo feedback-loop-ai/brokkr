@@ -73,11 +73,13 @@ impl HarnessDriver for DshDriver {
     }
 
     fn driver_name(&self) -> String {
-        "deepseek-harness".to_string()
+        crate::adapter_data::AdapterKind::Dsh
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "dsh"
+        crate::adapter_data::AdapterKind::Dsh.command_name()
     }
 
     fn supports_resume(&self) -> bool {

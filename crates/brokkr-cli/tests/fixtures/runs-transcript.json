@@ -1,0 +1,16 @@
+{
+  "full_session": null,
+  "legacy": false,
+  "notices": [],
+  "path": null,
+  "run_id": "r222",
+  "schema": "brokkr.transcript/v1",
+  "seat": "eff1",
+  "skipped_lines": 0,
+  "transcript": null,
+  "truncated": false,
+  "turn": null,
+  "turns": [],
+  "unavailable": "no-reference",
+  "unrecognized_records": 0
+}

@@ -102,11 +102,28 @@ pub(super) enum DeliveryCheck {
     None,
 }
 
+/// The capability label and its stable journal step share one stem.
+pub(crate) struct DriverNames {
+    pub(crate) capability: &'static str,
+    pub(crate) finished: &'static str,
+}
+
+macro_rules! driver_names {
+    ($stem:literal) => {
+        DriverNames {
+            capability: $stem,
+            finished: concat!($stem, "-session-finished"),
+        }
+    };
+}
+
 /// One built-in harness's pure-data descriptor, indexed exhaustively by
 /// [`AdapterKind`] through [`of`].
 pub(crate) struct HarnessDescriptor {
     pub(crate) kind: AdapterKind,
     pub(crate) command_name: &'static str,
+    pub(crate) driver_names: DriverNames,
+    pub(crate) checkpoint_harness: Option<&'static str>,
     pub(crate) serving_shape: Option<ServingShape>,
     pub(crate) cold_command: Option<ColdCommand>,
     pub(crate) transcript_kind: Option<TranscriptKind>,
@@ -124,6 +141,8 @@ pub(crate) struct HarnessDescriptor {
 static CLAUDE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Claude,
     command_name: "claude",
+    driver_names: driver_names!("claude-code"),
+    checkpoint_harness: None,
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Claude),
     transcript_kind: Some(TranscriptKind::ClaudeSession),
@@ -141,6 +160,8 @@ static CLAUDE: HarnessDescriptor = HarnessDescriptor {
 static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Lanetally,
     command_name: "lanetally",
+    driver_names: driver_names!("claude-lanetally"),
+    checkpoint_harness: None,
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Lanetally),
     transcript_kind: Some(TranscriptKind::ClaudeSession),
@@ -158,6 +179,8 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
 static CODEX: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Codex,
     command_name: "codex",
+    driver_names: driver_names!("codex"),
+    checkpoint_harness: None,
     serving_shape: Some(ServingShape::Codex),
     cold_command: Some(ColdCommand::Codex),
     transcript_kind: Some(TranscriptKind::CodexThread),
@@ -175,6 +198,8 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
 static DSH: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Dsh,
     command_name: "dsh",
+    driver_names: driver_names!("deepseek-harness"),
+    checkpoint_harness: Some("deepseek"),
     serving_shape: Some(ServingShape::Dsh),
     cold_command: Some(ColdCommand::Dsh),
     transcript_kind: Some(TranscriptKind::DshSession),
@@ -193,6 +218,8 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
 const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Exec,
     command_name: "",
+    driver_names: driver_names!(""),
+    checkpoint_harness: None,
     serving_shape: None,
     cold_command: None,
     transcript_kind: None,
@@ -210,6 +237,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
 static QODER: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Qoder,
     command_name: "qoder",
+    driver_names: driver_names!("qoder-cli"),
     serving_shape: Some(ServingShape::Qoder),
     ..OPAQUE_BASE
 };
@@ -217,6 +245,7 @@ static QODER: HarnessDescriptor = HarnessDescriptor {
 static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Opencode,
     command_name: "opencode",
+    driver_names: driver_names!("opencode-cli"),
     serving_shape: Some(ServingShape::Opencode),
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
@@ -225,6 +254,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
 static AGY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Agy,
     command_name: "agy",
+    driver_names: driver_names!("agy-cli"),
     serving_shape: Some(ServingShape::Agy),
     known_powers: &["web-search"],
     composition: CompositionKind::ArgvFree,
@@ -235,6 +265,7 @@ static AGY: HarnessDescriptor = HarnessDescriptor {
 static EXEC: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Exec,
     command_name: "exec",
+    driver_names: driver_names!("exec"),
     composition: CompositionKind::ArgvFree,
     ..OPAQUE_BASE
 };
@@ -242,6 +273,7 @@ static EXEC: HarnessDescriptor = HarnessDescriptor {
 static PI: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Pi,
     command_name: "pi",
+    driver_names: driver_names!("pi"),
     serving_shape: Some(ServingShape::Pi),
     ..OPAQUE_BASE
 };
