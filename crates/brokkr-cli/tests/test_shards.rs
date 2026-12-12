@@ -1451,12 +1451,12 @@ fn recorded_pid(scratch: &Scratch, file: &str) -> i32 {
 
 /// A fresh scratch's run of the stub's word under `bound` seconds, refused
 /// rather than left running when the bound is never enforced.
-fn bounded(stub: &str, word: &str, bound: &str) -> (Scratch, Output) {
+fn bounded(stub: &str, word: &str, bound: &str, extra_grace: Duration) -> (Scratch, Output) {
     let scratch = Scratch::new(&metadata(), &script());
     let run = scratch.run_within(
         &["test"],
         &[(stub, word), ("BROKKR_TEST_SHARD_BOUND_SECONDS", bound)],
-        Duration::from_secs(25),
+        Duration::from_secs(25) + extra_grace,
     );
     (scratch, run)
 }
@@ -1472,23 +1472,28 @@ fn assert_whole_run_passes(scratch: &Scratch, run: &Output) {
 /// The stub's word runs under `bound` seconds and passes untouched, every
 /// shard in its turn.
 fn assert_bounded_pass(stub: &str, word: &str, bound: &str) {
-    let (scratch, run) = bounded(stub, word, bound);
+    let (scratch, run) = bounded(stub, word, bound, Duration::ZERO);
     assert_whole_run_passes(&scratch, &run);
 }
 
 /// The stub's word starts `binary` and runs past the 2 s bound: the shard
 /// fails by that name and no process of the group remains.
 fn assert_bounded_hang(stub: &str, word: &str, pid_file: &str, binary: &str) -> (Scratch, Output) {
-    let (scratch, run) = bounded(stub, word, "2");
+    let (scratch, run) = bounded(stub, word, "2", Duration::ZERO);
+    assert_bounded_group_ended(&scratch, &run, pid_file, binary);
+    (scratch, run)
+}
+
+/// The bound names `binary` and the group member whose pid was recorded has ended.
+fn assert_bounded_group_ended(scratch: &Scratch, run: &Output, pid_file: &str, binary: &str) {
     assert_eq!(run.status.code(), Some(1), "{run:?}");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         format!("test shards: {binary} ran past 2 s\n")
     );
-    let pid = recorded_pid(&scratch, pid_file);
+    let pid = recorded_pid(scratch, pid_file);
     poll(|| !process_alive(pid));
     assert!(!process_alive(pid), "{binary} {pid} still runs");
-    (scratch, run)
 }
 
 /// The events of a run whose first `--lib` shard started but never ended,
@@ -1729,7 +1734,10 @@ fn a_bound_that_is_not_a_positive_whole_number_refuses_and_no_shard_inherits_it(
 /// group. The recorded pid is the helper, and the bound names the parent.
 #[test]
 fn a_stopped_group_member_ended_by_the_kills_kill_is_not_a_survivor() {
-    let (scratch, _) = assert_bounded_hang("STUB_STOPPED", FIRST, "stopped.pid", "stopped-0456");
+    // The whole-run watchdog also needs the runner's 10 s TERM and 5 s
+    // KILL grace periods before the later shards can finish.
+    let (scratch, run) = bounded("STUB_STOPPED", FIRST, "2", Duration::from_secs(15));
+    assert_bounded_group_ended(&scratch, &run, "stopped.pid", "stopped-0456");
     assert_bounded_first_shard_ran(&scratch);
 }
 
