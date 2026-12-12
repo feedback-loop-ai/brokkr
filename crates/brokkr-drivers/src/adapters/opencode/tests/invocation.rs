@@ -78,6 +78,26 @@ fn opencode_records_a_decline_if_the_late_launch_check_refuses() {
 }
 
 #[test]
+fn opencode_refuses_to_publish_a_masked_cold_decline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
+    with_context(root, &fake, "", |ctx| {
+        let bindings = [binding("REFUSAL", "unsupported-resume")];
+        let ctx = LaunchContext {
+            session: Some(SESSION),
+            bindings: &bindings,
+            ..ctx
+        };
+        let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
+        assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
+        assert!(rows.is_empty());
+    });
+}
+
+#[test]
 fn opencode_pre_session_refusals_keep_their_class_and_mask() {
     let rate_limited = json!({
         "type": "error",
@@ -278,6 +298,34 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
             Err(DriverError::MaskedOpencode(words))
                 if words == "opencode wrote an [secret:REDACT] stream row"
         ));
+    });
+}
+
+#[test]
+fn opencode_refuses_to_retract_a_masked_unknown_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(
+        root,
+        "missing-session",
+        "#!/bin/sh\n[ \"$1\" = export ] || exit 2\nprintf 'Error: Session not found\\n' >&2\nexit 1\n",
+    );
+    with_context(root, &fake, "", |ctx| {
+        let bindings = [binding("SESSION", SESSION)];
+        let ctx = LaunchContext {
+            bindings: &bindings,
+            ..ctx
+        };
+        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        plan.offered = Some(SESSION.to_owned());
+        plan.qualify = true;
+
+        let mut rows = Vec::new();
+        let outcome = invoke(plan, &ctx, Some(REJOIN.version.into()), &mut |event| {
+            rows.push(event.row.clone());
+        });
+        assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
+        assert!(rows.is_empty());
     });
 }
 

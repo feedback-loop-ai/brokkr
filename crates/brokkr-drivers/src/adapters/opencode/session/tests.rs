@@ -14,7 +14,17 @@ fn opencode_export_capture_requires_unhalted_stdout_and_stderr_eof() {
 }
 
 #[test]
-fn opencode_refuses_to_publish_a_masked_session_address() {
+fn opencode_refuses_to_publish_a_masked_launch_row_with_a_clean_address() {
+    let transcript = Transcript::none();
+    let launch = Emitted::new(Step::HarnessStarted, serde_json::json!({"launch": "cold"}));
+    assert!(matches!(
+        check_address(&launch, &transcript, &[binding("LAUNCH", "cold")]),
+        Err(TurnError::MaskedAddress)
+    ));
+}
+
+#[test]
+fn opencode_refuses_to_publish_a_masked_session_address_with_a_clean_launch_row() {
     let home = PathBuf::from("/owned/open-code");
     let id = "ses_d9fec988dffegkFyftU7NRmQvj";
     let transcript = Transcript::opencode(home, id.into());
