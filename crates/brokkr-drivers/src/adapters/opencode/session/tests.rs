@@ -62,29 +62,29 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
 
 #[test]
 fn opencode_refuses_to_emit_a_masked_decline() {
-    use crate::adapters::opencode::tests::QWEN;
-    use crate::drivers::opencode::launch::tests::plan_in;
-    use serde_json::json;
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let mut plan = plan_in(
-        root,
-        root.to_str().unwrap(),
-        &["-m", QWEN, "--variant", "high"],
-        &json!({}),
-        None,
-    )
-    .unwrap();
-    plan.decline = Some(Decline::Unsupported);
     let mut rows = Vec::new();
-    let bindings = [binding("REFUSAL", "unsupported-resume")];
-    let refusal = publish_decline(&plan, &bindings, |row| rows.push(row.row.clone()));
-    assert!(matches!(refusal, Err(TurnError::MaskedAddress)));
-    assert!(rows.is_empty());
-    publish_decline(&plan, &[], |row| rows.push(row.row.clone())).unwrap();
+    for secret in ["unsupported-resume", "none"] {
+        let refusal = emit_decline(&[binding("REFUSAL", secret)], &mut rows);
+        assert!(matches!(refusal, Err(TurnError::MaskedAddress)));
+        assert!(rows.is_empty());
+    }
+    emit_decline(&[], &mut rows).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["resume_refusal"], "unsupported-resume");
+}
+
+fn emit_decline(
+    bindings: &[secret::BoundSecret],
+    rows: &mut Vec<serde_json::Value>,
+) -> Result<(), TurnError> {
+    crate::drivers::kept_rejoin::publish_decline(
+        super::super::AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        Some(&Decline::Unsupported),
+        bindings,
+        |row| rows.push(row.row.clone()),
+        TurnError::MaskedAddress,
+    )
 }
 
 #[test]

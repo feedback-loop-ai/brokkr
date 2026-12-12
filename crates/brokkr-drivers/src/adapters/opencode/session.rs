@@ -61,7 +61,7 @@ impl TurnProof {
         };
         let before = match preflight(plan, ctx, id) {
             Ok(export) => Some(export),
-            Err(TurnError::UnknownSession) => return Err(TurnError::UnknownSession),
+            Err(error @ TurnError::UnknownSession(_)) => return Err(error),
             Err(error) => {
                 plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
                 None
@@ -111,23 +111,6 @@ fn launch_hold(plan: &Plan) -> LaunchHold {
     let mut launch = LaunchPlan::cold(Vec::new(), OPENCODE_TRANSCRIPT_KIND, refusal);
     launch.rejoining = plan.offered.clone();
     LaunchHold::new("opencode", launch)
-}
-
-pub(super) fn publish_decline(
-    plan: &Plan,
-    bindings: &[secret::BoundSecret],
-    mut emit: impl FnMut(&Emitted),
-) -> Result<(), TurnError> {
-    if plan.decline.is_some() {
-        let mut hold = launch_hold(plan);
-        check_address(
-            &hold.build_launch_row(false, None, None),
-            &Transcript::none(),
-            bindings,
-        )?;
-        hold.finish(&mut emit);
-    }
-    Ok(())
 }
 
 /// Construct and publish a root only after both provider surfaces agree.
@@ -185,8 +168,12 @@ fn check_address(
 fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
     let argv = ArgvBuilder::new(ctx.bin).args(["export", id]).build();
     let (success, bytes, stderr) = capture(plan, ctx, &argv)?;
-    if !success && plan.offered.is_some() && session_missing(stderr.bytes()) {
-        return Err(TurnError::UnknownSession);
+    if let Some(offered) = plan
+        .offered
+        .as_ref()
+        .filter(|_| !success && session_missing(stderr.bytes()))
+    {
+        return Err(TurnError::UnknownSession(offered.clone()));
     }
     success.then_some(bytes).ok_or(TurnError::Export)
 }

@@ -40,8 +40,10 @@ A cooldown probe has no retained home.
    when placing a home or offering a kept root. Pi and OpenCode use one driver qualification rule for
    declared transcript and root kinds, sealed resume isolation, that
    standing, the resume gate, and exact originating and observed versions.
-   An unqualified offer starts cold and records the applicable refusal
-   token. Decision 0149 still refuses an incompatible major version, and
+   An unqualified offer starts cold. Both drivers use the same publication
+   rule to record its refusal token. When the provider reports an unknown
+   session, both drivers refuse the attempt and use the same root retraction
+   record, so the engine offers no such root on the next visit. Decision 0149 still refuses an incompatible major version, and
    boxed launches refuse an offer before any store opens.
 
 The protocol exposes the private input key and the descriptor's

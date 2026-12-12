@@ -6,9 +6,13 @@ use brokkr_protocol::{DeclaredTranscriptKind, InvalidDeclaredRootSessionKind};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::adapters::originating_harness_version;
+use brokkr_protocol::adapter_data::AdapterKind;
+
 use crate::adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
 use crate::adapters::step::{Emitted, Step};
+use crate::adapters::{originating_harness_version, probe, LaunchHold, LaunchPlan, RootSession};
+use crate::secret::{mask_json, BoundSecret};
+use crate::transcript::Transcript;
 
 #[derive(Debug, Error)]
 pub(crate) enum Decline {
@@ -95,6 +99,49 @@ impl Rule {
             .then_some(())
             .ok_or(Decline::Version)
     }
+}
+
+/// Clear the offer using the same lossless root record for either driver.
+pub(crate) fn checked_retraction<E>(
+    driver: AdapterKind,
+    kind: &'static str,
+    id: &str,
+    version: &str,
+    bindings: &[BoundSecret],
+    masked: E,
+) -> Result<Emitted, E> {
+    let row = RootSession::new(kind, id.to_owned(), version.to_owned(), true).retract();
+    if masks(driver, &row, bindings) {
+        return Err(masked);
+    }
+    Ok(row)
+}
+
+pub(crate) fn publish_decline<E>(
+    driver: AdapterKind,
+    kind: &'static str,
+    reason: Option<&Decline>,
+    bindings: &[BoundSecret],
+    mut emit: impl FnMut(&Emitted),
+    masked: E,
+) -> Result<(), E> {
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
+    let mut hold = LaunchHold::new(driver.command_name(), plan);
+    let address = Transcript::none().value();
+    let mut projected = address.clone();
+    mask_json(&mut projected, bindings);
+    if masks(driver, &hold.build_launch_row(false, None, None), bindings) || projected != address {
+        return Err(masked);
+    }
+    hold.finish(&mut emit);
+    Ok(())
+}
+
+pub(crate) fn masks(driver: AdapterKind, row: &Emitted, bindings: &[BoundSecret]) -> bool {
+    probe::seat_row(driver, bindings, &row.row) != probe::seat_row(driver, &[], &row.row)
 }
 
 /// Report whether a turn already published its launch, so a failed cold

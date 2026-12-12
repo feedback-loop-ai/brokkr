@@ -658,6 +658,12 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
             "{report:?}"
         );
         assert!(report.stderr.contains(words), "{mode}: {report:?}");
+        let mut expected = cold["root_session"].clone();
+        expected["persistent"] = json!(false);
+        if matches!(mode, "unknown" | "unknown-export") {
+            assert_eq!(report.checkpoints.last().unwrap()["step"], "root-retracted");
+            assert_eq!(report.checkpoints.last().unwrap()["root_session"], expected);
+        }
         std::fs::remove_file(root.join(mode)).unwrap();
     }
 

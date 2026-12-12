@@ -304,7 +304,7 @@ exit 1
                     assert_eq!(invocation.exit_code, 1);
                     assert_eq!(invocation.answer, None);
                 }
-                (Some(SESSION), Err(TurnError::UnknownSession)) => {}
+                (Some(SESSION), Err(TurnError::UnknownSession(id))) => assert_eq!(id, SESSION),
                 _ => panic!("a missing-session diagnostic was misclassified"),
             }
         }

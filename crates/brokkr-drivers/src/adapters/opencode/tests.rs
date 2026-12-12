@@ -477,15 +477,6 @@ fn recorded_export_refuses_another_session_in_one_message() {
 fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
     use crate::drivers::opencode::launch::LaunchError;
 
-    let dir = tempfile::tempdir().unwrap();
-    let mut plan = plan_in(
-        dir.path(),
-        dir.path().to_str().unwrap(),
-        &["-m", QWEN, "--variant", "high"],
-        &json!({}),
-        None,
-    )
-    .unwrap();
     for (decline, token) in [
         (Decline::Unsupported, "unsupported-resume"),
         (Decline::Restrictions, "restrictions-unavailable"),
@@ -503,7 +494,7 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
             "instance-changed",
         ),
         (
-            Decline::instance_changed(TurnError::UnknownSession),
+            Decline::instance_changed(TurnError::UnknownSession(RESUME_ID.into())),
             "instance-changed",
         ),
     ] {
@@ -511,9 +502,16 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
         let diagnostic = diagnostic
             .strip_prefix("opencode rejoin declined: ")
             .unwrap();
-        plan.decline = Some(decline);
         let mut rows = Vec::new();
-        session::publish_decline(&plan, &[], |event| rows.push(event.row.clone())).unwrap();
+        publish_decline(
+            AdapterKind::Opencode,
+            OPENCODE_TRANSCRIPT_KIND,
+            Some(&decline),
+            &[],
+            |event| rows.push(event.row.clone()),
+            TurnError::MaskedAddress,
+        )
+        .unwrap();
         let [row] = rows.as_slice() else {
             panic!("expected one launch row: {rows:?}")
         };

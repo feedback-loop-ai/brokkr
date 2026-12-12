@@ -1979,3 +1979,5 @@ fn boxed_agy_work_site_offer_requires_all_four_s3_conditions() {
 }
 
 mod rejoin_assessment_tests;
+
+mod unknown_session_tests;

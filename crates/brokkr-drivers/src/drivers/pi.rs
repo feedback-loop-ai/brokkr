@@ -4,13 +4,14 @@
 
 use std::{io, path::Path};
 
+use brokkr_core::seat::PI_TRANSCRIPT_KIND;
 use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::durable_home::DurableHome;
-use super::kept_rejoin::{track_launch, Decline, Rule};
+use super::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline, Rule};
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
@@ -377,8 +378,15 @@ impl HarnessDriver for PiDriver {
             plan.observe_version(ctx.bin, observed)
                 .and_then(|()| plan.run_turn(ctx, emit))
         });
-        if let Some(reason) = plan.turn.decline().filter(|_| !started) {
-            retain::publish_decline(reason, ctx.bindings, &mut *run.emit)?;
+        if !started {
+            publish_decline(
+                AdapterKind::Pi,
+                PI_TRANSCRIPT_KIND,
+                plan.turn.decline(),
+                ctx.bindings,
+                &mut *run.emit,
+                LaunchError::MaskedAddress,
+            )?;
         }
         outcome
     }
@@ -414,10 +422,20 @@ impl PiPlan {
             TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
             TurnPlan::Unretained { .. } => (fold::Shape::Unchecked, None),
         };
+        // Check the retraction before the provider can append to the kept file.
         let retraction = kept
-            .map(|kept| retain::Publication::retraction(&kept.start, ctx.bindings))
-            .transpose()?
-            .flatten();
+            .and_then(|kept| kept.start.rejoining())
+            .map(|id| {
+                checked_retraction(
+                    AdapterKind::Pi,
+                    PI_TRANSCRIPT_KIND,
+                    id,
+                    VERSION,
+                    ctx.bindings,
+                    LaunchError::MaskedAddress,
+                )
+            })
+            .transpose()?;
         let fed = spawn_fed_in(
             &self.command,
             ctx.prompt,

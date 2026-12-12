@@ -1,5 +1,6 @@
 //! Fold opencode stream rows and verify the completed turn against its export.
 
+use brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 
@@ -8,9 +9,9 @@ use super::spawn::{spawn_fed_clean, ConcludeError, Unstarted};
 use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
-use super::{Invocation, LaunchTerminal};
-use crate::drivers::kept_rejoin::{track_launch, Decline};
-use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan};
+use super::{AdapterKind, Invocation, LaunchTerminal};
+use crate::drivers::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline};
+use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan, REJOIN};
 use crate::drivers::LaunchContext;
 use crate::hands::SERVER_NAME;
 use crate::secret;
@@ -31,7 +32,7 @@ pub(crate) enum TurnError {
     #[error("opencode stream session differs from the offered id")]
     OfferedSession,
     #[error("opencode refused the rejoin: Session not found")]
-    UnknownSession,
+    UnknownSession(String),
     #[error("opencode export names a different session")]
     ExportSession,
     #[error("opencode export names a different session directory")]
@@ -158,8 +159,25 @@ pub(crate) fn invoke(
     let (outcome, started) = track_launch(emit, |emit| {
         invoke_turn(&mut plan, ctx, observed_version, emit)
     });
+    if let Err(TurnError::UnknownSession(id)) = &outcome {
+        emit(&checked_retraction(
+            AdapterKind::Opencode,
+            OPENCODE_TRANSCRIPT_KIND,
+            id,
+            REJOIN.version,
+            ctx.bindings,
+            TurnError::MaskedAddress,
+        )?);
+    }
     if !started {
-        session::publish_decline(&plan, ctx.bindings, &mut *emit)?;
+        publish_decline(
+            AdapterKind::Opencode,
+            OPENCODE_TRANSCRIPT_KIND,
+            plan.decline.as_ref(),
+            ctx.bindings,
+            &mut *emit,
+            TurnError::MaskedAddress,
+        )?;
     }
     outcome
 }
@@ -227,20 +245,21 @@ fn run_turn(
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
     }
     complete_stream(&turn)?;
-    match fold.ended(turn.exit_code, turn.captured.bytes()) {
-        Ok(()) => Ok(TurnOutcome::Fold(fold)),
-        Err(TurnError::Exit(1))
-            if plan.offered.is_some() && session::session_missing(turn.captured.bytes()) =>
-        {
-            Err(TurnError::UnknownSession)
+    match (
+        fold.ended(turn.exit_code, turn.captured.bytes()),
+        &plan.offered,
+    ) {
+        (Ok(()), _) => Ok(TurnOutcome::Fold(fold)),
+        (Err(TurnError::Exit(1)), Some(id)) if session::session_missing(turn.captured.bytes()) => {
+            Err(TurnError::UnknownSession(id.clone()))
         }
-        Err(TurnError::Exit(code)) => Ok(TurnOutcome::Refused(invocation(
+        (Err(TurnError::Exit(code)), _) => Ok(TurnOutcome::Refused(invocation(
             code,
             None,
             Map::new(),
             None,
         ))),
-        Err(error) => Err(error),
+        (Err(error), _) => Err(error),
     }
 }
 
