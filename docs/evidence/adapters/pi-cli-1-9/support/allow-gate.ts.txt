@@ -1,0 +1,29 @@
+// Probe extension: a headless bash allow-list for pi, carried on a flag the
+// extension registers (--allow-bash "ls,touch"). Fails closed: with no flag,
+// every bash call is blocked. Not a sandbox; a sketch of what an engine-owned
+// extension would do.
+export default function (pi: any) {
+	pi.registerFlag("allow-bash", {
+		description: "Comma-separated command names the bash tool may run",
+		type: "string",
+		default: "",
+	});
+	pi.on("tool_call", async (event: any) => {
+		if (event.toolName !== "bash") return undefined;
+		const raw = String(pi.getFlag("allow-bash") ?? "");
+		const allowed = new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
+		const command = String(event.input?.command ?? "");
+		if (/[`]|\$\(|<\(|>\(/.test(command)) {
+			return { block: true, reason: `brokkr allow-gate: command substitution is not allowed: ${command}` };
+		}
+		const segments = command.split(/&&|\|\||[;|&\n]/).map((s) => s.trim()).filter(Boolean);
+		for (const seg of segments) {
+			const words = seg.split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+			const name = (words[0] ?? "").replace(/^.*\//, "");
+			if (!allowed.has(name)) {
+				return { block: true, reason: `brokkr allow-gate: '${name}' is not in the allow-list (${[...allowed].join(",") || "empty"})` };
+			}
+		}
+		return undefined;
+	});
+}

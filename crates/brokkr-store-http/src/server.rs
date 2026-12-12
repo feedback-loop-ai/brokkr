@@ -1,5 +1,5 @@
 //! The thin authenticated server over any storage backend (decision
-//! 0151 rulings 4 and 5).
+//! 0156 rulings 4 and 5).
 //!
 //! It serves the `/v1` contract for one backend that implements all three
 //! storage ports: each connection carries one POST, its bearer token is

@@ -1,5 +1,5 @@
 //! The `/v1` contract's operations: one per storage-port method, each at
-//! `/v1/<port>/<name>` and each needing one [`Scope`] (decision 0151
+//! `/v1/<port>/<name>` and each needing one [`Scope`] (decision 0156
 //! rulings 1 and 5). Client and server both read this table, so a path
 //! or a scope is written once (decision 0071 ruling 5).
 
@@ -104,7 +104,7 @@ pub(crate) enum LiftOp {
 }
 
 /// The lock methods of [`brokkr_store::ports::CoordinationStore`], each
-/// held for as long as its connection stands (decision 0151 ruling 4).
+/// held for as long as its connection stands (decision 0156 ruling 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LockOp {
     Run,

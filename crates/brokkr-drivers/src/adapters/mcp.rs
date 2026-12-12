@@ -529,7 +529,10 @@ fn past_fence(fence: SealedFence, refusal: McpRefusal) -> Result<(), McpRefusal>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DshIsolation {
     Operator,
-    Engine { rejoins: bool },
+    Engine {
+        rejoins_boxed: bool,
+        rejoins_work: bool,
+    },
 }
 
 impl Isolated {
@@ -537,35 +540,54 @@ impl Isolated {
     /// is read to the provider segment it names, its route, and whether
     /// the seat carries a route overlay, as the one served-home decision
     /// rules it ([`dsh_served`]); an engine-only home rejoins an offered
-    /// session only where the intent's resume shape is admitted.
+    /// session only where the intent's paired resume shape is admitted.
     pub(crate) fn dsh(
         &self,
         route: Option<&str>,
         routed: bool,
     ) -> Result<DshIsolation, McpRefusal> {
+        use crate::adapter_data::DshRejoinStanding;
         let isolation = self.isolation.as_ref();
         match dsh_served(isolation, self.offered, route, routed)? {
             DshServed::Operator => Ok(DshIsolation::Operator),
             DshServed::Engine => Ok(DshIsolation::Engine {
-                rejoins: self.resumes("dsh", super::DSH_SHAPE),
+                rejoins_boxed: self
+                    .resumes("dsh", DshRejoinStanding::HeadlessBoxedNamespace.shape()),
+                rejoins_work: self.resumes("dsh", DshRejoinStanding::HeadlessWork.shape()),
             }),
         }
     }
 }
 
 impl DshIsolation {
+    /// Whether this engine-only serving admits rejoin for `standing`.
+    pub(super) fn resumes_standing(self, standing: crate::adapter_data::DshRejoinStanding) -> bool {
+        use crate::adapter_data::DshRejoinStanding;
+        match self {
+            DshIsolation::Operator => true,
+            DshIsolation::Engine {
+                rejoins_boxed,
+                rejoins_work,
+            } => match standing {
+                DshRejoinStanding::HeadlessBoxedNamespace => rejoins_boxed,
+                DshRejoinStanding::HeadlessWork => rejoins_work,
+            },
+        }
+    }
+
     /// The adapter's resume gate under this serving: a gate the adapter
     /// closed keeps its own reason, and an open one closes as
     /// `restrictions-unavailable` where the engine-only home may not
-    /// rejoin, so the offer is declined and the launch is its cold
-    /// replacement, never recorded as resume support.
-    pub(super) fn gate(self, gate: ResumeGate) -> ResumeGate {
-        match (self, gate) {
-            (DshIsolation::Engine { rejoins: false }, ResumeGate::Enabled { .. }) => {
-                ResumeGate::Disabled("restrictions-unavailable")
-            }
-            (DshIsolation::Engine { rejoins: true } | DshIsolation::Operator, gate)
-            | (DshIsolation::Engine { rejoins: false }, gate @ ResumeGate::Disabled(_)) => gate,
+    /// rejoin `standing`, so the offer is declined and the launch is its
+    /// cold replacement, never recorded as resume support.
+    pub(super) fn gate(
+        self,
+        standing: crate::adapter_data::DshRejoinStanding,
+        gate: ResumeGate,
+    ) -> ResumeGate {
+        match (self.resumes_standing(standing), gate) {
+            (false, ResumeGate::Enabled { .. }) => ResumeGate::Disabled("restrictions-unavailable"),
+            (true, gate) | (false, gate @ ResumeGate::Disabled(_)) => gate,
         }
     }
 

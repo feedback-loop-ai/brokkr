@@ -1028,11 +1028,15 @@ fn scaffold_words(bundle: &Bundle, site: &str) -> Vec<Vec<String>> {
 fn a_fresh_scaffold_on_shipped_facts_compiles_lifted_only_where_its_served_shapes_are_measured() {
     let fixture = AgentFixture::new();
     let standing = scaffold_compile(&fixture, None, None, false).unwrap();
-    let (cold, replacement) = match host().1 {
-        McpHost::Linux => ("cold measured", "replacement measured"),
-        McpHost::Macos => ("cold absent", "replacement absent"),
+    let (cold, replacement, resume_work) = match host().1 {
+        McpHost::Linux => (
+            "cold measured",
+            "replacement measured",
+            "headless-work measured",
+        ),
+        McpHost::Macos => ("cold absent", "replacement absent", "headless-work absent"),
     };
-    let dsh_work = [cold, replacement].map(String::from);
+    let dsh_work = [cold, replacement, resume_work].map(String::from);
     let none = Vec::<String>::new();
     let rows: Vec<Row<Vec<Vec<String>>>> = [
         ("intake", vec![dsh_work.to_vec(), dsh_work.to_vec()]),
@@ -1628,8 +1632,12 @@ fn a_brokered_grant_on_a_harness_carrying_no_broker_refuses_at_compile_with_the_
             .unwrap(),
     )
     .unwrap();
-    let (cold, replacement) = (json!("cold"), json!("replacement"));
-    let shapes = proved_boxed("dsh", &[cold, replacement]);
+    let (cold, replacement, resume_boxed) = (
+        json!("cold"),
+        json!("replacement"),
+        json!({"resume": "headless-boxed"}),
+    );
+    let shapes = proved_boxed("dsh", &[cold, replacement, resume_boxed]);
     dsh["mcp"] = json!({"carriage": {"measured": "synthetic carriage"}, "shapes": shapes});
     fixture.write("adapters/dsh.json", dsh);
     let offices = [

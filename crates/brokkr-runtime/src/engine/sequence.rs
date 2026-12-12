@@ -37,6 +37,7 @@ mod step_facts;
 mod success;
 
 pub(in crate::engine) use compose::StepComposition;
+use record::{beyond_worktree_step_payload, stamp_step_payload};
 pub(in crate::engine) use step_facts::binds_its_word;
 pub(crate) use step_facts::needs_change;
 use step_facts::{declares_change, retained_stderr, vocabulary_problem};
@@ -107,6 +108,14 @@ pub(super) struct Carried {
     /// members) that ran past acceptance in this attempt, checked for
     /// worktree-only reach if a later step fails or is refused (#434).
     executed_sites: Vec<String>,
+    /// True while every executed step in this sequence proved its processes
+    /// settled; false once any step leaves an unsettled process.
+    all_settled: bool,
+    /// True once at least one `SeatClass::Work` step has executed.
+    work_ran: bool,
+    /// The last changed private HEAD observed after a work step completed.
+    /// A later gate may reset the branch to its admission baseline.
+    work_head: Option<String>,
 }
 
 /// One step, placed in its sequence.
@@ -212,6 +221,7 @@ pub(super) fn step_driver_input(
     if carries_spec_dialect && !seat_input["spec_dialect"].is_null() {
         input["spec_dialect"] = seat_input["spec_dialect"].clone();
     }
+    super::gate_read::forward_input(&mut input, seat_input);
     copy_secret_binding_facts(&mut input, seat_input);
     if !seat_input["scratch_dir"].is_null() {
         input["scratch_dir"] = seat_input["scratch_dir"].clone();
@@ -333,6 +343,9 @@ impl Engine {
             ),
             deterministic_failure: None,
             executed_sites: Vec::new(),
+            all_settled: true,
+            work_ran: false,
+            work_head: None,
         };
         for (index, step) in steps.iter().enumerate() {
             let at = run.step_at(index, step, &carried);
@@ -341,6 +354,7 @@ impl Engine {
                 StepVerdict::Ended => break,
             }
         }
+        self.settle_leftover_private_git(!carried.all_settled, None);
         Ok(())
     }
 
@@ -361,9 +375,19 @@ impl Engine {
         // The class is the compiled step's: a dialect check is a gate
         // (bundle::sequence::step_class) whether or not its recipe wrote
         // one, and its span's observation stamps what it produced.
+        if at.step.class == SeatClass::Work {
+            carried.work_ran = true;
+        }
         let is_gate = at.step.class == SeatClass::Gate;
         let step_ro = self.container_step_is_read_only(is_gate, &at.label, &at.step.body);
         self.begin_step_span(is_gate, step_ro);
+        if is_gate {
+            self.observe_active_gate_read_cleanliness();
+            if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Step) {
+                self.abort_gate_read_ids(run.effect_id, run.attempt_id, &refusal.to_string())?;
+                return Ok(StepVerdict::Ended);
+            }
+        }
         let mut ran = match &at.step.body {
             StepBody::Invocation(Invocation::Single { command, .. }) => {
                 self.single_step(run, at, command)?
@@ -372,7 +396,7 @@ impl Engine {
                 self.panel_step(run, at, members, *aggregate)?
             }
             StepBody::Dialect { execution } => {
-                match self.dialect_step(run, at, execution, carried.nearest_change.as_deref())? {
+                match self.dialect_step(run, at, execution, carried)? {
                     StepVerdict::Goes(ran) => ran,
                     StepVerdict::Ended => {
                         self.spans.abandon_step();
@@ -600,7 +624,12 @@ impl Engine {
                 carried.executed_sites.extend(ran.executed_sites);
                 Ok(StepVerdict::Goes(stamp_boundary(result, boundary)))
             }
-            AttemptOutcome::Failed { error } => {
+            AttemptOutcome::Failed { mut error } => {
+                self.settle_non_success_sequence_private_git(
+                    carried.work_ran,
+                    carried.all_settled,
+                    &mut error,
+                );
                 let mut executed = carried.executed_sites.clone();
                 executed.extend(ran.executed_sites);
                 let manifest = super::effect_replay::pinned_manifest(run.events);
@@ -632,7 +661,12 @@ impl Engine {
                 Ok(StepVerdict::Ended)
             }
             AttemptOutcome::Indeterminate { ref reason } => {
-                let reason = reason.clone();
+                let mut reason = reason.clone();
+                self.settle_non_success_sequence_private_git(
+                    carried.work_ran,
+                    carried.all_settled,
+                    &mut reason,
+                );
                 self.conclude_step_indeterminate(run, at, ran, reason)
             }
         }
@@ -707,6 +741,7 @@ impl Engine {
             return self.end_indeterminate(
                 run,
                 at,
+                carried,
                 &format!(
                     "declared input '{CHANGE}' must match ^[a-z0-9][a-z0-9._-]*$, got {value}"
                 ),
@@ -731,6 +766,25 @@ impl Engine {
         carried: &Carried,
         evidence: StepEvidence<'_>,
     ) -> Result<StepVerdict<()>, EngineError> {
+        let gate_only = run.steps[..=at.index]
+            .iter()
+            .all(|step| step.class == SeatClass::Gate);
+        if let Err(err) = self.promote_sequence_private_git(gate_only, carried.all_settled) {
+            return match err {
+                super::private_git::SequencePrivateGitError::GateMovedHead { moved } => {
+                    let reason = brokkr_core::gate_moved_head::encode(&moved);
+                    self.append_gate_defect(
+                        run.effect_id,
+                        Some(run.attempt_id.to_string()),
+                        &reason,
+                    )?;
+                    Ok(StepVerdict::Ended)
+                }
+                super::private_git::SequencePrivateGitError::Promotion(kept) => {
+                    self.end_refused_step(run, at, carried, evidence, kept.to_string())
+                }
+            };
+        }
         if let StepVerdict::Ended = self.refuse_contradiction(run, at, result, carried)? {
             return Ok(StepVerdict::Ended);
         }
@@ -818,6 +872,11 @@ impl Engine {
         evidence: StepEvidence<'_>,
         mut refusal: String,
     ) -> Result<StepVerdict<T>, EngineError> {
+        self.settle_non_success_sequence_private_git(
+            carried.work_ran,
+            carried.all_settled,
+            &mut refusal,
+        );
         run.bound.deadline.name_words(&mut refusal);
         let manifest = super::effect_replay::pinned_manifest(run.events);
         if let Some((site, gap)) = super::effect_replay::sequence_partial_side_effect_gap(
@@ -865,10 +924,16 @@ impl Engine {
         &mut self,
         run: &SequenceRun,
         at: &StepAt,
+        carried: &Carried,
         reason: &str,
         unproven: Unproven,
     ) -> Result<StepVerdict<T>, EngineError> {
         let mut reason = format!("sequence step '{}': {reason}", at.step.name);
+        self.settle_non_success_sequence_private_git(
+            carried.work_ran,
+            carried.all_settled,
+            &mut reason,
+        );
         run.bound.deadline.name_words(&mut reason);
         self.append(
             EventType::EffectIndeterminate,
@@ -884,41 +949,5 @@ impl Engine {
     }
 }
 
-fn stamp_step_payload(payload: &mut Value, basis: &ReplayBasis, record: Option<&PanelRecord>) {
-    super::effect_replay::attach_replay_basis(payload, basis);
-    if let Some(record) = record {
-        record.stamp(payload);
-    }
-}
-
-/// Build an `effect/indeterminate` payload naming the executed sequence site
-/// whose reach is not proven confined to its worktree (`effect-replay/v1`).
-fn beyond_worktree_step_payload(
-    run: &SequenceRun,
-    at: &StepAt,
-    error: &str,
-    (site, gap): (&str, brokkr_core::replay::ReachGap),
-    unproven: Unproven,
-    record: Option<&PanelRecord>,
-) -> Value {
-    let reason = format!(
-        "sequence step '{}': {error}; site '{site}' reach is not proven to be its \
-         worktree ({gap}), so automatic retry is refused to avoid repeating \
-         external side effects",
-        at.step.name
-    );
-    let mut payload = json!(Indeterminate {
-        effect_id: run.effect_id,
-        attempt_id: run.attempt_id,
-        reason,
-        unproven,
-    });
-    super::effect_replay::attach_replay_basis(
-        &mut payload,
-        &ReplayBasis::PartialSideEffectBeyondWorktree { gap },
-    );
-    if let Some(record) = record {
-        record.stamp(&mut payload);
-    }
-    payload
-}
+#[cfg(test)]
+pub(super) mod settlement_tests;

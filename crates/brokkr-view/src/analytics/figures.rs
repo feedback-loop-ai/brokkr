@@ -19,6 +19,12 @@ use super::{DAY_MILLIS, NOT_RECORDED};
 use crate::attempts::{Keeps, Site};
 use crate::{ABSENT, VIEW_VERSION};
 
+fn gate_reads_summary(source: &dyn FactSource) -> Option<crate::GateReadSummary> {
+    let mut facts = Vec::new();
+    source.gate_reads(&mut |fact| facts.push(fact));
+    crate::gate_reads::summarize(facts)
+}
+
 /// Folds each run that finished inside `window`, one at a time.
 fn finished_in<F: FnMut(&RunFacts, &Finished)>(
     source: &dyn FactSource,
@@ -639,6 +645,7 @@ pub fn analytics_with(source: &dyn FactSource, query: &Query) -> Result<Analytic
         per_day: per_day(source, window),
         waiting_by_step,
         rework: rework(source, window),
+        gate_reads: gate_reads_summary(source),
         models,
         realms: realm_rows(source, window, &realms, &medians),
         recipes,

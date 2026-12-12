@@ -1,4 +1,4 @@
-//! [`StoreError`] across the wire (decision 0151 ruling 3).
+//! [`StoreError`] across the wire (decision 0156 ruling 3).
 //!
 //! The refusals a caller branches on travel as their own typed variants
 //! and are rebuilt as the same [`StoreError`] on the client, so

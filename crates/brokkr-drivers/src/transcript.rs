@@ -52,8 +52,16 @@ impl Transcript {
     }
 
     /// A dsh launch's transcript at the one home it is served from.
+    #[cfg(test)]
     pub(crate) fn dsh(home: &DshHome) -> Self {
-        Transcript::at(Kind::DshSession, home.path().to_path_buf())
+        Transcript::dsh_at(home.path().to_path_buf())
+    }
+
+    /// A dsh launch's transcript rooted at an explicit persistence home
+    /// (the staged engine home on cold launch, or the validated originating
+    /// engine home on a native cross-visit rejoin).
+    pub(crate) fn dsh_at(home: PathBuf) -> Self {
+        Transcript::at(Kind::DshSession, home)
     }
 
     /// An agy launch's kept transcript under the kept-conversations parent,
@@ -319,6 +327,16 @@ impl DshHome {
             }))
     }
 
+    /// The current host's [`ENGINE_HOMES`] base directory under `HOME`, or
+    /// `None` when `HOME` is unset.
+    pub(crate) fn engine_homes_base() -> Option<PathBuf> {
+        Self::engine_homes_base_under(std::env::var_os("HOME").map(PathBuf::from))
+    }
+
+    pub(crate) fn engine_homes_base_under(user: Option<PathBuf>) -> Option<PathBuf> {
+        user.map(|base| base.join(ENGINE_HOMES.iter().collect::<PathBuf>()))
+    }
+
     /// A fresh engine-only home under [`ENGINE_HOMES`], in the `HOME` the
     /// child inherits. Refused first where `workdir`, the child's cwd, holds
     /// a `.env` in any form, since the child would read it.
@@ -331,8 +349,7 @@ impl DshHome {
         if crate::served_home::holds_dotenv(Path::new(workdir)) {
             return Err(DshHomeError::WorkdirCredentials);
         }
-        let base = user.ok_or(DshHomeError::Homeless)?;
-        let base = base.join(ENGINE_HOMES.iter().collect::<PathBuf>());
+        let base = Self::engine_homes_base_under(user).ok_or(DshHomeError::Homeless)?;
         let staged = fresh_under(&base, "engine-home-").map_err(DshHomeError::Unstaged)?;
         // Dropped unkept on the refusal, so a home dsh cannot be named is gone.
         let path = staged.path().to_str().ok_or(DshHomeError::NotUtf8)?.into();
@@ -364,11 +381,14 @@ impl DshHome {
     /// the environment the launch `fixed`, before any transcript row names
     /// the home. An engine-only home refuses a binding named for any fixed
     /// key, its own `DSH_HOME` among them, whatever the binding's value, and
-    /// is otherwise retained past its launch from here on.
+    /// is retained past its launch only when `retain` is true (cold visits
+    /// that own the transcript; warm visits reattach Visit 1's home and clean
+    /// up their empty scratch `DSH_HOME` on drop).
     pub(crate) fn serve<'a>(
         &self,
         fixed: &[(&str, &str)],
         mut declared: impl Iterator<Item = &'a str>,
+        retain: bool,
     ) -> Result<(), DshHomeError> {
         let DshHome::Engine(home) = self else {
             return Ok(());
@@ -376,7 +396,7 @@ impl DshHome {
         if let Some(name) = declared.find(|name| fixed.iter().any(|(key, _)| key == name)) {
             return Err(DshHomeError::FixedBinding(name.to_string()));
         }
-        home.retained.set(true);
+        home.retained.set(retain);
         Ok(())
     }
 }
@@ -616,7 +636,7 @@ mod tests {
             let staged = home.path().to_path_buf();
             let fixed = [("DSH_HOME", "/elsewhere"), ("GIT_CONFIG_COUNT", "1")];
             // Any other variant fails with its own text, through no closure left unrun.
-            let refusal = match home.serve(&fixed, declared.iter().copied()) {
+            let refusal = match home.serve(&fixed, declared.iter().copied(), true) {
                 Err(DshHomeError::FixedBinding(name)) => Ok(Some(name)),
                 other => other.as_ref().map(|()| None).map_err(ToString::to_string),
             };
@@ -625,7 +645,7 @@ mod tests {
             assert_eq!(staged.is_dir(), refused.is_none(), "{declared:?}");
             let operator = DshHome::Operator(base.clone());
             assert!(matches!(
-                operator.serve(&fixed, declared.iter().copied()),
+                operator.serve(&fixed, declared.iter().copied(), true),
                 Ok(())
             ));
         }

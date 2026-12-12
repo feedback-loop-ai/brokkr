@@ -44,6 +44,8 @@ pub(crate) struct EffectRequestedPayload<'a> {
     pub(crate) seat: &'a str,
     pub(crate) idempotency_key: String,
     pub(crate) input_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) gate_read: Option<brokkr_core::gate_read::GateReadRecord>,
 }
 
 /// Payload of `effect/started` (base envelope fields; execution-site metadata,
@@ -351,6 +353,7 @@ mod tests {
                 seat: "plan",
                 idempotency_key: "run:2".to_string(),
                 input_digest: "deadbeef".to_string(),
+                gate_read: None,
             }),
             json!({
                 "effect_id": "e1",
@@ -609,6 +612,7 @@ mod tests {
                 seat: "implement",
                 idempotency_key: "typed-writer-run:3".to_string(),
                 input_digest: "00".to_string(),
+                gate_read: None,
             }),
         );
         push(

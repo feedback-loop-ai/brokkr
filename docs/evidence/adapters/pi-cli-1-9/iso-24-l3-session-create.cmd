@@ -1,0 +1,3 @@
+# turn: iso-24-l3-session-create  home: /var/tmp/probe-pi/homeI  cwd: /var/tmp/probe-pi/work/iso-parent/ws  key-env: deepseek  stdin: /dev/null  timeout: 150
+# extra env:
+env -i HOME=/var/tmp/probe-pi/homeI PATH=... TMPDIR=/var/tmp/probe-pi/tmp XDG_\*=/var/tmp/probe-pi/homeI/... \<deepseek\ key\ env\> pi -p --mode json --model deepseek/deepseek-flash:off --agent-dir /var/tmp/probe-pi/engine/agent-l3p --no-approve --no-extensions -e builtin:mcp --no-builtin-tools --no-skills --no-prompt-templates --no-themes --session-dir /var/tmp/probe-pi/engine/sessions-L3 --session-id 7f3c2a10-0000-4000-8000-00000000e001 -- The\ code\ word\ is\ EGRET.\ Use\ the\ workspace_exec\ tool\ to\ run:\ echo\ hi\ .\ Then\ reply\ NOTED.

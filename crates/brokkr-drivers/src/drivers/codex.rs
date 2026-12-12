@@ -5,19 +5,21 @@ use serde_json::{Map, Value};
 
 use super::{
     run_held_on, ArgvBuilder, DriverError, DriverRun, HarnessDriver, HeldFold, LaunchContext,
-    RefusalClassifier, RowOutcome, SeatArgv,
+    RefusalClassifier, RowOutcome, SeatArgv, VersionProbeTarget,
 };
 use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::capability_calls::codex_item_is;
 use crate::adapters::codex::{self, launch_on_host_seat};
-use crate::adapters::codex_fold::fold_codex_row_with;
+use crate::adapters::codex_fold::{
+    fold_codex_row_with, CodexFoldState, CodexUsageBaseline, ResumedThread,
+};
 use crate::adapters::refusal::{codex_refusal, epoch_now_nanos, Now};
 use crate::adapters::row::{Ident, Row};
 use crate::adapters::step::Emitted;
 use crate::adapters::{
     attached, codex_effort_config, composed_launch, delivered_result, lost, mcp, model_in_header,
-    originating_harness_version, placed, qualify, resume_gate, served, split_codex_sandbox,
-    split_effort, CodexThreadEcho, Invocation, LaunchHold, LaunchPlan, ResumeGate,
+    placed, served, split_codex_sandbox, split_effort, CodexThreadEcho, Invocation, LaunchHold,
+    LaunchPlan,
 };
 use crate::native_controls::grammar::{Bound, Command};
 use crate::overrides::Override;
@@ -26,6 +28,7 @@ use crate::PreSessionRefusal;
 
 /// The named execution shape Codex declares its measurements under (proposed
 /// decision 0056 ruling 5).
+#[cfg(test)]
 pub(crate) const CODEX_SHAPE: &str = "work-site";
 
 /// The sandbox classes `codex exec -s|--sandbox` takes — read-only,
@@ -64,9 +67,7 @@ pub(crate) struct CodexPlan {
 }
 
 struct CodexStream<'a> {
-    transcript: Transcript,
-    echo: CodexThreadEcho<'a>,
-    turn: u64,
+    fold: CodexFoldState<'a>,
     started: Option<i128>,
     workdir: &'a str,
     saw_refusal: bool,
@@ -105,18 +106,31 @@ impl HarnessDriver for CodexDriver {
         ctx: &LaunchContext<'_>,
         _probe: bool,
     ) -> Result<Self::Plan, DriverError> {
-        let (plan, validated_cold) = launch_on_host_seat(
-            ctx.bin,
-            ctx.seat,
-            ctx.workdir,
-            ctx.session,
-            ctx.input,
-            codex::present,
-        )?;
+        let (plan, validated_cold) = launch_on_host_seat(ctx, codex::present)?;
         Ok(CodexPlan {
             plan,
             validated_cold,
         })
+    }
+
+    fn pre_spawn_check(
+        &self,
+        _plan: &Self::Plan,
+        _ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        Transcript::resolve(TranscriptKind::CodexThread)?;
+        Ok(())
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::in_workdir(
+            &plan.plan.command[0],
+            ctx.workdir,
+        ))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
@@ -166,15 +180,26 @@ impl CodexDriver {
     ) -> Result<Invocation, DriverError> {
         let transcript = Transcript::resolve(self.transcript_kind())?;
         let mut echo = CodexThreadEcho::new(ctx.bindings);
-        if let Some(handle) = &hold.plan.rejoining {
-            echo.locate(transcript.home(), Ident::from_offered(handle));
-        }
+        // Snapshot the pre-resume rollout baseline BEFORE spawning `codex exec
+        // resume`. A cold launch — including the cold replacement after a
+        // pre-work rejected rejoin — resets to `CodexUsageBaseline::Cold`.
+        let usage = match &hold.plan.rejoining {
+            Some(handle) => {
+                echo.locate(transcript.home(), Ident::from_offered(handle));
+                CodexUsageBaseline::snapshot(transcript.home(), handle)
+            }
+            None => CodexUsageBaseline::Cold,
+        };
         let started = epoch_now_nanos();
         let mut early_refusal = None;
         let state = CodexStream {
-            transcript,
-            echo,
-            turn: 0,
+            fold: CodexFoldState {
+                turn: 0,
+                transcript,
+                echo,
+                usage,
+                resumed_thread: ResumedThread::from_offered(hold.plan.rejoining.clone()),
+            },
             started,
             workdir: ctx.workdir,
             saw_refusal: false,
@@ -217,10 +242,8 @@ fn fold_codex_stream_row(
 ) -> RowOutcome {
     let outcome = fold_codex_row_with(
         row,
-        &mut state.turn,
+        &mut state.fold,
         session_meta,
-        &mut state.transcript,
-        &mut state.echo,
         &mut |data| emit(data),
         classify,
     );
@@ -235,7 +258,7 @@ fn finish_codex_stream(
     session_meta: &mut Map<String, Value>,
     emit: &mut dyn FnMut(&Emitted),
 ) {
-    let (model, effort) = state.echo.echo();
+    let (model, effort) = state.fold.echo.echo();
     if let Some(model) = model {
         session_meta
             .entry("model")
@@ -246,15 +269,16 @@ fn finish_codex_stream(
             .entry("effort")
             .or_insert_with(|| Value::String(effort));
     }
-    if !state.saw_refusal && state.turn == 0 {
+    if !state.saw_refusal && state.fold.turn == 0 {
         *state.early_refusal = codex_early_refusal(
-            &mut state.echo,
-            state.transcript.home(),
+            &mut state.fold.echo,
+            state.fold.transcript.home(),
             state.started,
             state.workdir,
         );
     }
     state
+        .fold
         .transcript
         .finish(session_meta, &mut |data| emit(data));
 }
@@ -305,29 +329,58 @@ pub(crate) fn codex_rejoin(
     store: Option<&str>,
     managed: &[String],
     session: &str,
-) -> Result<(Vec<String>, String), &'static str> {
+) -> Result<(Vec<String>, String), rejoin::CodexRejoinRefusal> {
     let (effort, remainder) = split_effort(extra);
     let (class, passthrough) = split_codex_sandbox(&remainder);
     let Some(class) = class else {
-        return Err("sandbox-unavailable");
+        return Err(rejoin::CodexRejoinRefusal::SandboxUnavailable);
     };
     if !CODEX_SANDBOX_CLASSES.contains(&class.as_str()) {
-        return Err("unsupported-sandbox");
+        return Err(rejoin::CodexRejoinRefusal::UnsupportedSandbox);
     }
     if codex_resume_blocker(&passthrough).is_some() {
-        return Err("incompatible-argv");
+        return Err(rejoin::CodexRejoinRefusal::IncompatibleArgv);
     }
-    let effort_cfg = effort.as_deref().map(codex_effort_config);
-    let command = ArgvBuilder::new(bin)
-        .args(["exec", "resume", "--json"])
-        .args(codex::rejoined(&class, Bound { workdir, store }))
-        .flag_opt("-c", effort_cfg.as_deref())
-        .args(passthrough)
-        .args(managed.iter().cloned())
-        .arg(session)
-        .arg("-")
-        .build();
+    let command = build_rejoin_argv(
+        RejoinCommand {
+            bin,
+            class: &class,
+            bound: Bound { workdir, store },
+            effort: effort.as_deref(),
+            managed,
+            session,
+        },
+        passthrough,
+    );
     Ok((command, class))
+}
+
+/// Shared parameter object for [`build_rejoin_argv`] (decision 0071 rulings 5 & 10).
+pub(super) struct RejoinCommand<'a> {
+    pub(super) bin: &'a str,
+    pub(super) class: &'a str,
+    pub(super) bound: Bound<'a>,
+    pub(super) effort: Option<&'a str>,
+    pub(super) managed: &'a [String],
+    pub(super) session: &'a str,
+}
+
+/// Assemble a `codex exec resume --json` argv shared by `work-site` and
+/// `boxed-workspace` rejoins.
+pub(super) fn build_rejoin_argv(
+    cmd: RejoinCommand<'_>,
+    middle: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let effort_cfg = cmd.effort.map(codex_effort_config);
+    ArgvBuilder::new(cmd.bin)
+        .args(["exec", "resume", "--json"])
+        .args(codex::rejoined(cmd.class, cmd.bound))
+        .flag_opt("-c", effort_cfg.as_deref())
+        .args(middle)
+        .args(cmd.managed.iter().cloned())
+        .arg(cmd.session)
+        .arg("-")
+        .build()
 }
 
 /// The first part of the seat's passthrough that may not travel to a resume, if
@@ -396,6 +449,7 @@ pub(crate) fn codex_launch_and_cold_seat(
     workdir: &str,
     session: Option<&str>,
     input: &Value,
+    bindings: &[crate::secret::BoundSecret],
 ) -> Result<(LaunchPlan, Vec<String>), String> {
     let extra = seat.raw();
     if let Some(conflict) = codex_selector_conflict_in(extra, seat.placed()) {
@@ -412,7 +466,16 @@ pub(crate) fn codex_launch_and_cold_seat(
         .map_err(|refusal| refusal.at_launch())?;
     let (argv, store) = (isolated.argv.as_slice(), codex::store(input));
     let cold = codex_cold(bin, argv, workdir, store, &composed.managed);
-    let mut plan = codex_plan(bin, &isolated, workdir, session, input, &composed.managed);
+    let mut plan = rejoin::plan(rejoin::PlanInput {
+        bin,
+        isolated: &isolated,
+        edge: &edge,
+        composed: &composed,
+        workdir,
+        session,
+        input,
+        bindings,
+    });
     let (rejoin, isolating) = (plan.rejoining.is_some(), &argv[composed.extra.len()..]);
     codex::inline_final(input, &composed, isolating, workdir, &plan.command, rejoin)?;
     codex::inline_final(input, &composed, isolating, workdir, &cold, false)?;
@@ -444,7 +507,7 @@ pub(crate) fn codex_launch_and_cold(
     input: &Value,
 ) -> Result<(LaunchPlan, Vec<String>), String> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex_launch_and_cold_seat(bin, &seat, workdir, session, input)
+    codex_launch_and_cold_seat(bin, &seat, workdir, session, input, &[])
 }
 
 #[cfg(test)]
@@ -456,66 +519,6 @@ pub(crate) fn codex_launch(
     input: &Value,
 ) -> Result<LaunchPlan, String> {
     codex_launch_and_cold(bin, extra, workdir, session, input).map(|(plan, _)| plan)
-}
-
-fn codex_plan(
-    bin: &str,
-    isolated: &mcp::Isolated,
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-    managed: &[String],
-) -> LaunchPlan {
-    let (extra, store) = (isolated.argv.as_slice(), codex::store(input));
-    let gate = match resume_gate(input, CODEX_SHAPE) {
-        ResumeGate::Enabled { .. } if !isolated.resumes("codex", CODEX_SHAPE) => {
-            ResumeGate::Disabled("restrictions-unavailable")
-        }
-        gate => gate,
-    };
-    let probe = vec![bin.to_string(), "--version".to_string()];
-    let cold = |refusal: Option<&'static str>, version: Option<String>| LaunchPlan {
-        command: codex_cold(bin, extra, workdir, store, managed),
-        rejoining: None,
-        refusal,
-        sandbox: None,
-        kind: TranscriptKind::CodexThread.label(),
-        harness_version: version,
-        wrapper_digest: None,
-        persistent: true,
-        confirms_from_locator: true,
-        effort: None,
-    };
-    let Some(session) = session else {
-        let qualification = qualify(&gate, &probe, None);
-        return cold(None, qualification.observed);
-    };
-    if let ResumeGate::Disabled(reason) = &gate {
-        return cold(Some(reason), None);
-    }
-    if !plain_thread_id(session) {
-        return cold(Some("invalid-session-id"), None);
-    }
-    let (command, class) = match codex_rejoin(bin, extra, workdir, store, managed, session) {
-        Ok(rejoin) => rejoin,
-        Err(refusal) => return cold(Some(refusal), None),
-    };
-    let qualification = qualify(&gate, &probe, originating_harness_version(input));
-    if let Some(refusal) = qualification.refusal {
-        return cold(Some(refusal), qualification.observed);
-    }
-    LaunchPlan {
-        command,
-        rejoining: Some(session.to_string()),
-        refusal: None,
-        sandbox: Some(class),
-        kind: TranscriptKind::CodexThread.label(),
-        harness_version: qualification.observed,
-        wrapper_digest: None,
-        persistent: true,
-        confirms_from_locator: true,
-        effort: None,
-    }
 }
 
 /// The command a Codex launch WOULD spawn for this driver argv and input,
@@ -530,11 +533,14 @@ pub fn codex_command(
     input: &Value,
 ) -> Result<Vec<String>, String> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex_launch_and_cold_seat(bin, &seat, workdir, session, input).map(|(plan, _)| plan.command)
+    codex_launch_and_cold_seat(bin, &seat, workdir, session, input, &[])
+        .map(|(plan, _)| plan.command)
 }
 
 #[cfg(test)]
 pub(crate) use tests::run_codex_on_hold;
+
+pub(crate) mod rejoin;
 
 #[cfg(test)]
 mod tests;

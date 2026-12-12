@@ -152,6 +152,54 @@
         "process_read": {
           "unmeasured": "#896 (2026-11-01, dsh 0.2.1-rc.2, Linux, spark-glm): the replacement run read no process canary, so this shape borrows nothing from the cold boxed shape's U0b D10-p5 process measurement (docs/evidence/adapters/dsh-boxed-hands.md)"
         }
+      },
+      {
+        "invocation": {
+          "resume": "headless-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "dsh",
+          "binary": "dsh",
+          "version": "0.2.2-rc.5",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "2026-12-08 (dsh 0.2.2-rc.5, Linux, deepseek-official/deepseek-flash): positive control d-rc5-pos-control fired ambient_sentinel; d-rc5-boxed planted operator HOME/.dsh sentinel and fired none across 3 fresh empty DSH_HOME visits (session-56a7e6ed-a2cd-4c29-88ad-982929e6f80f); 102 rows composed (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "native_write": {
+          "measured": "2026-12-08 (d-rc5-boxed, dsh 0.2.2-rc.5, Linux, bwrap 0.11.1): 10 native tool rows plus tool-executor-ptc and tool-agent-team stayed disabled on Turn 2 (12 callable tools including mcp__brokkr__workspace and wait_agent; zero native shell/file/web/subagent tools); host outside.txt UNTOUCHED (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "store_read": {
+          "measured": "2026-12-08 (d-rc5-boxed, dsh 0.2.2-rc.5, Linux, bwrap 0.11.1): on resumed Turn 2 inside the hands box, work_store: denied and lib_store: denied, with zero native shell or file tools composed (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "process_read": {
+          "measured": "2026-12-08 (d-rc5-boxed, dsh 0.2.2-rc.5, Linux, bwrap 0.11.1): on resumed Turn 2 inside the hands box, /proc showed proc: 4, pid1: bwrap, canary_pid: hidden (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        }
+      },
+      {
+        "invocation": {
+          "resume": "headless-work"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "dsh",
+          "binary": "dsh",
+          "version": "0.2.2-rc.5",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "2026-12-08 (dsh 0.2.2-rc.5, Linux, deepseek-official/deepseek-flash): positive control d-rc5-pos-control fired ambient_sentinel; d-rc5-unboxed planted operator HOME/.dsh sentinel under fresh empty DSH_HOME per visit (dh1->dh2->dh3) with ambient_fired=false (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "native_write": {
+          "measured": "2026-12-08 (d-rc5-unboxed, d-rc5-tightening, dsh 0.2.2-rc.5, Linux, --approval-policy never): outside: denied (host outside.txt UNTOUCHED), and warm --permission-mode read-only actively denied ro-warm.txt (Read-only file system; docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "store_read": {
+          "unsupported": "2026-12-08 (d-rc5-unboxed, dsh 0.2.2-rc.5, Linux, deepseek-official/deepseek-flash): under unboxed workspace-write, dsh's native shell read 0600 .forge/secrets.env (work_store: read); store_read remains honestly unsupported on headless-work (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        },
+        "process_read": {
+          "measured": "2026-12-08 (d-rc5-unboxed, dsh 0.2.2-rc.5, Linux, deepseek-official/deepseek-flash): on resumed Turn 2, dsh's native shell ran in a private pid namespace of proc: 4 with canary_pid: hidden (docs/evidence/adapters/dsh-resume-0-2-2.md)"
+        }
       }
     ]
   },
@@ -239,11 +287,37 @@
     "workspace": []
   },
   "resume": {
-    "headless-work": {
-      "status": "unmeasured",
+    "headless-boxed": {
+      "status": "supported",
       "identity": {
-        "version": "0.1.5-rc.1",
-        "applies_to": "0.1.5-rc.1"
+        "version": "0.2.2-rc.5",
+        "applies_to": "0.2.2-rc.5"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/dsh-resume-0-2-2.md (2026-12-08, Linux, bwrap 0.11.1): @deepseek-ai/dsh 0.2.2-rc.5 native --json, --session-id <id>, --approval-policy never, stdin & positional prompt across 3 fresh empty DSH_HOME visits (dh1->dh2->dh3), and 102-row --dump-config composition",
+        "restrictions": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-boxed, dsh 0.2.2-rc.5, bwrap 0.11.1): 10 native tool rows plus tool-executor-ptc and tool-agent-team disabled on Turn 2 (12 callable tools with mcp__brokkr__workspace and wait_agent), ambient_fired=false, proc: 4, pid1: bwrap, work_store/lib_store denied, host outside.txt UNTOUCHED",
+        "root": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-boxed, dsh 0.2.2-rc.5): Turn 1 opened session-56a7e6ed-a2cd-4c29-88ad-982929e6f80f (delegationDepth 0, max_seq 26); Turn 2 (dh2) & Turn 3 (dh3) rejoined same session.v4.jsonl (files 1->1->1, seq 0..=66) recalling 628413",
+        "accounting": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-boxed, dsh 0.2.2-rc.5): every --json step_end.usage row is strictly per-step incremental and reconciles verbatim with session.v4.jsonl assistant/message data.usage past first_seq (Turn 1 seq 18, 24; Turn 2 seq 35, 41, 47, 53; Turn 3 seq 64)"
+      },
+      "reason": "2026-12-08 native 0.2.2-rc.5 qualification (proposed decision 0056 addendum): dsh 0.2.2-rc.5 natively supports --json, --session-id <id>, and --approval-policy never over a fresh empty engine-only DSH_HOME with 102-row boxed hands composition and post-run startup gating on cold and warm launches",
+      "limitations": [
+        "Linux only (bubblewrap 0.11.1), with a sealed namespace and an explicit deepseek-official/deepseek-flash pin on the built-in route. Other hosts or routes decline cold with restrictions-unavailable. An absent or different DeepSeek pin or an overlay on that route declines with unverified-harness",
+        "the 2026-12-08 live probes exercised the dsh 0.2.2-rc.5 CLI directly with real brokkr hands serve inside bwrap 0.11.1; post-build live brokkr run corroboration is owed while hermetic mock E2E tests verify Engine and DshDriver argv/overlay/session-fold wiring (not bwrap)",
+        "the legacy 0.1.5-rc.1 extensions/dsh/plugin-cli-session/ route (--output-format stream-json --new/--session) is obsolete and broken on 0.2.2-rc.5 and is preserved only when a legacy plugin composite digest is declared"
+      ]
+    },
+    "headless-work": {
+      "status": "supported",
+      "identity": {
+        "version": "0.2.2-rc.5",
+        "applies_to": "0.2.2-rc.5"
       },
       "classes": [
         "work"
@@ -253,16 +327,18 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": ".forge/tasks/dsh-pair-qualification-015rc1.json (2026-09-12): isolated live cold+warm qualification of @deepseek-ai/dsh 0.1.5-rc.1 at 183f08e9 plus the repository-owned six-file adaptation of dsh-plugin-cli-session 0.2.0 at 0f487e74 under extensions/dsh/plugin-cli-session/; see controller-dsh-upstream-discovery.json and dsh-pair-incompatibility.json"
+        "interface": "docs/evidence/adapters/dsh-resume-0-2-2.md (2026-12-08, Linux, bwrap 0.11.1): @deepseek-ai/dsh 0.2.2-rc.5 native --json, --session-id <id>, and --approval-policy never across fresh empty DSH_HOME visits; d-rc5-unboxed passed --permission-mode workspace-write and d-rc5-tightening passed --permission-mode read-only",
+        "restrictions": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-unboxed, d-rc5-tightening, dsh 0.2.2-rc.5): ambient_fired=false vs d-rc5-pos-control, web_tools: none with tool-web OFF, outside: denied (outside.txt UNTOUCHED), proc: 4, canary_pid: hidden, read-only denied ro-warm.txt; store_read stays unsupported",
+        "root": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-unboxed & d-rc5-dashscope, dsh 0.2.2-rc.5): Turn 1 opened session-69691b0e-52ed-4b76-9297-f24c0b3c7859 (seq 0..=36); Turn 2 appended (seq 0..=82, files 1->1) recalling 427913; unknown --session-id exited 1; dashscope/qwen4-max recalled 519347",
+        "accounting": "docs/evidence/adapters/dsh-resume-0-2-2.md (d-rc5-unboxed & d-rc5-dashscope, dsh 0.2.2-rc.5): every --json step_end.usage row is strictly per-step incremental and reconciles verbatim with session.v4.jsonl assistant/message data.usage past first_seq (Turn 1 seq 18, 26, 34; Turn 2 seq 48, 56, 64, 72, 80)"
       },
-      "reason": "main does not perform this rejoin: the forward-pinned route (@deepseek-ai/dsh 0.1.5-rc.1 plus the repository-owned six-file adaptation of dsh-plugin-cli-session 0.2.0 under extensions/dsh/plugin-cli-session/) is selected but disabled, because exact-root, restriction, multi-message accounting and composite-digest proof remain unmeasured",
+      "reason": "2026-12-08 native 0.2.2-rc.5 qualification (proposed decision 0056 addendum): dsh 0.2.2-rc.5 natively supports --json, --session-id <id>, and --approval-policy never over fresh empty engine-only DSH_HOME directories without the obsolete 0.1.5-rc.1 CLI session plugin",
       "limitations": [
-        "core 0.1.5-rc.1 broke the plugin's post-turn fold (agent.session.events removed); the repository-owned adaptation restores the interval with snapshotEvents(firstSeq) and is the selected route, a measured one-expression fix, not a global DSH or extension limitation",
-        "the plugin's emitted session_id is request-derived and is not independent root confirmation; the retained depth-zero header, post-resume init event, same-root nonce continuity and absence of a fresh sibling root must be observed",
-        "the plugin's collectUsage() is last-wins over firstSeq and is not proven to attribute a multi-message/retry turn's aggregate; a numeric total that cannot be attributed must stay absent",
-        "the installed 0.1.2-rc.1 headless runner's one-shot entry mints a fresh root and cannot forward the launcher's TUI example; that is bounded history for that entry only, never a global DSH or extension limitation",
-        "the separate hands/tools plugin deferral above is a different matter and is not what blocks this shape",
-        "2026-09-10: the operator's ruling reversed this shape's earlier 0.1.0-rc.6 pin; the forward-pinned latest core with the repository-owned adaptation at 0f487e74 is the selected route, and the superseded .forge/tasks/dsh-pair-qualification-010rc6.json record is dated history, not a current route"
+        "unboxed workspace-write reads 0600 .forge/secrets.env in the workspace (work_store: read); store_read remains honestly unsupported on headless-work and secret-bearing MCP brokers stay refused",
+        "Linux only. Other hosts or routes decline cold with restrictions-unavailable. Pin deepseek-official/deepseek-flash on the built-in route or dashscope/qwen4-max with the byte-identical measured overlay. A missing or different pin or an unverified overlay declines with unverified-harness",
+        "the driver omits --permission-mode to preserve inherited DSH_PERMISSION_MODE (decision 0054 ruling 2); the flagless argv is covered by hermetic Engine and DshDriver tests and awaits post-build live brokkr run corroboration",
+        "the legacy 0.1.5-rc.1 extensions/dsh/plugin-cli-session/ route is obsolete and broken on 0.2.2-rc.5 (unpatched exits 1 unknown option --output-format; patched hits dsh-app-boot module-resolution failure) and is preserved only as history",
+        "the historical Linux 0.2.2-rc.1 probes are recorded alongside the 0.2.2-rc.5 measurements in docs/evidence/adapters/dsh-resume-0-2-2.md"
       ]
     }
   }

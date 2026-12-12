@@ -1044,14 +1044,34 @@ fn seat(label: &str, model: &str, routed: bool, fence: Option<SealedFence>) -> S
 /// seat is still read.
 #[test]
 fn each_dsh_seat_of_a_compile_is_read_from_its_candidates_argv() {
-    let (_dir, mut compiled) = scaffolded();
+    let (dir, mut compiled) = scaffolded();
+    let adapters = Adapters::load(&dir.path().join(".brokkr/adapters")).unwrap();
+    let brokkr_runtime::agents::McpSupport::Declared { shapes, .. } =
+        &adapters.adapter("dsh").unwrap().mcp
+    else {
+        panic!("scaffolded dsh adapter must declare MCP shapes");
+    };
+    let mut measured_versions: Vec<String> = shapes
+        .values()
+        .map(|measurement| measurement.version.clone())
+        .collect();
+    measured_versions.sort();
+    measured_versions.dedup();
+    assert!(!measured_versions.is_empty());
     let sealed = Some(sealed_fence());
     let (flash, pro) = ("deepseek-flash", "deepseek-v4-pro");
+    let scaffold_seat = |label, model| Seat {
+        isolation: sealed.map(|fence| SealedIsolation {
+            measured_versions: measured_versions.clone(),
+            ..intent(fence, SealedAssessment::Measured)
+        }),
+        ..seat(label, model, false, None)
+    };
     let scaffold = vec![
-        seat("implement", pro, false, sealed),
-        seat("implement", flash, false, sealed),
-        seat("intake", flash, false, sealed),
-        seat("intake", pro, false, sealed),
+        scaffold_seat("implement", pro),
+        scaffold_seat("implement", flash),
+        scaffold_seat("intake", flash),
+        scaffold_seat("intake", pro),
     ];
     let read = |read: &[Seat], unread: &[&str]| home::Seats {
         read: read.to_vec(),

@@ -8,7 +8,7 @@ use crate::secret;
 pub(crate) use crate::secret::without_ansi;
 
 /// A harness's raw stderr as evidence, masked through the seat's bindings.
-pub(super) fn plain_evidence(raw: &[u8], bindings: &[secret::BoundSecret]) -> String {
+pub(crate) fn plain_evidence(raw: &[u8], bindings: &[secret::BoundSecret]) -> String {
     secret::BoundSecret::mask_ansi_evidence(raw, bindings)
 }
 

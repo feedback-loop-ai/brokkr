@@ -4,6 +4,7 @@
 //! it is compared with is rebuilt by the drivers' own builder.
 
 use super::serving_command;
+use crate::drivers::codex::rejoin::BoxedHandsLayout;
 use crate::native_controls::{judge_final_with, Controls, Dialect, Expected, Refusal, Serving};
 
 /// A command whose capability state [`check_final`] proved equal to its
@@ -54,7 +55,19 @@ pub fn check_final(
         expected,
         dialect,
         serving,
-        |shape, composed| serving_command(shape, &serving, composed),
+        |shape, composed| {
+            let boxed_hands = BoxedHandsLayout {
+                stands: dialect.stands,
+                hands_intent: expected.hands,
+                has_boxed_hands: serving.hands.is_some(),
+                hands_len: controls.provenance.hands,
+                extra_len: composed.extra.len(),
+                boundary_len: dialect.boundary.len(),
+                mcp_len: serving.mcp.len(),
+            }
+            .range();
+            serving_command(shape, &serving, composed, boxed_hands)
+        },
     )?;
     Ok(Checked { argv: command })
 }

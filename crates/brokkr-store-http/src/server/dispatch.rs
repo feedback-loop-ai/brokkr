@@ -1,5 +1,5 @@
 //! Each operation of the contract, decoded closed and called on the
-//! backend (decision 0151 ruling 2). Every arm is one call: its body is
+//! backend (decision 0156 ruling 2). Every arm is one call: its body is
 //! decoded or answered 400, and its result answered 200 or, as a typed
 //! store refusal, 409.
 

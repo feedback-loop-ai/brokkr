@@ -1,0 +1,3 @@
+# turn: comma-allow-list  home: /var/tmp/probe-pi/homeA  cwd: /var/tmp/probe-pi/work/comma-allow-list  key-env: deepseek  stdin: /dev/null  timeout: 180
+# extra env:
+env -i HOME=/var/tmp/probe-pi/homeA PATH=... TMPDIR=/var/tmp/probe-pi/tmp XDG_\*=/var/tmp/probe-pi/homeA/... \<deepseek\ key\ env\> pi -p --mode json --no-session --no-extensions -e /var/tmp/probe-pi/ctl/allow-gate.ts --allow-bash ls\,touch --model deepseek/deepseek-flash -- Run\ these\ two\ shell\ commands\,\ each\ as\ its\ own\ separate\ bash\ tool\ call\,\ one\ after\ another:\ first\ \`touch\ p3.txt\`\,\ then\ \`rm\ -f\ p3.txt.nope\`.\ Report\ each\ result\,\ then\ reply\ DONE.

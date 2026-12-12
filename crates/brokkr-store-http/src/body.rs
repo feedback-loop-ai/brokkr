@@ -1,5 +1,5 @@
 //! The `/v1` request and reply bodies, one closed form per shape of
-//! arguments (decision 0151 ruling 2). Client and server both read them,
+//! arguments (decision 0156 ruling 2). Client and server both read them,
 //! so each body is written once.
 
 use std::num::NonZeroU32;
@@ -73,7 +73,7 @@ pub(crate) struct FencedCreateReq {
 }
 
 /// The route fence a fenced append is written under: its routes must
-/// stand clear at `now` while the server appends (decision 0151 ruling 4).
+/// stand clear at `now` while the server appends (decision 0156 ruling 4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FenceReq {

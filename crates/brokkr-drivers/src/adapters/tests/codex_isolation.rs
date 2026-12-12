@@ -21,7 +21,17 @@ fn launch_on_host(
     exists: impl Fn(&Path) -> bool,
 ) -> Result<(LaunchPlan, Vec<String>), codex::Unlaunched> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex::launch_on_host_seat(bin, &seat, workdir, session, input, exists)
+    let ctx = crate::drivers::LaunchContext {
+        bin,
+        seat: &seat,
+        prompt: "",
+        workdir,
+        input,
+        session,
+        bindings: &[],
+        idempotency_key: None,
+    };
+    codex::launch_on_host_seat(&ctx, exists)
 }
 
 fn launch_on(
@@ -34,7 +44,15 @@ fn launch_on(
     sandboxing: codex::Sandboxing,
 ) -> Result<(LaunchPlan, Vec<String>), codex::Unlaunched> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
-    codex::launch_on_seat(bin, &seat, workdir, session, input, exists, sandboxing)
+    codex::launch_on_seat(
+        bin,
+        &seat,
+        workdir,
+        session,
+        (input, &[]),
+        exists,
+        sandboxing,
+    )
 }
 
 /// The secrets store's path the fixtures' engine hands a Codex seat.

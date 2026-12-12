@@ -49,7 +49,7 @@ fn agy_is_a_serving_shape_whose_measured_cold_assessment_admits() {
             managed: Vec::new(),
         },
     );
-    let command = crate::adapters::serving_command(ServingShape::Agy, &serving, &composed);
+    let command = crate::adapters::serving_command(ServingShape::Agy, &serving, &composed, None);
     assert_eq!(
         command,
         Err(crate::native_controls::RebuildRefusal::UnmodelledAgy)

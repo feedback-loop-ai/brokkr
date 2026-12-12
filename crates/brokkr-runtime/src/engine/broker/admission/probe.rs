@@ -34,7 +34,7 @@ impl Engine {
         &mut self,
         events: &[EventEnvelope],
         [attempt, site]: [&str; 2],
-        body: ExecutableBody<'_>,
+        target: (ExecutableBody<'_>, bool),
         selection: &Selection,
         (began, bound): (Instant, Duration),
         observed: &Observed,
@@ -46,7 +46,13 @@ impl Engine {
             return Err(unknown.into());
         }
         let (deadline, spelled, root) = observed_coordination(observed, (began, bound));
-        self.admitted_in((spelled, &root), [attempt, site], body, selection, deadline)
+        self.admitted_in(
+            (spelled, &root),
+            [attempt, site],
+            target,
+            selection,
+            deadline,
+        )
     }
 
     /// The run's own standing attempt that `events` never names, if one
@@ -71,23 +77,29 @@ impl Engine {
         &mut self,
         (home, root): Coordination<'_>,
         [attempt, site]: [&str; 2],
-        body: ExecutableBody<'_>,
+        target: (ExecutableBody<'_>, bool),
         selection: &Selection,
         deadline: Instant,
     ) -> Result<Admission, Unadmitted> {
         self.reach = Authored::default();
-        let claim = self.claim(&home, [attempt, site], body, selection)?;
+        self.private_git = None;
+        let (claim, private_git) =
+            self.claim_with_git(&home, [attempt, site], target, selection)?;
         self.reach = claim.authored.clone();
         let admitted = match coordinated(root(), &claim) {
             Ok(Some(root)) => admit(&Arc::new(root), &claim, deadline),
             Ok(None) => match records_unopened(&claim, &home, deadline) {
-                Ok(()) => return Ok(self.unreserved()),
+                Ok(()) => {
+                    self.private_git = private_git;
+                    return Ok(self.unreserved());
+                }
                 Err(unknown) => Err(unknown.into()),
             },
             Err(unknown) => Err(unknown.into()),
         };
         let held = admitted?;
         self.held = Some(held);
+        self.private_git = private_git;
         Ok(Admission::Leased)
     }
 

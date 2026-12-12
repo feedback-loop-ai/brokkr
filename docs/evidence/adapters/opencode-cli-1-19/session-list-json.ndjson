@@ -1,0 +1,18 @@
+[
+  {
+    "id": "ses_d9fe8c945ffeP5pAkHn5ggu42m",
+    "title": "l2 (fork #1)",
+    "updated": 1796908465800,
+    "created": 1796908463802,
+    "projectId": "global",
+    "directory": "/var/tmp/probe-opencode/work/l2-ws"
+  },
+  {
+    "id": "ses_d9fec988dffegkFyftU7NRmQvj",
+    "title": "l2",
+    "updated": 1796908462640,
+    "created": 1796908214131,
+    "projectId": "global",
+    "directory": "/var/tmp/probe-opencode/work/l2-ws"
+  }
+]

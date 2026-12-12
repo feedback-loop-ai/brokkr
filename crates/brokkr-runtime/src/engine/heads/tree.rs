@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -49,11 +49,54 @@ impl Snapshot {
     }
 }
 
+/// Parameters for reading the tracked tree against a boxed seat's private Git
+/// store without ever letting `git` load box-writable config or `commondir`.
+pub(super) struct PrivateTreeContext<'a> {
+    pub(super) git_dir: &'a Path,
+    pub(super) common_dir: &'a Path,
+    pub(super) work_tree: &'a Path,
+    pub(super) index_bytes: &'a [u8],
+    pub(super) objects_dir: &'a Path,
+    pub(super) head_oid: &'a str,
+}
+
 pub(super) fn read(repo: &Path, safe_directory: bool) -> Option<Snapshot> {
+    let make = || git(repo, safe_directory);
+    read_with(&make, repo, "HEAD")
+}
+
+struct TempIndexFile(PathBuf);
+
+impl Drop for TempIndexFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Read the tracked tree using the private store's index (copied into a
+/// trusted temporary file) and private objects as a read-only alternate while
+/// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
+pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, safe_directory: bool) -> Option<Snapshot> {
+    let index_path =
+        std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&index_path)
+        .ok()?;
+    let _guard = TempIndexFile(index_path.clone());
+    file.write_all(ctx.index_bytes).ok()?;
+    file.flush().ok()?;
+    drop(file);
+    let make = || git_in_private(ctx, &index_path, safe_directory);
+    read_with(&make, ctx.work_tree, ctx.head_oid)
+}
+
+fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Option<Snapshot> {
     Some(Snapshot {
-        worktree: read_diff(repo, &[], safe_directory)?,
-        index: read_diff(repo, &["--cached"], safe_directory)?,
-        flagged: read_flags(repo, safe_directory)?,
+        worktree: read_diff(make, &[], rev)?,
+        index: read_diff(make, &["--cached"], rev)?,
+        flagged: read_flags(make, repo)?,
     })
 }
 
@@ -65,6 +108,29 @@ fn git(repo: &Path, safe_directory: bool) -> Command {
         cmd.current_dir(repo);
         cmd
     };
+    apply_tree_flags(&mut command);
+    command
+}
+
+fn git_in_private(
+    ctx: &PrivateTreeContext<'_>,
+    index_path: &Path,
+    safe_directory: bool,
+) -> Command {
+    let mut command = git(ctx.work_tree, safe_directory);
+    command
+        .arg("-c")
+        .arg("core.commitGraph=false")
+        .env("GIT_DIR", ctx.git_dir)
+        .env("GIT_COMMON_DIR", ctx.common_dir)
+        .env("GIT_WORK_TREE", ctx.work_tree)
+        .env("GIT_INDEX_FILE", index_path)
+        .env("GIT_OBJECT_DIRECTORY", ctx.common_dir.join("objects"))
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", ctx.objects_dir);
+    command
+}
+
+fn apply_tree_flags(command: &mut Command) {
     command.args([
         "-c",
         "core.fileMode=true",
@@ -80,7 +146,6 @@ fn git(repo: &Path, safe_directory: bool) -> Command {
         "--no-optional-locks",
         "--no-replace-objects",
     ]);
-    command
 }
 
 fn stdout(command: &mut Command) -> Option<Vec<u8>> {
@@ -91,9 +156,9 @@ fn stdout(command: &mut Command) -> Option<Vec<u8>> {
 /// One diff supplies both the NUL-delimited paths and the corresponding
 /// binary-capable patches. Hashing each patch separately lets us name changes
 /// to an already dirty tree, including paths restored to HEAD.
-fn read_diff(repo: &Path, options: &[&str], safe_directory: bool) -> Option<Diff> {
+fn read_diff(make: &dyn Fn() -> Command, options: &[&str], rev: &str) -> Option<Diff> {
     let bytes = stdout(
-        git(repo, safe_directory)
+        make()
             .args([
                 "diff",
                 "--raw",
@@ -109,7 +174,7 @@ fn read_diff(repo: &Path, options: &[&str], safe_directory: bool) -> Option<Diff
                 "--submodule=short",
             ])
             .args(options)
-            .args(["HEAD", "--"]),
+            .args([rev, "--"]),
     )?;
     parse(&bytes)
 }
@@ -139,15 +204,8 @@ enum FileReading {
     Missing,
 }
 
-fn read_flags(repo: &Path, safe_directory: bool) -> Option<Flagged> {
-    let bytes = stdout(git(repo, safe_directory).args([
-        "ls-files",
-        "-v",
-        "-z",
-        "--full-name",
-        "--",
-        ":/",
-    ]))?;
+fn read_flags(make: &dyn Fn() -> Command, repo: &Path) -> Option<Flagged> {
+    let bytes = stdout(make().args(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))?;
     let paths = flagged_paths(&bytes)?;
     if paths.is_empty() {
         return Some(Flagged::new());
@@ -156,7 +214,7 @@ fn read_flags(repo: &Path, safe_directory: bool) -> Option<Flagged> {
     // Git paths above are relative to the worktree even when the operated
     // directory is below it. Git names that worktree, skipping any invalid
     // .git on the way up.
-    let output = stdout(git(repo, safe_directory).args(["rev-parse", "--show-toplevel"]));
+    let output = stdout(make().args(["rev-parse", "--show-toplevel"]));
     let root = worktree_root(repo, output.as_deref())?;
     paths
         .into_iter()

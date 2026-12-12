@@ -1,4 +1,4 @@
-//! The store URL a client reaches (decision 0151 ruling 6).
+//! The store URL a client reaches (decision 0156 ruling 6).
 //!
 //! `https://` is the store's scheme. Cleartext `http://` is refused unless
 //! the host is loopback, where the bytes never leave the machine, and a

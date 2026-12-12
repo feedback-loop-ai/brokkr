@@ -211,7 +211,7 @@ fn probe_admission(engine: &mut Engine, observed: &Observed) -> Result<(), Unadm
         .admit_for_probe(
             &events,
             ["a2", "work"],
-            selected,
+            (selected, false),
             &Selection::new(),
             (Instant::now(), Duration::from_secs(5)),
             observed,

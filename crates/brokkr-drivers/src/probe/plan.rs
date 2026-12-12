@@ -229,11 +229,14 @@ fn grammar(kind: AdapterKind, adapter: &str) -> Result<Grammar, ProbeError> {
         }),
         // Qoder's and Agy's probes are out of level 1's scope (#1178,
         // #1200): their records were measured by hand.
-        AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => {
-            Err(ProbeError::NotAHarness {
-                adapter: adapter.to_string(),
-            })
-        }
+        AdapterKind::Lanetally
+        | AdapterKind::Qoder
+        | AdapterKind::Opencode
+        | AdapterKind::Pi
+        | AdapterKind::Agy
+        | AdapterKind::Exec => Err(ProbeError::NotAHarness {
+            adapter: adapter.to_string(),
+        }),
     }
 }
 

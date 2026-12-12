@@ -31,10 +31,17 @@ mod dsh_hands;
 pub(crate) mod dsh_pin;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
+mod dsh_native;
+use dsh_native::DshStoreError;
+mod dsh_watch;
+#[cfg(test)]
+use dsh_watch::DshDisposition;
+use dsh_watch::{dsh_baseline_header, DshObservation, DshRootWatch, DshStreamLine};
 mod dsh_overlay;
 pub(crate) mod dsh_stderr;
 pub(crate) mod escapes;
 mod final_check;
+mod gate_read;
 pub(crate) mod lost;
 pub(crate) mod mcp;
 pub(crate) mod probe;
@@ -46,6 +53,7 @@ use prompt_stage::stage_prompt_outside;
 pub(crate) use prompt_stage::{
     stage_prompt_in, stage_prompt_outside_in, stage_prompt_outside_with,
 };
+pub(crate) mod opencode;
 pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
@@ -64,9 +72,10 @@ use dsh_overlay::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
 pub(crate) mod row;
+mod serving;
 pub(crate) mod spawn;
 pub(crate) mod start;
-mod stderr;
+pub(crate) mod stderr;
 pub(crate) mod step;
 pub(crate) mod stream_turn;
 use step::begins_work;
@@ -98,14 +107,18 @@ use crate::drivers::claude::{
 };
 use crate::drivers::claude::{claude_serving, plain_claude_session};
 pub use crate::drivers::codex::codex_command;
-use crate::drivers::codex::{codex_cold, codex_rejoin, plain_thread_id};
+use crate::drivers::codex::plain_thread_id;
+#[cfg(test)]
+use crate::drivers::codex::{codex_cold, codex_rejoin};
 #[cfg(test)]
 use crate::drivers::codex::{
     codex_launch, codex_launch_and_cold, codex_resume_blocker, codex_selector_conflict,
     run_codex_on_hold, CODEX_RESUME_BARE_FLAGS, CODEX_RESUME_VALUE_FLAGS, CODEX_SHAPE,
 };
 pub use crate::drivers::dsh::dsh_cold_command;
-use crate::drivers::dsh::{dsh_argv, dsh_command, DSH_SHAPE};
+#[cfg(test)]
+use crate::drivers::dsh::DSH_SHAPE;
+use crate::drivers::dsh::{dsh_argv, dsh_command};
 #[cfg(test)]
 use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
 #[cfg(test)]
@@ -135,7 +148,9 @@ use claude_fold::ClaudeFold;
 use codex_fold::fold_codex_row;
 use dsh_stderr::redact_dsh_reasoning;
 pub(crate) use mcp::served;
-use probe::{seat_row, ProbeAnswer};
+#[cfg(test)]
+use probe::seat_row;
+use probe::{seat_checkpoint, ProbeAnswer};
 #[cfg(test)]
 use refusal::claude_refusal;
 #[cfg(test)]
@@ -148,6 +163,7 @@ use refusal::{
 use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
 use row::{FoldInput, Ident, Row};
+pub(crate) use serving::serving_command;
 use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::serve_io;
@@ -289,6 +305,9 @@ pub enum StartRefusal {
     /// only its retired spelling is set.
     #[error("seat refused to start: {0}")]
     Override(OverrideError),
+    /// The seat input's `gate_read` payload failed typed parsing.
+    #[error("seat refused to start: invalid gate_read input: {0}")]
+    InvalidGateRead(String),
 }
 
 /// The seat's charter text. A model kind must be able to read it. An exec
@@ -404,8 +423,9 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
              writing the file counts as producing no result.",
         )
     };
+    let gate_read = gate_read::section(input)?;
     Ok(format!(
-        "{role}{house}{dialect}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
+        "{role}{house}{dialect}{gate_read}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
          phase's only seat)\nWorking directory: {workdir}\n\nRun context \
          (journal-derived, read-only):\n```json\n{context}\n```\n\n## Result contract \
          — MANDATORY\n\nWhen your work is finished, {asked}:\n\n    {result_path}\n\nwith the shape:\n\n    {{\"result\": \
@@ -421,6 +441,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
         role = role,
         house = house,
         dialect = dialect,
+        gate_read = gate_read,
         feature = get("feature"),
         phase = get("phase"),
         workdir = get("workdir"),
@@ -701,7 +722,7 @@ pub(super) fn harness_command(
     bindings: &[secret::BoundSecret],
 ) -> Result<Command, HarnessCommandRefusal> {
     let (program, args) = command.split_first().ok_or(HarnessCommandRefusal::Empty)?;
-    let mut builder = Command::new(program);
+    let mut builder = Command::new(spawn::resolve_program(program, workdir).as_ref());
     builder
         .args(args)
         .current_dir(if workdir.is_empty() { "." } else { workdir })
@@ -809,19 +830,7 @@ impl RootSession {
     }
 }
 
-/// The complete provider identifier grammar seat-record v5 admits:
-/// 1–80 ASCII characters, alphanumeric first, then alphanumerics,
-/// underscores and hyphens. Narrower than any bound a caller might
-/// invent and wider than every provider's own spelling, so an id that
-/// does not fit is REFUSED rather than truncated into a different
-/// valid-looking identifier.
-fn recordable_session_id(id: &str) -> bool {
-    let mut characters = id.chars();
-    matches!(characters.next(), Some(first) if first.is_ascii_alphanumeric())
-        && id.len() <= 80
-        && characters.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
+use crate::adapter_data::plain_dsh_session_id;
 pub(super) use crate::adapter_data::{parse_observed_version, recordable_version};
 
 /// One invocation's launch plan, settled before the child spawns: the
@@ -1049,7 +1058,7 @@ impl LaunchHold {
         // this invocation actually observed. A missing or unrecordable
         // version leaves the root absent — the launch is still reported,
         // and the next retry simply gets no offer.
-        self.confirmed = match (&self.plan.harness_version, recordable_session_id(display)) {
+        self.confirmed = match (&self.plan.harness_version, plain_dsh_session_id(display)) {
             (Some(version), true) if recordable_version(version) => Some(RootSession {
                 kind: self.plan.kind,
                 id: display.to_string(),
@@ -1139,6 +1148,19 @@ impl LaunchHold {
         emit(&emitted);
     }
 
+    /// Retract a published root using the existing non-persistent root record.
+    /// The newest owner then prevents a later offer from using the launch row.
+    fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
+        self.outcome = Some(Confirmation::Mismatch);
+        if let Some(root) = &mut self.confirmed {
+            root.persistent = false;
+            emit(&Emitted::new(
+                Step::RootRetracted,
+                json!({"root_session": root.value()}),
+            ));
+        }
+    }
+
     /// Whether this launch tried to rejoin and never got its
     /// confirmation — the one shape that may spend ruling 8's single
     /// pre-work cold replacement, and only on top of the separate
@@ -1163,18 +1185,6 @@ impl LaunchHold {
             Some(Confirmation::Fresh) | None => LaunchTerminal::Unconfirmed,
         }
     }
-}
-
-/// Ask the selected executable which version it is, once, through the
-/// interface that was measured for it (proposed decision 0056 ruling 5).
-///
-/// Bounded on purpose: one short-lived child, its first line, no shell.
-/// It runs ONLY where resume is actually live — an offer is in hand, or
-/// the shape is enabled and a confirmed root is worth recording — so a
-/// cold invocation of an unmeasured shape spawns exactly what it spawned
-/// before this ruling.
-fn observed_version(command: &[String]) -> Option<String> {
-    spawn::observed_version_in(command, "", &[])
 }
 
 /// What this invocation observed about its own harness, and whether
@@ -1209,6 +1219,7 @@ pub(crate) fn qualify(
     gate: &ResumeGate,
     probe: &[String],
     originating: Option<&str>,
+    (workdir, bindings): (&str, &[secret::BoundSecret]),
 ) -> Qualification {
     let applies_to = match gate {
         ResumeGate::Disabled(reason) => {
@@ -1219,7 +1230,10 @@ pub(crate) fn qualify(
         }
         ResumeGate::Enabled { applies_to } => applies_to,
     };
-    let Some(observed) = observed_version(probe) else {
+    let probe_dir = probe
+        .first()
+        .map_or(workdir, |bin| spawn::planning_probe_workdir(bin, workdir));
+    let Some(observed) = spawn::observed_version_in(probe, probe_dir, &[], bindings) else {
         return Qualification {
             observed: None,
             refusal: Some("unverified-harness"),
@@ -1259,6 +1273,13 @@ fn originating_wrapper_digest(input: &Value) -> Option<&str> {
     input
         .pointer("/resume_context/originating_wrapper_digest")
         .and_then(Value::as_str)
+}
+
+fn originating_boundary(input: &Value) -> Option<crate::adapter_data::ResumeBoundary> {
+    input
+        .pointer("/resume_context/originating_boundary")
+        .and_then(Value::as_str)
+        .and_then(crate::adapter_data::ResumeBoundary::from_recorded)
 }
 
 /// A declared composite digest in seat-record v5's grammar: exactly 64
@@ -1573,10 +1594,27 @@ fn applied_harness_effort(session_meta: &Map<String, Value>) -> String {
 /// other's rows.
 fn dsh_row_is_current(event: &Row<'_>, first_seq: Option<u64>) -> bool {
     first_seq.is_none_or(|first_seq| {
-        event
-            .unsigned_count("/seq")
-            .is_none_or(|seq| seq > first_seq)
+        dsh_row_seq(event)
+            .ok()
+            .flatten()
+            .is_some_and(|seq| seq > first_seq)
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("dsh transcript row has invalid sequence evidence")]
+struct InvalidDshSequence;
+
+/// A complete object with no sequence contributes no warm history or work.
+/// A present sequence must be an unsigned integer.
+fn dsh_row_seq(event: &Row<'_>) -> Result<Option<u64>, InvalidDshSequence> {
+    if !event.is_object("") {
+        return Err(InvalidDshSequence);
+    }
+    event
+        .has("/seq")
+        .then(|| event.unsigned_count("/seq").ok_or(InvalidDshSequence))
+        .transpose()
 }
 
 #[derive(Clone, Copy)]
@@ -1775,7 +1813,10 @@ const DSH_DIRECTORY_ENTRIES: usize = 4096;
 /// entries in whatever order the filesystem likes. The seat's own
 /// session is therefore chosen by what its header says — depth 0 — and
 /// not by which entry happened to come back first.
-fn find_dsh_transcript(root: &std::path::Path) -> Option<std::path::PathBuf> {
+fn find_dsh_transcript(
+    root: &std::path::Path,
+    expected_session: Option<&str>,
+) -> Option<std::path::PathBuf> {
     for project in std::fs::read_dir(root).ok()?.flatten() {
         for session in std::fs::read_dir(project.path())
             .into_iter()
@@ -1784,7 +1825,7 @@ fn find_dsh_transcript(root: &std::path::Path) -> Option<std::path::PathBuf> {
         {
             for name in DSH_TRANSCRIPT_NAMES {
                 let candidate = session.path().join(name);
-                if names_the_seats_own_session(&candidate) {
+                if names_the_seats_own_session(&candidate, expected_session) {
                     return Some(candidate);
                 }
             }
@@ -1794,13 +1835,12 @@ fn find_dsh_transcript(root: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 /// Whether a transcript's first line is the header of the session this
-/// seat booted, rather than one it delegated.
-///
-/// A file whose header has not landed yet — dsh creates it before its
-/// first append, and a half-written line is not JSON — is not the answer
-/// *yet*: the poll loop simply asks again on its next pass, which is the
-/// same discipline as a root that does not exist at boot.
-fn names_the_seats_own_session(candidate: &std::path::Path) -> bool {
+/// seat booted, rather than one it delegated — and, when rejoining a
+/// named session, that its header `id` matches `expected_session`.
+fn names_the_seats_own_session(
+    candidate: &std::path::Path,
+    expected_session: Option<&str>,
+) -> bool {
     let Ok(file) = std::fs::File::open(candidate) else {
         return false;
     };
@@ -1815,7 +1855,9 @@ fn names_the_seats_own_session(candidate: &std::path::Path) -> bool {
         return false;
     };
     let row = Row::new(&event, &[]);
-    row.is("/type", "session") && row.unsigned_count("/delegationDepth").unwrap_or(0) == 0
+    row.is("/type", "session")
+        && row.unsigned_count("/delegationDepth").unwrap_or(0) == 0
+        && expected_session.is_none_or(|id| row.is("/id", id))
 }
 
 /// What the driver has read of the growing transcript so far: the open
@@ -1835,6 +1877,8 @@ struct DshFold<'a> {
     tail: &'a mut DshTail,
     root: &'a std::path::Path,
     first_seq: Option<u64>,
+    expected_session: Option<&'a str>,
+    confirmed_file: Option<&'a std::path::Path>,
     turns: &'a mut u64,
     session_meta: &'a mut Map<String, Value>,
     bindings: &'a [secret::BoundSecret],
@@ -1855,11 +1899,23 @@ impl<'a> DshFold<'a> {
             tail,
             root,
             first_seq,
+            expected_session: None,
+            confirmed_file: None,
             turns,
             session_meta,
             bindings,
             probe,
         }
+    }
+
+    fn targeting(
+        mut self,
+        expected_session: Option<&'a str>,
+        confirmed_file: Option<&'a std::path::Path>,
+    ) -> Self {
+        self.expected_session = expected_session;
+        self.confirmed_file = confirmed_file;
+        self
     }
 }
 
@@ -1900,8 +1956,12 @@ impl DshFold<'_> {
     /// machine fields by `dsh_refusal` and returned to the caller to latch.
     fn drain(&mut self, emit: &mut impl FnMut(&Emitted)) -> Option<PreSessionRefusal> {
         if self.tail.file.is_none() {
-            self.tail.file =
-                find_dsh_transcript(self.root).and_then(|path| std::fs::File::open(path).ok());
+            let chosen = match self.confirmed_file {
+                Some(path) => names_the_seats_own_session(path, self.expected_session)
+                    .then(|| path.to_path_buf()),
+                None => find_dsh_transcript(self.root, self.expected_session),
+            };
+            self.tail.file = chosen.and_then(|path| std::fs::File::open(path).ok());
         }
         let file = self.tail.file.as_mut()?;
         let mut chunk = Vec::new();
@@ -2256,84 +2316,9 @@ fn compose_launch_parts(
     Ok((composed, web, Some(plan)))
 }
 
-/// The complete serving command one built-in driver spawns for a composed
-/// launch and the engine's serving choices (rebuild unit 13-fix-c, R4),
-/// built by the builders the drivers themselves call — [`claude_serving`],
-/// [`codex_cold`] and [`codex_rejoin`], [`dsh_command`] and
-/// the prompt it ends with — so the command [`check_final`] rebuilds is the
-/// command the driver spawns. `Err` is the fixed reason no command is
-/// served: a choice the harness's shape has no place for, or the token a
-/// rejoin is declined by.
-///
-/// The harness is its [`ServingShape`], so a harness no driver builds a
-/// command for has no value to ask with (operator ruling of 2026-09-30,
-/// unit 26c). A claude command is built from the whole composition, its
-/// managed part behind its extras as [`check_final`] reads it: the claude
-/// composition leaves that part empty, and one that did not would depart
-/// from the command the driver spawned.
-pub(crate) fn serving_command(
-    shape: ServingShape,
-    serving: &crate::native_controls::Serving<'_>,
-    composed: &crate::native_controls::Composed,
-) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
-    use crate::native_controls::RebuildRefusal;
-    let program = serving.program;
-    let dsh_only = serving.overlay.is_some() || serving.stream || serving.prompt.is_some();
-    match shape {
-        ServingShape::Claude | ServingShape::Codex if dsh_only => {
-            Err(RebuildRefusal::DshOnlyOnStdinHarness)
-        }
-        ServingShape::Claude => Ok(claude_serving(
-            program,
-            &[composed.extra.as_slice(), &composed.managed].concat(),
-            serving.session,
-        )),
-        ServingShape::Codex => match serving.session {
-            None => Ok(codex_cold(
-                program,
-                &composed.extra,
-                serving.workdir,
-                serving.store,
-                &composed.managed,
-            )),
-            Some(session) => codex_rejoin(
-                program,
-                &composed.extra,
-                serving.workdir,
-                serving.store,
-                &composed.managed,
-                session,
-            )
-            .map(|(command, _)| command)
-            .map_err(|token| match token {
-                "sandbox-unavailable" => RebuildRefusal::CodexRejoinSandboxUnavailable,
-                "unsupported-sandbox" => RebuildRefusal::CodexRejoinUnsupportedSandbox,
-                _ => RebuildRefusal::CodexRejoinUncarriableArgument,
-            }),
-        },
-        ServingShape::Dsh => {
-            let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
-                return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
-            };
-            if serving.session.is_some() && !serving.stream {
-                return Err(RebuildRefusal::DshRejoinWithoutStream);
-            }
-            let mut command = dsh_command(program, overlay, serving.stream, serving.session);
-            command.push(prompt.to_string());
-            Ok(command)
-        }
-        ServingShape::Qoder => Err(RebuildRefusal::UnmodelledQoder),
-        ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
-    }
-}
-
 /// A DSH session id in the grammar the pinned plugin mints
 /// (`session-<uuid>`) and seat-record v5 admits. Anything else is refused
 /// rather than passed as a `--session` value that could read as a flag.
-fn plain_dsh_session_id(id: &str) -> bool {
-    recordable_session_id(id)
-}
-
 struct DshStoredId {
     ident: Ident,
     #[cfg(test)]
@@ -2408,8 +2393,22 @@ fn dsh_stored_session_with(candidate: &std::path::Path, budget: u64) -> Option<D
 /// match: an escaping symlink, an unreadable candidate or an
 /// invalid/truncated header cannot supply the one valid depth-zero header
 /// (design D6; task 8.8(d)).
-fn dsh_session_file(root: &std::path::Path, expected: &str) -> Result<std::path::PathBuf, String> {
-    dsh_session_file_with(root, expected, DSH_DIRECTORY_ENTRIES)
+fn dsh_session_file(root: &std::path::Path, expected: &str) -> Result<PathBuf, DshStoreError> {
+    dsh_session_file_for(root, expected, DSH_TRANSCRIPT)
+}
+
+fn dsh_session_file_for(
+    root: &std::path::Path,
+    expected: &str,
+    filename: &str,
+) -> Result<PathBuf, DshStoreError> {
+    dsh_session_file_reading_for(
+        root,
+        expected,
+        DSH_DIRECTORY_ENTRIES,
+        filename,
+        &read_session_dir,
+    )
 }
 
 /// One directory's entries as `std::fs::read_dir` yields them, in a shape a
@@ -2423,34 +2422,37 @@ fn read_session_dir(path: &std::path::Path) -> std::io::Result<SessionDirEntries
 
 /// `dsh_session_file` over an injected enumeration budget, so the finite
 /// bound is reachable from a test with a handful of entries.
+#[cfg(test)]
 fn dsh_session_file_with(
     root: &std::path::Path,
     expected: &str,
     budget: usize,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<PathBuf, DshStoreError> {
     dsh_session_file_reading(root, expected, budget, &read_session_dir)
 }
 
 /// `dsh_session_file_with` over an injected directory reader, so the
 /// per-entry iterator error arms are reachable from a test without a
 /// filesystem that fails mid-enumeration.
+#[cfg(test)]
 fn dsh_session_file_reading(
     root: &std::path::Path,
     expected: &str,
     budget: usize,
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
-) -> Result<std::path::PathBuf, String> {
-    let mut matches: Vec<std::path::PathBuf> =
-        dsh_depth_zero_sessions_reading(root, budget, read_dir)?
-            .into_iter()
-            .filter(|(id, _)| id.ident.is_offered(expected))
-            .map(|(_, candidate)| candidate)
-            .collect();
-    match matches.len() {
-        0 => Err("dsh driver: no stored depth-zero session names the offered id".to_string()),
-        1 => Ok(matches.remove(0)),
-        _ => Err("dsh driver: more than one stored session names the offered id".to_string()),
-    }
+) -> Result<PathBuf, DshStoreError> {
+    dsh_session_file_reading_for(root, expected, budget, DSH_TRANSCRIPT, read_dir)
+}
+
+fn dsh_session_file_reading_for(
+    root: &std::path::Path,
+    expected: &str,
+    budget: usize,
+    filename: &str,
+    read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
+) -> Result<PathBuf, DshStoreError> {
+    let census = dsh_depth_zero_sessions_reading_for(root, budget, filename, read_dir)?;
+    dsh_baseline_header(&census, expected, filename).cloned()
 }
 
 /// Every stored depth-zero session under a retained root, as `(id, file)`
@@ -2466,78 +2468,151 @@ fn dsh_session_file_reading(
 /// and repeated canonical addresses included. Every containment, budget and header rule below is the
 /// admission's own: a directory, file or header that cannot be admitted
 /// fails the whole walk rather than being skipped for a convenient match.
-fn dsh_depth_zero_sessions_reading(
+fn dsh_depth_zero_sessions_reading_for(
     root: &std::path::Path,
     budget: usize,
+    filename: &str,
     read_dir: &dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
-) -> Result<DshCensus, String> {
-    let root = std::fs::canonicalize(root)
-        .map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
-    let mut found = Vec::new();
-    let mut visited = 0usize;
-    let charge = |visited: &mut usize| -> Result<(), String> {
-        *visited += 1;
-        if *visited > budget {
-            return Err("dsh driver: the retained root exceeds its enumeration budget".to_string());
+) -> Result<DshCensus, DshStoreError> {
+    let root = std::fs::canonicalize(root).map_err(|_| DshStoreError::RootUnreadable)?;
+    let mut walk = DshStoreWalk {
+        root,
+        budget,
+        visited: 0,
+        filename,
+        read_dir,
+        found: Vec::new(),
+    };
+    for project in walk.listing(&walk.root)? {
+        let project = walk.charged(project)?;
+        walk.project(&project)?;
+    }
+    Ok(walk.found)
+}
+
+/// The level a walked path stands at under the retained root, which names
+/// the refusals its containment rule answers with.
+#[derive(Clone, Copy)]
+enum DshStoreLevel {
+    Project,
+    Session,
+    File,
+}
+
+impl DshStoreLevel {
+    /// The refusals for an unreadable path, a path that escapes the owned
+    /// root, and a path of the wrong kind, in that order.
+    fn refusals(self) -> [DshStoreError; 3] {
+        match self {
+            Self::Project => [
+                DshStoreError::ProjectUnreadable,
+                DshStoreError::ProjectEscape,
+                DshStoreError::ProjectNotDirectory,
+            ],
+            Self::Session => [
+                DshStoreError::SessionUnreadable,
+                DshStoreError::SessionEscape,
+                DshStoreError::SessionNotDirectory,
+            ],
+            Self::File => [
+                DshStoreError::FileUnreadable,
+                DshStoreError::FileEscape,
+                DshStoreError::FileNotRegular,
+            ],
+        }
+    }
+
+    /// Whether a canonical path is of the kind this level holds: a
+    /// directory for a project or a session, a regular file for the store.
+    fn holds(self, path: &std::path::Path) -> bool {
+        match self {
+            Self::Project | Self::Session => path.is_dir(),
+            Self::File => path.is_file(),
+        }
+    }
+}
+
+/// One walk of a canonical retained root: the enumeration budget it charges
+/// every directory entry against, and every depth-zero session found so far.
+struct DshStoreWalk<'a> {
+    root: std::path::PathBuf,
+    budget: usize,
+    visited: usize,
+    filename: &'a str,
+    read_dir: &'a dyn Fn(&std::path::Path) -> std::io::Result<SessionDirEntries>,
+    found: DshCensus,
+}
+
+impl DshStoreWalk<'_> {
+    /// The entries of one admitted directory.
+    fn listing(&self, dir: &std::path::Path) -> Result<SessionDirEntries, DshStoreError> {
+        (self.read_dir)(dir).map_err(|_| DshStoreError::RootUnreadable)
+    }
+
+    /// One directory entry, charged against the enumeration budget.
+    fn charged(
+        &mut self,
+        entry: std::io::Result<std::fs::DirEntry>,
+    ) -> Result<std::path::PathBuf, DshStoreError> {
+        let entry = entry.map_err(|_| DshStoreError::RootUnreadable)?;
+        self.visited += 1;
+        if self.visited > self.budget {
+            return Err(DshStoreError::EnumerationBudget);
+        }
+        Ok(entry.path())
+    }
+
+    /// The canonical path, admitted only under the owned root and only of
+    /// the kind its level holds.
+    fn admit(
+        &self,
+        path: &std::path::Path,
+        level: DshStoreLevel,
+    ) -> Result<std::path::PathBuf, DshStoreError> {
+        let [unreadable, escape, wrong_kind] = level.refusals();
+        let admitted = std::fs::canonicalize(path).map_err(|_| unreadable)?;
+        if !admitted.starts_with(&self.root) {
+            return Err(escape);
+        }
+        if !level.holds(&admitted) {
+            return Err(wrong_kind);
+        }
+        Ok(admitted)
+    }
+
+    /// Every session under one project directory.
+    fn project(&mut self, project: &std::path::Path) -> Result<(), DshStoreError> {
+        let project_dir = self.admit(project, DshStoreLevel::Project)?;
+        for session in self.listing(&project_dir)? {
+            let session = self.charged(session)?;
+            self.session(&session)?;
         }
         Ok(())
-    };
-    let projects =
-        read_dir(&root).map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
-    for project in projects {
-        let project =
-            project.map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
-        charge(&mut visited)?;
-        let project_dir = std::fs::canonicalize(project.path())
-            .map_err(|_| "dsh driver: a retained project path is unreadable".to_string())?;
-        if !project_dir.starts_with(&root) {
-            return Err("dsh driver: a retained project path escapes the owned root".to_string());
-        }
-        if !project_dir.is_dir() {
-            return Err("dsh driver: a retained project path is not a directory".to_string());
-        }
-        let sessions = read_dir(&project_dir)
-            .map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
-        for session in sessions {
-            let session =
-                session.map_err(|_| "dsh driver: the retained root is unreadable".to_string())?;
-            charge(&mut visited)?;
-            let session_dir = std::fs::canonicalize(session.path())
-                .map_err(|_| "dsh driver: a retained session path is unreadable".to_string())?;
-            if !session_dir.starts_with(&root) {
-                return Err(
-                    "dsh driver: a retained session path escapes the owned root".to_string()
-                );
-            }
-            if !session_dir.is_dir() {
-                return Err("dsh driver: a retained session path is not a directory".to_string());
-            }
-            let candidate = std::fs::canonicalize(session_dir.join(DSH_TRANSCRIPT))
-                .map_err(|_| "dsh driver: the stored session file is unreadable".to_string())?;
-            if !candidate.starts_with(&root) {
-                return Err(
-                    "dsh driver: the stored session file escapes the owned root".to_string()
-                );
-            }
-            if !candidate.is_file() {
-                return Err("dsh driver: the stored session file is not a regular file".to_string());
-            }
-            match dsh_stored_session(&candidate) {
-                None => {
-                    return Err("dsh driver: a retained session header is unreadable".to_string())
-                }
-                Some(DshStoredSession::Delegated) => {}
-                Some(DshStoredSession::DepthZero(id)) => found.push((id, candidate)),
+    }
+
+    /// One session directory's stored file, recorded when its header names
+    /// a depth-zero session.
+    fn session(&mut self, session: &std::path::Path) -> Result<(), DshStoreError> {
+        let session_dir = self.admit(session, DshStoreLevel::Session)?;
+        let candidate = self.admit(&session_dir.join(self.filename), DshStoreLevel::File)?;
+        match dsh_stored_session(&candidate) {
+            None => Err(DshStoreError::HeaderUnreadable),
+            Some(DshStoredSession::Delegated) => Ok(()),
+            Some(DshStoredSession::DepthZero(id)) => {
+                self.found.push((id, candidate));
+                Ok(())
             }
         }
     }
-    Ok(found)
 }
 
 /// Every stored depth-zero session under a retained root, read through
 /// production's own directory reader and enumeration budget.
-fn dsh_depth_zero_sessions(root: &std::path::Path) -> Result<DshCensus, String> {
-    dsh_depth_zero_sessions_reading(root, DSH_DIRECTORY_ENTRIES, &read_session_dir)
+fn dsh_depth_zero_sessions_for(
+    root: &std::path::Path,
+    filename: &str,
+) -> Result<DshCensus, DshStoreError> {
+    dsh_depth_zero_sessions_reading_for(root, DSH_DIRECTORY_ENTRIES, filename, &read_session_dir)
 }
 
 /// The highest sequence number stored in a session file — the owned
@@ -2553,73 +2628,18 @@ fn dsh_depth_zero_sessions(root: &std::path::Path) -> Result<DshCensus, String> 
 /// into ONE row and easily exceeds a header-sized line while staying far
 /// below the file budget, so the event rows must not be cut at the header
 /// bound (design D6; task 8.8(d)).
+#[cfg(test)]
 fn dsh_session_last_seq(path: &std::path::Path) -> Option<u64> {
     dsh_session_last_seq_with(path, DSH_SESSION_FILE_LIMIT)
 }
 
 /// `dsh_session_last_seq` over an injected event budget, so an over-budget
 /// event row is reachable from a test without a 64 MiB file.
+#[cfg(test)]
 fn dsh_session_last_seq_with(path: &std::path::Path, event_budget: u64) -> Option<u64> {
-    let file = std::fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len() > DSH_SESSION_FILE_LIMIT {
-        return None;
-    }
-    let mut reader = std::io::BufReader::new(file);
-    let mut last = 0u64;
-    let mut line = Vec::new();
-    // The header is the first row and stays inside the header budget;
-    // every row after it is a whole event bounded by the file budget.
-    let mut budget = DSH_HEADER_LIMIT;
-    let mut first = true;
-    loop {
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take(budget)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if read == 0 {
-            break;
-        }
-        // Complete, newline-terminated rows only: a row cut at the budget
-        // or a half-written final row is truncated evidence, not a row to
-        // skip past while reporting a lower maximum.
-        if line.last() != Some(&b'\n') {
-            return None;
-        }
-        let event = serde_json::from_slice::<Value>(&line).ok()?;
-        let row = Row::new(&event, &[]);
-        if first {
-            // The header names the session and carries no `seq`; it is not
-            // part of the current-work boundary.
-            if !row.is("/type", "session") {
-                return None;
-            }
-            first = false;
-            budget = event_budget;
-            continue;
-        }
-        // A complete row that is not an event carrying a non-negative
-        // integer sequence is malformed storage, not a row to skip:
-        // skipping it would report a lower maximum as if the boundary were
-        // complete (design D6; task 8.8(d)).
-        let seq = row.unsigned_count("/seq")?;
-        last = last.max(seq);
-    }
-    Some(last)
+    dsh_native::read_sequence(std::fs::File::open(path).ok()?, event_budget)?.complete()
 }
 
-/// Resolve one owned DSH persistence locator beneath the admitted home.
-/// The locator is a bounded relative path; an absolute path, a `..`
-/// component, a symlink escape or a locator over the 80-character bound is
-/// refused, and the resolved directory must hold exactly one depth-zero
-/// session header naming the offered id (task 8.8(d)).
-///
-/// The returned root keeps the caller's admitted-home spelling (rather
-/// than the canonical target) so the planned locator can be recomputed
-/// from the same address without a lossy conversion: a symlinked spelling
-/// of the same canonical home is equivalent, and the canonical containment
-/// check is what rejects an escape.
 /// The address this launch will RECORD, bounded before anything is
 /// staged (task 8.8(d); design D6).
 ///
@@ -2643,54 +2663,8 @@ fn planned_dsh_locator(transcript: &Transcript, root: &std::path::Path) -> Resul
     Ok(locator)
 }
 
-fn resolve_dsh_root(
-    home: &std::path::Path,
-    locator: &str,
-    expected: &str,
-) -> Result<std::path::PathBuf, String> {
-    if locator.is_empty() {
-        return Err("dsh driver: the owned target carries no persistence locator".into());
-    }
-    if locator.chars().count() > DSH_LOCATOR_LIMIT {
-        return Err("dsh driver: the owned persistence locator exceeds the admitted bound".into());
-    }
-    let relative = std::path::Path::new(locator);
-    if relative.is_absolute() {
-        return Err(
-            "dsh driver: the owned persistence locator is not a bounded relative path".into(),
-        );
-    }
-    for component in relative.components() {
-        // `Transcript::locator_under_home` rewrites `\` to `/` for every
-        // transcript producer; on Unix a literal backslash is an ordinary
-        // filename byte, so a locator whose component carries one would be
-        // *recorded* as a different address than the one admitted here.
-        // Refuse it rather than let the shared clamp turn one owned address
-        // into another (task 8.8(d); design D6).
-        match component {
-            std::path::Component::Normal(name) if !name.to_string_lossy().contains('\\') => {}
-            _ => {
-                return Err(
-                    "dsh driver: the owned persistence locator is not a bounded, round-tripping \
-                     relative path"
-                        .into(),
-                )
-            }
-        }
-    }
-    let canonical_home = std::fs::canonicalize(home)
-        .map_err(|_| "dsh driver: the admitted dsh home is unreadable".to_string())?;
-    let resolved = std::fs::canonicalize(canonical_home.join(relative))
-        .map_err(|_| "dsh driver: the owned persistence locator does not resolve".to_string())?;
-    if !resolved.starts_with(&canonical_home) {
-        return Err("dsh driver: the owned persistence locator escapes the dsh home".into());
-    }
-    if !resolved.is_dir() {
-        return Err("dsh driver: the owned persistence locator is not a directory".into());
-    }
-    dsh_session_file(&resolved, expected)?;
-    Ok(home.join(relative))
-}
+#[cfg(test)]
+use dsh_native::resolve_dsh_root;
 
 /// One DSH invocation's settled plan: the argv (minus the prompt), the
 /// root it intends to rejoin, the bounded reason an offer was declined,
@@ -2702,20 +2676,24 @@ pub(crate) struct DshLaunch {
     refusal: Option<&'static str>,
     observed: Option<String>,
     wrapper_digest: Option<String>,
-    /// Whether this invocation uses the plugin's `--output-format
-    /// stream-json` exchange. False on the shipped cold route, where the
-    /// driver folds the retained transcript instead.
-    pub(crate) stream_json: bool,
+    /// The qualified stream mode (`LegacyPlugin` or `NativeJson`), or
+    /// `None` on the shipped cold route.
+    pub(crate) stream_mode: Option<crate::adapter_data::DshStreamMode>,
     /// Fold only transcript events past this sequence: the owned root's
     /// stored boundary when rejoining, and `None` on a fresh root, whose
     /// file is this invocation's from its first event.
     first_seq: Option<u64>,
+    /// Native admission pins the retained transcript before the launch is staged.
+    engine_file: Option<dsh_native::FileIdentity>,
     locator: String,
     /// The absolute retained root the transcript fold follows.
     root: std::path::PathBuf,
+    /// The persistence home `root` lives beneath (staged home on cold
+    /// launches, or validated originating engine home on a native rejoin).
+    persistence_home: std::path::PathBuf,
     /// The working directory the child runs in, kept with the plan so the
     /// invocation that serves it need not restate it.
-    workdir: String,
+    pub(crate) workdir: String,
     /// Held for the child's lifetime; dropping it removes the staged file.
     /// Its path is the overlay the final check serves
     /// (`dsh_launch_command`).
@@ -2782,6 +2760,27 @@ impl DshLaunch {
 /// without the member, or an originating root with no recorded digest
 /// declines as `unverified-harness`, ships the cold route and records no
 /// offerable root.
+pub(crate) fn dsh_launch_for_driver(
+    ctx: &crate::drivers::LaunchContext<'_>,
+    probe: bool,
+) -> Result<DshLaunch, crate::drivers::DriverError> {
+    let input = dsh_launch::DshLaunchInput {
+        input: ctx.input,
+        bindings: ctx.bindings,
+        probe,
+    };
+    dsh_launch_resolving(
+        ctx.bin,
+        ctx.seat.raw(),
+        ctx.workdir,
+        ctx.session,
+        input,
+        |home| DshSeams::resolve_declared(ctx.bin, home),
+    )
+    .map_err(|error| error.driver_error(ctx.bindings))
+}
+
+#[cfg(test)]
 pub(crate) fn dsh_launch(
     bin: &str,
     extra: &[String],
@@ -2792,25 +2791,35 @@ pub(crate) fn dsh_launch(
     dsh_launch_resolving(bin, extra, workdir, session, input, |home| {
         DshSeams::resolve_declared(bin, home)
     })
+    .map_err(|error| error.to_string())
 }
 
 /// `dsh_launch` over an injected seam resolver handed the launch's one home,
 /// so the unreadable-seams refusal is a plain test without a DSH home. The
 /// real resolver stays production's only path into a launch.
-fn dsh_launch_resolving(
+fn dsh_launch_resolving<'a>(
     bin: &str,
     extra: &[String],
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    input: impl Into<dsh_launch::DshLaunchInput<'a>>,
     resolve: impl FnOnce(&Path) -> Result<DshSeams, CompositeError>,
-) -> Result<DshLaunch, String> {
-    dsh_launch_with(bin, extra, workdir, session, input, |home| {
-        let seams = resolve(home)
-            .map_err(|error| format!("dsh driver: the dsh seams are unreadable: {error}"))?;
-        dsh_composite(&seams)
-            .map_err(|error| format!("dsh driver: the composite identity is unreadable: {error}"))
-    })
+) -> Result<DshLaunch, DshPlanRefusal> {
+    dsh_launch_with_gate(
+        bin,
+        extra,
+        workdir,
+        session,
+        input,
+        |home| {
+            let seams = resolve(home)
+                .map_err(|error| format!("dsh driver: the dsh seams are unreadable: {error}"))?;
+            dsh_composite(&seams).map_err(|error| {
+                format!("dsh driver: the composite identity is unreadable: {error}")
+            })
+        },
+        dsh_native::host_resume_gate,
+    )
 }
 
 /// What a DSH launch reads from the seat's argv once it is judged: the
@@ -2826,7 +2835,7 @@ pub(crate) struct DshArgv {
 
 /// `dsh_launch` over an injected composite producer, so every drift and
 /// mismatch case is a plain test over synthetic homes.
-#[expect(clippy::excessive_nesting, reason = "baseline 2026-09, #288")]
+#[cfg(test)]
 fn dsh_launch_with(
     bin: &str,
     extra: &[String],
@@ -2835,133 +2844,149 @@ fn dsh_launch_with(
     input: &Value,
     composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
 ) -> Result<DshLaunch, String> {
-    let argv = dsh_argv(extra, input, session.is_some())?;
-    let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
-    // The one home every read below follows, and the child is served from.
-    let served = argv.isolation.home(workdir)?;
-    let (transcript, home) = (Transcript::dsh(&served), served.path().to_path_buf());
-    let gate = argv.isolation.gate(resume_gate(input, DSH_SHAPE));
+    dsh_launch_with_gate(
+        bin,
+        extra,
+        workdir,
+        session,
+        input,
+        composite,
+        dsh_native::host_resume_gate,
+    )
+    .map_err(|error| error.to_string())
+}
 
-    // The dsh harness sandbox confines writes to the session workspace
-    // (decision 0054). A linked worktree's git metadata lives outside it,
-    // so the driver resolves the two git directories through Git NOW —
-    // before the seat can edit anything — and, when the seat's mode
-    // confines writes, points dsh's sandbox provider at the scoped
-    // runner that can reach them. A seat that cannot commit refuses
-    // here, before it spends an implementation.
+#[derive(Debug, thiserror::Error)]
+enum DshPlanRefusal {
+    #[error("{0}")]
+    Argv(String),
+    #[error(transparent)]
+    Route(#[from] route_overlay::Refused),
+    #[error(transparent)]
+    Home(#[from] crate::transcript::DshHomeError),
+    #[error(transparent)]
+    Hands(#[from] dsh_hands::Refusal),
+    #[error(transparent)]
+    Version(crate::drivers::DriverError),
+    #[error(transparent)]
+    Overlay(#[from] dsh_overlay::StageRefusal),
+    #[error("{0}")]
+    Transcript(String),
+}
+
+impl DshPlanRefusal {
+    fn driver_error(self, bindings: &[secret::BoundSecret]) -> crate::drivers::DriverError {
+        use crate::drivers::DriverError;
+        match self {
+            Self::Version(error) => error,
+            error @ (Self::Argv(_)
+            | Self::Route(_)
+            | Self::Home(_)
+            | Self::Hands(_)
+            | Self::Overlay(_)
+            | Self::Transcript(_)) => DriverError::LaunchComposition(secret::mask_text(
+                error.to_string().as_bytes(),
+                bindings,
+            )),
+        }
+    }
+}
+
+fn dsh_launch_with_gate<'a>(
+    bin: &str,
+    extra: &[String],
+    workdir: &str,
+    session: Option<&str>,
+    input: impl Into<dsh_launch::DshLaunchInput<'a>>,
+    composite: impl FnOnce(&Path) -> Result<DshComposite, String>,
+    resume_gate: impl FnOnce(
+        &Value,
+        mcp::DshIsolation,
+        bool,
+    ) -> (
+        Option<crate::adapter_data::DshRejoinStanding>,
+        resume_gate::ResumeGate,
+    ),
+) -> Result<DshLaunch, DshPlanRefusal> {
+    let ctx = input.into();
+    let input = ctx.input;
+    let argv = dsh_argv(extra, input, session.is_some()).map_err(DshPlanRefusal::Argv)?;
+    let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
+    let served = argv.isolation.home(workdir)?;
+    let home = served.path().to_path_buf();
     let facts = if workdir.is_empty() {
         GitFacts::default()
     } else {
         crate::hands::git_facts(Path::new(workdir))
     };
-    // Read before the resume gate so a hands seat's ONE `--version` read
-    // serves both the rows it is served and a resume offer's qualification.
-    // The private git store is held for the seat's whole life and promoted
-    // afterwards; a hands seat runs no native command and stages no store
-    // (#896), and the typed choice keeps a runner's row out of the hands.
-    let selection = dsh_hands::sandbox(bin, workdir, &facts, input)?;
-
-    let mut observed: Option<String> = None;
-    let mut digest: Option<String> = None;
-    let mut qualified = false;
-    let mut refusal: Option<&'static str> = None;
-    match &gate {
-        ResumeGate::Disabled(reason) => {
-            // A closed gate reports its reason only beside an OFFER it
-            // declined; a cold seat that never offered a session carries
-            // no refusal token at all.
-            if session.is_some() {
-                refusal = Some(reason);
-            }
-        }
-        ResumeGate::Enabled { applies_to } => {
-            let declared = input
-                .pointer("/resume_context/assessment/headless-work/identity/wrapper_digest")
-                .and_then(Value::as_str)
-                .filter(|value| recordable_digest(value));
-            if let Some(declared) = declared {
-                if let Some(version) = selection.resume_version(bin) {
-                    observed = Some(version.clone());
-                    if &version == applies_to {
-                        if let Ok(value) = composite(&home) {
-                            if value.canonical() == declared {
-                                digest = Some(value.canonical().to_string());
-                                qualified = true;
-                            }
-                        }
-                    }
-                }
-            }
-            // An offer must be opened under the same version AND the same
-            // composite it was recorded with; a root with no recorded
-            // digest is not offerable.
-            if qualified && session.is_some() {
-                qualified = originating_harness_version(input) == observed.as_deref()
-                    && originating_wrapper_digest(input) == digest.as_deref();
-            }
-            if !qualified && session.is_some() {
-                refusal = Some("unverified-harness");
-            }
-        }
-    }
-
-    let mut stream_json = qualified;
-    let mut rejoining: Option<String> = None;
-    let mut first_seq = None;
-    let fresh = |home: &std::path::Path| -> Result<std::path::PathBuf, String> {
-        dsh_transcript_root_in(|| dsh_transcript_root_under(Some(home.to_path_buf())))
+    let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
+    let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
+    let env = dsh_launch::dsh_child_env_for(&served, &facts);
+    served.serve(
+        &env,
+        ctx.bindings.iter().map(secret::BoundSecret::name),
+        false,
+    )?;
+    let version = crate::drivers::VersionProbeTarget::Inherited {
+        bin,
+        workdir: spawn::planning_probe_workdir(bin, workdir),
+        env,
+        args: &[],
     };
-    let root = if qualified {
-        match session {
-            Some(id) => match owned_dsh_root(&home, input, id, &dsh_session_file) {
-                Ok((root, boundary)) => {
-                    rejoining = Some(id.to_string());
-                    first_seq = Some(boundary);
-                    root
-                }
-                // The token is the check's own: an id outside the grammar
-                // is `invalid-session-id`, a recorded home that is not the
-                // admitted one is `instance-changed`, and a store the
-                // driver cannot verify is `unverified-harness` (LE2). The
-                // bounded reason stays out of the row.
-                Err((token, _)) => {
-                    refusal = Some(token);
-                    stream_json = false;
-                    fresh(&home)?
-                }
-            },
-            None => fresh(&home)?,
-        }
-    } else {
-        fresh(&home)?
+    let selection = dsh_hands::sandbox_with_hands(workdir, &facts, input, hands_server, || {
+        crate::drivers::version_check::check_launch_version(
+            "dsh",
+            Some(&version),
+            input,
+            ctx.probe,
+            ctx.bindings,
+        )
+        .map_err(DshPlanRefusal::Version)?;
+        Ok(version.observed(ctx.bindings))
+    })?;
+    let qualify_ctx = dsh_native::QualifyContext {
+        home: &home,
+        session,
+        input,
+        isolation: argv.isolation,
+        version: &version,
+        bindings: ctx.bindings,
+        selection: &selection,
+        model: argv.model.as_deref(),
+        route_overlay: route.as_deref(),
     };
-
-    // The planned locator is validated against the same 80-character
-    // bound before the shared `Transcript::record` clamp can shorten it
-    // into a different address, and before any overlay is staged
-    // (task 8.8(d); design D6). The offered locator was already required
-    // to round-trip losslessly by `resolve_dsh_root`; the fresh root is
-    // short and separator-free by construction, so this checks its output
-    // too.
-    let locator = planned_dsh_locator(&transcript, &root)?;
-    let overlay = dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection)
-        .map_err(|refusal| refusal.to_string())?;
+    let mut qualified = dsh_native::qualify_launch(&qualify_ctx, standing, &gate, composite);
+    let PreparedDshTarget {
+        rejoining,
+        first_seq,
+        engine_file,
+        persistence_home,
+        root,
+    } = prepared_dsh_target(&home, input, session, &mut qualified)?;
+    let dsh_native::QualifiedLaunch {
+        mode: stream_mode,
+        observed,
+        wrapper_digest,
+        refusal,
+    } = qualified;
+    let transcript = Transcript::dsh_at(persistence_home.clone());
+    let locator = planned_dsh_locator(&transcript, &root).map_err(DshPlanRefusal::Transcript)?;
+    let overlay = dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection)?;
     let overlay_path = overlay.path().to_string_lossy();
-    let command = dsh_command(bin, &overlay_path, stream_json, rejoining.as_deref());
-    // Nothing of the seat's own argv follows: `dsh_control_conflict`
-    // above refused every residual part, so the argv is exactly what the
-    // engine composed.
+    let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();
     Ok(DshLaunch {
         command,
         rejoining,
         refusal,
         observed,
-        wrapper_digest: digest,
-        stream_json,
+        wrapper_digest,
+        stream_mode,
         first_seq,
+        engine_file,
         locator,
         root,
+        persistence_home,
         workdir: workdir.to_string(),
         overlay,
         effortless: argv.effort.is_none(),
@@ -2972,75 +2997,67 @@ fn dsh_launch_with(
     })
 }
 
-/// The offered root resolved beneath the admitted home, plus the sequence
-/// boundary a warm fold starts after. The complete owned target is
-/// required: a string provider ID equal to the negotiated ID, a
-/// non-empty persistence locator and the recorded persistence home, all
-/// read off the SAME confirmed checkpoint. The recorded home is
-/// canonicalized and required to equal the current admitted home before
-/// any retained store is read, so two homes holding the identical
-/// ID/locator never redirect the offer (task 8.8(d); design D6).
-///
-/// A refusal carries the v5 token the launch row will name beside its
-/// bounded reason: `invalid-session-id` for an id outside the grammar,
-/// `instance-changed` for a recorded home that is not the admitted one —
-/// the one detectable client drift this check can see — and
-/// `unverified-harness` for everything the retained store cannot verify.
-///
-/// The matching depth-zero file is selected twice: once inside
-/// `resolve_dsh_root`, which validates containment, and once here, which
-/// re-selects before reading the boundary. A store that changes between
-/// the two reads must refuse rather than fold a file the first selection
-/// never admitted, so the second selection is a real guard, not a
-/// formality. `select_file` is that second selection; the production
-/// caller supplies `dsh_session_file`, and a test supplies a selector
-/// that reproduces drift deterministically (design D10).
-fn owned_dsh_root(
-    home: &std::path::Path,
+/// The one address a DSH launch stages and serves, with its warm boundary.
+struct PreparedDshTarget {
+    rejoining: Option<String>,
+    first_seq: Option<u64>,
+    engine_file: Option<dsh_native::FileIdentity>,
+    persistence_home: PathBuf,
+    root: PathBuf,
+}
+
+fn prepared_dsh_target(
+    home: &Path,
     input: &Value,
-    id: &str,
-    select_file: &dyn Fn(&std::path::Path, &str) -> Result<std::path::PathBuf, String>,
-) -> Result<(std::path::PathBuf, u64), (&'static str, String)> {
-    let unverified = |why: &str| ("unverified-harness", format!("dsh driver: {why}"));
-    if !plain_dsh_session_id(id) {
-        return Err((
-            "invalid-session-id",
-            "dsh driver: the offered session id is outside the admitted grammar".into(),
-        ));
+    session: Option<&str>,
+    qualification: &mut dsh_native::QualifiedLaunch,
+) -> Result<PreparedDshTarget, DshPlanRefusal> {
+    use crate::adapter_data::DshStreamMode::{LegacyPlugin, NativeJson};
+    let warm = match (qualification.mode, session) {
+        (Some(LegacyPlugin), Some(id)) => {
+            dsh_native::owned_dsh_root(home, input, id, &dsh_session_file).map(|(root, seq)| {
+                PreparedDshTarget {
+                    rejoining: Some(id.to_string()),
+                    first_seq: Some(seq),
+                    engine_file: None,
+                    persistence_home: std::fs::canonicalize(home).unwrap_or(home.to_path_buf()),
+                    root,
+                }
+            })
+        }
+        (Some(NativeJson(_)), Some(id)) => {
+            dsh_native::owned_dsh_root_engine(input, id, &dsh_native::dsh_session_file_v4).map(
+                |target| PreparedDshTarget {
+                    rejoining: Some(id.to_string()),
+                    first_seq: Some(target.first_seq),
+                    engine_file: Some(target.file),
+                    persistence_home: target.recorded_home,
+                    root: target.root,
+                },
+            )
+        }
+        (None, _) | (_, None) => return fresh_dsh_target(home),
+    };
+    match warm {
+        Ok(target) => Ok(target),
+        Err(error) => {
+            qualification.refusal = Some(error.refusal());
+            qualification.mode = None;
+            fresh_dsh_target(home)
+        }
     }
-    let provider = input
-        .pointer("/resume_context/owned_target/provider_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| unverified("the owned target carries no provider id"))?;
-    if provider != id {
-        return Err(unverified("the owned target names a different root"));
-    }
-    let locator = input
-        .pointer("/resume_context/owned_target/persistence_locator")
-        .and_then(Value::as_str)
-        .filter(|locator| !locator.is_empty())
-        .ok_or_else(|| unverified("the owned target carries no persistence locator"))?;
-    let recorded_home = input
-        .pointer("/resume_context/owned_target/persistence_home")
-        .and_then(Value::as_str)
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| unverified("the owned target carries no persistence home"))?;
-    let canonical_home = std::fs::canonicalize(home)
-        .map_err(|_| unverified("the admitted dsh home is unreadable"))?;
-    let canonical_recorded = std::fs::canonicalize(recorded_home)
-        .map_err(|_| unverified("the recorded persistence home is unreadable"))?;
-    if canonical_home != canonical_recorded {
-        return Err((
-            "instance-changed",
-            "dsh driver: the owned target names a different persistence home".into(),
-        ));
-    }
-    let root =
-        resolve_dsh_root(home, locator, id).map_err(|error| ("unverified-harness", error))?;
-    let file = select_file(&root, id).map_err(|error| ("unverified-harness", error))?;
-    let boundary = dsh_session_last_seq(&file)
-        .ok_or_else(|| unverified("the stored session sequence is unreadable"))?;
-    Ok((root, boundary))
+}
+
+fn fresh_dsh_target(home: &Path) -> Result<PreparedDshTarget, DshPlanRefusal> {
+    let root = dsh_transcript_root_in(|| dsh_transcript_root_under(Some(home.to_path_buf())))
+        .map_err(DshPlanRefusal::Transcript)?;
+    Ok(PreparedDshTarget {
+        rejoining: None,
+        first_seq: None,
+        engine_file: None,
+        persistence_home: home.to_path_buf(),
+        root,
+    })
 }
 
 /// `invoke_dsh` over an already-settled launch, so the qualified
@@ -3092,18 +3109,8 @@ fn spawn_dsh(
     spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
 }
 
-/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
-/// with any numbered git config group the engine inherited closed (#1109),
-/// under the host's identity (decision 0043 ruling 6), and an engine-only
-/// home (U1c2).
-fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
-    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
-    for (key, value) in &launch.facts.identity {
-        env.push((key, value));
-    }
-    env
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_launch::dsh_child_env_for(&launch.home, &launch.facts)
 }
 
 /// The shipped cold route: stdout is `/dev/null` (the headless runner
@@ -3134,7 +3141,7 @@ fn invoke_dsh_shipped(
                 session_meta,
                 probe,
             }
-            .drain(launch, bindings, emit);
+            .drain(launch, None, bindings, emit);
             refusal = refusal.take().or(read);
             probe.answered()
         },
@@ -3159,23 +3166,31 @@ fn invoke_dsh_shipped(
 /// owns usage.
 fn fold_dsh_stream_event(
     event: &Row<'_>,
+    mode: crate::adapter_data::DshStreamMode,
     watch: &mut DshRootWatch,
     hold: &mut LaunchHold,
     session_meta: &mut Map<String, Value>,
     emit: &mut impl FnMut(&Emitted),
 ) {
-    if let Some(identity) =
-        CapturedId::init(event).filter(|identity| !identity.ident.is_offered(""))
-    {
-        session_meta.insert("session_id".into(), Value::String(identity.display.clone()));
-        watch.named(&identity.ident, &identity.display, hold, emit);
+    let captured = match mode {
+        crate::adapter_data::DshStreamMode::LegacyPlugin => {
+            CapturedId::init(event).filter(|identity| !identity.ident.is_offered(""))
+        }
+        crate::adapter_data::DshStreamMode::NativeJson(_) => CapturedId::dsh_native_session(event)
+            .filter(|identity| {
+                !identity.ident.is_offered("") && plain_dsh_session_id(&identity.display)
+            }),
+    };
+    if let Some(identity) = captured {
+        if watch.named(&identity.ident, &identity.display, hold, emit) {
+            session_meta.insert("session_id".into(), Value::String(identity.display));
+        }
     }
 }
 
-/// Decode one stdout line, hear an init event before the store behind it is
-/// observed, and return the reading the settle and drain act on.
 fn fold_dsh_line(
     line: String,
+    mode: crate::adapter_data::DshStreamMode,
     watch: &mut DshRootWatch,
     hold: &mut LaunchHold,
     session_meta: &mut Map<String, Value>,
@@ -3186,434 +3201,15 @@ fn fold_dsh_line(
         watch.unread(DshStreamLine::Malformed);
         return DshStreamLine::Malformed;
     };
-    fold_dsh_stream_event(&Row::new(&event, bindings), watch, hold, session_meta, emit);
+    fold_dsh_stream_event(
+        &Row::new(&event, bindings),
+        mode,
+        watch,
+        hold,
+        session_meta,
+        emit,
+    );
     DshStreamLine::Event
-}
-
-/// Which reading of the stream-json child an observation sits behind. The
-/// watcher treats a line it could not decode differently on either side of
-/// the init event, so the kind travels with the observation it produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DshStreamLine {
-    /// A line that decoded as JSON, init event or not.
-    Event,
-    /// A line that is not JSON.
-    Malformed,
-    /// A line the reader could not return at all (non-UTF-8 stdout).
-    Unreadable,
-    /// A poll between stdout lines (430s4a3 M2).
-    Idle,
-    /// The settle behind the child's exit.
-    End,
-}
-
-/// Where one observation left the confirmation (design D7's state table).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DshDisposition {
-    /// A cold launch: no offer, so nothing to confirm or to contradict.
-    Cold,
-    /// Readable, consistent evidence that is not yet all four facts.
-    Pending,
-    /// Permanently refused: this invocation can no longer confirm.
-    Refused,
-    /// The child named a different root.
-    Mismatched,
-    /// All four facts agreed and the hold released.
-    Confirmed,
-}
-
-/// One COMPLETED production observation: the exact census and boundary the
-/// watcher consumed, and the disposition it reached from them. The
-/// invocation's observer is handed it only after the decision and every
-/// read of that snapshot are done, on every outcome, so a child that waits
-/// on the observer cannot repair a store the watcher is still reading. A
-/// reading the watcher did not take — it had already settled, or the line
-/// itself refused — reports no census.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DshObservation {
-    line: DshStreamLine,
-    #[cfg(test)]
-    census: Option<Vec<(String, std::path::PathBuf)>>,
-    last_seq: Option<u64>,
-    disposition: DshDisposition,
-}
-
-/// What the store the plan settled on held BEFORE the child spawned. It is
-/// read once and never refreshed: a later census cannot supply history the
-/// launch did not start with, and never becomes a new baseline.
-struct DshBaseline {
-    /// The boundary the prior depth-zero header produced (fact 1).
-    first_seq: u64,
-    /// The canonical address of the ONE header that named the offer.
-    offered_file: std::path::PathBuf,
-    /// Every admitted `(header id, canonical file)` occurrence, repeated
-    /// ids and repeated addresses included.
-    entries: DshCensus,
-}
-
-/// The launch-root confirmation a DSH rejoin has to pass before ANYTHING
-/// about its session is published (task 8.8(d), Pass C; design D6/D7).
-///
-/// The plugin's `session_id` is request-derived: it is the value this
-/// driver asked for, echoed back, so by itself it confirms nothing. Four
-/// mechanically observable facts have to agree before the hold releases:
-///
-/// 1. a valid prior depth-zero header retained at the resolved locator for
-///    the offered id — read BEFORE the spawn (it is what produced
-///    `first_seq`) and required to still be exactly one header, at that
-///    same address;
-/// 2. the pinned plugin's post-`await agents.resume` init event, read from
-///    the stream-json child, naming that same root;
-/// 3. no fresh depth-zero storage entry in the retained store — an entry
-///    the store did not hold before the spawn is the plugin opening a NEW
-///    session instead of rejoining the offered one. Entries are counted by
-///    `(header id, canonical file)` occurrence and never by distinct id: a
-///    second `session-9` at a new address is a new session, whatever it
-///    calls itself;
-/// 4. new sequence activity past the recorded `firstSeq` in that same
-///    root.
-///
-/// Same-root nonce continuity is 10.7's probe-only model-recall device
-/// (design D6): it is never planted in a prompt and never read here.
-///
-/// Confirmation is a LATCH, not a predicate that may be asked again until
-/// it answers yes. Evidence that is readable and consistent but incomplete
-/// waits. Evidence that contradicts the offered root — or a required
-/// reading that could not be taken — refuses the invocation for good, on
-/// either side of the init event: no later store, init event, clean exit
-/// or delivered result file reopens it.
-///
-/// Until all four agree this publishes nothing at all — no transcript
-/// locator, no launch row, no `root_session` AND no folded work row — so
-/// a missing or different root followed by a clean exit, or by an
-/// otherwise valid delivered result file, stays failed or indeterminate
-/// under D7 and authorizes no cold replacement by itself.
-///
-/// The work row is the half the ordering turns on. The fold reads the
-/// retained store, which the child is writing as the stream is read, so
-/// leaving it ungated would let a child drain its work into the journal
-/// while the hold was still closed and then emit the init event behind
-/// it — publishing the locator and launch row AFTER their own work rows,
-/// and returning a confirmed rejoin built on work that was never
-/// confirmed. `may_fold` withholds the fold until the hold releases.
-struct DshRootWatch {
-    /// The exact root this launch was built to rejoin. `None` is a cold
-    /// launch, which has no offer to confirm and publishes as it always
-    /// did.
-    offered: Option<String>,
-    /// The retained root the plan settled on, and the only store this
-    /// confirmation reads.
-    root: std::path::PathBuf,
-    /// The pre-spawn store. Its absence beside an offer — no boundary, a
-    /// store this driver could not census, or anything but exactly one
-    /// header naming the offer — is missing fact 1, which no later reading
-    /// can supply: that launch is refused before it spawns.
-    baseline: Option<DshBaseline>,
-    /// The locator row, held until confirmation on a rejoin.
-    locator: String,
-    transcript: Transcript,
-    /// Whether the child's init event named the offered root.
-    named_offer_display: Option<String>,
-    /// Latched once the outcome is settled: a confirmation publishes once,
-    /// and a refusal or a mismatch is not revisited by a later reading.
-    /// Nothing clears it.
-    settled: bool,
-    /// Latched only by the settle that released the hold, so `released`
-    /// implies `settled`. A rejoin folds its transcript from here and
-    /// never before: until this is true the driver cannot say which
-    /// session a work row would belong to.
-    released: bool,
-    /// Whether the settled outcome is the hold's mismatch, which keeps its
-    /// own terminal reason.
-    mismatched: bool,
-}
-
-impl DshRootWatch {
-    /// Open the watch over a settled launch, censusing the retained store
-    /// BEFORE the child can touch it. A census is taken only where there
-    /// is an offer to confirm; a cold launch reads nothing.
-    fn new(launch: &DshLaunch, transcript: Transcript) -> DshRootWatch {
-        let offered = launch
-            .stream_json
-            .then(|| launch.rejoining.clone())
-            .flatten();
-        let baseline = offered.as_deref().and_then(|offered| {
-            let first_seq = launch.first_seq?;
-            let entries = dsh_depth_zero_sessions(&launch.root).ok()?;
-            let offered_file = dsh_only_header(&entries, offered)?.clone();
-            Some(DshBaseline {
-                first_seq,
-                offered_file,
-                entries,
-            })
-        });
-        let mut watch = DshRootWatch {
-            offered,
-            root: launch.root.clone(),
-            baseline,
-            locator: launch.locator.clone(),
-            transcript,
-            named_offer_display: None,
-            settled: false,
-            released: false,
-            mismatched: false,
-        };
-        if watch.confirming() && watch.baseline.is_none() {
-            watch.refuse();
-        }
-        watch
-    }
-
-    /// Whether this launch is holding its locator and launch rows for a
-    /// confirmation. A cold launch is not, and publishes before the spawn
-    /// exactly as it always has.
-    fn confirming(&self) -> bool {
-        self.offered.is_some()
-    }
-
-    /// Whether the retained transcript may be folded into the journal yet.
-    /// A cold launch always may. A rejoin may only once its confirmation
-    /// released the hold: work published before that would name a session
-    /// this driver has not established it is in, and would reach the
-    /// journal ahead of the locator and launch rows D7 orders in front of
-    /// it.
-    fn may_fold(&self) -> bool {
-        !self.confirming() || self.released
-    }
-
-    /// The ONE absorbing refusal: settled, never released. The hold keeps
-    /// no outcome, so the attempt ends `Unconfirmed` — no locator, no
-    /// launch row, no `root_session`, and no cold replacement authorized.
-    /// Every contradiction and every required reading that could not be
-    /// taken arrives here, and nothing leaves.
-    fn refuse(&mut self) {
-        self.settled = true;
-    }
-
-    /// Where the confirmation stands, for the observation that reports it.
-    fn disposition(&self) -> DshDisposition {
-        match (self.confirming(), self.settled, self.released) {
-            (false, ..) => DshDisposition::Cold,
-            (true, false, _) => DshDisposition::Pending,
-            (true, true, true) => DshDisposition::Confirmed,
-            (true, true, false) if self.mismatched => DshDisposition::Mismatched,
-            (true, true, false) => DshDisposition::Refused,
-        }
-    }
-
-    /// Publish the retained locator row, and hand the launch hold the
-    /// exact address it recorded. DSH is the one built-in provider whose
-    /// session identifier is not its own locator: a root is rejoinable
-    /// only through the retained directory it was opened in, so the
-    /// launch row that confirms the root carries that address on the same
-    /// row (design D6).
-    fn record_locator(
-        &mut self,
-        hold: &mut LaunchHold,
-        session_meta: &mut Map<String, Value>,
-        emit: &mut impl FnMut(&Emitted),
-    ) {
-        let locator = self.locator.clone();
-        let address = self
-            .transcript
-            .record(Locator::Retained(&locator), session_meta, emit);
-        hold.address(address);
-    }
-
-    /// The child named a session. A DIFFERENT one settles at once —
-    /// there is nothing left to wait for and nothing to publish, and the
-    /// hold latches the mismatch — while the offered one still has to
-    /// survive the retained-store reads below. A settled watch hears
-    /// nothing: an init event cannot reset a refusal or a mismatch.
-    fn named(
-        &mut self,
-        id: &Ident,
-        display: &str,
-        hold: &mut LaunchHold,
-        emit: &mut impl FnMut(&Emitted),
-    ) {
-        if self.settled {
-            return;
-        }
-        if self
-            .offered
-            .as_deref()
-            .is_some_and(|offered| id.is_offered(offered))
-        {
-            self.named_offer_display = Some(display.to_owned());
-        } else {
-            self.mismatched = hold.confirm(id, display, emit) == Confirmation::Mismatch;
-            self.settled = true;
-        }
-    }
-
-    /// One stream line the driver could not decode, or could not read at
-    /// all.
-    ///
-    /// Before the init event such a line is output this driver could not
-    /// read ahead of the confirmation. It may have been anything, and an
-    /// unread line is never a satisfied one: it refuses, whether or not
-    /// the store has visibly moved, because a store that has not moved YET
-    /// says nothing about what the child does behind the line. A line the
-    /// reader could not return at all refuses on either side of the init
-    /// event — the stream ends there, and the settle behind the child's
-    /// exit must not rescue what was never read. After the init event a
-    /// malformed line is noise that supplies no fact, and the settle
-    /// behind it still reads the store.
-    ///
-    /// A cold launch has no offer to contradict and keeps its noise
-    /// handling exactly as it was.
-    fn unread(&mut self, line: DshStreamLine) {
-        if self.settled || !self.confirming() {
-            return;
-        }
-        if line == DshStreamLine::Unreadable || self.named_offer_display.is_none() {
-            self.refuse();
-        }
-    }
-
-    /// Take one required-store observation, and release the hold if — and
-    /// only if — all four facts agree. Called before every transcript
-    /// drain, so the locator and launch rows reach the journal ahead of
-    /// the first work row (design D7's order). The observer is told what
-    /// the reading consumed once it is complete, on every outcome.
-    fn settle(
-        &mut self,
-        line: DshStreamLine,
-        hold: &mut LaunchHold,
-        session_meta: &mut Map<String, Value>,
-        emit: &mut impl FnMut(&Emitted),
-        observer: &mut impl FnMut(&DshObservation),
-    ) {
-        let mut observation = DshObservation {
-            line,
-            #[cfg(test)]
-            census: None,
-            last_seq: None,
-            disposition: self.disposition(),
-        };
-        let reading = match (&self.offered, &self.baseline) {
-            (Some(offered), Some(baseline)) if !self.settled => Some((
-                offered.clone(),
-                dsh_read_offered_store(
-                    &self.root,
-                    offered,
-                    baseline,
-                    self.named_offer_display.is_some(),
-                    &mut observation,
-                ),
-            )),
-            _ => None,
-        };
-        if let Some((offered, reading)) = reading {
-            match reading {
-                DshDisposition::Pending => {}
-                DshDisposition::Confirmed => {
-                    self.settled = true;
-                    self.released = true;
-                    // D7's order: the held location fact, then the launch
-                    // row, then the first work checkpoint the drain behind
-                    // this call emits. The launch row carries that same
-                    // address, so the root and the two coordinates a
-                    // rejoin needs are one checkpoint (design D6).
-                    self.record_locator(hold, session_meta, emit);
-                    let display = self
-                        .named_offer_display
-                        .as_deref()
-                        .expect("a confirmed dsh store has a matching init");
-                    hold.confirm(&Ident::from_offered(&offered), display, emit);
-                }
-                _ => self.refuse(),
-            }
-            observation.disposition = self.disposition();
-        }
-        observer(&observation);
-    }
-}
-
-/// The one required-store rule, on either side of the init event.
-///
-/// Each step is a reading that has to be TAKEN and has to AGREE. One that
-/// cannot be taken — a store this driver cannot census, a boundary the
-/// reader refuses whole rather than reporting a lower maximum — refuses
-/// exactly as a contradiction does. Dropping it would let the child finish
-/// the row, put the store back and present a snapshot that agrees, when the
-/// snapshot that could have refused is the one already taken.
-///
-/// 1. The complete admitted census.
-/// 2. Exactly one current header naming the offer, at the address the
-///    baseline retained for it. Cardinality comes first, so an ambiguous
-///    offer is refused as ambiguous and never resolved to its first match.
-/// 3. Every current `(id, file)` occurrence consumes one baseline
-///    occurrence of its own. A new address, a new identity at an old
-///    address or one occurrence too many refuses; an unrelated old sibling
-///    that is gone does not, because the rule is containment and not
-///    whole-store equality.
-/// 4. The offered sequence, read once. Before the init event, activity
-///    past the boundary is work no confirmed rejoin produced — the pinned
-///    plugin emits its init event immediately after `await agents.resume`,
-///    ahead of the session's first current turn — and the init event
-///    behind it cannot adopt it. After the init event it is fact 4.
-fn dsh_read_offered_store(
-    root: &std::path::Path,
-    offered: &str,
-    baseline: &DshBaseline,
-    named_the_offer: bool,
-    observation: &mut DshObservation,
-) -> DshDisposition {
-    let Ok(sessions) = dsh_depth_zero_sessions(root) else {
-        return DshDisposition::Refused;
-    };
-    #[cfg(test)]
-    {
-        observation.census = Some(tests::dsh_census_display(&sessions));
-    }
-    let Some(file) = dsh_only_header(&sessions, offered) else {
-        return DshDisposition::Refused;
-    };
-    if *file != baseline.offered_file {
-        return DshDisposition::Refused;
-    }
-    if !dsh_census_within(&sessions, &baseline.entries) {
-        return DshDisposition::Refused;
-    }
-    observation.last_seq = dsh_session_last_seq(file);
-    let Some(last) = observation.last_seq else {
-        return DshDisposition::Refused;
-    };
-    match (last > baseline.first_seq, named_the_offer) {
-        (false, _) => DshDisposition::Pending,
-        (true, true) => DshDisposition::Confirmed,
-        (true, false) => DshDisposition::Refused,
-    }
-}
-
-/// The address of the ONE header in a census that names `id`, or `None`
-/// when there is none or more than one. An ambiguous id is never resolved
-/// to whichever occurrence the enumeration happened to reach first.
-fn dsh_only_header<'a>(census: &'a DshCensus, id: &str) -> Option<&'a std::path::PathBuf> {
-    let mut named = census
-        .iter()
-        .filter(|(header, _)| header.ident.is_offered(id));
-    match (named.next(), named.next()) {
-        (Some((_, file)), None) => Some(file),
-        _ => None,
-    }
-}
-
-/// Whether every `(header id, canonical file)` occurrence in `current`
-/// consumes an occurrence of its own in `baseline`: sub-multiset
-/// containment. A set of ids cannot see a repeated id at a new address,
-/// and a set of pairs cannot see one pair admitted twice, so each baseline
-/// occurrence is spent at most once.
-fn dsh_census_within(current: &DshCensus, baseline: &DshCensus) -> bool {
-    let mut unspent: Vec<_> = baseline.iter().collect();
-    current.iter().all(|(current, file)| {
-        let held = unspent
-            .iter()
-            .position(|(stored, path)| (&stored.ident, path) == (&current.ident, file));
-        held.map(|at| unspent.swap_remove(at)).is_some()
-    })
 }
 
 /// One dsh route's conclusion: the invocation the journal reads, and dsh's
@@ -4282,7 +3878,7 @@ fn run_seat_with(
             return;
         }
         let starts = begins_work(data.step);
-        let row = seat_row(kind, &bindings, &data.row);
+        let row = seat_checkpoint(kind, &bindings, data);
         if began_work || starts {
             began_work = true;
             probe::accept_and_flush(

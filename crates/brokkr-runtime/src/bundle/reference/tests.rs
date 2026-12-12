@@ -138,6 +138,7 @@ fn inline_borrow_refuses_in_model_policy_and_capability_record_passes() {
             candidates: Vec::new(),
             class: crate::bundle::SeatClass::Work,
         }),
+        gate_read: None,
     };
     let mut seats = BTreeMap::new();
     seats.insert("work".into(), seat);
