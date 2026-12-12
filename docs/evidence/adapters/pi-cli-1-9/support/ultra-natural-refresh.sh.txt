@@ -1,0 +1,31 @@
+#!/bin/bash
+# Waits until the snapshot copy's token is inside pi's 5-minute refresh window, then runs one
+# level 1 seat turn on it under strace (file syscalls on auth.json only). No credential value is printed.
+set -u
+LAB=/var/tmp/probe-pi
+S=$LAB/engine/ultra-agent-snapshot
+target=$(date -d '20:04:00' +%s)
+while [ "$(date +%s)" -lt "$target" ]; do sleep 20; done
+cd $LAB
+python3 -I ctl/ultra/cred.py shape $S/auth.json > tmp/natural-before.txt
+STRACE_FILE=$LAB/tmp/natural-refresh.strace
+# Same runner, with strace inserted around env -i.
+H=$LAB/homes/ultra-natural-refresh; W=$LAB/work/ultra-natural-refresh; mkdir -p $H $W
+NODEBIN=~/.volta/tools/image/node/22.23.2/bin
+R=$LAB/rec/ultra-natural-refresh
+args=(-p --mode json --no-session --agent-dir $S --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --offline --model google-ai-ultra/gemini-4-neon --thinking low --tools read,bash,edit,write -e $S/allow-gate.js --allow-bash '')
+{
+  echo "# turn: ultra-natural-refresh  home: $H  cwd: $W  stdin: $LAB/ctl/prompt-ready.txt  timeout: 180  date: $(date -u +%FT%TZ)"
+  echo "# agent dir: the snapshot entry-only copy, its access token inside pi's 5-minute refresh window (not edited: it aged naturally)"
+  echo "# env names: HOME PATH TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME PI_CODING_AGENT_DIR; wrapped in strace -f -e trace=openat,rename,renameat2,mkdir,rmdir"
+  printf '%q ' pi "${args[@]}"; echo
+} > $R.cmd
+cd $W
+timeout -k 5 180 strace -f -qq -e trace=openat,rename,renameat2,mkdir,rmdir -o $STRACE_FILE env -i HOME=$H PATH=$LAB/inst/node_modules/.bin:$NODEBIN:/usr/bin:/bin TMPDIR=$LAB/tmp \
+  XDG_CONFIG_HOME=$H/.config XDG_CACHE_HOME=$H/.cache XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state PI_CODING_AGENT_DIR=$S \
+  pi "${args[@]}" < $LAB/ctl/prompt-ready.txt > $R.stdout 2> $R.stderr
+echo $? > $R.exit
+cd $LAB
+python3 -I ctl/ultra/cred.py shape $S/auth.json > tmp/natural-after.txt
+grep -E 'auth\.json' $STRACE_FILE | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | sort | uniq -c > tmp/natural-refresh.authjson.txt
+echo done
