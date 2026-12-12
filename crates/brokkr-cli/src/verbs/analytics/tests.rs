@@ -1940,3 +1940,73 @@ fn a_rows_read_hearth_takes_its_unreadable_counts_from_the_store() {
         "the NULL realm names the label, which this cut keeps out"
     );
 }
+
+#[test]
+fn behind_gate_read_run_is_counted_once_not_doubled_between_rows_and_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("forge.db");
+    let mut store = Store::open(&journal).unwrap();
+    store
+        .create_run(
+            "r-behind",
+            "feat",
+            "b",
+            &serde_json::json!({"bundle_name": "b"}),
+        )
+        .unwrap();
+    store
+        .append_next(
+            "r-behind",
+            brokkr_core::envelope::EventType::RunStarted,
+            serde_json::json!({"feature": "feat", "manifest": {"bundle_name": "b"}}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            "r-behind",
+            brokkr_core::envelope::EventType::PhaseEntered,
+            serde_json::json!({"phase": "review"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let req = store
+        .append_next(
+            "r-behind",
+            brokkr_core::envelope::EventType::EffectRequested,
+            serde_json::json!({
+                "effect_id": "e1",
+                "phase": "review",
+                "seat": "review",
+                "gate_read": {"mode": "full", "trigger": "first_visit"}
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+    drop(store);
+    // Mark r-behind as behind its head so hold_whole reads it whole and RowOnly skips it.
+    let conn = rusqlite::Connection::open(&journal).unwrap();
+    conn.execute(
+        "UPDATE run_summary SET folded_seq = folded_seq - 1 WHERE run_id = 'r-behind'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let now_ms = brokkr_core::stamp::parse_millis(&req.recorded_at).unwrap() + 60_000;
+    let now = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let hearths = [hearth(Vec::new(), &journal)];
+    let (rows, _reads) = derive_counting(&hearths, Range::Day, None, &now);
+    let gr = rows
+        .gate_reads
+        .as_ref()
+        .unwrap_or_else(|| panic!("no gate_reads: rows={rows:?}"));
+    assert_eq!(gr.full.count, 1, "must not double-count behind run");
+    assert_eq!(gr.delta.count, 0);
+}

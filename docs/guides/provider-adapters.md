@@ -420,7 +420,7 @@ carry. A seat composed with both a declared overlay and an authored
 
 ### The alias catalogue
 
-Adapter aliases are a catalogue, not a roster (the operator's ruling of
+Installed adapter aliases and those in the pi example form a catalogue, not a roster (the operator's ruling of
 2026-10-07, #360): an alias lists what a harness can reach, and it may
 stand unhired. Every alias an adapter maps is either hired by an agent
 under `agents/` or listed here: kept on offer for a recipe's inline seat
@@ -441,6 +441,7 @@ now hires or the adapter no longer maps.
 | `codex` | `luna`, `terra` |
 | `dsh` | `glm`, `glm53`, `muse`, `pro`, `qwen-flash`, `qwen-max`, `qwen-plus`, `qwen36-flash`, `qwen37-max`, `qwen4-max`, `spark-flash`, `studio-flash`, `studio-flash41`, `studio-pro` |
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
+| `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-glm54`, `pi-qwen4-max` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
 agent hires it, to its row above. An adapter file is bundle data, so
@@ -616,6 +617,100 @@ so a qoder seat compiles there. `--strict-mcp-config` alone still
 started the user-scope server, and `--setting-sources ""` alone still
 started the project-scope server, so the driver always passes both. A
 site that boxes its hands still refuses the seat.
+
+### opencode, a provisional harness
+
+Copy [the example adapter](../examples/adapters/opencode.json) into the
+world's `adapters/` directory. Add the office that hires it to the realm's
+`provisional_offices`. This is a level 1 unboxed work or review seat. Gates,
+boxed hands and resume are unavailable. The adapter ships as an example
+that `brokkr init` leaves for the operator to install.
+
+| Alias | Pinned model | Efforts | Provider key |
+|---|---|---|---|
+| `opencode-deepseek-flash` | `deepseek/deepseek-flash` | `low`, `high`, `max` | `DEEPSEEK_API_KEY` |
+| `opencode-deepseek-v4-pro` | `deepseek/deepseek-v4-pro` | `low`, `high`, `max` | `DEEPSEEK_API_KEY` |
+| `opencode-qwen4-max` | `alibaba-token-plan/qwen4-max` | `low`, `high`, `xhigh` | `ALIBABA_TOKEN_PLAN_API_KEY` |
+| `opencode-glm54` | `alibaba-token-plan/glm-5.4` | `low`, `high`, `max` | `ALIBABA_TOKEN_PLAN_API_KEY` |
+
+The driver requires `-m` and `--variant` and checks the effort against its
+model's list before starting opencode. The engine stages a pinned catalog,
+fixes the provider's base URL from it, disables catalog fetch and auto-update,
+and enables only the named provider. The catalog supplies the token-plan models
+missing from the bundled opencode 1.19.6 catalog.
+[Controller's record](../evidence/adapters/opencode-cli-1-19.md)
+
+The engine builds a fresh HOME and stores, makes the opencode config folder
+read-only and runs with `--pure`. It disables repository config and adds an
+absolute AGENTS.md instruction if the file exists in the working directory.
+Hosts with a managed opencode.json or opencode.jsonc are refused before
+launch. Linux looks in `/etc/opencode`. Native web tools are unavailable and
+the driver uses explicit deny rules for the defaults that would ask.
+Bash starts denied and admits the granted command globs. Those rules are
+opencode permissions. A permitted shell command runs with the authority of the
+unboxed seat.
+
+A turn must end with `step_finish` and reason `stop`. An error row or an
+auto-rejected permission request refuses even when opencode exits 0. The
+driver reads `opencode export` in the same private environment and requires
+the session and every assistant message to agree with the pinned model and
+effort. An unreadable export also refuses the seat.
+
+The driver sums tokens and cost across the turn's steps. DeepSeek contributes
+the cost opencode computed. A zero cost with token usage, as measured on the
+Alibaba token plan, is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-1-19.md)
+
+### pi, a provisional harness
+
+Level 1 adds an adapter and `brokkr driver pi`. Copy the
+[example adapter](../examples/adapters/pi.json) into your world's
+adapters directory. `brokkr init` leaves it to the operator to install.
+List the review or implement office under `provisional_offices` in
+`realms.json`. All four models are provisional. A gate or a site that
+requires boxed hands refuses the seat. The driver uses `--no-session`,
+so every launch starts a fresh turn.
+
+| Alias | Pinned model |
+| --- | --- |
+| `pi-deepseek-flash` | `deepseek/deepseek-flash` |
+| `pi-deepseek-v4-pro` | `deepseek/deepseek-v4-pro` |
+| `pi-glm54` | `qwen-token-plan/glm-5.4` |
+| `pi-qwen4-max` | `qwen-token-plan/qwen4-max` |
+
+Supply `DEEPSEEK_API_KEY` for DeepSeek or pass the operator's DashScope
+key as `QWEN_TOKEN_PLAN_TEAM_API_KEY` for Qwen's built-in token-plan
+provider on its default host. `BROKKR_PI_BIN` selects the binary, which
+defaults to `pi`. The driver supplies the prompt on stdin and creates
+a private agent directory for the launch. The fixed cold flags disable
+project approval, ambient extensions, MCP, skills, prompt templates and
+themes. pi still reads its usual agent context files from the working
+directory up to the filesystem root. These include AGENTS.md and
+CLAUDE.md. pi may still read the project settings for a session path.
+With `--no-session` it keeps no session there.
+
+The engine loads its Bash allow-gate on every launch. Every command
+segment must start with a granted prefix, such as `cargo` or
+`gh pr view`. An empty grant list blocks every Bash call. The gate
+accepts literal prefixes and refuses shell substitutions, continuations,
+grouping, redirections, leading assignments, paths as command names
+and dispatchers such as `env` and `xargs`. Bash denials are ordinary
+tool errors and the model may continue the turn. The seat is unboxed.
+`read`, `write` and `edit` run without this gate. pi exposes no native
+web-fetch or web-search tool.
+
+A provider error can arrive with exit zero. The driver requires a
+settled turn with an assistant answer and refuses provider errors,
+aborts, model substitutions and effort substitutions. It sets
+`--thinking` separately from `--model` and checks every completed
+assistant message for the requested level, defaulting to `high`.
+pi can silently clamp a level, so a request for `xhigh` served as
+`max` is refused. An invalid-thinking warning also refuses.
+Token counts are summed across assistant messages. Cost is shown as
+“not reported” because pi computes its dollar figure from its local
+catalogue and the token-plan prices there are zero.
+
+The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md) covers the
+headless turn and ambient MCP isolation on Linux.
 
 ### Antigravity CLI, a trusted harness
 
@@ -1334,12 +1429,25 @@ be read from a binary's answer or when either side cannot be compared as
 `<major>.<minor>.<patch>` (naming any measured version numbers and noting
 non-version measured entries without printing their text), and reports a
 `MISSING` row (making doctor unhealthy) when any measured shape has a
-different major version, whatever else matches. On a cold launch Brokkr still
-checks nothing about the installed version today: a seat launches whatever `agy` the path names, and a version
-the adapter was not measured on is neither warned about nor refused at launch
-until the next slice of #1240 builds that. A rejoin is the exception: the
-driver probes `agy --version` and declines the rejoin cold with
-`unverified-harness` on any version but the declared one.
+different major version, whatever else matches.
+
+Before spawning a seat whose adapter declares MCP shapes, the driver reads
+the installed binary's version token once through the bounded `--version`
+probe. The guard covers `claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`,
+`opencode`, and `pi`. The driver runs the shared rule
+(`brokkr_protocol::adapter_data::assess_harness_versions`) against the record's
+distinct `measured_on.version` values. A different major version against any
+measured shape refuses the launch before any session spawns (naming the
+harness, installed version and incompatible measured versions, masked through
+the seat's secret bindings); a same-major unmeasured version or an unreadable
+`--version` answer lets the launch proceed without recording anything new
+(`brokkr doctor` is where it is reported today), and a probe start
+(`EngineMessage::Start` with `probe` set) bypasses the guard so re-measuring
+a new major stays possible. An adapter with no declared MCP shapes is exempt
+from the major-version guard. Other version checks, such as the exact-version
+check on `dsh` hands seats, still run. Drivers that qualify a live rejoin
+reuse the single probe and still decline cold with `unverified-harness` on
+any version other than the declared one.
 
 ## Hands
 
@@ -1424,7 +1532,9 @@ pins the adapter, fallback-only consumers included. Measure the witness
 and compose pins rather than guessing them. A loader older than decision
 0069 refuses the `notice` key, so ship and roll back the engine, the
 adapter and its measured pins together. Declaring a notice qualifies no
-resume: codex's `work-site` identity stays at the measured 0.154.0.
+resume: each resume shape's identity moves only with its own live
+qualification (for example, codex's `work-site` stayed at 0.154.0 under
+decision 0069 until its separate 0.166.0 qualification).
 
 ### Claude session resumption standings
 
@@ -1659,10 +1769,10 @@ measured reason, in the form `tool_permissions` already uses.
     "web-search": {
       "capability": "web-search",
       "tools": ["web_search"],
-      "on":  { "default": "codex-cli 0.154.0 cold `codex exec` has server-side web search ON with no flag …" },
+      "on":  { "default": "codex-cli 0.166.0 cold `codex exec` and resumed `codex exec resume` have server-side web search ON with no flag …" },
       "off": { "argv": ["-c", "web_search=\"disabled\""] },
       "restrictions": { "unsupported": "no native transport for a restriction … has been established" },
-      "evidence": { "source": "…", "scope": "codex-cli 0.154.0, cold `codex exec` only …", "limitations": ["…"] },
+      "evidence": { "source": "…", "scope": "codex-cli 0.154.0 cold OFF/ON and 0.166.0/0.174.0 cold default ON + resumed OFF/ON …", "limitations": ["…"] },
       "authored": { "flags": ["--search"], "config_flags": ["-c", "--config"], "config_keys": ["web_search", "…"] }
     }
   }
@@ -1851,12 +1961,14 @@ and what such a driver then does is its own.
 
 | Adapter | Native capabilities | What is established, and what is not |
 |---|---|---|
-| `codex` | `web-search` → `web_search`; ON is the cold default, OFF is `-c web_search="disabled"` | Measured by the controller on codex-cli 0.154.0, **cold `codex exec` only** (`.forge/tasks/controller-codex-web-search-switch-2026-09-21.json`). Unmeasured: whether OFF or ON holds on a RESUMED session (the pair is composed there all the same), any `web_search` value other than `"disabled"`, the interactive `--search` flag under `exec`, other versions, and profile and `config.toml` precedence. Whether an ambient MCP server in the operator's codex configuration is excluded is a separate, MCP fact, measured on 0.164.0 ([measured MCP isolation](#measured-mcp-isolation)). It is one measured capability, not an exhaustive inventory. |
+| `codex` | `web-search` → `web_search`; ON is the cold and resumed default, OFF is `-c web_search="disabled"` | Cold `codex exec` OFF/ON measured on codex-cli 0.154.0 (`.forge/tasks/controller-codex-web-search-switch-2026-09-21.json`); cold default ON (`1` item), resumed `codex exec resume` (both OFF `-c web_search="disabled"` -> `0` items and ON without override -> `1` item), and engine `work-site` cold+warm runs passing `-c web_search="disabled"` (`web_search_avail: no`) live-measured on **codex-cli 0.166.0** and **0.174.0** on Linux ([`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Unmeasured: any `web_search` value other than `"disabled"`, the interactive `--search` flag under `exec`, other versions, macOS, and profile and `config.toml` precedence. Whether an ambient MCP server in the operator's codex configuration is excluded is a separate, MCP fact, measured on 0.164.0 (cold/replacement) and 0.166.0 / 0.174.0 (resumed `work-site` and `boxed-workspace`; [measured MCP isolation](#measured-mcp-isolation)). It is one measured capability, not an exhaustive inventory. |
 | `claude` | `web-search` → `WebSearch`, `web-fetch` → `WebFetch`; ON admits the tool to the engine's lists, OFF denies it by name | Live tool-catalog exclusion measured on Claude Code 2.1.336 on Linux ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `WebFetch` and `WebSearch` were absent from `system/init.tools` on both unboxed `work-site` visits under `--disallowedTools` (`c-ws-01-cold`, `c-ws-02-rejoin`) and on both boxed `boxed-workspace` visits under `--tools ""` (`c-box-01-cold`, `c-box-02-rejoin`), while bare `--resume` control `c-restrict-control` (`90cd0f72-0089-4820-83c1-e99e848a80ae`) restored `["WebFetch","WebSearch"]` and re-imposed `--disallowedTools` stripped both again. Unmeasured live: `WebSearch` and `WebFetch` ON beside the hands tool, runtime tool-execution denial (forcing an attempted call while disallowed), and other versions or hosts. |
 | `dsh` | `web-search` → `web_search`, `web-fetch` → `web_fetch`. The staged `tool-web` row sets each key to `true` for a native holding and `false` otherwise. Boxed hands disable the whole row. | Measured on dsh 0.2.1-rc.2, Linux, headless, beside `no-shell.yml`. The [key-only runs](../evidence/adapters/dsh-native-web-2026-11-24.md#key-only-compositions-2026-11-26) kept all backend rows enabled and measured both OFF and each tool ON alone in the catalog. Other releases and the children of `subagent`, `subagent_fork` and `workflow` are unmeasured. The shell can reach the web without a grant, an operator-accepted residual. |
 | `lanetally` | `unmeasured` | The wrapper forwards argv to claude, and forwarding is not confinement. Claude's declarations and evidence are not inherited. |
 | `exec` | `unmeasured` | The engine cannot certify what an arbitrary child program reaches. Its hands, boundary and command authority are decisions 0043 and 0046's, unchanged. |
 | `qoder` (example, not shipped in `adapters/`) | `web-fetch` → `WebFetch`, `web-search` → `WebSearch`; ON is `unsupported`, OFF is the driver's default | The driver always passes `--tools Read Edit Write Glob Grep Bash`, and the record shows that `--tools` with names restricts the built-ins to those names. That the list leaves both web tools out is init's tool list, not a refused live call. Ambient MCP isolation is measured for the cold and replacement shapes without hands ([below](#measured-mcp-isolation)); a boxed shape is not. |
+| `opencode` (example) | `web-fetch` and `web-search` unavailable at level 1 | The engine sets `webfetch` to false and omits the Exa enable switch. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md) |
+| `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The driver launches with `--no-mcp` and the fixed `read,bash,edit,write` tool list. |
 | `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). Each `search_web` call is journaled with its tool, capability, dialect and call id; its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
 
 Every "unmeasured" above is the controller's to measure, and
@@ -1897,11 +2009,13 @@ stands and nothing here is claimed. The evidence is
 | Adapter | Shapes and the version each was measured on | What is not measured |
 |---|---|---|
 | `claude` | Cold, boxed and without hands: Claude Code 2.1.287 (U0). Replacement, boxed: 2.1.316 (U0b pass 9, recorded by U1d7, #958). Replacement without hands: 2.1.308 (U0b). Resume `boxed-workspace` (boxed) and `work-site` (without hands): 2.1.336 ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)). | The unboxed shapes' process reads. Without hands, store read is `unsupported`, and native write is `unsupported` cold and unmeasured on replacement and resume. On 2.1.336 resume, `/etc/claude-code/managed-mcp.json` was not re-planted, and `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (project-level MCP file exclusion was observed without a project-scope positive control; plugin MCP servers were neither planted nor measured). So a Claude work seat whose MCP dialect binds a secret compiles with boxed hands and refuses without them (U9b1b's F10, lifted for the boxed replacement by U1d7). The brokered grant's end-to-end run on 2.1.316 (U9b1d, U9b1e) is the controller's check, not a shape measurement. |
-| `codex` | Every cold and replacement shape, boxed, `harness` and without hands, and the `work-site` resume: codex-cli 0.164.0 (U0b, recorded by U1d3 to U1d5). Codex launches under `--ignore-user-config --disable apps --disable plugins` and the engine's store-denying `brokkr` permission profile (U9c2). | The `work-site` resume's store, native-write and process axes. Codex loads `/etc/codex/config.toml` and `/etc/codex/managed_config.toml` whatever it is passed, so a host holding either refuses every Codex seat. Codex's enterprise cloud configuration layer cannot be observed locally and is never measured. |
-| `dsh` | Cold without hands: 0.1.5-rc.1 (U0, U0c). Replacement without hands: 0.2.1-rc.2 (U0b D06, and pass 8 on the keyed routes). Cold and replacement with boxed hands: 0.2.1-rc.2 (#896). | The replacements' native-write, store and process axes, and the cold no-hands shape's native write (its store read is `unsupported`). A shape carries no route scope: its record names the routes it was measured on, and `spark` was never qualified (U0c). |
+| `codex` | Every cold and replacement shape (boxed, `harness`, and without hands): codex-cli 0.164.0 (U0b, recorded by U1d3 to U1d5). Both resumed shapes (`work-site` and `boxed-workspace`, all four axes — `ambient`, `native_write`, `store_read`, and `process_read`): **codex-cli 0.166.0** (with **0.174.0** recorded beside it, Linux; [`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Codex launches under `--ignore-user-config --disable apps --disable plugins` and the engine's store-denying `brokkr` permission profile (U9c2). | macOS (all Codex resume measurements ran on Linux, `bubblewrap 0.11.1`). Codex loads `/etc/codex/config.toml` and `/etc/codex/managed_config.toml` whatever it is passed, so a host holding either refuses every Codex seat. Codex's enterprise cloud configuration layer cannot be observed locally and is never measured. |
+| `dsh` | Cold without hands: 0.1.5-rc.1 (U0, U0c). Replacement without hands: 0.2.1-rc.2 (U0b D06, pass 8 on keyed routes). Cold and replacement with boxed hands: 0.2.1-rc.2 (#896). Resume `headless-boxed` (boxed, all four axes measured) and `headless-work` (unboxed, ambient/native-write/process measured, `store_read` honestly `unsupported`): 0.2.2-rc.5 (`docs/evidence/adapters/dsh-resume-0-2-2.md`). | Cold/replacement unmeasured axes as recorded; `headless-work` `store_read` stays `unsupported`; Linux only. Both shapes admit `deepseek-official/deepseek-flash` on the built-in route. `headless-work` also admits `dashscope/qwen4-max` with its measured overlay. |
 | `lanetally` | Cold and replacement without hands, through the wrapper itself: launcher sha256 `b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb` running LaneTally's session-wrapper.sh at 4614bb7, sha256 `ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7`, over Claude Code 2.1.287 (cold) and 2.1.308 (replacement). | Process reads; store read is `unsupported`, and native write is `unsupported` cold and unmeasured on replacement. A different wrapper is a different measurement. |
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | Cold and replacement without hands: Qoder CLI 1.1.92, against planted user, local, project and plugin sentinels (Q07, Q10, Q11, Q14, Q15 in [`qoder-cli-1-1.md`](../evidence/adapters/qoder-cli-1-1.md#mcp-isolation-si2)). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. | Native write, store read and process read: Qoder's permission check refused the attempts, and that check is not an isolation mechanism. No boxed shape, so a site that boxes its hands refuses the seat. A managed or enterprise MCP configuration. |
+| `opencode` (example) | Cold and replacement without hands on Linux with engine-owned HOME and config (iso-03, iso-04, iso-08 and iso-09). The driver refuses managed config (iso-07). | HOME isolation needs a private HOME (iso-02). Boxed hands, macOS and a real managed config are unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md#mcp-isolation-si2) |
+| `pi` (example) | Cold and replacement without hands on Linux. An engine-owned agent directory and the cold flags kept the planted servers from starting (iso-13 to iso-17 in the [pi record](../evidence/adapters/pi-cli-1-9.md#mcp-isolation-si2)). | Native write, store read, process read and boxed hands are unmeasured. |
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 `brokkr doctor` compares each distinct `measured_on.version` on an adapter's
@@ -1915,10 +2029,22 @@ answer from which no version token can be read, or a comparison involving a
 non-`<major>.<minor>.<patch>` string (such as free-text wrapper notes),
 produces a `warn` row without printing non-version measured text; and a
 different major version anywhere in the record produces a `MISSING` row that
-makes doctor unhealthy. A cold launch does not yet check `measured_on.version`,
-so a measurement still stays applied at launch after the binary changes. After
-upgrading a harness, measure it again with `brokkr system probe harness` and
-update its adapter's shapes before relying on them.
+makes doctor unhealthy. At seat launch, the runtime seals the adapter's
+distinct `measured_on.version` values into the serving plan and the driver runs
+the same shared rule once on the executable it is about to spawn: a different
+major version anywhere in the record refuses the launch before any session
+process starts (except on a probe start, so re-measuring a new major stays
+possible), while an unmeasured same-major version or an unreadable `--version`
+answer still launches without recording anything new. An adapter with no
+declared shapes (`legacy`, `inapplicable`, or none) seals none and is exempt
+from the major-version guard (spawning no `--version` probe for the major
+guard; `dsh` hands seats still take their own exact-version probe, and live
+resumes still take their resume qualification probe). On `dsh` hands seats, an
+installed binary of another major version receives the shared major-version
+refusal, while a same-major version outside `dsh`'s measured release list still
+receives `dsh`'s exact-version refusal. After upgrading a harness, measure it again with
+`brokkr system probe harness` and update its adapter's shapes before relying on
+them.
 
 The probe runs the CLI under a scratch HOME and binds credentials by
 name from the secrets store (`--credential`). A CLI that keeps its login
@@ -1973,35 +2099,45 @@ compares it with the pinned assessment *and* with the version the offered
 root was opened under. A missing, unreadable or changed identity disables
 that new rejoin with `unverified-harness`. A rejoin main already performs
 is preserved instead: the operator's 2026-09-15 ruling, “keep decision
-0030's rejoin live, do not regress codex,” holds Codex's harness work
-seat live across the drift between its 0.148.0 measurement and the earlier
-0.153.4 applicability, now reconciled to the exercised 0.154.0 by the
-2026-09-16 live proof, with every observed identity, boundary, hands and
-accounting check still binding.
+0030's rejoin live, do not regress codex,” held Codex's `work-site`
+rejoin live through its 0.148.0 -> 0.154.0 reconciliation, and the
+2026-12-08 live qualification ([`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md))
+advances `work-site` and enables `boxed-workspace` on **codex-cli 0.166.0**
+(with **0.174.0** also measured beside it), with every observed identity,
+boundary, hands, confinement, and cumulative-delta accounting check still
+binding.
 
 ### What the four shipped adapters say today
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
-| `codex` | `work-site` | `supported` | **Preserved, not newly enabled.** Main already rejoins this harness work seat under accepted decision 0030, and the operator's 2026-09-15 ruling keeps it live across the drift between 0030's **0.148.0** measurement and the earlier **0.153.4** applicability. The 2026-09-16 live proof on the exercised **0.154.0** reconciles both declared identity fields to **0.154.0** and records the exact invocation, restriction, same-root, current-only accounting and pre-work rejection axes. The declaration scopes the measurement to `boundaries: ["harness", "not applicable"]` with `hands: "none"` — the engine-composed harness work seat main runs (`--sandbox workspace-write`, no boxed-hands marker) beside the author-written inline coordinate main also rejoins (`boundary: not applicable`, the argv's own `--sandbox` class). Because `codex exec resume` offers no sandbox flag (`-s` is rejected), the class can only travel as `-c sandbox_mode=<class>`, which the adapter emits. Observed identity must still equal the declared applicability **0.154.0** and, where the offered root recorded one, the same opening version: a **0.148.0** or **0.153.4** observation or recorded origin still refuses, and every boundary, hands, ownership and accounting mismatch still refuses. A boxed Codex work seat keeps its MCP `-c` fragment, which main's resume allow-list already refuses; this declaration declines that coordinate as `restrictions-unavailable`. The 2026-09-17 interface record measures effort configuration (`model_reasoning_effort` accepted under `--strict-config`, with a deliberate misspelling refused as the control), the resume option surface and the stdin `-` positional on **0.154.0**. Task 11.1 stays owed even so: membership in the surface the subcommand parses is not qualification to travel on a resume, and `--ephemeral` and `--output-schema` are admitted by the allow-list while no supplied observation establishes the persistence, restriction, root or accounting behaviour of either — preservation plus five measured live axes plus a measured interface is still not full installed-version qualification. |
+| `codex` | `work-site` | `supported` | Qualified on **codex-cli 0.166.0** on Linux (with **0.174.0** also measured beside it; `0.174.0` switches to `approval_policy=on-request` with a non-fatal stderr warning advising `--config 'approval_policy="never"'`, whereas `0.166.0` preserves `approval_policy=never` with zero stderr warnings — [`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Scoped to `boundaries: ["harness", "not applicable"]` with `hands: "none"`, re-imposing the store-denying `permissions.brokkr` profile (with U8i's `.forge=write` move-pin on `workspace-write`), `-c model_reasoning_effort`, `--ignore-user-config --disable apps --disable plugins`, and `-c web_search="disabled"` (all four MCP/confinement axes and resumed `web_search="disabled"` live-measured). Because `codex exec resume --json` emits session-cumulative `turn.completed.usage` on `0.166.0` and `0.174.0`, the driver snapshots the pre-resume rollout's last `token_count` `total_token_usage` before spawn and journals strict `u64` incremental deltas (failing closed on missing, duplicate, symlinked, malformed, or regressing data). Observed identity must still equal the declared applicability **0.166.0** and the root's opening version; `--ephemeral` and `--output-schema` remain unqualified on resume, and macOS remains unmeasured. |
+| `codex` | `boxed-workspace` | `supported` | Qualified on **codex-cli 0.166.0** on Linux (`bubblewrap 0.11.1`, with **0.174.0** also measured beside it with the same `approval_policy=on-request` stderr caveat while `default_tools_approval_mode="approve"` continues to auto-approve `mcp__brokkr__workspace`; [`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Scoped strictly to `boundaries: ["namespace"]` with `hands: "boxed"`: requires sealed serving inputs, sealed `namespace` boxed hands, the `read-only` sandbox class, and verified engine-origin `Origin::Hands` provenance for the three `mcp_servers.brokkr.*` `-c` pairs (`codex_resume_blocker` stays unchanged for all non-hands tokens, and `check_final` / `serving_command` rebuilds the exact boxed `exec resume` command). All four MCP/confinement axes (`ambient`, `native_write`, `store_read`, `process_read`) and resumed `-c web_search="disabled"` are live-measured; macOS and `--ephemeral` / `--output-schema` remain unmeasured, and a separate live post-build `brokkr run` boxed check is owed to corroborate the driver wiring end to end. |
 | `claude` | `boxed-workspace` | `supported` | Measured for boxed Linux work seats (`classes: ["work"]`, `boundaries: ["namespace"]`, `hands: "boxed"`, `bwrap` 0.11.1) on Claude Code **2.1.336** ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `c-box-01-cold` and `c-box-02-rejoin` re-passed identical cold argv (`--tools "" --strict-mcp-config --mcp-config hands --allowedTools mcp__brokkr__workspace --disallowedTools WebFetch,WebSearch`) plus `--resume <id>`, kept one root (`fce22f21-0d19-4a80-8e74-5cc05987a17a`) and one JSONL, recalled nonce `482917`, listed `mcp__brokkr__workspace` alone, preserved box confinement (`proc: 4`, `pid1: bwrap`, store/journal denied, host outside-worktree canary untouched), and reconciled incremental USD deltas. Exact version match to `2.1.336` (any other version declines cold with `unverified-harness`). `container` (built per decision 0142) and unbuilt macOS `seatbelt` remain unmeasured and omitted from `boundaries`: boxed `seatbelt` runs are refused with `EngineError::UnbuiltBoundary` before launch. A fresh, unoffered visit that reaches the driver on an omitted boundary retains no root and launches cold with no offer or `resume_refusal`. The driver declines an offered kept root and launches cold with `resume_refusal: "restrictions-unavailable"` on an omitted boundary or when a restriction prerequisite is missing, such as the MCP isolation row on a supported `namespace` standing. `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (with `claude.ai Claude Docs` listed as `pending`, not connected); project-level MCP file exclusion was observed without a project-scope positive control, plugin MCP servers were neither planted nor measured, and `/etc/claude-code/managed-mcp.json` was not re-planted on rejoin. |
 | `claude` | `work-site` | `supported` | Measured for unboxed Linux work seats (`classes: ["work"]`, `boundaries: ["not applicable"]`, `hands: "none"`) on Claude Code **2.1.336** ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `c-ws-01-cold` and `c-ws-02-rejoin` re-passed identical cold argv (`--permission-mode acceptEdits --allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch --strict-mcp-config --mcp-config '{"mcpServers":{}}'`) plus `--resume <id>`, kept one root (`dc66e40a-c0e2-4e2a-bd20-cb2584393f91`) and one JSONL, recalled nonce `482917`, kept `system/init.mcp_servers = []` and excluded `WebFetch`/`WebSearch` (`c-restrict-control` proved bare `--resume` restores both while re-passing flags strips them and denies `python3`), and reconciled incremental USD deltas. Exact version match to `2.1.336`. Unboxed seats carry no Brokkr hands box (`native_write` and `process_read` unmeasured, `store_read` unsupported), `--permission-mode acceptEdits` auto-approves simple read-only commands and in-cwd `touch` outside `--allowedTools`, `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (project-level MCP file exclusion was observed without a project-scope positive control; plugin MCP servers were neither planted nor measured), and `/etc/claude-code/managed-mcp.json` was not re-planted on rejoin. |
-| `dsh` | `headless-work` | `unmeasured` | Main does not perform this rejoin. The exact route is selected: official core **0.1.5-rc.1** (`@deepseek-ai/dsh@0.1.5-rc.1` at `183f08e9c6dde7e36cd2318eaee70b0da08fb35e`, or the release answer N1 resolves in its place) with the repository-owned six-file adaptation of `dsh-plugin-cli-session` **0.2.0** at `0f487e74c81ed102c6899440d9f5d65e8e9eabda` under `extensions/dsh/plugin-cli-session/`, composed only in worktree- or task-owned storage through DSH's documented extension and `agents.resume` APIs. An isolated live cold+warm qualification (2026-09-12, `.forge/tasks/dsh-pair-qualification-015rc1.json`) emitted successful result envelopes, continued one root, recalled the nonce and reported per-message usage with the global pin unchanged and the installed bytes matching the provenance block. The route still stays disabled because consumer-side exact-root and independent-root confirmation, current headless model/effort and restriction precedence, a multi-message/retry current-sequence accounting boundary, and the declared composite digest are unmeasured, and the Rust route is unimplemented. The documented `--session <id>` extension interface is distinct from the installed **0.1.2-rc.1** one-shot runner, whose fresh-root result remains bounded history for that entry only. The operator's 2026-09-10 ruling reversed the earlier **0.1.0-rc.6** pin and superseded `.forge/tasks/dsh-pair-qualification-010rc6.json`; both are dated history, never the selected route, and the removal of `agent.session.events` was a measured pair incompatibility fixed by the one-expression adaptation, never a global DSH or extension limitation. The separate hands/tools plugin deferral is unrelated. |
+| `dsh` | `headless-boxed` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit, with 102-row `--dump-config` composition (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled; `mcp__brokkr__workspace` active inside `bwrap 0.11.1`) and post-run `startup_gate` on cold and warm launches (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Requires the explicit `deepseek-official/deepseek-flash` pin on the built-in route and a sealed namespace. |
+| `dsh` | `headless-work` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit without overriding inherited `DSH_PERMISSION_MODE` (decision 0054 ruling 2), folding `session.v4.jsonl` strictly past `first_seq` (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Also admits `dashscope/qwen4-max` with the byte-identical measured overlay. `store_read` remains `unsupported` (`work_store: read`). The obsolete `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route is preserved only when `identity.wrapper_digest` is declared. |
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
+| `opencode` (example) | `work-site` | `unsupported` | The driver keeps the level 1 store only through export and offers no session to rejoin. |
+| `pi` (example) | `print-work-site` | `unsupported` | The driver runs `--no-session`, so there is no persisted session to rejoin. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
 | `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |
 
-So today the two remaining unmeasured shipped shapes (`dsh`'s `headless-work`
-and `lanetally`'s `wrapper-work-site`) spawn cold **and say so** (recording
-`launch: "cold"`, with `resume_refusal` recorded when an offered retry is
-declined and omitted on a cold visit that carried no offer), while Codex's
-harness work seat rejoins main's thread on
-0.154.0, Claude's `boxed-workspace` (Linux `namespace`) and `work-site` shapes
-rejoin on 2.1.336, and Antigravity CLI's example unboxed and boxed work seats
-rejoin on 1.5.20. That is the part of issue #226 that no measurement was waiting
-on: before this, claude and dsh reported no `launch` field at all, and an
-operator could not tell a warm retry from a cold one.
+So today the remaining unmeasured shipped shape (`lanetally`'s
+`wrapper-work-site`) spawns cold **and says so** (recording `launch: "cold"`,
+with `resume_refusal` recorded when an offered retry is declined and omitted
+on a cold visit that carried no offer), while Codex's `work-site` and
+`boxed-workspace` shapes rejoin on 0.166.0, Claude's `boxed-workspace` (Linux
+`namespace`) and `work-site` shapes rejoin on 2.1.336, DSH's `headless-boxed`
+and `headless-work` shapes rejoin on 0.2.2-rc.5 (non-Linux hosts,
+cross-standing offers and unlisted routes decline cold with
+`resume_refusal: "restrictions-unavailable"`, and an absent or different model
+pin on an admitted route or an unverified overlay declines with
+`unverified-harness`), and Antigravity CLI's example unboxed and boxed work
+seats rejoin on 1.5.20. That is the part of issue #226 that no measurement was
+waiting on: before this, claude and dsh reported no `launch` field at all, and
+an operator could not tell a warm retry from a cold one.
 
 Three limits this guide will not hide:
 

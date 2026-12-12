@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use brokkr_core::findings::Reporter;
 use brokkr_core::realms::Boundary;
+use brokkr_protocol::adapter_data::ResumeBoundary;
 
 use crate::agents::kinds::{Member, SeatKinds, Standing};
 
@@ -160,6 +161,7 @@ pub(super) struct ResumeTarget {
 pub(super) struct OriginatingRoot {
     pub(super) harness_version: Option<String>,
     pub(super) wrapper_digest: Option<String>,
+    pub(super) boundary: Option<ResumeBoundary>,
 }
 
 /// Read the offered root's own facts from the NEWEST checkpoint that
@@ -192,6 +194,10 @@ pub(super) fn originating_root(
             .pointer("/root_session/wrapper_digest")
             .and_then(Value::as_str)
             .map(str::to_string),
+        boundary: checkpoint
+            .get("boundary")
+            .and_then(Value::as_str)
+            .and_then(ResumeBoundary::from_recorded),
     })
 }
 
@@ -513,7 +519,7 @@ pub(super) fn eligible_offer(
     // A Qoder seat is offered neither: `SeatKinds::rejoins` closed the
     // declared root above, and this road stays closed to it whatever its
     // adapter declares (the controller's Y1).
-    if !key.is_single() || !context.kinds.rejoins_by_legacy() {
+    if !key.is_single() || !context.kinds.rejoins_by_legacy(context.standing) {
         return None;
     }
     legacy_offer(events, &seat_effects, &legacy).map(|provider_id| ResumeTarget {

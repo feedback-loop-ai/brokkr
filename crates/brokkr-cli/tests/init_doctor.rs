@@ -578,16 +578,24 @@ fn shipped_records(recipe: &str, provider: &str, served: &str) -> Vec<(String, V
 /// absent, for U0b measured Linux alone.
 #[test]
 fn the_shipped_boxed_codex_work_seats_read_their_replacement_measured() {
-    let chief = ("design:chief codex", BOXED_WORK);
-    let author = ("specify:author codex", BOXED_WORK);
-    let engine = ("implement:engine codex", BOXED_WORK);
+    const SHIPPED_BOXED_WORK: &[&str] = &[
+        "cold boxed measured",
+        "replacement boxed measured",
+        "boxed-workspace boxed measured",
+    ];
+    let chief = ("design:chief codex", SHIPPED_BOXED_WORK);
+    let author = ("specify:author codex", SHIPPED_BOXED_WORK);
+    let engine = ("implement:engine codex", SHIPPED_BOXED_WORK);
     for (recipe, rows) in [
         (
             "recipes/triage",
             &[chief, chief, engine, author, author][..],
         ),
         ("recipes/night-shift", &[chief, chief, author, author][..]),
-        ("recipes/release", &[("implement codex", BOXED_WORK)][..]),
+        (
+            "recipes/release",
+            &[("implement codex", SHIPPED_BOXED_WORK)][..],
+        ),
     ] {
         let codex = shipped_records(recipe, "codex", "replacement boxed ");
         assert_eq!(codex, expected_records(rows), "{recipe}");
@@ -658,7 +666,11 @@ fn dshs_replacement_cites_d06_and_pass_8_on_its_ambient_axis_alone() {
 /// 2026-10-28).
 #[test]
 fn the_shipped_dsh_work_seats_read_their_replacement_measured() {
-    let work: &[&str] = &["cold none measured", "replacement none measured"];
+    let work: &[&str] = &[
+        "cold none measured",
+        "replacement none measured",
+        "headless-work none measured",
+    ];
     let implement = [("implement dsh", work)];
     let gpt_flash = [
         "design:positions:simplicity",

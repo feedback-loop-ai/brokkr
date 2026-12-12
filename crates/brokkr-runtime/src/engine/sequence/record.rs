@@ -6,10 +6,12 @@
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::EngineMarker;
 use brokkr_core::realms::Boundary;
+use brokkr_core::replay::ReplayBasis;
 use brokkr_store::{SeatRecordError, StoreError};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::super::{stamp_boundary, Engine, EngineError};
+use super::super::carry::record::PanelRecord;
+use super::super::{stamp_boundary, Engine, EngineError, Indeterminate, Unproven};
 use super::{SequenceRun, StepAt};
 use crate::bundle::SeatClass;
 
@@ -69,4 +71,47 @@ impl Engine {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(super) fn stamp_step_payload(
+    payload: &mut Value,
+    basis: &ReplayBasis,
+    record: Option<&PanelRecord>,
+) {
+    super::super::effect_replay::attach_replay_basis(payload, basis);
+    if let Some(record) = record {
+        record.stamp(payload);
+    }
+}
+
+/// Build an `effect/indeterminate` payload naming the executed sequence site
+/// whose reach is not proven confined to its worktree (`effect-replay/v1`).
+pub(super) fn beyond_worktree_step_payload(
+    run: &SequenceRun,
+    at: &StepAt,
+    error: &str,
+    (site, gap): (&str, brokkr_core::replay::ReachGap),
+    unproven: Unproven,
+    record: Option<&PanelRecord>,
+) -> Value {
+    let reason = format!(
+        "sequence step '{}': {error}; site '{site}' reach is not proven to be its \
+         worktree ({gap}), so automatic retry is refused to avoid repeating \
+         external side effects",
+        at.step.name
+    );
+    let mut payload = json!(Indeterminate {
+        effect_id: run.effect_id,
+        attempt_id: run.attempt_id,
+        reason,
+        unproven,
+    });
+    super::super::effect_replay::attach_replay_basis(
+        &mut payload,
+        &ReplayBasis::PartialSideEffectBeyondWorktree { gap },
+    );
+    if let Some(record) = record {
+        record.stamp(&mut payload);
+    }
+    payload
 }

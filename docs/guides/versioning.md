@@ -219,6 +219,7 @@ ruling 3).
 | `effect-boundary/v1` | `contracts/effect-boundary.v1.schema.json` | journal | 0046 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::boundary_entries | current | | |
 | `effect-cleanup/v1` | `contracts/effect-cleanup.v1.schema.json` | journal | 0006 (2026-09-27 addendum), enacted, pending acceptance | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
 | `effect-replay/v1` | `contracts/effect-replay.v1.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/effect_replay.rs | load brokkr_core::replay::ReplayBasis::read | current | | |
+| `gate-read/v1` | `contracts/gate-read.v1.schema.json` | journal | 0109 | engine crates/brokkr-runtime/src/engine/gate_read.rs | load brokkr_core::gate_read::GateReadRecord::read | current | | |
 | `phase-entered-head/v1` | `contracts/phase-entered-head.v1.schema.json` | journal | 0039 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::payload::PhaseEntered::read | current | | |
 | `phase-entered-case/v1` | `contracts/phase-entered-case.v1.schema.json` | journal | 0041 | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
 | `operator-ending/v1` | `contracts/operator-ending.v1.schema.json` | journal | 0064 | operator | load brokkr_core::ending::operator_ending | current | | |
@@ -352,10 +353,10 @@ Issue #355 closed that window: releases after v0.11.0 read only the
 current names.
 
 - **Environment overrides.** `BROKKR_CLAUDE_BIN`, `BROKKR_LANETALLY_BIN`,
-  `BROKKR_CODEX_BIN`, `BROKKR_DSH_BIN`, `BROKKR_QODER_BIN`,
-  `BROKKR_AGY_BIN`, `BROKKR_EXEC_NAME` and `BROKKR_BROWSER_BIN` are the
-  only names that configure anything. `BROKKR_QODER_BIN` and
-  `BROKKR_AGY_BIN` came after the rename and have no pre-rename
+  `BROKKR_CODEX_BIN`, `BROKKR_DSH_BIN`, `BROKKR_QODER_BIN`, `BROKKR_PI_BIN`,
+  `BROKKR_AGY_BIN`, `BROKKR_OPENCODE_BIN`, `BROKKR_EXEC_NAME` and `BROKKR_BROWSER_BIN` are the
+  current names. `BROKKR_QODER_BIN`, `BROKKR_PI_BIN`, `BROKKR_AGY_BIN` and
+  `BROKKR_OPENCODE_BIN` came after the rename and have no pre-rename
   spelling. A pre-rename spelling set where its current name
   is not is refused by both names: the seat fails to start, `brokkr doctor` reports the DSH
   selection refused, and `brokkr system ui` opens no browser. Nothing runs in

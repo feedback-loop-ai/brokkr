@@ -36,10 +36,11 @@ use std::path::{Path, PathBuf};
 use super::evidence::{Exclusion, Protected};
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
+use super::private_common::{worktree_name, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE};
 use super::session::Keyed;
 use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
-use crate::hands_data::{Git, Sealed, Source, Store};
+use crate::hands_data::{Git, PrivateCommon, Sealed, Source, Store};
 
 /// Linux mount aliases of the protected run-state root (#1091 ar15, H2).
 #[cfg(any(target_os = "linux", test))]
@@ -138,6 +139,12 @@ pub(super) enum Drifted {
         .0.display()
     )]
     Unheld(PathBuf),
+    #[error(
+        "{}: '{}', which the box holds, is not one directory",
+        Refusal::Identity,
+        .0.display()
+    )]
+    UnheldDir(PathBuf),
     /// The reach seals no absolute HOME its binds' `~/` and the protected
     /// run-state root stand under (#1091 ar17, L4).
     #[error(transparent)]
@@ -212,7 +219,13 @@ fn drifted_under(
         common_dir,
         identity: Vec::new(),
     };
-    let now = seal(spec, home, workdir, &git, None);
+    let mut now = seal(spec, home, workdir, &git, None);
+    if let Some(private) = sealed.private_common() {
+        now = now.with_private_common(PrivateCommon::new(
+            source(private.store().path()),
+            source(private.trusted().path()),
+        ));
+    }
     let (was, now) = (sealed.sources(), now.sources());
     let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at))?;
     let moved = was.get(at).or(now.get(at));
@@ -259,8 +272,14 @@ impl SealedExt for Sealed {
     /// seals no absolute HOME ([`Drifted::Rootless`]); the HOME it is
     /// confirmed under, the one every later step of the box reads.
     fn confirm(&self, spec: &HandsSpec, workdir: &Path) -> Result<&Path, Drifted> {
-        let covered =
-            self.worktree().identity().is_some() & (self.binds().len() == spec.binds.len());
+        let private_ok = self.private_common().is_none_or(|private| {
+            self.git().is_some()
+                && private.store().identity().is_some()
+                && private.trusted().identity().is_some()
+        });
+        let covered = self.worktree().identity().is_some()
+            & (self.binds().len() == spec.binds.len())
+            & private_ok;
         covered.then_some(()).ok_or(Drifted::Unsealed)?;
         let home = self.absolute_home()?;
         if let Some(moved) = drifted_under(self, home, spec, workdir) {
@@ -320,9 +339,16 @@ impl SealedExt for Sealed {
     /// either.
     fn generated(&self, workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
         let worktree = (self.worktree_path().to_path_buf(), workdir.to_path_buf());
-        let common =
-            (self.common_outside()).map(|common| (common.to_path_buf(), common.to_path_buf()));
-        std::iter::once(worktree).chain(common).collect()
+        let git_write = match self.private_common() {
+            Some(private) => {
+                let store = private.store().path().to_path_buf();
+                Some((store.clone(), store))
+            }
+            None => {
+                (self.common_outside()).map(|common| (common.to_path_buf(), common.to_path_buf()))
+            }
+        };
+        std::iter::once(worktree).chain(git_write).collect()
     }
 
     /// What the box holds of the Git common directory it retains (decision
@@ -334,6 +360,9 @@ impl SealedExt for Sealed {
         let Some(git) = self.git() else {
             return Vec::new();
         };
+        if let Some(private) = self.private_common() {
+            return retained_private(git, private);
+        }
         let common = git.common();
         let config = Beneath {
             host: common.path().join("config"),
@@ -370,11 +399,50 @@ impl SealedExt for Sealed {
             .git()
             .into_iter()
             .flat_map(|git| [git.dir(), git.common()]);
+        let private = self
+            .private_common()
+            .into_iter()
+            .flat_map(|private| [private.store(), private.trusted()]);
         (std::iter::once(self.worktree()))
             .chain(git)
+            .chain(private)
             .chain(self.binds())
             .collect()
     }
+}
+
+/// Every file and directory opened beneath the sealed handles when a box
+/// binds a linked worktree's private Git common directory (decision 0138
+/// ruling 7): every mount source opens through `openat2` following no links.
+fn retained_private(git: &Git, private: &PrivateCommon) -> Vec<Beneath> {
+    let common = git.common().path();
+    let git_dir = git.dir().path();
+    let store = private.store().path();
+    let trusted = private.trusted().path();
+    let entry = |within: &Path, rest: &str, expected| Beneath {
+        host: within.join(rest),
+        within: within.to_path_buf(),
+        rest: PathBuf::from(rest),
+        expected,
+    };
+    // `git_private` has already verified `git_dir` sits under `<common>/worktrees/<name>`
+    // before `finished()` calls `retained()`, so `worktree_name` is always present
+    // (proven by `git_private_refuses_missing_git_or_non_administrative_git_dir`).
+    let mut items = vec![
+        entry(common, "objects", Expected::Dir),
+        entry(common, "config", Expected::File),
+        entry(common, "HEAD", Expected::File),
+        entry(git_dir, "HEAD", Expected::File),
+        entry(git_dir, "gitdir", Expected::File),
+        entry(trusted, MASK_FILE, Expected::File),
+        entry(trusted, COMMONDIR_FILE, Expected::File),
+        entry(trusted, ALTERNATES_FILE, Expected::File),
+    ];
+    items.extend(
+        worktree_name(git_dir)
+            .map(|name| entry(store, &format!("worktrees/{name}"), Expected::Dir)),
+    );
+    items
 }
 
 /// `path` as a box's sealed source: canonical where it resolves, and its

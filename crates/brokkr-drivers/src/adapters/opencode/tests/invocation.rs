@@ -1,0 +1,256 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, empty};
+use std::path::Path;
+
+use super::*;
+use crate::adapter_data::AdapterKind;
+use crate::adapters::probe::ProbeAnswer;
+use crate::adapters::stderr::{capture_reader, capture_reader_ready, WaitReady};
+use crate::adapters::tests::{binding, executable};
+use crate::adapters::HarnessCommandRefusal;
+use crate::drivers::opencode::OpencodeDriver;
+use crate::drivers::{DriverError, DriverRun, HarnessDriver, SeatArgv};
+
+fn with_context<T>(
+    root: &Path,
+    bin: &Path,
+    prompt: &str,
+    run: impl FnOnce(LaunchContext<'_>) -> T,
+) -> T {
+    let input = json!({"scratch_dir": root.join("scratch")});
+    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+    run(LaunchContext {
+        bin: bin.to_str().unwrap(),
+        seat: &seat,
+        prompt,
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    })
+}
+
+fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnError> {
+    with_context(root, bin, prompt, |ctx| {
+        let plan = Plan::build(&ctx, &root.join("managed"))?;
+        invoke(&plan, &ctx, &mut |_| {})
+    })
+}
+
+fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("stream.ndjson"), rows).unwrap();
+    fs::write(root.join("export.json"), EXPORT).unwrap();
+    let fake = executable(
+        root,
+        "fake-opencode",
+        &format!("#!/bin/sh\nset -eu\n{body}\n"),
+    );
+    invoke_at(root, &fake, "Reply READY")
+}
+
+#[test]
+fn opencode_pre_session_refusals_keep_their_class_and_mask() {
+    let rate_limited = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": {"name": "APIError", "data": {"statusCode": 429}}
+    });
+    for (rows, class, status, words) in [
+        (
+            rate_limited.to_string(),
+            RefusalClass::RateLimit,
+            Some(429),
+            "opencode reported APIError (HTTP 429)",
+        ),
+        (
+            record!("bad-key", "ndjson").into(),
+            RefusalClass::Other,
+            Some(401),
+            "opencode reported APIError (HTTP 401)",
+        ),
+        (
+            record!("no-key-named", "ndjson").into(),
+            RefusalClass::Other,
+            None,
+            "opencode reported UnknownError: model 'alibaba-token-plan/qwen4-max' was not found or ALIBABA_TOKEN_PLAN_API_KEY is unset",
+        ),
+    ] {
+        let invocation = run_stream(&rows, "cat stream.ndjson").unwrap();
+        assert_eq!(invocation.exit_code, 1);
+        assert_eq!(invocation.answer, None);
+        let refusal = invocation.refusal.unwrap();
+        assert_eq!(refusal.class(), class);
+        assert_eq!(refusal.status(), status);
+        assert_eq!(refusal.words(), words);
+    }
+
+    let bindings = [binding("EXAMPLE_KEY", "APIError")];
+    let invocation = refused_row(
+        TurnError::Provider {
+            name: "APIError".into(),
+            status: Some(401),
+        },
+        false,
+        &bindings,
+    )
+    .unwrap();
+    assert_eq!(
+        invocation.refusal.unwrap().words(),
+        "opencode reported [secret:EXAMPLE_KEY] (HTTP 401)"
+    );
+}
+
+#[test]
+fn opencode_rejects_bad_rows_and_provider_errors_after_work() {
+    assert!(matches!(
+        run_stream("invalid JSON", "cat stream.ndjson"),
+        Err(TurnError::Row)
+    ));
+    let started = STREAM.lines().next().unwrap();
+    let provider_error = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": {"name": "APIError", "data": {"statusCode": 429}}
+    });
+    let rows = format!("{started}\n{provider_error}");
+    assert!(matches!(
+        run_stream(&rows, "cat stream.ndjson"),
+        Err(TurnError::Provider {
+            status: Some(429),
+            ..
+        })
+    ));
+    let unavailable = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": {"name": "UnknownError", "data": {"message": "Unexpected server error. Check server logs for details."}}
+    });
+    let rows = format!("{started}\n{unavailable}");
+    assert!(matches!(
+        run_stream(&rows, "cat stream.ndjson"),
+        Err(TurnError::Unavailable { model, .. }) if model == QWEN
+    ));
+}
+
+#[test]
+fn opencode_launch_and_export_failures_cannot_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        invoke_at(dir.path(), &dir.path().join("missing-opencode"), ""),
+        Err(TurnError::Spawn(Unstarted::Spawn(error))) if error.kind() == io::ErrorKind::NotFound
+    ));
+
+    let closed = executable(dir.path(), "closed-stdin", "#!/bin/sh\nexec 0<&-\n");
+    assert!(matches!(
+        invoke_at(dir.path(), &closed, &"P".repeat(262_144)),
+        Err(TurnError::Conclude(ConcludeError::Unstarted(Unstarted::Prompt(error))))
+            if error.kind() == io::ErrorKind::BrokenPipe
+    ));
+
+    let invocation = run_stream(STREAM, "cat stream.ndjson; exit 7").unwrap();
+    assert_eq!(invocation.exit_code, 7);
+    assert_eq!(invocation.answer, None);
+    assert_eq!(invocation.refusal, None);
+
+    let body = r#"if [ "$1" = export ]; then cat export.json; exit 7; fi
+cat stream.ndjson"#;
+    assert!(matches!(run_stream(STREAM, body), Err(TurnError::Export)));
+    let answered = run_stream(STREAM, &body.replace("exit 7", "exit 0")).unwrap();
+    assert_eq!(answered.answer, Some(json!("READY")));
+    assert!(matches!(
+        run_stream(
+            STREAM,
+            "cat stream.ndjson; printf 'permission requested: bash; auto-rejecting\\n' >&2"
+        ),
+        Err(TurnError::SoftDenial)
+    ));
+}
+
+#[test]
+fn opencode_requires_complete_stdout_and_stderr() {
+    let mut turn = Turn {
+        exit_code: 0,
+        clean: true,
+        unread: true,
+        captured: capture_reader(empty()).take(false),
+    };
+    assert!(matches!(complete_stream(&turn), Err(TurnError::Row)));
+
+    turn.unread = false;
+    turn.captured = capture_reader_ready(empty(), || {
+        WaitReady::Error(io::Error::other("stderr read failed"))
+    })
+    .take(false);
+    assert!(matches!(complete_stream(&turn), Err(TurnError::Stderr)));
+}
+
+#[test]
+fn opencode_bindings_cannot_replace_configuration() {
+    let key = "DEEPSEEK_API_KEY";
+    let env = BTreeMap::from([
+        (key.into(), "inherited".into()),
+        ("HOME".into(), "owned".into()),
+    ]);
+    for name in ["OPENCODE_TEST_MODE", "XDG_DATA_HOME", "HOME"] {
+        assert!(matches!(
+            check_bindings(&[binding(name, "value")], &env, key),
+            Err(TurnError::Binding(found)) if found == name
+        ));
+    }
+    check_bindings(
+        &[binding(key, "value"), binding("TOKEN", "value")],
+        &env,
+        key,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_clean_spawn_path_requires_an_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        spawn_fed_clean(&[], "", dir.path(), &BTreeMap::new(), &[]),
+        Err(Unstarted::Command(HarnessCommandRefusal::Empty))
+    ));
+}
+
+#[test]
+fn the_opencode_driver_masks_launch_and_turn_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = executable(root, "bad-stream", "#!/bin/sh\nprintf 'invalid JSON\\n'\n");
+    with_context(root, &fake, "Reply READY", |ctx| {
+        let bindings = [binding("REDACT", "session")];
+        let resumed = LaunchContext {
+            bindings: &bindings,
+            session: Some("ses_old"),
+            ..ctx
+        };
+        assert!(matches!(
+            OpencodeDriver.plan_launch(&resumed, false),
+            Err(DriverError::MaskedOpencode(words))
+                if words == "opencode level 1 does not resume a [secret:REDACT]"
+        ));
+
+        let bindings = [binding("REDACT", "unreadable")];
+        let ctx = LaunchContext {
+            bindings: &bindings,
+            ..ctx
+        };
+        let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        let mut probe = ProbeAnswer::new(false);
+        let mut emit = |_: &Emitted| {};
+        let mut stage = |_: &str| unreachable!();
+        let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+        assert!(matches!(
+            OpencodeDriver.execute(plan, &ctx, &mut run),
+            Err(DriverError::MaskedOpencode(words))
+                if words == "opencode wrote an [secret:REDACT] stream row"
+        ));
+    });
+}

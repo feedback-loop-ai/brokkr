@@ -1976,17 +1976,20 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters_and_exa
     );
     assert_eq!(
         search.evidence.source,
-        ".forge/tasks/controller-codex-web-search-switch-2026-09-21.json"
+        "docs/evidence/adapters/codex-resume-0-166.md"
     );
     assert!(search
         .evidence
         .scope
-        .starts_with("codex-cli 0.154.0, cold `codex exec` only"));
+        .starts_with("codex-cli 0.154.0 cold OFF/ON"));
+    assert!(search.evidence.scope.contains(
+        "0.166.0/0.174.0 (Linux, 2026-12-08): cold default ON issued 1 web_search item, resumed with `-c web_search=\"disabled\"` issued 0"
+    ));
     assert!(search
         .evidence
         .limitations
         .iter()
-        .any(|gap| gap.contains("RESUMED")));
+        .all(|gap| !gap.contains("RESUMED")));
     // LaneTally and exec keep their own uncertainty.
     for (provider, phrase) in [
         (

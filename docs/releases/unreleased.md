@@ -4,6 +4,18 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional opencode seats** (#1653). The example adapter and
+  `brokkr driver opencode` serve four explicitly pinned models in listed
+  work and review offices. The driver checks the exported model and effort
+  before accepting a completed turn.
+
+- **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
+  `brokkr driver pi` and the example adapter serve four pinned models
+  in listed unboxed work offices. The driver always loads the Bash
+  allow-gate, checks the served model and thinking level, and refuses
+  provider errors even when pi exits zero. It records provider tokens
+  and leaves cost unreported.
+
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
   Each native tool call of an `agy` seat that runs (or fails after the gate
@@ -61,7 +73,78 @@ Changes merged since v0.18.0 that the next release's notes carry.
   `event_index` and `brokkr-view` usage totals carry the cache-write tier
   fields.
 
+- **Boxed Codex resume (`boxed-workspace`) and `codex-cli 0.166.0` qualification**
+  (proposed decision 0056 addendum of 2026-12-08): `brokkr_protocol::adapter_data`
+  now defines `CodexRejoinStanding` and `CODEX_REJOIN_STANDINGS` binding
+  `("harness", "none")` and `("not applicable", "none")` to `work-site` and
+  `("namespace", "boxed")` to `boxed-workspace`. `adapters/codex.json` pins both
+  shapes to `codex-cli 0.166.0` with all four MCP/confinement axes measured on
+  Linux (`docs/evidence/adapters/codex-resume-0-166.md`, recording `0.174.0`
+  beside it) and `-c web_search="disabled"` measured on resume. Boxed Codex
+  rejoins require sealed serving inputs, sealed `namespace` boxed hands, the
+  `read-only` sandbox class, and verified engine-origin `Origin::Hands`
+  provenance for the three `mcp_servers.brokkr.*` `-c` pairs; `codex_resume_blocker`
+  stays unchanged for all non-hands tokens and `check_final` / `serving_command`
+  rebuilds the exact boxed `exec resume` command.
+
+- **Native `dsh 0.2.2-rc.5` `--json --session-id` session resume (`headless-boxed` and `headless-work`)**
+  (proposed decision 0056 addendum of 2026-12-08, `docs/evidence/adapters/dsh-resume-0-2-2.md`):
+  `brokkr driver dsh` now supports native `0.2.2-rc.5` headless session resume
+  via `DshStreamMode::NativeJson` (`--json`, `--session-id <id>`, and
+  `--approval-policy never`, preserving inherited `DSH_PERMISSION_MODE` per
+  decision 0054 ruling 2) bound to the typed standing table `DshRejoinStanding`
+  / `DSH_REJOIN_STANDINGS` and shared `plain_dsh_session_id` grammar in
+  `brokkr-protocol` (`HeadlessBoxedNamespace` -> `headless-boxed`,
+  `HeadlessWork` -> `headless-work`). Each visit stages a brand-new empty
+  engine-only `DSH_HOME` (cleaned up on drop for warm visits while retaining
+  Visit 1's transcript-owning home), validates the originating retained
+  `session.v4.jsonl` root under `ENGINE_HOMES` with symlink/TOCTOU `(dev, ino)`
+  protection, enforces `originating_boundary` (no cross-standing rejoin),
+  gates warm spawn on the pre-spawn census and continues post-confirmation
+  sibling-root censusing through exit, keeps 102-row `--dump-config` composition gating
+  (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled)
+  and post-run `startup_gate` active on cold and warm boxed launches, and
+  refuses seat-authored `--session-id`, `--permission-mode`,
+  `--approval-policy`, `--add-dir`, and `--json` before any provider work. The
+  legacy `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route remains intact
+  when `identity.wrapper_digest` is declared. `adapters/dsh.json` pins
+  `headless-boxed` (all four MCP confinement axes `measured`) and
+  `headless-work` (`store_read: unsupported`) to `0.2.2-rc.5` on Linux.
+  Both require an explicit `deepseek-official/deepseek-flash` pin on the
+  built-in route, and `headless-work` also admits `dashscope/qwen4-max` with
+  the byte-identical measured overlay. Non-Linux hosts and unlisted routes
+  decline cold with `resume_refusal: "restrictions-unavailable"`. An absent or
+  different model pin on an admitted route or an unverified overlay declines
+  with `unverified-harness`.
+
 ## Changed
+
+- **Seat launches refuse installed harnesses of another major version**
+  ([#1240](https://github.com/feedback-loop-ai/brokkr/issues/1240)
+  slice 2). During compilation and dispatch, `brokkr-runtime` seals each
+  serving adapter's distinct `measured_on.version` values into
+  `SealedIsolation.measured_versions` (empty when an adapter declares no
+  MCP shapes). Before spawning a session, every built-in model driver
+  (`claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`, `opencode`, and `pi`)
+  checks the installed executable once with the bounded `--version` probe,
+  reusing any probe already taken for `dsh` hands selection,
+  `agy` cold roots or live resume qualification — through the shared
+  `brokkr_protocol::adapter_data::assess_harness_versions` rule also
+  called by `brokkr doctor`. A different semantic major against any
+  measured shape refuses the launch before any session spawns, naming the
+  harness, installed version and incompatible measured versions masked
+  through the seat's secret bindings. Same-major unmeasured versions and
+  unreadable `--version` answers continue launching without recording
+  anything new; probe starts (`EngineMessage::Start` with `probe` set)
+  bypass the guard so re-measuring a new major stays possible; plans
+  with no measured versions are exempt from the major-version guard
+  (spawning no major-guard probe); the launch `--version` probe runs in
+  the session's exact resolved executable, working directory, staged
+  environment, and bindings after pre-spawn refusals under a 5-second
+  wall-clock deadline and 8 KiB output cap; on `dsh` hands seats another
+  major receives the shared masked refusal while a same-major version
+  outside the allowlist still receives `dsh`'s exact-version refusal;
+  and `doctor`'s output is unchanged.
 
 - **Typed seat input and checkpoint**
   ([#346](https://github.com/feedback-loop-ai/brokkr/issues/346), slice 1).
@@ -79,3 +162,15 @@ Changes merged since v0.18.0 that the next release's notes carry.
   cannot read leaves nothing.
 
 ## Fixed
+
+- **Prevent cumulative `turn.completed.usage` double-counting on `codex exec resume`**
+  (proposed decision 0056 addendum of 2026-12-08): `codex-cli 0.166.0` and
+  `0.174.0` emit session-cumulative `total_token_usage` in `turn.completed.usage`
+  during `codex exec resume --json`. `CodexDriver` now snapshots the unique
+  pre-resume rollout's last `token_count` `total_token_usage` via a bounded,
+  non-symlink-following walk under `CODEX_HOME/sessions`, subtracts the prior
+  baseline with strict `u64` `checked_sub` across every counter on each resumed
+  `turn.completed`, advances the baseline after each accepted turn, fails closed
+  (emitting no token counts) on missing, duplicate, symlinked, oversize,
+  malformed, or regressing data, and resets to `Cold` on a rejected rejoin's
+  cold replacement.

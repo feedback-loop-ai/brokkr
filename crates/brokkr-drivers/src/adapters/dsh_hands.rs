@@ -39,14 +39,19 @@
 use serde_json::Value;
 use thiserror::Error;
 
+use super::dsh_sandbox_row_for;
 use super::mcp::{self, McpRefusal};
 use super::route_overlay::{self, Refused};
+#[cfg(test)]
+use super::spawn::planning_probe_workdir;
 use super::stderr::{CapturedStderr, StderrEnd};
-use super::{dsh_sandbox_row_for, observed_version};
+use super::DshPlanRefusal;
 use crate::adapter_data::ACCESS;
+use crate::drivers::VersionProbeTarget;
 use crate::dsh_sandbox::{self, GitScope, SeatGitStore};
 use crate::hands::{GitFacts, SERVER_NAME};
 use crate::native_controls::Access;
+use crate::secret;
 
 mod composition;
 mod report;
@@ -355,10 +360,14 @@ impl Selection {
     /// already read its release once, for its rows; that read is reused so
     /// the launch never probes the same binary twice. A runner seat probes
     /// here, as it did before the hands rows had a read of their own.
-    pub(super) fn resume_version(&self, bin: &str) -> Option<String> {
+    pub(super) fn resume_version(
+        &self,
+        target: &VersionProbeTarget<'_>,
+        bindings: &[secret::BoundSecret],
+    ) -> Option<String> {
         match self {
             Selection::Hands { observed, .. } => Some(observed.clone()),
-            Selection::Runner(_) => observed_version(&[bin.to_string(), "--version".to_string()]),
+            Selection::Runner(_) => target.observed(bindings),
         }
     }
 
@@ -372,25 +381,30 @@ impl Selection {
     }
 }
 
-/// Brokkr's sandbox rows for one dsh seat and the runner they stage. A seat
-/// whose office declares boxed hands runs no native command, so it stages
-/// no runner and its rows are the hands rows ([`hands_rows`]), once the
-/// installed release is one they were measured on. Any other seat's rows
-/// are the scoped runner's a linked worktree needs, under the mode
-/// `DSH_PERMISSION_MODE` names, exactly as before (decision 0054).
-pub(super) fn sandbox(
-    bin: &str,
+/// Resolve whether `input` declares boxed hands for `dsh`, before any version
+/// probe runs so the resume standing gate can evaluate fail-closed first.
+pub(super) fn resolve_hands_server(
+    workdir: &str,
+    input: &Value,
+) -> Result<Option<(String, Vec<String>)>, Refusal> {
+    mcp::dsh_hands(input, workdir).map_err(Refusal::Unbound)
+}
+
+/// Choose measured hands rows for boxed seats or stage the scoped runner.
+pub(super) fn sandbox_with_hands(
     workdir: &str,
     facts: &GitFacts,
     input: &Value,
-) -> Result<Selection, Refusal> {
-    let Some((command, args)) = mcp::dsh_hands(input, workdir).map_err(Refusal::Unbound)? else {
+    hands_server: Option<(String, Vec<String>)>,
+    version: impl FnOnce() -> Result<Option<String>, DshPlanRefusal>,
+) -> Result<Selection, DshPlanRefusal> {
+    let Some((command, args)) = hands_server else {
         let mode = std::env::var("DSH_PERMISSION_MODE").unwrap_or_default();
         let staged = dsh_sandbox_row_for(workdir, facts, &mode).map_err(Refusal::Runner)?;
         return Ok(Selection::Runner(staged.map(Box::new)));
     };
     let mode = Mode::of(input)?;
-    let observed = observed_version(&[bin.to_string(), "--version".to_string()]);
+    let observed = version()?;
     let release = measured(observed.clone())?;
     Ok(Selection::Hands {
         rows: hands_rows(release, mode, &command, &args)?,
@@ -398,6 +412,18 @@ pub(super) fn sandbox(
         release,
         observed: observed.unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+pub(super) fn sandbox(
+    bin: &str,
+    workdir: &str,
+    facts: &GitFacts,
+    input: &Value,
+) -> Result<Selection, DshPlanRefusal> {
+    let hands = resolve_hands_server(workdir, input)?;
+    let target = VersionProbeTarget::in_workdir(bin, planning_probe_workdir(bin, workdir));
+    sandbox_with_hands(workdir, facts, input, hands, || Ok(target.observed(&[])))
 }
 
 /// The version drift check: the observed release must be one the rows were

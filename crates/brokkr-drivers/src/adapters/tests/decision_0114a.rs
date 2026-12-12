@@ -63,10 +63,9 @@ impl Stream {
                 kind,
                 pinned,
                 prompt,
-                input,
+                &SeatStart::for_invocation(input, false),
                 None,
                 bindings,
-                false,
                 &mut emit,
                 stage_prompt,
             )
@@ -327,6 +326,7 @@ fn dsh_id(bound: bool) {
     assert_eq!(
         fold_dsh_line(
             init.to_string(),
+            crate::adapter_data::DshStreamMode::LegacyPlugin,
             &mut watch,
             &mut hold,
             &mut meta,

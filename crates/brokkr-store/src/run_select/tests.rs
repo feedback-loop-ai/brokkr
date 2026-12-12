@@ -399,3 +399,133 @@ fn run_seats_costs_one_page_whatever_the_run_holds() {
     assert_eq!((small.len(), large.len()), (50, 50));
     assert_eq!(large_steps, small_steps, "the page reads fifty rows");
 }
+
+#[test]
+fn gate_read_run_ids_returns_only_runs_with_gate_read_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+
+    // Plain run without gate_read
+    store
+        .create_run(
+            "plain-run",
+            "plain",
+            "b",
+            &serde_json::json!({"bundle_name": "b"}),
+        )
+        .unwrap();
+    store
+        .append_next(
+            "plain-run",
+            brokkr_core::envelope::EventType::EffectRequested,
+            serde_json::json!({"effect_id": "e1", "phase": "review", "seat": "review"}),
+            None,
+            None,
+        )
+        .unwrap();
+
+    // Adopting run with two gate_read requests (must deduplicate to 1 run id)
+    store
+        .create_run(
+            "delta-run",
+            "delta",
+            "b",
+            &serde_json::json!({"bundle_name": "b"}),
+        )
+        .unwrap();
+    for (effect_id, gate_read) in [
+        (
+            "e2",
+            serde_json::json!({"mode": "full", "trigger": "first_visit"}),
+        ),
+        (
+            "e3",
+            serde_json::json!({
+                "mode": "delta",
+                "since_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "current_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "changed_files": ["src/lib.rs"],
+                "changed_files_total": 1,
+                "standing_findings": []
+            }),
+        ),
+    ] {
+        store
+            .append_next(
+                "delta-run",
+                brokkr_core::envelope::EventType::EffectRequested,
+                serde_json::json!({
+                    "effect_id": effect_id, "phase": "review", "seat": "review", "gate_read": gate_read
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+
+    // Non-effect/requested event carrying a gate_read key must NOT be returned
+    // (binds the $.type = 'effect/requested' filter clause).
+    store
+        .create_run(
+            "non-request-run",
+            "non-request",
+            "b",
+            &serde_json::json!({"bundle_name": "b"}),
+        )
+        .unwrap();
+    store
+        .append_next(
+            "non-request-run",
+            brokkr_core::envelope::EventType::EffectSucceeded,
+            serde_json::json!({
+                "effect_id": "e4",
+                "result": {"result": "clean"},
+                "gate_read": {"mode": "full", "trigger": "first_visit"}
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.gate_read_run_ids(None).unwrap(),
+        vec!["delta-run".to_string()]
+    );
+
+    // Window scoping filters out runs whose gate_read requests lie outside [from, to).
+    let events = store.load("delta-run").unwrap();
+    let at_ms = brokkr_core::stamp::parse_millis(&events[0].recorded_at).unwrap();
+    assert_eq!(
+        store
+            .gate_read_run_ids(Some((at_ms - 1_000, at_ms + 60_000)))
+            .unwrap(),
+        vec!["delta-run".to_string()]
+    );
+    assert!(store
+        .gate_read_run_ids(Some((at_ms - 120_000, at_ms - 60_000)))
+        .unwrap()
+        .is_empty());
+    let last = brokkr_core::stamp::parse_millis(&events.last().unwrap().recorded_at).unwrap();
+    assert_eq!(
+        store
+            .gate_read_run_ids(Some((last + 1, last + 60_000)))
+            .unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn gate_read_selection_propagates_a_missing_events_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    store.conn.execute_batch("DROP TABLE events").unwrap();
+    let error = store.gate_read_run_ids(None).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, Some(ref said)))
+                if failure.code == rusqlite::ErrorCode::Unknown && said == "no such table: events"
+        ),
+        "{error:?}"
+    );
+}

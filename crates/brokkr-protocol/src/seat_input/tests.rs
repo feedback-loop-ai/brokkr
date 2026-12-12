@@ -35,6 +35,7 @@ fn single(optional: Option<&str>) -> SeatInput {
         }),
         house_rules: text.clone(),
         spec_dialect: text,
+        gate_read: None,
     }
 }
 

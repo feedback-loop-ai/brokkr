@@ -16,6 +16,7 @@ use super::super::super::{dsh_launch_with, route_overlay};
 use super::super::composition::{composed_with, judge_mode, rows, Composition};
 use super::super::{hands_rows, Mode, Release, Selection, PTC_ROW, SANDBOX_POLICY};
 use super::{invoke_hands, measured_dump, measured_dump_0_2_2, s, sealed};
+use crate::drivers::VersionProbeTarget;
 use crate::env_guard::EnvGuard;
 use crate::native_controls::SealedBoundary;
 
@@ -144,7 +145,7 @@ fn a_hands_seat_qualifies_a_resume_from_its_one_read() {
         observed: "0.2.1-rc.3".into(),
     };
     assert_eq!(
-        selection.resume_version("/nonexistent/dsh"),
+        selection.resume_version(&VersionProbeTarget::in_workdir("/nonexistent/dsh", ""), &[]),
         Some("0.2.1-rc.3".to_string())
     );
 }

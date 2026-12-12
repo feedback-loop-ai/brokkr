@@ -143,9 +143,13 @@ pub(super) struct PlannedLaunch {
     pub(super) restore_notice: Option<RestoreNotice>,
 }
 
-fn probe_version(prepared: &Prepared, owned_env: &[(&str, &str)]) -> Option<String> {
+fn probe_version(
+    prepared: &Prepared,
+    owned_env: &[(&str, &str)],
+    bindings: &[BoundSecret],
+) -> Option<String> {
     let probe_cmd = [prepared.launch.command[0].clone(), "--version".to_string()];
-    spawn::observed_version_in(&probe_cmd, &prepared.workdir, owned_env)
+    spawn::observed_version_in(&probe_cmd, &prepared.workdir, owned_env, bindings)
 }
 
 /// Closed v8 `resume_refusal` reasons this module originates at the launch
@@ -191,13 +195,14 @@ impl PreVersionDecline {
 fn declined_cold(
     prepared: &Prepared,
     owned_env: &[(&str, &str)],
+    bindings: &[BoundSecret],
     refusal: PreVersionDecline,
     observed: Option<String>,
     notice: Option<RestoreNotice>,
 ) -> PlannedLaunch {
     let version = match (observed, prepared.declared_root) {
         (Some(v), _) => Some(v),
-        (None, true) => probe_version(prepared, owned_env),
+        (None, true) => probe_version(prepared, owned_env, bindings),
         (None, false) => None,
     };
     PlannedLaunch {
@@ -283,7 +288,7 @@ pub(super) fn plan_launch_with(
 ) -> PlannedLaunch {
     let Some(offered) = mode.offered_session() else {
         let version = match prepared.declared_root && !mode.probe {
-            true => probe_version(prepared, owned_env),
+            true => probe_version(prepared, owned_env, bindings),
             false => None,
         };
         return PlannedLaunch {
@@ -294,10 +299,10 @@ pub(super) fn plan_launch_with(
     };
     let (applies_to, parent) = match pre_version_gate(prepared, offered, input) {
         Ok(checked) => checked,
-        Err(reason) => return declined_cold(prepared, owned_env, reason, None, None),
+        Err(reason) => return declined_cold(prepared, owned_env, bindings, reason, None, None),
     };
     let unverified = PreVersionDecline::Agy(AgyResumeRefusal::UnverifiedHarness);
-    let Some(version) = probe_version(prepared, owned_env) else {
+    let Some(version) = probe_version(prepared, owned_env, bindings) else {
         return PlannedLaunch {
             plan: cold_plan(
                 prepared.launch.command.clone(),
@@ -312,12 +317,20 @@ pub(super) fn plan_launch_with(
         .filter(|v| !v.is_empty())
         .is_some_and(|originating| version_qualifies(&version, &applies_to, Some(originating)));
     if !qualifying {
-        return declined_cold(prepared, owned_env, unverified, Some(version), None);
+        return declined_cold(
+            prepared,
+            owned_env,
+            bindings,
+            unverified,
+            Some(version),
+            None,
+        );
     }
     if resumed_rows_would_mask(offered, &version, &parent, bindings) {
         return declined_cold(
             prepared,
             owned_env,
+            bindings,
             unverified,
             Some(version),
             Some(RestoreNotice::ReferenceMasked),
@@ -332,7 +345,14 @@ pub(super) fn plan_launch_with(
     ) {
         Ok(lease) => lease,
         Err(notice) => {
-            return declined_cold(prepared, owned_env, unverified, Some(version), Some(notice));
+            return declined_cold(
+                prepared,
+                owned_env,
+                bindings,
+                unverified,
+                Some(version),
+                Some(notice),
+            );
         }
     };
     let mut command = prepared.launch.command.clone();

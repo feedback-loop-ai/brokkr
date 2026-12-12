@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use brokkr_core::decision::{Decision, PhaseResult};
 use brokkr_core::entry::RunEntry;
+use brokkr_core::gate_read::GateReadInput;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -49,6 +50,9 @@ pub struct SeatInput {
     pub house_rules: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec_dialect: Option<String>,
+    /// Read scope for a gate that opts in (decision 0109).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_read: Option<GateReadInput>,
 }
 
 /// The two journal-safe facts of a seat's sealed secret bindings: the

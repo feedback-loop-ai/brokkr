@@ -1,0 +1,19 @@
+{"t": 1796907526.0318925, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["read", "bash", "edit", "write"], "n_messages": 2, "tag": "tools-default"}
+{"t": 1796907526.9297433, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["read", "bash", "edit", "write"], "n_messages": 2, "tag": "tools-cold-gate"}
+{"t": 1796907535.8785546, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-20"}
+{"t": 1796907536.5017278, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "iso-20"}
+{"t": 1796907539.7225513, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-21"}
+{"t": 1796907540.3047018, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "iso-21"}
+{"t": 1796907543.3146207, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-22"}
+{"t": 1796907546.3688133, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "l3-slip"}
+{"t": 1796907547.1479437, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "l3-slip"}
+{"t": 1796907566.3403537, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ext_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-23"}
+{"t": 1796907566.9369605, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ext_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "iso-23"}
+{"t": 1796907570.1190407, "path": "/chat/completions", "model": "deepseek-flash", "tools": [], "n_messages": 2, "tag": "l3-badcmd"}
+{"t": 1796907573.229171, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__enginedie_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "l3-die"}
+{"t": 1796907573.891402, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__enginedie_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "l3-die"}
+{"t": 1796907590.1584866, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-24"}
+{"t": 1796907590.8342822, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 4, "tag": "iso-24"}
+{"t": 1796907593.9251168, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 6, "tag": "iso-25"}
+{"t": 1796907594.640189, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 8, "tag": "iso-25"}
+{"t": 1796907598.0290272, "path": "/chat/completions", "model": "deepseek-flash", "tools": ["mcp__engine_hands__engine_ping", "mcp__engine_hands__workspace_exec"], "n_messages": 2, "tag": "iso-26"}

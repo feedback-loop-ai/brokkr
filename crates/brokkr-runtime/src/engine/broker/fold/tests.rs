@@ -1157,6 +1157,7 @@ fn retaining_docs_site_facts(spec: &brokkr_hands::hands::HandsSpec) -> crate::bu
                 },
             }],
             strict: vec![Vec::new()],
+            measured_versions: vec![Vec::new()],
         }),
         ..Default::default()
     }
@@ -1206,7 +1207,7 @@ fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_r
             .admit_in(
                 (host.home().to_path_buf(), &root),
                 [EFFECT, ATTEMPT, "work"],
-                body,
+                (body, false),
                 &selection,
                 unhurried(),
             )

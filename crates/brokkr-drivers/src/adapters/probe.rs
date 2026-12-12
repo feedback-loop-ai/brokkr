@@ -107,6 +107,37 @@ pub(super) fn seat_row(
     data
 }
 
+/// Publish a checkpoint through the shared mask. An item start's file
+/// target has its own text projection, which also masks JSON-escaped
+/// spellings. Keep only a prefix of that projection so clipping cannot
+/// expose a partial binding or create a new spelling.
+pub(super) fn seat_checkpoint(
+    kind: AdapterKind,
+    bindings: &[crate::secret::BoundSecret],
+    data: &Emitted,
+) -> Value {
+    let (Step::ItemStarted, Some(Value::String(target))) = (data.step, data.row.get("target"))
+    else {
+        return seat_row(kind, bindings, &data.row);
+    };
+    let mut row = data.row.clone();
+    row["target"] = Value::Null;
+    let mut row = seat_row(kind, bindings, &row);
+    // The row mask can redact the key as well. Attach the bounded display
+    // only if the wire row still has the target field.
+    if let Some(field) = row.get_mut("target") {
+        let masked = crate::secret::mask_projected(target, bindings);
+        *field = Value::String(
+            masked
+                .chars()
+                .take(80)
+                .take_while(|character| !character.is_control())
+                .collect(),
+        );
+    }
+    row
+}
+
 /// The short alias for `--model` in `kind`'s native command grammar.
 pub(crate) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
     // Qoder reads its declared short flag at its own launch (#1178).

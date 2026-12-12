@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use super::{codex_effort_config, effort_split, picked, sandbox_split, LaunchPlan, ServingShape};
 use crate::drivers::codex::codex_launch_and_cold_seat;
-use crate::drivers::SeatArgv;
+use crate::drivers::{LaunchContext, SeatArgv};
 use crate::native_controls::grammar::{self, Bound, Pins};
 use crate::native_controls::SERVING_INPUTS;
 
@@ -243,14 +243,18 @@ pub(crate) enum Unlaunched {
 
 /// [`launch_on_seat`] under this host's [`Sandboxing`].
 pub(crate) fn launch_on_host_seat(
-    bin: &str,
-    seat: &SeatArgv,
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
+    ctx: &LaunchContext<'_>,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
-    launch_on_seat(bin, seat, workdir, session, input, exists, HOST)
+    launch_on_seat(
+        ctx.bin,
+        ctx.seat,
+        ctx.workdir,
+        ctx.session,
+        (ctx.input, ctx.bindings),
+        exists,
+        HOST,
+    )
 }
 
 /// [`codex_launch_and_cold_seat`] on a host `exists` observes, its sandbox
@@ -262,13 +266,14 @@ pub(crate) fn launch_on_seat(
     seat: &SeatArgv,
     workdir: &str,
     session: Option<&str>,
-    input: &Value,
+    (input, bindings): (&Value, &[crate::secret::BoundSecret]),
     exists: impl Fn(&Path) -> bool,
     sandboxing: Sandboxing,
 ) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
     admitted(input, workdir, exists)?;
     pinnable(input, seat.raw(), workdir, sandboxing)?;
-    codex_launch_and_cold_seat(bin, seat, workdir, session, input).map_err(Unlaunched::Composition)
+    codex_launch_and_cold_seat(bin, seat, workdir, session, input, bindings)
+        .map_err(Unlaunched::Composition)
 }
 
 /// Rebuild unit 5d-fix-c2 (chief F2 of runs

@@ -78,6 +78,7 @@ mod dispatch;
 pub(crate) use dispatch::{spawn_site, Door};
 mod effect_replay;
 mod fence;
+mod gate_read;
 pub(crate) mod heads;
 mod input;
 pub(crate) mod launch_refusal;
@@ -103,6 +104,7 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod payloads;
+mod private_git;
 pub(crate) mod worktree;
 #[cfg(test)]
 use worktree::git_dirty;
@@ -169,6 +171,7 @@ use phase_guard::{
     PhaseGuard,
 };
 pub(crate) use phase_guard::{RESULTS, SEAT_SCRATCH};
+pub use private_git::PrivateGitError;
 use selection::{
     argv_for, chain_index, failed_to_start, invocation_sites, received, select_candidates,
     site_kinds, site_label, start_failure_fields, DriverRun, Selection, Site, SitePlan,
@@ -226,6 +229,9 @@ pub struct Engine {
     /// What the dispatched gate effect's success records as `covered`
     /// (decision 0109 ruling 7), spent by its terminal event.
     covering: Option<verdict::Covering>,
+    /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
+    /// proposed decision 0154), spent by its terminal event alongside `covering`.
+    active_gate_read: Option<gate_read::ActiveGateRead>,
     /// Every HEAD read the engine takes (decision 0109 ruling 7).
     heads: heads::HeadReads,
     trees: heads::TreeReads,
@@ -252,6 +258,12 @@ pub struct Engine {
     held: Option<broker::Held>,
     /// The reach its admission sealed, which its every box is built from.
     reach: broker::Authored,
+    /// Staged private Git common directory for a boxed attempt in a linked
+    /// worktree, promoted at attempt end (decision 0138 ruling 7).
+    private_git: Option<(
+        brokkr_hands::hands::GitScope,
+        brokkr_hands::hands::SeatGitStore,
+    )>,
     /// The run's lock while this process drives it (decision 0108 ruling
     /// 1), taken before the first append and let go as the engine is.
     run_lock: Option<crate::run_lock::RunLock>,
@@ -290,6 +302,7 @@ fn shell(
         feature,
         repo,
         reach: Default::default(),
+        private_git: None,
         store_place: Default::default(),
         world: None,
         secrets_file: None,
@@ -301,6 +314,7 @@ fn shell(
         heads,
         trees,
         site_composer: Default::default(),
+        active_gate_read: None,
         replay: Default::default(),
         active_idempotency_key: None,
         active_sites: Vec::new(),
@@ -805,11 +819,29 @@ impl Engine {
             self.append(event_type, payload, None)?;
             return Ok(());
         }
-        let seat_body = self.bundle.seats.get(&phase).map(|s| &s.body);
+        let seat = self.bundle.seats.get(&phase);
+        let seat_body = seat.map(|s| &s.body);
         let (effect_id, idempotency_key) =
             effect_replay::next_effect_identity(events, &self.run_id, state, &phase, seat_body);
-        let input = self.seat_input(state, &phase, &effect_id)?;
-        let req = phase_guard::effect_request_payload(&effect_id, &phase, idempotency_key, &input);
+        let gate_read = seat.and_then(|s| s.gate_read.as_ref()).map(|policy| {
+            let plan = gate_read::plan_for_request(
+                &self.repo,
+                heads::safe_directory_scoped(&self.bundle),
+                events,
+                &phase,
+                policy,
+            );
+            gate_read::GateReadRequest::new(plan, events, &effect_id, state.seq + 1)
+        });
+        let input =
+            self.seat_input_with_gate_read(state, &phase, &effect_id, gate_read.as_ref())?;
+        let req = phase_guard::effect_request_payload(
+            &effect_id,
+            &phase,
+            idempotency_key,
+            &input,
+            gate_read.as_ref().map(|request| request.plan.to_record()),
+        );
         self.append(EventType::EffectRequested, req, None)?;
         Ok(())
     }

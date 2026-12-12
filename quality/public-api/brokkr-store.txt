@@ -1664,6 +1664,13 @@ pub fn brokkr_store::Store::last_event(&self, &str, u64) -> core::result::Result
 pub fn brokkr_store::Store::load_after(&self, &str, u64, &str) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::Store::rows_through(&self, &[(&str, u64)]) -> core::result::Result<alloc::vec::Vec<u64>, brokkr_store::StoreError>
 impl brokkr_store::Store
+pub fn brokkr_store::Store::gate_read_run_ids(&self, core::option::Option<(i64, i64)>) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::latest_run(&self) -> core::result::Result<core::option::Option<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::recent_runs(&self, u32) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, core::option::Option<alloc::string::String>)>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::run_candidates(&self, &str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::run_candidates_within(&self, &str, usize) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::run_seats(&self, &str, u32) -> core::result::Result<alloc::vec::Vec<brokkr_store::SeatNames>, brokkr_store::StoreError>
+impl brokkr_store::Store
 pub fn brokkr_store::Store::high_water(&self) -> core::result::Result<i64, brokkr_store::StoreError>
 pub fn brokkr_store::Store::journal(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::Store::queue_claim_with<R>(&mut self, &brokkr_store::Claiming<'_>, &str, impl core::ops::function::FnMut(brokkr_store::ClaimFacts<'_>) -> core::result::Result<(), R>) -> core::result::Result<core::result::Result<brokkr_store::Claim, R>, brokkr_store::StoreError>
@@ -1673,12 +1680,6 @@ pub fn brokkr_store::Store::queue_spawn(&mut self, brokkr_store::Claim, brokkr_s
 pub fn brokkr_store::Store::queue_unsettled_with<R>(&mut self, brokkr_store::Generation, impl core::ops::function::FnMut(core::option::Option<uuid::Uuid>) -> core::result::Result<(), R>) -> core::result::Result<core::result::Result<(alloc::vec::Vec<(brokkr_store::Claim, core::option::Option<alloc::string::String>)>, alloc::vec::Vec<(brokkr_store::Claim, alloc::string::String)>), R>, brokkr_store::StoreError>
 impl brokkr_store::Store
 pub fn brokkr_store::Store::host_fingerprint(&self) -> core::option::Option<alloc::string::String>
-impl brokkr_store::Store
-pub fn brokkr_store::Store::latest_run(&self) -> core::result::Result<core::option::Option<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
-pub fn brokkr_store::Store::recent_runs(&self, u32) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, core::option::Option<alloc::string::String>)>, brokkr_store::StoreError>
-pub fn brokkr_store::Store::run_candidates(&self, &str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
-pub fn brokkr_store::Store::run_candidates_within(&self, &str, usize) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
-pub fn brokkr_store::Store::run_seats(&self, &str, u32) -> core::result::Result<alloc::vec::Vec<brokkr_store::SeatNames>, brokkr_store::StoreError>
 impl brokkr_store::Store
 pub fn brokkr_store::Store::list_worktrees(&self) -> core::result::Result<alloc::vec::Vec<brokkr_store::TreeRecord>, brokkr_store::StoreError>
 pub fn brokkr_store::Store::record_worktree(&mut self, &brokkr_store::NewTreeRecord<'_>) -> core::result::Result<brokkr_store::TreeRecord, brokkr_store::StoreError>

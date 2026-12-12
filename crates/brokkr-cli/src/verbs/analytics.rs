@@ -355,6 +355,9 @@ fn paint(view: &Analytics) -> String {
     out += &format!("stopped by rule {}\n", headline.stopped_by_rule.count);
     out += &format!("ledger         {}\n", headline.ledger.text);
     out += &format!("reported cost  {}\n", headline.cost.text);
+    if let Some(gate_reads) = &view.gate_reads {
+        out += &format!("gate reads     {}\n", gate_reads.text);
+    }
     for quarantined in &view.quarantined {
         out += &format!(
             "quarantined    {}: {}\n",

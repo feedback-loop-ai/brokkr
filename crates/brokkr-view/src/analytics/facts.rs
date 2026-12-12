@@ -200,6 +200,8 @@ pub trait FactSource {
     fn parks(&self, visit: &mut dyn FnMut(ParkFact));
     fn spends(&self, visit: &mut dyn FnMut(SpendFact));
     fn sites_in(&self, order: SiteOrder, visit: &mut dyn FnMut(SiteFact));
+    /// Gate read facts inside the source's window (full vs delta reads).
+    fn gate_reads(&self, _visit: &mut dyn FnMut(crate::GateReadFact)) {}
 }
 
 /// A source's realm names and unreadable counts, as its `scope` hands
@@ -281,6 +283,7 @@ struct WholeRun {
     facts: RunFacts,
     parks: Vec<Park>,
     sites: Vec<Site>,
+    gate_reads: Vec<crate::GateReadFact>,
     readable: bool,
 }
 
@@ -297,6 +300,8 @@ fn whole_run(run: &AnalyticsRun, label: &str, now: i64) -> WholeRun {
     parks.sort_by(|left, right| {
         optional(left.phase.as_deref()).cmp(&optional(right.phase.as_deref()))
     });
+    let realm = read.realm.unwrap_or_else(|| label.to_string());
+    let gate_reads = crate::gate_reads::facts_of(events, None);
     WholeRun {
         hearth: label.to_string(),
         run_id: run
@@ -305,7 +310,7 @@ fn whole_run(run: &AnalyticsRun, label: &str, now: i64) -> WholeRun {
             .map(|event| event.run_id.clone())
             .unwrap_or_default(),
         facts: RunFacts {
-            realm: read.realm.unwrap_or_else(|| label.to_string()),
+            realm,
             recipe: read.recipe,
             open: run.state.is_some_and(is_open),
             started: read.started_ms,
@@ -320,6 +325,7 @@ fn whole_run(run: &AnalyticsRun, label: &str, now: i64) -> WholeRun {
         },
         parks,
         sites,
+        gate_reads,
         readable: run.state.is_some(),
     }
 }
@@ -534,6 +540,16 @@ impl FactSource for WholeRead {
             visit(site_fact(whole, &whole.sites[site], self.window));
         }
     }
+
+    fn gate_reads(&self, visit: &mut dyn FnMut(crate::GateReadFact)) {
+        for run in &self.runs {
+            for fact in &run.gate_reads {
+                if self.window.holds(fact.at) {
+                    visit(fact.clone());
+                }
+            }
+        }
+    }
 }
 
 /// One site of `whole`'s run as the figures fold it, its in-window facts
@@ -652,6 +668,12 @@ impl FactSource for FactUnion {
         sites.sort_by(|left, right| site_key(left, order).cmp(&site_key(right, order)));
         for site in sites {
             visit(site);
+        }
+    }
+
+    fn gate_reads(&self, visit: &mut dyn FnMut(crate::GateReadFact)) {
+        for source in &self.sources {
+            source.gate_reads(visit);
         }
     }
 }
