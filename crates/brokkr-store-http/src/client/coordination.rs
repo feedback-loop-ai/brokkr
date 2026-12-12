@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::Held;
 use brokkr_store::ports::{
-    ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply, CoordinationStore, Judge,
+    ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply, CoordinationStore, Judge,
     OffsetDateTime, PendingEvents, PortLock, PortLockOutcome,
 };
 use brokkr_store::{
@@ -60,6 +60,15 @@ impl CoordinationStore for HttpStore {
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         self.claim_judged(ask, judge)
+    }
+
+    fn claim_next_checked(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+        check: ClaimCheck<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        self.claim_judged_once(ask, judge, check)
     }
 
     fn apply_cooldowns(

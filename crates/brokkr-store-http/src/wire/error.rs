@@ -48,9 +48,37 @@ pub(crate) enum WireError {
     Claim(WireClaimRefusal),
     ProbeHoldUnserved,
     LockLost,
+    Port(PortRefusal),
     Other {
         message: String,
     },
+}
+
+/// Refusals a server can return while composing the storage ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PortRefusal {
+    #[error("the queue changed since it was offered")]
+    OfferMoved,
+    #[error("the requested log belongs to another serving instance")]
+    DifferentLog,
+}
+
+impl PortRefusal {
+    pub(crate) fn matches(self, err: &StoreError) -> bool {
+        Self::of(err) == Some(self)
+    }
+
+    fn of(err: &StoreError) -> Option<Self> {
+        match err {
+            StoreError::Io(io) => io.get_ref()?.downcast_ref::<Self>().copied(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_store(self) -> StoreError {
+        std::io::Error::other(self).into()
+    }
 }
 
 /// [`Status`] on the wire.
@@ -116,12 +144,9 @@ struct WireSeatContract(&'static str);
 
 impl<'de> Deserialize<'de> for WireSeatContract {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        use SeatRecordVersion::*;
         let contract = String::deserialize(input)?;
-        [V1, V2, V3, V4, V5, V6, V7, V8, V9]
-            .into_iter()
+        SeatRecordVersion::from_contract(&contract)
             .map(SeatRecordVersion::contract)
-            .find(|&known| known == contract)
             .map(Self)
             .ok_or_else(|| serde::de::Error::custom("unknown seat record contract"))
     }
@@ -212,9 +237,12 @@ fn log_of(err: StoreError) -> WireError {
             WireLogRefusal::AlreadyAcknowledged { run_id, seq }
         }
         other => {
-            return WireError::Other {
-                message: other.to_string(),
-            }
+            return match PortRefusal::of(&other) {
+                Some(port) => WireError::Port(port),
+                None => WireError::Other {
+                    message: other.to_string(),
+                },
+            };
         }
     };
     WireError::Log(refusal)
@@ -256,6 +284,7 @@ impl WireError {
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),
             Self::LockLost => HttpStoreError::LockLost(op).into(),
             Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
+            Self::Port(refusal) => refusal.into_store(),
             Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
         }
     }

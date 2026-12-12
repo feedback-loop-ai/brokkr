@@ -110,6 +110,14 @@ fn split_ports(split: &Split) -> Ports<'_> {
 
 type FirstRequest<B> = Box<dyn FnOnce(&Server<B>, TcpStream) + Send>;
 
+fn accept_after<B: Send>(server: &Server<B>, listener: &TcpListener, skip: usize) -> TcpStream {
+    for _ in 0..skip {
+        let (stream, _) = listener.accept().unwrap();
+        server.connection(stream);
+    }
+    listener.accept().unwrap().0
+}
+
 impl Served {
     pub(crate) fn start() -> Served {
         Served::with(config())
@@ -128,6 +136,10 @@ impl Served {
     }
 
     fn split_first(first: Option<FirstRequest<Split>>) -> Served {
+        Self::split_after(first.map(|handle| (0, handle)))
+    }
+
+    fn split_after(first: Option<(usize, FirstRequest<Split>)>) -> Served {
         let split = Split::new();
         let path = split._dir.path().join("queue.db");
         let server = Server::with_ports(split, split_ports, config()).unwrap();
@@ -138,7 +150,7 @@ impl Served {
         server: Server<B>,
         kept: impl Send + 'static,
         path: PathBuf,
-        first: Option<FirstRequest<B>>,
+        first: Option<(usize, FirstRequest<B>)>,
     ) -> Served {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -146,8 +158,8 @@ impl Served {
         let stopping = Arc::clone(&stop);
         let serving = thread::spawn(move || {
             thread::scope(|scope| {
-                if let Some(first) = first {
-                    let (stream, _) = listener.accept().unwrap();
+                if let Some((skip, first)) = first {
+                    let stream = accept_after(&server, &listener, skip);
                     let server = &server;
                     scope.spawn(move || first(server, stream));
                 }

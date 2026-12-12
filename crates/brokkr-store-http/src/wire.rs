@@ -25,7 +25,7 @@ mod error;
 pub(crate) use claim::{
     OwnedCandidate, WireCandidate, WireClaimOutcome, WireDisposal, WireJudgement, WireStartRefusal,
 };
-pub(crate) use error::WireError;
+pub(crate) use error::{PortRefusal, WireError};
 
 /// An instant as whole Unix nanoseconds, the one exact form of an
 /// [`OffsetDateTime`] on the wire (`#[serde(with = "instant")]`).

@@ -117,6 +117,7 @@ pub struct Server<B> {
     tokens: Tokens,
     config: ServerConfig,
     leases: Leases,
+    log_id: Uuid,
     open: AtomicUsize,
 }
 
@@ -152,6 +153,7 @@ impl<B: Send> Server<B> {
             tokens: Tokens::new(&config.tokens)?,
             config,
             leases: Leases::default(),
+            log_id: Uuid::new_v4(),
             open: AtomicUsize::new(0),
         })
     }
@@ -181,11 +183,15 @@ impl<B: Send> Server<B> {
 
     /// Read, answer and close one connection.
     pub(crate) fn connection(&self, mut stream: TcpStream) {
-        let mut reader = RequestRead {
-            stream: &mut stream,
-            started: Instant::now(),
-            wait: self.config.read_wait,
-        };
+        let started = Instant::now();
+        let mut reader = RequestRead::new(
+            self.config.read_wait,
+            || started.elapsed(),
+            |buf, left| {
+                stream.set_read_timeout(Some(left))?;
+                stream.read(buf)
+            },
+        );
         match http::read_request(&mut reader, self.config.body_max) {
             Ok(request) => {
                 let reply = self.answer(&request);
@@ -234,6 +240,7 @@ impl<B: Send> Server<B> {
         dispatch::dispatch(
             (self.ports)(&backend.value),
             &self.leases,
+            self.log_id,
             op,
             &request.body,
         )
@@ -245,21 +252,32 @@ impl<B: Send> Server<B> {
 }
 
 /// Read each part of a request within the same deadline.
-struct RequestRead<'a> {
-    stream: &'a mut TcpStream,
-    started: Instant,
+pub(crate) struct RequestRead<C, R> {
     wait: Duration,
+    elapsed: C,
+    read_part: R,
 }
 
-impl Read for RequestRead<'_> {
+impl<C: Fn() -> Duration, R: FnMut(&mut [u8], Duration) -> io::Result<usize>> RequestRead<C, R> {
+    pub(crate) fn new(wait: Duration, elapsed: C, read_part: R) -> Self {
+        Self {
+            wait,
+            elapsed,
+            read_part,
+        }
+    }
+}
+
+impl<C: Fn() -> Duration, R: FnMut(&mut [u8], Duration) -> io::Result<usize>> Read
+    for RequestRead<C, R>
+{
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let left = self.wait.saturating_sub(self.started.elapsed());
+        let left = self.wait.saturating_sub((self.elapsed)());
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
-        let read = self.stream.read(buf);
-        if self.started.elapsed() >= self.wait {
+        let read = (self.read_part)(buf, left);
+        if (self.elapsed)() >= self.wait {
             return Err(io::ErrorKind::TimedOut.into());
         }
         read

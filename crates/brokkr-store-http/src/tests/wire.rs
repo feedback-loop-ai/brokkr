@@ -158,6 +158,28 @@ fn every_typed_refusal_is_read_back_as_itself() {
 }
 
 #[test]
+fn a_seat_record_refusal_resolves_each_published_contract_path() {
+    let wire = |contract: &str| {
+        serde_json::json!({"log": {"seat_record": {
+            "seq": 2, "path": "/", "contract": contract, "settled_member": null
+        }}})
+        .to_string()
+    };
+    for revision in 1..=9 {
+        let path = format!("contracts/seat-record.v{revision}.schema.json");
+        let refusal: WireError = serde_json::from_str(&wire(&path)).unwrap();
+        assert!(matches!(
+            refusal.into_store("append"),
+            StoreError::SeatRecord(record) if record.contract == path
+        ));
+    }
+    let unknown = serde_json::from_str::<WireError>(&wire("contracts/unknown.json")).unwrap_err();
+    assert!(unknown
+        .to_string()
+        .starts_with("unknown seat record contract"));
+}
+
+#[test]
 fn contention_is_read_back_as_contention_on_the_clients_operation() {
     let err = round_trip(StoreError::Contended {
         operation: "server side",

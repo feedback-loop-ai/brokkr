@@ -32,6 +32,7 @@ pub(crate) enum LogOp {
     RunMetadata,
     RunClaimLease,
     ListRunIds,
+    Identity,
 }
 
 /// [`brokkr_store::ports::ProjectionStore`]'s methods.
@@ -176,7 +177,7 @@ impl Op {
 }
 
 impl LogOp {
-    const ALL: [LogOp; 12] = [
+    const ALL: [LogOp; 13] = [
         LogOp::CreateRun,
         LogOp::CreateRunWithEvents,
         LogOp::CreateRunWithEventsFenced,
@@ -189,6 +190,7 @@ impl LogOp {
         LogOp::RunMetadata,
         LogOp::RunClaimLease,
         LogOp::ListRunIds,
+        LogOp::Identity,
     ];
 
     fn spec(self) -> (&'static str, Scope) {
@@ -205,6 +207,7 @@ impl LogOp {
             LogOp::RunMetadata => ("run-metadata", Scope::Read),
             LogOp::RunClaimLease => ("run-claim-lease", Scope::Read),
             LogOp::ListRunIds => ("list-run-ids", Scope::Read),
+            LogOp::Identity => ("identity", Scope::Read),
         }
     }
 }

@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
-    read_verified_log, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge, Judgement,
-    PortLockOutcome, ProjectionStore, RunMetadata,
+    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
+    Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
@@ -19,7 +19,7 @@ use crate::body::{
     StepReq, StreamReq,
 };
 use crate::op::{ClaimOp, LogOp, Op, ProjectionOp};
-use crate::wire::{OwnedCandidate, WireCandidate, WireJudgement};
+use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgement};
 
 /// How many times a judged claim is offered a queue that moved before it
 /// ends as contended.
@@ -79,6 +79,11 @@ pub(super) fn port_lock(locked: Locked) -> PortLockOutcome {
 impl EventLog for HttpStore {
     fn remote_address(&self) -> Option<&str> {
         Some(self.inner.endpoint.base())
+    }
+
+    fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
+        let id: Text<uuid::Uuid> = self.call(Op::Log(LogOp::Identity), &Empty {})?;
+        Ok(Some(id.0))
     }
 
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
@@ -206,15 +211,15 @@ impl ProjectionStore for HttpStore {
     /// Rebuild over the served log in its projection transaction. A log
     /// from another store ships its verified runs whole.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        let runs = if log.remote_address() == self.remote_address() {
-            None
-        } else {
-            Some(shipped_runs(log)?)
-        };
-        self.call(
-            Op::Projection(ProjectionOp::RebuildFrom),
-            &RebuildReq { runs },
-        )
+        let op = Op::Projection(ProjectionOp::RebuildFrom);
+        if let Some(id) = log.remote_log_id()? {
+            match self.call(op, &RebuildReq::Served { id: Text(id) }) {
+                Err(err) if PortRefusal::DifferentLog.matches(&err) => {}
+                result => return result,
+            }
+        }
+        let runs = shipped_runs(log)?;
+        self.call(op, &RebuildReq::Shipped { runs })
     }
 }
 
@@ -276,22 +281,37 @@ impl HttpStore {
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let started = Instant::now();
-        let ask = AskReq::of(ask);
         for _ in 0..CLAIM_ROUNDS {
-            let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
-            let req = ClaimReq {
-                ask: ask.clone(),
-                judged: judge_all(candidates, &mut *judge),
-            };
-            let reply: ClaimReply = self.call(Op::Claim(ClaimOp::ClaimNext), &req)?;
-            if reply.settled {
-                return Ok(reply.outcome.into());
+            match self.claim_judged_once(ask, &mut *judge, &mut |_| Ok(())) {
+                Err(err) if PortRefusal::OfferMoved.matches(&err) => {}
+                result => return result,
             }
         }
         Err(StoreError::Contended {
             operation: "claim_next",
             waited_ms: started.elapsed().as_millis(),
         })
+    }
+
+    /// Screen once so callers composing claims can own the retry and keep
+    /// their judge and check scoped to a single offer.
+    pub(super) fn claim_judged_once(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+        check: ClaimCheck<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        let ask = AskReq::of(ask);
+        let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+        let judged = judge_all(candidates, judge);
+        check(judged.len() as u32)?;
+        let reply: ClaimReply =
+            self.call(Op::Claim(ClaimOp::ClaimNext), &ClaimReq { ask, judged })?;
+        if reply.settled {
+            Ok(reply.outcome.into())
+        } else {
+            Err(PortRefusal::OfferMoved.into_store())
+        }
     }
 }
 
