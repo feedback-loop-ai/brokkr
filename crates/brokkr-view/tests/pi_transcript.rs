@@ -2,7 +2,7 @@
 
 use brokkr_view::transcript::{project, Block, Projection, Snapshot, TranscriptKind};
 
-#[path = "../src/transcript/tests/recording.rs"]
+#[path = "../src/transcript/opencode/tests/recordings.rs"]
 mod recordings;
 
 fn recording(name: &str) -> String {
