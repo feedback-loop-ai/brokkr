@@ -721,6 +721,11 @@ impl PgStore {
         })
     }
 
+    /// Record that the work of a queue entry that started a run has merged.
+    pub fn queue_merge(&self, entry: EntryId, by: Attribution<'_>) -> Result<(), StoreError> {
+        coordination::queue_merge(&mut *self.coordination.lock()?, entry, by)
+    }
+
     #[cfg(test)]
     pub(crate) fn list_projected_headers(
         &self,

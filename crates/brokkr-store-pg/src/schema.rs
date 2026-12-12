@@ -469,6 +469,19 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         ],
     },
     TableSpec {
+        name: "brokkr_queue_merges",
+        columns: &[
+            col!("seq", BigSerial, false, "PRIMARY KEY"),
+            col!("entry_id", BigInt, false, "REFERENCES brokkr_queue_entries(id)"),
+            col!("operator", Text, false, ""),
+            col!("reason", Text, false, ""),
+            col!("recorded_at", Text, false, ""),
+        ],
+        checks: &[],
+        table_constraints: &[],
+        indexes: &["CREATE INDEX IF NOT EXISTS brokkr_queue_merges_entry_idx ON brokkr_queue_merges (entry_id)"],
+    },
+    TableSpec {
         name: "brokkr_queue_waits",
         columns: &[
             col!(

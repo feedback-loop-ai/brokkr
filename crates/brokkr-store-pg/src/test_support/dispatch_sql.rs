@@ -234,11 +234,26 @@ fn attributed_write(params: &[Option<String>]) -> (i64, String, String, String, 
     )
 }
 
+pub(super) const MERGE_EXISTS: &str =
+    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int";
+
+pub(super) fn merge_col(db: &MockDb, id: i64) -> Option<String> {
+    Some(u8::from(db.queue_merges.contains_key(&id)).to_string())
+}
+
 fn exec_provenance_repin_and_spawn(
     db: &mut MockDb,
     norm: &str,
     params: &[Option<String>],
 ) -> SqlRes {
+    if norm == "INSERT INTO brokkr_queue_merges (entry_id, operator, reason, recorded_at) VALUES ($1::bigint, $2, $3, $4)" {
+        db.queue_merges.entry(pi64(params, 0)).or_default().push((
+            pstr(params, 1).into(),
+            pstr(params, 2).into(),
+            pstr(params, 3).into(),
+        ));
+        return Ok((vec![], "INSERT 0 1".into()));
+    }
     if norm == "UPDATE brokkr_runs SET claim_lease = $2 WHERE run_id = $1" {
         let run_id = pstr(params, 0);
         let lease = pstr(params, 1);

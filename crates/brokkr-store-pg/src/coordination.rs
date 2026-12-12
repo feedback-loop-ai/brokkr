@@ -5,6 +5,7 @@
 
 mod cooldowns;
 mod latches;
+mod merges;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -22,6 +23,7 @@ pub(crate) use self::cooldowns::{
     sync_verified_cooldowns_tx,
 };
 pub(crate) use self::latches::{queue_latch, queue_latch_in_tx, queue_repin};
+pub(crate) use self::merges::{queue_merge, queue_merge_exists};
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, PgRow};
@@ -40,7 +42,9 @@ macro_rules! queue_entries_with_provenance {
         concat!(
             "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,
             (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id),
-            l.seq, l.finding
+            l.seq, l.finding, ",
+            queue_merge_exists!(),
+            "
      FROM brokkr_queue_entries e
      LEFT JOIN LATERAL (
          SELECT seq, finding FROM brokkr_queue_latches
@@ -65,6 +69,8 @@ const SELECT_ENTRY_POSITION_SQL: &str =
        AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))";
 const SELECT_ENTRY_WAITS_SQL: &str =
     "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC";
+const SELECT_ENTRY_STATUS_FOR_UPDATE_SQL: &str =
+    "SELECT status, run_id FROM brokkr_queue_entries WHERE id = $1::bigint FOR UPDATE";
 const SELECT_RUN_LINK_SQL: &str = "SELECT id FROM brokkr_queue_entries WHERE run_id = $1 LIMIT 1";
 const LINK_QUEUE_ENTRY_SQL: &str = "UPDATE brokkr_queue_entries
      SET status = 'claimed', run_id = $1
@@ -624,7 +630,8 @@ fn decode_queue_row(
         .map(decode_pg_text)
         .transpose()
         .map_err(PgError::into_store_error)?;
-    let (state, position) = decode_entry_state(status, run_id, pos)?;
+    let merged = row.get_i64(9).map_err(PgError::into_store_error)? != 0;
+    let (state, position) = decode_entry_state(status, run_id, merged, pos)?;
     let waits = waits_by_entry.remove(&id).unwrap_or_default();
     let mut entry = QueueEntry::new(
         EntryId(id),
@@ -650,6 +657,7 @@ pub(super) fn decoded_text_col(row: &PgRow, col: usize) -> Result<String, StoreE
 pub(crate) fn decode_entry_state(
     status: &str,
     run_id: Option<&str>,
+    merged: bool,
     pos: &mut u32,
 ) -> Result<(EntryState, Option<u32>), StoreError> {
     match status {
@@ -670,7 +678,7 @@ pub(crate) fn decode_entry_state(
             Some(run) => Ok((
                 EntryState::Claimed {
                     run: run.to_string(),
-                    merged: false,
+                    merged,
                 },
                 None,
             )),
