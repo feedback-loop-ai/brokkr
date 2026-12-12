@@ -71,11 +71,11 @@ fn each_outcome_shows_its_status() {
     assert_eq!(
         outcomes.map(status),
         [
-            ("working", "running"),
-            ("succeeded", "completed"),
-            ("failed", "stopped"),
-            ("indeterminate", "awaiting_operator"),
-            ("carried", "completed"),
+            SeatStatus::Working,
+            SeatStatus::Succeeded,
+            SeatStatus::Failed,
+            SeatStatus::Indeterminate,
+            SeatStatus::Carried,
         ]
     );
 }

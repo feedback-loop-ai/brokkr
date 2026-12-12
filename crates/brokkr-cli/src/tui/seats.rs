@@ -30,7 +30,7 @@ pub(super) fn draw_seats(
         // field too — `tool` is `Some` exactly while the seat works — so
         // it tints the cell rather than recomposing its text.
         let live = match part.activity.tool {
-            Some(_) => tone_style("working"),
+            Some(_) => seat_style(brokkr_view::StatusClass::Running),
             None => plain(),
         };
         // The model and the boundary its hands stood behind, through the
@@ -42,7 +42,7 @@ pub(super) fn draw_seats(
                 cell(
                     text,
                     if index == 1 {
-                        tone_style(&part.status)
+                        seat_style(part.status_class)
                     } else {
                         plain()
                     },
@@ -110,7 +110,7 @@ pub(super) fn seat_texts(part: &Participant) -> [String; FITTED] {
     let pair = render::served_text(&part.served);
     [
         part.label.clone(),
-        part.status.clone(),
+        part.status.as_str().to_owned(),
         part.attempts.to_string(),
         part.turns_cell.text.clone(),
         part.cost_cell.text.clone(),

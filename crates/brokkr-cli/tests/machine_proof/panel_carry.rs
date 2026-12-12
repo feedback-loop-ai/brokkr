@@ -216,7 +216,7 @@ fn one_member_runs_and_the_aggregate_and_readouts_keep_the_settled_verdict() {
     let carried = view
         .participants
         .iter()
-        .find(|part| part.status == "carried")
+        .find(|part| part.status == brokkr_view::SeatStatus::Carried)
         .unwrap();
     assert_eq!(carried.label, "review:correctness");
     assert_eq!(

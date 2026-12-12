@@ -185,8 +185,18 @@ pub(crate) fn tone(status: &str) -> Tone {
     }
 }
 
-fn status_code(status: &str) -> &'static str {
-    match tone(status) {
+pub(crate) fn seat_tone(class: brokkr_view::StatusClass) -> Tone {
+    use brokkr_view::StatusClass;
+    match class {
+        StatusClass::Running => Tone::Live,
+        StatusClass::Completed => Tone::Good,
+        StatusClass::Stopped => Tone::Bad,
+        StatusClass::AwaitingOperator | StatusClass::Neutral => Tone::Quiet,
+    }
+}
+
+fn status_code(status: brokkr_view::StatusClass) -> &'static str {
+    match seat_tone(status) {
         Tone::Good => GREEN,
         Tone::Bad => RED,
         Tone::Live => BOLD,
@@ -476,7 +486,7 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
         let pair = served_text(&part.served);
         rows.push([
             Safe::new(&part.label),
-            Safe::new(&part.status),
+            Safe::new(part.status.as_str()),
             Safe::new(&part.attempts.to_string()),
             Safe::new(&part.turns_cell.text),
             Safe::new(&part.cost_cell.text),
@@ -512,7 +522,7 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
         for (index, width) in widths.iter().enumerate() {
             let piece = row[index].padded(*width);
             line.push_str(&if index == 1 {
-                tint(&piece, status_code(&part.status), style)
+                tint(&piece, status_code(part.status_class), style)
             } else {
                 piece
             });
@@ -664,7 +674,7 @@ pub(crate) fn inspect(
             &mut out,
             &format!(
                 "note  {} — {}",
-                Safe::new(&notice.kind).as_str(),
+                Safe::new(notice.kind.as_str()).as_str(),
                 Safe::new(&notice.text).as_str()
             ),
         );
@@ -746,7 +756,7 @@ pub(crate) fn transcript(
             &format!(
                 "turn {} · {} · {}",
                 number,
-                Safe::new(&entry.role).as_str(),
+                Safe::new(entry.role.into_wire()).as_str(),
                 Safe::new(&entry.ts).as_str()
             ),
         );

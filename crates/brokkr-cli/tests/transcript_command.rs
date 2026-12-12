@@ -35,7 +35,7 @@ impl World {
 }
 
 /// A run with one participant and no transcript reference yet.
-fn world() -> World {
+pub(super) fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
     let home = dir.path().join("home");
@@ -83,7 +83,7 @@ fn record(world: &World, transcript: Value) {
 }
 
 /// `brokkr runs <args> --db <db>` in `world`: every read here is the runs family's.
-fn run(world: &World, args: &[&str]) -> std::process::Output {
+pub(super) fn run(world: &World, args: &[&str]) -> std::process::Output {
     let argv = [&["runs"][..], args].concat();
     in_world(&argv, &world.db, &world.home, world.path())
 }

@@ -1,14 +1,21 @@
 //! Recorded metadata for Claude and Codex and the projected role vocabulary.
 
 /// Who speaks a turn. A no-turn outcome from `RowOutcome::nothing` has an empty role.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) enum Role {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Role {
+    #[serde(rename = "user")]
     User,
+    #[serde(rename = "assistant")]
     Assistant,
+    #[serde(rename = "tool")]
     Tool,
+    #[serde(rename = "developer")]
     Developer,
+    #[serde(rename = "system")]
     System,
+    #[serde(rename = "unknown")]
     InvalidRecorded,
+    #[serde(rename = "")]
     NoTurn,
 }
 
@@ -26,7 +33,7 @@ impl Role {
     }
 
     /// The spelling every surface shows.
-    pub(super) fn into_wire(self) -> String {
+    pub const fn into_wire(self) -> &'static str {
         match self {
             Role::User => "user",
             Role::Assistant => "assistant",
@@ -36,7 +43,6 @@ impl Role {
             Role::InvalidRecorded => "unknown",
             Role::NoTurn => "",
         }
-        .to_string()
     }
 }
 

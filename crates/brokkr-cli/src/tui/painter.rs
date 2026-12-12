@@ -474,8 +474,8 @@ pub(super) fn graph_lines(
     }
     for notice in &view.notices {
         lines.push(line(
-            &format!("note  {} — {}", notice.kind, notice.text),
-            tone_style("working"),
+            &format!("note  {} — {}", notice.kind.as_str(), notice.text),
+            seat_style(brokkr_view::StatusClass::Running),
         ));
     }
     // The pulse gate reads the shared standing's word, never the fold's raw

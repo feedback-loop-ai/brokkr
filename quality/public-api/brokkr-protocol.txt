@@ -12,8 +12,11 @@ pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
+pub fn brokkr_protocol::adapter_data::AdapterKind::capability_name(self) -> &'static str
+pub fn brokkr_protocol::adapter_data::AdapterKind::checkpoint_harness(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'static str
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
 pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding

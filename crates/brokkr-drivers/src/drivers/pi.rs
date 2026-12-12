@@ -115,11 +115,13 @@ impl HarnessDriver for PiDriver {
     }
 
     fn driver_name(&self) -> String {
-        PROVIDER.to_owned()
+        crate::adapter_data::AdapterKind::Pi
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        PROVIDER
+        crate::adapter_data::AdapterKind::Pi.command_name()
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<PiPlan, DriverError> {
