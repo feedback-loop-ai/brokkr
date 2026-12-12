@@ -78,6 +78,9 @@ mod env_guard;
 #[path = "../../../tests/support/envelope.rs"]
 mod envelope_builder;
 #[cfg(test)]
+#[path = "bundle/gate_read/invocation_tests.rs"]
+mod gate_read_invocation_fixture;
+#[cfg(test)]
 #[path = "../../../tests/support/late.rs"]
 mod late;
 #[cfg(test)]

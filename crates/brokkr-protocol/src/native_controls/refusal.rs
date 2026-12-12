@@ -233,6 +233,9 @@ pub enum RebuildRefusal {
     /// A Codex rejoin carries an argument a rejoin cannot carry.
     #[error("a rejoin its driver declines, an argument a rejoin cannot carry")]
     CodexRejoinUncarriableArgument,
+    /// A boxed Codex rejoin lacks a valid verified engine-origin hands range.
+    #[error("a rejoin its driver declines, restrictions unavailable")]
+    CodexRejoinRestrictionsUnavailable,
     /// A DSH serving request lacks a staged overlay or prompt.
     #[error("no staged overlay or no prompt, which every dsh command carries")]
     DshMissingOverlayOrPrompt,
@@ -242,9 +245,15 @@ pub enum RebuildRefusal {
     /// Qoder has no modelled grammar to read back.
     #[error("a qoder command, which no modelled grammar reads back")]
     UnmodelledQoder,
+    /// The opencode driver delivers its controls in engine-owned configuration.
+    #[error("an opencode command, which no modelled grammar reads back")]
+    UnmodelledOpencode,
     /// Agy has no modelled grammar to read back.
     #[error("an agy command, which no modelled grammar reads back")]
     UnmodelledAgy,
+    /// Pi composes its whole command in the driver.
+    #[error("a pi command, which no modelled grammar reads back")]
+    UnmodelledPi,
 }
 
 #[cfg(test)]

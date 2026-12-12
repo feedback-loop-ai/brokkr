@@ -1,0 +1,8 @@
+926739 sendto(21, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1796907088, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+926739 connect(22, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+926739 connect(21, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+926739 connect(21, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+926739 sendmmsg(21, [{msg_hdr={msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\fp\1 \0\1\0\0\0\0\0\1\3api\10deepseek\3com\0\0\1\0\1\0\0)\4\260\0\0\0\0\0\0", iov_len=45}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=45}, {msg_hdr={msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\23\16\1 \0\1\0\0\0\0\0\1\3api\10deepseek\3com\0\0\34\0\1\0\0)\4\260\0\0\0\0\0\0", iov_len=45}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=45}], 2, MSG_NOSIGNAL) = 2
+926739 connect(21, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("3.173.21.63")}, 16) = 0
+926739 connect(21, {sa_family=AF_INET6, sin6_port=htons(0), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2600:9000:2715:0:3d00:c8:4:9d02", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+926729 connect(21, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("3.173.21.63")}, 16) = -1 EINPROGRESS (Operation now in progress)

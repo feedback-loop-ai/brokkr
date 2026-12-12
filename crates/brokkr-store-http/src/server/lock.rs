@@ -1,4 +1,4 @@
-//! Locks over HTTP (decision 0151 ruling 4): a lock is held by its
+//! Locks over HTTP (decision 0156 ruling 4): a lock is held by its
 //! connection. The server answers an acquired lock with a first line and
 //! keeps the connection open; when the client drops its
 //! [`PortLock`](brokkr_store::ports::PortLock), or dies, the connection

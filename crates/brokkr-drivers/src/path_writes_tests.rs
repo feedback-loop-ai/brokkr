@@ -13,7 +13,7 @@ fn every_lib_test_that_writes_path_runs_in_an_engine_of_its_own() {
         path_writes::walk(env!("CARGO_MANIFEST_DIR"), "lib.rs"),
         [
             ("adapters/agy/tests.rs:1199", true),
-            ("adapters/dsh_hands/tests.rs:1444", true),
+            ("adapters/dsh_hands/tests.rs:1448", true),
             ("probe/tests.rs:950", true),
             ("probe/tests.rs:953", true),
         ]

@@ -136,6 +136,14 @@ pub(crate) fn git_in_worktree(repo: &Path) -> Command {
             cmd.arg("-c").arg(safe_directory_arg(&canonical));
         }
     }
+    apply_git_hardening(&mut cmd);
+    cmd
+}
+
+/// Apply host-side Git hardening flags so repository-configured hooks,
+/// fsmonitor scripts, and replace refs never execute in the engine process
+/// (shared by snapshot and gate-read Git observations; decision 0071 ruling 5).
+pub(crate) fn apply_git_hardening(cmd: &mut Command) {
     cmd.args([
         "-c",
         "core.hooksPath=/dev/null",
@@ -146,7 +154,6 @@ pub(crate) fn git_in_worktree(repo: &Path) -> Command {
         "-c",
         "core.useReplaceRefs=false",
     ]);
-    cmd
 }
 
 fn git_with_index(repo: &Path, index: &Path) -> Command {
@@ -414,7 +421,7 @@ fn commit_index_and_head(
     Ok(new_head)
 }
 
-fn verify_repository(repo: &Path) -> Result<(), SnapshotError> {
+pub(crate) fn verify_repository(repo: &Path) -> Result<(), SnapshotError> {
     let mut cmd = git_in_worktree(repo);
     cmd.args(["rev-parse", "--show-toplevel"]);
     let out = git_output(cmd, "rev-parse")?;
@@ -454,7 +461,7 @@ enum ContentFilterCheck {
 /// scopes (`local`, `worktree`, `command`, etc.) are refused unconditionally;
 /// ambient `system`/`global` drivers (such as runner-wide `git-lfs`) are
 /// refused when bound to any candidate path by `git check-attr filter`.
-fn refuse_active_content_filters(repo: &Path) -> Result<(), SnapshotError> {
+pub(crate) fn refuse_active_content_filters(repo: &Path) -> Result<(), SnapshotError> {
     let mut cmd = git_in_worktree(repo);
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     let stdout = git_stdout(cmd, "config")?;
@@ -745,7 +752,7 @@ fn git_stdout(cmd: Command, step: &'static str) -> Result<Vec<u8>, SnapshotError
     checked_stdout(git_output(cmd, step)?, step)
 }
 
-fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
+pub(crate) fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

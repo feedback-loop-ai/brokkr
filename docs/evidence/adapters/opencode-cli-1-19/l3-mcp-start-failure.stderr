@@ -1,0 +1,26 @@
+timestamp=2026-12-10T13:18:58.520Z level=INFO run=b234f624 message="creating instance" directory=/var/tmp/probe-opencode/work/l3-ws
+timestamp=2026-12-10T13:18:58.522Z level=INFO run=b234f624 message=fromDirectory directory=/var/tmp/probe-opencode/work/l3-ws
+timestamp=2026-12-10T13:18:58.561Z level=INFO run=b234f624 message=bootstrapping directory=/var/tmp/probe-opencode/work/l3-ws
+timestamp=2026-12-10T13:18:58.566Z level=INFO run=b234f624 message=loading path=/var/tmp/probe-opencode/home-engine/.config/opencode/config.json
+timestamp=2026-12-10T13:18:58.566Z level=INFO run=b234f624 message=loading path=/var/tmp/probe-opencode/home-engine/.config/opencode/opencode.json
+timestamp=2026-12-10T13:18:58.566Z level=INFO run=b234f624 message=loading path=/var/tmp/probe-opencode/home-engine/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T13:18:58.646Z level=INFO run=b234f624 message="all LSPs are disabled"
+timestamp=2026-12-10T13:18:58.647Z level=INFO run=b234f624 message="all formatters are disabled"
+timestamp=2026-12-10T13:18:58.647Z level=INFO run=b234f624 message=init
+timestamp=2026-12-10T13:18:58.799Z level=INFO run=b234f624 message=created id=ses_d9fe49710ffeDxE01nE9moASZh slug=crisp-engine version=1.19.6 projectID=global directory=/var/tmp/probe-opencode/work/l3-ws path="" workspaceID=undefined parentID=undefined title=l3 agent=undefined model=undefined metadata=undefined permission="[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]" cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1796908738799 time.updated=1796908738799
+timestamp=2026-12-10T13:18:58.811Z level=INFO run=b234f624 message="event connected"
+timestamp=2026-12-10T13:18:58.857Z level=INFO run=b234f624 message=loop session.id=ses_d9fe49710ffeDxE01nE9moASZh step=0
+timestamp=2026-12-10T13:18:59.383Z level=INFO run=b234f624 message=tracking hash=ac2d7d2f18fcbce4d05f46ae5e541c38223fe558 cwd=/var/tmp/probe-opencode/work/l3-ws git=/var/tmp/probe-opencode/home-engine/.local/share/opencode/snapshot/global/48bf3ea77b95c015821ab0897ed4f52f6df2f219
+timestamp=2026-12-10T13:18:59.389Z level=INFO run=b234f624 message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T13:18:59.401Z level=WARN run=b234f624 message="server unavailable" key=brokkr-hands type=local status=failed
+timestamp=2026-12-10T13:18:59.452Z level=INFO run=b234f624 message="watcher backend" directory=/var/tmp/probe-opencode/work/l3-ws platform=linux backend=inotify
+timestamp=2026-12-10T13:18:59.458Z level=INFO run=b234f624 message="project copy refresh started" projectID=global
+timestamp=2026-12-10T13:18:59.460Z level=INFO run=b234f624 message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T13:18:59.886Z level=INFO run=b234f624 message="booting location services" directory=/var/tmp/probe-opencode/work/l3-ws workspaceID=undefined
+timestamp=2026-12-10T13:18:59.890Z level=INFO run=b234f624 message=process session.id=ses_d9fe49710ffeDxE01nE9moASZh messageID=msg_2601b6b27001gLHWobsu9vaZEr
+timestamp=2026-12-10T13:18:59.892Z level=INFO run=b234f624 message=stream providerID=capture modelID=m session.id=ses_d9fe49710ffeDxE01nE9moASZh small=false agent=build mode=primary
+timestamp=2026-12-10T13:18:59.898Z level=INFO run=b234f624 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=capture llm.model=m
+timestamp=2026-12-10T13:18:59.931Z level=INFO run=b234f624 message=tracking hash=ac2d7d2f18fcbce4d05f46ae5e541c38223fe558 cwd=/var/tmp/probe-opencode/work/l3-ws git=/var/tmp/probe-opencode/home-engine/.local/share/opencode/snapshot/global/48bf3ea77b95c015821ab0897ed4f52f6df2f219
+timestamp=2026-12-10T13:18:59.948Z level=INFO run=b234f624 message=loop session.id=ses_d9fe49710ffeDxE01nE9moASZh step=1
+timestamp=2026-12-10T13:18:59.948Z level=INFO run=b234f624 message="exiting loop" session.id=ses_d9fe49710ffeDxE01nE9moASZh
+timestamp=2026-12-10T13:18:59.954Z level=INFO run=b234f624 message="disposing instance" directory=/var/tmp/probe-opencode/work/l3-ws

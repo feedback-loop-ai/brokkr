@@ -6,7 +6,10 @@ use brokkr_core::envelope::EventType;
 use brokkr_store::{SeatRecordError, StoreError};
 use serde_json::Value;
 
-use super::super::{Engine, EngineError};
+use super::super::heads::Span;
+use super::super::{Engine, EngineError, Unproven};
+use super::{Carried, SequenceRun, StepAt, StepRun, StepVerdict};
+use crate::bundle::SeatClass;
 
 impl Engine {
     /// Append a successful result under the seat-record fence (decision
@@ -32,20 +35,27 @@ impl Engine {
 
     pub(super) fn settle_step_with_head(
         &mut self,
-        run: &super::SequenceRun,
-        at: &super::StepAt,
-        ran: super::StepRun,
-        carried: &mut super::Carried,
-    ) -> Result<super::StepVerdict<()>, EngineError> {
-        let (span, attempt_id) = (
-            super::super::heads::Span::Step,
-            Some(run.attempt_id.to_string()),
-        );
-        if self
-            .finish_gate_head_check(span, run.effect_id, attempt_id)?
-            .is_some()
-        {
-            return Ok(super::StepVerdict::Ended);
+        run: &SequenceRun,
+        at: &StepAt,
+        ran: StepRun,
+        carried: &mut Carried,
+    ) -> Result<StepVerdict<()>, EngineError> {
+        if !matches!(ran.unproven, Unproven::Proven) {
+            carried.all_settled = false;
+        }
+        if at.step.class == SeatClass::Work {
+            if let Some(head) = self.changed_private_head() {
+                carried.work_head = Some(head);
+            }
+        }
+        if let Some(reason) = self.check_gate_span(Span::Step, run.effect_id) {
+            if let Some(kept) =
+                self.settle_gate_defect_private_git(carried.work_head.take(), carried.all_settled)
+            {
+                self.append_kept_notice_to_stderr(&kept.to_string());
+            }
+            self.append_gate_defect(run.effect_id, Some(run.attempt_id.to_string()), &reason)?;
+            return Ok(StepVerdict::Ended);
         }
         self.settle_step(run, at, ran, carried)
     }

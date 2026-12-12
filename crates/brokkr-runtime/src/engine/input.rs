@@ -49,11 +49,25 @@ impl Engine {
     /// Seat input is a pure function of (journal, pinned bundle, feature):
     /// recovery rebuilds it and the digest recorded at request time must
     /// match, or the run parks instead of running something else.
+    #[cfg(test)]
     pub(super) fn seat_input(
         &self,
         state: &RunState,
         phase: &str,
         effect_id: &str,
+    ) -> Result<Value, EngineError> {
+        self.seat_input_with_gate_read(state, phase, effect_id, None)
+    }
+
+    /// [`Engine::seat_input`] carrying an optional opt-in [`super::gate_read::GateReadRequest`]
+    /// projected from the journaled `gate_read` record (absent for non-adopting
+    /// seats so their input digests stay byte-identical).
+    pub(super) fn seat_input_with_gate_read(
+        &self,
+        state: &RunState,
+        phase: &str,
+        effect_id: &str,
+        gate_read: Option<&super::gate_read::GateReadRequest>,
     ) -> Result<Value, EngineError> {
         let seat = self.bundle.seats.get(phase).ok_or_else(|| {
             let detail = format!("no seat for phase '{phase}' (compile enforces this)");
@@ -111,6 +125,10 @@ impl Engine {
             }
         }
         self.marks().seat_dialect(phase, has_change, &mut input);
+        if let Some(request) = gate_read {
+            let patch_path = request.patch_path(&self.run_local(), effect_id);
+            super::gate_read::attach_input(&mut input, &request.plan, &patch_path)?;
+        }
         Ok(input)
     }
 
@@ -260,6 +278,7 @@ pub struct Unspelled {
 pub(super) enum RunPath {
     Workdir,
     Store,
+    GateReadPatch,
 }
 
 impl RunPath {
@@ -267,12 +286,13 @@ impl RunPath {
         match self {
             Self::Workdir => "seat's workdir",
             Self::Store => "secrets store's path",
+            Self::GateReadPatch => "gate-read patch summary path",
         }
     }
 }
 
 /// `path` as the text a seat's input carries, or refused as `which`.
-fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
+pub(super) fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     path.to_str().ok_or_else(|| Unspelled {
         which,
         path: path.to_path_buf(),

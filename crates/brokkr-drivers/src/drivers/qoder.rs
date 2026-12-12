@@ -1,7 +1,7 @@
 //! The `qoder` (Qoder CLI) harness driver implementing [`HarnessDriver`]
 //! (decision 0133; `#1178`).
 
-use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
+use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
 use crate::adapters::qoder::{self, Launch};
 use crate::adapters::refusal::claude_refusal;
 use crate::adapters::row::Row;
@@ -46,6 +46,17 @@ impl HarnessDriver for QoderDriver {
                 |err| DriverError::MaskedQoder(secret::mask_projected(&err, ctx.bindings)),
             )?;
         Ok(QoderPlan { _staged, launch })
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::in_workdir(
+            &plan.launch.command[0],
+            ctx.workdir,
+        ))
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {

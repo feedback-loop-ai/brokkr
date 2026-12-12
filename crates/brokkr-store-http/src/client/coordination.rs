@@ -259,7 +259,7 @@ impl CoordinationStore for HttpStore {
     }
 
     /// Refused as a PostgreSQL store refuses it: this store takes no probe
-    /// hold, so the probe is not dispatched (decision 0151 ruling 4).
+    /// hold, so the probe is not dispatched (decision 0156 ruling 4).
     fn hold_probe(
         &self,
         hold: &brokkr_store::ProbeHold<'_>,

@@ -238,7 +238,7 @@ fn judge_all(
 }
 
 impl HttpStore {
-    /// A judged claim over HTTP (decision 0151 ruling 4): the server
+    /// A judged claim over HTTP (decision 0156 ruling 4): the server
     /// offers the queue as a claim would read it, the client judges it,
     /// and the server claims only while what it offers inside the claim's
     /// own transaction is, entry for entry, what was judged. A queue that

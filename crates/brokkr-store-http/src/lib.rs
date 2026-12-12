@@ -1,4 +1,4 @@
-//! The HTTP+JSON storage backend (decision 0151, `#1463` Slice 1).
+//! The HTTP+JSON storage backend (decision 0156, `#1463` Slice 1).
 //!
 //! [`HttpStore`] implements `brokkr-store`'s three storage ports,
 //! [`EventLog`], [`ProjectionStore`] and [`CoordinationStore`], over the

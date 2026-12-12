@@ -1,4 +1,4 @@
-//! The `/v1` wire forms of the store's port types (decision 0151 ruling 2).
+//! The `/v1` wire forms of the store's port types (decision 0156 ruling 2).
 //!
 //! `brokkr-store`'s port types carry no serde, so this module mirrors each
 //! one the HTTP contract moves, field for field, with a conversion each

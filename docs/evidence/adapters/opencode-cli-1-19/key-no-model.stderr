@@ -1,0 +1,26 @@
+timestamp=2026-12-10T12:58:46.000Z level=INFO run=b15bc470 message="creating instance" directory=/var/tmp/probe-opencode/work/keynomodel
+timestamp=2026-12-10T12:58:46.009Z level=INFO run=b15bc470 message=fromDirectory directory=/var/tmp/probe-opencode/work/keynomodel
+timestamp=2026-12-10T12:58:46.030Z level=INFO run=b15bc470 message=bootstrapping directory=/var/tmp/probe-opencode/work/keynomodel
+timestamp=2026-12-10T12:58:46.035Z level=INFO run=b15bc470 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/config.json
+timestamp=2026-12-10T12:58:46.036Z level=INFO run=b15bc470 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/opencode.json
+timestamp=2026-12-10T12:58:46.036Z level=INFO run=b15bc470 message=loading path=/var/tmp/probe-opencode/home-l1/.config/opencode/opencode.jsonc
+timestamp=2026-12-10T12:58:46.116Z level=INFO run=b15bc470 message="all LSPs are disabled"
+timestamp=2026-12-10T12:58:46.117Z level=INFO run=b15bc470 message="all formatters are disabled"
+timestamp=2026-12-10T12:58:46.117Z level=INFO run=b15bc470 message=init
+timestamp=2026-12-10T12:58:46.270Z level=INFO run=b15bc470 message=created id=ses_d9ff71781ffeS52tEKrcck1aTV slug=mighty-mountain version=1.19.6 projectID=global directory=/var/tmp/probe-opencode/work/keynomodel path=var/tmp/probe-opencode/work/keynomodel workspaceID=undefined parentID=undefined title="New session - 2026-12-10T12:58:46.270Z" agent=undefined model=undefined metadata=undefined permission="[{\"permission\":\"question\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_enter\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"plan_exit\",\"pattern\":\"*\",\"action\":\"deny\"}]" cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1796907526270 time.updated=1796907526270
+timestamp=2026-12-10T12:58:46.281Z level=INFO run=b15bc470 message="event connected"
+timestamp=2026-12-10T12:58:46.834Z level=INFO run=b15bc470 message=loop session.id=ses_d9ff71781ffeS52tEKrcck1aTV step=0
+timestamp=2026-12-10T12:58:46.847Z level=INFO run=b15bc470 message="shell tool using shell" shell=/usr/bin/bash
+timestamp=2026-12-10T12:58:46.855Z level=INFO run=b15bc470 message=init count=1
+timestamp=2026-12-10T12:58:46.872Z level=INFO run=b15bc470 message=stream providerID=deepseek modelID=deepseek-v4-pro session.id=ses_d9ff71781ffeS52tEKrcck1aTV small=true agent=title mode=primary
+timestamp=2026-12-10T12:58:46.879Z level=INFO run=b15bc470 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=deepseek llm.model=deepseek-v4-pro
+timestamp=2026-12-10T12:58:46.937Z level=INFO run=b15bc470 message="watcher backend" directory=/var/tmp/probe-opencode/work/keynomodel platform=linux backend=inotify
+timestamp=2026-12-10T12:58:46.955Z level=INFO run=b15bc470 message="project copy refresh started" projectID=global
+timestamp=2026-12-10T12:58:46.956Z level=INFO run=b15bc470 message="project copy refresh done" projectID=global updated=[] removed=[]
+timestamp=2026-12-10T12:58:46.958Z level=INFO run=b15bc470 message="booting location services" directory=/var/tmp/probe-opencode/work/keynomodel workspaceID=undefined
+timestamp=2026-12-10T12:58:47.359Z level=INFO run=b15bc470 message=process session.id=ses_d9ff71781ffeS52tEKrcck1aTV messageID=msg_26008eab5001f7vVD7xS3JlL48
+timestamp=2026-12-10T12:58:47.372Z level=INFO run=b15bc470 message=stream providerID=deepseek modelID=deepseek-v4-pro session.id=ses_d9ff71781ffeS52tEKrcck1aTV small=false agent=build mode=primary
+timestamp=2026-12-10T12:58:47.374Z level=INFO run=b15bc470 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=deepseek llm.model=deepseek-v4-pro
+timestamp=2026-12-10T12:58:48.947Z level=INFO run=b15bc470 message=loop session.id=ses_d9ff71781ffeS52tEKrcck1aTV step=1
+timestamp=2026-12-10T12:58:48.948Z level=INFO run=b15bc470 message="exiting loop" session.id=ses_d9ff71781ffeS52tEKrcck1aTV
+timestamp=2026-12-10T12:58:48.951Z level=INFO run=b15bc470 message="disposing instance" directory=/var/tmp/probe-opencode/work/keynomodel

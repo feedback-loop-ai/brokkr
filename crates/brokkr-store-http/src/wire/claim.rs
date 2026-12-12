@@ -1,4 +1,4 @@
-//! The judged claim's wire forms (decision 0151 ruling 4): the candidate
+//! The judged claim's wire forms (decision 0156 ruling 4): the candidate
 //! snapshot a client judges, its judgement, the claim's outcome, and a
 //! failed start's disposal.
 

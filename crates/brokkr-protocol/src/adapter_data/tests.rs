@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use crate::native_controls::SealedBoundary;
 
 use super::{
-    resume_shape_covers, ClaudeRejoinStanding, CLAUDE_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+    resume_shape_covers, ClaudeRejoinStanding, CodexRejoinStanding, CLAUDE_REJOIN_STANDINGS,
+    CODEX_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
 };
 
 #[test]
@@ -144,4 +145,127 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     );
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Harness), None);
     assert_eq!(ClaudeRejoinStanding::boxed(SealedBoundary::Open), None);
+}
+
+#[test]
+fn codex_rejoin_standings_bind_each_coordinate_to_its_exact_shape() {
+    assert_eq!(
+        CODEX_REJOIN_STANDINGS.map(|s| (s, s.boundary(), s.hands(), s.shape())),
+        [
+            (
+                CodexRejoinStanding::WorkSiteHarness,
+                "harness",
+                "none",
+                "work-site",
+            ),
+            (
+                CodexRejoinStanding::WorkSiteInline,
+                "not applicable",
+                "none",
+                "work-site",
+            ),
+            (
+                CodexRejoinStanding::BoxedNamespace,
+                "namespace",
+                "boxed",
+                "boxed-workspace",
+            ),
+        ]
+    );
+    for standing in CODEX_REJOIN_STANDINGS {
+        assert_eq!(
+            CodexRejoinStanding::lookup(standing.boundary(), standing.hands()),
+            Some(standing)
+        );
+    }
+    for (boundary, hands) in [
+        ("open", "none"),
+        ("open", "boxed"),
+        ("harness", "boxed"),
+        ("not applicable", "boxed"),
+        ("namespace", "none"),
+        ("seatbelt", "boxed"),
+        ("container", "boxed"),
+        ("", "none"),
+    ] {
+        assert_eq!(
+            CodexRejoinStanding::lookup(boundary, hands),
+            None,
+            "{boundary} / {hands}"
+        );
+    }
+}
+
+#[test]
+fn dsh_rejoin_standings_pair_exact_boundary_hands_and_shape() {
+    use super::{DshRejoinStanding, DSH_REJOIN_STANDINGS};
+
+    assert_eq!(
+        DSH_REJOIN_STANDINGS,
+        [
+            DshRejoinStanding::HeadlessBoxedNamespace,
+            DshRejoinStanding::HeadlessWork,
+        ]
+    );
+    assert_eq!(
+        DshRejoinStanding::HeadlessBoxedNamespace.boundary(),
+        "namespace"
+    );
+    assert_eq!(DshRejoinStanding::HeadlessBoxedNamespace.hands(), "boxed");
+    assert_eq!(
+        DshRejoinStanding::HeadlessBoxedNamespace.shape(),
+        "headless-boxed"
+    );
+    assert_eq!(DshRejoinStanding::HeadlessWork.boundary(), "not applicable");
+    assert_eq!(DshRejoinStanding::HeadlessWork.hands(), "none");
+    assert_eq!(DshRejoinStanding::HeadlessWork.shape(), "headless-work");
+
+    assert_eq!(
+        DshRejoinStanding::parse("namespace", "boxed"),
+        Some(DshRejoinStanding::HeadlessBoxedNamespace)
+    );
+    assert_eq!(
+        DshRejoinStanding::parse("not applicable", "none"),
+        Some(DshRejoinStanding::HeadlessWork)
+    );
+    for (boundary, hands) in [
+        ("namespace", "none"),
+        ("not applicable", "boxed"),
+        ("seatbelt", "boxed"),
+        ("container", "boxed"),
+        ("harness", "none"),
+        ("", "none"),
+    ] {
+        assert_eq!(
+            DshRejoinStanding::parse(boundary, hands),
+            None,
+            "unlisted ({boundary:?}, {hands:?}) must decline"
+        );
+    }
+}
+
+#[test]
+fn recorded_dsh_resume_boundaries_keep_unknown_distinct_from_no_hands() {
+    use super::ResumeBoundary;
+    use brokkr_core::realms::Boundary;
+
+    for (word, expected) in [
+        (
+            "namespace",
+            Some(ResumeBoundary::Bounded(Boundary::Namespace)),
+        ),
+        ("not applicable", Some(ResumeBoundary::NoHands)),
+        ("unknown", None),
+    ] {
+        assert_eq!(ResumeBoundary::from_recorded(word), expected);
+    }
+}
+
+#[test]
+fn dsh_session_ids_limit_the_full_identifier_to_eighty_bytes() {
+    use super::plain_dsh_session_id;
+
+    let longest = "s".repeat(80);
+    assert!(plain_dsh_session_id(&longest));
+    assert!(!plain_dsh_session_id(&format!("{longest}1")));
 }

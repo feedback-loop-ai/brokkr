@@ -1,0 +1,8 @@
+{
+  "providers": {
+    "qwen-token-plan": {
+      "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+      "apiKey": "$DASHSCOPE_API_KEY"
+    }
+  }
+}

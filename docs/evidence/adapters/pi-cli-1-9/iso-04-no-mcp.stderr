@@ -1,0 +1,3 @@
+Extension error (/var/tmp/probe-pi/ctl/settings-ext/settingsext.ts): MCP server "settingsext-sentinel" is registered, but no loaded extension connects MCP servers; another extension may have replaced the built-in MCP support
+Extension error (/var/tmp/probe-pi/homeI/.pi/agent/extensions/userext.ts): MCP server "userext-sentinel" is registered, but no loaded extension connects MCP servers; another extension may have replaced the built-in MCP support
+Extension error (/var/tmp/probe-pi/ctl/sentinel-pkg/ext/index.ts): MCP server "pkg-sentinel" is registered, but no loaded extension connects MCP servers; another extension may have replaced the built-in MCP support

@@ -1,0 +1,151 @@
+{
+  "info": {
+    "id": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z",
+    "slug": "hidden-tiger",
+    "projectID": "global",
+    "directory": "/var/tmp/probe-opencode/work/tool-less",
+    "path": "var/tmp/probe-opencode/work/tool-less",
+    "title": "New session - 2026-12-10T12:52:36.376Z",
+    "agent": "build",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0.00110385,
+    "tokens": {
+      "input": 7347,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "permission": [
+      {
+        "permission": "question",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_enter",
+        "pattern": "*",
+        "action": "deny"
+      },
+      {
+        "permission": "plan_exit",
+        "pattern": "*",
+        "action": "deny"
+      }
+    ],
+    "time": {
+      "created": 1796907156376,
+      "updated": 1796907157900
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796907156407
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "deepseek",
+          "modelID": "deepseek-flash"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_2600343b7001jajwyXIfw5NmYm",
+        "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "\"Reply with exactly READY\"",
+          "id": "prt_2600343bd0019nBZLU0N9w4ASL",
+          "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z",
+          "messageID": "msg_2600343b7001jajwyXIfw5NmYm"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_2600343b7001jajwyXIfw5NmYm",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/var/tmp/probe-opencode/work/tool-less",
+          "root": "/"
+        },
+        "cost": 0.00110385,
+        "tokens": {
+          "total": 7350,
+          "input": 7347,
+          "output": 3,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "deepseek-flash",
+        "providerID": "deepseek",
+        "time": {
+          "created": 1796907156895,
+          "completed": 1796907157884
+        },
+        "finish": "stop",
+        "id": "msg_26003459f001LwIgwwA3H5ID7H",
+        "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z"
+      },
+      "parts": [
+        {
+          "type": "step-start",
+          "id": "prt_2600348d1001xFLxRF9Zotuj5N",
+          "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z",
+          "messageID": "msg_26003459f001LwIgwwA3H5ID7H"
+        },
+        {
+          "type": "text",
+          "text": "READY",
+          "time": {
+            "start": 1796907157869,
+            "end": 1796907157874
+          },
+          "id": "prt_26003496d001AYtj0mdabacGNC",
+          "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z",
+          "messageID": "msg_26003459f001LwIgwwA3H5ID7H"
+        },
+        {
+          "reason": "stop",
+          "type": "step-finish",
+          "tokens": {
+            "total": 7350,
+            "input": 7347,
+            "output": 3,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0.00110385,
+          "id": "prt_260034977001Ep8Ah8hFhhhdXy",
+          "sessionID": "ses_d9ffcbc67ffe72EBkTVJ6Imp7z",
+          "messageID": "msg_26003459f001LwIgwwA3H5ID7H"
+        }
+      ]
+    }
+  ]
+}
