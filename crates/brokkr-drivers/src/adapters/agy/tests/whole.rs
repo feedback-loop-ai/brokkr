@@ -397,7 +397,7 @@ fn a_turn_that_answered_and_delivered_no_result_file_sends_no_result() {
     world.set(&bin);
     let start = json!({"attempt_id": "attempt", "effect_id": "effect", "input": world.input(None)});
     let mut messages = Vec::new();
-    let answered = super::super::super::run_seat(
+    let answered = super::super::super::run_seat_unread(
         AdapterKind::Agy,
         &argv(&["--model", FLASH]),
         &start,

@@ -121,7 +121,7 @@ fn run_probe_before(
     let handle = std::thread::spawn(move || {
         let began = std::time::Instant::now();
         let mut messages = Vec::new();
-        run_seat(kind, &extra, &start, None, &mut |body| messages.push(body));
+        run_seat_unread(kind, &extra, &start, None, &mut |body| messages.push(body));
         let _ = tx.send((messages, began.elapsed()));
     });
     match rx.recv_timeout(bound) {
@@ -294,7 +294,7 @@ printf '%s\n' '{"type":"rate_limit_event","apiErrorStatus":429,"message":"You ha
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         messages.push(body)
     });
     assert!(
@@ -346,7 +346,7 @@ printf '%s\n' '{"type":"rate_limit_event","apiErrorStatus":429,"message":"You ha
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let extra: Vec<_> = passthrough.iter().map(|part| part.to_string()).collect();
     let mut messages = Vec::new();
-    run_seat(
+    run_seat_unread(
         AdapterKind::Claude,
         &extra,
         &seat_start(dir.path()),
@@ -420,7 +420,7 @@ fn a_dsh_probe_that_answers_reports_succeeded_with_that_answer() {
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Dsh, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Dsh, &[], &start, None, &mut |body| {
         messages.push(body)
     });
     let report = messages.last().unwrap();
@@ -472,7 +472,7 @@ printf '%s\n' '{{"result":"complete"}}' > '{result}'
     let start = seat_start(dir.path());
 
     let mut first = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         first.push(body)
     });
     // Decision 0053's structural fail-to-start: no accepted, no
@@ -506,7 +506,7 @@ printf '%s\n' '{{"result":"complete"}}' > '{result}'
     // The next attempt proceeds: the fake harness answers, and no
     // refusal is read.
     let mut second = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         second.push(body)
     });
     assert!(
@@ -667,7 +667,7 @@ printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Claude, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &[], &start, None, &mut |body| {
         messages.push(body)
     });
     let Body::Result {

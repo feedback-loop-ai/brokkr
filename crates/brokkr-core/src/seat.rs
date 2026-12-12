@@ -8,7 +8,7 @@ pub mod meter;
 pub mod row;
 
 pub use costs::{seat_costs, SeatCost};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::realms::Boundary;
@@ -153,7 +153,10 @@ pub fn count_item(items: &mut Option<u64>, step: Option<&str>) {
 
 /// The common driver transcript reference (decision 0032). It contains
 /// paths or ids only; transcript prose never enters the journal or view.
-#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+/// Closed, as the seat-record contracts close it, so a checkpoint read
+/// through `brokkr-protocol`'s typed record reads exactly these three.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Transcript {
     pub kind: String,
     pub locator: String,

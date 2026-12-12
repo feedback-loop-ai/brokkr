@@ -1011,7 +1011,7 @@ fn driver_label(body: ExecutableBody<'_>) -> String {
     match body {
         ExecutableBody::Invocation(Invocation::Single { command, .. }) => command[0].clone(),
         ExecutableBody::Invocation(Invocation::Panel { members, aggregate }) => {
-            format!("panel[{}]:{aggregate:?}", members.len())
+            format!("panel[{}]:{}", members.len(), aggregate.input_word())
         }
         ExecutableBody::Sequence { steps } => format!("sequence[{}]", steps.len()),
     }

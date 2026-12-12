@@ -65,7 +65,7 @@ fn a_version_four_seat_journals_its_transcript_while_it_works() {
     env.set("BROKKR_DSH_BIN", &shim);
     env.set("DSH_HOME", dir.path());
     let mut messages = Vec::new();
-    run_seat(
+    run_seat_unread(
         AdapterKind::Dsh,
         &[],
         &request(dir.path(), &result),

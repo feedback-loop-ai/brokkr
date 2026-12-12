@@ -190,6 +190,97 @@ pub fn brokkr_protocol::base64::encode_base64url(&[u8]) -> alloc::string::String
 pub fn brokkr_protocol::base64::encode_std(&[u8]) -> alloc::vec::Vec<u8>
 pub fn brokkr_protocol::base64::encode_std_nopad(&[u8]) -> alloc::vec::Vec<u8>
 pub fn brokkr_protocol::base64::encode_url(&[u8]) -> alloc::vec::Vec<u8>
+pub mod brokkr_protocol::checkpoint
+pub enum brokkr_protocol::checkpoint::Authored
+pub brokkr_protocol::checkpoint::Authored::Engine
+pub enum brokkr_protocol::checkpoint::CallState
+pub brokkr_protocol::checkpoint::CallState::Failed
+pub brokkr_protocol::checkpoint::CallState::Interrupted
+pub brokkr_protocol::checkpoint::CallState::Observed
+pub brokkr_protocol::checkpoint::CallState::Refused
+pub brokkr_protocol::checkpoint::CallState::Succeeded
+pub enum brokkr_protocol::checkpoint::Capture
+pub brokkr_protocol::checkpoint::Capture::Lanetally
+pub enum brokkr_protocol::checkpoint::Launch
+pub brokkr_protocol::checkpoint::Launch::Cold
+pub brokkr_protocol::checkpoint::Launch::Resumed
+pub enum brokkr_protocol::checkpoint::Outcome
+pub brokkr_protocol::checkpoint::Outcome::Failed
+pub brokkr_protocol::checkpoint::Outcome::Indeterminate
+pub brokkr_protocol::checkpoint::Outcome::Succeeded
+pub enum brokkr_protocol::checkpoint::ResumeRefusal
+pub brokkr_protocol::checkpoint::ResumeRefusal::HarnessRefused
+pub brokkr_protocol::checkpoint::ResumeRefusal::IncompatibleArgv
+pub brokkr_protocol::checkpoint::ResumeRefusal::InstanceChanged
+pub brokkr_protocol::checkpoint::ResumeRefusal::InvalidSessionId
+pub brokkr_protocol::checkpoint::ResumeRefusal::NonpersistentSession
+pub brokkr_protocol::checkpoint::ResumeRefusal::RestrictionsUnavailable
+pub brokkr_protocol::checkpoint::ResumeRefusal::SandboxUnavailable
+pub brokkr_protocol::checkpoint::ResumeRefusal::UnsupportedResume
+pub brokkr_protocol::checkpoint::ResumeRefusal::UnsupportedSandbox
+pub brokkr_protocol::checkpoint::ResumeRefusal::UnverifiedHarness
+pub enum brokkr_protocol::checkpoint::Sandbox
+pub brokkr_protocol::checkpoint::Sandbox::DangerFullAccess
+pub brokkr_protocol::checkpoint::Sandbox::ReadOnly
+pub brokkr_protocol::checkpoint::Sandbox::WorkspaceWrite
+pub struct brokkr_protocol::checkpoint::Checkpoint
+pub brokkr_protocol::checkpoint::Checkpoint::authored: core::option::Option<brokkr_protocol::checkpoint::Authored>
+pub brokkr_protocol::checkpoint::Checkpoint::boundary: core::option::Option<brokkr_protocol::checkpoint::StampedBoundary>
+pub brokkr_protocol::checkpoint::Checkpoint::cache_read_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::cache_write_1h_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::cache_write_5m_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::cache_write_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::call_id: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::call_state: core::option::Option<brokkr_protocol::checkpoint::CallState>
+pub brokkr_protocol::checkpoint::Checkpoint::capability: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::capture: core::option::Option<brokkr_protocol::checkpoint::Capture>
+pub brokkr_protocol::checkpoint::Checkpoint::dialect: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::effort: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::exit_code: core::option::Option<i64>
+pub brokkr_protocol::checkpoint::Checkpoint::harness: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::inner_checkpoints: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::input_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::instance_ref: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::launch: core::option::Option<brokkr_protocol::checkpoint::Launch>
+pub brokkr_protocol::checkpoint::Checkpoint::member: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::model: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::model_usage: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::checkpoint::ModelUsage>>
+pub brokkr_protocol::checkpoint::Checkpoint::num_turns: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::outcome: core::option::Option<brokkr_protocol::checkpoint::Outcome>
+pub brokkr_protocol::checkpoint::Checkpoint::output_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::profile: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::provider: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::reasoning_output_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::response_sha256: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::result: core::option::Option<serde_json::map::Map<alloc::string::String, serde_json::value::Value>>
+pub brokkr_protocol::checkpoint::Checkpoint::resume_refusal: core::option::Option<brokkr_protocol::checkpoint::ResumeRefusal>
+pub brokkr_protocol::checkpoint::Checkpoint::root_session: core::option::Option<brokkr_protocol::checkpoint::RootSession>
+pub brokkr_protocol::checkpoint::Checkpoint::sandbox: core::option::Option<brokkr_protocol::checkpoint::Sandbox>
+pub brokkr_protocol::checkpoint::Checkpoint::session_id: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::session_ref: core::option::Option<brokkr_protocol::checkpoint::SessionRef>
+pub brokkr_protocol::checkpoint::Checkpoint::site_ref: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::step: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::step_name: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::target: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::tool: core::option::Option<alloc::string::String>
+pub brokkr_protocol::checkpoint::Checkpoint::total_cost_usd: core::option::Option<f64>
+pub brokkr_protocol::checkpoint::Checkpoint::transcript: core::option::Option<brokkr_core::seat::Transcript>
+pub brokkr_protocol::checkpoint::Checkpoint::turn: core::option::Option<u64>
+pub struct brokkr_protocol::checkpoint::ModelUsage
+pub brokkr_protocol::checkpoint::ModelUsage::cache_read_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::ModelUsage::cache_write_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::ModelUsage::cost_usd: core::option::Option<f64>
+pub brokkr_protocol::checkpoint::ModelUsage::input_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::ModelUsage::output_tokens: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::ModelUsage::reasoning_output_tokens: core::option::Option<u64>
+pub struct brokkr_protocol::checkpoint::RootSession
+pub brokkr_protocol::checkpoint::RootSession::harness_version: alloc::string::String
+pub brokkr_protocol::checkpoint::RootSession::id: alloc::string::String
+pub brokkr_protocol::checkpoint::RootSession::kind: alloc::string::String
+pub brokkr_protocol::checkpoint::RootSession::persistent: bool
+pub brokkr_protocol::checkpoint::RootSession::wrapper_digest: core::option::Option<alloc::string::String>
+pub struct brokkr_protocol::checkpoint::SessionRef(pub core::option::Option<alloc::string::String>)
+pub struct brokkr_protocol::checkpoint::StampedBoundary(pub core::option::Option<brokkr_core::realms::Boundary>)
 pub mod brokkr_protocol::hands_data
 pub use brokkr_protocol::hands_data::egress
 pub use brokkr_protocol::hands_data::valid_name
@@ -1070,6 +1161,67 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
+pub mod brokkr_protocol::seat_input
+pub enum brokkr_protocol::seat_input::SeatBody
+pub brokkr_protocol::seat_input::SeatBody::Sequence
+pub brokkr_protocol::seat_input::SeatBody::Sequence::steps: alloc::vec::Vec<brokkr_protocol::seat_input::StepInput>
+pub brokkr_protocol::seat_input::SeatBody::Site(brokkr_protocol::seat_input::SiteBody)
+pub enum brokkr_protocol::seat_input::SiteBody
+pub brokkr_protocol::seat_input::SiteBody::Panel
+pub brokkr_protocol::seat_input::SiteBody::Panel::aggregate: alloc::string::String
+pub brokkr_protocol::seat_input::SiteBody::Panel::members: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::seat_input::MemberPaths>
+pub brokkr_protocol::seat_input::SiteBody::Single
+pub brokkr_protocol::seat_input::SiteBody::Single::result_path: alloc::string::String
+pub brokkr_protocol::seat_input::SiteBody::Single::role_path: alloc::string::String
+pub enum brokkr_protocol::seat_input::StepBody
+pub brokkr_protocol::seat_input::StepBody::Dialect
+pub brokkr_protocol::seat_input::StepBody::Dialect::dialect: brokkr_protocol::seat_input::StepDialect
+pub brokkr_protocol::seat_input::StepBody::Dialect::result_path: alloc::string::String
+pub brokkr_protocol::seat_input::StepBody::Dialect::role_path: alloc::string::String
+pub brokkr_protocol::seat_input::StepBody::Site(brokkr_protocol::seat_input::SiteBody)
+pub struct brokkr_protocol::seat_input::Arrival
+pub brokkr_protocol::seat_input::Arrival::entry: core::option::Option<brokkr_core::entry::RunEntry>
+pub brokkr_protocol::seat_input::Arrival::last_decision: core::option::Option<brokkr_core::decision::Decision>
+pub brokkr_protocol::seat_input::Arrival::returned_from: core::option::Option<brokkr_protocol::seat_input::ReturnedFrom>
+pub struct brokkr_protocol::seat_input::MemberPaths
+pub brokkr_protocol::seat_input::MemberPaths::result_path: alloc::string::String
+pub brokkr_protocol::seat_input::MemberPaths::role_path: alloc::string::String
+pub struct brokkr_protocol::seat_input::ReturnedFrom
+pub brokkr_protocol::seat_input::ReturnedFrom::phase: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::ReturnedFrom::result: core::option::Option<serde_json::value::Value>
+pub struct brokkr_protocol::seat_input::SeatContext
+pub brokkr_protocol::seat_input::SeatContext::arrival: core::option::Option<brokkr_protocol::seat_input::Arrival>
+pub brokkr_protocol::seat_input::SeatContext::results: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::decision::PhaseResult>
+pub brokkr_protocol::seat_input::SeatContext::run_id: alloc::string::String
+pub struct brokkr_protocol::seat_input::SeatInput
+pub brokkr_protocol::seat_input::SeatInput::allowed_results: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::body: brokkr_protocol::seat_input::SeatBody
+pub brokkr_protocol::seat_input::SeatInput::boundary: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::context: brokkr_protocol::seat_input::SeatContext
+pub brokkr_protocol::seat_input::SeatInput::feature: alloc::string::String
+pub brokkr_protocol::seat_input::SeatInput::gate_read: core::option::Option<brokkr_core::gate_read::record::GateReadInput>
+pub brokkr_protocol::seat_input::SeatInput::hands: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::house_rules: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::phase: alloc::string::String
+pub brokkr_protocol::seat_input::SeatInput::scratch_dir: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::seat: alloc::string::String
+pub brokkr_protocol::seat_input::SeatInput::secrets: core::option::Option<brokkr_protocol::seat_input::SecretBinding>
+pub brokkr_protocol::seat_input::SeatInput::spec_dialect: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SeatInput::workdir: alloc::string::String
+pub struct brokkr_protocol::seat_input::SecretBinding
+pub brokkr_protocol::seat_input::SecretBinding::secrets: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::seat_input::SecretBinding::secrets_file: alloc::string::String
+pub struct brokkr_protocol::seat_input::SiteInput
+pub brokkr_protocol::seat_input::SiteInput::result_path: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SiteInput::scratch_dir: core::option::Option<alloc::string::String>
+pub brokkr_protocol::seat_input::SiteInput::workdir: core::option::Option<alloc::string::String>
+pub struct brokkr_protocol::seat_input::StepDialect
+pub brokkr_protocol::seat_input::StepDialect::argv: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::seat_input::StepDialect::state: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub struct brokkr_protocol::seat_input::StepInput
+pub brokkr_protocol::seat_input::StepInput::allowed_results: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::seat_input::StepInput::body: brokkr_protocol::seat_input::StepBody
+pub brokkr_protocol::seat_input::StepInput::name: alloc::string::String
 pub mod brokkr_protocol::zstd
 pub enum brokkr_protocol::zstd::Refused
 pub brokkr_protocol::zstd::Refused::Mismatch(u32)
