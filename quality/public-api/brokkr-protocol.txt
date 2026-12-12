@@ -164,6 +164,7 @@ pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
+pub fn brokkr_protocol::adapter_data::assess_harness_versions<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> (brokkr_protocol::adapter_data::VersionCompatibility, alloc::vec::Vec<&'a str>)
 pub fn brokkr_protocol::adapter_data::compare_harness_version(&str, &str) -> brokkr_protocol::adapter_data::VersionCompatibility
 pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
@@ -293,6 +294,11 @@ pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec
 pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
 pub fn brokkr_protocol::hands_data::HandsSpec::to_value(&self) -> serde_json::value::Value
+pub struct brokkr_protocol::hands_data::PrivateCommon
+impl brokkr_protocol::hands_data::PrivateCommon
+pub fn brokkr_protocol::hands_data::PrivateCommon::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::PrivateCommon
+pub fn brokkr_protocol::hands_data::PrivateCommon::store(&self) -> &brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::PrivateCommon::trusted(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::Sealed
 impl brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
@@ -300,10 +306,12 @@ pub fn brokkr_protocol::hands_data::Sealed::for_run_state(self, brokkr_protocol:
 pub fn brokkr_protocol::hands_data::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
 pub fn brokkr_protocol::hands_data::Sealed::home(&self) -> core::option::Option<&std::path::Path>
 pub fn brokkr_protocol::hands_data::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::private_common(&self) -> core::option::Option<&brokkr_protocol::hands_data::PrivateCommon>
 pub fn brokkr_protocol::hands_data::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub fn brokkr_protocol::hands_data::Sealed::run_state(&self) -> core::option::Option<&brokkr_protocol::hands_data::StateKey>
 pub fn brokkr_protocol::hands_data::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
 pub fn brokkr_protocol::hands_data::Sealed::with_extra_bind(&self, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::with_private_common(self, brokkr_protocol::hands_data::PrivateCommon) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::SealedContainer
 pub brokkr_protocol::hands_data::SealedContainer::allow_env: brokkr_protocol::hands_data::EnvAllowlist
@@ -857,6 +865,7 @@ pub brokkr_protocol::native_controls::SealedDialect::stands: core::option::Optio
 pub struct brokkr_protocol::native_controls::SealedIsolation
 pub brokkr_protocol::native_controls::SealedIsolation::cold: brokkr_protocol::native_controls::SealedAssessment
 pub brokkr_protocol::native_controls::SealedIsolation::fence: brokkr_protocol::native_controls::SealedFence
+pub brokkr_protocol::native_controls::SealedIsolation::measured_versions: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::SealedIsolation::replacement: brokkr_protocol::native_controls::SealedAssessment
 pub brokkr_protocol::native_controls::SealedIsolation::resume: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::native_controls::SealedAssessment>
 pub brokkr_protocol::native_controls::SealedIsolation::servers: brokkr_protocol::native_controls::mcp::SealedServers

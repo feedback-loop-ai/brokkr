@@ -9,7 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::adapter_data::{dsh_route, split_route, DshRejoinStanding, DshStreamMode};
+use crate::drivers::VersionProbeTarget;
 use crate::native_controls::SealedBoundary;
+use crate::secret;
 use crate::transcript::DshHome;
 
 use super::resume_gate::{resume_assessment, resume_gate, ResumeGate};
@@ -77,6 +79,14 @@ fn native_route_refusal(
     }
 }
 
+pub(super) fn host_resume_gate(
+    input: &Value,
+    isolation: mcp::DshIsolation,
+    has_boxed_hands: bool,
+) -> (Option<DshRejoinStanding>, ResumeGate) {
+    pre_version_gate(input, isolation, has_boxed_hands, std::env::consts::OS)
+}
+
 /// Evaluate the fail-closed pre-version resume gate for a DSH launch, BEFORE
 /// any `dsh --version` probe runs for resume planning (unboxed or boxed).
 pub(super) fn pre_version_gate(
@@ -117,11 +127,12 @@ pub(super) struct QualifiedLaunch {
 
 /// Context for qualifying a DSH launch once its pre-version gate is settled.
 pub(super) struct QualifyContext<'a> {
-    pub(super) bin: &'a str,
     pub(super) home: &'a Path,
     pub(super) session: Option<&'a str>,
     pub(super) input: &'a Value,
     pub(super) isolation: mcp::DshIsolation,
+    pub(super) version: &'a VersionProbeTarget<'a>,
+    pub(super) bindings: &'a [secret::BoundSecret],
     pub(super) selection: &'a dsh_hands::Selection,
     pub(super) model: Option<&'a str>,
     pub(super) route_overlay: Option<&'a [u8]>,
@@ -191,7 +202,7 @@ fn qualify_legacy(
     let Some(declared) = raw_digest.as_str().filter(|value| recordable_digest(value)) else {
         return declined_unverified(ctx.session, None);
     };
-    let Some(version) = ctx.selection.resume_version(ctx.bin) else {
+    let Some(version) = ctx.selection.resume_version(ctx.version, ctx.bindings) else {
         return declined_unverified(ctx.session, None);
     };
     let observed = Some(version.clone());
@@ -234,7 +245,7 @@ fn qualify_native(
     {
         return declined_with(ctx.session, "restrictions-unavailable", None);
     }
-    let Some(version) = ctx.selection.resume_version(ctx.bin) else {
+    let Some(version) = ctx.selection.resume_version(ctx.version, ctx.bindings) else {
         return declined_unverified(ctx.session, None);
     };
     let observed = Some(version.clone());

@@ -4,6 +4,7 @@
 
 use std::{io, path::Path};
 
+use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge, McpRefusal};
 use crate::adapters::spawn::spawn_fed_in;
@@ -72,11 +73,10 @@ impl<'a> Controls<'a> {
         })
     }
 
-    fn command(&self, binary: &str, dir: &Path) -> Result<Vec<String>, LaunchError> {
-        let dir = dir.to_str().ok_or(LaunchError::Unnamed)?;
-        Ok(ArgvBuilder::new(binary)
-            .args(["-p", "--mode", "json", "--no-session", "--agent-dir"])
-            .arg(dir)
+    fn command(&self, binary: &str, [flag, dir]: &[String; 2]) -> Vec<String> {
+        ArgvBuilder::new(binary)
+            .args(["-p", "--mode", "json", "--no-session"])
+            .args([flag.as_str(), dir.as_str()])
             .args([
                 "--no-approve",
                 "--no-extensions",
@@ -95,12 +95,13 @@ impl<'a> Controls<'a> {
             ])
             .arg(format!("{dir}/{GATE_FILE}"))
             .args([ALLOW_FLAG, self.grants])
-            .build())
+            .build()
     }
 }
 
 pub(crate) struct PiPlan {
     _engine_dir: tempfile::TempDir,
+    agent_dir_args: [String; 2],
     command: Vec<String>,
     pin: String,
     effort: String,
@@ -128,12 +129,27 @@ impl HarnessDriver for PiDriver {
         let controls = Controls::read(ctx.seat)?;
         admit(ctx)?;
         let dir = stage(ctx)?;
-        let command = controls.command(ctx.bin, dir.path())?;
+        let agent_dir_args = agent_dir_args(dir.path())?;
+        let command = controls.command(ctx.bin, &agent_dir_args);
         Ok(PiPlan {
             _engine_dir: dir,
+            agent_dir_args,
             command,
             pin: controls.pin.to_owned(),
             effort: controls.effort.to_owned(),
+        })
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a PiPlan,
+        ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::Inherited {
+            bin: &plan.command[0],
+            workdir: ctx.workdir,
+            env: Vec::new(),
+            args: &plan.agent_dir_args,
         })
     }
 
@@ -153,6 +169,11 @@ impl HarnessDriver for PiDriver {
         )?;
         fold.finish(turn, ctx.bindings)
     }
+}
+
+fn agent_dir_args(dir: &Path) -> Result<[String; 2], LaunchError> {
+    let path = dir.to_str().ok_or(LaunchError::Unnamed)?;
+    Ok(["--agent-dir".to_owned(), path.to_owned()])
 }
 
 fn admit(ctx: &LaunchContext<'_>) -> Result<(), DriverError> {

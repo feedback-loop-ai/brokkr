@@ -38,8 +38,8 @@ use call_refusal::CallRefusal;
 pub use crate::hands_data::{
     serve_args, serve_args_encoded, serve_args_encoded_with, serve_args_with, Bind, BindMode,
     BindRefusal, ContainerProfile, ContainerProfileError, EnvAllowlist, HandsBoundary,
-    HandsBoundaryError, HandsSpec, NetworkIsolation, Sealed, SealedContainer, ServeOptions,
-    SpecRefusal, StateKey, Unkeyed, ALLOW_ENV_OPTION, ALLOW_SHARED_STORE_OPTION,
+    HandsBoundaryError, HandsSpec, NetworkIsolation, PrivateCommon, Sealed, SealedContainer,
+    ServeOptions, SpecRefusal, StateKey, Unkeyed, ALLOW_ENV_OPTION, ALLOW_SHARED_STORE_OPTION,
     ALLOW_UNISOLATED_BINDS_OPTION, ATTEST_HOST_OPTION, BOUNDARY_IS_THE_REALMS, BOUNDARY_OPTION,
     CONTAINER_PROFILE_FILE, CONTAINER_SERVE, HARNESS_HOME_ENV_NAMES, NETWORK_ISOLATED_OPTION,
     PROXY_ENV_NAMES, REACH_BASE64URL_OPTION, REACH_OPTION, RUN_STATE_ANCHORS, SCRATCH_ROOT_OPTION,
@@ -56,6 +56,7 @@ mod evidence;
 mod git;
 mod namespace;
 mod overlay;
+mod private_common;
 mod sealed;
 mod session;
 mod snapshot;
@@ -80,6 +81,15 @@ use namespace::workspace::Workspace;
 #[cfg(test)]
 use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
+#[cfg(any(test, feature = "test-support"))]
+pub use private_common::stage_seat_store_in;
+pub use private_common::{
+    detect_linked_scope, keep_store, keep_store_unsettled, promote_seat_commits, same_path,
+    scope_refusal, stage_seat_store, stage_seat_store_for_box, staged_file_refusal,
+    validate_linked_scope, within, BranchPolicy, CleanupReason, GitScope, KeptStore, Promotion,
+    ScopeRefusal, ScopeRole, SeatGitStore, StagedRefusal, StoreError, ALTERNATES_FILE,
+    COMMONDIR_FILE, MASK_FILE,
+};
 #[rustfmt::skip] pub use sealed::{drifted, keyed_reach, seal, sealed_store, store_place, Rootless, SEALED_REACH, UNHIDDEN_STORE};
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, reap_dead_sessions_under, Legacy};

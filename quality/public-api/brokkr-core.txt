@@ -1063,6 +1063,168 @@ pub fn brokkr_core::gate_moved_head::decode<T: serde_core::de::DeserializeOwned>
 pub fn brokkr_core::gate_moved_head::decode_tree<T: serde_core::de::DeserializeOwned>(&str) -> core::option::Option<core::result::Result<T, serde_json::error::Error>>
 pub fn brokkr_core::gate_moved_head::encode(&brokkr_core::gate_moved_head::MovedHead) -> alloc::string::String
 pub fn brokkr_core::gate_moved_head::encode_tree(&impl serde_core::ser::Serialize) -> alloc::string::String
+pub mod brokkr_core::gate_read
+pub mod brokkr_core::gate_read::glob
+pub enum brokkr_core::gate_read::glob::GlobError
+pub brokkr_core::gate_read::glob::GlobError::Absolute
+pub brokkr_core::gate_read::glob::GlobError::Empty
+pub brokkr_core::gate_read::glob::GlobError::EmptyClass
+pub brokkr_core::gate_read::glob::GlobError::InvalidGlobstar
+pub brokkr_core::gate_read::glob::GlobError::InvalidRange
+pub brokkr_core::gate_read::glob::GlobError::InvalidRange::end: char
+pub brokkr_core::gate_read::glob::GlobError::InvalidRange::start: char
+pub brokkr_core::gate_read::glob::GlobError::InvalidSeparator
+pub brokkr_core::gate_read::glob::GlobError::ParentTraversal
+pub brokkr_core::gate_read::glob::GlobError::UnclosedClass
+pub struct brokkr_core::gate_read::glob::DeltaGlob
+impl brokkr_core::gate_read::glob::DeltaGlob
+pub fn brokkr_core::gate_read::glob::DeltaGlob::as_str(&self) -> &str
+pub fn brokkr_core::gate_read::glob::DeltaGlob::matches(&self, &str) -> bool
+pub fn brokkr_core::gate_read::glob::DeltaGlob::parse(&str) -> core::result::Result<Self, brokkr_core::gate_read::glob::GlobError>
+impl core::convert::From<brokkr_core::gate_read::glob::DeltaGlob> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_core::gate_read::glob::DeltaGlob) -> Self
+impl core::convert::TryFrom<alloc::string::String> for brokkr_core::gate_read::glob::DeltaGlob
+pub type brokkr_core::gate_read::glob::DeltaGlob::Error = brokkr_core::gate_read::glob::GlobError
+pub fn brokkr_core::gate_read::glob::DeltaGlob::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Display for brokkr_core::gate_read::glob::DeltaGlob
+pub fn brokkr_core::gate_read::glob::DeltaGlob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_core::gate_read::GateReadInput
+pub brokkr_core::gate_read::GateReadInput::Delta
+pub brokkr_core::gate_read::GateReadInput::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::gate_read::GateReadInput::Delta::changed_files_total: usize
+pub brokkr_core::gate_read::GateReadInput::Delta::changed_files_truncated: bool
+pub brokkr_core::gate_read::GateReadInput::Delta::current_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadInput::Delta::patch_summary_path: alloc::string::String
+pub brokkr_core::gate_read::GateReadInput::Delta::since_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadInput::Delta::standing_findings: alloc::vec::Vec<brokkr_core::findings::Finding>
+pub brokkr_core::gate_read::GateReadInput::Full
+pub brokkr_core::gate_read::GateReadInput::Full::current_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadInput::Full::since_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadInput::Full::trigger: brokkr_core::gate_read::WholeReadTrigger
+pub enum brokkr_core::gate_read::GateReadMode
+pub brokkr_core::gate_read::GateReadMode::Delta
+pub brokkr_core::gate_read::GateReadMode::Full
+impl brokkr_core::gate_read::GateReadMode
+pub const fn brokkr_core::gate_read::GateReadMode::as_str(self) -> &'static str
+pub enum brokkr_core::gate_read::GateReadPlan
+pub brokkr_core::gate_read::GateReadPlan::Delta
+pub brokkr_core::gate_read::GateReadPlan::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::gate_read::GateReadPlan::Delta::changed_files_total: usize
+pub brokkr_core::gate_read::GateReadPlan::Delta::current_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadPlan::Delta::since_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadPlan::Delta::standing_findings: alloc::vec::Vec<brokkr_core::findings::Finding>
+pub brokkr_core::gate_read::GateReadPlan::Full
+pub brokkr_core::gate_read::GateReadPlan::Full::current_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadPlan::Full::since_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadPlan::Full::trigger: brokkr_core::gate_read::WholeReadTrigger
+pub brokkr_core::gate_read::GateReadPlan::Full::worktree_dirty: bool
+impl brokkr_core::gate_read::GateReadPlan
+pub fn brokkr_core::gate_read::GateReadPlan::from_record(&brokkr_core::gate_read::GateReadRecord, core::option::Option<&brokkr_core::gate_read::PriorGateVerdict>) -> Self
+pub fn brokkr_core::gate_read::GateReadPlan::mode(&self) -> brokkr_core::gate_read::GateReadMode
+pub fn brokkr_core::gate_read::GateReadPlan::to_input(&self, alloc::string::String) -> brokkr_core::gate_read::GateReadInput
+pub fn brokkr_core::gate_read::GateReadPlan::to_record(&self) -> brokkr_core::gate_read::GateReadRecord
+pub enum brokkr_core::gate_read::GateReadPolicyError
+pub brokkr_core::gate_read::GateReadPolicyError::DeltaOptionOnFull
+pub brokkr_core::gate_read::GateReadPolicyError::DeltaOptionOnFull::field: &'static str
+pub brokkr_core::gate_read::GateReadPolicyError::InvalidGlob
+pub brokkr_core::gate_read::GateReadPolicyError::InvalidGlob::pattern: alloc::string::String
+pub brokkr_core::gate_read::GateReadPolicyError::InvalidGlob::source: brokkr_core::gate_read::glob::GlobError
+pub brokkr_core::gate_read::GateReadPolicyError::ZeroDeltaFilesGt
+pub enum brokkr_core::gate_read::GateReadPolicyMode
+pub brokkr_core::gate_read::GateReadPolicyMode::Delta
+pub brokkr_core::gate_read::GateReadPolicyMode::Full
+pub enum brokkr_core::gate_read::GateReadRecord
+pub brokkr_core::gate_read::GateReadRecord::Delta
+pub brokkr_core::gate_read::GateReadRecord::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::gate_read::GateReadRecord::Delta::changed_files_total: usize
+pub brokkr_core::gate_read::GateReadRecord::Delta::current_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadRecord::Delta::since_head: alloc::string::String
+pub brokkr_core::gate_read::GateReadRecord::Delta::standing_findings: alloc::vec::Vec<brokkr_core::findings::FindingKey>
+pub brokkr_core::gate_read::GateReadRecord::Full
+pub brokkr_core::gate_read::GateReadRecord::Full::current_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadRecord::Full::since_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GateReadRecord::Full::trigger: brokkr_core::gate_read::WholeReadTrigger
+pub brokkr_core::gate_read::GateReadRecord::Full::worktree_dirty: bool
+impl brokkr_core::gate_read::GateReadRecord
+pub fn brokkr_core::gate_read::GateReadRecord::mode(&self) -> brokkr_core::gate_read::GateReadMode
+pub fn brokkr_core::gate_read::GateReadRecord::read(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, brokkr_core::gate_read::GateReadRecordError>
+pub fn brokkr_core::gate_read::GateReadRecord::trigger(&self) -> core::option::Option<brokkr_core::gate_read::WholeReadTrigger>
+pub enum brokkr_core::gate_read::GateReadRecordError
+pub brokkr_core::gate_read::GateReadRecordError::InvalidCommitId
+pub brokkr_core::gate_read::GateReadRecordError::InvalidCommitId::field: &'static str
+pub brokkr_core::gate_read::GateReadRecordError::InvalidDelta
+pub brokkr_core::gate_read::GateReadRecordError::InvalidFull
+pub brokkr_core::gate_read::GateReadRecordError::Shape(alloc::string::String)
+pub enum brokkr_core::gate_read::GitDiffObservation
+pub brokkr_core::gate_read::GitDiffObservation::AncestorLost
+pub brokkr_core::gate_read::GitDiffObservation::AncestorLost::current_head: alloc::string::String
+pub brokkr_core::gate_read::GitDiffObservation::AncestorLost::worktree_dirty: bool
+pub brokkr_core::gate_read::GitDiffObservation::Delta
+pub brokkr_core::gate_read::GitDiffObservation::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
+pub brokkr_core::gate_read::GitDiffObservation::Delta::current_head: alloc::string::String
+pub brokkr_core::gate_read::GitDiffObservation::Delta::patch: brokkr_core::gate_read::PatchObservation
+pub brokkr_core::gate_read::GitDiffObservation::HeadOnly
+pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::current_head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::worktree_dirty: bool
+pub brokkr_core::gate_read::GitDiffObservation::Unreadable
+pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty
+pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty::current_head: alloc::string::String
+pub enum brokkr_core::gate_read::GlobError
+pub brokkr_core::gate_read::GlobError::Absolute
+pub brokkr_core::gate_read::GlobError::Empty
+pub brokkr_core::gate_read::GlobError::EmptyClass
+pub brokkr_core::gate_read::GlobError::InvalidGlobstar
+pub brokkr_core::gate_read::GlobError::InvalidRange
+pub brokkr_core::gate_read::GlobError::InvalidRange::end: char
+pub brokkr_core::gate_read::GlobError::InvalidRange::start: char
+pub brokkr_core::gate_read::GlobError::InvalidSeparator
+pub brokkr_core::gate_read::GlobError::ParentTraversal
+pub brokkr_core::gate_read::GlobError::UnclosedClass
+pub enum brokkr_core::gate_read::PatchObservation
+pub brokkr_core::gate_read::PatchObservation::Complete
+pub brokkr_core::gate_read::PatchObservation::ExceedsMaxBytes
+pub brokkr_core::gate_read::PatchObservation::IncompleteBinary
+pub enum brokkr_core::gate_read::WholeReadTrigger
+pub brokkr_core::gate_read::WholeReadTrigger::AncestorLost
+pub brokkr_core::gate_read::WholeReadTrigger::DeltaBytesGt
+pub brokkr_core::gate_read::WholeReadTrigger::DeltaFilesGt
+pub brokkr_core::gate_read::WholeReadTrigger::DeltaIncomplete
+pub brokkr_core::gate_read::WholeReadTrigger::DeltaTouches
+pub brokkr_core::gate_read::WholeReadTrigger::FirstVisit
+pub brokkr_core::gate_read::WholeReadTrigger::MissingPriorHead
+pub brokkr_core::gate_read::WholeReadTrigger::UnreadableGit
+pub brokkr_core::gate_read::WholeReadTrigger::WorktreeDirty
+impl brokkr_core::gate_read::WholeReadTrigger
+pub const fn brokkr_core::gate_read::WholeReadTrigger::as_str(self) -> &'static str
+impl core::fmt::Display for brokkr_core::gate_read::WholeReadTrigger
+pub fn brokkr_core::gate_read::WholeReadTrigger::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_core::gate_read::DeltaGlob
+impl brokkr_core::gate_read::glob::DeltaGlob
+pub fn brokkr_core::gate_read::glob::DeltaGlob::as_str(&self) -> &str
+pub fn brokkr_core::gate_read::glob::DeltaGlob::matches(&self, &str) -> bool
+pub fn brokkr_core::gate_read::glob::DeltaGlob::parse(&str) -> core::result::Result<Self, brokkr_core::gate_read::glob::GlobError>
+impl core::convert::From<brokkr_core::gate_read::glob::DeltaGlob> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_core::gate_read::glob::DeltaGlob) -> Self
+impl core::convert::TryFrom<alloc::string::String> for brokkr_core::gate_read::glob::DeltaGlob
+pub type brokkr_core::gate_read::glob::DeltaGlob::Error = brokkr_core::gate_read::glob::GlobError
+pub fn brokkr_core::gate_read::glob::DeltaGlob::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Display for brokkr_core::gate_read::glob::DeltaGlob
+pub fn brokkr_core::gate_read::glob::DeltaGlob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_core::gate_read::GateReadPolicy
+pub brokkr_core::gate_read::GateReadPolicy::delta_files_gt: core::option::Option<usize>
+pub brokkr_core::gate_read::GateReadPolicy::delta_touches: alloc::vec::Vec<brokkr_core::gate_read::glob::DeltaGlob>
+pub brokkr_core::gate_read::GateReadPolicy::mode: brokkr_core::gate_read::GateReadPolicyMode
+impl brokkr_core::gate_read::GateReadPolicy
+pub fn brokkr_core::gate_read::GateReadPolicy::is_delta(&self) -> bool
+pub struct brokkr_core::gate_read::PriorGateVerdict
+pub brokkr_core::gate_read::PriorGateVerdict::findings: alloc::vec::Vec<brokkr_core::findings::Finding>
+pub brokkr_core::gate_read::PriorGateVerdict::head: core::option::Option<alloc::string::String>
+pub brokkr_core::gate_read::PriorGateVerdict::worktree_dirty: bool
+pub const brokkr_core::gate_read::MAX_CHANGED_FILES_LIST: usize
+pub fn brokkr_core::gate_read::is_commit_id(&str) -> bool
+pub fn brokkr_core::gate_read::plan_gate_read(&brokkr_core::gate_read::GateReadPolicy, core::option::Option<&brokkr_core::gate_read::PriorGateVerdict>, brokkr_core::gate_read::GitDiffObservation) -> brokkr_core::gate_read::GateReadPlan
+pub fn brokkr_core::gate_read::prior_verdict(&[brokkr_core::envelope::EventEnvelope], &str) -> core::option::Option<brokkr_core::gate_read::PriorGateVerdict>
+pub fn brokkr_core::gate_read::prior_verdict_before_effect(&[brokkr_core::envelope::EventEnvelope], &str, &str) -> core::option::Option<brokkr_core::gate_read::PriorGateVerdict>
 pub mod brokkr_core::keep_refs
 pub fn brokkr_core::keep_refs::cited_shas(&[brokkr_core::envelope::EventEnvelope]) -> alloc::collections::btree::set::BTreeSet<alloc::string::String>
 pub mod brokkr_core::page

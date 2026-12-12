@@ -50,6 +50,9 @@ pub(in crate::hands) enum Expected {
     /// One regular file, which the box mounts read-only over itself: Git's
     /// `config` (decision 0043 ruling 6).
     File,
+    /// One directory, opened beneath a sealed source without following links
+    /// (decision 0138 ruling 7).
+    Dir,
 }
 
 /// A handle on each source `sealed` seals, by its canonical path, in sealed
@@ -84,10 +87,11 @@ pub(in crate::hands) fn beneath(
         let within = within.ok_or(std::io::Error::from(std::io::ErrorKind::NotFound));
         let opened = within.and_then(|within| below(within, &inner.rest));
         let unopened = |error: std::io::Error| Drifted::Unopened(inner.host.clone(), error.kind());
-        let (fd, now, file) = opened.and_then(identified).map_err(unopened)?;
+        let (fd, now, file, dir) = opened.and_then(identified).map_err(unopened)?;
         let fits = match inner.expected {
             Expected::Seen(seen) => (seen == Some(now)).then_some(()),
             Expected::File => file.then_some(()),
+            Expected::Dir => dir.then_some(()),
         };
         fits.ok_or_else(|| inner.drifted())?;
         held.push((inner.host, Some(fd)));
@@ -102,6 +106,7 @@ impl Beneath {
         match self.expected {
             Expected::Seen(_) => Drifted::Moved(self.host.clone()),
             Expected::File => Drifted::Unheld(self.host.clone()),
+            Expected::Dir => Drifted::UnheldDir(self.host.clone()),
         }
     }
 }
@@ -135,7 +140,7 @@ fn held(source: &Source) -> Result<Option<OwnedFd>, Drifted> {
     };
     let path = source.path();
     let unopened = |error: std::io::Error| Drifted::Unopened(path.to_path_buf(), error.kind());
-    let (fd, now, _) = handle(path).and_then(identified).map_err(unopened)?;
+    let (fd, now, _, _) = handle(path).and_then(identified).map_err(unopened)?;
     (now == sealed)
         .then_some(Some(fd))
         .ok_or_else(|| Drifted::Moved(path.to_path_buf()))
@@ -150,10 +155,17 @@ fn handle(path: &Path) -> std::io::Result<OwnedFd> {
     options.open(path).map(OwnedFd::from)
 }
 
-/// `fd` beside the device and inode of the object it holds, and whether
-/// that is one regular file.
-fn identified(fd: OwnedFd) -> std::io::Result<(OwnedFd, (u64, u64), bool)> {
+/// `fd` beside the device and inode of the object it holds, whether it is
+/// one regular file, and whether it is one directory.
+fn identified(fd: OwnedFd) -> std::io::Result<(OwnedFd, (u64, u64), bool, bool)> {
     let file = std::fs::File::from(fd);
     let found = file.metadata();
-    found.map(|found| (file.into(), (found.dev(), found.ino()), found.is_file()))
+    found.map(|found| {
+        (
+            file.into(),
+            (found.dev(), found.ino()),
+            found.is_file(),
+            found.is_dir(),
+        )
+    })
 }

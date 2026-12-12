@@ -436,24 +436,28 @@ fn a_boxed_seat_is_refused_before_its_rows_are_written() {
     let facts = GitFacts::default();
     let newer = dsh_version_shim(dir.path(), "newer", "0.2.2");
     let boxed = sealed(SealedBoundary::Seatbelt, Some("read-only"));
-    let refused = |bin: &str, input: &Value| sandbox(bin, workdir, &facts, input).err();
+    let hands_refusal = |result: Result<Selection, DshPlanRefusal>| match result
+        .err()
+        .expect("hands setup must refuse")
+    {
+        DshPlanRefusal::Hands(error) => error,
+        error => panic!("unexpected plan refusal: {error}"),
+    };
+    let refused = |bin: &str, input: &Value| hands_refusal(sandbox(bin, workdir, &facts, input));
     assert_eq!(
         refused(newer.to_str().unwrap(), &boxed),
-        Some(Refusal::Unmeasured {
+        Refusal::Unmeasured {
             observed: "dsh '0.2.2'".into()
-        })
+        }
     );
     let measured = dsh_version_shim(dir.path(), "dsh", "0.2.1-rc.2");
     let measured = measured.to_str().unwrap();
-    let spanning = sandbox(measured, "/w\nx", &facts, &boxed).err();
-    assert_eq!(spanning, Some(Refusal::Multiline));
+    let spanning = hands_refusal(sandbox(measured, "/w\nx", &facts, &boxed));
+    assert_eq!(spanning, Refusal::Multiline);
     let accessless = sealed(SealedBoundary::Container, None);
-    assert_eq!(
-        refused("/nonexistent/dsh", &accessless),
-        Some(Refusal::NoAccess)
-    );
+    assert_eq!(refused("/nonexistent/dsh", &accessless), Refusal::NoAccess);
     let unreadable = json!({SERVING_INPUTS: "garbage"});
-    let refusal = refused("/nonexistent/dsh", &unreadable).unwrap();
+    let refusal = refused("/nonexistent/dsh", &unreadable);
     assert_eq!(refusal, Refusal::Unbound(McpRefusal::Unreadable));
     assert_eq!(
         refusal.to_string(),

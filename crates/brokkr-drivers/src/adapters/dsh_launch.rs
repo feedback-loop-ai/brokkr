@@ -3,6 +3,47 @@
 //! composed-tree and activation checks grew it past its measured ceiling.
 
 use super::*;
+use crate::transcript::DshHome;
+
+/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
+/// with any numbered git config group the engine inherited closed (#1109),
+/// under the host's identity (decision 0043 ruling 6), and an engine-only
+/// home (U1c2). Shared by version probes and session processes (#1240 H1).
+pub(super) fn dsh_child_env_for<'a>(
+    home: &'a DshHome,
+    facts: &'a GitFacts,
+    git_config: Option<&'a str>,
+) -> Vec<(&'a str, &'a str)> {
+    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
+    let (key, plain) = seat_git_environment();
+    let mut env = vec![
+        inherited_git_group_closed(),
+        (key, git_config.unwrap_or(plain)),
+    ];
+    env.extend(home.child_home().map(|home| ("DSH_HOME", home)));
+    for (key, value) in &facts.identity {
+        env.push((key, value));
+    }
+    env
+}
+
+/// Launch input plus driver context passed into `dsh_launch_with` without
+/// widening its parameter count (decision 0071 ruling 10).
+pub(super) struct DshLaunchInput<'a> {
+    pub(super) input: &'a Value,
+    pub(super) bindings: &'a [secret::BoundSecret],
+    pub(super) probe: bool,
+}
+
+impl<'a> From<&'a Value> for DshLaunchInput<'a> {
+    fn from(input: &'a Value) -> Self {
+        Self {
+            input,
+            bindings: &[],
+            probe: false,
+        }
+    }
+}
 
 /// The per-invocation transcript fold state both dsh routes share, as one
 /// parameter object so a drain call is never a seven-argument list.
@@ -615,22 +656,8 @@ pub(super) fn spawn_dsh(
     spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
 }
 
-/// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
-/// with any numbered git config group the engine inherited closed (#1109),
-/// under the host's identity (decision 0043 ruling 6), and an engine-only
-/// home (U1c2).
-pub(super) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let (key, plain) = seat_git_environment();
-    let mut env = vec![
-        inherited_git_group_closed(),
-        (key, launch.git_config.as_deref().unwrap_or(plain)),
-    ];
-    env.extend(launch.home.child_home().map(|home| ("DSH_HOME", home)));
-    for (key, value) in &launch.facts.identity {
-        env.push((key, value));
-    }
-    env
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_child_env_for(&launch.home, &launch.facts, launch.git_config.as_deref())
 }
 
 #[cfg(all(test, unix))]
@@ -754,7 +781,7 @@ mod tests {
             .unwrap();
             assert_eq!(git(&scope.common_dir, &rev), to);
             let expected = if changed {
-                format!("brokkr dsh: promoted the seat's commits to {branch} ({from} -> {to})")
+                format!("brokkr seat: promoted the seat's commits to {branch} ({from} -> {to})")
             } else {
                 String::new()
             };

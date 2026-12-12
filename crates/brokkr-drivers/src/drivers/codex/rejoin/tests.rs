@@ -124,6 +124,7 @@ fn sealed_boxed_input(
             cold: SealedAssessment::Measured,
             replacement: SealedAssessment::Measured,
             resume: resume_map,
+            measured_versions: Vec::new(),
         },
     };
     let mut native_controls = crate::adapters::tests::codex_denied();
@@ -170,7 +171,7 @@ fn boxed_namespace_rejoins_with_exact_argv_and_passes_check_final() {
         &seat,
         workdir,
         Some(THREAD),
-        &input,
+        (&input, &[]),
         |_| false,
         Sandboxing::Mounts,
     )
@@ -364,7 +365,7 @@ fn assert_rejoin_declined_without_probe(
         seat,
         workdir,
         Some(THREAD),
-        input,
+        (input, &[]),
         |_| false,
         Sandboxing::Mounts,
     )
@@ -657,6 +658,7 @@ fn cold_boxed_launch_probes_only_verified_hands() {
             workdir,
             session: None,
             input,
+            bindings: &[],
         });
         assert_eq!(launch.rejoining, None);
         assert_eq!(launch.refusal, None);
