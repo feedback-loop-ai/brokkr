@@ -1,5 +1,5 @@
 //! Unit tests for detached Ed25519 recovery-bundle signing and offline
-//! verification (proposed decision 0145, #1606).
+//! verification (decision 0145, #1606).
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};

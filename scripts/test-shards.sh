@@ -193,7 +193,7 @@ shard "the it binaries, capability_broker skipped" 7 8 2 test:it skip:capability
 shard 'the heap measurements' 7 8 1 test:heap_claude test:heap_codex test:heap_dsh test:heap_agy
 shard 'the other own-process binaries' 6 6 3 bin:brokkr test:driver_conformance test:transcript_surfaces \
   test:hands_exits test:secret_drop test:capability_launch test:operated_repo test:queued_launch test:snapshot_env \
-  test:seatbelt_lifetime_probe test:summary_heap test:heap_open test:heap_costs
+  test:seatbelt_lifetime_probe test:summary_heap test:heap_open test:heap_costs test:heap_pi test:heap_opencode
 shard 'the fleet heap view' 4 4 5 test:heap_fleet
 shard "the run heap view's run level and detail pane" 4 7 3 test:heap_run_view \
   only:the_console_s_run_level_holds_its_trail_and_no_checkpoint \

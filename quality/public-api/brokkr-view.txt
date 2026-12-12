@@ -87,6 +87,8 @@ pub brokkr_view::transcript::TranscriptKind::ClaudeSession
 pub brokkr_view::transcript::TranscriptKind::CodexThread
 pub brokkr_view::transcript::TranscriptKind::DshSession
 pub brokkr_view::transcript::TranscriptKind::None
+pub brokkr_view::transcript::TranscriptKind::OpencodeSession
+pub brokkr_view::transcript::TranscriptKind::PiSession
 impl brokkr_view::transcript::TranscriptKind
 pub fn brokkr_view::transcript::TranscriptKind::as_str(self) -> &'static str
 pub fn brokkr_view::transcript::TranscriptKind::parse(&str) -> core::option::Option<brokkr_view::transcript::TranscriptKind>
@@ -181,6 +183,7 @@ pub fn brokkr_view::transcript::full_session(&brokkr_view::transcript::ValidRefe
 pub fn brokkr_view::transcript::notices(bool, u64, u64) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_view::transcript::portable_display_literal(&str) -> alloc::string::String
 pub fn brokkr_view::transcript::project(brokkr_view::transcript::TranscriptKind, &brokkr_view::transcript::Snapshot<'_>) -> brokkr_view::transcript::Projection
+pub fn brokkr_view::transcript::project_reference(&brokkr_view::transcript::ValidReference, &brokkr_view::transcript::Snapshot<'_>) -> brokkr_view::transcript::Projection
 pub fn brokkr_view::transcript::rows(&brokkr_view::transcript::Admitted<'_>) -> alloc::vec::Vec<brokkr_view::transcript::Row>
 pub fn brokkr_view::transcript::select_reference(core::option::Option<&brokkr_core::seat::Transcript>, brokkr_view::transcript::LegacyProvenance, core::option::Option<&str>, core::option::Option<&str>) -> brokkr_view::transcript::Selection
 pub fn brokkr_view::transcript::valid_codex_id(&str) -> bool

@@ -281,7 +281,7 @@ impl Store {
     }
 
     /// Atomically append every payload of `event_type` in one `Immediate`
-    /// transaction fenced on `expected_head` (decision 0029, proposed decision
+    /// transaction fenced on `expected_head` (decision 0029, decision
     /// 0147). If the head moved or any row is refused, the entire transaction
     /// rolls back and zero events are written.
     pub fn append_envelopes_if_head(

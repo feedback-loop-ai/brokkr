@@ -1,5 +1,5 @@
 //! Pure view derivation for digest-bound, single-use operator approvals
-//! (proposed decision 0147, #1608; decision 0071 ruling 7: one derivation).
+//! (decision 0147, #1608; decision 0071 ruling 7: one derivation).
 
 use std::collections::BTreeMap;
 
@@ -40,7 +40,7 @@ pub struct ApprovalView {
 }
 
 /// Typed ledger fold failure surfaced on [`ApprovalsView`] when a journal
-/// carries a poisoned or malformed approval record (proposed decision 0147,
+/// carries a poisoned or malformed approval record (decision 0147,
 /// decision 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalLedgerErrorView {
