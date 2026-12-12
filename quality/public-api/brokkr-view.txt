@@ -275,6 +275,8 @@ pub brokkr_view::NodeState::Finished
 pub brokkr_view::NodeState::Indeterminate
 pub brokkr_view::NodeState::Unknown
 impl brokkr_view::NodeState
+pub const brokkr_view::NodeState::ALL: &'static [Self]
+impl brokkr_view::NodeState
 pub const fn brokkr_view::NodeState::as_str(self) -> &'static str
 pub enum brokkr_view::NoticeKind
 pub brokkr_view::NoticeKind::CapabilityGap
@@ -381,6 +383,8 @@ pub brokkr_view::StatusClass::Completed
 pub brokkr_view::StatusClass::Neutral
 pub brokkr_view::StatusClass::Running
 pub brokkr_view::StatusClass::Stopped
+impl brokkr_view::StatusClass
+pub const brokkr_view::StatusClass::ALL: &'static [Self]
 impl brokkr_view::StatusClass
 pub const fn brokkr_view::StatusClass::as_str(self) -> &'static str
 pub enum brokkr_view::Table

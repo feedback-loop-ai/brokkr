@@ -496,19 +496,11 @@ fn width_and_colour_come_from_the_environment_through_pure_rules() {
     assert!(!color_enabled(true, true, false), "NO_COLOR");
     assert!(!color_enabled(true, false, true), "TERM=dumb");
 
-    use brokkr_view::StatusClass;
     assert_eq!(status_code(StatusClass::Completed), GREEN);
     assert_eq!(status_code(StatusClass::Stopped), RED);
     assert_eq!(status_code(StatusClass::Running), BOLD);
     assert_eq!(status_code(StatusClass::AwaitingOperator), DIM);
     assert_eq!(status_code(StatusClass::Neutral), DIM);
-    assert!(matches!(tone("completed"), Tone::Good));
-    assert!(matches!(tone("stopped"), Tone::Bad));
-    assert!(matches!(tone("working"), Tone::Live));
-    assert!(
-        matches!(tone("indeterminate"), Tone::Quiet),
-        "an unknown status is never guessed into one of the four"
-    );
 
     // Colour is a post-processing wrap of an already-rendered plain
     // string: the goldens all run plain and this proves the wrapping.

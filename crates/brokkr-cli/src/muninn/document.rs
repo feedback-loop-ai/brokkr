@@ -1,9 +1,7 @@
 //! Muninn's documents (#346): the dossier the seat reads and the line
-//! the record keeps. Every struct declares its fields in byte order, the
-//! order their keys printed in when each was a `json!` map.
-//!
-//! Only the record line's declaration order reaches bytes: it is written
-//! from the struct itself. The dossier reaches the seat as a `Value`
+//! the record keeps. The record line declares its fields in the byte
+//! order used by its former `json!` map because it is written from the
+//! struct itself. The dossier reaches the seat as a `Value`
 //! (`oneshot::run_once` takes one), whose keys print sorted whatever a
 //! struct declares, so its structs hold what each part writes and where
 //! a key is left out.
@@ -16,7 +14,7 @@ use serde_json::Value;
 use super::queue::Offer;
 use super::{Cited, CitedCrossing};
 use crate::realms::{ConsumedView, Published};
-use brokkr_view::{Ledger, SeatStatus};
+use brokkr_view::{Ledger, SeatStatus, Standing};
 
 /// The dossier the seat reads.
 #[derive(Serialize)]
@@ -35,25 +33,44 @@ pub(crate) struct DossierDoc<'a> {
 /// The fleet's counts, the whole world's.
 #[derive(Serialize)]
 pub(crate) struct Fleet<'a> {
-    pub awaiting_operator: u64,
-    pub completed: u64,
+    #[serde(flatten)]
+    pub counts: FleetCounts,
     // The finished runs by their endings: what an outcome of the work is,
     // and what was excluded (decision 0064 ruling 7).
     pub ledger: Ledger,
-    // A run whose journal does not fold has no status to count as; it
-    // is counted as what it is.
-    pub quarantined: u64,
     // The world's shape, stated only by a world that has one to state: a
     // one-hearth dossier is the dossier it always was, byte for byte.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub realms: Vec<&'a str>,
-    pub running: u64,
     pub runs: usize,
-    pub stopped: u64,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct FleetCounts {
+    awaiting_operator: u64,
+    completed: u64,
+    // A run whose journal does not fold has no status to count as; it
+    // is counted as what it is.
+    quarantined: u64,
+    running: u64,
+    stopped: u64,
     // How many findings the operator has closed by name (decision 0047
     // ruling 4). Counted, not hidden: the summary says how many were left
     // out of the queue.
     pub superseded_findings: u64,
+}
+
+impl FleetCounts {
+    pub(super) fn add(&mut self, standing: Standing) {
+        match standing {
+            Standing::Parked => self.awaiting_operator += 1,
+            Standing::Shipped => self.completed += 1,
+            Standing::Quarantined => self.quarantined += 1,
+            Standing::Running | Standing::Waiting => self.running += 1,
+            Standing::Stopped | Standing::OperatorStopped => self.stopped += 1,
+            Standing::Stopping => {}
+        }
+    }
 }
 
 /// One run of the fleet: a run whose journal folded, or one that is
