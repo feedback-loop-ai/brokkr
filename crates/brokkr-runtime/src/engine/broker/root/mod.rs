@@ -419,12 +419,29 @@ pub(super) fn step(
     walk::step(parent, name, Path::new(name), (make, private), synced).or(Err(Unprovisioned::Root))
 }
 
+const LOCK_FLAGS: OFlags = OFlags::RDWR.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
 /// The admission lock in the protected `root`, made where it is missing,
 /// held exclusively before `deadline`: this user's own regular file of one
-/// link, as [`lock_file::open`] judges it, or refused. Released as the
+/// link, as [`lock_file::judged`] judges it, or refused. Released as the
 /// handle is dropped.
 pub(super) fn locked(root: &OwnedFd, deadline: Instant) -> Result<OwnedFd, Unknown> {
-    let lock = lock_file::open(root, LOCK).map_err(Unknown::Lock)?;
+    locked_with(deadline, |flags, mode| openat(root, LOCK, flags, mode))
+}
+
+/// Create the lock exclusively. A competing initializer can leave the name
+/// already present, in which case acquire that file with creation disabled.
+pub(super) fn locked_with(
+    deadline: Instant,
+    mut open: impl FnMut(OFlags, Mode) -> rustix::io::Result<OwnedFd>,
+) -> Result<OwnedFd, Unknown> {
+    let create = LOCK_FLAGS | OFlags::CREATE | OFlags::EXCL;
+    let opened = match open(create, Mode::RUSR | Mode::WUSR) {
+        Err(Errno::EXIST) => open(LOCK_FLAGS, Mode::empty()),
+        opened => opened,
+    };
+    let lock = opened.map_err(Unopened::Open).map_err(Unknown::Lock)?;
+    lock_file::judged(&lock, user()).map_err(Unknown::Lock)?;
     taken(&lock, deadline)?;
     Ok(lock)
 }
@@ -455,8 +472,7 @@ pub(super) fn locked_existing(
     root: &OwnedFd,
     deadline: Instant,
 ) -> Result<Option<OwnedFd>, Unknown> {
-    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let lock = match openat(root, LOCK, flags, Mode::empty()) {
+    let lock = match openat(root, LOCK, LOCK_FLAGS, Mode::empty()) {
         Ok(lock) => lock,
         Err(Errno::NOENT) => return Ok(None),
         Err(why) => return Err(Unknown::Lock(Unopened::Open(why))),
