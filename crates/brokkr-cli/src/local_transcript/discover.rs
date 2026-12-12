@@ -131,6 +131,11 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
         Ok(path) => path,
         Err(error) => return root_error(&error),
     };
+    if reference.kind == TranscriptKind::PiSession
+        && canonical != std::path::Path::new(&reference.home)
+    {
+        return Discovery::Refused(Unavailable::UnsafePath, None);
+    }
     let Some(home) = canonical.to_str() else {
         // A non-Unicode root has no lossless output spelling.
         return Discovery::Refused(Unavailable::Unreadable, None);
@@ -145,6 +150,16 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
         TranscriptKind::CodexThread => discover_codex(&root, home, reference, &mut lookup),
         TranscriptKind::DshSession => discover_dsh(&root, home, reference, &mut lookup),
         TranscriptKind::AgyConversation => discover_agy(&root, home, reference, &mut lookup),
+        TranscriptKind::PiSession => {
+            lookup.note_entry();
+            admit_plain_child(&root, home, &reference.locator, &mut lookup);
+        }
+        TranscriptKind::OpencodeSession => admit_plain_child(
+            &root,
+            home,
+            brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE,
+            &mut lookup,
+        ),
         TranscriptKind::None => {}
     }
     lookup.resolve(reference.kind)

@@ -736,6 +736,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let mut noop_emit = |_: &Emitted| {};
     let mut no_stage = |_: &str| unreachable!();
     let mut run = DriverRun {
+        observed_version: None,
         probe: &mut probe,
         emit: &mut noop_emit,
         stage: &mut no_stage,
@@ -1796,7 +1797,7 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
             Override::OpencodeBin,
             "opencode-cli",
             "opencode",
-            false,
+            true,
             false,
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
         ),
@@ -1809,7 +1810,20 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
             false,
             (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
         ),
+        (
+            AdapterKind::Pi,
+            Override::PiBin,
+            "pi",
+            "pi",
+            true,
+            false,
+            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+        ),
     ];
+    assert_eq!(cases.len(), AdapterKind::ALL.len());
+    for kind in AdapterKind::ALL {
+        assert_eq!(cases.iter().filter(|case| case.0 == *kind).count(), 1);
+    }
     let noop = json!({"type": "noop"});
     let noop_row = Row::new(&noop, &[]);
     for (kind, ov, name, prov, resumes, probes, sentinels) in cases {
@@ -1981,4 +1995,17 @@ exit 0
         matches!(err_obs, ConcludeError::Unstarted(Unstarted::Prompt(ref e)) if e.kind() == io::ErrorKind::OutOfMemory),
         "{err_obs:?}"
     );
+}
+
+#[test]
+#[should_panic(expected = "missing kept rejoin standing")]
+fn a_kept_rule_requires_a_descriptor_standing() {
+    use brokkr_protocol::DeclaredTranscriptKind;
+
+    let driver = AdapterKind::Pi;
+    let kind = DeclaredTranscriptKind::PiSession;
+    let version = "1.2.3";
+    let rule = super::kept_rejoin::Rule::kept(driver, kind.clone(), version);
+    assert_eq!(Some(rule.standing), driver.kept_rejoin_standing());
+    super::kept_rejoin::Rule::kept(AdapterKind::Exec, kind, version);
 }

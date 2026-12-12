@@ -15,7 +15,7 @@ use crate::adapters::spawn::{observed_version_in, VersionCacheGuard};
 use crate::adapters::tests::binding;
 use crate::drivers::agy::tests::agy_work_env;
 use crate::drivers::claude::seal_claude_unboxed_launch;
-use crate::drivers::pi::{self, tests as pi_fixture};
+use crate::drivers::pi::tests as pi_fixture;
 use crate::drivers::tests::helpers::{
     executable, invoke_kind, launch_ctx, resume_input, run_bounded, shell_quote, strings,
 };
@@ -149,8 +149,8 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
              {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\
              {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}\n"
         }
-        AdapterKind::Opencode => opencode_fixture::STREAM,
-        AdapterKind::Pi => pi_fixture::READY,
+        AdapterKind::Opencode => opencode_fixture::stream(),
+        AdapterKind::Pi => pi_fixture::ready(),
         AdapterKind::Exec => "",
     }
 }
@@ -328,7 +328,7 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
     );
     let bin = if case.kind == AdapterKind::Opencode {
         let export = dir.join(format!("{label}.export.json"));
-        std::fs::write(&export, opencode_fixture::EXPORT).unwrap();
+        std::fs::write(&export, opencode_fixture::exported()).unwrap();
         executable(
             dir,
             &format!("{label}-with-export"),
@@ -1034,7 +1034,7 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
             "1.9.0",
             "2.0.0",
             concat!(
-                r#"[ "${2:-}" = --agent-dir ] && [ -r "${3:-}/allow-gate.js" ] && "#,
+                r#"[ "$6" = --agent-dir ] && [ "$7" = "$PI_CODING_AGENT_DIR" ] && [ -r "$7/allow-gate.js" ] && "#,
                 r#"[ "${BROKKR_TEST_INHERITED:-}" = inherited ] && "#,
                 r#"[ "${WRAPPER_CHANNEL:-}" = next-major ]"#,
             )
@@ -1123,27 +1123,8 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
         Err(DriverError::MaskedOpencode(words))
             if words == "opencode cannot bind the configuration variable OPENCODE_CONFIG_CONTENT"
     ));
-    let resume = LaunchContext {
-        session: Some("previous"),
-        ..ctx
-    };
-    assert!(matches!(
-        invoke_kind(AdapterKind::Opencode, &resume, false),
-        Err(DriverError::MaskedOpencode(words))
-            if words == "opencode level 1 does not resume a session"
-    ));
-
     let (seat, mut input) = harness_seat_and_input(AdapterKind::Pi, workdir, &["1.9.0"]);
-    let ctx = launch_ctx(&bin, &seat, workdir, &input);
-    let resume = LaunchContext {
-        session: Some("previous"),
-        ..ctx
-    };
-    assert!(matches!(
-        invoke_kind(AdapterKind::Pi, &resume, false),
-        Err(DriverError::PiLaunch(pi::LaunchError::Resume))
-    ));
-    input[SERVING_INPUTS] = sealed_hands(&["1.9.0"]);
+    input["hands"] = json!("boxed");
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     assert!(matches!(
         invoke_kind(AdapterKind::Pi, &ctx, false),

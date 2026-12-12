@@ -45,7 +45,7 @@ impl Transcript {
                 Kind::ClaudeSession => claude_home_from(operator_home),
                 Kind::CodexThread => codex_home_from(std::env::var_os("CODEX_HOME"), operator_home),
                 Kind::DshSession => dsh_home(),
-                Kind::AgyConversation => None,
+                Kind::AgyConversation | Kind::PiSession | Kind::OpencodeSession => None,
                 Kind::None => Some(PathBuf::new()),
             },
         )
@@ -69,8 +69,18 @@ impl Transcript {
     /// publication serialize the exact same address and checkpoint row
     /// (#1227 Y4).
     pub(crate) fn agy(home: PathBuf, locator: &str) -> Self {
-        let mut transcript = Transcript::at(Kind::AgyConversation, home);
+        Self::retained(Kind::AgyConversation, home, locator)
+    }
+
+    pub(crate) fn retained(kind: Kind, home: PathBuf, locator: &str) -> Self {
+        let mut transcript = Transcript::at(kind, home);
         transcript.locator = locator.chars().take(LOCATOR_LIMIT).collect();
+        transcript
+    }
+
+    pub(crate) fn opencode(home: PathBuf, locator: String) -> Self {
+        let mut transcript = Transcript::at(Kind::OpencodeSession, home);
+        transcript.locator = locator;
         transcript
     }
 
@@ -478,6 +488,13 @@ mod tests {
     /// the adapters' `?` sites take it by.
     #[test]
     fn every_transcript_refusal_reads_as_it_always_has() {
+        let _env = crate::env_guard::EnvGuard::lock();
+        assert_eq!(
+            Transcript::resolve(Kind::PiSession),
+            Err(TranscriptRefusal::NoHome {
+                kind: Kind::PiSession
+            })
+        );
         for (error, text) in [
             (
                 TranscriptRefusal::NoHome {

@@ -73,6 +73,9 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     ),
 ];
 
+/// Private driver input carrying the engine-owned home for this site's kept sessions.
+pub const KEPT_SESSION_HOME: &str = "kept_session_home";
+
 /// The four site standings recognized for a `claude` rejoin through the driver
 /// (#226; decision 0056 addendum; decision 0075 rule R6).
 ///

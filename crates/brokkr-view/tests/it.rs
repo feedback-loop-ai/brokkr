@@ -16,5 +16,6 @@ mod seat_steps;
 
 mod agy_transcript;
 mod composed_view;
+mod pi_transcript;
 mod seat_items;
 mod seat_rows;

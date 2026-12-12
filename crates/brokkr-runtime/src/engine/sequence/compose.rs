@@ -55,6 +55,7 @@ impl Engine {
         let brokers = selection.brokers(label);
         let served = (brokers, hands.as_ref());
         self.mark_serving(label, link, served, Some(&mut spawn), &mut input);
+        selection.kept_sessions.stamp(site, &mut input);
         (spawn, input)
     }
 }

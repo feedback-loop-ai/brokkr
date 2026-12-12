@@ -1,4 +1,4 @@
-//! Byte-identical launch argv regression test across all seven shipped recipe
+//! Byte-identical launch argv regression test across the shipped recipe
 //! harness shapes (`exec`, `claude`, `lanetally`, `codex`, `dsh`, `agy`,
 //! `qoder`), plus shipped resume and gate shapes, exercised end-to-end through
 //! `Driver::of(kind).invoke(...)` with NUL-delimited argv recording
@@ -301,7 +301,11 @@ fn assert_dsh_argv(dir: &Path, workdir: &str, log: &Path) {
         .expect("utf-8 overlay file name");
     assert_eq!(
         overlay_path.parent(),
-        Some(std::env::temp_dir().as_path()),
+        Some(
+            crate::adapters::mcp::host_config_root(workdir, &input)
+                .unwrap()
+                .as_path()
+        ),
         "dsh overlay must be staged in temp dir: {}",
         got[3]
     );

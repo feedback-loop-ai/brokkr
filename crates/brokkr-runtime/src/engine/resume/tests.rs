@@ -249,13 +249,22 @@ fn the_private_context_carries_a_supplied_route_overlay_binding() {
 fn start_context_carries_declared_transcript_kind_through_the_shared_type() {
     use brokkr_protocol::DeclaredTranscriptKind;
 
-    let agy = DeclaredTranscriptKind::AgyConversation;
-    let with_kind = start_context(json!(null), None, None, None, Some(&agy), Some(&agy));
-    assert_eq!(
-        DeclaredTranscriptKind::read_from(&json!({"resume_context": with_kind})),
-        Ok(Some(DeclaredTranscriptKind::AgyConversation))
-    );
-    assert_eq!(with_kind["declared_root_session_kind"], "agy-conversation");
+    for (kind, word) in [
+        (DeclaredTranscriptKind::AgyConversation, "agy-conversation"),
+        (DeclaredTranscriptKind::PiSession, "pi-session"),
+        (DeclaredTranscriptKind::OpencodeSession, "opencode-session"),
+    ] {
+        let with_kind = start_context(json!(null), None, None, None, Some(&kind), Some(&kind));
+        assert_eq!(
+            DeclaredTranscriptKind::read_from(&json!({"resume_context": with_kind})),
+            Ok(Some(kind.clone()))
+        );
+        assert_eq!(with_kind["declared_root_session_kind"], word);
+        assert_eq!(
+            DeclaredTranscriptKind::read_root_session_from(&json!({"resume_context": with_kind})),
+            Ok(Some(kind))
+        );
+    }
 
     let custom = DeclaredTranscriptKind::parse("custom-transcript").unwrap();
     let with_custom = start_context(json!(null), None, None, None, Some(&custom), None);
