@@ -96,6 +96,18 @@ fn listed(db: &Path) -> Vec<Judged> {
     admission::pass(&Store::open(db).unwrap()).unwrap()
 }
 
+fn move_all<'a>(entry: &'a str, to: &'a str, reason: &'a str) -> [&'a str; 7] {
+    [
+        "move",
+        entry,
+        "--to",
+        to,
+        "--reason",
+        reason,
+        "--all-realms",
+    ]
+}
+
 #[test]
 fn the_queue_keeps_order_holds_and_runs_across_invocations() {
     let _host = own_host();
@@ -133,7 +145,7 @@ fn the_queue_keeps_order_holds_and_runs_across_invocations() {
             "--reason",
             "r",
         ],
-        &["move", "3", "--to", "1", "--reason", "first now"],
+        &move_all("3", "1", "first now"),
         &["hold", "2", "--reason", "not yet"],
         &["drop", "1", "--reason", "not wanted"],
     ];
@@ -231,8 +243,11 @@ fn an_unstarted_run_is_named_on_stderr_with_its_id_made_safe() {
         )
     };
     let named = [said("legacy-[2Jhidden"), said("legacy-<U+202E>123")].concat();
-    assert_eq!(stderr_of(ws, &db, &["list"]), named);
-    assert_eq!(stderr_of(ws, &db, &["judge", "--reason", "r"]), named);
+    assert_eq!(stderr_of(ws, &db, &["list", "--all-realms"]), named);
+    assert_eq!(
+        stderr_of(ws, &db, &["judge", "--reason", "r", "--all-realms"]),
+        format!("judge checks realm drift across every realm\n{named}")
+    );
 }
 
 #[test]
@@ -420,7 +435,7 @@ fn a_higher_priority_entry_lists_first_with_its_place() {
         assert_eq!(queue_in(ws, &db, words).unwrap(), completed(), "{words:?}");
     }
     lists_b_first();
-    let above = ["move", "1", "--to", "1", "--reason", "first?"];
+    let above = move_all("1", "1", "first?");
     let held = "moved queue entry 1 to place 2\n";
     assert_eq!(stderr_of(ws, &db, &above), held);
     lists_b_first();
@@ -438,7 +453,7 @@ fn a_move_down_past_its_priority_says_the_place_held() {
         let words = [&words[..], &["--priority", priority, "--reason", "r"]].concat();
         assert_eq!(queue_in(ws, &db, &words).unwrap(), completed());
     }
-    let below = ["move", "1", "--to", "3", "--reason", "last?"];
+    let below = move_all("1", "3", "last?");
     let held = "moved queue entry 1 to place 2\n";
     assert_eq!(stderr_of(ws, &db, &below), held);
 }
@@ -498,7 +513,7 @@ fn each_refusal_leaves_with_its_own_words() {
         failed("error: queue entry 1 is already held")
     );
     assert_eq!(
-        refused(&["move", "1", "--to", "2", "--reason", "r"]),
+        refused(&move_all("1", "2", "r")),
         failed(
             "error: queue entry 1 cannot move to place 2: the places of its realm's queue run 1 \
              to 1"

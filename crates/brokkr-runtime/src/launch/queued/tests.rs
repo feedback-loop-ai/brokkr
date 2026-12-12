@@ -569,7 +569,7 @@ fn the_stores_realm_reader_reads_the_realm_every_encoded_launch_selected() {
             MapSource::Ambient(held) | MapSource::Named(held) => held.realm_name(),
             MapSource::Unmapped => None,
         };
-        let read = brokkr_store::realm_of_payload(&queued.encode().unwrap());
+        let read = brokkr_store::realm_of_payload(&queued.encode().unwrap()).unwrap();
         assert_eq!((held, read.as_deref()), (selected, selected));
     }
 }

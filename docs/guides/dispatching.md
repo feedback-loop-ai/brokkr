@@ -251,10 +251,13 @@ you.
 `brokkr queue list` is where you read each entry's verdict. It, `brokkr
 queue judge` and `brokkr queue move` cover the active realm's queue: the
 realm `--realm` names, else the one the repository at `--repo`, or the
-working directory, is in. Where no realm resolves they cover every realm.
-`--all-realms` lists every realm's queue, each entry labelled with its
-realm, and lets `move` reorder an entry of any realm. An entry queued with
-no realm waits in a queue of its own, labelled `-`.
+working directory, is in. When no realm resolves, `list` covers every
+realm, warns on stderr and labels each row by realm. `judge` and `move`
+refuse and name the unresolved path. Use `--all-realms` to cover every realm, or name the
+entry's realm with `--realm` to move it. An entry queued with no realm
+waits in a queue of its own, labelled `-`. The judge checks for drift
+across the whole journal and reports every realm in which it recorded a
+latch, even when the listing is scoped to one realm.
 
 ## Boxed seats in linked worktrees
 

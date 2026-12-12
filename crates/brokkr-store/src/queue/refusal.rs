@@ -136,6 +136,8 @@ pub use super::schema_refusal::{
 /// Why the queue refused, with the operator's text. Nothing was written.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum QueueRefusal {
+    #[error("invalid realm name '{0}'")]
+    InvalidRealmName(String),
     #[error("queue entry {0} does not exist")]
     UnknownEntry(EntryId),
     #[error("a new queue entry cannot wait for entry {0}, which does not exist")]

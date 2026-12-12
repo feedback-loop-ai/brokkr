@@ -186,10 +186,98 @@ fn a_move_out_of_scope_names_the_queue_of_entries_with_no_realm() {
         "queue entry 4 waits in the queue of entries with no realm, not realm alpha's; name \
          its realm with --realm, or pass --all-realms"
     );
+    let all = RealmScope::All { fallback: None };
+    assert_eq!(all.admits(EntryId(4), at("beta")), Ok(()));
+    assert!(all.labels());
+}
+
+#[test]
+fn an_unresolved_repository_lists_with_a_notice_and_refuses_writes() {
+    let _host = own_host();
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, db) = two_realms(&dir);
+    let elsewhere = ws.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let path = elsewhere.display();
+    let (rows, said) = shown(ws, &db, &["list", "--repo", "elsewhere"]);
     assert_eq!(
-        RealmScope::All { asked: false }.admits(EntryId(4), at("beta")),
-        Ok(())
+        said,
+        format!("no realm resolved for {path}; listing every realm\n")
     );
-    assert!(!RealmScope::All { asked: false }.labels([None, None].into_iter()));
-    assert!(RealmScope::All { asked: true }.labels([None].into_iter()));
+    assert_eq!(leading(&rows, 4)[2], ["1", "2", "beta", "queued"]);
+    assert_eq!(
+        refused_in(
+            ws,
+            &db,
+            &[
+                "move",
+                "2",
+                "--to",
+                "1",
+                "--reason",
+                "r",
+                "--repo",
+                "elsewhere"
+            ]
+        ),
+        failed(&format!("error: no realm resolved for {path}"))
+    );
+    let (_, said) = shown(
+        &elsewhere,
+        &db,
+        &["list", "--realms", ws.join("realms.json").to_str().unwrap()],
+    );
+    assert_eq!(
+        said,
+        format!("no realm resolved for {path}; listing every realm\n")
+    );
+    assert_eq!(
+        refused_in(ws, &db, &["judge", "--reason", "r", "--repo", "elsewhere"]),
+        failed(&format!("error: no realm resolved for {path}"))
+    );
+}
+
+#[test]
+fn queue_scope_refuses_invalid_names() {
+    let _host = own_host();
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, db) = two_realms(&dir);
+    assert_eq!(
+        refused_in(ws, &db, &["list", "--realm", "ALPHA"]),
+        failed("error: invalid realm name 'ALPHA'")
+    );
+}
+
+#[test]
+fn a_scoped_judge_names_the_realms_it_latched_outside_its_listing() {
+    let _host = own_host();
+    let dir = tempfile::tempdir().unwrap();
+    let (ws, db) = two_realms(&dir);
+    let map = ws.join("realms.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+    document["realms"][1]["boundary"] = serde_json::json!("harness");
+    std::fs::write(&map, document.to_string()).unwrap();
+
+    let (rows, said) = shown(ws, &db, &["judge", "--realm", "alpha", "--reason", "r"]);
+    assert_eq!(
+        leading(&rows, 2),
+        [["PLACE", "ENTRY"], ["1", "1"], ["2", "3"]]
+    );
+    assert_eq!(
+        said,
+        "judge checks realm drift across every realm\n\
+         latched queue entry 2 in realm beta's queue\n\
+         realm alpha's queue; --all-realms lists every realm's\n"
+    );
+    assert!(brokkr_store::Store::open(&db)
+        .unwrap()
+        .queue_entry(EntryId(2))
+        .unwrap()
+        .latch
+        .is_some());
+    let (_, said) = shown(ws, &db, &["judge", "--realm", "alpha", "--reason", "again"]);
+    assert_eq!(
+        said,
+        "judge checks realm drift across every realm\nrealm alpha's queue; --all-realms lists every realm's\n"
+    );
 }

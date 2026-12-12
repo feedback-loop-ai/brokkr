@@ -27,7 +27,7 @@
 //! entry's demand last (decision 0125, [`super::demand`]). Nothing
 //! latches: each pass measures afresh.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::num::NonZeroU32;
@@ -38,7 +38,8 @@ use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{fold, Status};
 use brokkr_core::realms::Boundary;
 use brokkr_store::{
-    Claim, Claiming, Cooldown, CooldownAggregate, EntryState, Generation, QueueEntry, Store, Wait,
+    Claim, Claiming, Cooldown, CooldownAggregate, EntryState, Generation, QueueEntry, Store, Turns,
+    Wait,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -207,34 +208,103 @@ pub(super) fn sized(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
-    mut queue: Vec<Judged>,
+    queue: Vec<Judged>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    let unstopped = |judged: &&mut Judged| {
-        judged
-            .verdict
-            .as_ref()
-            .is_some_and(|verdict| verdict.reasons.is_empty())
-    };
-    if !queue.iter_mut().any(|judged| unstopped(&judged)) {
+    sized_queue(store, host, now, queue, false)
+}
+
+/// Size the queue and return its admitted entries in turn order.
+pub(super) fn sized_for_dispatch(
+    store: &Store,
+    host: &Host<'_>,
+    now: Stamp,
+    queue: Vec<Judged>,
+) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    sized_queue(store, host, now, queue, true)
+}
+
+fn unstopped(judged: &Judged) -> bool {
+    judged
+        .verdict
+        .as_ref()
+        .is_some_and(|verdict| verdict.reasons.is_empty())
+}
+
+fn sized_queue(
+    store: &Store,
+    host: &Host<'_>,
+    now: Stamp,
+    mut queue: Vec<Judged>,
+    dispatch: bool,
+) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    if !queue.iter().any(unstopped) {
         return Ok((queue, census(store, false)?.unstarted));
     }
     let measure = Measure::take(store, host, now)?;
     let mut demand = Judge::take(store, host, &measure.hosting)?;
-    for judged in queue.iter_mut().filter(unstopped) {
-        let room = measure.room(&judged.entry, &judged.launch, demand.measured());
-        let room = room.map_err(Reason::Capacity).and_then(|room| {
-            let (sized, fits) = demand.admit(judged.entry.id, &room.recipe);
-            judged.demand = sized;
-            fits.map(|()| room).map_err(Reason::Demand)
-        });
-        match (&mut judged.verdict, room) {
-            (Some(verdict), Err(unmet)) => verdict.reasons.push(unmet),
-            (_, room) => judged.room = room.ok(),
-        }
+    let ranks = size_turns(&mut queue, &measure, &mut demand);
+    if dispatch {
+        let mut ordered: Vec<_> = ranks.into_iter().zip(queue).collect();
+        ordered.sort_by_key(|(rank, _)| *rank);
+        queue = ordered.into_iter().map(|(_, entry)| entry).collect();
     }
     let unread = demand.unreadable().into_iter().map(Reason::Demand);
     let named = measure.unstarted.into_iter().chain(unread);
     Ok((queue, named.collect()))
+}
+
+/// Each realm gets its first turn where it first appears in the listing.
+/// On its turn an entry without room leaves the turn to its own realm.
+fn size_turns(queue: &mut [Judged], measure: &Measure<'_>, demand: &mut Judge) -> Vec<usize> {
+    let mut by_realm = BTreeMap::<_, VecDeque<_>>::new();
+    let mut order = Vec::new();
+    for (index, judged) in queue.iter().enumerate() {
+        let realm = &judged.entry.realm;
+        let entries = by_realm.entry(realm.clone()).or_insert_with(|| {
+            order.push(realm.clone());
+            VecDeque::new()
+        });
+        if unstopped(judged) {
+            entries.push_back(index);
+        }
+    }
+
+    let mut ranks = vec![usize::MAX; queue.len()];
+    let mut turns = Turns::for_claim(order);
+    let mut rank = 0;
+    let mut next = |realm: Option<&str>, _| {
+        let realm = realm.map(str::to_string);
+        Ok::<_, std::convert::Infallible>(by_realm.get_mut(&realm).unwrap().pop_front())
+    };
+    while let Ok(Some(index)) =
+        turns.next(&mut next, |&i| (queue[i].entry.priority, queue[i].entry.id))
+    {
+        let judged = &mut queue[index];
+        size_entry(judged, measure, demand);
+        if judged.room.is_some() {
+            ranks[index] = rank;
+            rank += 1;
+            turns.finish_turn();
+        }
+    }
+    ranks
+}
+
+fn size_entry(judged: &mut Judged, measure: &Measure<'_>, demand: &mut Judge) {
+    let room = measure.room(&judged.entry, &judged.launch, demand.measured());
+    let room = room.map_err(Reason::Capacity).and_then(|room| {
+        let (sized, fits) = demand.admit(judged.entry.id, &room.recipe);
+        judged.demand = sized;
+        fits.map(|()| room).map_err(Reason::Demand)
+    });
+    let verdict = judged
+        .verdict
+        .as_mut()
+        .expect("sizing requires an admission verdict");
+    match room {
+        Ok(room) => judged.room = Some(room),
+        Err(unmet) => verdict.reasons.push(unmet),
+    }
 }
 
 /// What one pass measured of the machine.

@@ -124,7 +124,7 @@ pub(crate) fn enqueue(
             }
             let payload = encode_pg_text(entry.payload);
             let priority = entry.priority.to_string();
-            let realm = realm_of_payload(entry.payload);
+            let realm = realm_of_payload(entry.payload)?;
             let realm = realm.as_deref().map(encode_pg_text);
             let params = [
                 Some(payload.as_ref()),

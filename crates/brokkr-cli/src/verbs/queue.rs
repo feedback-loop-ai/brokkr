@@ -324,6 +324,7 @@ fn list(
         }
         Route::Port(coordination) => coordination,
     };
+    let scope = RealmScope::resolve_listing(&scope, None, (workspace, workspace))?;
     let entries = coordination
         .list()?
         .into_iter()
@@ -336,13 +337,7 @@ fn list(
          journal only",
         coordination.label()
     )?;
-    show(
-        &entries,
-        &[],
-        (json, &RealmScope::named(&scope)),
-        out,
-        stderr,
-    )
+    show(&entries, &[], (json, &scope), out, stderr)
 }
 
 /// A queue entry of a storage backend as the listing carries it: its
@@ -375,7 +370,7 @@ fn list_journal(
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let (journal, journals, world) = invoked_target(workspace, journal)?;
-    let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
+    let scope = RealmScope::resolve_listing(&scope, world.as_ref(), (workspace, &journal))?;
     let store = open_journal(&journal, Access::Read)?;
     let (entries, unstarted) =
         on_this_host(&journals, |host| Ok(admission::pass_within(&store, host)?))?;
@@ -404,11 +399,22 @@ fn judge(
     let (journal, journals, world) = invoked_target(workspace, journal)?;
     let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
     let mut store = open_journal(&journal, Access::Append)?;
-    let (entries, unstarted) = on_this_host(&journals, |host| {
+    writeln!(stderr, "judge checks realm drift across every realm")?;
+    let mut latched = Vec::new();
+    let judged = on_this_host(&journals, |host| {
         attributed(&reason, |by| {
-            admission::judge_within(&mut store, host, by).map_err(anyhow::Error::from)
+            admission::judge_within_reporting(&mut store, host, by, |entry| {
+                latched.push((entry.id, entry.realm.clone()));
+            })
+            .map_err(anyhow::Error::from)
         })
-    })?;
+    });
+    for (entry, realm) in latched {
+        let queue = scope::named(realm.as_deref());
+        let note = format!("latched queue entry {entry} in {queue}");
+        writeln!(stderr, "{}", Safe::new(&note).as_str())?;
+    }
+    let (entries, unstarted) = judged?;
     show(&entries, &unstarted, (json, &scope), out, stderr)
 }
 
@@ -507,7 +513,7 @@ fn show(
     }
     let mut rows = rows(entries);
     rows.retain(|row| scope.holds(row.realm));
-    let labelled = scope.labels(rows.iter().map(|row| row.realm));
+    let labelled = scope.labels();
     paint(out, json, &rows, || table(&rows, labelled))
 }
 

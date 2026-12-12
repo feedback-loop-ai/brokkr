@@ -1,12 +1,11 @@
 //! Which realms' logical queues a queue verb covers (decision 0152 ruling
-//! 7): the active realm's by default, every realm's on `--all-realms` or
-//! where no realm resolves, and a move refused for an entry of another
-//! realm than the one it covers.
+//! 7): one realm by default, every realm on `--all-realms`, and an
+//! unresolved repository that only a listing may accept.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brokkr_runtime::realms::{World, WorldError};
-use brokkr_store::EntryId;
+use brokkr_store::{EntryId, QueueRefusal};
 use thiserror::Error;
 
 use crate::cli_args::QueueScopeArgs;
@@ -14,10 +13,20 @@ use crate::cli_args::QueueScopeArgs;
 /// The realms a queue verb covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RealmScope {
-    /// Every realm's queue; `asked` when `--all-realms` named it.
-    All { asked: bool },
+    /// Every realm's queue. A listing may fall back from an unresolved repository.
+    All { fallback: Option<PathBuf> },
     /// The queue of the one realm named.
     Realm(String),
+}
+
+#[derive(Debug, Error)]
+pub(super) enum ScopeError {
+    #[error(transparent)]
+    InvalidName(#[from] QueueRefusal),
+    #[error("no realm resolved for {}", .0.display())]
+    Unresolved(PathBuf),
+    #[error(transparent)]
+    World(#[from] WorldError),
 }
 
 /// A move of an entry outside the realm the command covers.
@@ -34,7 +43,7 @@ pub(super) struct OtherRealm {
 }
 
 /// A realm as the operator reads it, or the queue of entries with none.
-fn named(realm: Option<&str>) -> String {
+pub(super) fn named(realm: Option<&str>) -> String {
     match realm {
         Some(realm) => format!("realm {realm}'s queue"),
         None => "the queue of entries with no realm".to_string(),
@@ -42,38 +51,46 @@ fn named(realm: Option<&str>) -> String {
 }
 
 impl RealmScope {
-    /// The scope `args` asks for without a map: `--realm`'s realm, else
-    /// every realm's queue.
-    pub(super) fn named(args: &QueueScopeArgs) -> RealmScope {
-        match &args.realm {
-            Some(realm) => RealmScope::Realm(realm.clone()),
-            None => RealmScope::All {
-                asked: args.all_realms,
-            },
-        }
-    }
-
-    /// The scope `args` asks for under `world`: `--all-realms`, `--realm`,
-    /// else the realm the repository at `--repo` (else `workspace`)
-    /// resolves to, consulting `journal` as a run's realm would; every
-    /// realm's queue where none resolves.
+    /// The requested scope, consulting journal worktree records when a map is available.
     pub(super) fn resolve(
         args: &QueueScopeArgs,
         world: Option<&World>,
         (workspace, journal): (&Path, &Path),
-    ) -> Result<RealmScope, WorldError> {
-        let (RealmScope::All { asked: false }, Some(world)) = (RealmScope::named(args), world)
-        else {
-            return Ok(RealmScope::named(args));
-        };
+    ) -> Result<RealmScope, ScopeError> {
+        if let Some(realm) = &args.realm {
+            if !brokkr_core::realms::is_name(realm) {
+                return Err(QueueRefusal::InvalidRealmName(realm.clone()).into());
+            }
+            return Ok(RealmScope::Realm(realm.clone()));
+        }
+        if args.all_realms {
+            return Ok(RealmScope::All { fallback: None });
+        }
         let repo = args
             .repo
             .as_deref()
             .map_or_else(|| workspace.to_path_buf(), |repo| workspace.join(repo));
-        let active = world.try_realm_for_at(&repo, Some(journal))?;
-        Ok(active.map_or(RealmScope::All { asked: false }, |realm| {
-            RealmScope::Realm(realm.name.clone())
-        }))
+        let active = match world {
+            Some(world) => world.try_realm_for_at(&repo, Some(journal))?,
+            None => None,
+        };
+        active
+            .map(|realm| RealmScope::Realm(realm.name.clone()))
+            .ok_or(ScopeError::Unresolved(repo))
+    }
+
+    /// Only a listing can fall back to covering every realm.
+    pub(super) fn resolve_listing(
+        args: &QueueScopeArgs,
+        world: Option<&World>,
+        paths: (&Path, &Path),
+    ) -> Result<RealmScope, ScopeError> {
+        match Self::resolve(args, world, paths) {
+            Err(ScopeError::Unresolved(repo)) => Ok(RealmScope::All {
+                fallback: Some(repo),
+            }),
+            scope => scope,
+        }
     }
 
     /// Does the scope cover the queue of `realm`?
@@ -96,11 +113,9 @@ impl RealmScope {
         }
     }
 
-    /// Is each listed entry labelled with its realm: on `--all-realms`, or
-    /// wherever the listing holds more than one realm's queue?
-    pub(super) fn labels<'a>(&self, mut realms: impl Iterator<Item = Option<&'a str>>) -> bool {
-        let first = realms.next();
-        matches!(self, RealmScope::All { asked: true }) || realms.any(|realm| Some(realm) != first)
+    /// Every listing that covers all realms labels each row.
+    pub(super) fn labels(&self) -> bool {
+        !matches!(self, RealmScope::Realm(_))
     }
 
     /// The line a listing of one realm's queue is told under, on stderr.
@@ -109,7 +124,12 @@ impl RealmScope {
             RealmScope::Realm(realm) => Some(format!(
                 "realm {realm}'s queue; --all-realms lists every realm's"
             )),
-            RealmScope::All { .. } => None,
+            RealmScope::All { fallback } => fallback.as_ref().map(|repo| {
+                format!(
+                    "no realm resolved for {}; listing every realm",
+                    repo.display()
+                )
+            }),
         }
     }
 }

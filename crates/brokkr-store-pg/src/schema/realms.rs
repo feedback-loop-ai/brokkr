@@ -3,7 +3,9 @@
 //! and its claim mark, the rising number a claim writes so a realm's turn
 //! survives a reclaim, as the SQLite journal's `claim` commands do.
 
+use brokkr_core::realms::is_name;
 use brokkr_store::realm_of_payload;
+use serde::Deserialize;
 
 use super::{decode_pg_text, encode_pg_text, SchemaKind};
 use crate::wire::PgClient;
@@ -21,8 +23,22 @@ pub(super) const CLAIM_MARK_INDEX: &str =
 const ADD_REALM_SQL: &str = "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS realm TEXT";
 const ADD_CLAIM_MARK_SQL: &str =
     "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS claim_mark BIGINT";
-const UNFILLED_SQL: &str =
-    "SELECT id, payload FROM brokkr_queue_entries WHERE realm IS NULL ORDER BY id ASC";
+const UNFILLED_SQL: &str = "SELECT e.id, e.payload, latest.payload, original.finding
+    FROM brokkr_queue_entries e
+    LEFT JOIN LATERAL (
+        SELECT payload FROM brokkr_queue_repins WHERE entry_id = e.id ORDER BY seq DESC LIMIT 1
+    ) latest ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT operator, reason, recorded_at FROM brokkr_queue_repins
+        WHERE entry_id = e.id ORDER BY seq ASC LIMIT 1
+    ) first_pin ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT finding FROM brokkr_queue_latches WHERE entry_id = e.id
+          AND released_at = first_pin.recorded_at
+          AND released_by = first_pin.operator AND released_reason = first_pin.reason
+        ORDER BY seq DESC LIMIT 1
+    ) original ON TRUE
+    WHERE e.realm IS NULL ORDER BY e.id ASC";
 const FILL_SQL: &str = "UPDATE brokkr_queue_entries SET realm = $2 WHERE id = $1::bigint";
 
 /// Version 5's step for `kind`: the coordination component gains both
@@ -45,11 +61,73 @@ fn fill(tx: &mut PgClient) -> Result<(), PgError> {
     let unfilled = tx.query(UNFILLED_SQL, &[])?;
     for row in &unfilled.rows {
         let id = row.get_i64(0)?.to_string();
-        let payload = decode_pg_text(row.get_str(1)?)?;
-        if let Some(realm) = realm_of_payload(&payload) {
+        let payload = row.get_str(1)?;
+        let realm = if row.get_opt_str(2)? == Some(payload) {
+            original_realm(&id, row.get_opt_str(3)?)?
+        } else {
+            realm_of_payload(&decode_pg_text(payload)?)
+                .map_err(|error| PgError::IncompatibleSchema(error.to_string()))?
+        };
+        if let Some(realm) = realm {
             let realm = encode_pg_text(&realm);
             tx.query(FILL_SQL, &[Some(id.as_str()), Some(realm.as_ref())])?;
         }
     }
     Ok(())
+}
+
+// The version 4 latch, as far as the original realm. Other differences
+// do not bear on queue placement.
+#[derive(Deserialize)]
+struct LegacyFinding {
+    encoding: FindingEncoding,
+    realm: String,
+    differences: Vec<LegacyDifference>,
+}
+
+#[derive(Deserialize)]
+enum FindingEncoding {
+    #[serde(rename = "realm-drift/v1")]
+    V1,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacyDifference {
+    Realm { realm: RealmChange },
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct RealmChange {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    was: Option<String>,
+}
+
+/// Version 4 overwrote the launch on a repin. The latch released by the
+/// first repin records the selection it overwrote. Refuse an unwitnessed
+/// overwrite rather than placing an entry in the replacement realm.
+fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgError> {
+    let unknown = || {
+        PgError::IncompatibleSchema(format!(
+            "queue entry {id}: original realm unavailable after a version 4 re-pin"
+        ))
+    };
+    let finding = decode_pg_text(finding.ok_or_else(unknown)?)?;
+    let LegacyFinding {
+        encoding: FindingEncoding::V1,
+        realm,
+        differences,
+    } = serde_json::from_str(&finding).map_err(|_| unknown())?;
+    let original = differences
+        .into_iter()
+        .find_map(|difference| match difference {
+            LegacyDifference::Realm { realm } => Some(realm.was),
+            LegacyDifference::Other(_) => None,
+        })
+        .unwrap_or_else(|| (!realm.is_empty()).then_some(realm));
+    if original.as_deref().is_some_and(|realm| !is_name(realm)) {
+        return Err(unknown());
+    }
+    Ok(original)
 }

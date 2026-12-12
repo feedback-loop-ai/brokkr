@@ -57,10 +57,10 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr library compile`](#brokkr-library-compile): Validate a bundle and print its pinned manifest and digest
 - [`brokkr queue`](#brokkr-queue): The dispatcher's queue: runs waiting to start, in the journal's own database. Add, list, judge, move, hold, release, re-pin and drop entries; each change is journaled with its reason. `dispatch` starts what admission admits, and `sweep` frees what the finished runs left behind
 - [`brokkr queue add`](#brokkr-queue-add): Queue a new run, taking `brokkr run`'s arguments, last among the entries of its priority. Nothing starts: the entry waits for the dispatcher
-- [`brokkr queue list`](#brokkr-queue-list): The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Only the active realm's queue unless `--all-realms`. `--json` emits the view model for scripts
+- [`brokkr queue list`](#brokkr-queue-list): The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Lists the active realm by default. If no realm resolves, lists every realm, warns on stderr and labels each row by realm. `--json` emits the view model for scripts
 - [`brokkr queue cooldowns`](#brokkr-queue-cooldowns): The provider cool-downs in force now: each provider and route that admission holds back, until when, and why. `--json` emits them for scripts
-- [`brokkr queue judge`](#brokkr-queue-judge): Judge the queue as `list` shows it, and first latch on each waiting entry the realm drift found: from then on it is held until the operator re-pins, re-queues or drops it, whatever the map comes to. Each latch is journaled with the reason
-- [`brokkr queue move`](#brokkr-queue-move): Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`
+- [`brokkr queue judge`](#brokkr-queue-judge): Judge the queue as `list` shows it, and first latch on each waiting entry the realm drift found: from then on it is held until the operator re-pins, re-queues or drops it, whatever the map comes to. Each latch is journaled with the reason. Reports latches across the whole journal, including realms outside the listing. An unresolved repository is refused unless `--realm` or `--all-realms` is given
+- [`brokkr queue move`](#brokkr-queue-move): Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`. An unresolved repository is refused unless `--realm` or `--all-realms` is given
 - [`brokkr queue hold`](#brokkr-queue-hold): Keep an entry in its place, not to be started until released
 - [`brokkr queue release`](#brokkr-queue-release): Let a held entry be started again
 - [`brokkr queue repin`](#brokkr-queue-repin): Re-pin a waiting entry to the realms map that would govern it now: how the operator releases an entry `judge` latched a realm-drift hold on, accepting the differences it found. Refused when the map on disk is not the one the latch found; judge the queue again
@@ -878,7 +878,7 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 
 ## brokkr queue list
 
-The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Only the active realm's queue unless `--all-realms`. `--json` emits the view model for scripts
+The queue in order (the realms taking turns, each realm's entries by priority, higher first, then place): each waiting entry's place in its realm, state, priority, waits, launch and admission (admissible, or why it waits or is held), then the entries that started a run, with it. Lists the active realm by default. If no realm resolves, lists every realm, warns on stderr and labels each row by realm. `--json` emits the view model for scripts
 
 ```text
 Usage: brokkr queue list [OPTIONS]
@@ -911,7 +911,7 @@ Usage: brokkr queue cooldowns [OPTIONS]
 
 ## brokkr queue judge
 
-Judge the queue as `list` shows it, and first latch on each waiting entry the realm drift found: from then on it is held until the operator re-pins, re-queues or drops it, whatever the map comes to. Each latch is journaled with the reason
+Judge the queue as `list` shows it, and first latch on each waiting entry the realm drift found: from then on it is held until the operator re-pins, re-queues or drops it, whatever the map comes to. Each latch is journaled with the reason. Reports latches across the whole journal, including realms outside the listing. An unresolved repository is refused unless `--realm` or `--all-realms` is given
 
 ```text
 Usage: brokkr queue judge [OPTIONS] --reason <REASON>
@@ -930,7 +930,7 @@ Usage: brokkr queue judge [OPTIONS] --reason <REASON>
 
 ## brokkr queue move
 
-Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`
+Put an entry at another place in its realm's queue, among the entries of its own priority: priority always wins, so a place above a higher priority or below a lower one leaves it first or last among its own. Says the place it holds after. An entry of a realm other than the active one is refused unless `--realm` names it or `--all-realms`. An unresolved repository is refused unless `--realm` or `--all-realms` is given
 
 ```text
 Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>

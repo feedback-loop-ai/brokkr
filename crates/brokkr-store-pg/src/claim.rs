@@ -30,6 +30,7 @@ use crate::coordination::{
 };
 use crate::error::PgError;
 use crate::lock_client;
+use crate::locks::{advisory_key, lock_advisory_xact};
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::wire::PgClient;
 
@@ -134,7 +135,8 @@ fn claim_next(
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?.unix_timestamp();
     let lease = encode_pg_text(&lease_text(ask.worker, ask.generation)).into_owned();
-    client.in_transaction(
+    client.in_transaction_with_begin(
+        "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED",
         |tx| claim_in(tx, (ask, &lease, at), judge),
         PgError::into_store_error,
     )
@@ -147,7 +149,7 @@ fn claim_in(
 ) -> Result<ClaimOutcome, StoreError> {
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
-    let mut turns = Turns::new(realm_turns(tx)?);
+    let mut turns = Turns::for_claim(realm_turns(tx)?);
     let place = |pending: &Pending| (pending.priority, pending.id);
     let next = |_| turns.next(|realm, after| next_pending(tx, realm, after), place);
     let screened = screen(next, &cooling, judge)?;
@@ -163,6 +165,9 @@ fn claim_in(
         }
     }
     screened.into_outcome(|pending| {
+        // Acquire the lock separately so the update takes its snapshot
+        // after the preceding writer commits. Only this entry is updated.
+        lock_advisory_xact(tx, advisory_key("queue-claim-mark", ""))?;
         let id = pending.id.0.to_string();
         let params = [Some(id.as_str()), Some(lease), Some(ask.now)];
         tx.query(MARK_CLAIMED_SQL, &params)

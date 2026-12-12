@@ -115,8 +115,7 @@ pub(crate) const QUEUE_SCHEMA_V6: u32 = 6;
 /// The seventh, which held no lift or lift-probe tables.
 pub(crate) const QUEUE_SCHEMA_V7: u32 = 7;
 
-/// The eighth, whose entries held no realm: read and migrated as the
-/// seventh is, every entry read as one with no realm until it is filled.
+/// The eighth, whose entries' realms are read from their original launches.
 pub(crate) const QUEUE_SCHEMA_V8: u32 = 8;
 
 /// A queue storage version this brokkr reads, matched by version wherever
@@ -640,6 +639,14 @@ pub(crate) fn queue_intact(conn: &Connection) -> Result<bool, StoreError> {
 /// connection already holding the write lock. A version 1 to 8 queue is
 /// moved to this version; a version this binary does not know is not.
 pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
+    migrate_queue_v8(conn)?;
+    add_realms(conn)?;
+    record_queue_version(conn)
+}
+
+/// The tables and guards of a version 8 queue, also used to recognize a
+/// standalone coordination database before accepting its migration.
+pub(crate) fn migrate_queue_v8(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V1)?;
     conn.execute_batch(MIGRATION_QUEUE_V2)?;
     conn.execute_batch(MIGRATION_QUEUE_V3)?;
@@ -653,8 +660,7 @@ pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V7_HOLDS)?;
     refuse_lift_duplicates(conn)?;
     conn.execute_batch(MIGRATION_QUEUE_V8)?;
-    add_realms(conn)?;
-    record_queue_version(conn)
+    Ok(())
 }
 
 /// The statement that records this binary's queue version, over every older

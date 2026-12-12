@@ -80,21 +80,25 @@ designs were weighed:
    it counts an entry's place in its realm by `(priority, id)`.
 
 4. **The realms take turns; priority orders only within a realm.** The
-   dispatch order, which the listing shows and every claim walks, is fair
-   round-robin across realms. A realm's turn comes by its latest claim: a
-   realm never claimed from goes first, then the one claimed from longest
-   ago, two that tie by their oldest waiting entry. Each realm then offers
+   listing interleaves the realms in round-robin order. Claims give each
+   realm a turn to offer eligible work. A realm's turn comes by its latest
+   claim: a realm never claimed from goes first, then the one claimed from
+   longest ago, two that tie by their oldest waiting entry. Each realm then offers
    its next entry, in its own order, round after round, and a realm with
-   nothing more to offer leaves the walk. A claim is marked by the seq of
-   its `claim` command in SQLite and by `claim_mark`, one past every mark
-   written, in PostgreSQL; neither is cleared by a reclaim or a hold, so a
-   failed start does not hand its realm another first turn. Every candidate
-   still passes the one admission judge (waits, latches, cool-downs,
-   provider and route ceilings, the run ceiling, floors and demand), so
-   global capacity and provider cool-downs bind across realms as decision
-   0068 ruling 3 and decisions 0103, 0110 and 0125 rule; an entry the judge
-   defers passes its turn to the next realm's entry. With one realm, or none
-   mapped, the order is decision 0068's exactly.
+   nothing more to offer leaves the listing's walk. On a claim's turn,
+   the judge considers a realm's entries in order until one is admitted or
+   the realm has no more candidates. A latch remains at its place in the
+   listing and is skipped for claims. A claim is marked by the seq of its
+   `claim` command in SQLite and by `claim_mark`, one past every mark
+   written, in PostgreSQL. PostgreSQL takes a transaction lock before
+   reading the current maximum and writing the mark. Neither mark is
+   cleared by a reclaim or a hold, so a failed start does not hand its
+   realm another first turn. Every candidate passes the one admission
+   judge (waits, latches, cool-downs, provider and route ceilings, the run
+   ceiling, floors and demand), so global capacity and provider cool-downs
+   bind across realms as decision 0068 ruling 3 and decisions 0103, 0110
+   and 0125 rule. With one realm, or none mapped, the order is decision
+   0068's exactly.
 
    Least-active arbitration, by the runs each realm has running, was
    weighed: it needs the runs' liveness, which the store does not hold (a
@@ -121,21 +125,28 @@ designs were weighed:
    clears, and the realm takes no turn. An entry's own hold stands beside it.
    This ruling is unbuilt; a later slice of #1587 builds it.
 
-7. **The queue verbs cover the active realm unless told otherwise.** `brokkr
-   queue list`, `judge` and `move` cover one realm's queue: the realm
-   `--realm NAME` names, else the realm the repository at `--repo PATH`, or
-   the working directory, resolves to in the map, consulting worktree records
-   as a run's realm is resolved (decision 0138 ruling 4). Where no realm
-   resolves, they cover every realm. `--all-realms` covers every realm. A
-   listing that covers more than one realm's entries, or that was asked for
-   with `--all-realms`, labels each entry with its realm in a `REALM`
-   column, and `--json` carries `realm` on each row that has one. A listing
-   of one realm says which on stderr. `judge` latches realm drift across
-   every realm, as the dispatcher's pass does, and shows its scope. `move` of
-   an entry of another realm than the active one is refused, naming the
-   entry's realm, unless `--realm` names it or `--all-realms` is given. Over
-   a storage backend (`--store fs:` or `postgres://`) only `--realm` scopes
-   the listing, as no map is read there.
+7. **The queue verbs cover the active realm unless told otherwise.** An
+   explicit `--realm NAME` selects that realm and `--all-realms` selects
+   every realm. Otherwise the repository at `--repo PATH`, or the working
+   directory, selects a realm in the map, consulting worktree records as a
+   run's realm is resolved (decision 0138 ruling 4).
+
+   **Operator ruling, 2026-12-12:** If an explicit `--repo PATH`, or the
+   working directory when neither `--realm` nor `--all-realms` is given,
+   resolves to no realm in the map, `move` and `judge` refuse with
+   “no realm resolved for PATH”. `list` may list every realm in this
+   case and writes “no realm resolved for PATH; listing every realm” to
+   stderr. Every listing of all realms labels each row with its realm in
+   the `REALM` column, and `--json` carries `realm` on each row that has
+   one. A listing of one realm says which on stderr.
+
+   `judge` latches realm drift across every realm, as the dispatcher's
+   pass does, because a drift latch is a whole-journal fact. It names each
+   realm in which it recorded a latch before or with its scoped listing.
+   `move` of an entry in another realm is refused and names the entry's
+   realm, unless `--realm` names it or `--all-realms` is given. Over
+   `--store fs:` or `postgres://`, `--realm` selects one realm for the
+   listing and repository resolution finds none because no map is read.
 
 ## Consequences
 
