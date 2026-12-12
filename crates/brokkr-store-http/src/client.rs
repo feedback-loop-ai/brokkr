@@ -119,22 +119,37 @@ impl HttpStore {
     /// query or a fragment.
     pub fn connect(url: &str, token: Token) -> Result<HttpStore, HttpStoreError> {
         let endpoint = Endpoint::parse(url)?;
-        let config = Agent::config_builder()
+        Ok(Self::at(endpoint, token, None))
+    }
+
+    /// Connect to a validated endpoint, trusting the given DER roots when
+    /// provided and the built-in WebPKI roots otherwise.
+    pub fn at(endpoint: Endpoint, token: Token, roots: Option<&[Vec<u8>]>) -> HttpStore {
+        let mut config = Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .timeout_connect(Some(CONNECT_WAIT))
-            .timeout_recv_response(Some(ANSWER_WAIT))
-            .build();
-        Ok(HttpStore {
+            .timeout_recv_response(Some(ANSWER_WAIT));
+        if let Some(roots) = roots {
+            let certs = roots
+                .iter()
+                .map(|der| ureq::tls::Certificate::from_der(der).to_owned());
+            config = config.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(certs.into())
+                    .build(),
+            );
+        }
+        HttpStore {
             inner: Arc::new(Client {
                 endpoint,
                 token,
-                agent: Agent::new_with_config(config),
+                agent: Agent::new_with_config(config.build()),
                 fences: Mutex::new(Vec::new()),
                 locks: Mutex::new(Vec::new()),
             }),
-        })
+        }
     }
 
     /// POST `req` to `op`, without reading the answer.

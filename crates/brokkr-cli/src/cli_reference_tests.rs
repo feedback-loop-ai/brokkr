@@ -328,8 +328,7 @@ fn reference() -> String {
          only when the workspace journal is there, and otherwise takes the id \
          literally and refuses `latest`. Every verb also takes clap's own `-h`/`--help`, \
          and `brokkr` itself `-V`/`--version`; the tables leave them out.\n\n\
-         The verbs nest under fourteen roots: decision 0113's twelve, \
-         decision 0119's `completions` and decision 0116's `orders`. The flat \
+         The verbs nest under fifteen roots, including `serve` for journal owners. The flat \
          root names 0.16 to 0.18 kept as hidden aliases no longer parse. \
          Internal engine verbs (`driver`, \
          `hands`, `bridge`, `broker`, `fake-driver`) are hidden from this page; \
@@ -818,7 +817,7 @@ const NAMED_NOT_RUN: [&str; 15] = [
     "bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr",
     "bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json",
     "nix profile install github:feedback-loop-ai/brokkr",
-    "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol              \
+    "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-store-http brokkr-protocol              \
      brokkr-hands brokkr-drivers brokkr-view brokkr-runtime              \
      brokkr-bridge brokkr-cli; do",
     "cargo install --path crates/brokkr-cli",

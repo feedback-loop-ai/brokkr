@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::endpoint::Endpoint;
-use crate::token::Tokens;
+use crate::token::TokenDigests;
 use crate::{HttpStore, HttpStoreError, Scope, Server, ServerConfig, Token};
 
 use super::{token, Local};
@@ -93,7 +93,7 @@ fn a_token_is_visible_ascii_and_never_printed() {
 
 #[test]
 fn a_token_holds_the_widest_scope_it_was_configured_with() {
-    let tokens = Tokens::new(&[
+    let tokens = TokenDigests::new(&[
         (Scope::Read, token(Scope::Read)),
         (Scope::Admin, token(Scope::Read)),
         (Scope::Worker, token(Scope::Worker)),

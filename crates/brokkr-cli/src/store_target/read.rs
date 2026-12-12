@@ -18,6 +18,7 @@ use brokkr_store::ports::{
     SqliteCoordinationStore, SqliteProjectionStore, StoredProjectionRun,
 };
 use brokkr_store::StoreError;
+use brokkr_store_http::{Endpoint, HttpStore};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use brokkr_view::{
     Cooling, Cursor, Paged, Quarantine, Refusal, RunEntry, RunRow, RunView, RunsView, WaitFact,
@@ -25,16 +26,17 @@ use brokkr_view::{
 };
 use thiserror::Error;
 
+use super::{connect_pg, http, pg_label, FsStorePaths, StoreTarget};
 use crate::exit::Exit;
 use crate::fleet::{cooling_rows, Filter, PAGE_ROWS};
 use crate::render::{self, Style};
 use crate::selector::{self, RunRef};
-use crate::store_target::{connect_pg, pg_label, FsStorePaths};
 
 /// Non-SQLite backend target routed through decoupled storage ports.
 pub(crate) enum PortTarget<'a> {
     Fs(&'a Path),
     Postgres(&'a PgConfig),
+    Http(&'a Endpoint, &'a Path),
 }
 
 /// Read-only parameters for `brokkr runs` over a port-based backend.
@@ -56,35 +58,17 @@ pub(crate) fn maybe_runs_port(
     (store, db): (Option<&str>, Option<std::path::PathBuf>),
     ask: PortRunsAsk<'_>,
 ) -> Result<Result<ExitCode, Option<std::path::PathBuf>>> {
-    match crate::store_target::StoreTarget::explicit_from_env(
-        store,
-        db.as_deref(),
-        realms.is_some(),
-    ) {
-        Some(Ok(crate::store_target::StoreTarget::Sqlite(path))) => Ok(Err(Some(path))),
-        Some(Ok(crate::store_target::StoreTarget::Fs(dir))) => {
-            crate::validate_realms(workspace, realms)?;
-            runs(
-                PortTarget::Fs(&dir),
-                ask,
-                &Style::detect(),
-                &mut std::io::stdout().lock(),
-            )
-            .map(Ok)
-        }
-        Some(Ok(crate::store_target::StoreTarget::Postgres(cfg))) => {
-            crate::validate_realms(workspace, realms)?;
-            runs(
-                PortTarget::Postgres(&cfg),
-                ask,
-                &Style::detect(),
-                &mut std::io::stdout().lock(),
-            )
-            .map(Ok)
-        }
-        Some(Err(err)) => Err(err.into()),
-        None => Ok(Err(db)),
-    }
+    let target =
+        StoreTarget::explicit_from_env(store, db.as_deref(), realms.is_some()).transpose()?;
+    let port = match &target {
+        Some(StoreTarget::Sqlite(path)) => return Ok(Err(Some(path.clone()))),
+        Some(StoreTarget::Fs(dir)) => PortTarget::Fs(dir),
+        Some(StoreTarget::Postgres(cfg)) => PortTarget::Postgres(cfg),
+        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace),
+        None => return Ok(Err(db)),
+    };
+    crate::validate_realms(workspace, realms)?;
+    runs(port, ask, &Style::detect(), &mut std::io::stdout().lock()).map(Ok)
 }
 
 /// Typed refusal returned by the port backend adapters (`fs:<dir>` and
@@ -121,6 +105,8 @@ pub(crate) enum PortReadError {
         #[source]
         source: StoreError,
     },
+    #[error(transparent)]
+    Http(#[from] http::ClientError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -201,6 +187,10 @@ enum PortBackend {
         label: String,
         hint_target: String,
     },
+    Http {
+        store: HttpStore,
+        label: String,
+    },
 }
 
 impl PortBackend {
@@ -212,13 +202,17 @@ impl PortBackend {
                 label: pg_label(cfg),
                 hint_target: cfg.hint_url(),
             }),
+            PortTarget::Http(endpoint, workspace) => Ok(Self::Http {
+                store: http::connect(workspace, endpoint)?,
+                label: http::label(endpoint),
+            }),
         }
     }
 
     fn label(&self) -> String {
         match self {
             Self::Fs(fs) => fs.paths.label(),
-            Self::Postgres { label, .. } => label.clone(),
+            Self::Postgres { label, .. } | Self::Http { label, .. } => label.clone(),
         }
     }
 
@@ -226,12 +220,13 @@ impl PortBackend {
         match self {
             Self::Fs(fs) => fs.paths.target(),
             Self::Postgres { hint_target, .. } => hint_target.clone(),
+            Self::Http { label, .. } => label.clone(),
         }
     }
 
     fn wrap_store_err(&self, source: StoreError) -> PortReadError {
         match self {
-            Self::Fs(_) => PortReadError::Store(source),
+            Self::Fs(_) | Self::Http { .. } => PortReadError::Store(source),
             Self::Postgres { label, .. } => PortReadError::PostgresStore {
                 target: label.clone(),
                 source,
@@ -243,15 +238,17 @@ impl PortBackend {
         match self {
             Self::Fs(fs) => &fs.log,
             Self::Postgres { store, .. } => store,
+            Self::Http { store, .. } => store,
         }
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, PortReadError> {
         match self {
             Self::Fs(fs) => fs.log.list_run_dirs().map_err(PortReadError::Store),
-            Self::Postgres { store, .. } => {
-                store.list_run_ids().map_err(|err| self.wrap_store_err(err))
-            }
+            Self::Postgres { .. } | Self::Http { .. } => self
+                .event_log()
+                .list_run_ids()
+                .map_err(|err| self.wrap_store_err(err)),
         }
     }
 
@@ -266,24 +263,26 @@ impl PortBackend {
     fn list_runs(&self) -> Result<Vec<ListedPortRun>, PortReadError> {
         match self {
             Self::Fs(fs) => fs.list_runs(),
-            Self::Postgres { store, .. } => {
-                pg_list_runs(store).map_err(|err| self.wrap_store_err(err))
+            Self::Postgres { .. } | Self::Http { .. } => {
+                pg_list_runs(self.event_log()).map_err(|err| self.wrap_store_err(err))
             }
         }
     }
 
     fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
-        match self {
-            Self::Fs(fs) => fs.cooling(now),
-            Self::Postgres { store, .. } => store
-                .active_cooldowns(now)
-                .map(cooling_rows)
-                .map_err(|err| self.wrap_store_err(err)),
-        }
+        let coordination: &dyn CoordinationStore = match self {
+            Self::Fs(fs) => return fs.cooling(now),
+            Self::Postgres { store, .. } => store,
+            Self::Http { store, .. } => store,
+        };
+        coordination
+            .active_cooldowns(now)
+            .map(cooling_rows)
+            .map_err(|err| self.wrap_store_err(err))
     }
 }
 
-fn pg_list_runs(store: &PgStore) -> Result<Vec<ListedPortRun>, StoreError> {
+fn pg_list_runs(store: &dyn EventLog) -> Result<Vec<ListedPortRun>, StoreError> {
     let run_ids = store.list_run_ids()?;
     reconcile_runs(store, run_ids, Vec::new(), OrderPolicy::RunIdTieBreak)
 }
@@ -671,7 +670,7 @@ pub(crate) fn inspect_load(
     Ok((view, run_id, state, events))
 }
 
-pub(crate) use super::doctor::report_doctor;
+pub(crate) use super::doctor::{report_doctor, DoctorTarget};
 #[cfg(test)]
 pub(super) use super::doctor::{
     report_doctor_at, report_fs_log_and_index_with, report_pg_doctor_on,

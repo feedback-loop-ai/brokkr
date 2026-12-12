@@ -35,6 +35,7 @@ mod run_pages;
 mod run_view;
 mod selector;
 mod store_target;
+pub(crate) use store_target::journal::{open_journal, Access};
 mod tui;
 mod tui_read;
 mod ui;
@@ -93,6 +94,7 @@ enum Cmd {
     Ui(UiArgs),
     Tui(TuiArgs),
     Doctor(DoctorArgs),
+    Serve(verbs::serve::ServeArgs),
     Compile(CompileArgs),
     Run(RunArgs),
     Resume(ResumeArgs),
@@ -133,7 +135,6 @@ enum Cmd {
     Broker {
         command: BrokerCmd,
     },
-    FakeDriver(FakeDriverArgs),
 }
 
 #[derive(Subcommand)]
@@ -324,32 +325,6 @@ fn write_frame(
 /// write lock) is a frame that says so, not an exit. A persistent one
 /// exits nonzero.
 pub(crate) const WATCH_TRANSIENT_FRAMES: usize = 5;
-
-/// What a verb does to the journal it names, declared at the verb rather
-/// than remembered by it (#375).
-pub(crate) enum Access {
-    /// A look: the journal must already exist and is opened
-    /// `SQLITE_OPEN_READ_ONLY` — no file, WAL, migration or guard repair.
-    Read,
-    /// A writer: the journal is created if absent and brought to the
-    /// current schema, as [`Store::open`] does.
-    Append,
-}
-
-/// Open the journal a verb names, the way its [`Access`] declares.
-pub(crate) fn open_journal(db: &std::path::Path, access: Access) -> Result<Store> {
-    match access {
-        Access::Read => {
-            anyhow::ensure!(
-                db.is_file(),
-                "journal does not exist: {}; a read never creates one",
-                db.display()
-            );
-            Ok(Store::open_read_only(db)?)
-        }
-        Access::Append => Ok(Store::open(db)?),
-    }
-}
 
 /// Poll the journal head and redraw when it moves, comparing **both**
 /// seq and hash: a rewritten journal at equal seq is the tamper case
@@ -1255,6 +1230,7 @@ fn run_with(
         Cmd::Ui(args) => readouts::ui(workspace, args, serve_ui),
         Cmd::Tui(args) => readouts::tui(workspace, args, run_tui),
         Cmd::Doctor(args) => setup::doctor(args),
+        Cmd::Serve(args) => verbs::serve::serve(args),
         Cmd::Compile(args) => setup::compile(workspace, args),
         Cmd::Run(args) => delivery::run(workspace, args, &run_view::PRODUCTION),
         Cmd::Resume(args) => delivery::resume(workspace, args, &run_view::PRODUCTION),
@@ -1294,7 +1270,6 @@ fn run_with(
         Cmd::Driver { args, argv } => setup::driver(args, &argv),
         Cmd::Compare(args) => readouts::compare(workspace, args),
         Cmd::Grouped(command) => grouped(workspace, command),
-        Cmd::FakeDriver(args) => setup::fake_driver(args),
     }
 }
 
@@ -1313,6 +1288,7 @@ fn grouped(workspace: &std::path::Path, command: GroupedCmd) -> Result<ExitCode>
             Ok(completion::script(args, &mut std::io::stdout().lock()))
         }
         GroupedCmd::Split(command) => split::run(workspace, command),
+        GroupedCmd::FakeDriver(args) => setup::fake_driver(args),
     }
 }
 #[cfg(test)]

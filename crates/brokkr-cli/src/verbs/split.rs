@@ -136,8 +136,8 @@ pub(crate) struct ReindexArgs {
     /// `index.db` beside the workspace journal).
     #[arg(long)]
     pub(crate) index: Option<PathBuf>,
-    /// Storage backend target (`fs:<dir>` or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and
+    /// Storage backend target (`fs:<dir>`, `postgres://`, or `https://`).
+    /// Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and
     /// `--index` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with_all = ["db", "runs", "index"])]
     pub(crate) store: Option<String>,
@@ -170,6 +170,39 @@ struct ReindexReport {
     index: String,
     runs: u64,
     events: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct PortReindexReport {
+    store: String,
+    runs: u64,
+    events: u64,
+}
+
+impl PortReindexReport {
+    fn rebuild(
+        store: String,
+        log: &dyn EventLog,
+        projections: &dyn ProjectionStore,
+    ) -> Result<Self, StoreError> {
+        let events = projections.rebuild_from(log)?;
+        let runs = projections.list_runs()?.len() as u64;
+        Ok(Self {
+            store,
+            runs,
+            events,
+        })
+    }
+
+    fn print(&self) -> Result<ExitCode> {
+        print_report(
+            self,
+            format_args!(
+                "reindexed {} runs ({} events) in {}",
+                self.runs, self.events, self.store
+            ),
+        )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -253,27 +286,23 @@ pub(crate) fn reindex(
     match explicit {
         Some(target) => {
             crate::validate_realms(workspace, journal.realms.as_deref())?;
-            reindex_explicit(target?)
+            reindex_explicit(workspace, target?)
         }
         None => reindex_local(workspace, runs, index, journal),
     }
 }
 
-fn reindex_explicit(target: StoreTarget) -> Result<ExitCode> {
+fn reindex_explicit(workspace: &Path, target: StoreTarget) -> Result<ExitCode> {
     match target {
-        StoreTarget::Postgres(cfg) => {
-            let report = pg::reindex_postgres(&cfg)?;
-            print_report(
-                &report,
-                format_args!(
-                    "reindexed {} runs ({} events) in {}",
-                    report.runs, report.events, report.store
-                ),
-            )
-        }
+        StoreTarget::Postgres(cfg) => pg::reindex_postgres(&cfg)?.print(),
         StoreTarget::Fs(dir) => {
             let paths = crate::store_target::FsStorePaths::of(&dir);
             reindex_split(&paths.runs, &paths.index)
+        }
+        StoreTarget::Http(endpoint) => {
+            let store = crate::store_target::http::connect(workspace, &endpoint)?;
+            PortReindexReport::rebuild(crate::store_target::http::label(&endpoint), &store, &store)?
+                .print()
         }
         StoreTarget::Sqlite(_) => Err(SplitError::UnsupportedReindexTarget.into()),
     }

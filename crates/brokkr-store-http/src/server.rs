@@ -18,13 +18,13 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brokkr_store::ports::{CoordinationStore, EventLog, ProjectionStore};
+use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, ProjectionStore};
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::body::{LockReply, Refusal};
 use crate::op::Op;
-use crate::token::Tokens;
+use crate::token::TokenDigests;
 use crate::wire::WireError;
 use crate::{HttpStoreError, Scope, Token};
 
@@ -32,9 +32,11 @@ pub(crate) mod dispatch;
 pub(crate) mod http;
 pub(crate) mod lock;
 pub(crate) mod shipped;
+mod transport;
 
 use http::Status;
 pub(crate) use lock::{Hold, Leases};
+use transport::Transport;
 
 /// How a [`Server`] is admitted to and bounded.
 #[derive(Debug, Clone)]
@@ -114,17 +116,19 @@ impl Reply {
 pub struct Server<B> {
     backend: Mutex<Backend<B>>,
     ports: fn(&B) -> Ports<'_>,
-    tokens: Tokens,
+    tokens: TokenDigests,
     config: ServerConfig,
     leases: Leases,
     log_id: Uuid,
     open: AtomicUsize,
+    requesting: AtomicUsize,
 }
 
 /// Lock release and a request relying on that lock share the backend mutex.
 struct Backend<B> {
     value: B,
     locks: BTreeSet<Uuid>,
+    _dispatch_guard: Option<PortLock>,
 }
 
 impl<B: EventLog + ProjectionStore + CoordinationStore + Send> Server<B> {
@@ -144,18 +148,50 @@ impl<B: Send> Server<B> {
         ports: fn(&B) -> Ports<'_>,
         config: ServerConfig,
     ) -> Result<Server<B>, HttpStoreError> {
-        Ok(Server {
+        let tokens = TokenDigests::new(&config.tokens)?;
+        Ok(Self::build(backend, ports, config, tokens, None))
+    }
+
+    /// Serve a journal whose local dispatch lock the caller has acquired.
+    /// The guard lives with the server, and remote dispatchers contend for
+    /// a connection-held lease while the local dispatch lock is held.
+    pub fn for_journal(
+        backend: B,
+        ports: fn(&B) -> Ports<'_>,
+        tokens: TokenDigests,
+        dispatch_guard: PortLock,
+    ) -> Self {
+        Self::build(
+            backend,
+            ports,
+            ServerConfig::new(Vec::new()),
+            tokens,
+            Some(dispatch_guard),
+        )
+    }
+
+    fn build(
+        backend: B,
+        ports: fn(&B) -> Ports<'_>,
+        config: ServerConfig,
+        tokens: TokenDigests,
+        dispatch_guard: Option<PortLock>,
+    ) -> Self {
+        let leases = Leases::new(dispatch_guard.is_some());
+        Server {
             backend: Mutex::new(Backend {
                 value: backend,
                 locks: BTreeSet::new(),
+                _dispatch_guard: dispatch_guard,
             }),
             ports,
-            tokens: Tokens::new(&config.tokens)?,
+            tokens,
             config,
-            leases: Leases::default(),
+            leases,
             log_id: Uuid::new_v4(),
             open: AtomicUsize::new(0),
-        })
+            requesting: AtomicUsize::new(0),
+        }
     }
 
     /// Serve every connection `listener` accepts, each on its own thread,
@@ -163,39 +199,83 @@ impl<B: Send> Server<B> {
     /// stopped server by connecting to it once. Returns when every
     /// connection it served has closed.
     pub fn serve(&self, listener: &TcpListener, stop: &AtomicBool) {
+        let mut incoming = listener.incoming().flatten();
+        let _ = self.serve_connections(|| Ok(incoming.next()), None, stop);
+    }
+
+    /// Serve a TCP listener with optional TLS. On shutdown, finish HTTP
+    /// requests already accepted, then close outstanding lock connections.
+    pub fn serve_until(
+        &self,
+        listener: &TcpListener,
+        tls: Option<&std::sync::Arc<rustls::ServerConfig>>,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        listener.set_nonblocking(true)?;
+        let result = self.serve_connections(|| transport::accept(listener, stop), tls, stop);
+        listener.set_nonblocking(false)?;
+        result
+    }
+
+    fn serve_connections(
+        &self,
+        mut next: impl FnMut() -> io::Result<Option<TcpStream>>,
+        tls: Option<&std::sync::Arc<rustls::ServerConfig>>,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
         thread::scope(|scope| {
-            for stream in listener.incoming().flatten() {
+            while let Some(stream) = next().inspect_err(|_| stop.store(true, Ordering::SeqCst))? {
+                let active = Active::new(&self.requesting);
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                if self.open.fetch_add(1, Ordering::SeqCst) >= self.config.connections_max {
-                    self.open.fetch_sub(1, Ordering::SeqCst);
-                    turn_away(stream);
+                let open = Active::new(&self.open);
+                if open.count > self.config.connections_max {
+                    turn_away(stream, tls);
                     continue;
                 }
                 scope.spawn(move || {
-                    self.connection(stream);
-                    self.open.fetch_sub(1, Ordering::SeqCst);
+                    let _open = open;
+                    self.connection_with(stream, tls, stop, active);
                 });
             }
-        });
+            Ok(())
+        })
     }
 
     /// Read, answer and close one connection.
-    pub(crate) fn connection(&self, mut stream: TcpStream) {
+    #[cfg(test)]
+    pub(crate) fn connection(&self, stream: TcpStream) {
+        self.connection_with(
+            stream,
+            None,
+            &AtomicBool::new(false),
+            Active::new(&self.requesting),
+        );
+    }
+
+    fn connection_with(
+        &self,
+        stream: TcpStream,
+        tls: Option<&std::sync::Arc<rustls::ServerConfig>>,
+        stop: &AtomicBool,
+        active: Active<'_>,
+    ) {
         let started = Instant::now();
+        let Ok(mut stream) = Transport::new(stream, tls, started + self.config.read_wait) else {
+            return;
+        };
         let mut reader = RequestRead::new(
             self.config.read_wait,
             || started.elapsed(),
-            |buf, left| {
-                stream.set_read_timeout(Some(left))?;
-                stream.read(buf)
-            },
+            |buf, _left| stream.read(buf),
         );
-        match http::read_request(&mut reader, self.config.body_max) {
+        let request = http::read_request(&mut reader, self.config.body_max);
+        stream.deadline(Instant::now() + self.config.read_wait);
+        match request {
             Ok(request) => {
                 let reply = self.answer(&request);
-                let _ = send(self, &mut stream, reply);
+                let _ = send(self, &mut stream, reply, stop, active);
             }
             Err(unread) => {
                 let (status, text) = unread.answer();
@@ -284,51 +364,88 @@ impl<C: Fn() -> Duration, R: FnMut(&mut [u8], Duration) -> io::Result<usize>> Re
     }
 }
 
-/// How long a turned-away connection is drained for, per read, and how
-/// much of it.
+/// Counts connection slots and requests, including on early return.
+struct Active<'a> {
+    total: &'a AtomicUsize,
+    count: usize,
+}
+
+impl<'a> Active<'a> {
+    fn new(total: &'a AtomicUsize) -> Self {
+        let count = total.fetch_add(1, Ordering::SeqCst) + 1;
+        Self { total, count }
+    }
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.total.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How long a turned-away connection is drained for, and how much of it.
 const DRAIN_WAIT: Duration = Duration::from_millis(200);
 const DRAIN_MAX: u64 = 64 * 1024;
 
-/// Answer a connection past the bound busy.
-fn turn_away(stream: TcpStream) {
-    let busy = "the store is serving all the connections it may";
-    refuse(stream, Status::Busy, busy);
+/// Answer a connection past the bound busy, over the same transport.
+fn turn_away(stream: TcpStream, tls: Option<&std::sync::Arc<rustls::ServerConfig>>) {
+    if let Ok(stream) = Transport::new(stream, tls, Instant::now() + DRAIN_WAIT) {
+        refuse(
+            stream,
+            Status::Busy,
+            "the store is serving all the connections it may",
+        );
+    }
 }
 
 /// Answer a request that was not read whole: the answer first, then what
 /// is left of the request drained, bounded, so the client reads the
 /// answer rather than a reset.
-fn refuse(mut stream: TcpStream, status: Status, text: &str) {
+fn refuse(mut stream: Transport, status: Status, text: &str) {
     let body = serde_json::to_vec(&Refusal {
         refusal: text.to_owned(),
     })
     .expect("a refusal is plain JSON");
+    stream.deadline(Instant::now() + DRAIN_WAIT);
     let _ = http::write_answer(&mut stream, status, &body);
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(DRAIN_WAIT));
-    let _ = io::copy(&mut io::Read::take(&mut stream, DRAIN_MAX), &mut io::sink());
+    stream.finish();
+    stream.deadline(Instant::now() + DRAIN_WAIT);
+    let _ = io::copy(&mut stream.take(DRAIN_MAX), &mut io::sink());
 }
 
 /// Send the response. A held connection lives until the transport closes.
-fn send<B: Send>(server: &Server<B>, stream: &mut TcpStream, reply: Reply) -> io::Result<()> {
+fn send<B: Send>(
+    server: &Server<B>,
+    stream: &mut Transport,
+    reply: Reply,
+    stop: &AtomicBool,
+    active: Active<'_>,
+) -> io::Result<()> {
     match reply {
-        Reply::Whole(status, body) => http::write_answer(stream, status, &body),
+        Reply::Whole(status, body) => http::write_answer(stream, status, &body)?,
         Reply::Held(hold) => {
             let proof = Uuid::new_v4();
             server.backend().locks.insert(proof);
-            let result = hold_connection(stream, proof);
+            let result = hold_connection(stream, proof, stop, active);
             let mut backend = server.backend();
             backend.locks.remove(&proof);
             drop(hold);
-            result
+            result?;
         }
     }
+    stream.finish();
+    Ok(())
 }
 
-fn hold_connection(stream: &mut TcpStream, proof: Uuid) -> io::Result<()> {
+fn hold_connection(
+    stream: &mut Transport,
+    proof: Uuid,
+    stop: &AtomicBool,
+    active: Active<'_>,
+) -> io::Result<()> {
     let line = serde_json::to_vec(&LockReply::Acquired).expect("a lock reply is JSON");
     http::write_held(stream, &line, proof)?;
-    stream.set_read_timeout(None)?;
-    let _ = io::copy(stream, &mut io::sink());
-    Ok(())
+    let requesting = active.total;
+    drop(active);
+    stream.hold_until(|| stop.load(Ordering::SeqCst) && requesting.load(Ordering::SeqCst) == 0)
 }

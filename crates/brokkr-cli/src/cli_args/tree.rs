@@ -53,6 +53,8 @@ enum Root {
     /// Verify tools, drivers, the workspace database, and optionally a
     /// bundle, without executing any agent.
     Doctor(DoctorArgs),
+    /// Serve a journal to remote workers over authenticated HTTP.
+    Serve(crate::verbs::serve::ServeArgs),
     /// Print the shell completion script for bash, zsh, fish, powershell
     /// or elvish: every visible verb, flag and fixed value. `source
     /// <(COMPLETE=bash brokkr)` registers the live completer instead, which
@@ -350,6 +352,7 @@ impl From<Root> for Cmd {
             Root::Watch(args) => Cmd::Watch(args),
             Root::Tui(args) => Cmd::Tui(args),
             Root::Doctor(args) => Cmd::Doctor(args),
+            Root::Serve(args) => Cmd::Serve(args),
             Root::Completions(args) => Cmd::Grouped(GroupedCmd::Completions(args)),
             Root::Runs(family) => {
                 let RunsFamily { list, command } = *family;
@@ -470,7 +473,7 @@ impl From<EngineCmd> for Cmd {
             EngineCmd::Hands { command } => Cmd::Hands { command },
             EngineCmd::Bridge(args) => Cmd::Bridge(args),
             EngineCmd::Broker { command } => Cmd::Broker { command },
-            EngineCmd::FakeDriver(args) => Cmd::FakeDriver(args),
+            EngineCmd::FakeDriver(args) => Cmd::Grouped(GroupedCmd::FakeDriver(args)),
         }
     }
 }

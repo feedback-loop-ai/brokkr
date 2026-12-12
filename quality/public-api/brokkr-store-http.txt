@@ -22,6 +22,7 @@ pub brokkr_store_http::HttpStoreError::Status
 pub brokkr_store_http::HttpStoreError::Status::op: &'static str
 pub brokkr_store_http::HttpStoreError::Status::refusal: alloc::string::String
 pub brokkr_store_http::HttpStoreError::Status::status: u16
+pub brokkr_store_http::HttpStoreError::TokenLine(usize)
 pub brokkr_store_http::HttpStoreError::TokenShape
 pub brokkr_store_http::HttpStoreError::Transport
 pub brokkr_store_http::HttpStoreError::Transport::op: &'static str
@@ -34,8 +35,16 @@ pub enum brokkr_store_http::Scope
 pub brokkr_store_http::Scope::Admin
 pub brokkr_store_http::Scope::Read
 pub brokkr_store_http::Scope::Worker
+impl brokkr_store_http::Scope
+pub fn brokkr_store_http::Scope::name(self) -> &'static str
+pub fn brokkr_store_http::Scope::parse(&str) -> core::option::Option<brokkr_store_http::Scope>
+pub struct brokkr_store_http::Endpoint
+impl brokkr_store_http::Endpoint
+pub fn brokkr_store_http::Endpoint::base(&self) -> &str
+pub fn brokkr_store_http::Endpoint::parse(&str) -> core::result::Result<brokkr_store_http::Endpoint, brokkr_store_http::HttpStoreError>
 pub struct brokkr_store_http::HttpStore
 impl brokkr_store_http::HttpStore
+pub fn brokkr_store_http::HttpStore::at(brokkr_store_http::Endpoint, brokkr_store_http::Token, core::option::Option<&[alloc::vec::Vec<u8>]>) -> brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::connect(&str, brokkr_store_http::Token) -> core::result::Result<brokkr_store_http::HttpStore, brokkr_store_http::HttpStoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::cooldown::Cooldown>, brokkr_store::error::StoreError>
@@ -112,7 +121,9 @@ pub struct brokkr_store_http::Server<B>
 impl<B: brokkr_store::ports::EventLog + brokkr_store::ports::ProjectionStore + brokkr_store::ports::CoordinationStore + core::marker::Send> brokkr_store_http::Server<B>
 pub fn brokkr_store_http::Server<B>::new(B, brokkr_store_http::ServerConfig) -> core::result::Result<brokkr_store_http::Server<B>, brokkr_store_http::HttpStoreError>
 impl<B: core::marker::Send> brokkr_store_http::Server<B>
+pub fn brokkr_store_http::Server<B>::for_journal(B, fn(&B) -> brokkr_store_http::Ports<'_>, brokkr_store_http::TokenDigests, brokkr_store::ports::PortLock) -> Self
 pub fn brokkr_store_http::Server<B>::serve(&self, &std::net::tcp::TcpListener, &core::sync::atomic::AtomicBool)
+pub fn brokkr_store_http::Server<B>::serve_until(&self, &std::net::tcp::TcpListener, core::option::Option<&alloc::sync::Arc<rustls::server::server_conn::ServerConfig>>, &core::sync::atomic::AtomicBool) -> core::io::error::Result<()>
 pub fn brokkr_store_http::Server<B>::with_ports(B, fn(&B) -> brokkr_store_http::Ports<'_>, brokkr_store_http::ServerConfig) -> core::result::Result<brokkr_store_http::Server<B>, brokkr_store_http::HttpStoreError>
 pub struct brokkr_store_http::ServerConfig
 pub brokkr_store_http::ServerConfig::body_max: usize
@@ -123,6 +134,10 @@ impl brokkr_store_http::ServerConfig
 pub fn brokkr_store_http::ServerConfig::new(alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>) -> brokkr_store_http::ServerConfig
 pub struct brokkr_store_http::Token(_)
 impl brokkr_store_http::Token
+pub fn brokkr_store_http::Token::digest_line(&self, brokkr_store_http::Scope) -> alloc::string::String
 pub fn brokkr_store_http::Token::new(alloc::string::String) -> core::result::Result<brokkr_store_http::Token, brokkr_store_http::HttpStoreError>
 impl core::fmt::Debug for brokkr_store_http::Token
 pub fn brokkr_store_http::Token::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_store_http::TokenDigests(_)
+impl brokkr_store_http::TokenDigests
+pub fn brokkr_store_http::TokenDigests::parse(&str) -> core::result::Result<Self, brokkr_store_http::HttpStoreError>
