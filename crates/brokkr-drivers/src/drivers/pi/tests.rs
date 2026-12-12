@@ -1413,6 +1413,12 @@ fn pi_refuses_aliased_kept_homes_before_creating_a_store() {
     std::os::unix::fs::symlink(&other, scratch).unwrap();
     assert_rejected(json!(home));
     assert_eq!(other.read_dir().unwrap().count(), 0);
+
+    let root = dir.path().canonicalize().unwrap();
+    let linked = root.join("linked-root");
+    std::os::unix::fs::symlink(&other, &linked).unwrap();
+    assert_rejected(json!(linked.join(home.strip_prefix(&root).unwrap())));
+    assert_eq!(other.read_dir().unwrap().count(), 0);
 }
 
 #[test]

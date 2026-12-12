@@ -496,6 +496,38 @@ fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
 }
 
 #[test]
+fn opencode_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = durable_attempt(&root);
+    let anchor = home.ancestors().nth(3).unwrap();
+    fs::set_permissions(anchor, fs::Permissions::from_mode(0o750)).unwrap();
+    let owner = anchor.metadata().unwrap().uid();
+    let input = json!({
+        KEPT_SESSION_HOME: home,
+        "resume_context": {"declared_transcript_kind": "opencode-session"}
+    });
+
+    assert!(matches!(
+        plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            None,
+        ),
+        Err(LaunchError::Protected(brokkr_hands::protected::Unprotected::Exposed {
+            at,
+            owner: found_owner,
+            mode: 0o750,
+        })) if at == anchor && found_owner == owner
+    ));
+    assert_eq!(fs::read_dir(anchor).unwrap().count(), 0);
+}
+
+#[test]
 fn opencode_store_without_durable_scratch_drops_with_the_launch() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["-m", MODEL, "--variant", EFFORT];
