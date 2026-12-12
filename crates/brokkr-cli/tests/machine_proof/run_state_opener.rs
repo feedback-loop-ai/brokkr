@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// protected walk (`protected.rs`, #1091 ar14, W1), the engine, places and
 /// the sweep, and the CLI's hands, sweep and doctor sources, the doctor's
 /// paths among them (#1091 ar14, M2).
-const TREES: [&str; 18] = [
+const TREES: [&str; 19] = [
     "brokkr-hands/src/hands.rs",
     "brokkr-hands/src/hands",
     "brokkr-hands/src/broker.rs",
@@ -22,6 +22,7 @@ const TREES: [&str; 18] = [
     "brokkr-hands/src/protected.rs",
     "brokkr-runtime/src/engine.rs",
     "brokkr-runtime/src/engine",
+    "brokkr-runtime/src/lock_file.rs",
     "brokkr-runtime/src/places.rs",
     "brokkr-runtime/src/places",
     "brokkr-runtime/src/sweep.rs",
@@ -273,6 +274,12 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
 /// The engine's, places' and the sweep's sources.
 const RUNTIME: &[(&str, &str, &str, &str)] = &[
     (
+        "brokkr-runtime/src/lock_file.rs",
+        "open_as",
+        "openat(",
+        "an admission, dispatch or run lock file: no run state's folder",
+    ),
+    (
         "brokkr-runtime/src/engine/artifacts.rs",
         "private",
         "openat(",
@@ -415,18 +422,6 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "entered",
         "openat(",
         "an attempt's inventory below the coordination root: no run state's folder",
-    ),
-    (
-        "brokkr-runtime/src/engine/broker/root/mod.rs",
-        "locked",
-        "openat(",
-        "the admission lock file opened in the held coordination root",
-    ),
-    (
-        "brokkr-runtime/src/engine/broker/root/mod.rs",
-        "locked_existing",
-        "openat(",
-        "the coordination root's lock file: not a folder",
     ),
     (
         "brokkr-runtime/src/engine/broker/root/mod.rs",
