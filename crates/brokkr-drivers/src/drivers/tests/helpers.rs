@@ -17,6 +17,28 @@ use crate::drivers::{
     SeatArgv,
 };
 
+pub(crate) fn adapter_recording(directory: &str, name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(directory)
+            .join(name),
+    )
+    .unwrap()
+}
+
+// A replay can borrow its evidence across assertions without reading it
+// before the test runs. Each call site owns its recording's storage.
+macro_rules! cached_adapter_recording {
+    ($harness:literal, $name:expr) => {{
+        static RECORDING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        RECORDING
+            .get_or_init(|| $crate::drivers::tests::helpers::adapter_recording($harness, $name))
+            .as_str()
+    }};
+}
+
+pub(crate) use cached_adapter_recording;
+
 pub(crate) fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
 }

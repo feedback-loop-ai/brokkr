@@ -2,12 +2,12 @@
 
 use brokkr_view::transcript::{project, Block, Projection, Snapshot, TranscriptKind};
 
-const RESUME_SESSION: &str =
-    include_str!("../../../docs/evidence/adapters/pi-cli-1-9/sessions/resume-session.jsonl");
-const BOXED_SESSION: &str =
-    include_str!("../../../docs/evidence/adapters/pi-cli-1-9/sessions/l3-session.jsonl");
-const KILLED_SESSION: &str =
-    include_str!("../../../docs/evidence/adapters/pi-cli-1-9/sessions/killed-turn-session.jsonl");
+#[path = "../src/transcript/tests/recording.rs"]
+mod recordings;
+
+fn recording(name: &str) -> String {
+    recordings::read("../../docs/evidence/adapters/pi-cli-1-9/sessions", name)
+}
 
 fn fold(text: &str) -> Projection {
     project(
@@ -22,8 +22,8 @@ fn fold(text: &str) -> Projection {
 
 #[test]
 fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
-    assert_eq!(TranscriptKind::PiSession.as_str(), "pi-session");
-    let resume = fold(RESUME_SESSION);
+    let session = recording("resume-session.jsonl");
+    let resume = fold(&session);
     assert_eq!(
         (
             resume.unavailable,
@@ -43,9 +43,9 @@ fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
             Block::text("NOTED"),
         ],
     );
-    assert_eq!(fold(RESUME_SESSION.trim_end()).turns.len(), 8);
+    assert_eq!(fold(session.trim_end()).turns.len(), 8);
 
-    let l3 = fold(BOXED_SESSION);
+    let l3 = fold(&recording("l3-session.jsonl"));
     assert_eq!(
         (l3.unavailable, l3.unrecognized_records, l3.skipped_lines),
         (None, 0, 0)
@@ -68,7 +68,7 @@ fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
 
 #[test]
 fn a_killed_pi_session_shows_the_aborted_call_and_assistant_message() {
-    let killed = fold(KILLED_SESSION);
+    let killed = fold(&recording("killed-turn-session.jsonl"));
     assert_eq!(
         (
             killed.unavailable,

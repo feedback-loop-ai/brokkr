@@ -59,3 +59,6 @@ pub(super) fn locator_matches_kind(kind: TranscriptKind, locator: &str) -> bool 
         TranscriptKind::None => false,
     }
 }
+
+#[cfg(test)]
+mod tests;

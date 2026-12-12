@@ -18,6 +18,10 @@ use serde_json::json;
 const REFUSAL_SUFFIX: &str =
     "; the engine reads a built-in driver only as <engine> driver <kind> [--] ...";
 
+pub(super) fn adapter_recording(path: &Path) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+}
+
 fn run_driver(argv: &[&str], stdin_bytes: &[u8]) -> Output {
     let mut child = crate::built::brokkr(argv)
         .stdin(Stdio::piped())

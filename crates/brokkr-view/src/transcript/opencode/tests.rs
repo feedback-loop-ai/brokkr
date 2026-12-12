@@ -1,19 +1,11 @@
-use std::path::Path;
-
 use super::*;
 use crate::transcript::{project as project_snapshot, BlockKind, Snapshot, TranscriptKind};
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "decision 0089 slice 4, #753: a test reads the repository recording it names"
-)]
+#[path = "../tests/recording.rs"]
+mod recordings;
+
 fn recording(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/evidence/adapters/opencode-cli-1-19")
-            .join(name),
-    )
-    .expect("an OpenCode recording")
+    recordings::read("../../docs/evidence/adapters/opencode-cli-1-19", name)
 }
 
 fn project_bytes(bytes: &[u8]) -> Projection {
@@ -29,7 +21,6 @@ fn project_bytes(bytes: &[u8]) -> Projection {
 
 #[test]
 fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
-    assert_eq!(TranscriptKind::OpencodeSession.as_str(), "opencode-session");
     let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
     assert_eq!(resumed.unavailable, None);
     assert_eq!(resumed.turns.len(), 10);

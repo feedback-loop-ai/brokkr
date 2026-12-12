@@ -1670,11 +1670,14 @@ fn mask_secrets_masks_turn_timestamp_across_all_surfaces_for_agy_claude_and_code
 
 #[test]
 fn pi_driver_transcript_is_read_from_its_recorded_store_only() {
-    let recorded =
-        include_str!("../../../docs/evidence/adapters/pi-cli-1-9/sessions/resume-session.jsonl");
+    let recorded = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/pi-cli-1-9/sessions/resume-session.jsonl"),
+    )
+    .unwrap();
     let locator = "retained_7f3c2a10-0000-4000-8000-00000000b001.jsonl";
     let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
-    let world = make_world_with_manifest("pi-session", locator, recorded, "home", manifest);
+    let world = make_world_with_manifest("pi-session", locator, &recorded, "home", manifest);
     let read = || {
         let out = command(&world, &["--json"]);
         serde_json::from_slice::<Value>(&out.stdout).unwrap()

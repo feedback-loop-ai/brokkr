@@ -44,7 +44,7 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("stream.ndjson"), rows).unwrap();
-    fs::write(root.join("export.json"), EXPORT).unwrap();
+    fs::write(root.join("export.json"), exported()).unwrap();
     let fake = executable(
         root,
         "fake-opencode",
@@ -135,7 +135,7 @@ fn opencode_rejects_bad_rows_and_provider_errors_after_work() {
         run_stream("invalid JSON", "cat stream.ndjson"),
         Err(TurnError::Row)
     ));
-    let started = STREAM.lines().next().unwrap();
+    let started = stream().lines().next().unwrap();
     let provider_error = json!({
         "type": "error",
         "sessionID": SESSION,
@@ -176,19 +176,19 @@ fn opencode_launch_and_export_failures_cannot_answer() {
             if error.kind() == io::ErrorKind::BrokenPipe
     ));
 
-    let invocation = run_stream(STREAM, "cat stream.ndjson; exit 7").unwrap();
+    let invocation = run_stream(stream(), "cat stream.ndjson; exit 7").unwrap();
     assert_eq!(invocation.exit_code, 7);
     assert_eq!(invocation.answer, None);
     assert_eq!(invocation.refusal, None);
 
     let body = r#"if [ "$1" = export ]; then cat export.json; exit 7; fi
 cat stream.ndjson"#;
-    assert!(matches!(run_stream(STREAM, body), Err(TurnError::Export)));
-    let answered = run_stream(STREAM, &body.replace("exit 7", "exit 0")).unwrap();
+    assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
+    let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
     assert_eq!(answered.answer, Some(json!("READY")));
     assert!(matches!(
         run_stream(
-            STREAM,
+            stream(),
             "cat stream.ndjson; printf 'permission requested: bash; auto-rejecting\\n' >&2"
         ),
         Err(TurnError::SoftDenial)

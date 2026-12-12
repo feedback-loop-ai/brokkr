@@ -4,13 +4,10 @@ use crate::drivers::opencode::launch::{tests::boxed_input, tests::plan_in, Pin};
 
 macro_rules! record {
     ($name:literal, $ext:literal) => {
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/evidence/adapters/opencode-cli-1-19/",
-            $name,
-            ".",
-            $ext
-        ))
+        crate::drivers::tests::helpers::cached_adapter_recording!(
+            "../../docs/evidence/adapters/opencode-cli-1-19",
+            concat!($name, ".", $ext)
+        )
     };
 }
 
@@ -19,9 +16,15 @@ mod invocation;
 const FLASH: &str = "deepseek/deepseek-flash";
 pub(crate) const QWEN: &str = "alibaba-token-plan/qwen4-max";
 const GLM: &str = "alibaba-token-plan/glm-5.4";
-pub(crate) const STREAM: &str = record!("pin-qwen4max-high", "ndjson");
-pub(crate) const EXPORT: &str = record!("pin-export-qwen4max", "ndjson");
 const SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+
+pub(crate) fn stream() -> &'static str {
+    record!("pin-qwen4max-high", "ndjson")
+}
+
+pub(crate) fn exported() -> &'static str {
+    record!("pin-export-qwen4max", "ndjson")
+}
 
 fn pin(model: &str, effort: &str) -> Pin {
     Pin::new(model, effort).unwrap()
@@ -233,11 +236,11 @@ fn launch_exits_and_interrupted_streams_never_answer() {
 #[test]
 fn export_confirms_the_session_model_and_every_assistant_effort() {
     let high = pin(QWEN, "high");
-    verify_export(EXPORT.as_bytes(), SESSION, &high).unwrap();
+    verify_export(exported().as_bytes(), SESSION, &high).unwrap();
     for (model, effort) in [(GLM, "high"), (QWEN, "low")] {
         let other = pin(model, effort);
         assert!(matches!(
-            verify_export(EXPORT.as_bytes(), SESSION, &other),
+            verify_export(exported().as_bytes(), SESSION, &other),
             Err(TurnError::Substitution { expected, served })
             if expected == format!("{model} ({effort})") && served == format!("{QWEN} (high)")
         ));
@@ -247,10 +250,10 @@ fn export_confirms_the_session_model_and_every_assistant_effort() {
         Err(TurnError::Export)
     ));
     assert!(matches!(
-        verify_export(EXPORT.as_bytes(), "ses_other", &high),
+        verify_export(exported().as_bytes(), "ses_other", &high),
         Err(TurnError::ExportSession)
     ));
-    let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
+    let mut edited: Value = serde_json::from_str(exported()).unwrap();
     edited["messages"][1]["info"]["variant"] = json!("low");
     assert!(
         matches!(verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
@@ -285,7 +288,7 @@ fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
 #[test]
 fn export_refuses_a_substituted_provider_invalid_identity_and_no_assistant() {
     let high = pin(QWEN, "high");
-    let mut edited: Value = serde_json::from_str(EXPORT).unwrap();
+    let mut edited: Value = serde_json::from_str(exported()).unwrap();
     edited["messages"][1]["info"]["providerID"] = json!("deepseek");
     assert!(matches!(
         verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
@@ -362,10 +365,9 @@ fn opencode_has_no_reconstructed_serving_command() {
 }
 
 const RESUME_ID: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
-const RESUME_EXPORT: &str = record!("session-export-resumed", "ndjson");
-
 fn history_export(count: usize) -> Value {
-    let mut export: Value = serde_json::from_str(RESUME_EXPORT).unwrap();
+    let mut export: Value =
+        serde_json::from_str(record!("session-export-resumed", "ndjson")).unwrap();
     export["messages"].as_array_mut().unwrap().truncate(count);
     export
 }

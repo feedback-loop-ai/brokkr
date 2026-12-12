@@ -11,17 +11,18 @@ use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, string
 
 macro_rules! recording {
     ($name:literal, $suffix:literal) => {
-        include_str!(concat!(
-            "../../../../../docs/evidence/adapters/pi-cli-1-9/",
-            $name,
-            ".",
-            $suffix
-        ))
+        crate::drivers::tests::helpers::cached_adapter_recording!(
+            "../../docs/evidence/adapters/pi-cli-1-9",
+            concat!($name, ".", $suffix)
+        )
     };
 }
 
 pub(crate) const FLASH: &str = "deepseek/deepseek-flash";
-pub(crate) const READY: &str = recording!("tool-less-turn", "ndjson");
+
+pub(crate) fn ready() -> &'static str {
+    recording!("tool-less-turn", "ndjson")
+}
 
 struct Replay<'a> {
     stdout: &'a str,
@@ -280,18 +281,18 @@ fn synthetic(text: &str) -> Replay<'_> {
 #[test]
 fn aborted_malformed_or_unconfirmed_streams_never_answer() {
     for (stdout, expected) in [
-        (READY.replace("\"stopReason\":\"stop\"", "\"stopReason\":\"aborted\",\"errorMessage\":\"private-abort-reason\""), "api_error: pi refused the turn: [secret:PI_TEST]"),
-        (READY.replace("\"model\":\"deepseek-flash\"", "\"model\":\"deepseek-flash\",\"responseModel\":\"other\""), "model_substituted: the seat pinned 'deepseek/deepseek-flash' and pi served 'deepseek/other'"),
-        (READY.replace("\"aborted\":false", "\"aborted\":true"), "aborted: pi aborted the turn"),
-        (format!("{}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n", READY.lines().next().unwrap()), "answer_missing: pi completed no assistant answer"),
+        (ready().replace("\"stopReason\":\"stop\"", "\"stopReason\":\"aborted\",\"errorMessage\":\"private-abort-reason\""), "api_error: pi refused the turn: [secret:PI_TEST]"),
+        (ready().replace("\"model\":\"deepseek-flash\"", "\"model\":\"deepseek-flash\",\"responseModel\":\"other\""), "model_substituted: the seat pinned 'deepseek/deepseek-flash' and pi served 'deepseek/other'"),
+        (ready().replace("\"aborted\":false", "\"aborted\":true"), "aborted: pi aborted the turn"),
+        (format!("{}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n", ready().lines().next().unwrap()), "answer_missing: pi completed no assistant answer"),
         ("junk\n".to_owned(), "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"),
-        (READY.lines().next().unwrap().to_owned(), "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"),
+        (ready().lines().next().unwrap().to_owned(), "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"),
     ] {
         let binding = crate::adapters::tests::binding("PI_TEST", "private-abort-reason");
         let (invocation, _) = synthetic(&stdout).drive((FLASH, "high"), &[binding]);
         assert_eq!(words(&invocation.unwrap()), expected);
     }
-    let duplicate = format!("{}\n{READY}", READY.lines().next().unwrap());
+    let duplicate = format!("{}\n{}", ready().lines().next().unwrap(), ready());
     let (invocation, _) = synthetic(&duplicate).drive((FLASH, "high"), &[]);
     assert_eq!(
         words(&invocation.unwrap()),
@@ -299,19 +300,19 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
     );
     let non_zero = Replay {
         exit: "3",
-        ..synthetic(READY)
+        ..synthetic(ready())
     };
     let (invocation, _) = non_zero.drive((FLASH, "high"), &[]);
     assert_eq!(words(&invocation.unwrap()), "launch_refused: pi exited 3");
 
-    let ready_without_answer = READY.replace("\"READY\"", "\"\"");
+    let ready_without_answer = ready().replace("\"READY\"", "\"\"");
     let (invocation, _) = synthetic(&ready_without_answer).drive((FLASH, "high"), &[]);
     assert_eq!(
         words(&invocation.unwrap()),
         "answer_missing: pi completed no assistant answer"
     );
 
-    let unknown = READY.replace(
+    let unknown = ready().replace(
         "{\"type\":\"agent_start\"}",
         "{\"type\":\"future-informational-event\"}",
     );
@@ -321,7 +322,7 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
 
 #[test]
 fn only_boxed_turns_require_system_tool_declarations_to_decode() {
-    let (header, turn) = READY.split_once('\n').unwrap();
+    let (header, turn) = ready().split_once('\n').unwrap();
     for declaration in [
         r#""toolsAdded":[{}]"#,
         r#""toolsAdded":null"#,
@@ -525,7 +526,7 @@ fn fake_pi_receives_the_prompt_on_stdin_and_a_readable_gate() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
     let input = json!({KEPT_SESSION_HOME: keyed_pi_home(dir.path())});
-    std::fs::write(dir.path().join("stdout"), READY).unwrap();
+    std::fs::write(dir.path().join("stdout"), ready()).unwrap();
     let binary = executable(
         dir.path(),
         "fake-pi",
@@ -573,7 +574,7 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
             captured: CapturedStderr::for_test(end),
         };
         let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked);
-        for line in READY.lines() {
+        for line in ready().lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
         let invocation = fold.finish(turn, &[], || {}).unwrap();
@@ -1803,7 +1804,7 @@ fn standalone_pi_keeps_no_session_and_declines_an_offer() {
     let scratch = dir.path().join("scratch");
     let results = dir.path().join("results");
     std::fs::create_dir(&results).unwrap();
-    std::fs::write(dir.path().join("stdout"), READY).unwrap();
+    std::fs::write(dir.path().join("stdout"), ready()).unwrap();
     let binary = executable(
         dir.path(),
         "fake-pi",
@@ -1863,7 +1864,7 @@ fn boxed_pi_refuses_an_undeclared_tool_start_after_confirmation() {
 
 #[test]
 fn settled_boxed_pi_refuses_before_any_tool_declaration() {
-    let line = READY.lines().next().unwrap();
+    let line = ready().lines().next().unwrap();
     let stdout = format!("{line}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n");
     let (result, rows) =
         synthetic(&stdout).drive_with_tools((FLASH, "high"), &[], Some(&[SENTINEL_WORKSPACE]));

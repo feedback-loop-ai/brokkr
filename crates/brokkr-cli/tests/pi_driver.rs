@@ -4,17 +4,21 @@ use std::process::Stdio;
 
 use serde_json::{json, Value};
 
-use crate::driver_dispatch::start_message;
+use crate::driver_dispatch::{adapter_recording, start_message};
 use crate::qoder_driver::{root, write_mode};
+
+fn recording(name: &str) -> String {
+    adapter_recording(&Path::new("../../docs/evidence/adapters/pi-cli-1-9").join(name))
+}
 
 #[test]
 fn pi_driver_uses_the_binary_override_and_refuses_exit_zero_provider_errors() {
     let (_temp, root) = root();
     let fake = fake_pi(&root);
-    let ready = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.ndjson");
-    let refused = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/bad-key.ndjson");
-    let ready_exit = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.exit");
-    let refused_exit = include_str!("../../../docs/evidence/adapters/pi-cli-1-9/bad-key.exit");
+    let ready = recording("tool-less-turn.ndjson");
+    let refused = recording("bad-key.ndjson");
+    let ready_exit = recording("tool-less-turn.exit");
+    let refused_exit = recording("bad-key.exit");
     for (recording, exit, expected) in [
         (ready, ready_exit, "succeeded"),
         (refused, refused_exit, "failed"),
@@ -66,8 +70,7 @@ fn pi_driver_masks_tool_checkpoints_once_before_bounding_the_target() {
     start["input"]["secrets"] = json!(["PLACEHOLDER_WORD", "TOOL_TOKEN", "QUOTED"]);
     start["input"]["secrets_file"] = json!(store);
 
-    let recording =
-        include_str!("../../../docs/evidence/adapters/pi-cli-1-9/tool-less-turn.ndjson");
+    let recording = recording("tool-less-turn.ndjson");
     let (session, rest) = recording.split_once('\n').unwrap();
     let tool_start = json!({
         "type": "tool_execution_start", "toolCallId": token, "toolName": "write",
@@ -237,10 +240,8 @@ cat recording.ndjson
 
     // Rebind the recorded sentinel names to the production server's
     // declaration. The fold tests read the original lab streams in place.
-    let recording = include_str!(
-        "../../../docs/evidence/adapters/pi-cli-1-9/iso-20-l3-engine-mcp-proxy.ndjson"
-    );
-    let stdout: String = recording
+    let boxed = recording("iso-20-l3-engine-mcp-proxy.ndjson");
+    let stdout: String = boxed
         .lines()
         .map(|line| {
             let line = line.replace(
@@ -277,8 +278,7 @@ cat recording.ndjson
     assert!(prompt.contains("Your hands are boxed:"));
     assert!(prompt.contains("through the `mcp__brokkr__workspace` tool"));
 
-    let stdout =
-        include_str!("../../../docs/evidence/adapters/pi-cli-1-9/l3-server-fails-to-start.ndjson");
+    let stdout = recording("l3-server-fails-to-start.ndjson");
     std::fs::write(root.join("recording.ndjson"), stdout).unwrap();
     let messages = drive_with_effort(&fake, start.as_bytes(), "off");
     let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();

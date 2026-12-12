@@ -13,25 +13,28 @@ use brokkr_protocol::process::{DriverProcess, SpawnEnv};
 use brokkr_protocol::{AttemptOutcome, AttemptReport, Cleanup};
 use serde_json::{json, Value};
 
+use crate::driver_dispatch::adapter_recording;
 use crate::qoder_driver::write_mode;
 
 const PIN: &str = "alibaba-token-plan/qwen4-max";
-const STREAM: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson");
-const EXPORT: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson");
 const EXPORT_SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
-const BOXED_STREAM: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-hands-qwen4max.ndjson");
-const FAILED_STREAM: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-mcp-start-failure.ndjson");
-const FAILED_STDERR: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/l3-mcp-start-failure.stderr");
+
+fn recording(name: &str) -> String {
+    adapter_recording(&Path::new("../../docs/evidence/adapters/opencode-cli-1-19").join(name))
+}
 
 fn fake(root: &Path) {
     std::fs::write(root.join("charter.md"), "Reply with READY.").unwrap();
-    std::fs::write(root.join("stream.ndjson"), STREAM).unwrap();
-    std::fs::write(root.join("export.json"), EXPORT).unwrap();
+    std::fs::write(
+        root.join("stream.ndjson"),
+        recording("pin-qwen4max-high.ndjson"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.json"),
+        recording("pin-export-qwen4max.ndjson"),
+    )
+    .unwrap();
     std::fs::write(root.join("expected-session"), EXPORT_SESSION).unwrap();
     write_mode(
         &root.join("fake-opencode"),
@@ -183,7 +186,7 @@ fn fake_boxed(root: &Path, stream: &str, stderr: &str) {
     let session = first["sessionID"].as_str().unwrap();
     // The boxed recordings have no export. Pair them with the level 1
     // export, retargeted to the session and effort this fake serves.
-    let export = EXPORT
+    let export = recording("pin-export-qwen4max.ndjson")
         .replace(EXPORT_SESSION, session)
         .replace(r#""high""#, r#""low""#);
     std::fs::write(root.join("stream.ndjson"), stream).unwrap();
@@ -198,11 +201,19 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
     if !brokkr_protocol::process::in_its_own_engine(name) {
         return;
     }
-    let failure = FAILED_STDERR.replace("key=brokkr-hands ", "key=brokkr ");
+    let boxed = recording("l3-hands-qwen4max.ndjson");
+    let failed = recording("l3-mcp-start-failure.ndjson");
+    let stderr = recording("l3-mcp-start-failure.stderr");
+    let failure = stderr.replace("key=brokkr-hands ", "key=brokkr ");
     for (stream, stderr, tool, refused) in [
-        (BOXED_STREAM, "", Some("brokkr-hands_workspace_exec"), false),
-        (FAILED_STREAM, FAILED_STDERR, None, false),
-        (FAILED_STREAM, failure.as_str(), None, true),
+        (
+            boxed.as_str(),
+            "",
+            Some("brokkr-hands_workspace_exec"),
+            false,
+        ),
+        (failed.as_str(), stderr.as_str(), None, false),
+        (failed.as_str(), failure.as_str(), None, true),
     ] {
         let (_temp, root) = crate::qoder_driver::root();
         fake_boxed(&root, stream, stderr);
@@ -310,23 +321,18 @@ fn opencode_attempt_reaps_setsid_children_on_end_kill_and_deadline() {
 }
 
 const RESUME_SESSION: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
-const COLD: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/resume-cold.ndjson");
-const WARM: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/resume-warm.ndjson");
-const HISTORY: &str =
-    include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/session-export-resumed.ndjson");
 
 fn history(root: &Path) {
     std::fs::write(root.join("charter.md"), "Use the code word.").unwrap();
-    std::fs::write(root.join("cold.ndjson"), COLD).unwrap();
-    std::fs::write(root.join("warm.ndjson"), WARM).unwrap();
+    std::fs::write(root.join("cold.ndjson"), recording("resume-cold.ndjson")).unwrap();
+    std::fs::write(root.join("warm.ndjson"), recording("resume-warm.ndjson")).unwrap();
     std::fs::write(
         root.join("unknown.stderr"),
-        include_str!("../../../docs/evidence/adapters/opencode-cli-1-19/resume-unknown-id.stderr"),
+        recording("resume-unknown-id.stderr"),
     )
     .unwrap();
-    let mut history: Value = serde_json::from_str(HISTORY).unwrap();
+    let mut history: Value =
+        serde_json::from_str(&recording("session-export-resumed.ndjson")).unwrap();
     // The recorded run used default effort. The fake's export states the
     // explicit high pin required by production while replaying the raw stream.
     history["info"]["directory"] = json!(root);
@@ -907,18 +913,19 @@ fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
         legacy_id: None,
         working: false,
     };
-    std::fs::write(&outside, HISTORY).unwrap();
+    let history = recording("session-export-resumed.ndjson");
+    std::fs::write(&outside, &history).unwrap();
     std::os::unix::fs::symlink(&outside, &path).unwrap();
     let refused = brokkr_cli::read_local(&subject, None);
     assert_eq!(refused.unavailable, Some(Unavailable::UnsafePath));
     assert_eq!(refused.turns.len(), 0);
     std::fs::remove_file(&path).unwrap();
-    std::fs::write(&path, HISTORY).unwrap();
+    std::fs::write(&path, &history).unwrap();
 
     let read = brokkr_cli::read_local(&subject, None);
     assert_eq!(read.unavailable, None);
     assert_eq!(read.kind, Some(TranscriptKind::OpencodeSession));
     assert_eq!(read.path.as_deref(), path.to_str());
     assert_eq!(read.turns[3].blocks[2].text, "PELICAN");
-    assert_eq!(std::fs::read_to_string(path).unwrap(), HISTORY);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), history);
 }

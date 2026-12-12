@@ -2,11 +2,10 @@
 
 Status: proposed
 Date: 2026-12-10
-
-Observed version drift uses the same isolated probe as decision 0149's major-version guard.
-
 Built: built
 Superseded in part by: 0161
+
+Observed version drift uses the same isolated probe as decision 0149's major-version guard.
 
 Decision 0161 supersedes the retained store placement in ruling 1.
 

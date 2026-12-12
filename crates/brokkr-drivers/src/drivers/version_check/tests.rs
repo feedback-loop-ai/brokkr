@@ -149,8 +149,8 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
              {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\
              {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}\n"
         }
-        AdapterKind::Opencode => opencode_fixture::STREAM,
-        AdapterKind::Pi => pi_fixture::READY,
+        AdapterKind::Opencode => opencode_fixture::stream(),
+        AdapterKind::Pi => pi_fixture::ready(),
         AdapterKind::Exec => "",
     }
 }
@@ -328,7 +328,7 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
     );
     let bin = if case.kind == AdapterKind::Opencode {
         let export = dir.join(format!("{label}.export.json"));
-        std::fs::write(&export, opencode_fixture::EXPORT).unwrap();
+        std::fs::write(&export, opencode_fixture::exported()).unwrap();
         executable(
             dir,
             &format!("{label}-with-export"),

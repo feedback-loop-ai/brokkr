@@ -27,7 +27,7 @@ fn opencode_refuses_to_publish_a_masked_session_address() {
 
 #[test]
 fn the_kept_export_directory_must_be_absolute_and_clean() {
-    use crate::adapters::opencode::tests::{EXPORT, QWEN};
+    use crate::adapters::opencode::tests::{exported, QWEN};
     use crate::drivers::opencode::launch::tests::plan_in;
     use serde_json::json;
 
@@ -41,7 +41,7 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
         None,
     )
     .unwrap();
-    let mut export: serde_json::Value = serde_json::from_str(EXPORT).unwrap();
+    let mut export: serde_json::Value = serde_json::from_str(exported()).unwrap();
     let id = export["info"]["id"].as_str().unwrap().to_owned();
     for invalid in ["relative", "/control\ncharacter"] {
         export["info"]["directory"] = json!(invalid);
