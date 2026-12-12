@@ -1,5 +1,5 @@
 //! Bounded, per-launch cached `--version` probe for harness drivers (#1240;
-//! proposed decision 0149).
+//! decision 0149).
 //!
 //! Every launch-time `--version` probe goes through [`probe_version_with`] so:
 //! - it uses the exact same command builder, resolved executable, working
@@ -129,7 +129,7 @@ impl Drop for VersionCacheGuard {
 
 /// Ask a harness binary for its version through the exact session command
 /// builder, CPU-budget/affinity door, wall-clock deadline, output cap, and
-/// per-launch cache (#1240; proposed decision 0149).
+/// per-launch cache (#1240; decision 0149).
 pub(crate) fn observed_version_in(
     command: &[String],
     workdir: &str,
