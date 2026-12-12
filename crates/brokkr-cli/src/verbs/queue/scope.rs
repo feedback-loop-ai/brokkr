@@ -20,7 +20,7 @@ pub(super) enum RealmScope {
 }
 
 #[derive(Debug, Error)]
-pub(super) enum ScopeError {
+pub(super) enum RealmScopeError {
     #[error(transparent)]
     InvalidName(#[from] QueueRefusal),
     #[error("no realm resolved for {}", .0.display())]
@@ -56,7 +56,7 @@ impl RealmScope {
         args: &QueueScopeArgs,
         world: Option<&World>,
         (workspace, journal): (&Path, &Path),
-    ) -> Result<RealmScope, ScopeError> {
+    ) -> Result<RealmScope, RealmScopeError> {
         if let Some(realm) = &args.realm {
             if !brokkr_core::realms::is_name(realm) {
                 return Err(QueueRefusal::InvalidRealmName(realm.clone()).into());
@@ -76,7 +76,7 @@ impl RealmScope {
         };
         active
             .map(|realm| RealmScope::Realm(realm.name.clone()))
-            .ok_or(ScopeError::Unresolved(repo))
+            .ok_or(RealmScopeError::Unresolved(repo))
     }
 
     /// Only a listing can fall back to covering every realm.
@@ -84,9 +84,9 @@ impl RealmScope {
         args: &QueueScopeArgs,
         world: Option<&World>,
         paths: (&Path, &Path),
-    ) -> Result<RealmScope, ScopeError> {
+    ) -> Result<RealmScope, RealmScopeError> {
         match Self::resolve(args, world, paths) {
-            Err(ScopeError::Unresolved(repo)) => Ok(RealmScope::All {
+            Err(RealmScopeError::Unresolved(repo)) => Ok(RealmScope::All {
                 fallback: Some(repo),
             }),
             scope => scope,
