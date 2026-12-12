@@ -52,6 +52,7 @@ fn composed_pages(
             .filter_map(|id| Some((id.to_string(), *ids.get(id)?)))
             .collect();
         let parts = Parts {
+            egress: &[],
             trail: &trail,
             seats: rows,
             page,
@@ -215,6 +216,7 @@ fn two_participants_whose_node_keys_are_one_are_not_composed() {
     );
     let trail = events.clone();
     let parts = Parts {
+        egress: &[],
         trail: &trail,
         seats: account.seats(),
         page: &events,

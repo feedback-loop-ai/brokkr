@@ -72,6 +72,7 @@ pub(crate) struct Read {
     pub(crate) journal: Vec<JournalRow>,
     pub(crate) event_count: usize,
     pub(crate) dashboard: Dashboard,
+    pub(crate) egress: Option<EgressSummary>,
 }
 
 /// The run view of the run whose trail `events` holds: its participants
@@ -127,7 +128,7 @@ pub(super) fn viewed(
         crew: crew::of_events(events),
         chain: chain::of_events(events),
         gate_reads: gate_reads::summarize_run(events),
-        egress: egress::summarize(events),
+        egress: read.egress,
         entry: entry::of_events(events),
         approvals: approvals::approvals_of(events, None),
         waits,

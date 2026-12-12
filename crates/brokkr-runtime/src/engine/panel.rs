@@ -416,7 +416,12 @@ impl Engine {
         let members =
             self.settle_members([effect_id, attempt_id], runs, reports, settled, tag_prefix)?;
         for (run, egress) in runs.iter().zip(evidence) {
-            self.record_egress([effect_id, attempt_id, &run.driver_seat], egress)?;
+            let tag = Tag::prefixed(tag_prefix, &run.name);
+            self.record_egress(
+                [effect_id, attempt_id, &run.driver_seat],
+                Some(&tag.0),
+                egress,
+            )?;
         }
         Ok(members)
     }

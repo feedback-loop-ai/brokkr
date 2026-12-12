@@ -965,3 +965,36 @@ fn a_restart_parks_an_unboxed_sites_closed_failure_indeterminate_without_replay(
         "reservation should release after settlement"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn egress_append_failure_leaves_the_finished_driver_adoptable() {
+    use crate::engine::tests::set_site_hands;
+    use brokkr_core::egress::EgressPolicy;
+    use brokkr_hands::hands::{git_facts, seal, HandsSpec};
+
+    let mut site = driven(0);
+    site.in_flight();
+    let spec = HandsSpec {
+        egress: Some(EgressPolicy { rules: Vec::new() }),
+        ..HandsSpec::default()
+    };
+    set_site_hands(&mut site.engine.bundle, "work", spec.clone());
+    let workdir = site.engine.workdir();
+    let mut spawn = site.spawn.clone();
+    spawn.egress_reach = Some(Box::new(seal(
+        &spec,
+        &site.home(),
+        &workdir,
+        &git_facts(&workdir),
+        None,
+    )));
+    fail_event(site.engine.store.path(), "egress-proxy");
+    let attempted = concluded_step(&mut site, "work", spawn);
+    assert!(forced(&attempted), "expected the egress append to fail");
+    site.healed();
+    let drivers = site.drivers();
+    assert_eq!(drivers[0].cleanup, Witnessed::Settled);
+    assert_eq!(restart(&mut site), indeterminate());
+    assert!(site.released());
+}

@@ -182,6 +182,15 @@ pub enum CompileError {
     /// An invalid or disallowed opt-in `gate_read` policy (decision 0109 ruling 11; decision 0154).
     #[error("bundle: {0}")]
     GateRead(#[from] GateReadCompileError),
+    /// A credential in this site's egress policy cannot be bound.
+    #[error("bundle: seat '{site}' hands.egress: {source} (decision 0146)")]
+    EgressCredential {
+        site: String,
+        source: brokkr_hands::egress::EgressProxyError,
+    },
+    /// The namespace transport for this site cannot carry an egress proxy.
+    #[error("bundle: seat '{site}' hands.egress requires a sealed namespace exec launch (decision 0146)")]
+    EgressExecRequired { site: String },
     /// A seat's declared egress policy is invalid or conflicts with direct network access.
     #[error("bundle: seat '{site}' {source}")]
     Egress {

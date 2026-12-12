@@ -218,6 +218,8 @@ pub brokkr_hands::egress::EgressProxyError::ConflictingPlaceholders::secret_name
 pub brokkr_hands::egress::EgressProxyError::DirectNetworkEnabled
 pub brokkr_hands::egress::EgressProxyError::InvalidConfig
 pub brokkr_hands::egress::EgressProxyError::InvalidConfig::detail: &'static str
+pub brokkr_hands::egress::EgressProxyError::InvalidSecretName
+pub brokkr_hands::egress::EgressProxyError::InvalidSecretName::reason: alloc::string::String
 pub brokkr_hands::egress::EgressProxyError::InvalidSecretValue
 pub brokkr_hands::egress::EgressProxyError::InvalidSecretValue::secret_name: alloc::string::String
 pub brokkr_hands::egress::EgressProxyError::Io(core::io::error::Error)
@@ -273,6 +275,7 @@ pub fn brokkr_hands::egress::SeatEgressConfig::substitute_placeholders(&self, &s
 impl core::fmt::Debug for brokkr_hands::egress::SeatEgressConfig
 pub fn brokkr_hands::egress::SeatEgressConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const brokkr_hands::egress::SANDBOX_EGRESS_SOCKET: &str
+pub fn brokkr_hands::egress::validate_credential_bindings(&brokkr_core::egress::EgressPolicy) -> core::result::Result<(), brokkr_hands::egress::EgressProxyError>
 pub mod brokkr_hands::hands
 pub use brokkr_hands::hands::ALLOW_ENV_OPTION
 pub use brokkr_hands::hands::ALLOW_SHARED_STORE_OPTION

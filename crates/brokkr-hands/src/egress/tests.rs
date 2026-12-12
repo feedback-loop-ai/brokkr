@@ -1818,3 +1818,28 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
     assert!(response.is_empty());
     assert!(state.snapshot().decisions.is_empty());
 }
+
+#[test]
+fn an_oversized_request_body_keeps_the_parsed_method() {
+    let (proxy, addr) = denial_suite_proxy();
+    let response = send_tcp(
+        addr,
+        b"POST /v1/chat HTTP/1.1\r\nHost: api.example.test:8080\r\nContent-Length: 999\r\n\r\n",
+    );
+    assert!(response.starts_with("HTTP/1.1 413"), "{response}");
+    let evidence = proxy.shutdown_evidence();
+    assert_eq!(
+        evidence.decisions,
+        [EgressRecord {
+            decision: EgressDecision::Denied {
+                target: Some(EgressTarget {
+                    host: "api.example.test".into(),
+                    port: 8080
+                }),
+                reason: EgressDenyReason::BodyTooLarge,
+            },
+            denied_method: Some(HttpMethod::Post),
+            matched: None,
+        }]
+    );
+}

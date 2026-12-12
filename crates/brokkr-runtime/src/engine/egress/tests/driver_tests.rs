@@ -1,0 +1,216 @@
+//! Exercise the engine's driver runner and journal with a stand-in for the
+//! host-side namespace launcher. The hands suite checks the real namespace.
+use std::io::ErrorKind;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use brokkr_core::egress::{EgressTarget, HttpMethod};
+use brokkr_core::EventEnvelope;
+use brokkr_protocol::{AttemptOutcome, Body, Cleanup, ResultStatus};
+
+use super::*;
+use crate::engine::panel::MemberRun;
+use crate::engine::tests::{accepted, capabilities, wire};
+use crate::engine::DriverRun;
+
+const EFFECT: &str = "egress-effect";
+const ATTEMPT: &str = "egress-attempt";
+const DEADLINE: Duration = Duration::from_secs(3);
+
+// The stand-in consumes the encoded handoff the engine typed for its wrapper.
+// A denial uses only the local socket and never needs DNS or an upstream.
+const SCRIPT: &str = r#"
+import json
+import os
+import pathlib
+import signal
+import socket
+import sys
+import time
+
+marker, ending, capabilities, accepted, result = sys.argv[1:]
+input()
+print(capabilities, flush=True)
+input()
+print(accepted, flush=True)
+handoff = json.loads(os.environ["BROKKR_HANDS_EGRESS"])
+path = pathlib.Path(handoff["socket"])
+with socket.socket(socket.AF_UNIX) as stream:
+    stream.settimeout(2)
+    stream.connect(str(path))
+    stream.sendall(b"POST /test HTTP/1.1\r\nHost: unlisted.example.test:443\r\n\r\n")
+    assert stream.makefile("rb").readline() == b"HTTP/1.1 403 Forbidden\r\n"
+pathlib.Path(marker).write_text(str(path))
+if ending == "timeout":
+    time.sleep(20)
+elif ending == "kill":
+    os.kill(os.getpid(), signal.SIGKILL)
+else:
+    print(result, flush=True)
+    sys.stdin.readline()
+"#;
+
+fn started() -> (tempfile::TempDir, Engine) {
+    let (dir, mut engine) = worktree_seated(EFFECT);
+    engine
+        .append(
+            EventType::EffectStarted,
+            payloads::effect_started(EFFECT, ATTEMPT, "exec"),
+            Some(ATTEMPT.into()),
+        )
+        .unwrap();
+    (dir, engine)
+}
+
+fn launched(engine: &mut Engine, site: &str, marker: &Path, ending: &str) -> SiteSpawn {
+    let spec = without_credentials();
+    set_site_hands(&mut engine.bundle, site, spec.clone());
+    let workdir = engine.workdir();
+    let result = wire(Body::Result {
+        refusal: None,
+        effect_id: EFFECT.into(),
+        attempt_id: ATTEMPT.into(),
+        status: ResultStatus::Succeeded,
+        result: Some(json!({"result": "pass"})),
+        error: None,
+    });
+    let mut spawn = SiteSpawn::inherit(vec![
+        "python3".into(),
+        "-c".into(),
+        SCRIPT.into(),
+        marker.to_str().unwrap().into(),
+        ending.into(),
+        capabilities(),
+        accepted(EFFECT, ATTEMPT, None),
+        result,
+    ]);
+    spawn.egress_reach = Some(Box::new(seal(
+        &spec,
+        &workdir.with_file_name("home"),
+        &workdir,
+        &git_facts(&workdir),
+        None,
+    )));
+    spawn
+}
+
+fn evidence(engine: &Engine) -> Vec<EventEnvelope> {
+    engine
+        .store
+        .load(&engine.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.event_type == EventType::EffectCheckpointed)
+        .filter(|event| event.payload.get("egress").is_some())
+        .collect()
+}
+
+fn run(
+    engine: &mut Engine,
+    site: &str,
+    spawn: &SiteSpawn,
+    tag: Option<&str>,
+) -> brokkr_protocol::AttemptReport {
+    let result = engine.run_driver(EFFECT, ATTEMPT, site, spawn, json!({}), DEADLINE, tag, None);
+    match result.unwrap() {
+        DriverRun::Ran(report) => report,
+        DriverRun::SpawnFailed(error) => panic!("the fixture driver did not spawn: {error}"),
+    }
+}
+
+#[test]
+fn driver_handoff_records_egress_and_stops_the_proxy_after_timeout_and_kill() {
+    for (ending, deadline_killed) in [("timeout", true), ("kill", false)] {
+        let (dir, mut engine) = started();
+        let marker = dir.path().join("socket");
+        let spawn = launched(&mut engine, "work", &marker, ending);
+        let report = run(&mut engine, "work", &spawn, None);
+        let rows = evidence(&engine);
+        let [row] = rows.as_slice() else {
+            panic!("{ending}: expected one engine-authored egress checkpoint, got {rows:?}");
+        };
+        let log: EgressEvidence = serde_json::from_value(row.payload["egress"].clone()).unwrap();
+        assert_eq!(
+            log,
+            EgressEvidence {
+                decisions: vec![EgressRecord {
+                    decision: EgressDecision::Denied {
+                        target: Some(EgressTarget {
+                            host: "unlisted.example.test".into(),
+                            port: 443
+                        }),
+                        reason: EgressDenyReason::HostNotAllowed,
+                    },
+                    denied_method: Some(HttpMethod::Post),
+                    matched: None,
+                }],
+                dropped: EgressCounts::default(),
+            }
+        );
+        assert_eq!(
+            (report.cleanup, report.accepted, report.deadline_killed),
+            (Cleanup::Settled, true, deadline_killed)
+        );
+        assert!(matches!(
+            report.outcome,
+            AttemptOutcome::Indeterminate { .. }
+        ));
+        let socket = PathBuf::from(std::fs::read_to_string(marker).unwrap());
+        assert_eq!(
+            UnixStream::connect(socket).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn driver_egress_checkpoints_keep_sequence_and_panel_tags() {
+    let (dir, mut engine) = started();
+    let step = launched(
+        &mut engine,
+        "work:check",
+        &dir.path().join("step"),
+        "finish",
+    );
+    let report = run(&mut engine, "work:check", &step, Some("check"));
+    assert_eq!(
+        report.outcome,
+        AttemptOutcome::Succeeded {
+            result: json!({"result":"pass"})
+        }
+    );
+    for (site, prefix) in [("work:lint", ""), ("work:verify:lint", "verify:")] {
+        let run = MemberRun {
+            name: "lint".into(),
+            driver_seat: site.into(),
+            boundary: None,
+            offer: None,
+            context: None,
+            spawn: launched(&mut engine, site, &dir.path().join("panel"), "finish"),
+            input: json!({}),
+        };
+        let (reports, _) = engine
+            .run_panel(EFFECT, ATTEMPT, &[run], DEADLINE, prefix)
+            .unwrap();
+        assert_eq!(
+            reports[0].1.outcome,
+            AttemptOutcome::Succeeded {
+                result: json!({"result":"pass"})
+            }
+        );
+    }
+    let rows = evidence(&engine);
+    let keys = rows
+        .iter()
+        .map(|row| (&row.payload["site"], &row.payload["checkpoint"]["member"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keys,
+        [
+            (&json!("work:check"), &json!("check")),
+            (&json!("work:lint"), &json!("lint")),
+            (&json!("work:verify:lint"), &json!("verify:lint")),
+        ]
+    );
+}

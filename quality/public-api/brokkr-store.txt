@@ -1107,6 +1107,7 @@ pub fn brokkr_store::RowRefusal::from(rusqlite::error::Error) -> brokkr_store::R
 pub enum brokkr_store::RunRead
 pub brokkr_store::RunRead::Current
 pub brokkr_store::RunRead::Current::causes: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub brokkr_store::RunRead::Current::egress: alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>
 pub brokkr_store::RunRead::Current::last_at: alloc::string::String
 pub brokkr_store::RunRead::Current::page: alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>
 pub brokkr_store::RunRead::Current::seats: alloc::vec::Vec<brokkr_core::seat::row::SeatRow>

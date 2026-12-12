@@ -204,19 +204,18 @@ impl Engine {
             member_tag,
             plan,
         };
-        let (report, stamp) = match runner.run(call)? {
+        let (report, stamp, egress) = match runner.run(call)? {
             RawDriverRun::SpawnFailed(msg) => return Ok(DriverRun::SpawnFailed(msg)),
             RawDriverRun::Ran {
                 report,
                 stamp,
                 egress,
-            } => {
-                self.record_egress([effect_id, attempt_id, driver_seat], egress)?;
-                (*report, stamp.map(|s| *s))
-            }
+            } => (*report, stamp, egress),
         };
-        let report = self.folded([effect_id, attempt_id, driver_seat], spawn, begun, report)?;
-        let judged = verdict::judged(report, stamp.as_ref(), driver_seat);
+        let ids = [effect_id, attempt_id, driver_seat];
+        let report = self.folded(ids, spawn, begun, report)?;
+        self.record_egress(ids, member_tag, egress)?;
+        let judged = verdict::judged(report, stamp.as_deref(), driver_seat);
         Ok(DriverRun::Ran(judged.journaled()))
     }
 }

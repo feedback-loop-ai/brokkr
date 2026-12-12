@@ -1241,6 +1241,11 @@ pub brokkr_runtime::bundle::CompileError::Crew(brokkr_runtime::bundle::crew::Cre
 pub brokkr_runtime::bundle::CompileError::Egress
 pub brokkr_runtime::bundle::CompileError::Egress::site: alloc::string::String
 pub brokkr_runtime::bundle::CompileError::Egress::source: brokkr_protocol::hands_data::spec_refusal::SpecRefusal
+pub brokkr_runtime::bundle::CompileError::EgressCredential
+pub brokkr_runtime::bundle::CompileError::EgressCredential::site: alloc::string::String
+pub brokkr_runtime::bundle::CompileError::EgressCredential::source: brokkr_hands::egress::EgressProxyError
+pub brokkr_runtime::bundle::CompileError::EgressExecRequired
+pub brokkr_runtime::bundle::CompileError::EgressExecRequired::site: alloc::string::String
 pub brokkr_runtime::bundle::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
 pub brokkr_runtime::bundle::CompileError::GateRead(brokkr_runtime::bundle::GateReadCompileError)
 pub brokkr_runtime::bundle::CompileError::Invalid(alloc::string::String)
@@ -3193,6 +3198,11 @@ pub brokkr_runtime::CompileError::Crew(brokkr_runtime::bundle::crew::CrewError)
 pub brokkr_runtime::CompileError::Egress
 pub brokkr_runtime::CompileError::Egress::site: alloc::string::String
 pub brokkr_runtime::CompileError::Egress::source: brokkr_protocol::hands_data::spec_refusal::SpecRefusal
+pub brokkr_runtime::CompileError::EgressCredential
+pub brokkr_runtime::CompileError::EgressCredential::site: alloc::string::String
+pub brokkr_runtime::CompileError::EgressCredential::source: brokkr_hands::egress::EgressProxyError
+pub brokkr_runtime::CompileError::EgressExecRequired
+pub brokkr_runtime::CompileError::EgressExecRequired::site: alloc::string::String
 pub brokkr_runtime::CompileError::Folder(brokkr_runtime::bundle::compose::FolderSeatRefusal)
 pub brokkr_runtime::CompileError::GateRead(brokkr_runtime::bundle::GateReadCompileError)
 pub brokkr_runtime::CompileError::Invalid(alloc::string::String)

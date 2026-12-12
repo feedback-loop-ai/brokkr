@@ -472,8 +472,23 @@ impl<'a> SiteCompiler<'a> {
             &mut self.sites,
         )?;
         record_hands(what, raw, agent_hands, at.secrets, &mut self.sites)?;
+        if self.boundary == Boundary::Namespace
+            && matches!(&self.sites[what].hands, super::HandsState::Hands(spec) if spec.egress.is_some())
+            && !egress_exec_transport(raw, candidates)
+        {
+            return Err(CompileError::EgressExecRequired { site: what.into() });
+        }
         Ok(class)
     }
+}
+
+fn egress_exec_transport(raw: &Value, candidates: &[Candidate]) -> bool {
+    if candidates.is_empty() {
+        return crate::engine::is_exec_dispatch(&command_parts(raw));
+    }
+    candidates
+        .iter()
+        .all(|candidate| crate::engine::is_exec_dispatch(&candidate.argv))
 }
 
 /// A select's closed vocabulary, judged before any case is parsed: its

@@ -91,6 +91,7 @@ fn read(found: Result<RunRead, StoreError>) -> Read {
             causes,
             state,
             last_at,
+            ..
         } => Read::Current {
             trail: keys(&trail),
             seats,

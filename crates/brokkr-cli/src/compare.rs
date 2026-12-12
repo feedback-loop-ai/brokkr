@@ -190,6 +190,7 @@ fn current(store: &Store, run_id: &str, opened: &Opened) -> Result<Option<Read>>
         .context(format!("loading run '{run_id}'"))?;
     let RunRead::Current {
         trail,
+        egress,
         seats,
         page,
         causes,
@@ -201,6 +202,7 @@ fn current(store: &Store, run_id: &str, opened: &Opened) -> Result<Option<Read>>
     };
     let parts = Parts {
         trail: &trail,
+        egress: &egress,
         seats: &seats,
         page: &page,
         causes: &causes,

@@ -209,6 +209,8 @@ impl SeatEgressConfig {
 pub enum EgressProxyError {
     #[error(transparent)]
     Policy(#[from] EgressPolicyError),
+    #[error("{reason}")]
+    InvalidSecretName { reason: String },
     #[error("egress credential rule references unbound secret '{secret_name}'")]
     MissingSecret { secret_name: String },
     #[error("egress secret '{secret_name}' is empty or contains header control characters")]
@@ -549,7 +551,7 @@ fn resolve_policy_credentials(
     secrets: &[BoundSecret],
 ) -> Result<ResolvedPolicyCredentials, EgressProxyError> {
     let mut secret_indices: Vec<Option<usize>> = Vec::with_capacity(policy.rules.len());
-    let mut placeholders: BTreeMap<String, String> = BTreeMap::new();
+    let mut placeholders = explicit_placeholders(policy)?;
     let mut header_names: BTreeSet<String> = BTreeSet::new();
 
     for rule in &policy.rules {
@@ -560,7 +562,6 @@ fn resolve_policy_credentials(
         let secret_index = resolve_secret_index(&cred.secret_name, secrets)?;
         secret_indices.push(Some(secret_index));
         header_names.insert(cred.header_name.to_ascii_lowercase());
-        record_explicit_placeholder(&mut placeholders, cred)?;
     }
 
     for (secret_name, token) in &placeholders {
@@ -624,6 +625,28 @@ fn resolve_secret_index(
             secret_name: secret_name.to_string(),
         },
     })
+}
+
+/// Validate credential names and explicit tokens that share a binding,
+/// before a bundle pins the policy or the proxy resolves its credentials.
+pub fn validate_credential_bindings(policy: &EgressPolicy) -> Result<(), EgressProxyError> {
+    explicit_placeholders(policy).map(drop)
+}
+
+fn explicit_placeholders(
+    policy: &EgressPolicy,
+) -> Result<BTreeMap<String, String>, EgressProxyError> {
+    let mut placeholders = BTreeMap::new();
+    for credential in policy
+        .rules
+        .iter()
+        .filter_map(|rule| rule.credential.as_ref())
+    {
+        secret::validate_name(&credential.secret_name)
+            .map_err(|reason| EgressProxyError::InvalidSecretName { reason })?;
+        record_explicit_placeholder(&mut placeholders, credential)?;
+    }
+    Ok(placeholders)
 }
 
 fn record_explicit_placeholder(

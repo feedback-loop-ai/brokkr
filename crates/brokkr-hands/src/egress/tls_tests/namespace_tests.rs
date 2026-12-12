@@ -142,6 +142,10 @@ fn unix_namespace_proxy_authenticates_tls_and_records_redacted_decisions() {
     #[cfg(target_os = "linux")]
     let transcript = test_bwrap().map(|bwrap| namespace_transcript(bwrap, &config, &spec));
     let transcript = transcript.unwrap_or_else(|| {
+        crate::hands::skip_boundary_proof(
+            crate::hands::boundary_evidence_required(),
+            "bubblewrap could not open the egress test namespace",
+        );
         [
             "api.example.test",
             "unlisted.example.test",

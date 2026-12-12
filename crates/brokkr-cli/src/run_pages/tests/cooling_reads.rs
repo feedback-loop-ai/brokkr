@@ -27,6 +27,7 @@ fn a_frame_whose_trail_ends_in_a_late_wait_paints_none() {
     let now = "2026-11-13T00:00:00Z";
     let waits = RunWaits::read(&store, "late", now, &events, Some(&repaired)).unwrap();
     let frame = Frame {
+        egress: Vec::new(),
         head: 8,
         trail: events.to_vec(),
         seats: Vec::new(),

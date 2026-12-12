@@ -82,6 +82,14 @@ pub(super) fn record_hands(
                      `namespace` box clears the environment (decision 0043)"
                 )));
             }
+            if let Some(policy) = &spec.egress {
+                brokkr_hands::egress::validate_credential_bindings(policy).map_err(|source| {
+                    CompileError::EgressCredential {
+                        site: what.into(),
+                        source,
+                    }
+                })?;
+            }
             HandsState::Hands(spec)
         }
         // The declaration was read successfully and establishes no

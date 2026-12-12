@@ -49,6 +49,7 @@ const PROTECTED_CONNECTION_TOKENS: [&str; 6] = [
 pub(super) type HeaderList = Vec<(String, String)>;
 
 struct ParseFailure {
+    method: Option<HttpMethod>,
     target: Option<EgressTarget>,
     reason: EgressDenyReason,
 }
@@ -56,6 +57,7 @@ struct ParseFailure {
 impl ParseFailure {
     fn malformed(target: Option<EgressTarget>) -> Self {
         Self {
+            method: None,
             target,
             reason: EgressDenyReason::MalformedRequest,
         }
@@ -130,8 +132,12 @@ pub(crate) fn handle_client(
 
     let parsed = match parse_request(&head, &state.config, &state.credential_header_names) {
         Ok(req) => req,
-        Err(failure) => {
-            deny_and_reply(reader.into_inner(), state, failure.target, failure.reason);
+        Err(ParseFailure {
+            method,
+            target,
+            reason,
+        }) => {
+            deny_request(reader.into_inner(), state, target, method, None, reason);
             return;
         }
     };
@@ -456,6 +462,7 @@ fn parse_request(
     };
     let Some(method) = HttpMethod::parse(parts[0]) else {
         return Err(ParseFailure {
+            method: None,
             target: best_effort_target(parts[1], &headers),
             reason: EgressDenyReason::MethodNotAllowed,
         });
@@ -466,7 +473,12 @@ fn parse_request(
     validate_connection_tokens(&headers, credential_header_names, &target)?;
     let expect_continue = validate_expect_headers(&headers, &target)?;
     let content_length =
-        parse_request_content_length(&headers, config.max_request_body_bytes, &target)?;
+        parse_request_content_length(&headers, config.max_request_body_bytes, &target).map_err(
+            |mut failure| {
+                failure.method = Some(method);
+                failure
+            },
+        )?;
     Ok(ParsedRequest {
         method,
         raw_host,
@@ -486,6 +498,7 @@ fn parse_headers<'a>(
     for line in lines {
         if headers.len() >= max_count {
             return Err(ParseFailure {
+                method: None,
                 target: None,
                 reason: EgressDenyReason::HeadersTooLarge,
             });
@@ -555,6 +568,7 @@ fn parse_request_content_length(
                 .ok_or_else(|| ParseFailure::malformed(Some(target.clone())))?;
             if parsed > max_body {
                 return Err(ParseFailure {
+                    method: None,
                     target: Some(target.clone()),
                     reason: EgressDenyReason::BodyTooLarge,
                 });

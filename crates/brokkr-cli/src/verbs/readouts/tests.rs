@@ -952,3 +952,70 @@ fn inspect_capability_call_from_parent_cwd_without_repo_uses_recorded_checkout()
         external
     );
 }
+
+#[test]
+fn inspect_shows_egress_totals_in_both_formats_on_an_indexed_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    let mut store = Store::open(&db).unwrap();
+    let digest = brokkr_core::egress::EgressPolicy { rules: Vec::new() }
+        .canonical_digest()
+        .unwrap();
+    seed_capability_call(
+        &mut store,
+        "egress",
+        json!({"egress": {"s": digest}}),
+        json!({"step": "seat-turn"}),
+    );
+    store
+        .append_next(
+            "egress",
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "e", "attempt_id": "a", "site": "s",
+                "checkpoint": {"step": "egress-proxy"},
+                "egress": {
+                    "decisions": [{"decision": {"outcome": "denied", "reason": "malformed_request"}}],
+                    "dropped": {"allowed": 0, "denied": 8, "upstream_failed_after_egress": 0}
+                }
+            }),
+            Some("a".into()),
+            None,
+        )
+        .unwrap();
+    let head = store.open_run("egress").unwrap();
+    assert!(matches!(
+        store.run_read("egress", &head, head.seq).unwrap(),
+        brokkr_store::RunRead::Current { state: Some(_), .. }
+    ));
+    let inspect = |json| {
+        let args = InspectArgs {
+            run: "egress".into(),
+            read: crate::tests::read_at(&db, json),
+            phase: None,
+            seat: None,
+            capability_call: None,
+            repo: None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            super::inspect(dir.path(), args, &mut out).unwrap(),
+            std::process::ExitCode::SUCCESS
+        );
+        String::from_utf8(out).unwrap()
+    };
+    let expected = "0 allowed, 9 denied, 0 failed after egress, 8 beyond the journal cap";
+    let view: serde_json::Value = serde_json::from_str(&inspect(true)).unwrap();
+    let human = inspect(false);
+    assert_eq!(
+        (
+            view["egress"]["counts"]["denied"].as_u64(),
+            human
+                .lines()
+                .find(|line| line.trim_start().starts_with("egress "))
+                .map(str::trim)
+        ),
+        (Some(9), Some(format!("egress  {expected}").as_str()))
+    );
+    assert_eq!(view["egress"]["dropped"]["denied"], 8);
+}

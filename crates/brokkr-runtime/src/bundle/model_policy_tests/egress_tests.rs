@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::{Engine, EngineError};
+use brokkr_hands::egress::EgressProxyError;
 
 const HOST: &str = "api.example.test";
 
@@ -25,6 +26,7 @@ fn hands_egress_is_strict_typed_and_pinned_on_resume() {
     let mut shared = seat(policy(443));
     shared["hands"]["network"] = json!(true);
     for (declared, expected) in [
+        (seat(json!([[]])), SpecRefusal::EgressShape),
         (shared, SpecRefusal::EgressWithNetwork),
         (
             seat(json!({"rules": [], "extra": true})),
@@ -74,11 +76,8 @@ fn hands_egress_is_strict_typed_and_pinned_on_resume() {
         &fixture.agents(),
         &fixture.adapters(),
     );
-    assert!(refused
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("key 'rules' is written twice"));
+    assert!(matches!(refused, Err(CompileError::Invalid(reason))
+        if reason.contains("key 'rules' is written twice")));
 }
 
 #[test]
@@ -110,13 +109,25 @@ fn policyless_hands_manifest_and_start_journal_golden() {
     let mut manifest = bundle.manifest.clone();
     manifest["engine"] = json!("engine-version");
     let store = brokkr_store::Store::open(&fixture.dir.path().join("golden.db")).unwrap();
-    let engine = crate::engine::Engine::start(store, bundle, "policy-free", None).unwrap();
+    let mut engine = crate::engine::Engine::start(store, bundle, "policy-free", None).unwrap();
     let run_id = engine.run_id.clone();
+    let startup_count = engine.store.load(&run_id).unwrap().len();
+    crate::engine::egress::tests::finish_policyless_drivers(&mut engine);
     let store = engine.into_store();
     let mut pinned = store.manifest(&run_id).unwrap();
     pinned["engine"] = json!("engine-version");
     let events = store.load(&run_id).unwrap();
-    let mut payloads = json!(events
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| event.event_type == brokkr_core::EventType::EffectCheckpointed
+                    && event.payload.get("egress").is_some()
+            )
+            .count(),
+        0
+    );
+    let mut payloads = json!(events[..startup_count]
         .iter()
         .map(|event| (event.event_type, &event.payload))
         .collect::<Vec<_>>());
@@ -136,4 +147,66 @@ fn policyless_hands_manifest_and_start_journal_golden() {
         digest(&payloads),
         "28a456f0104c866a3b2e767e7771bc53cdab5ddf6a9f58a07e68fc29af2719eb"
     );
+}
+
+fn credential_policy(name: &str) -> Value {
+    json!({"rules": [{
+        "host": HOST,
+        "credential": {"header_name": "X-Key", "secret_name": name}
+    }]})
+}
+
+#[test]
+fn egress_credential_names_obey_the_secret_denylist_at_compile() {
+    let fixture = fixture();
+    let names = ["PATH", "LD_PRELOAD"];
+    let found = names.map(
+        |name| match fixture.compile(seat(credential_policy(name))) {
+            Err(CompileError::EgressCredential {
+                site,
+                source: EgressProxyError::InvalidSecretName { reason },
+            }) => Some((site, reason)),
+            _ => None,
+        },
+    );
+    let expected = names.map(|name| {
+        Some((
+            "work".into(),
+            brokkr_hands::secret::validate_name(name).unwrap_err(),
+        ))
+    });
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn egress_conflicting_explicit_placeholders_are_refused_at_compile() {
+    let fixture = fixture();
+    let mut policy = credential_policy("K");
+    policy["rules"][0]["credential"]["placeholder_token"] = json!("tok-aaaaaaaa");
+    let mut other = policy["rules"][0].clone();
+    other["host"] = json!("other.example.test");
+    other["credential"]["placeholder_token"] = json!("tok-bbbbbbbb");
+    policy["rules"].as_array_mut().unwrap().push(other);
+    let refused = fixture.compile(seat(policy));
+    assert!(matches!(refused, Err(CompileError::EgressCredential {
+        site,
+        source: EgressProxyError::ConflictingPlaceholders { secret_name },
+    }) if site == "work" && secret_name == "K"));
+}
+
+#[test]
+fn namespace_model_hands_without_a_checked_egress_transport_refuse_typed() {
+    let fixture = Fixture::new();
+    let mut model = super::super::seat("judge", Some("work"), None);
+    model["hands"] = json!({"kind": "workspace", "egress": policy(443)});
+    let refusal = fixture.compile_bounded(model, Boundary::Namespace);
+    assert!(matches!(refusal, Err(CompileError::EgressExecRequired { site }) if site == "work"));
+
+    fixture.write_boxed_agent("confined", &[("confined", "checked", None)]);
+    let agent = fixture.agents().join("confined.json");
+    let mut definition: Value = serde_json::from_slice(&std::fs::read(&agent).unwrap()).unwrap();
+    definition["hands"] = json!({"kind": "workspace", "egress": policy(443)});
+    std::fs::write(&agent, serde_json::to_vec(&definition).unwrap()).unwrap();
+    let refusal = fixture.compile_bounded(boxed_seat("confined", "work"), Boundary::Namespace);
+    assert!(matches!(refusal, Err(CompileError::EgressExecRequired { site }) if site == "work"));
 }

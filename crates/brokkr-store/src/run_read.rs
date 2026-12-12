@@ -27,6 +27,7 @@
 //! | `phases`: `columns`, `plain` | the newest effect's checkpoints: its finished sequence steps' names and its members in first order | `seat::row::inner`; each node's cells the facts' and its own model, its state the facts' and the word its rows' `pin` keeps |
 //! | `journal` | every event | the journal page; each row's model and boundary from its own payload, the trail's starts and the facts |
 //! | `journal`: `causation_seq` | every event's id | the causes, by `event_index`'s ids |
+//! | `egress` | every egress checkpoint of a run that pins the policy | egress evidence at the opened head |
 //! | `event_count` | every event, counted | the opened head's seq, a position from 1 |
 //! | `dashboard`: path, decision, last seat, last review | phases, rulings, terminals | the trail, the last visit ending at the head's stamp, which the summary row keeps whole |
 //! | `dashboard`: a visit's `model` | every model its checkpoints and terminals reported | `seat::row::models` |
@@ -70,6 +71,8 @@ pub enum RunRead {
     /// stamp.
     Current {
         trail: Vec<EventEnvelope>,
+        /// The attempt egress checkpoints, in seq order, at the same head.
+        egress: Vec<EventEnvelope>,
         seats: Vec<SeatRow>,
         page: Vec<EventEnvelope>,
         causes: BTreeMap<String, u64>,
@@ -232,6 +235,16 @@ impl Store {
             return Ok(RunRead::Kept);
         }
         let trail = self.envelopes_at(run_id, &trail)?;
+        let egress = if trail[0]
+            .payload
+            .get("manifest")
+            .and_then(|manifest| manifest.get(brokkr_core::egress::MANIFEST_FIELD))
+            .is_some()
+        {
+            self.egress_checkpoints(run_id)?
+        } else {
+            Vec::new()
+        };
         Ok(RunRead::Current {
             state: (!refused)
                 .then(|| folded(&trail, opened))
@@ -239,10 +252,30 @@ impl Store {
                 .map(Box::new),
             last_at,
             trail,
+            egress,
             seats,
             page,
             causes,
         })
+    }
+
+    fn egress_checkpoints(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
+        use crate::event_index::{seqs, CHECKPOINTED};
+        use std::sync::LazyLock;
+
+        // The chain was verified at this head. Only egress checkpoints
+        // need decoding into envelopes, independent of the requested page.
+        static SQL: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "SELECT ix.seq FROM event_index ix JOIN events e
+                 ON e.run_id = ix.run_id AND e.seq = ix.seq
+             WHERE ix.run_id = ?1 AND ix.type = '{CHECKPOINTED}'
+               AND EXISTS (SELECT 1 FROM json_each(e.envelope, '$.payload') WHERE key = 'egress')
+             ORDER BY ix.seq"
+            )
+        });
+        let seqs = seqs(&self.conn, &SQL, params![run_id])?;
+        self.envelopes_at(run_id, &seqs)
     }
 
     /// Whether `run_id`'s summary row records the fold's refusal at

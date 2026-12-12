@@ -19,6 +19,7 @@ pub(crate) fn page(
 ) -> Result<Option<(RunView, u64)>, StoreError> {
     let RunRead::Current {
         trail,
+        egress,
         seats,
         page,
         causes,
@@ -31,6 +32,7 @@ pub(crate) fn page(
     let waits = Waits::of(&WaitFact::applied(&trail, state.as_deref()), &[]);
     let parts = Parts {
         trail: &trail,
+        egress: &egress,
         seats: &seats,
         page: &page,
         causes: &causes,

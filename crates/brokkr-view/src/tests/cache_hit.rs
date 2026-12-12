@@ -263,6 +263,7 @@ fn assert_run_and_composed_view_parity(
     let scanned = crate::run_view(&events, None);
     let account = Account::whole("r", &events);
     let parts = crate::Parts {
+        egress: &[],
         trail: &events,
         seats: account.seats(),
         page: &events,

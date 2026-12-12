@@ -159,6 +159,9 @@ fn egress(raw: &Value, network: bool) -> Result<EgressPolicy, SpecRefusal> {
     if network {
         return Err(SpecRefusal::EgressWithNetwork);
     }
+    if !raw.is_object() {
+        return Err(SpecRefusal::EgressShape);
+    }
     let policy: EgressPolicy =
         serde_json::from_value(raw.clone()).map_err(|_| SpecRefusal::EgressShape)?;
     policy

@@ -79,7 +79,7 @@ fn attempt_egress_refuses_absent_or_moved_bindings_and_journals_a_bounded_log() 
         },
     };
     engine
-        .record_egress(["egress-effect", attempt, site], Some(evidence))
+        .record_egress(["egress-effect", attempt, site], None, Some(evidence))
         .unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
     let event = events.last().unwrap();
@@ -103,3 +103,125 @@ fn attempt_egress_refuses_absent_or_moved_bindings_and_journals_a_bounded_log() 
         "0 allowed, 9 denied, 0 failed after egress, 8 beyond the journal cap"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn egress_resolution_refuses_denylisted_names_in_a_hand_built_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, mut engine) = worktree_seated("egress-effect");
+    let repo = dir.path().join("work");
+    let home = dir.path().join("home");
+    let store = dir.path().join("fixture.env");
+    std::fs::write(
+        &store,
+        "PATH=fixture-path-value\nLD_PRELOAD=fixture-loader-value\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let names = ["PATH", "LD_PRELOAD"];
+    let found = names.map(|name| {
+        let mut policy = EgressPolicy::parse_json(
+            r#"{"rules":[{
+                "host":"api.example.test",
+                "credential":{"header_name":"X-Key", "secret_name":"TEST_TOKEN"}
+            }]}"#,
+        )
+        .unwrap();
+        policy.rules[0].credential.as_mut().unwrap().secret_name = name.into();
+        let spec = HandsSpec {
+            egress: Some(policy),
+            ..HandsSpec::default()
+        };
+        set_site_hands(&mut engine.bundle, "work", spec.clone());
+        let mut spawn = SiteSpawn::inherit(vec!["unused".into()]);
+        spawn.egress_reach = Some(Box::new(seal(
+            &spec,
+            &home,
+            &repo,
+            &git_facts(&repo),
+            Some((&store, &store)),
+        )));
+        match prepare(&engine.bundle, "work", &spawn) {
+            Err(LaunchRefusal::Proxy(EgressProxyError::InvalidSecretName { reason })) => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    });
+    assert_eq!(
+        found,
+        names.map(|name| Some(brokkr_hands::secret::validate_name(name).unwrap_err()))
+    );
+}
+
+fn without_credentials() -> HandsSpec {
+    HandsSpec {
+        egress: Some(EgressPolicy { rules: Vec::new() }),
+        ..HandsSpec::default()
+    }
+}
+
+#[test]
+fn the_egress_record_budget_is_shared_only_by_sites_of_one_attempt() {
+    let (_dir, mut engine) = worktree_seated("egress-effect");
+    set_site_hands(&mut engine.bundle, "work", without_credentials());
+    set_site_hands(&mut engine.bundle, "review", without_credentials());
+    set_site_hands(&mut engine.bundle, "work:plain", HandsSpec::default());
+    assert_eq!(attempt_site_count(&engine.bundle, "work"), 1);
+
+    set_site_hands(&mut engine.bundle, "work:check:lint", without_credentials());
+    assert_eq!(attempt_site_count(&engine.bundle, "work:check:lint"), 2);
+
+    engine.bundle.seats.get_mut("work").unwrap().body = SeatBody::Select {
+        cases: Default::default(),
+        default: None,
+    };
+    set_site_hands(
+        &mut engine.bundle,
+        "work:feature:check:lint",
+        without_credentials(),
+    );
+    set_site_hands(
+        &mut engine.bundle,
+        "work:feature:publish",
+        without_credentials(),
+    );
+    set_site_hands(&mut engine.bundle, "work:chore", without_credentials());
+    assert_eq!(
+        attempt_site_count(&engine.bundle, "work:feature:publish"),
+        2
+    );
+    assert_eq!(attempt_site_count(&engine.bundle, "work:chore"), 1);
+}
+
+pub(crate) fn finish_policyless_drivers(engine: &mut Engine) {
+    use crate::engine::{tests::checkpointing_command, DriverRun};
+    use brokkr_protocol::AttemptOutcome;
+
+    for site in ["work", "review"] {
+        let outcome = AttemptOutcome::Succeeded {
+            result: json!({"result": "pass"}),
+        };
+        let spawn = SiteSpawn::inherit(checkpointing_command(site, site, &[], outcome.clone()));
+        let report = engine
+            .run_driver(
+                site,
+                site,
+                site,
+                &spawn,
+                json!({}),
+                std::time::Duration::from_secs(5),
+                None,
+                None,
+            )
+            .unwrap();
+        let DriverRun::Ran(report) = report else {
+            panic!("the policy-free {site} driver must finish");
+        };
+        assert_eq!(report.outcome, outcome);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod driver_tests;

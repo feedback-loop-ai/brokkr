@@ -146,6 +146,7 @@ fn whole(store: &Store, run: &str, now: &str) -> Result<Viewed, StoreError> {
 struct Frame {
     head: u64,
     trail: Vec<EventEnvelope>,
+    egress: Vec<EventEnvelope>,
     seats: Vec<SeatRow>,
     causes: BTreeMap<String, u64>,
     state: Box<RunState>,
@@ -164,6 +165,7 @@ impl Frame {
     ) -> Result<Option<Frame>, StoreError> {
         let RunRead::Current {
             trail,
+            egress,
             seats,
             causes,
             state: Some(state),
@@ -177,6 +179,7 @@ impl Frame {
         Ok(Some(Frame {
             head: opened.seq,
             trail,
+            egress,
             seats,
             causes,
             state,
@@ -191,6 +194,7 @@ impl Frame {
     fn view(&self) -> Option<RunView> {
         let parts = Parts {
             trail: &self.trail,
+            egress: &self.egress,
             seats: &self.seats,
             page: &self.trail,
             causes: &self.causes,

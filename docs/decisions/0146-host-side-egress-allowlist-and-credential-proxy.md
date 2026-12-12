@@ -198,9 +198,11 @@ not a switch") and `#1461` in incremental slices:
 
 4. **R4 — Recipe opt-in and resume identity.** A workspace hands object can
    declare `egress` only with isolated networking. The containing recipe is
-   parsed strictly before the closed policy is decoded and validated. The
-   local manifest's `egress` map pins one canonical policy digest per
-   adopting site. Resume compares that map as part of the compiled bundle
+   parsed strictly before the closed policy is decoded and validated.
+   Credential names pass decision 0012's shared secret-name check during
+   compile and again when the proxy resolves bindings. Explicit placeholders
+   for one secret must agree across the policy. The local manifest's `egress` map pins one canonical policy
+   digest per adopting site. Resume compares that map as part of the compiled bundle
    identity. With no declaration, the key is absent. The numbered
    manifest and effect extension schemas await operator acceptance under
    decision 0082 ruling 1.
@@ -217,16 +219,18 @@ not a switch") and `#1461` in incremental slices:
    The replay fence treats a site with a pinned egress policy as capable of
    external effects, even with its direct network isolated.
    `container`, `harness`, `open`, `seatbelt`, and namespace launches
-   without the sealed exec transport refuse egress. `microvm` is Slice B
-   and has no current launch boundary.
+   without the sealed exec transport refuse egress. Model-harness workspace
+   seats in a namespace are refused at compile until that transport exists.
+   `microvm` is Slice B and has no current launch boundary.
 
 6. **R6 — Attempt evidence.** The host writes an additive `egress` record
    on `effect/checkpointed`, outside the seat checkpoint. It carries
    the site, typed decisions and counts beyond the cap. A parsed request
    records its method and a matched rule records its index and the longest
    matching configured prefix. Headers, query strings, and request bodies
-   stay out of the evidence. Composite attempts share the record budget
-   across declared sites. `brokkr runs inspect` counts all outcomes,
+   stay out of the evidence. Panel members and sequence steps retain their
+   usual checkpoint member tags. Composite attempts share the record budget
+   across the declared sites of the selected body. `brokkr runs inspect` counts all outcomes,
    including the counted overflow.
 
 7. **R7 — HTTP response framing.** Upstream `Transfer-Encoding`, including
