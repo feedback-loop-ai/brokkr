@@ -10,9 +10,9 @@ use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{AdapterKind, Invocation, LaunchTerminal};
-use crate::drivers::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline};
-use crate::drivers::opencode::launch::{check_managed, LaunchError, Pin, Plan, REJOIN};
-use crate::drivers::LaunchContext;
+use crate::drivers::kept_rejoin::{publish_decline, track_launch, Decline};
+use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
+use crate::drivers::{opencode::workspace_tool, LaunchContext};
 use crate::hands::SERVER_NAME;
 use crate::secret;
 use crate::{PreSessionRefusal, RefusalClass};
@@ -29,14 +29,14 @@ pub(crate) enum TurnError {
     Row,
     #[error("opencode stream did not name one session")]
     Session,
-    #[error("opencode stream session differs from the offered id")]
+    #[error("opencode stream session differs from the engine id")]
     OfferedSession,
-    #[error("opencode refused the rejoin: Session not found")]
-    UnknownSession(String),
     #[error("opencode export names a different session")]
     ExportSession,
     #[error("opencode export names a different session directory")]
     ExportDirectory,
+    #[error("opencode export does not contain the recorded pre-turn history")]
+    ExportHistory,
     #[error("opencode export does not show the current turn appended")]
     ExportTurn,
     #[error("could not keep the opencode transcript: {0}")]
@@ -47,6 +47,10 @@ pub(crate) enum TurnError {
     SoftDenial,
     #[error("opencode stream ended without a final step_finish with reason stop")]
     Incomplete,
+    #[error("opencode warned about configuration")]
+    ConfigWarning,
+    #[error("opencode completed a tool other than the workspace hands tool")]
+    BoxedTool,
     #[error("opencode's workspace hands server did not start")]
     HandsUnavailable,
     #[error("opencode's stderr could not be read to EOF")]
@@ -55,7 +59,9 @@ pub(crate) enum TurnError {
     Exit(i32),
     #[error("opencode reported {name}{status}", status = .status.map(|code| format!(" (HTTP {code})")).unwrap_or_default())]
     Provider { name: String, status: Option<u16> },
-    #[error("opencode reported UnknownError: model '{model}' was not found or {key} is unset")]
+    #[error(
+        "opencode reported provider.no-route: model '{model}' is unavailable or {key} is unset"
+    )]
     Unavailable { model: String, key: String },
     #[error("opencode export could not be read for the turn")]
     Export,
@@ -76,7 +82,8 @@ struct Fold {
     session: String,
     answer: String,
     finish: Option<FinishReason>,
-    finished_part: Option<export::FinishedPart>,
+    finished_message: Option<String>,
+    boxed: bool,
     offered: Option<String>,
     totals: Usage,
     error: Option<TurnError>,
@@ -91,16 +98,8 @@ impl Fold {
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<(), TurnError> {
         let row: Row = serde_json::from_slice(bytes).map_err(|_| TurnError::Row)?;
-        if !brokkr_core::seat::is_opencode_session_id(&row.session) {
-            return Err(TurnError::Session);
-        }
-        if self.offered.as_ref().is_some_and(|id| id != &row.session) {
-            return Err(TurnError::OfferedSession);
-        }
-        if self.session.is_empty() {
-            self.session = row.session;
-        } else if self.session != row.session {
-            return Err(TurnError::Session);
+        if !matches!(row.event, Event::Error { .. }) {
+            self.check_session(&row.session)?;
         }
         self.finish = None;
         self.worked |= !matches!(row.event, Event::Unknown | Event::Error { .. });
@@ -108,27 +107,44 @@ impl Fold {
             Event::StepStart => emit(&Emitted::new(Step::TurnStarted, json!({}))),
             Event::Text { part } => self.answer.push_str(&part.text),
             Event::Reasoning | Event::Unknown => {}
-            Event::ToolUse { part } => emit(&Emitted::new(
-                Step::SeatTurn,
-                json!({"tool": part.tool, "status": part.state.status}),
-            )),
+            Event::ToolUse { part } => {
+                if self.boxed
+                    && part.state.status == wire::ToolStatus::Completed
+                    && part.tool != workspace_tool()
+                {
+                    return Err(TurnError::BoxedTool);
+                }
+                emit(&Emitted::new(
+                    Step::SeatTurn,
+                    json!({"tool": part.tool, "status": part.state.status}),
+                ));
+            }
             Event::StepFinish { part } => {
                 self.finish = Some(part.reason);
                 self.totals.add(&part);
-                self.finished_part = Some(part.identity);
+                self.finished_message = part.message;
             }
             Event::Error { error } => return Err(error.refusal(pin)),
         }
         Ok(())
     }
 
-    fn ended(&self, code: i32, stderr: &[u8]) -> Result<(), TurnError> {
-        let text = without_ansi(&String::from_utf8_lossy(stderr));
-        if text.lines().any(|line| {
-            line.contains("permission requested:") && line.trim_end().ends_with("; auto-rejecting")
-        }) {
-            return Err(TurnError::SoftDenial);
+    fn check_session(&mut self, session: &str) -> Result<(), TurnError> {
+        if !brokkr_core::seat::is_opencode_session_id(session) {
+            return Err(TurnError::Session);
         }
+        if self.offered.as_ref().is_some_and(|id| id != session) {
+            return Err(TurnError::OfferedSession);
+        }
+        if self.session.is_empty() {
+            session.clone_into(&mut self.session);
+        } else if self.session != session {
+            return Err(TurnError::Session);
+        }
+        Ok(())
+    }
+
+    fn ended(&self, code: i32) -> Result<(), TurnError> {
         if self.finish == Some(FinishReason::ToolCalls) {
             return Err(TurnError::SoftDenial);
         }
@@ -159,16 +175,6 @@ pub(crate) fn invoke(
     let (outcome, started) = track_launch(emit, |emit| {
         invoke_turn(&mut plan, ctx, observed_version, emit)
     });
-    if let Err(TurnError::UnknownSession(id)) = &outcome {
-        emit(&checked_retraction(
-            AdapterKind::Opencode,
-            OPENCODE_TRANSCRIPT_KIND,
-            id,
-            REJOIN.version,
-            ctx.bindings,
-            TurnError::MaskedAddress,
-        )?);
-    }
     if !started {
         publish_decline(
             AdapterKind::Opencode,
@@ -192,12 +198,18 @@ fn invoke_turn(
     if let Some(decline) = &plan.decline {
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
-    check_managed(&plan.managed)?;
+    plan.check_isolation()?;
     let mut fold = match run_turn(plan, ctx, emit)? {
         TurnOutcome::Fold(fold) => fold,
         TurnOutcome::Refused(invocation) => return Ok(invocation),
     };
-    let confirmed = proof.complete(plan, ctx, &fold)?;
+    let confirmed = match proof.complete(plan, ctx, &fold) {
+        Err(TurnError::ExportHistory) => {
+            plan.decline_rejoin(ctx.bin, Decline::instance_changed(TurnError::ExportHistory))?;
+            return invoke_turn(plan, ctx, proof.version, emit);
+        }
+        result => result?,
+    };
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     let id = std::mem::take(&mut fold.session);
     let mut invocation = answer(fold, &plan.pin, ctx.bindings);
@@ -223,7 +235,8 @@ fn run_turn(
         ctx.bindings,
     )?;
     let mut fold = Fold {
-        offered: plan.offered.clone(),
+        offered: Some(plan.session.clone()),
+        boxed: plan.boxed,
         ..Fold::default()
     };
     let turn = streamed_lines(
@@ -238,40 +251,43 @@ fn run_turn(
         },
         |fold| fold.finish.is_some(),
     )?;
-    if plan.boxed && hands_unavailable(turn.captured.bytes()) {
-        return Err(TurnError::HandsUnavailable);
-    }
+    check_logs(turn.captured.bytes(), plan.boxed)?;
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
     }
     complete_stream(&turn)?;
-    match (
-        fold.ended(turn.exit_code, turn.captured.bytes()),
-        &plan.offered,
-    ) {
-        (Ok(()), _) => Ok(TurnOutcome::Fold(fold)),
-        (Err(TurnError::Exit(1)), Some(id)) if session::session_missing(turn.captured.bytes()) => {
-            Err(TurnError::UnknownSession(id.clone()))
-        }
-        (Err(TurnError::Exit(code)), _) => Ok(TurnOutcome::Refused(invocation(
+    match fold.ended(turn.exit_code) {
+        Ok(()) => Ok(TurnOutcome::Fold(fold)),
+        Err(TurnError::Exit(code)) => Ok(TurnOutcome::Refused(invocation(
             code,
             None,
             Map::new(),
             None,
         ))),
-        (Err(error), _) => Err(error),
+        Err(error) => Err(error),
     }
 }
 
-/// Classify the captured diagnostic in place. None of its words leave the driver.
-fn hands_unavailable(stderr: &[u8]) -> bool {
+/// Classify captured diagnostics in place. None of their words leave the driver.
+fn check_logs(stderr: &[u8], boxed: bool) -> Result<(), TurnError> {
     let text = without_ansi(&String::from_utf8_lossy(stderr));
-    text.lines().any(|line| {
-        line.contains("message=\"server unavailable\"")
+    for line in text.lines() {
+        if line.contains("configuration normalization diagnostic") {
+            return Err(TurnError::ConfigWarning);
+        }
+        if boxed
+            && line.contains("message=\"mcp connect failed\"")
             && line
                 .split_ascii_whitespace()
-                .any(|field| field.strip_prefix("key=") == Some(SERVER_NAME))
-    })
+                .any(|field| field.strip_prefix("server=") == Some(SERVER_NAME))
+        {
+            return Err(TurnError::HandsUnavailable);
+        }
+        if line.contains("permission requested:") && line.trim_end().ends_with("; auto-rejecting") {
+            return Err(TurnError::SoftDenial);
+        }
+    }
+    Ok(())
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), TurnError> {

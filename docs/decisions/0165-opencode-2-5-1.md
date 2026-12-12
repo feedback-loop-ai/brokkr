@@ -1,0 +1,55 @@
+# 0165 — opencode 2.5.1
+
+Status: proposed
+Date: 2026-12-13
+Built: built
+Amends: 0150, 0159, 0160
+
+The controller measured OpenCode 2.5.1 at levels 1, 2 and 3. This decision
+implements the operator's rulings R1–R4 and R6. Decision 0149's shared
+major-version check reads the new `opencode v2.5.1` banner and refuses
+a measured 2.x seat on 1.19.
+[Controller's record](../evidence/adapters/opencode-cli-2-5.md#changed-since-119)
+
+1. Every driver invocation uses `--standalone` and `--print-logs`.
+   The private config directory holds `service.json` with
+   `{"disabled":true}` before it becomes read-only. The driver refuses
+   managed configuration files or a background service state file.
+   The seat builds its environment, disables project and Claude config
+   and sets `OPENCODE_PTY_SOCKET_DIR` under its private temporary
+   storage. The standalone server and PTY daemon may start their own
+   sessions. The existing attempt-tree cleanup covers those descendants.
+   [Service and process measurements](../evidence/adapters/opencode-cli-2-5.md#service-and-processes-new-in-2x)
+2. Turn argv pins `provider/model#effort` in `-m`. The existing catalog
+   supplies the endpoints and model set. The driver disables fetching
+   and free models, and enables only the pinned provider. DeepSeek's
+   admitted efforts stay low, high and max.
+   [Measured seat shape](../evidence/adapters/opencode-cli-2-5.md#the-level-1-seat-shape-for-2x-measured-2026-12-12)
+3. The level 1 permission block starts at deny and allows the measured
+   native read, write, edit, glob, grep and skill actions. Shell grants
+   become ordered globs with operator denials after the grants.
+   External-directory requests and native dotenv reads remain denied. Web tools,
+   `question` and Code Mode `execute` are denied. The boxed block
+   allows only the exact engine MCP tool. The driver refuses a
+   hands-server connection failure or a completed call to a different
+   tool. [Permission and MCP measurements](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
+4. Configuration normalization warnings, auto-rejected permission
+   requests and error rows refuse the turn. A `provider.no-route`
+   refusal names the pinned model and its provider key. The 2.x usage
+   rows omit `total`. The driver sums the five buckets (input, output,
+   reasoning, cache read and cache write) across steps and uses their
+   sum to distinguish a reported zero cost from an unavailable cost.
+   Journal input includes both cache buckets. An answering turn's
+   `session export` must be readable and agree with the pinned session,
+   model and effort in its session info and every message model object.
+   [Stream and export measurements](../evidence/adapters/opencode-cli-2-5.md#facts)
+5. Level 2 uses the 2.x SQLite store under the site home governed by
+   decision 0161. Cold turns use an engine-chosen `-s` ID. A kept
+   offer needs a live export containing the recorded history and a
+   final export containing the pre-turn history and the streamed
+   assistant finish. The 2.x export retains assistant message IDs and
+   the final idle outcome. Missing or changed history declines as
+   `instance-changed` and starts cold. OpenCode can create an empty
+   session for an unknown ID, so history supplies that decline. Other qualification rules
+   still apply. The private export and root use the existing transcript
+   and launch fields. [Level 2 measurements](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)

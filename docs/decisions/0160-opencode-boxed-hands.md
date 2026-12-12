@@ -3,6 +3,7 @@
 Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-10
 Built: built
+Amended by: 0165
 
 The version guard from decision 0149 probes with the boxed launch's staged environment.
 

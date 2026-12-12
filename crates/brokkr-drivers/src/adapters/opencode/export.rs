@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{de, Deserialize, Deserializer};
+use sha2::{Digest, Sha256};
 
-use super::{plain, Pin, TurnError};
+use super::{plain, wire::FinishReason, Pin, TurnError};
 
 #[derive(Deserialize)]
 pub(super) struct Export {
@@ -15,8 +16,13 @@ pub(super) struct Export {
 #[derive(Deserialize)]
 struct Info {
     id: String,
-    directory: PathBuf,
+    location: Location,
     model: SessionModel,
+}
+
+#[derive(Deserialize)]
+struct Location {
+    directory: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -27,73 +33,56 @@ struct SessionModel {
     variant: String,
 }
 
-#[derive(Deserialize)]
 struct Message {
-    info: MessageInfo,
-    parts: Vec<Part>,
+    fields: MessageFields,
+    digest: [u8; 32],
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MessageInfo {
+struct MessageFields {
     id: String,
-    #[serde(rename = "sessionID")]
-    session: String,
+    model: Option<SessionModel>,
     #[serde(flatten)]
-    role: Role,
+    kind: MessageKind,
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "role", rename_all = "lowercase")]
-enum Role {
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum MessageKind {
     User,
-    Assistant {
-        #[serde(flatten)]
-        served: Served,
-        finish: Option<String>,
-    },
+    Assistant { finish: Option<FinishReason> },
+    Idle { outcome: Outcome },
+    ModelSwitched,
 }
 
 #[derive(Deserialize)]
-struct Part {
-    id: String,
-    #[serde(rename = "type")]
-    kind: PartKind,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum PartKind {
-    StepFinish,
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Succeeded,
     #[serde(other)]
     Other,
 }
 
-/// The stream's final step_finish identifies the particular assistant
-/// message and part that must have been appended to the export.
-#[derive(Deserialize)]
-pub(super) struct FinishedPart {
-    id: Option<String>,
-    #[serde(rename = "messageID")]
-    message: Option<String>,
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Hash the canonical JSON of the whole message at the wire edge.
+        // Identity alone would miss rewritten text and tool results.
+        let wire = serde_json::Value::deserialize(deserializer)?;
+        let canonical = serde_json::to_vec(&wire).map_err(de::Error::custom)?;
+        let fields = serde_json::from_value(wire).map_err(de::Error::custom)?;
+        Ok(Self {
+            fields,
+            digest: Sha256::digest(canonical).into(),
+        })
+    }
 }
 
-#[derive(Deserialize)]
-struct Served {
-    #[serde(rename = "providerID")]
-    provider: String,
-    #[serde(rename = "modelID")]
-    model: String,
-    variant: Option<String>,
-}
-
-impl Served {
+impl SessionModel {
     fn verify(&self, pin: &Pin) -> Result<(), TurnError> {
-        let variant = self.variant.as_deref().unwrap_or("default");
-        if self.provider == pin.provider && self.model == pin.model_id && variant == pin.effort {
+        if self.provider == pin.provider && self.id == pin.model_id && self.variant == pin.effort {
             return Ok(());
         }
-        if ![self.provider.as_str(), self.model.as_str(), variant]
+        if ![self.provider.as_str(), self.id.as_str(), &self.variant]
             .into_iter()
             .all(plain)
         {
@@ -101,7 +90,7 @@ impl Served {
         }
         Err(TurnError::Substitution {
             expected: format!("{} ({})", pin.model, pin.effort),
-            served: format!("{}/{} ({variant})", self.provider, self.model),
+            served: format!("{}/{} ({})", self.provider, self.id, self.variant),
         })
     }
 }
@@ -109,83 +98,88 @@ impl Served {
 impl Export {
     pub(super) fn read(bytes: &[u8], session: &str) -> Result<Self, TurnError> {
         let export: Self = serde_json::from_slice(bytes).map_err(|_| TurnError::Export)?;
-        if export.info.id != session
-            || export
-                .messages
-                .iter()
-                .any(|message| message.info.session != session)
-        {
+        if export.info.id != session {
             return Err(TurnError::ExportSession);
         }
         Ok(export)
     }
 
     pub(super) fn directory(&self) -> &Path {
-        &self.info.directory
+        &self.info.location.directory
     }
 
     pub(super) fn verify_pin(&self, pin: &Pin) -> Result<(), TurnError> {
-        let SessionModel {
-            provider,
-            id,
-            variant,
-        } = &self.info.model;
-        Served {
-            provider: provider.clone(),
-            model: id.clone(),
-            variant: Some(variant.clone()),
-        }
-        .verify(pin)?;
+        self.info.model.verify(pin)?;
         let mut assistant = false;
         for message in &self.messages {
-            if let Role::Assistant { served, .. } = &message.info.role {
-                served.verify(pin)?;
+            let fields = &message.fields;
+            if matches!(fields.kind, MessageKind::Assistant { .. }) {
+                fields
+                    .model
+                    .as_ref()
+                    .ok_or(TurnError::Export)?
+                    .verify(pin)?;
                 assistant = true;
+            } else if let Some(model) = &fields.model {
+                model.verify(pin)?;
             }
         }
-        if !assistant {
-            return Err(TurnError::Export);
-        }
-        Ok(())
+        assistant.then_some(()).ok_or(TurnError::Export)
+    }
+
+    pub(super) fn require_history(&self, before: &Self) -> Result<(), TurnError> {
+        let history = self.messages.get(..before.messages.len());
+        let matches = !before.messages.is_empty()
+            && history.is_some_and(|history| {
+                history
+                    .iter()
+                    .zip(&before.messages)
+                    .all(|(after, old)| after.digest == old.digest)
+            });
+        matches.then_some(()).ok_or(TurnError::ExportHistory)
     }
 
     pub(super) fn verify_turn(
         &self,
         directory: &Path,
         before: Option<&Self>,
-        finish: Option<&FinishedPart>,
+        message: Option<&str>,
     ) -> Result<(), TurnError> {
         if self.directory() != directory {
             return Err(TurnError::ExportDirectory);
         }
-        let finish = finish.ok_or(TurnError::ExportTurn)?;
-        let start = before.map_or(0, |export| export.messages.len());
-        let appended = self.messages.get(start..).unwrap_or_default();
-        let [first, middle @ .., last] = appended else {
-            return Err(TurnError::ExportTurn);
-        };
-        if let Some(before) = before {
-            let history = &self.messages[..start];
-            if !history
-                .iter()
-                .zip(&before.messages)
-                .all(|(after, old)| after.info.id == old.info.id)
-                || history
-                    .iter()
-                    .any(|message| Some(message.info.id.as_str()) == finish.message.as_deref())
-            {
+        let message = message.ok_or(TurnError::ExportTurn)?;
+        let start = if let Some(before) = before {
+            self.require_history(before)?;
+            if before.messages.iter().any(|old| old.fields.id == message) {
                 return Err(TurnError::ExportTurn);
             }
-        }
-        let same_turn = matches!(first.info.role, Role::User)
+            before.messages.len()
+        } else {
+            0
+        };
+        let [first, middle @ .., assistant, idle] = &self.messages[start..] else {
+            return Err(TurnError::ExportTurn);
+        };
+        // Step part IDs do not survive in 2.x exports. Bind the streamed
+        // final assistant message ID, its finish, and the following idle row.
+        let same_turn = matches!(first.fields.kind, MessageKind::User)
             && middle
                 .iter()
-                .all(|message| matches!(message.info.role, Role::Assistant { .. }))
-            && Some(last.info.id.as_str()) == finish.message.as_deref()
-            && matches!(&last.info.role, Role::Assistant { finish: Some(reason), .. } if reason == "stop")
-            && last.parts.iter().any(|part| {
-                part.kind == PartKind::StepFinish && Some(part.id.as_str()) == finish.id.as_deref()
-            });
+                .all(|row| matches!(row.fields.kind, MessageKind::Assistant { .. }))
+            && assistant.fields.id == message
+            && matches!(
+                assistant.fields.kind,
+                MessageKind::Assistant {
+                    finish: Some(FinishReason::Stop)
+                }
+            )
+            && matches!(
+                idle.fields.kind,
+                MessageKind::Idle {
+                    outcome: Outcome::Succeeded
+                }
+            );
         same_turn.then_some(()).ok_or(TurnError::ExportTurn)
     }
 }

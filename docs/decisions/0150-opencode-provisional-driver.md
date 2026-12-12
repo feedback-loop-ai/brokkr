@@ -3,6 +3,7 @@
 Status: accepted — operator ruled in chat 2026-12-11
 Date: 2026-12-10
 Built: built
+Amended by: 0165
 
 The opencode 1.19.6 record measures a level 1 seat with isolated configuration, a
 fixed model catalog and a separate session export. The realm may place these

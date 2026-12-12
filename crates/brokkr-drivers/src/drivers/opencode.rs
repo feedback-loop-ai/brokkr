@@ -41,6 +41,8 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        plan.check_isolation()
+            .map_err(|error| masked(error, ctx.bindings))?;
         adapters::opencode::check_bindings(ctx.bindings, &plan.env, &plan.pin.key)
             .map_err(|error| masked(error, ctx.bindings))
     }
@@ -54,6 +56,7 @@ impl HarnessDriver for OpencodeDriver {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
+            args: &launch::INVOCATION_FLAGS,
         })
     }
 

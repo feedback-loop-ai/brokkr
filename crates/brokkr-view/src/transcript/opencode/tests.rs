@@ -20,18 +20,42 @@ fn project_bytes(bytes: &[u8]) -> Projection {
 
 #[test]
 fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
-    let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
+    let resumed = project_bytes(
+        recordings::read(
+            "../../docs/evidence/adapters/opencode-cli-2-5",
+            "session-export-resumed.json",
+        )
+        .as_bytes(),
+    );
     assert_eq!(resumed.unavailable, None);
-    assert_eq!(resumed.turns.len(), 10);
+    assert_eq!(resumed.turns.len(), 8);
     assert_eq!(resumed.turns[0].role, "user");
+    assert_eq!(
+        resumed.turns[0].blocks,
+        [Block::text("The code word is PELICAN. Reply only OK.")]
+    );
     let warm = &resumed.turns[3];
     assert_eq!(warm.role, "assistant");
     assert_eq!(
         warm.blocks[0],
-        Block::text("Model: deepseek/deepseek-flash (default)\nTokens: 7416 total, 221 input, 5 output, 22 reasoning, 7168 cache read, 0 cache write\nCost: 0.000070854\nFinish: stop")
+        Block::text("Model: deepseek/deepseek-flash (low)\nTokens: 4900 total, 159 input, 5 output, 0 reasoning, 4736 cache read, 0 cache write\nCost: 0.000041058\nFinish: stop")
     );
-    assert_eq!(warm.blocks[1].kind, BlockKind::Reasoning);
-    assert_eq!(warm.blocks[2], Block::text("PELICAN"));
+    assert_eq!(warm.blocks[1], Block::text("PELICAN"));
+    assert_eq!(resumed.turns[5].blocks[1].kind, BlockKind::Reasoning);
+    let interrupted = project_bytes(
+        recordings::read(
+            "../../docs/evidence/adapters/opencode-cli-2-5",
+            "session-export-killed.json",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(interrupted.turns.len(), 2);
+    let tool = &interrupted.turns[1].blocks;
+    assert_eq!(tool[2].kind, BlockKind::Tool);
+    assert_eq!(tool[2].text.lines().next(), Some("shell (error)"));
+    assert_eq!(tool[3].kind, BlockKind::ToolResult);
+    assert!(tool[3].text.contains("Command interrupted by the user"));
+    // The historical export still covers the 1.19 completed tool shape.
     let tools = project_bytes(recording("session-export-tools-turn.ndjson").as_bytes());
     let blocks = &tools.turns[1].blocks;
     assert!(blocks

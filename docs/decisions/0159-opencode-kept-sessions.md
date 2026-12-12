@@ -3,6 +3,7 @@
 Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-10
 Built: built
+Amended by: 0165
 Superseded in part by: 0161
 
 Observed version drift uses the same isolated probe as decision 0149's major-version guard.

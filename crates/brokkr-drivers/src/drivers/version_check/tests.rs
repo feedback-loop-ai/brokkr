@@ -333,9 +333,19 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
             dir,
             &format!("{label}-with-export"),
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = export ]; then exec cat {}; fi\nexec {} \"$@\"\n",
-                shell_quote(&export.to_string_lossy()),
-                shell_quote(&bin),
+                r#"#!/bin/sh
+case "$1" in
+--version) [ "$2" = --standalone ] && [ "$3" = --print-logs ] || exit 8
+    exec {bin} "$@" ;;
+session) [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ] || exit 8
+    sed "s/{session}/$5/g" {export} ;;
+run) sed_command="s/{session}/${{11}}/g"
+    {bin} "$@" | sed "$sed_command" ;;
+esac
+"#,
+                export = shell_quote(&export.to_string_lossy()),
+                bin = shell_quote(&bin),
+                session = opencode_fixture::SESSION,
             ),
         )
     } else {
@@ -872,7 +882,7 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
         (AdapterKind::Dsh, "dsh", "0.2.1-rc.2", "1.0.0"),
         (AdapterKind::Agy, "agy", "1.5.20", "2.0.0"),
         (AdapterKind::Qoder, "qoder", "1.1.92", "2.0.0"),
-        (AdapterKind::Opencode, "opencode", "1.19.6", "2.0.0"),
+        (AdapterKind::Opencode, "opencode", "2.5.1", "1.19.6"),
         (AdapterKind::Pi, "pi", "1.9.0", "2.0.0"),
     ];
 
@@ -1017,8 +1027,8 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
         case(
             AdapterKind::Opencode,
             "opencode",
+            "2.5.1",
             "1.19.6",
-            "2.0.0",
             concat!(
                 r#"[ -n "${OPENCODE_CONFIG_CONTENT:-}" ] && "#,
                 r#"[ -r "${OPENCODE_MODELS_PATH:-}" ] && "#,
@@ -1111,7 +1121,7 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
     let v_log = dir.path().join("refusal.v");
     let marker = dir.path().join("refusal.ran");
     let bin = version_counting_stub(dir.path(), "refused", Some("2.0.0"), &v_log, &marker, "");
-    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["1.19.6"]);
+    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["2.5.1"]);
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     let bindings = [binding("OPENCODE_CONFIG_CONTENT", "replacement")];
     let collision = LaunchContext {
