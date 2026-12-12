@@ -17,12 +17,12 @@ use time::OffsetDateTime;
 
 use crate::ports::{
     screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, CoordinationStore,
-    EventLog, Journal, Judge, NewEvent, Pending, ProjectionStore, SqlitePorts,
+    EventLog, Journal, Judge, Judgement, NewEvent, Pending, ProjectionStore, SqlitePorts,
 };
 use crate::test_support::every_run_reads_as_its_fold;
 use crate::{
-    Cooldown, CooldownAppend, Cooling, EntryId, EntryState, ImportError, NewEntry, QueueEntry,
-    SeatRecordVersion, Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
+    Cooldown, CooldownAppend, Cooling, EntryId, EntryState, Generation, ImportError, NewEntry,
+    QueueEntry, SeatRecordVersion, Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
 };
 
 // ---------------------------------------------------------------------------
@@ -1421,6 +1421,25 @@ fn memory_journal_coordination_enqueue_list_and_cooldowns() {
         .unwrap();
     assert_eq!(id_low, EntryId(1));
     assert_eq!(id_high, EntryId(2));
+
+    let borrowed = journal.coordination();
+    let coordination: &dyn CoordinationStore = &borrowed;
+    let ask = ClaimRequest {
+        worker: "worker",
+        generation: Generation(1),
+        now: "2026-11-25T12:00:01Z",
+    };
+    let claim = coordination.claim_next_checked(&ask, &mut |_| Judgement::Admit, &mut |_| Ok(()));
+    let holds = coordination.check_probe_holds("run", &["attempt".to_owned()]);
+    assert!(matches!(
+        claim,
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+    ));
+    assert!(matches!(
+        holds,
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+    ));
+    coordination.check_probe_holds("run", &[]).unwrap();
 
     let queued = journal.coordination().list_queue().unwrap();
     assert_eq!(queued.len(), 2);

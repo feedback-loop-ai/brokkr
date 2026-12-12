@@ -11,6 +11,7 @@ use brokkr_store::ports::{CoordinationStore, EventLog, PortLockOutcome};
 use brokkr_store::{NewEntry, StoreError};
 
 use super::{config, http_refusal, secret, token, Served};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
 use crate::server::http::read_request;
 use crate::{HttpStore, HttpStoreError, Scope};
 
@@ -79,6 +80,103 @@ fn each_scope_reaches_only_what_it_covers() {
     assert_eq!(admin.enqueue(&new, "2026-12-10T00:00:00Z").unwrap().0, 1);
 }
 
+/// The operator's routes and the read-only routes in decision 0156 ruling 5.
+fn scope_required(op: Op) -> Scope {
+    match op {
+        Op::Log(LogOp::ImportRunStream)
+        | Op::Projection(ProjectionOp::RebuildFrom)
+        | Op::Entry(EntryOp::Enqueue | EntryOp::Repin) => Scope::Admin,
+        Op::Log(
+            LogOp::Head
+            | LogOp::ReadStream
+            | LogOp::ReadPendingCooldownStream
+            | LogOp::Manifest
+            | LogOp::RunMetadata
+            | LogOp::RunClaimLease
+            | LogOp::ListRunIds,
+        )
+        | Op::Projection(ProjectionOp::ListRuns)
+        | Op::Claim(ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands)
+        | Op::Entry(
+            EntryOp::ListQueue
+            | EntryOp::QueueEntry
+            | EntryOp::ClaimGeneration
+            | EntryOp::ClaimLease
+            | EntryOp::Spawned,
+        )
+        | Op::Cooldown(
+            CooldownOp::ActiveCooldowns
+            | CooldownOp::CooldownRounds
+            | CooldownOp::CooldownHeldRounds
+            | CooldownOp::PendingRuns,
+        )
+        | Op::Lift(LiftOp::EffectLifts | LiftOp::LiftHighWater | LiftOp::IsLiftHandled) => {
+            Scope::Read
+        }
+        Op::Log(
+            LogOp::CreateRun
+            | LogOp::CreateRunWithEvents
+            | LogOp::CreateRunWithEventsFenced
+            | LogOp::AppendEnvelopes,
+        )
+        | Op::Projection(ProjectionOp::ApplyEnvelopes)
+        | Op::Claim(
+            ClaimOp::ClaimCandidates
+            | ClaimOp::ClaimNext
+            | ClaimOp::DispatchHold
+            | ClaimOp::LinkPort
+            | ClaimOp::ReclaimPort
+            | ClaimOp::FailPort
+            | ClaimOp::ReconcileLink
+            | ClaimOp::ReconcileReclaim
+            | ClaimOp::AdoptPort
+            | ClaimOp::SpawnPort,
+        )
+        | Op::Entry(EntryOp::Latch)
+        | Op::Cooldown(
+            CooldownOp::ApplyCooldowns
+            | CooldownOp::ApplyCooldownsCounted
+            | CooldownOp::AppendRound
+            | CooldownOp::EndProbe
+            | CooldownOp::SettleProbeHolds
+            | CooldownOp::MarkPending
+            | CooldownOp::MarkPendingWriter
+            | CooldownOp::ClearPendingWriter
+            | CooldownOp::SyncPending
+            | CooldownOp::ClearPending,
+        )
+        | Op::Lift(LiftOp::GrantLifts | LiftOp::MarkLiftHandled)
+        | Op::Lock(_) => Scope::Worker,
+    }
+}
+
+#[test]
+fn every_route_enforces_its_scope_before_decoding() {
+    let served = Served::start();
+    for op in Op::all() {
+        let path = op.path();
+        for (scope, admitted) in [
+            (Scope::Read, scope_required(op) == Scope::Read),
+            (Scope::Worker, scope_required(op) != Scope::Admin),
+            (Scope::Admin, true),
+        ] {
+            let answer = served.raw(&post(&path, Some(&bearer(scope)), "!"));
+            assert_eq!(
+                status(&answer),
+                if admitted { "400" } else { "403" },
+                "{scope:?} {path}"
+            );
+        }
+    }
+    let rebuild = Op::Projection(ProjectionOp::RebuildFrom).path();
+    let answer = served.raw(&post(
+        &rebuild,
+        Some(&bearer(Scope::Admin)),
+        r#"{"runs":null}"#,
+    ));
+    assert_eq!(status(&answer), "400", "{answer}");
+}
+
 #[test]
 fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
     let served = Served::start();
@@ -88,7 +186,7 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
             "POST /v1/event-log/list-run-ids HTTP/1.1\r\nAuthorization: {admin}\r\n{extra}\r\n{body}"
         )
     };
-    let cases: [(String, &str); 10] = [
+    let cases: [(String, &str); 12] = [
         (
             "GET / HTTP/1.1\r\nContent-Length: 0\r\n\r\n".to_string(),
             "405",
@@ -110,6 +208,21 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
             ok("Transfer-Encoding: chunked\r\nContent-Length: 2\r\n", "{}"),
             "400",
         ),
+        (
+            ok("Content-Length: 2\r\nX-Brokkr-Lock: invalid\r\n", "{}"),
+            "400",
+        ),
+        (
+            ok(
+                concat!(
+                    "Content-Length: 2\r\n",
+                    "X-Brokkr-Lock: 00000000-0000-0000-0000-000000000000\r\n",
+                    "X-Brokkr-Lock: 00000000-0000-0000-0000-000000000000\r\n",
+                ),
+                "{}",
+            ),
+            "400",
+        ),
         (ok("Content-Length: 1\r\n", "{}"), "400"),
         (ok("Content-Length: 9\r\n", "{}"), "400"),
         ("NOT HTTP AT ALL\r\n\r\n".to_string(), "400"),
@@ -122,6 +235,10 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
         let answer = served.raw(request.as_bytes());
         assert_eq!(status(&answer), expected, "{request:?} -> {answer}");
     }
+    let mut invalid_proof = ok("X-Brokkr-Lock: ?\r\nContent-Length: 2\r\n", "{}").into_bytes();
+    let position = invalid_proof.iter().position(|byte| *byte == b'?').unwrap();
+    invalid_proof[position] = 0xff;
+    assert_eq!(status(&served.raw(&invalid_proof)), "400");
     let huge = format!("X-Pad: {}\r\nContent-Length: 2\r\n", "p".repeat(20 * 1024));
     assert_eq!(status(&served.raw(ok(&huge, "{}").as_bytes())), "431");
     let answer = served.raw(&post("/v1/event-log/head", Some(&admin), "{}"));
@@ -147,19 +264,21 @@ fn a_body_past_the_bound_is_refused_too_large() {
 
 #[test]
 fn a_request_that_never_arrives_is_dropped_after_the_read_wait() {
-    let mut bounded = config();
-    bounded.read_wait = Duration::from_millis(50);
-    let served = Served::with(bounded);
-    let started = std::time::Instant::now();
-    let mut stream = TcpStream::connect(served.addr).unwrap();
-    stream
-        .write_all(b"POST /v1/event-log/head HTTP/1.1\r\n")
-        .unwrap();
-    let mut answer = String::new();
-    std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
-    assert_eq!(status(&answer), "400");
-    let waited = started.elapsed();
-    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    for wait in [Duration::ZERO, Duration::from_millis(50)] {
+        let mut bounded = config();
+        bounded.read_wait = wait;
+        let served = Served::with(bounded);
+        let started = std::time::Instant::now();
+        let mut stream = TcpStream::connect(served.addr).unwrap();
+        stream
+            .write_all(b"POST /v1/event-log/head HTTP/1.1\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
+        assert_eq!(status(&answer), "400");
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
 }
 
 /// A one-connection server that reads one request and writes `answer`.
@@ -196,7 +315,7 @@ type Expected = fn(&HttpStoreError) -> bool;
 
 #[test]
 fn an_answer_the_contract_does_not_promise_is_refused_by_what_it_is() {
-    let cases: [(&str, Expected); 4] = [
+    let cases: [(&str, Expected); 5] = [
         (leak(answered(200, "not json")), |e| {
             matches!(
                 e,
@@ -206,6 +325,21 @@ fn an_answer_the_contract_does_not_promise_is_refused_by_what_it_is() {
                 }
             )
         }),
+        (
+            leak(answered(
+                409,
+                r#"{"log":{"seat_record":{"seq":1,"path":"/","contract":"unknown"}}}"#,
+            )),
+            |e| {
+                matches!(
+                    e,
+                    HttpStoreError::Decode {
+                        op: "list-run-ids",
+                        ..
+                    }
+                )
+            },
+        ),
         (leak(answered(409, "not json")), |e| {
             matches!(e, HttpStoreError::Decode { .. })
         }),
@@ -258,5 +392,95 @@ fn a_lock_answer_is_read_for_what_each_lock_can_mean() {
         http_refusal(&err),
         Some(HttpStoreError::Decode { op: "dispatch", .. })
     ));
+    serving.join().unwrap();
+    let (client, serving) = fake(leak(answered(200, "\"acquired\"\n")));
+    let err = client.try_lock_dispatch().unwrap_err();
+    assert!(matches!(
+        http_refusal(&err),
+        Some(HttpStoreError::LockProof)
+    ));
+    serving.join().unwrap();
+}
+
+#[test]
+fn a_parsed_requests_debug_redacts_its_bearer() {
+    let path = "/v1/event-log/list-run-ids";
+    let auth = bearer(Scope::Admin);
+    for (auth, token) in [(Some(auth.as_str()), "Some(<redacted>)"), (None, "None")] {
+        let bytes = post(path, auth, "{}");
+        let request = read_request(&mut bytes.as_slice(), 1024).unwrap();
+        assert_eq!(
+            format!("{request:?}"),
+            format!("Request {{ path: {path:?}, token: {token}, body_len: 2 }}")
+        );
+    }
+}
+
+#[test]
+fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
+    let limit = 16 * 1024;
+    let prefix = "POST / HTTP/1.1\r\nContent-Length: 2\r\nX-Pad: ";
+    let tail = "\r\n\r\n";
+    let request = |size| {
+        let padding = "p".repeat(size - prefix.len() - tail.len());
+        format!("{prefix}{padding}{tail}{{}}")
+    };
+    let allowed = request(limit);
+    assert_eq!(
+        read_request(&mut allowed.as_bytes(), 2).unwrap().body,
+        b"{}"
+    );
+    let served = Served::start();
+    for size in [limit + 1, 17 * 1024] {
+        let oversized = request(size);
+        assert_eq!(status(&served.raw(oversized.as_bytes())), "431");
+        assert!(
+            matches!(
+                read_request(&mut oversized.as_bytes(), 2),
+                Err(crate::server::http::Unread::HeadTooLarge)
+            ),
+            "accepted a {size}-byte head"
+        );
+    }
+}
+
+#[test]
+fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
+    let mut bounded = config();
+    assert_eq!(bounded.read_wait, Duration::from_secs(30));
+    bounded.read_wait = Duration::from_millis(300);
+    let served = Served::with(bounded);
+    let request = post(
+        "/v1/event-log/list-run-ids",
+        Some(&bearer(Scope::Read)),
+        "{}",
+    );
+    let mut stream = TcpStream::connect(served.addr).unwrap();
+    stream.write_all(&request[..16]).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    stream.write_all(&request[16..request.len() - 1]).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let _ = stream.write_all(b"}");
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
+    assert_eq!(status(&answer), "400", "{answer}");
+}
+
+#[test]
+fn a_lock_line_cut_before_its_terminator_is_refused() {
+    let (client, serving) = fake(concat!(
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n",
+        "X-Brokkr-Lock: 00000000-0000-0000-0000-000000000001\r\n",
+        "Connection: close\r\n\r\n\"acquired\""
+    ));
+    let err = client.try_lock_run("r").unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            StoreError::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof
+        ),
+        "{err:?}"
+    );
     serving.join().unwrap();
 }

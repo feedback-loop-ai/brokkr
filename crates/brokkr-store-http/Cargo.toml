@@ -28,6 +28,7 @@ thiserror = { workspace = true }
 time = { workspace = true }
 ureq = { workspace = true }
 url = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

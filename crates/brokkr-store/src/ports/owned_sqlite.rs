@@ -16,8 +16,7 @@ use super::sqlite_coord_ops::{
 };
 use super::sqlite_probes::CarriedCache;
 use super::{
-    ClaimLease, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judge,
-    ProjectionStore, RunMetadata, SqlitePorts,
+    ClaimLease, CoordinationStore, EventLog, Journal, ProjectionStore, RunMetadata, SqlitePorts,
 };
 
 /// Owned SQLite port adapter implementing [`EventLog`], [`ProjectionStore`],
@@ -145,14 +144,6 @@ impl CoordinationStore for OwnedSqlitePorts {
 
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         SqlitePorts::new(&self.store).active_cooldowns(now)
-    }
-
-    fn claim_next(
-        &self,
-        ask: &ClaimRequest<'_>,
-        judge: Judge<'_>,
-    ) -> Result<ClaimOutcome, StoreError> {
-        SqlitePorts::new(&self.store).claim_next(ask, judge)
     }
 
     delegate_sqlite_coordination_common!(coord_ops);

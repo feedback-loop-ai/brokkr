@@ -1,7 +1,7 @@
 //! Forwarding impls of the three storage ports for `&T` and `Box<T>`, so
 //! borrowed and boxed backends are themselves ports (decision 0128 ruling 1).
 
-use super::{ClearAppend, PendingEvents};
+use super::{ClaimCheck, ClearAppend, PendingEvents};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -30,6 +30,10 @@ fn deref_port<T: ?Sized>(inner: &T) -> &T {
 macro_rules! forward_event_log {
     ($($wrapper:tt)+) => {
         impl<T: EventLog + ?Sized> EventLog for $($wrapper)+ {
+            fn remote_address(&self) -> Option<&str> {
+                (**self).remote_address()
+            }
+
             fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
                 (**self).create_run(run_id, manifest)
             }
@@ -154,6 +158,15 @@ macro_rules! forward_coordination_store {
                 judge: Judge<'_>,
             ) -> Result<ClaimOutcome, StoreError> {
                 (**self).claim_next(ask, judge)
+            }
+
+            fn claim_next_checked(
+                &self,
+                ask: &ClaimRequest<'_>,
+                judge: Judge<'_>,
+                check: ClaimCheck<'_>,
+            ) -> Result<ClaimOutcome, StoreError> {
+                (**self).claim_next_checked(ask, judge, check)
             }
 
             fn apply_cooldowns(
@@ -301,6 +314,10 @@ macro_rules! forward_coordination_store {
                 now: OffsetDateTime,
             ) -> Result<(), StoreError> {
                 (**self).end_probe(held, answered, now)
+            }
+
+            fn check_probe_holds(&self, run_id: &str, settled: &[String]) -> Result<(), StoreError> {
+                (**self).check_probe_holds(run_id, settled)
             }
 
             fn settle_probe_holds(

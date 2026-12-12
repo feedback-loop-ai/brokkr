@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use brokkr_store::ports::{
-    lease_text, screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge,
-    Pending,
+    lease_text, screen, validate_claim_request, After, Awaited, ClaimCheck, ClaimOutcome,
+    ClaimRequest, Judge, Pending,
 };
 use brokkr_store::{Attribution, EntryId, QueueRefusal, Seen, StoreError, Wait};
 
@@ -77,11 +77,12 @@ impl CoordinationClient {
         &self,
         ask: &ClaimRequest<'_>,
         judge: Judge<'_>,
+        check: ClaimCheck<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let mut client = self.lock()?;
         *claimant(&self.claimant) = Some(thread::current().id());
         let _claiming = Claiming(&self.claimant);
-        claim_next(&mut client, ask, judge)
+        claim_next(&mut client, ask, judge, check)
     }
 }
 
@@ -115,11 +116,12 @@ fn claim_next(
     client: &mut PgClient,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?.unix_timestamp();
     let lease = encode_pg_text(&lease_text(ask.worker, ask.generation)).into_owned();
     client.in_transaction(
-        |tx| claim_in(tx, (ask, &lease, at), judge),
+        |tx| claim_in(tx, (ask, &lease, at), judge, check),
         PgError::into_store_error,
     )
 }
@@ -128,10 +130,12 @@ fn claim_in(
     tx: &mut PgClient,
     (ask, lease, at): (&ClaimRequest<'_>, &str, i64),
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
     let screened = screen(|after| next_pending(tx, after), &cooling, judge)?;
+    check(screened.judged)?;
     let by = Attribution {
         operator: ask.worker,
         reason: "realm drift latched during port admission",

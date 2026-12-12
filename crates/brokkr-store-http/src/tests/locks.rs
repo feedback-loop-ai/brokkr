@@ -144,3 +144,29 @@ fn a_store_unreachable_for_a_lock_is_a_transport_refusal() {
         Some(HttpStoreError::Transport { op: "dispatch", .. })
     ));
 }
+
+#[test]
+fn a_disconnected_holder_is_fenced_out_after_a_peer_takes_the_lock() {
+    let (control, connected) = std::sync::mpsc::channel();
+    let served = Served::split_first(Some(Box::new(move |server, stream| {
+        control.send(stream.try_clone().unwrap()).unwrap();
+        server.connection(stream);
+    })));
+    let one = served.client(Scope::Worker);
+    let held = acquired(|| one.try_lock_run("run-l").unwrap());
+    let control = connected.recv().unwrap();
+    control.shutdown(std::net::Shutdown::Both).unwrap();
+    let two = served.client(Scope::Worker);
+    let peer = acquired(|| two.try_lock_run("run-l").unwrap());
+    let err = one
+        .clone()
+        .create_run("run-l", &super::manifest("f"))
+        .unwrap_err();
+    assert!(matches!(
+        http_refusal(&err),
+        Some(HttpStoreError::LockLost("create-run"))
+    ));
+    drop(held);
+    assert_eq!(one.list_run_ids().unwrap(), Vec::<String>::new());
+    drop(peer);
+}

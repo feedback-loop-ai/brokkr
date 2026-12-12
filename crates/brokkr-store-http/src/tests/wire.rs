@@ -9,7 +9,7 @@ use brokkr_store::{
     StoreError, UnwrittenHold, Wait,
 };
 
-use super::{http_refusal, shown};
+use super::http_refusal;
 use crate::wire::{
     Text, WireEntryState, WireError, WireJudgement, WireRoundAppend, WireStartRefusal,
 };
@@ -142,8 +142,18 @@ fn queue_refusals() -> Vec<QueueRefusal> {
 #[test]
 fn every_typed_refusal_is_read_back_as_itself() {
     for err in typed_refusals() {
-        let expected = shown(&err);
-        assert_eq!(shown(&round_trip(err)), expected);
+        let expected_variant = std::mem::discriminant(&err);
+        let expected_queue = match &err {
+            StoreError::Queue(queue) => Some(queue.clone()),
+            _ => None,
+        };
+        let text = err.to_string();
+        let returned = round_trip(err);
+        assert_eq!(std::mem::discriminant(&returned), expected_variant);
+        assert_eq!(returned.to_string(), text);
+        if let StoreError::Queue(queue) = returned {
+            assert_eq!(Some(queue), expected_queue);
+        }
     }
 }
 
@@ -159,7 +169,7 @@ fn contention_is_read_back_as_contention_on_the_clients_operation() {
         StoreError::Contended {
             operation: "op",
             waited_ms
-        } if waited_ms == u128::from(u64::MAX)
+        } if waited_ms == u128::MAX
     ));
 }
 

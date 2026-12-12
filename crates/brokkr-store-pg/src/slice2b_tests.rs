@@ -654,6 +654,9 @@ fn pg_coordination_fail_closed_probes_rounds_and_coord_locks() {
     coord.end_probe(None, false, now).unwrap();
     store.settle_probe_holds("run-cd", &[], now).unwrap();
     coord.settle_probe_holds("run-cd", &[], now).unwrap();
+    let settled = ["att-elsewhere".to_owned()];
+    store.check_probe_holds("run-cd", &settled).unwrap();
+    coord.check_probe_holds("run-cd", &settled).unwrap();
 
     let hold = ProbeHold {
         run_id: "run-cd",

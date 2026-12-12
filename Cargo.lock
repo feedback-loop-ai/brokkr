@@ -538,6 +538,7 @@ dependencies = [
  "time",
  "ureq",
  "url",
+ "uuid",
 ]
 
 [[package]]

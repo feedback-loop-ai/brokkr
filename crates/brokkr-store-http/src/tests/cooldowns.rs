@@ -9,10 +9,8 @@ use brokkr_store::ports::{CooldownApply, CoordinationStore, EventLog, NewEvent, 
 use brokkr_store::{CooldownRound, NewLiftGrant, ProbeHold, QueueRefusal, RoundAppend, StoreError};
 use serde_json::json;
 
-use super::{
-    http_refusal, journal, next, outcome, over_http, parity, split_parity, start, Dyn, Served,
-};
-use crate::{HttpStoreError, Scope};
+use super::{http_refusal, journal, next, over_http, parity, split_parity, start, Dyn, Served};
+use crate::{HttpStore, HttpStoreError, Scope};
 
 fn at(seconds: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(seconds).unwrap()
@@ -86,6 +84,19 @@ fn grant(probe: &str) -> NewLiftGrant<'_> {
         until_at: at(1_850_000_000),
         operator: "op",
         reason: "quota restored",
+    }
+}
+
+fn probe_hold(rounds: u64) -> ProbeHold<'static> {
+    ProbeHold {
+        run_id: "run-cd",
+        effect_id: "fx-1",
+        attempt_id: "att-p1",
+        site: "",
+        rounds,
+        provider: "openai",
+        route: "responses",
+        deadline: at(1_850_000_060),
     }
 }
 
@@ -177,16 +188,7 @@ fn an_answered_lift_reads_over_http_as_it_was_answered() {
     let beside = served.beside();
     let grant = beside.effect_lifts("run-cd", "fx-1").unwrap().unconsumed;
     assert_eq!(grant[0].id, granted[0]);
-    let hold = ProbeHold {
-        run_id: "run-cd",
-        effect_id: "fx-1",
-        attempt_id: "att-p1",
-        site: "",
-        rounds: 1,
-        provider: "openai",
-        route: "responses",
-        deadline: at(1_850_000_060),
-    };
+    let hold = probe_hold(1);
     let held = beside.hold_probe(&hold, Some(&grant[0]), now()).unwrap();
     beside.end_probe(Some(held), true, now()).unwrap();
     let lifts = http.effect_lifts("run-cd", "fx-1").unwrap();
@@ -199,16 +201,7 @@ fn probe_holds_are_refused_over_http() {
     let served = Served::start();
     let http = served.client(Scope::Worker);
     waiting(&journal(&http), "run-cd");
-    let hold = ProbeHold {
-        run_id: "run-cd",
-        effect_id: "fx-1",
-        attempt_id: "att-p1",
-        site: "",
-        rounds: 2,
-        provider: "openai",
-        route: "responses",
-        deadline: at(1_850_000_060),
-    };
+    let hold = probe_hold(2);
     let refused = http.hold_probe(&hold, None, now()).unwrap_err();
     assert!(matches!(
         refused,
@@ -234,7 +227,7 @@ fn probe_holds_are_refused_over_http() {
 }
 
 /// Append one phase event to `run_id` inside the route fence at `now`.
-fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<String, String> {
+fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<u64, StoreError> {
     let head = j.event_log().head(run_id).unwrap();
     let appended = j.append_clear_fenced(run_id, &[("openai", "responses")], now(), &mut || {
         let event = NewEvent {
@@ -249,7 +242,7 @@ fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<String, String> {
             .append_envelopes(run_id, (head.0, &head.1), std::slice::from_ref(&event))
             .map(|()| event)
     });
-    outcome(appended.map(|event| event.seq))
+    appended.map(|event| event.seq)
 }
 
 #[test]
@@ -261,14 +254,25 @@ fn a_fenced_append_is_written_when_its_routes_are_clear_and_held_when_not() {
         j.coordination()
             .apply_cooldowns("run-cd", std::slice::from_ref(&wait))
             .unwrap();
-        let held = fenced_append(j, "run-cd");
-        (clear, held, j.event_log().head("run-cd").unwrap().0)
+        let err = fenced_append(j, "run-cd").unwrap_err();
+        let StoreError::Queue(held) = err else {
+            panic!("expected a route fence refusal, got {err:?}");
+        };
+        assert_eq!(
+            held,
+            QueueRefusal::StartHeld(Box::new(brokkr_store::UnwrittenHold {
+                run_id: "run-cd".into(),
+                provider: "openai".into(),
+                route: "responses".into(),
+            }))
+        );
+        (
+            clear.unwrap(),
+            held,
+            j.event_log().head("run-cd").unwrap().0,
+        )
     });
-    assert_eq!(read.0, Ok("2".to_string()));
-    assert!(
-        read.1.clone().unwrap_err().starts_with("Queue: "),
-        "{read:?}"
-    );
+    assert_eq!(read.0, 2);
     assert_eq!(read.2, 2);
 }
 
@@ -323,14 +327,20 @@ fn a_fenced_append_that_bypasses_the_store_is_refused() {
     });
 }
 
-#[test]
-fn a_fence_stands_only_for_the_thread_that_stood_it() {
+fn cooling_split() -> (Served, HttpStore, EventEnvelope) {
     let served = Served::split();
     let http = served.client(Scope::Worker);
     let j = journal(&http);
     let wait = waiting(&j, "run-cd");
     http.apply_cooldowns("run-cd", std::slice::from_ref(&wait))
         .unwrap();
+    (served, http, wait)
+}
+
+#[test]
+fn a_fence_stands_only_for_the_thread_that_stood_it() {
+    let (_served, http, _) = cooling_split();
+    let j = journal(&http);
     let first = start(&j, "run-t");
     let (entered, fence_stands) = mpsc::channel();
     let (go, appended) = mpsc::channel::<()>();
@@ -361,4 +371,51 @@ fn a_fence_stands_only_for_the_thread_that_stood_it() {
         ));
     });
     assert_eq!(http.head("run-t").unwrap().0, 2);
+}
+
+#[test]
+fn settling_a_probe_over_http_leaves_the_local_hold_standing() {
+    let served = Served::start();
+    let http = served.client(Scope::Worker);
+    waiting(&journal(&http), "run-cd");
+    let beside = served.beside();
+    let hold = probe_hold(2);
+    let held = beside.hold_probe(&hold, None, now()).unwrap();
+    let settled = ["att-p1".to_owned()];
+    let err = http
+        .settle_probe_holds("run-cd", &settled, now())
+        .unwrap_err();
+    assert!(
+        matches!(http_refusal(&err), Some(HttpStoreError::ProbeHoldUnserved)),
+        "{err:?}"
+    );
+    let cooling = beside.active_cooldowns("2026-12-10T00:00:00Z").unwrap();
+    assert_eq!(cooling.iter().filter(|row| row.probe).count(), 1);
+    beside.end_probe(Some(held), false, now()).unwrap();
+    http.settle_probe_holds("run-cd", &settled, now()).unwrap();
+    http.check_probe_holds("run-cd", &settled).unwrap();
+}
+
+#[test]
+fn unwinding_a_fenced_append_leaves_the_next_append_unfenced() {
+    let (_served, http, wait) = cooling_split();
+    let j = journal(&http);
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        j.append_clear_fenced("run-cd", &[("openai", "responses")], now(), &mut || {
+            panic!("test unwind")
+        })
+    }));
+    assert!(matches!(unwind, Err(panic) if panic.downcast_ref::<&str>() == Some(&"test unwind")));
+    let next = next(&wait, EventType::PhaseEntered, json!({"phase": "ordinary"}));
+    j.event_log()
+        .append_envelopes(
+            "run-cd",
+            (wait.seq, &wait.event_hash),
+            std::slice::from_ref(&next),
+        )
+        .unwrap();
+    assert_eq!(
+        j.event_log().head("run-cd").unwrap(),
+        (next.seq, next.event_hash)
+    );
 }

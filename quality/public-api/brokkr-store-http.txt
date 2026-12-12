@@ -8,6 +8,8 @@ pub brokkr_store_http::HttpStoreError::Decode::source: serde_json::error::Error
 pub brokkr_store_http::HttpStoreError::EmptyFence
 pub brokkr_store_http::HttpStoreError::FenceUnused(alloc::string::String)
 pub brokkr_store_http::HttpStoreError::Forbidden(&'static str)
+pub brokkr_store_http::HttpStoreError::LockLost(&'static str)
+pub brokkr_store_http::HttpStoreError::LockProof
 pub brokkr_store_http::HttpStoreError::NoTokens
 pub brokkr_store_http::HttpStoreError::NotAUrl
 pub brokkr_store_http::HttpStoreError::ProbeHoldUnserved
@@ -41,6 +43,7 @@ pub fn brokkr_store_http::HttpStore::append_clear_fenced(&self, &str, &[(&str, &
 pub fn brokkr_store_http::HttpStore::append_round(&self, brokkr_store::queue::cooldown::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::queue::cooldown::RoundAppend, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::check_probe_holds(&self, &str, &[alloc::string::String]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::claim_lease_stands(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation) -> core::result::Result<bool, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::claim_next(&self, &brokkr_store::ports::claim_next::ClaimRequest<'_>, brokkr_store::ports::claim_next::Judge<'_>) -> core::result::Result<brokkr_store::ports::claim_next::ClaimOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::clear_cooldown_pending(&self, &str, u64) -> core::result::Result<(), brokkr_store::error::StoreError>
@@ -90,6 +93,7 @@ pub fn brokkr_store_http::HttpStore::list_run_ids(&self) -> core::result::Result
 pub fn brokkr_store_http::HttpStore::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::remote_address(&self) -> core::option::Option<&str>
 pub fn brokkr_store_http::HttpStore::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::error::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store_http::HttpStore

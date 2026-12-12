@@ -147,6 +147,21 @@ pub(crate) struct WireLatch {
     finding: String,
 }
 
+impl From<&Latch> for WireLatch {
+    fn from(latch: &Latch) -> Self {
+        Self {
+            seq: latch.seq(),
+            finding: latch.finding.clone(),
+        }
+    }
+}
+
+impl From<WireLatch> for Latch {
+    fn from(latch: WireLatch) -> Self {
+        Latch::new(latch.seq, latch.finding)
+    }
+}
+
 /// [`QueueEntry`] on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,14 +189,7 @@ impl From<&QueueEntry> for WireQueueEntry {
             payload: entry.payload.clone(),
             pin: seen.pin(),
             added_at: entry.added_at.clone(),
-            latch: entry
-                .latch
-                .as_ref()
-                .zip(seen.latch())
-                .map(|(latch, seq)| WireLatch {
-                    seq,
-                    finding: latch.finding.clone(),
-                }),
+            latch: entry.latch.as_ref().map(WireLatch::from),
         }
     }
 }
@@ -198,7 +206,7 @@ impl From<WireQueueEntry> for QueueEntry {
             wire.added_at,
         );
         entry.set_pin(wire.pin);
-        entry.latch = wire.latch.map(|latch| Latch::new(latch.seq, latch.finding));
+        entry.latch = wire.latch.map(Into::into);
         entry
     }
 }

@@ -3,11 +3,12 @@
 //! decoded or answered 400, and its result answered 200 or, as a typed
 //! store refusal, 409.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_store::ports::{
-    verify_chain_checked, ClaimLease, CoordinationStore, Journal, Judgement,
+    verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, Journal, Judgement,
 };
 use brokkr_store::{Attribution, CooldownRound, EntryId, NewEntry, NewLiftGrant, StoreError};
 use serde::de::DeserializeOwned;
@@ -25,8 +26,8 @@ use crate::body::{
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
 use crate::wire::{
-    cooldowns_of, waits_from, WireCandidate, WireClaimOutcome, WireCooldownApply, WireDisposal,
-    WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
+    cooldowns_of, waits_from, WireCandidate, WireCooldownApply, WireDisposal, WireEffectLifts,
+    WireError, WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
 
@@ -173,8 +174,9 @@ fn projection(ports: Ports<'_>, op: ProjectionOp, body: &[u8]) -> Reply {
             projection.apply_envelopes(&r.run_id, r.manifest.as_ref(), &r.envelopes)
         }),
         ProjectionOp::ListRuns => answer(body, |_: Empty| projection.list_runs()),
-        ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| {
-            projection.rebuild_from(&ShippedLog::new(r.runs))
+        ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| match r.runs {
+            Some(runs) => projection.rebuild_from(&ShippedLog::new(runs)),
+            None => projection.rebuild_from(ports.event_log),
         }),
     }
 }
@@ -193,33 +195,58 @@ fn candidates(
     Ok(offered)
 }
 
-/// The judged claim: each candidate the claim offers inside its own
-/// transaction takes the client's judgement only while it is, whole, the
-/// one the client judged at its place; from the first that is not, every
-/// candidate is deferred and the claim is answered unsettled.
+/// A changed offer aborts the transaction before it writes a claim or latch.
+#[derive(Debug, thiserror::Error)]
+#[error("the queue changed since it was offered")]
+struct OfferMoved;
+
 fn claim_judged(
     coordination: &dyn CoordinationStore,
     req: ClaimReq,
 ) -> Result<ClaimReply, StoreError> {
     let judged_count = req.judged.len();
     let mut judged = req.judged.into_iter();
-    let mut offered = 0usize;
-    let mut settled = true;
-    let outcome = coordination.claim_next(&req.ask.ask(), &mut |candidate| {
-        offered += 1;
+    let matched = Cell::new(true);
+    let mut judge = |candidate: &brokkr_store::ports::ClaimCandidate<'_>| {
         let snapshot = WireCandidate::from(candidate);
         match judged.next() {
-            Some((seen, judgement)) if settled && seen == snapshot => judgement.into(),
+            Some((seen, judgement)) if matched.get() && seen == snapshot => judgement.into(),
             _ => {
-                settled = false;
+                matched.set(false);
                 Judgement::Defer
             }
         }
-    })?;
-    Ok(ClaimReply {
-        outcome: WireClaimOutcome::from(outcome),
-        settled: settled && offered == judged_count,
-    })
+    };
+    let mut check = |offered| {
+        if matched.get() && offered as usize == judged_count {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(OfferMoved).into())
+        }
+    };
+    claim_reply(coordination.claim_next_checked(&req.ask.ask(), &mut judge, &mut check))
+}
+
+pub(crate) fn claim_reply(
+    result: Result<ClaimOutcome, StoreError>,
+) -> Result<ClaimReply, StoreError> {
+    match result {
+        Ok(outcome) => Ok(ClaimReply {
+            outcome: outcome.into(),
+            settled: true,
+        }),
+        Err(StoreError::Io(err))
+            if err
+                .get_ref()
+                .is_some_and(|source| source.is::<OfferMoved>()) =>
+        {
+            Ok(ClaimReply {
+                outcome: ClaimOutcome::Empty.into(),
+                settled: false,
+            })
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> Reply {
@@ -399,7 +426,7 @@ fn cooldown(ports: Ports<'_>, op: CooldownOp, body: &[u8]) -> Reply {
         }),
         CooldownOp::EndProbe => answer(body, |r: EndProbeReq| c.end_probe(None, r.answered, r.now)),
         CooldownOp::SettleProbeHolds => answer(body, |r: SettleReq| {
-            c.settle_probe_holds(&r.run_id, &r.settled, r.now)
+            c.check_probe_holds(&r.run_id, &r.settled)
         }),
         CooldownOp::MarkPending => {
             answer(body, |r: MarkReq| c.mark_cooldown_pending(&r.run_id, r.seq))
