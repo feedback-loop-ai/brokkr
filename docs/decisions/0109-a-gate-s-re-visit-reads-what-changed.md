@@ -5,6 +5,7 @@ Date: 2026-11-15
 
 Built: partial (#1088) — slice 0109a built the finding key, the covered head, seat-record v7 and the word's binding to its findings (0109a1 #1216, 0109a2 #1222); 0109b to 0109e, the shadow delta, the read policy and its triggers, panels and follow-ups, and the readouts, are unbuilt
 Amends: 0034
+Amended by: 0154
 
 This decision is a document only. It sets the shapes and rules a later build
 will enforce; it mints no contract version and adds no code, test, guide or

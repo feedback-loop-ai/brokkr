@@ -1,10 +1,12 @@
 //! Harness version token reading and semantic major-version comparison
 //! (#1240; decision 0071 ruling 5).
 //!
-//! One token reader and one comparison rule live here in pure adapter data so
-//! `brokkr-drivers` and `brokkr-cli`'s `brokkr doctor` read the same version
-//! token and reach the same verdict today without a second copy, and the
-//! launch path can reuse the same rule later.
+//! One token reader, one pairwise comparator and one set-aggregation rule live
+//! here in pure adapter data so `brokkr-drivers` and `brokkr-cli`'s `brokkr
+//! doctor` read the same version token and reach the same verdict without a
+//! second copy.
+
+use std::collections::BTreeSet;
 
 /// Whether `byte` is allowed in a version token: ASCII alphanumeric, `.`, `_`,
 /// `+`, or `-`.
@@ -263,6 +265,50 @@ fn comparable_suffix(suffix: &str) -> bool {
 
 fn ascii_digits(part: &str) -> bool {
     !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Classify `observed` against every distinct `measured_on.version` in
+/// `measured`, taking the worst [`VersionCompatibility`] (#1240; decision 0071
+/// ruling 5).
+///
+/// Returns the aggregated verdict and the distinct measured versions (in sorted
+/// `BTreeSet` order) that produced it. When the worst comparison is
+/// [`VersionCompatibility::Compatible`] (same semantic major) and `observed`
+/// equals at least one measured version, the verdict lowers to
+/// [`VersionCompatibility::Same`] with an empty entry list. A different major
+/// ([`VersionCompatibility::Incompatible`]) or an incomparable entry
+/// ([`VersionCompatibility::CannotCompare`]) anywhere in `measured` is never
+/// lowered. An empty `measured` set answers `(VersionCompatibility::Same,
+/// Vec::new())`.
+pub fn assess_harness_versions<'a>(
+    observed: &str,
+    measured: impl IntoIterator<Item = &'a str>,
+) -> (VersionCompatibility, Vec<&'a str>) {
+    let distinct: BTreeSet<&'a str> = measured.into_iter().collect();
+    let mut worst = VersionCompatibility::Same;
+    let mut any_same = false;
+    let mut compared = Vec::with_capacity(distinct.len());
+    for version in distinct {
+        let outcome = compare_harness_version(observed, version);
+        if outcome == VersionCompatibility::Same {
+            any_same = true;
+        }
+        if outcome > worst {
+            worst = outcome;
+        }
+        compared.push((version, outcome));
+    }
+    if worst == VersionCompatibility::Same
+        || (worst == VersionCompatibility::Compatible && any_same)
+    {
+        return (VersionCompatibility::Same, Vec::new());
+    }
+    let worst_entries = compared
+        .into_iter()
+        .filter(|&(_, outcome)| outcome == worst)
+        .map(|(version, _)| version)
+        .collect();
+    (worst, worst_entries)
 }
 
 #[cfg(test)]

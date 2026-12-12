@@ -318,7 +318,7 @@ fn an_offer_on_an_engine_only_home_is_its_cold_replacement() {
             (
                 launch.rejoining,
                 launch.refusal,
-                launch.stream_json,
+                launch.stream_mode.is_some(),
                 launch.command.len()
             ),
             (None, Some("unsupported-resume"), false, 5),
@@ -344,7 +344,7 @@ fn an_offer_on_an_engine_only_home_is_its_cold_replacement() {
         (
             declined.rejoining,
             declined.refusal,
-            declined.stream_json,
+            declined.stream_mode.is_some(),
             declined.observed
         ),
         (None, Some("restrictions-unavailable"), false, None)
@@ -414,7 +414,7 @@ fn the_composite_and_the_persistence_check_read_the_served_home() {
         (
             warm.rejoining.as_deref(),
             warm.refusal,
-            warm.stream_json,
+            warm.stream_mode.is_some(),
             &warm.home
         ),
         (
@@ -428,7 +428,11 @@ fn the_composite_and_the_persistence_check_read_the_served_home() {
     let home = homes.engine_home(&isolated);
     assert_eq!(*asked.borrow(), [homes.operator.clone(), home]);
     assert_eq!(
-        (isolated.rejoining, isolated.refusal, isolated.stream_json),
+        (
+            isolated.rejoining,
+            isolated.refusal,
+            isolated.stream_mode.is_some()
+        ),
         (None, Some("instance-changed"), false)
     );
 }
@@ -586,7 +590,10 @@ fn dsh_is_admitted_only_on_a_route_u0_or_u0c_measured() {
         };
         assert_eq!(
             served(with, &intent),
-            Ok(DshIsolation::Engine { rejoins: false }),
+            Ok(DshIsolation::Engine {
+                rejoins_boxed: false,
+                rejoins_work: false
+            }),
             "{route}"
         );
         let row = match routed {
@@ -607,7 +614,10 @@ fn dsh_is_admitted_only_on_a_route_u0_or_u0c_measured() {
     let resumable = empty_set(json!({"workdir": "/w"}), "measured");
     assert_eq!(
         served(&["--model", "deepseek-flash"], &resumable),
-        Ok(DshIsolation::Engine { rejoins: true })
+        Ok(DshIsolation::Engine {
+            rejoins_boxed: false,
+            rejoins_work: true
+        })
     );
     // U0c's `spark` cells observed no tool call, so `spark` is unmeasured
     // even with its overlay (operator ruling 2026-10-07).
@@ -695,7 +705,10 @@ fn the_public_served_home_decision_is_the_one_a_launch_is_served_by() {
                 let route = pinned.and_then(|pinned| AdapterKind::Dsh.served_route(pinned));
                 let decided = match dsh_served(isolation.as_ref(), offered, route, routed) {
                     Ok(DshServed::Operator) => Ok(DshIsolation::Operator),
-                    Ok(DshServed::Engine) => Ok(DshIsolation::Engine { rejoins: false }),
+                    Ok(DshServed::Engine) => Ok(DshIsolation::Engine {
+                        rejoins_boxed: false,
+                        rejoins_work: false,
+                    }),
                     Err(refusal) => Err(McpRefusal::from(refusal).at_launch()),
                 };
                 if launch != decided {
@@ -714,7 +727,10 @@ fn the_public_served_home_decision_is_the_one_a_launch_is_served_by() {
     let count = |answer| answers.iter().filter(|each| **each == answer).count();
     let (operator, engine) = (
         Ok(DshIsolation::Operator),
-        Ok(DshIsolation::Engine { rejoins: false }),
+        Ok(DshIsolation::Engine {
+            rejoins_boxed: false,
+            rejoins_work: false,
+        }),
     );
     assert_eq!(
         (count(operator), count(engine), count(Err(()))),
@@ -739,19 +755,36 @@ fn an_engine_home_closes_only_a_gate_its_rejoin_is_not_admitted_through() {
     };
     for (isolation, gate, expected) in [
         (
-            DshIsolation::Engine { rejoins: false },
+            DshIsolation::Engine {
+                rejoins_boxed: false,
+                rejoins_work: false,
+            },
             open(),
             Some("restrictions-unavailable"),
         ),
-        (DshIsolation::Engine { rejoins: true }, open(), None),
+        (
+            DshIsolation::Engine {
+                rejoins_boxed: false,
+                rejoins_work: true,
+            },
+            open(),
+            None,
+        ),
         (DshIsolation::Operator, open(), None),
         (
-            DshIsolation::Engine { rejoins: false },
+            DshIsolation::Engine {
+                rejoins_boxed: false,
+                rejoins_work: false,
+            },
             ResumeGate::Disabled("unsupported-resume"),
             Some("unsupported-resume"),
         ),
     ] {
-        assert_eq!(reason(isolation.gate(gate)), expected, "{isolation:?}");
+        assert_eq!(
+            reason(isolation.gate(crate::adapter_data::DshRejoinStanding::HeadlessWork, gate)),
+            expected,
+            "{isolation:?}"
+        );
     }
 }
 

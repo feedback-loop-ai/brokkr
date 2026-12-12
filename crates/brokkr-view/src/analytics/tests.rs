@@ -1989,3 +1989,49 @@ fn medians_equal_middle_in_at_most_twelve_passes() {
         }
     }
 }
+
+#[test]
+fn gate_read_analytics_only_counts_requests_in_the_whole_read_window() {
+    let mut journal = Journal::started(Some("alpha"), "2026-09-30T00:00:00Z");
+    for (id, trigger, at) in [
+        ("earlier", "first_visit", "2026-10-01T00:00:00Z"),
+        ("in-window", "worktree_dirty", "2026-10-12T00:00:00Z"),
+    ] {
+        journal = journal.then(
+            EventType::EffectRequested,
+            json!({"effect_id": id, "phase": "verify", "seat": "verify",
+                   "gate_read": {"mode": "full", "trigger": trigger}}),
+            at,
+        );
+    }
+    let fleet = Fleet {
+        alpha: vec![(journal, Some(ended(Status::Running, "verify", None, 0)))],
+        beta: Vec::new(),
+    };
+    let summary = read(&fleet, Range::Week, None).gate_reads.unwrap();
+    assert_eq!(summary.full.count, 1);
+    assert_eq!(
+        summary.triggers,
+        [(brokkr_core::gate_read::WholeReadTrigger::WorktreeDirty, 1)].into()
+    );
+}
+
+#[test]
+fn gate_read_analytics_accepts_a_source_using_the_empty_default() {
+    use super::facts::{ParkFact, RunFacts, RunOrder, SiteFact, SiteOrder, SpendFact};
+
+    struct WithoutGateReads;
+
+    impl FactSource for WithoutGateReads {
+        fn runs(&self, _: &mut dyn FnMut(RunFacts)) {}
+        fn runs_in(&self, _: RunOrder, _: &mut dyn FnMut(RunFacts)) {}
+        fn durations(&self, _: &mut dyn FnMut(&str, i64)) {}
+        fn parks(&self, _: &mut dyn FnMut(ParkFact)) {}
+        fn spends(&self, _: &mut dyn FnMut(SpendFact)) {}
+        fn sites_in(&self, _: SiteOrder, _: &mut dyn FnMut(SiteFact)) {}
+    }
+
+    let mut facts = Vec::new();
+    WithoutGateReads.gate_reads(&mut |fact| facts.push(fact));
+    assert_eq!(facts, Vec::<crate::GateReadFact>::new());
+}

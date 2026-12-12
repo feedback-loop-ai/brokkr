@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::GateReadRequest;
 use brokkr_core::fold::Cursor;
 
 use crate::engine::tests::{engine_in, state, world_over, world_with_house};
@@ -133,6 +134,52 @@ fn the_typed_seat_input_writes_the_bytes_the_untyped_builder_wrote() {
     assert_eq!(single, SINGLE);
     assert_eq!(panel, PANEL);
     assert_eq!(sequence, SEQUENCE);
+}
+
+/// A delta remains part of the same requested input that feeds the digest.
+#[test]
+fn the_typed_seat_input_preserves_the_gate_delta_bytes() {
+    use brokkr_core::gate_read::GateReadPlan;
+
+    let (dir, engine) =
+        crate::engine::tests::engine(crate::engine::tests::single_body(
+            vec!["fake-driver".into()],
+        ));
+    let state = state(Some("work"), Cursor::RequestEffect);
+    let bare = engine.seat_input(&state, "work", "effect").unwrap();
+    let since = "a".repeat(40);
+    let current = "b".repeat(40);
+    let request = GateReadRequest::new(
+        GateReadPlan::Delta {
+            since_head: since.clone(),
+            current_head: current.clone(),
+            changed_files: vec!["src/lib.rs".into()],
+            changed_files_total: 1,
+            standing_findings: Vec::new(),
+        },
+        &[],
+        "effect",
+        1,
+    );
+    let mut expected = bare;
+    let patch = dir.path().join("work/.forge/gate-reads/effect.patch");
+    expected["gate_read"] = serde_json::json!({
+        "mode": "delta",
+        "since_head": since,
+        "current_head": current,
+        "changed_files": ["src/lib.rs"],
+        "changed_files_total": 1,
+        "changed_files_truncated": false,
+        "patch_summary_path": patch,
+        "standing_findings": [],
+    });
+    let input = engine
+        .seat_input_with_gate_read(&state, "work", "effect", Some(&request))
+        .unwrap();
+    assert_eq!(
+        brokkr_core::canonical::to_bytes(&input),
+        brokkr_core::canonical::to_bytes(&expected)
+    );
 }
 
 const SINGLE: &str = r#"{"allowed_results":["complete"],"boundary":"not applicable","context":{"last_decision":null,"returned_from":{"phase":null,"result":{"result":"residual"}},"run_id":"<run>"},"feature":"Feature: exact!","hands":"none","phase":"work","result_path":"<dir>/work/.forge/results/effect.json","role_path":"role.md","seat":"work","secrets":["TOKEN"],"secrets_file":"<dir>/work/.forge/secrets.env","workdir":"<dir>/work"}"#;

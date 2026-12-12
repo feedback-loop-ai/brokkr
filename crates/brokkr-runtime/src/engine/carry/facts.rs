@@ -322,12 +322,16 @@ impl Engine {
                         && event.payload["effect_id"] == at.effect
                 })
                 .and_then(|event| event.payload["input_digest"].as_str());
-            at.input_holds = self
-                .seat_input(state, &phase, &at.effect)
-                .ok()
-                .is_some_and(|input| {
-                    Some(brokkr_core::canonical::sha256_hex(&input).as_str()) == digest
-                });
+            at.input_holds =
+                super::super::gate_read::plan_for_existing_effect(events, &phase, &at.effect)
+                    .ok()
+                    .and_then(|plan| {
+                        self.seat_input_with_gate_read(state, &phase, &at.effect, plan.as_ref())
+                            .ok()
+                    })
+                    .is_some_and(|input| {
+                        Some(brokkr_core::canonical::sha256_hex(&input).as_str()) == digest
+                    });
         }
         let body = selected.map(|(body, _)| body);
         let shape = panel_shape(body, &phase);

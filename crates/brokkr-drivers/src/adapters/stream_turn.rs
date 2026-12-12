@@ -21,29 +21,29 @@ use crate::PreSessionRefusal;
 /// driver's refusal and not a signal the harness died of. The refusal
 /// path journals no exit code; `lost::refusal_to_start` reads this one as
 /// a code of the command's own, which it is not, so it is named here.
-pub(super) const STOPPED_AT_REFUSAL: i32 = 1;
+pub(crate) const STOPPED_AT_REFUSAL: i32 = 1;
 
 /// How a stream turn ended: its exit, whether the harness exited 0 on its
 /// own, read from its real status and never from the stop's reported code,
 /// whether its stdout failed to read before its end, and its stderr, as
 /// captured and not yet read.
-pub(super) struct Turn {
-    pub(super) exit_code: i32,
+pub(crate) struct Turn {
+    pub(crate) exit_code: i32,
     /// A harness stopped at a refusing line after it had exited 0 on its
     /// own, its work done, exited clean, whatever [`STOPPED_AT_REFUSAL`]
     /// reports (#1178 H3).
-    pub(super) clean: bool,
-    pub(super) unread: bool,
-    pub(super) captured: CapturedStderr,
+    pub(crate) clean: bool,
+    pub(crate) unread: bool,
+    pub(crate) captured: CapturedStderr,
 }
 
 /// How the reading of a stdout ended: the refusal it stopped at, and
 /// whether a read failed before end of file.
 #[derive(Debug, PartialEq)]
-pub(super) struct Read {
-    pub(super) stopped: Option<PreSessionRefusal>,
-    pub(super) unsettled: bool,
-    pub(super) unread: bool,
+pub(crate) struct Read {
+    pub(crate) stopped: Option<PreSessionRefusal>,
+    pub(crate) unsettled: bool,
+    pub(crate) unread: bool,
 }
 
 /// The shared driver's words for a harness whose wait failed: their one
@@ -59,7 +59,7 @@ pub(crate) const UNCONCLUDED: &str = "agent CLI did not conclude";
 pub(crate) struct Unconcluded(#[from] pub(crate) std::io::Error);
 
 /// What a driver makes of one line of its harness's stdout.
-pub(super) enum Line {
+pub(crate) enum Line {
     /// Read on.
     Read,
     /// Stop the harness here, refused.
@@ -73,7 +73,7 @@ pub(super) enum Line {
 /// stdout that can no longer be read, which the turn reports. A line
 /// `line` stops at stops the harness there, and the turn reads
 /// [`STOPPED_AT_REFUSAL`].
-pub(super) fn streamed_lines<S>(
+pub(crate) fn streamed_lines<S>(
     mut fed: FedChild,
     state: &mut S,
     line: impl FnMut(&mut S, &[u8]) -> Line,
@@ -85,7 +85,7 @@ pub(super) fn streamed_lines<S>(
 
 /// The turn of the harness `fed`, its stdout read from `reader` by
 /// [`read_lines`]: the one place a [`Turn`] is built, whatever the reader.
-pub(super) fn turn_read<S>(
+pub(crate) fn turn_read<S>(
     fed: FedChild,
     reader: impl BufRead,
     state: &mut S,
@@ -118,7 +118,7 @@ pub(super) fn turn_read<S>(
 /// Each line of `reader` handed to `line`, as [`streamed_lines`] reads a
 /// stdout: to its end, a line `line` stops at, or a read that
 /// fails, which ends the reading and is reported (L3).
-pub(super) fn read_lines(mut reader: impl BufRead, mut line: impl FnMut(&[u8]) -> Line) -> Read {
+pub(crate) fn read_lines(mut reader: impl BufRead, mut line: impl FnMut(&[u8]) -> Line) -> Read {
     let mut bytes = Vec::new();
     loop {
         match reader.read_until(b'\n', &mut bytes) {
@@ -165,7 +165,7 @@ fn ended(bytes: &[u8]) -> &[u8] {
 }
 
 /// The most characters a plain model id holds.
-pub(super) const PLAIN_ID_LIMIT: usize = 80;
+pub(crate) const PLAIN_ID_LIMIT: usize = 80;
 
 /// Whether `text` is a plain model id: 1 to [`PLAIN_ID_LIMIT`] characters,
 /// the first an ASCII letter or a digit, so no plain id reads as a flag
@@ -174,7 +174,7 @@ pub(super) const PLAIN_ID_LIMIT: usize = 80;
 /// replacement text (`[secret:NAME]`), so a plain id has no escaped form
 /// and no mask turns another value into one. Qoder's and Antigravity's
 /// drivers each refuse a pin that is not one.
-pub(super) fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     let character = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
     let first = text
         .bytes()
@@ -201,7 +201,7 @@ impl Observed {
         Observed { raw, stripped }
     }
 
-    pub(super) fn said(&self, marker: &str) -> bool {
+    pub(crate) fn said(&self, marker: &str) -> bool {
         self.raw.contains(marker) || self.stripped.contains(marker)
     }
 }

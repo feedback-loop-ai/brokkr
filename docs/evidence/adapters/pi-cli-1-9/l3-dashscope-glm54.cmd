@@ -1,0 +1,3 @@
+# turn: l3-dashscope-glm54  home: /var/tmp/probe-pi/homeI  cwd: /var/tmp/probe-pi/work/iso-parent/ws  key-env: dashscope  stdin: /dev/null  timeout: 180
+# extra env:
+env -i HOME=/var/tmp/probe-pi/homeI PATH=... TMPDIR=/var/tmp/probe-pi/tmp XDG_\*=/var/tmp/probe-pi/homeI/... \<dashscope\ key\ env\> pi -p --mode json --no-session --agent-dir /var/tmp/probe-pi/engine/agent-l3-ds --no-approve --no-extensions -e builtin:mcp --no-builtin-tools --no-skills --no-prompt-templates --no-themes --model qwen-token-plan/glm-5.4:low -- How\ many\ entries\ \(including\ hidden\ ones\)\ are\ in\ the\ current\ working\ directory\?\ Find\ out\,\ then\ answer\ with\ the\ number\ only.

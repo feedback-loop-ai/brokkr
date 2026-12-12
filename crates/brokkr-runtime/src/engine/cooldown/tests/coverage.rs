@@ -359,7 +359,7 @@ fn plant_crashed_probe(engine: &mut Engine, home: &Path) {
         .admit_for_probe(
             &events,
             ["a2", "work:chore"],
-            selected,
+            (selected, false),
             &crate::engine::Selection::new(),
             (std::time::Instant::now(), std::time::Duration::from_secs(5)),
             &observed,
@@ -469,4 +469,29 @@ fn a_probes_spawn_witness_is_sealed_at_its_door_before_it_answers() {
         ["attempt:refuse", "probe", "attempt:succeed"]
     );
     assert_eq!(starts(&engine).len(), 2);
+}
+
+#[test]
+fn gate_read_probe_parks_before_admission_on_a_malformed_delta_record() {
+    use crate::engine::tests::{engine, event};
+    use brokkr_core::gate_read::GateReadRecordError;
+
+    let (_dir, mut runtime) = engine(single_body(vec!["missing-driver".into()]));
+    let request = event(
+        EventType::EffectRequested,
+        json!({"effect_id": "effect", "gate_read": {"mode": "delta"}}),
+    );
+    let expected = GateReadRecordError::Shape(GateReadRecordError::InvalidDelta.to_string());
+    let current = state(Some("work"), Cursor::RequestEffect);
+    let probe = runtime
+        .probe(
+            &[request],
+            &current,
+            "effect",
+            "work",
+            &rate_limit_wait(None),
+        )
+        .unwrap();
+    assert!(matches!(probe, super::super::Probe::Parked(park)
+        if park.reason() == expected.to_string()));
 }

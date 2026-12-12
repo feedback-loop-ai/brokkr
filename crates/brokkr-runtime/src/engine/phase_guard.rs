@@ -303,6 +303,7 @@ pub(super) fn effect_request_payload(
     phase: &str,
     idempotency_key: String,
     input: &Value,
+    gate_read: Option<brokkr_core::gate_read::GateReadRecord>,
 ) -> Value {
     let digest = brokkr_core::canonical::sha256_hex(input);
     payloads::into_value(&payloads::EffectRequestedPayload {
@@ -311,5 +312,6 @@ pub(super) fn effect_request_payload(
         seat: phase,
         idempotency_key,
         input_digest: digest,
+        gate_read,
     })
 }

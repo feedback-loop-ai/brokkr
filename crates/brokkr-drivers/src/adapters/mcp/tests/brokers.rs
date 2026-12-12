@@ -561,10 +561,9 @@ fn attempt(holdings: &[Holding<'_>], session: Option<&str>) -> Vec<String> {
         claude,
         pinned,
         prompt,
-        &input,
+        &crate::adapters::start::SeatStart::for_invocation(&input, false),
         session,
         &[],
-        false,
         emit,
         stage_prompt,
     );

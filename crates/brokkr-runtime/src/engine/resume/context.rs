@@ -79,6 +79,9 @@ pub(in crate::engine) fn start_context(
         if let Some(d) = &originating.wrapper_digest {
             put("originating_wrapper_digest", d);
         }
+        if let Some(b) = &originating.boundary {
+            put("originating_boundary", b.word());
+        }
     }
     if let Some(target) = target {
         context.insert(

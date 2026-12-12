@@ -35,7 +35,13 @@ fn admitted(engine: &mut Engine, coordination: Coordination<'_>) -> bool {
     let seat = engine.bundle.seats["work"].clone();
     let (body, _) = seat.body.selected(None).unwrap();
     let ids = ["effect", "attempt", "work"];
-    let admitted = engine.admit_in(coordination, ids, body, &Selection::new(), unhurried());
+    let admitted = engine.admit_in(
+        coordination,
+        ids,
+        (body, false),
+        &Selection::new(),
+        unhurried(),
+    );
     admitted.unwrap()
 }
 
@@ -233,4 +239,51 @@ fn a_ship_members_own_hands_are_sealed_beside_the_widened_ones() {
     assert_eq!(specs, [&own, &widened]);
     assert_eq!(writers.len(), 1, "one writer, its reach the widened one");
     assert_eq!(writers[0].reach, boxes[1].1);
+}
+
+/// A private store's box holds the store writable and apart even when git
+/// names no common directory for the worktree: there is then no shared
+/// common directory to withhold, and none whose objects to read.
+#[test]
+fn a_private_store_with_no_common_directory_named_is_the_only_source_apart() {
+    let host = Host::new();
+    let work = host.worktree("work");
+    let (private_store, trusted) = (host.worktree("private"), host.worktree("trusted"));
+    let private = hands::PrivateCommon::new(
+        brokkr_protocol::hands_data::Source::new(private_store.clone(), None),
+        brokkr_protocol::hands_data::Source::new(trusted, None),
+    );
+    let store = host.home.join("secrets.env");
+    let unnamed = hands::GitFacts {
+        git_dir: None,
+        common_dir: None,
+        identity: Vec::new(),
+    };
+    let spec = hands(&[]);
+    let built = |private| {
+        let reach = boxed_reach_with_private(
+            &spec,
+            &host.home,
+            &work,
+            &unnamed,
+            (&store, &store),
+            private,
+        );
+        let Reach::Boxed {
+            writable,
+            readable,
+            sources,
+            ..
+        } = reach
+        else {
+            panic!("a boxed reach")
+        };
+        (writable, readable, sources)
+    };
+    let (plain_writable, plain_readable, _) = built(None);
+    let (writable, readable, sources) = built(Some(&private));
+    assert_eq!(plain_writable, std::slice::from_ref(&work));
+    assert_eq!(writable, [work.clone(), private_store.clone()]);
+    assert_eq!(readable, plain_readable);
+    assert_eq!(sources, [work, private_store]);
 }

@@ -228,13 +228,52 @@ pub(in crate::adapters) fn codex_thread_refusal_since(
     depth: usize,
     bindings: &[BoundSecret],
 ) -> Option<PreSessionRefusal> {
-    let mut found = find_codex_threads_since(root, since_nanos, depth);
+    codex_thread_refusal_since_with(
+        root,
+        since_nanos,
+        workdir,
+        now,
+        depth,
+        CODEX_WALK_MAX_DIRS,
+        bindings,
+    )
+}
+
+fn codex_thread_refusal_since_with(
+    root: &Path,
+    since_nanos: i128,
+    workdir: &str,
+    now: Option<&Now>,
+    depth: usize,
+    max_dirs: usize,
+    bindings: &[BoundSecret],
+) -> Option<PreSessionRefusal> {
+    let mut found = find_codex_threads_since_with(root, since_nanos, depth, max_dirs)?;
     found.retain(|path| thread_header(path, None, workdir, since_nanos, bindings).is_some());
     let [path] = found.as_slice() else {
         return None;
     };
     let body = std::fs::read_to_string(path).ok()?;
     codex_thread_refusal(&body, Some(since_nanos), now, bindings)
+}
+
+/// Maximum directories entered in a single bounded Codex rollout tree walk.
+pub(in crate::adapters) const CODEX_WALK_MAX_DIRS: usize = 10_000;
+
+/// Outcome of walking the Codex rollout tree under `root`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::adapters) enum WalkOutcome {
+    /// Walk finished normally (exhausted or stopped early by `visit`).
+    Done,
+    /// Directory budget (`max_dirs`) was exceeded before finishing.
+    BudgetExceeded,
+}
+
+#[derive(Clone, Copy)]
+enum WalkStep {
+    Continue,
+    Stopped,
+    BudgetExceeded,
 }
 
 /// The thread record whose file name carries `thread_id`, anywhere in a
@@ -247,24 +286,43 @@ pub(in crate::adapters) fn find_codex_thread(
     depth: usize,
 ) -> Option<PathBuf> {
     let mut found = None;
-    walk_codex_threads(root, depth, &mut |path| {
+    let _ = walk_codex_threads(root, depth, CODEX_WALK_MAX_DIRS, &mut |path, ft| {
         let named = path
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| thread_id.names_rollout(name));
-        if named {
+        if !named {
+            return false;
+        }
+        if ft.is_some_and(|ft| ft.is_file()) {
             found = Some(path.to_path_buf());
         }
-        named
+        true
     });
     found
 }
 
-/// Every codex rollout written at or after `since_nanos` in a bounded
-/// walk below `root`: which files this invocation could have created.
-fn find_codex_threads_since(root: &Path, since_nanos: i128, depth: usize) -> Vec<PathBuf> {
+/// Every codex rollout written at or after `since_nanos` in a bounded walk
+/// below `root`: which files this invocation could have created, or `None`
+/// (fail closed) if the directory budget was exceeded or a `.jsonl` candidate
+/// could not be `symlink_metadata`-checked, so a truncated census can never
+/// look like a retryable singleton refusal.
+fn find_codex_threads_since_with(
+    root: &Path,
+    since_nanos: i128,
+    depth: usize,
+    max_dirs: usize,
+) -> Option<Vec<PathBuf>> {
     let mut found = Vec::new();
-    walk_codex_threads(root, depth, &mut |path| {
+    let mut unreadable = false;
+    let outcome = walk_codex_threads(root, depth, max_dirs, &mut |path, ft| {
+        let Some(ft) = ft else {
+            unreadable = true;
+            return true;
+        };
+        if !ft.is_file() {
+            return false;
+        }
         let written = path
             .metadata()
             .ok()
@@ -276,38 +334,89 @@ fn find_codex_threads_since(root: &Path, since_nanos: i128, depth: usize) -> Vec
         }
         false
     });
-    found
+    if unreadable || outcome == WalkOutcome::BudgetExceeded {
+        return None;
+    }
+    Some(found)
 }
 
-/// Walk the rollouts below `root`, stopping when `visit` asks to. The
-/// one walk both locators use; each judges a file its own way.
-fn walk_codex_threads(root: &Path, depth: usize, visit: &mut impl FnMut(&Path) -> bool) -> bool {
+/// Walk `.jsonl` rollout candidates below `root` without following directory
+/// symlinks, stopping when `visit` returns `true` (decision 0071 ruling 5: the
+/// single rollout walk shared by thread location, refusal scanning, and
+/// pre-resume usage baseline discovery).
+///
+/// Unreadable subdirectories are skipped so unrelated sibling problems do not
+/// disable discovery. Every `.jsonl` entry visible in `read_dir` is handed to
+/// `visit` with its non-following [`std::fs::FileType`] when
+/// `symlink_metadata` succeeds, or `None` when `symlink_metadata` fails, so
+/// callers can check the file name first and fail closed on unreadable or
+/// symlinked target candidates while still ignoring unrelated siblings. At
+/// most `max_dirs` directories are entered; exceeding `max_dirs` stops
+/// immediately with [`WalkOutcome::BudgetExceeded`].
+pub(in crate::adapters) fn walk_codex_threads(
+    root: &Path,
+    depth: usize,
+    max_dirs: usize,
+    visit: &mut impl FnMut(&Path, Option<std::fs::FileType>) -> bool,
+) -> WalkOutcome {
+    let mut visited_dirs: usize = 0;
+    match walk_codex_threads_inner(root, depth, max_dirs, &mut visited_dirs, visit) {
+        WalkStep::BudgetExceeded => WalkOutcome::BudgetExceeded,
+        WalkStep::Continue | WalkStep::Stopped => WalkOutcome::Done,
+    }
+}
+
+fn walk_codex_threads_inner(
+    root: &Path,
+    depth: usize,
+    max_dirs: usize,
+    visited_dirs: &mut usize,
+    visit: &mut impl FnMut(&Path, Option<std::fs::FileType>) -> bool,
+) -> WalkStep {
+    if *visited_dirs >= max_dirs {
+        return WalkStep::BudgetExceeded;
+    }
+    *visited_dirs += 1;
     let Ok(entries) = std::fs::read_dir(root) else {
-        return false;
+        return WalkStep::Continue;
     };
     let mut directories = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            directories.push(path);
-            continue;
-        }
-        let named = path
+        let named = entry
             .file_name()
-            .and_then(|name| name.to_str())
+            .to_str()
             .is_some_and(|name| name.ends_with(".jsonl"));
-        if named && visit(&path) {
-            return true;
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                let ft = meta.file_type();
+                if ft.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if named && visit(&path, Some(ft)) {
+                    return WalkStep::Stopped;
+                }
+            }
+            Err(_) => {
+                if named && visit(&path, None) {
+                    return WalkStep::Stopped;
+                }
+            }
         }
     }
     if depth == 0 {
-        return false;
+        return WalkStep::Continue;
     }
     // Deterministic order: two seats under one home must not disagree.
     directories.sort();
-    directories
-        .into_iter()
-        .any(|directory| walk_codex_threads(&directory, depth - 1, visit))
+    for directory in directories {
+        match walk_codex_threads_inner(&directory, depth - 1, max_dirs, visited_dirs, visit) {
+            WalkStep::Continue => {}
+            stop => return stop,
+        }
+    }
+    WalkStep::Continue
 }
 
 /// A rollout belongs to this invocation only when its first row names
