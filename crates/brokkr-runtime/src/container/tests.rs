@@ -544,6 +544,41 @@ fn dispatch_fails_closed_when_workspace_work_gitignore_cannot_be_written() {
 }
 
 #[test]
+fn workspace_scratch_requires_run_local_directory_only_under_container() {
+    use crate::engine::boxed::Unrooted;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let bundle = compile_minimal_container_bundle(dir.path());
+    let store = brokkr_store::Store::open(&dir.path().join("run.db")).unwrap();
+    let mut engine = crate::Engine::start(store, bundle, "scratch", Some(repo.clone())).unwrap();
+    engine.set_container_profile(ContainerProfile {
+        workspace_scratch: Some(true),
+        ..Default::default()
+    });
+    let run_local = engine.run_local();
+    fs::write(&run_local, "occupied").unwrap();
+    let results = repo.join(".brokkr/work/results");
+
+    engine.boundary = Boundary::Container;
+    let err = engine.ensure_results_dir().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Other);
+    assert_eq!(
+        err.get_ref().and_then(|err| err.downcast_ref::<Unrooted>()),
+        Some(&Unrooted::Unmade(
+            run_local,
+            std::io::ErrorKind::AlreadyExists
+        ))
+    );
+    assert!(!results.exists());
+
+    engine.boundary = Boundary::Namespace;
+    engine.ensure_results_dir().unwrap();
+    assert!(results.is_dir());
+}
+
+#[test]
 fn encode_ro_tree_defect_reports_gate_changed_tree_for_real_git_worktree_head_file() {
     let dir = tempfile::tempdir().unwrap();
     let main_repo = dir.path().join("main");

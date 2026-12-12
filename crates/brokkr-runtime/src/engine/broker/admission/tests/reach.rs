@@ -182,7 +182,16 @@ fn seal_and_recheck_foreign_git(repo: &Path) {
                 "{boundary:?}"
             );
         }
-        let held = host.admit(&claim).unwrap();
+        let admission = host.admit(&claim);
+        // A boxed writer beside evidence requires Linux's mount-table proof.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(
+                admission,
+                Err(Unadmitted::Evidence(Conflict::Shown(host.root())))
+            );
+            continue;
+        }
+        let held = admission.unwrap();
         assert!(held.staked);
         assert_eq!(recheck(&held), Ok(()), "{boundary:?}");
         if boundary == Boundary::Container {
