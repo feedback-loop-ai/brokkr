@@ -1462,6 +1462,12 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             &measured,
             |_| None
         ));
+        assert!(!rejoins_declared_root(
+            Some(AdapterKind::Exec),
+            standing,
+            &renamed,
+            |_| Some(((boundary, hands), paired))
+        ));
     }
 }
 

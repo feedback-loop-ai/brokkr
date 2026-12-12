@@ -43,7 +43,7 @@ impl AdapterKind {
 
     /// Whether this driver uses the engine's keyed tree to keep its sessions.
     pub fn keeps_sessions_in_engine_tree(self) -> bool {
-        crate::native_controls::descriptor::of(self).keeps_sessions_in_engine_tree
+        self.kept_rejoin_standing().is_some()
     }
 
     /// The measured boundary and hands, paired with the shape for rejoining a kept root.

@@ -35,18 +35,8 @@ pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const THINKING_FLAG: &str = "--thinking";
 const ALLOW_FLAG: &str = "--allow-bash";
 const DEFAULT_THINKING: &str = "high";
-const REJOIN_STANDING: ((&str, &str), &str) = {
-    let Some(standing) = AdapterKind::Pi.kept_rejoin_standing() else {
-        panic!("missing pi kept rejoin standing");
-    };
-    standing
-};
 const VERSION: &str = "1.9.0";
-const REJOIN: Rule = Rule {
-    kind: DeclaredTranscriptKind::PiSession,
-    standing: REJOIN_STANDING,
-    version: VERSION,
-};
+const REJOIN: Rule = Rule::kept(AdapterKind::Pi, DeclaredTranscriptKind::PiSession, VERSION);
 const MCP_FILE: &str = "mcp.json";
 const GATE_FILE: &str = "allow-gate.js";
 const GATE: &str = include_str!("pi/allow-gate.js");

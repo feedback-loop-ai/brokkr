@@ -615,7 +615,7 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
 
 #[test]
 fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
-    let ((boundary, hands), _) = REJOIN_STANDING;
+    let ((boundary, hands), _) = REJOIN.standing;
     let input = json!({
         "boundary": boundary,
         "hands": hands,

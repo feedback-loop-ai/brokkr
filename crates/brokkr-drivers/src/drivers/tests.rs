@@ -1996,3 +1996,16 @@ exit 0
         "{err_obs:?}"
     );
 }
+
+#[test]
+#[should_panic(expected = "missing kept rejoin standing")]
+fn a_kept_rule_requires_a_descriptor_standing() {
+    use brokkr_protocol::DeclaredTranscriptKind;
+
+    let driver = AdapterKind::Pi;
+    let kind = DeclaredTranscriptKind::PiSession;
+    let version = "1.2.3";
+    let rule = super::kept_rejoin::Rule::kept(driver, kind.clone(), version);
+    assert_eq!(Some(rule.standing), driver.kept_rejoin_standing());
+    super::kept_rejoin::Rule::kept(AdapterKind::Exec, kind, version);
+}

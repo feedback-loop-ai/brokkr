@@ -56,6 +56,21 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
+    pub(crate) const fn kept(
+        driver: AdapterKind,
+        kind: DeclaredTranscriptKind,
+        version: &'static str,
+    ) -> Self {
+        let Some(standing) = driver.kept_rejoin_standing() else {
+            panic!("missing kept rejoin standing");
+        };
+        Self {
+            kind,
+            standing,
+            version,
+        }
+    }
+
     pub(crate) fn assess<H>(
         &self,
         input: &Value,

@@ -22,18 +22,12 @@ use super::workspace_tool;
 mod store;
 pub(crate) use store::Store;
 
-const REJOIN_STANDING: ((&str, &str), &str) = {
-    let Some(standing) = AdapterKind::Opencode.kept_rejoin_standing() else {
-        panic!("missing opencode kept rejoin standing");
-    };
-    standing
-};
 const VERSION: &str = "1.19.6";
-pub(crate) const REJOIN: Rule = Rule {
-    kind: DeclaredTranscriptKind::OpencodeSession,
-    standing: REJOIN_STANDING,
-    version: VERSION,
-};
+pub(crate) const REJOIN: Rule = Rule::kept(
+    AdapterKind::Opencode,
+    DeclaredTranscriptKind::OpencodeSession,
+    VERSION,
+);
 
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
 const CATALOG: &[u8] = include_bytes!("catalog-pin.json");
@@ -443,7 +437,7 @@ fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<(Hands<'a>, bool), Launc
     };
     Ok((
         hands,
-        isolated.resumes_sealed("opencode", REJOIN_STANDING.1),
+        isolated.resumes_sealed("opencode", REJOIN.standing.1),
     ))
 }
 

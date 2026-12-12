@@ -5,13 +5,15 @@
 use super::*;
 
 #[test]
-fn engine_kept_descriptors_require_a_rejoin_standing() {
-    for entry in crate::native_controls::descriptor::ALL {
+fn only_pi_and_opencode_declare_engine_kept_sessions() {
+    use crate::adapter_data::AdapterKind;
+
+    for &kind in AdapterKind::ALL {
         assert_eq!(
-            entry.kept_rejoin_standing.is_some(),
-            entry.keeps_sessions_in_engine_tree,
+            kind.keeps_sessions_in_engine_tree(),
+            matches!(kind, AdapterKind::Pi | AdapterKind::Opencode),
             "{}",
-            entry.command_name,
+            kind.command_name(),
         );
     }
 }

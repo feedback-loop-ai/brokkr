@@ -743,7 +743,7 @@ fn sealed_pi_resume() -> crate::native_controls::SealedServing {
     sealed
         .isolation
         .resume
-        .insert(REJOIN_STANDING.1.into(), SealedAssessment::Measured);
+        .insert(REJOIN.standing.1.into(), SealedAssessment::Measured);
     sealed.isolation.measured_versions = vec![VERSION.into()];
     sealed
 }
@@ -1129,7 +1129,7 @@ fn pi_declines_when_the_kept_file_or_its_identity_is_lost() {
 fn pi_declines_unavailable_restrictions_and_unmeasured_gate_inputs() {
     let (fake, argv, _) = SessionReplay::offered();
     let ctx = fake.context(&argv, Some(RESUME_ID));
-    let shape_path = format!("/resume_context/assessment/{}", REJOIN_STANDING.1);
+    let shape_path = format!("/resume_context/assessment/{}", REJOIN.standing.1);
     for (pointer, value, token) in [
         (
             "/hands".into(),
@@ -1608,7 +1608,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         assert!(!kept_turn(&unqualified).qualify);
     }
     let mut input = fake.input.clone();
-    input["resume_context"]["assessment"][REJOIN_STANDING.1]["identity"]["applies_to"] =
+    input["resume_context"]["assessment"][REJOIN.standing.1]["identity"]["applies_to"] =
         json!("1.9.1");
     let wrong_version = plan_with(
         &LaunchContext {
