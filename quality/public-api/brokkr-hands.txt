@@ -878,6 +878,7 @@ pub const brokkr_hands::secret::DENYLIST_PREFIXES: [&str; 3]
 pub const brokkr_hands::secret::MIN_VALUE_BYTES: usize
 pub const brokkr_hands::secret::NEEDLE_ENCODINGS: [(&str, brokkr_hands::secret::Encoder); 9]
 pub const brokkr_hands::secret::SHORT_VALUE_WARN_BYTES: usize
+pub const brokkr_hands::secret::STORE_TOKEN_NAME: &str
 pub fn brokkr_hands::secret::bind_environment(&mut std::process::Command, &[brokkr_hands::secret::BoundSecret]) -> core::result::Result<(), brokkr_hands::secret::BindError>
 pub fn brokkr_hands::secret::denylisted(&str) -> bool
 pub fn brokkr_hands::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_hands::broker::Refusal
@@ -901,6 +902,7 @@ pub fn brokkr_hands::secret::store_remove(&std::path::Path, &str) -> core::resul
 pub fn brokkr_hands::secret::store_set(&std::path::Path, &str, &str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
 pub fn brokkr_hands::secret::validate_name(&str) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_hands::secret::validate_value(&str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::with_store_token<T>(&std::path::Path, impl core::ops::function::FnOnce(&[u8]) -> T) -> core::result::Result<core::option::Option<T>, brokkr_hands::secret::StoreError>
 pub fn brokkr_hands::secret::without_ansi(&str) -> alloc::string::String
 pub type brokkr_hands::secret::Encoder = fn(&[u8]) -> alloc::vec::Vec<u8>
 pub mod brokkr_hands::tree

@@ -210,6 +210,7 @@ fn load_inspect(
         }
         Some(StoreTarget::Fs(d)) => PortTarget::Fs(d),
         Some(StoreTarget::Postgres(c)) => PortTarget::Postgres(c),
+        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace),
     };
     crate::validate_realms(workspace, realms.as_deref())?;
     let (v, r, st, evs) = port_read::inspect_load(port, run, now)?;

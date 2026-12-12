@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use brokkr_core::EventEnvelope;
 use brokkr_store::ports::{
     export_canonical_ndjson, normalize_storage_path, reject_symlink_path, EventLog, FsEventLog,
-    ProjectionStore, RunMetadata, SqlitePorts, SqliteProjectionStore,
+    RunMetadata, SqlitePorts, SqliteProjectionStore,
 };
 use brokkr_store::Store;
 use brokkr_store_pg::{PgClient, PgConfig, PgMigrationRun, PgMigrationView, PgStore};
 use serde::Serialize;
 
-use super::{verify_listing_parity, verify_projection_counts, ParityKind, SplitError};
+use super::{
+    verify_listing_parity, verify_projection_counts, ParityKind, PortReindexReport, SplitError,
+};
 use crate::store_target::{
     env_non_empty, FsStorePaths, StoreTarget, StoreTargetError, PGPASSWORD_ENV,
 };
@@ -38,14 +40,6 @@ pub(super) struct PgMigrateReport {
     pub(super) events: u64,
 }
 
-/// JSON report emitted by `brokkr journal reindex --store postgres://<user>@<host>/<db>`.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(super) struct PgReindexReport {
-    pub(super) store: String,
-    pub(super) runs: u64,
-    pub(super) events: u64,
-}
-
 pub(super) struct SourceRun {
     pub(super) run_id: String,
     pub(super) manifest_json: String,
@@ -60,6 +54,9 @@ pub(super) fn parse_migrate_source(raw: &str) -> Result<MigrateSource, SplitErro
     match StoreTarget::parse(raw, None)? {
         StoreTarget::Sqlite(path) => Ok(MigrateSource::Sqlite(path)),
         StoreTarget::Fs(dir) => Ok(MigrateSource::Fs(dir)),
+        StoreTarget::Http(_) => Err(SplitError::UnsupportedMigration(
+            "journal migrate requires a local source",
+        )),
         StoreTarget::Postgres(_) => Err(SplitError::UnsupportedMigration(
             "migrating from postgres:// is not supported in this release",
         )),
@@ -75,6 +72,9 @@ pub(super) fn parse_migrate_dest(
     match StoreTarget::parse(raw, pgpassword) {
         Ok(StoreTarget::Postgres(cfg)) => Ok(MigrateDest::Postgres(cfg)),
         Ok(StoreTarget::Fs(dir)) => Ok(MigrateDest::Fs(dir)),
+        Ok(StoreTarget::Http(_)) => Err(SplitError::UnsupportedMigration(
+            "journal migrate requires an fs: or PostgreSQL destination",
+        )),
         Ok(StoreTarget::Sqlite(_)) => Err(SplitError::UnsupportedMigration(
             "migrating into sqlite: is not supported; pass a directory, fs:<dir>, or postgres://",
         )),
@@ -157,15 +157,9 @@ fn connect_pg(cfg: &PgConfig) -> Result<(PgStore, String), SplitError> {
 }
 
 /// Rebuild PostgreSQL projections (`PgProjectionStore`) from `PgEventLog`.
-pub(super) fn reindex_postgres(cfg: &PgConfig) -> Result<PgReindexReport, SplitError> {
+pub(super) fn reindex_postgres(cfg: &PgConfig) -> Result<PortReindexReport, SplitError> {
     let (pg, redacted) = connect_pg(cfg)?;
-    let events = pg.rebuild_from(&pg)?;
-    let runs = pg.list_runs()?.len() as u64;
-    Ok(PgReindexReport {
-        store: redacted,
-        runs,
-        events,
-    })
+    Ok(PortReindexReport::rebuild(redacted, &pg, &pg)?)
 }
 
 fn collect_sqlite_runs(store: &Store) -> Result<Vec<SourceRun>, SplitError> {

@@ -87,7 +87,7 @@ pub(crate) struct QueueAddArgs {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct QueueStoreArg {
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(crate) store: Option<String>,

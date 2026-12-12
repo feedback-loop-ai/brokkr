@@ -33,7 +33,10 @@ type Named = Arc<Mutex<BTreeSet<String>>>;
 
 /// The names the server holds for backends of local file locks.
 #[derive(Default)]
-pub(crate) struct Leases(Named);
+pub(crate) struct Leases {
+    names: Named,
+    local_dispatch_held: bool,
+}
 
 /// One held name, released when dropped.
 pub(crate) struct Lease {
@@ -42,11 +45,18 @@ pub(crate) struct Lease {
 }
 
 impl Leases {
+    pub(super) fn new(local_dispatch_held: bool) -> Self {
+        Self {
+            local_dispatch_held,
+            ..Self::default()
+        }
+    }
+
     /// Hold `name`, unless it is held already.
     fn take(&self, name: String) -> Option<Lease> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         held.insert(name.clone()).then(|| Lease {
-            held: Arc::clone(&self.0),
+            held: Arc::clone(&self.names),
             name,
         })
     }
@@ -104,7 +114,11 @@ pub(super) fn lock(ports: Ports<'_>, leases: &Leases, op: LockOp, body: &[u8]) -
         LockOp::Dispatch => answer_with(body, |_: Empty| {
             outcome(
                 leases,
-                coordination.try_lock_dispatch(),
+                if leases.local_dispatch_held {
+                    Ok(PortLockOutcome::LocalFilesystem)
+                } else {
+                    coordination.try_lock_dispatch()
+                },
                 "dispatch".to_string(),
             )
         }),

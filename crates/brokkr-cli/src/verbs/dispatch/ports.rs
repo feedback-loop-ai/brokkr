@@ -333,6 +333,10 @@ fn configure_driver_target(command: &mut Command, target: &PortTarget) {
         PortTarget::Fs(_) => {
             command.arg(format!("--store={}", target.display_flag()));
         }
+        PortTarget::Http(remote) => {
+            command.arg(format!("--store={}", remote.endpoint.base()));
+            command.current_dir(&remote.workspace);
+        }
         PortTarget::Postgres(cfg) => {
             // Pass Postgres target and optional password via env (never argv)
             // so credentials never leak in `ps` and URL options/IPv6 survive.

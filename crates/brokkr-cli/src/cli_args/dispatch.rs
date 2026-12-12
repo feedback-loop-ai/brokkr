@@ -25,7 +25,7 @@ pub(crate) struct DispatchArgs {
     pub(crate) every: u64,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(crate) store: Option<String>,
@@ -58,7 +58,7 @@ pub(crate) enum DispatchCmd {
 pub(crate) struct DriveArgs {
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(crate) store: Option<String>,

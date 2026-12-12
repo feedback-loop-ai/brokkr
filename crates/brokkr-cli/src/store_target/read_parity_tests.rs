@@ -15,8 +15,8 @@ use brokkr_store_pg::PgStore;
 use serde_json::json;
 
 use super::read::{
-    inspect_load, report_doctor_at, report_fs_log_and_index_with, runs_on_pg, PortReadError,
-    PortRunsAsk, PortTarget,
+    inspect_load, report_doctor_at, report_fs_log_and_index_with, runs_on_pg, DoctorTarget,
+    PortReadError, PortRunsAsk, PortTarget,
 };
 use super::read_tests::{json_runs, open_split_dir, started_and_completed_events_at};
 use crate::doctor::Report;
@@ -277,7 +277,11 @@ fn negative_projected_head_seq_never_blocks_fs_reads_and_doctor_flags_divergence
         inspect_load(PortTarget::Fs(&split), "run-ok-2", "2026-11-28T12:00:00Z").unwrap();
     assert_eq!(insp_id, "run-ok-2");
     let mut neg_doc = Report::empty();
-    report_doctor_at(&mut neg_doc, PortTarget::Fs(&split), "2026-11-28T12:00:00Z");
+    report_doctor_at(
+        &mut neg_doc,
+        DoctorTarget::Fs(&split),
+        "2026-11-28T12:00:00Z",
+    );
     assert!(!neg_doc.healthy);
     assert!(neg_doc.render().contains("MISSING  projection index:"));
 
@@ -290,7 +294,7 @@ fn negative_projected_head_seq_never_blocks_fs_reads_and_doctor_flags_divergence
         rebuild();
         idx_conn.execute(sql, []).unwrap();
         let mut doc = Report::empty();
-        report_doctor_at(&mut doc, PortTarget::Fs(&split), "2026-11-28T12:00:00Z");
+        report_doctor_at(&mut doc, DoctorTarget::Fs(&split), "2026-11-28T12:00:00Z");
         assert!(
             !doc.healthy,
             "expected divergence for `{sql}`:\n{}",
@@ -338,7 +342,7 @@ fn assert_fs_doctor_queue_and_cooldown_clock(
     let mut fs_cd_doc = Report::empty();
     report_doctor_at(
         &mut fs_cd_doc,
-        PortTarget::Fs(split),
+        DoctorTarget::Fs(split),
         "2026-11-28T12:00:00Z",
     );
     assert!(fs_cd_doc.healthy);
@@ -357,7 +361,7 @@ fn assert_fs_doctor_queue_and_cooldown_clock(
     let mut bad_q_doc = Report::empty();
     report_doctor_at(
         &mut bad_q_doc,
-        PortTarget::Fs(split),
+        DoctorTarget::Fs(split),
         "2026-11-28T12:00:00Z",
     );
     assert!(!bad_q_doc.healthy);
@@ -444,7 +448,7 @@ fn pg_negative_head_seq_never_blocks_reads_and_doctor_catches_missing_events_and
     let mut pg_neg_doc = Report::empty();
     report_doctor_at(
         &mut pg_neg_doc,
-        PortTarget::Postgres(&pg_cfg),
+        DoctorTarget::Postgres(&pg_cfg),
         "2026-11-28T12:00:00Z",
     );
     assert!(!pg_neg_doc.healthy);
@@ -463,7 +467,7 @@ fn pg_negative_head_seq_never_blocks_reads_and_doctor_catches_missing_events_and
     let mut pg_ev_doc = Report::empty();
     report_doctor_at(
         &mut pg_ev_doc,
-        PortTarget::Postgres(&pg_cfg),
+        DoctorTarget::Postgres(&pg_cfg),
         "2026-11-28T12:00:00Z",
     );
     assert!(!pg_ev_doc.healthy);
@@ -485,7 +489,7 @@ fn pg_negative_head_seq_never_blocks_reads_and_doctor_catches_missing_events_and
     let mut pg_cd_doc = Report::empty();
     report_doctor_at(
         &mut pg_cd_doc,
-        PortTarget::Postgres(&pg_cfg),
+        DoctorTarget::Postgres(&pg_cfg),
         "2026-11-28T12:00:00Z",
     );
     assert!(pg_cd_doc.healthy);

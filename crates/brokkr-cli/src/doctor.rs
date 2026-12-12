@@ -1055,7 +1055,7 @@ fn doctor_observed(
     });
     let seats = (credential_seats(boundary, bundle, creds), run_refused);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
-    paths::report_store(&mut report, db);
+    paths::report_store(&mut report, db, secrets_store);
 
     if let Some((dir, result)) = bundle.line() {
         match result {
