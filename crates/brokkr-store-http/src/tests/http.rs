@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use brokkr_store::ports::{CoordinationStore, EventLog, PortLockOutcome};
+use brokkr_store::ports::{CoordinationStore, EventLog, PortLockOutcome, ProjectionStore};
 use brokkr_store::{NewEntry, StoreError};
 
 use super::{config, http_refusal, secret, token, Served};
@@ -80,6 +80,28 @@ fn each_scope_reaches_only_what_it_covers() {
     assert_eq!(admin.enqueue(&new, "2026-12-10T00:00:00Z").unwrap().0, 1);
 }
 
+#[test]
+fn a_rebuild_refusal_does_not_read_a_snapshot_of_the_source() {
+    // The source answers only the identity query. Any snapshot read fails.
+    let (source, serving) = fake(leak(answered(
+        200,
+        r#""00000000-0000-0000-0000-000000000001""#,
+    )));
+    let served = Served::split();
+    let err = served
+        .client(Scope::Worker)
+        .rebuild_from(&source)
+        .unwrap_err();
+    assert!(
+        matches!(
+            http_refusal(&err),
+            Some(HttpStoreError::Forbidden("rebuild-from"))
+        ),
+        "{err:?}"
+    );
+    serving.join().unwrap();
+}
+
 /// The operator's routes and the read-only routes in decision 0156 ruling 5.
 fn scope_required(op: Op) -> Scope {
     match op {
@@ -93,7 +115,8 @@ fn scope_required(op: Op) -> Scope {
             | LogOp::Manifest
             | LogOp::RunMetadata
             | LogOp::RunClaimLease
-            | LogOp::ListRunIds,
+            | LogOp::ListRunIds
+            | LogOp::Identity,
         )
         | Op::Projection(ProjectionOp::ListRuns)
         | Op::Claim(ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands)
@@ -446,25 +469,45 @@ fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
 
 #[test]
 fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
-    let mut bounded = config();
-    assert_eq!(bounded.read_wait, Duration::from_secs(30));
-    bounded.read_wait = Duration::from_millis(300);
-    let served = Served::with(bounded);
-    let request = post(
+    use std::cell::Cell;
+
+    let wait = config().read_wait;
+    assert_eq!(wait, Duration::from_secs(30));
+    let bytes = post(
         "/v1/event-log/list-run-ids",
         Some(&bearer(Scope::Read)),
         "{}",
     );
-    let mut stream = TcpStream::connect(served.addr).unwrap();
-    stream.write_all(&request[..16]).unwrap();
-    thread::sleep(Duration::from_millis(200));
-    stream.write_all(&request[16..request.len() - 1]).unwrap();
-    thread::sleep(Duration::from_millis(200));
-    let _ = stream.write_all(b"}");
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let mut answer = String::new();
-    std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
-    assert_eq!(status(&answer), "400", "{answer}");
+    let (head, last) = bytes.split_at(bytes.len() - 1);
+    let elapsed = Cell::new(Duration::ZERO);
+    let parts = [(head, 0), (last, 20)];
+    let mut parts = parts.into_iter();
+    let mut reader = crate::server::RequestRead::new(
+        wait,
+        || elapsed.get(),
+        |buf, left| {
+            let (part, before) = parts.next().unwrap();
+            assert_eq!(left, Duration::from_secs(30 - before));
+            buf[..part.len()].copy_from_slice(part);
+            elapsed.set(Duration::from_secs(before + 20));
+            Ok(part.len())
+        },
+    );
+    assert!(matches!(
+        read_request(&mut reader, 1024),
+        Err(crate::server::http::Unread::Cut)
+    ));
+    assert_eq!(elapsed.get(), Duration::from_secs(40));
+
+    let mut expired = crate::server::RequestRead::new(
+        wait,
+        || wait,
+        |_, _| panic!("a request at its deadline must not read again"),
+    );
+    assert!(matches!(
+        read_request(&mut expired, 1024),
+        Err(crate::server::http::Unread::Cut)
+    ));
 }
 
 #[test]

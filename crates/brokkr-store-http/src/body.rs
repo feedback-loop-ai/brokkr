@@ -12,8 +12,8 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::wire::{
-    instant, WireCandidate, WireClaimOutcome, WireHeld, WireJudgement, WireSeen, WireStartRefusal,
-    WireWait,
+    instant, Text, WireCandidate, WireClaimOutcome, WireHeld, WireJudgement, WireSeen,
+    WireStartRefusal, WireWait,
 };
 
 /// A held connection issues a proof in this header. Subsequent requests
@@ -144,16 +144,12 @@ pub(crate) struct ShippedRun {
     pub(crate) events: Vec<EventEnvelope>,
 }
 
-/// An omitted log selects the server's own verified log.
+/// The source of a rebuild: a serving instance, or another log's verified runs.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RebuildReq {
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub(crate) runs: Option<Vec<ShippedRun>>,
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum RebuildReq {
+    Served { id: Text<uuid::Uuid> },
+    Shipped { runs: Vec<ShippedRun> },
 }
 
 /// A claim's worker, lease generation and instant.

@@ -222,6 +222,77 @@ fn a_claim_whose_queue_grows_under_every_round_ends_contended_without_latching()
 }
 
 #[test]
+fn a_checked_claim_reaches_the_backend_through_two_servers() {
+    let upstream = super::Served::start();
+    let backend = upstream.client(crate::Scope::Admin);
+    let server = crate::Server::new(backend, super::config()).unwrap();
+    let proxy = super::Served::serving(server, (), std::path::PathBuf::new(), None);
+    let client = proxy.client(crate::Scope::Admin);
+    let j = super::journal(&client);
+    let generation = client.dispatch_hold(7).unwrap();
+    let entry = enqueue(&j, "work", 0, &[]);
+    let ask = ask("worker", generation);
+
+    let refusal = client.claim_next_checked(
+        &ask,
+        &mut |_| Judgement::Latch("drift".into()),
+        &mut |count| {
+            assert_eq!(count, 1);
+            Err(QueueRefusal::UnknownEntry(EntryId(99)).into())
+        },
+    );
+    assert!(matches!(
+        refusal,
+        Err(StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(99))))
+    ));
+    assert_eq!(client.queue_entry(entry).unwrap().latch, None);
+
+    let claimed = client.claim_next(&ask, &mut |_| Judgement::Admit).unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(claim) if claim.id == entry));
+}
+
+#[test]
+fn a_chained_server_retries_when_its_upstream_offer_moves() {
+    let local = super::Local::new();
+    let j = super::journal(&local.ports);
+    let generation = j.coordination().dispatch_hold(7).unwrap();
+    let first = enqueue(&j, "original", 0, &[]);
+    let path = local._dir.path().join("forge.db");
+    let server = crate::Server::new(local.ports, super::config()).unwrap();
+    let peer_path = path.clone();
+    let upstream = super::Served::serving(
+        server,
+        local._dir,
+        path,
+        Some((
+            1,
+            Box::new(move |server, stream| {
+                let peer = brokkr_store::ports::OwnedSqlitePorts::new(
+                    brokkr_store::Store::open(&peer_path).unwrap(),
+                );
+                enqueue(&super::journal(&peer), "urgent", 1, &[]);
+                server.connection(stream);
+            }),
+        )),
+    );
+    let backend = upstream.client(crate::Scope::Worker);
+    let server = crate::Server::new(backend, super::config()).unwrap();
+    let proxy = super::Served::serving(server, (), std::path::PathBuf::new(), None);
+    let client = proxy.client(crate::Scope::Worker);
+
+    let mut offered = Vec::new();
+    let outcome = client
+        .claim_next(&ask("worker", generation), &mut |candidate| {
+            offered.push(candidate.id);
+            Judgement::Admit
+        })
+        .unwrap();
+    assert_eq!(offered, [EntryId(first.0 + 1)]);
+    assert!(matches!(outcome, ClaimOutcome::Claimed(claim) if claim.payload == "urgent"));
+    assert_eq!(client.queue_entry(first).unwrap().state, EntryState::Queued);
+}
+
+#[test]
 fn a_claim_and_its_steps_run_under_each_generation_as_directly() {
     let steps = parity(|j: &Dyn<'_>| {
         let c = j.coordination();

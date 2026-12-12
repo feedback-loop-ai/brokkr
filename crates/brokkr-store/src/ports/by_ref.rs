@@ -34,6 +34,10 @@ macro_rules! forward_event_log {
                 (**self).remote_address()
             }
 
+            fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
+                (**self).remote_log_id()
+            }
+
             fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
                 (**self).create_run(run_id, manifest)
             }

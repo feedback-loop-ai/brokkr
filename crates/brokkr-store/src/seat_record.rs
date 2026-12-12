@@ -155,18 +155,44 @@ const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 /// v9-only fields.
 const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
 
-/// Which seat-record contract a record is judged against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeatRecordVersion {
-    V1,
-    V2,
-    V3,
-    V4,
-    V5,
-    V6,
-    V7,
-    V8,
-    V9,
+macro_rules! seat_record_versions {
+    ($($version:ident => $contract:ident),+ $(,)?) => {
+        /// Which seat-record contract a record is judged against.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum SeatRecordVersion {
+            $($version),+
+        }
+
+        impl SeatRecordVersion {
+            /// The published file this version validates against, named in
+            /// the refusal so a reader knows which contract was applied.
+            pub fn contract(self) -> &'static str {
+                match self {
+                    $(Self::$version => $contract),+
+                }
+            }
+
+            /// Resolve the published contract path carried by a refusal.
+            pub fn from_contract(contract: &str) -> Option<Self> {
+                match contract {
+                    $($contract => Some(Self::$version),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+seat_record_versions! {
+    V1 => CONTRACT_V1,
+    V2 => CONTRACT_V2,
+    V3 => CONTRACT_V3,
+    V4 => CONTRACT_V4,
+    V5 => CONTRACT_V5,
+    V6 => CONTRACT_V6,
+    V7 => CONTRACT_V7,
+    V8 => CONTRACT_V8,
+    V9 => CONTRACT_V9,
 }
 
 impl SeatRecordVersion {
@@ -227,22 +253,6 @@ impl SeatRecordVersion {
         let older = self.stricter(other);
         let newer = (self != other).then_some(if older == self { other } else { self });
         std::iter::once(older).chain(newer)
-    }
-
-    /// The published file this version validates against, named in the
-    /// refusal so a reader knows which contract was applied.
-    pub fn contract(self) -> &'static str {
-        match self {
-            SeatRecordVersion::V1 => CONTRACT_V1,
-            SeatRecordVersion::V2 => CONTRACT_V2,
-            SeatRecordVersion::V3 => CONTRACT_V3,
-            SeatRecordVersion::V4 => CONTRACT_V4,
-            SeatRecordVersion::V5 => CONTRACT_V5,
-            SeatRecordVersion::V6 => CONTRACT_V6,
-            SeatRecordVersion::V7 => CONTRACT_V7,
-            SeatRecordVersion::V8 => CONTRACT_V8,
-            SeatRecordVersion::V9 => CONTRACT_V9,
-        }
     }
 
     fn source(self) -> &'static str {
