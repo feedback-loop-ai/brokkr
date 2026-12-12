@@ -1,6 +1,6 @@
 # 0149 — Seat launches refuse an installed harness of another major version
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-11
 Date: 2026-12-09
 
 Built: partial (#1240)
