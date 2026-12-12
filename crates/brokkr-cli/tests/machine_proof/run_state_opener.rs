@@ -418,6 +418,12 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-runtime/src/engine/broker/root/mod.rs",
+        "locked",
+        "openat(",
+        "the admission lock file opened in the held coordination root",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/mod.rs",
         "locked_existing",
         "openat(",
         "the coordination root's lock file: not a folder",
