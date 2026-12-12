@@ -266,7 +266,7 @@ impl Engine {
 
     /// Shared decision 0122 verified-candidate witness check, reused by both
     /// `hold_to_verified_candidate` and the opt-in approval gate
-    /// (`engine::approval`, proposed decision 0147).
+    /// (`engine::approval`, decision 0147).
     pub(super) fn check_verified_witness(
         &self,
         phase: &str,

@@ -1,4 +1,4 @@
-//! Revision 4 regression tests for proposed decision 0147.
+//! Revision 4 regression tests for decision 0147.
 
 use super::*;
 

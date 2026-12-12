@@ -608,7 +608,7 @@ pub struct RunView {
     /// The ordered chain composition pinned at start, when present (decision 0136, Slice 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<ChainView>,
-    /// Digest-bound, single-use operator approvals recorded on this run (proposed decision 0147).
+    /// Digest-bound, single-use operator approvals recorded on this run (decision 0147).
     #[serde(default, skip_serializing_if = "ApprovalsView::is_empty")]
     pub approvals: ApprovalsView,
     #[serde(skip_serializing_if = "Option::is_none")]

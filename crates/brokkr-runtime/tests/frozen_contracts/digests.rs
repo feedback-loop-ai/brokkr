@@ -12,7 +12,7 @@ use super::{contracts_tree, digest, workspace};
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
 const FROZEN: [(&str, &str); 68] = [
-    // Decision 0109 ruling 8 (#1088 Slice 1; proposed decision 0154) adds
+    // Decision 0109 ruling 8 (#1088 Slice 1; decision 0154) adds
     // `gate-read.v1` as an optional additive payload extension at event_schema 1.
     (
         "contracts/gate-read.v1.schema.json",

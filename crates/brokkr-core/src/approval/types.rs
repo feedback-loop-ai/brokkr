@@ -1,5 +1,5 @@
 //! Typed value objects and validators for digest-bound, single-use operator
-//! approvals (proposed decision 0147, #1608).
+//! approvals (decision 0147, #1608).
 
 use std::fmt;
 
@@ -258,7 +258,7 @@ impl ApprovalScope {
 /// Quorum deduplicates canonically by ASCII-lowercased [`Self::approver_id`]
 /// after rejecting leading or trailing whitespace. Local approver strings
 /// provide audit attribution and unauthenticated local distinctness; external
-/// cryptographic signer verification is a follow-up layer (proposed decision
+/// cryptographic signer verification is a follow-up layer (decision
 /// 0147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -300,7 +300,7 @@ impl ApproverIdentity {
 
 /// Opt-in per-phase approval gate configuration declared in a recipe bundle
 /// and pinned in the run manifest (future run-manifest schema upon acceptance
-/// of proposed decision 0147).
+/// of decision 0147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalGateRule {

@@ -1,6 +1,6 @@
 # 0144 — Broker surveys stream the bootstrap digest and optimize SHA-256 in dev builds
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-08
 
 Built: built

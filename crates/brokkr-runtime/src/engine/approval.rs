@@ -1,5 +1,5 @@
 //! Runtime opt-in digest-bound operator approval gate enforcement
-//! (proposed decision 0147, #1608; research 0014).
+//! (decision 0147, #1608; research 0014).
 //!
 //! Runs before any seat attempt starts for a gated phase so irreversible
 //! effects (such as `ship`) never execute without valid, unexpired,
@@ -62,7 +62,7 @@ impl PinnedApprovalPolicy {
 
 /// Verified target commit/tree bound by a consumed approval quorum, carried to
 /// driver handoff so the engine re-verifies clean HEAD/tree immediately before
-/// spawning any driver subprocess (proposed decision 0147 ruling 3).
+/// spawning any driver subprocess (decision 0147 ruling 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ApprovedTarget {
     pub(super) phase: String,
@@ -70,7 +70,7 @@ pub(super) struct ApprovedTarget {
 }
 
 /// Optional closure seams for testing approval-gate consumption atomicity and
-/// handoff re-verification (decision 0071 ruling 2, proposed decision 0147).
+/// handoff re-verification (decision 0071 ruling 2, decision 0147).
 pub(super) type ConsumeHook = Box<dyn FnOnce() + Send>;
 pub(super) type HandoffHook = Box<dyn FnOnce(&std::path::Path) + Send>;
 
