@@ -31,6 +31,7 @@ pub(crate) enum VersionProbeTarget<'a> {
         bin: &'a str,
         workdir: &'a Path,
         env: &'a BTreeMap<String, OsString>,
+        args: &'a [&'a str],
     },
 }
 
@@ -61,8 +62,16 @@ impl<'a> VersionProbeTarget<'a> {
                     .build();
                 spawn::observed_version_in(&command, workdir, env, bindings)
             }
-            Self::Clean { bin, workdir, env } => {
-                let command = [bin.to_string(), "--version".to_owned()];
+            Self::Clean {
+                bin,
+                workdir,
+                env,
+                args,
+            } => {
+                let command = super::ArgvBuilder::new(*bin)
+                    .arg("--version")
+                    .args(args.iter().copied())
+                    .build();
                 spawn::observed_version_clean(&command, workdir, env, bindings)
             }
         }

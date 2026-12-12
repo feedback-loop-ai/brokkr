@@ -30,9 +30,9 @@ pub fn recordable_version(version: &str) -> bool {
 ///
 /// Streams arbitrarily long output in bounded memory while producing the exact
 /// same result as [`parse_observed_version`] on the complete byte stream:
-/// strict UTF-8 across every byte (tasks 5302–5306) and the first token of the
-/// first non-empty line that begins with an ASCII digit and fits
-/// [`recordable_version`].
+/// validates UTF-8 across every byte and takes the first version token on
+/// the first non-empty line. The OpenCode banner prefix is handled before
+/// testing for an ASCII leading digit and matching [`recordable_version`].
 #[derive(Debug, Default)]
 pub struct ObservedVersionReader {
     /// Trailing incomplete UTF-8 sequence carried across chunk boundaries
@@ -43,6 +43,7 @@ pub struct ObservedVersionReader {
     state: ScanState,
     token_buf: String,
     token_too_long: bool,
+    opencode_prefix: bool,
     found: Option<String>,
 }
 
@@ -146,7 +147,10 @@ impl ObservedVersionReader {
                     self.state = ScanState::Done;
                     return;
                 }
-                ScanState::OnFirstLine if ch.is_whitespace() => self.commit_token(),
+                ScanState::OnFirstLine if ch.is_whitespace() && !self.token_buf.is_empty() => {
+                    self.commit_token();
+                }
+                ScanState::OnFirstLine if ch.is_whitespace() => {}
                 ScanState::OnFirstLine => self.push_token_char(ch),
             }
         }
@@ -161,23 +165,28 @@ impl ObservedVersionReader {
     }
 
     fn commit_token(&mut self) {
-        let valid = !self.token_too_long
-            && self.token_buf.starts_with(|c: char| c.is_ascii_digit())
-            && recordable_version(&self.token_buf);
-        if valid {
-            self.found = Some(std::mem::take(&mut self.token_buf));
-            self.state = ScanState::Done;
+        // OpenCode 2.5.1 prints "opencode v2.5.1".
+        let token = if self.opencode_prefix {
+            self.token_buf.strip_prefix('v').unwrap_or(&self.token_buf)
         } else {
-            self.token_buf.clear();
+            &self.token_buf
+        };
+        if !self.token_too_long
+            && token.starts_with(|c: char| c.is_ascii_digit())
+            && recordable_version(token)
+        {
+            self.found = Some(token.to_owned());
+            self.state = ScanState::Done;
         }
+        self.opencode_prefix = self.token_buf == "opencode";
+        self.token_buf.clear();
         self.token_too_long = false;
     }
 }
 
-/// Strictly decode `stdout` from a harness's `--version` probe and pick the
-/// first token of the first non-empty line that begins with an ASCII digit and
-/// fits [`recordable_version`]. Shared by every driver and by `brokkr doctor`
-/// (decision 0071 ruling 5).
+/// Strictly decode `stdout` from a harness's `--version` probe and read
+/// the first version token on the first non-empty line. Shared by every driver
+/// and by `brokkr doctor` (decision 0071 ruling 5).
 pub fn parse_observed_version(stdout: &[u8]) -> Option<String> {
     let mut reader = ObservedVersionReader::new();
     reader.push(stdout);

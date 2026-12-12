@@ -54,7 +54,7 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
     let mut export: serde_json::Value = serde_json::from_str(exported()).unwrap();
     let id = export["info"]["id"].as_str().unwrap().to_owned();
     for invalid in ["relative", "/control\ncharacter"] {
-        export["info"]["directory"] = json!(invalid);
+        export["info"]["location"]["directory"] = json!(invalid);
         plan.store
             .publish(&serde_json::to_vec(&export).unwrap())
             .unwrap();
@@ -63,7 +63,7 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
             "{invalid:?}"
         );
     }
-    export["info"]["directory"] = json!(root);
+    export["info"]["location"]["directory"] = json!(root);
     plan.store
         .publish(&serde_json::to_vec(&export).unwrap())
         .unwrap();

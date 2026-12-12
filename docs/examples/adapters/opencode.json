@@ -7,7 +7,7 @@
       "DEEPSEEK_API_KEY",
       "ALIBABA_TOKEN_PLAN_API_KEY"
     ],
-    "measured": "docs/evidence/adapters/opencode-cli-1-19.md, The level 1 seat shape reads “the DashScope token-plan key as ALIBABA_TOKEN_PLAN_API_KEY”. The same table records “deepseek/deepseek-flash, high, DEEPSEEK_API_KEY”."
+    "measured": "docs/evidence/adapters/opencode-cli-2-5.md, Host and versions and The level 1 seat shape for 2.x record DEEPSEEK_API_KEY and ALIBABA_TOKEN_PLAN_API_KEY."
   },
   "binary": "opencode",
   "driver": [
@@ -64,7 +64,7 @@
   },
   "mcp": {
     "carriage": {
-      "measured": "docs/evidence/adapters/opencode-cli-1-19.md, iso-08-engine-carriage-cold and iso-09-engine-carriage-replacement reads “engine only”."
+      "measured": "docs/evidence/adapters/opencode-cli-2-5.md, iso-08-engine-carriage-cold and iso-09-engine-carriage-replacement reads “engine only”."
     },
     "shapes": [
       {
@@ -73,20 +73,20 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "1.19.6",
+          "version": "2.5.1",
           "host": "linux"
         },
         "ambient": {
-          "measured": "iso-03: “none”; iso-08: “engine only”. iso-02: “the engine must own HOME and the XDG dirs”. iso-07: “The managed scope loads under every flag”, so the driver refuses managed files. (docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2))"
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-03 started no servers and iso-08 started only the configured engine server."
         },
         "native_write": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "store_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "process_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         }
       },
       {
@@ -95,20 +95,20 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "1.19.6",
+          "version": "2.5.1",
           "host": "linux"
         },
         "ambient": {
-          "measured": "iso-04: “none”; iso-09: “engine only”. iso-02: “the engine must own HOME and the XDG dirs”. iso-07: “The managed scope loads under every flag”, so the driver refuses managed files. (docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2))"
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-04 started no servers and iso-09 started only the configured engine server."
         },
         "native_write": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "store_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "process_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured reads “opencode's permission check is not confinement”."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         }
       },
       {
@@ -119,20 +119,20 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "1.19.6",
+          "version": "2.5.1",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-10 started no servers; iso-11 started the configured engine server alone; iso-12 was the positive control."
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-10 started no servers; iso-11 started the configured engine server alone; iso-12 was the positive control."
         },
         "native_write": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "store_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         },
         "process_read": {
-          "unmeasured": "docs/evidence/adapters/opencode-cli-1-19.md, Not measured: opencode permissions do not establish confinement."
+          "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
         }
       },
       {
@@ -141,14 +141,14 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "1.19.6",
+          "version": "2.5.1",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-08-engine-carriage-cold started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-08-engine-carriage-cold started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
         },
         "native_write": {
-          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, Level 3: l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused bash, write and webfetch. This measures tool denial in opencode."
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, Level 3: l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused shell, write, webfetch and execute."
         },
         "store_read": {
           "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
@@ -163,14 +163,14 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "1.19.6",
+          "version": "2.5.1",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-09-engine-carriage-replacement started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-09-engine-carriage-replacement started only the configured engine sentinel in the private HOME shape. Level 3 capture turns offered only the hands tool."
         },
         "native_write": {
-          "measured": "docs/evidence/adapters/opencode-cli-1-19.md, Level 3: l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused bash, write and webfetch. This measures tool denial in opencode."
+          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, Level 3: l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused shell, write, webfetch and execute."
         },
         "store_read": {
           "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
@@ -189,19 +189,19 @@
           "webfetch"
         ],
         "on": {
-          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "unsupported": "opencode offers no native web grant."
         },
         "off": {
-          "default": "Level 3 offers only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow). For level 1, docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "default": "The Level 1 permission allow-list omits webfetch. The Level 3 permission block admits only workspace hands."
         },
         "restrictions": {
-          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “tools: {\"webfetch\": false} removes webfetch from the request”."
+          "unsupported": "opencode offers no native web grant."
         },
         "evidence": {
-          "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
-          "scope": "tools: {\"webfetch\": false} removes webfetch from the request",
+          "source": "docs/evidence/adapters/opencode-cli-2-5.md, Level 1 permission surface and Level 3 (opencode 2.5.1, Linux)",
+          "scope": "pin-cap-seat-tools-allowlist excludes webfetch and l3-cap-perm-star-deny-mcp-allow offers only hands.",
           "limitations": [
-            "Level 1 shell commands have their own authority. The Level 3 capture turns offer only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow)."
+            "Level 1 shell commands have their own authority. Level 3 capture turns used a sentinel in place of the real box."
           ]
         }
       },
@@ -211,19 +211,19 @@
           "websearch"
         ],
         "on": {
-          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "unsupported": "opencode offers no native web grant."
         },
         "off": {
-          "default": "Level 3 offers only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow). For level 1, docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "default": "The Level 1 permission allow-list omits websearch. The Level 3 permission block admits only workspace hands."
         },
         "restrictions": {
-          "unsupported": "opencode offers no native web grant. docs/evidence/adapters/opencode-cli-1-19.md, Tools reads “websearch (Exa, behind OPENCODE_ENABLE_EXA)”."
+          "unsupported": "opencode offers no native web grant."
         },
         "evidence": {
-          "source": "docs/evidence/adapters/opencode-cli-1-19.md, Tools (opencode 1.19.6, Linux)",
-          "scope": "websearch (Exa, behind OPENCODE_ENABLE_EXA)",
+          "source": "docs/evidence/adapters/opencode-cli-2-5.md, Level 1 permission surface and Level 3 (opencode 2.5.1, Linux)",
+          "scope": "pin-cap-seat-tools-allowlist excludes websearch and l3-cap-perm-star-deny-mcp-allow offers only hands.",
           "limitations": [
-            "Level 1 shell commands have their own authority. The Level 3 capture turns offer only the hands tool (l3-cap-tools-star-off-mcp-on and l3-cap-perm-star-deny-mcp-allow)."
+            "Level 1 shell commands have their own authority. Level 3 capture turns used a sentinel in place of the real box."
           ]
         }
       }
@@ -236,8 +236,8 @@
     "work-site": {
       "status": "supported",
       "identity": {
-        "version": "1.19.6",
-        "applies_to": "1.19.6"
+        "version": "2.5.1",
+        "applies_to": "2.5.1"
       },
       "classes": [
         "work"
@@ -247,14 +247,14 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-warm rejoins with -s; resume-other-cwd-dir-flag exits from another directory when the session directory is passed.",
-        "restrictions": "docs/evidence/adapters/opencode-cli-1-19.md, MCP isolation (SI2): iso-10 and iso-11 with engine HOME and XDG directories, --pure and project configuration disabled.",
-        "root": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-cold and resume-warm carry the same sessionID; session-export-resumed records the same id and directory after both turns in the persistent OPENCODE_DB store.",
-        "accounting": "docs/evidence/adapters/opencode-cli-1-19.md, Level 2: sessions and resume. resume-warm emits its own step_finish usage, while session-export-resumed keeps the assistant messages for both visits."
+        "interface": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-warm rejoins with -s and resume-other-cwd runs in the stored session directory.",
+        "restrictions": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-10 and iso-11 with engine HOME and XDG directories, --standalone and project configuration disabled.",
+        "root": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-unknown-id creates a new session. session-export-resumed records the same id and directory with the earlier messages in the persistent OPENCODE_DB store.",
+        "accounting": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-warm emits its own step_finish usage, while session-export-resumed keeps the assistant messages for both visits."
       },
       "limitations": [
         "Measured on Linux without Brokkr hands. macOS and boxed rejoins are unmeasured.",
-        "The continuity recordings use deepseek/deepseek-flash at its default effort. pin-export-qwen4max measures explicit high effort in session and assistant data on a cold turn."
+        "The continuity recordings use deepseek/deepseek-flash at low effort. pin-export-qwen4max measures high effort in session and assistant data on a cold turn."
       ]
     }
   },

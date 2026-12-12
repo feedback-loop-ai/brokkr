@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
 use brokkr_protocol::DeclaredTranscriptKind;
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeMap, Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapters::{self, mcp};
@@ -22,7 +22,8 @@ use super::workspace_tool;
 mod store;
 pub(crate) use store::Store;
 
-const VERSION: &str = "1.19.6";
+const VERSION: &str = "2.5.1";
+pub(crate) const INVOCATION_FLAGS: [&str; 2] = ["--standalone", "--print-logs"];
 pub(crate) const REJOIN: Rule = Rule::kept(
     AdapterKind::Opencode,
     DeclaredTranscriptKind::OpencodeSession,
@@ -67,6 +68,8 @@ pub(crate) enum LaunchError {
     Grant(String),
     #[error("opencode refuses managed configuration at '{0}'")]
     Managed(PathBuf),
+    #[error("opencode refuses background service state at '{0}'")]
+    Service(PathBuf),
     #[error("could not check opencode configuration at '{0}': {1}")]
     ConfigCheck(PathBuf, std::io::Error),
     #[error("could not stage the opencode engine directory: {0}")]
@@ -140,10 +143,39 @@ enum Permission {
 struct NativePermissions<'a> {
     #[serde(rename = "*")]
     other: Permission,
-    bash: BTreeMap<&'a str, Permission>,
+    read: BTreeMap<&'static str, Permission>,
+    edit: Permission,
+    write: Permission,
+    glob: Permission,
+    grep: Permission,
+    skill: Permission,
+    shell: ShellPermissions<'a>,
+    execute: Permission,
+    webfetch: Permission,
+    websearch: Permission,
+    question: Permission,
     external_directory: Permission,
     doom_loop: Permission,
-    read: BTreeMap<&'static str, Permission>,
+}
+
+/// OpenCode applies matching shell rules in serialization order (record item 30).
+struct ShellPermissions<'a>(Vec<&'a str>);
+
+impl Serialize for ShellPermissions<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use Permission::{Allow, Deny};
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("*", &Deny)?;
+        for grant in &self.0 {
+            map.serialize_entry(grant, &Allow)?;
+        }
+        // Item 34 measures shell parsing of chains and substitutions, and an
+        // admitted output redirection. Deny these characters after the grants.
+        for pattern in ["*;*", "*&*", "*|*", "*$(*", "*`*", "*>*", "*<*", "*\n*"] {
+            map.serialize_entry(pattern, &Deny)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Serialize)]
@@ -159,6 +191,7 @@ struct BoxedPermissions {
     other: Permission,
     #[serde(flatten)]
     tools: BTreeMap<String, Permission>,
+    execute: Permission,
     external_directory: Permission,
     doom_loop: Permission,
 }
@@ -200,7 +233,6 @@ struct Config<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<[&'a Path; 1]>,
     permission: Permissions<'a>,
-    tools: BTreeMap<String, bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp: Option<BTreeMap<&'static str, LocalServer>>,
     snapshot: bool,
@@ -209,42 +241,40 @@ struct Config<'a> {
 impl<'a> Config<'a> {
     fn new(pin: &'a Pin, hands: Hands<'a>, instructions: Option<&'a Path>) -> Self {
         use Permission::{Allow, Deny};
-        let (permission, tools, mcp) = match hands {
-            Hands::Native(grants) => {
-                let mut bash = BTreeMap::from([("*", Deny)]);
-                bash.extend(grants.into_iter().map(|glob| (glob, Allow)));
-                let permission = Permissions::Native(NativePermissions {
-                    other: Allow,
-                    bash,
+        let (permission, mcp) = match hands {
+            Hands::Native(grants) => (
+                Permissions::Native(NativePermissions {
+                    other: Deny,
+                    read: BTreeMap::from([("*", Allow), ("*.env", Deny), ("*.env.*", Deny)]),
+                    edit: Allow,
+                    write: Allow,
+                    glob: Allow,
+                    grep: Allow,
+                    skill: Allow,
+                    shell: ShellPermissions(grants),
+                    execute: Deny,
+                    webfetch: Deny,
+                    websearch: Deny,
+                    question: Deny,
                     external_directory: Deny,
                     doom_loop: Deny,
-                    read: BTreeMap::from([("*", Allow), ("*.env", Deny), ("*.env.*", Deny)]),
-                });
-                (
-                    permission,
-                    BTreeMap::from([("webfetch".into(), false)]),
-                    None,
-                )
-            }
+                }),
+                None,
+            ),
             Hands::Boxed(command) => {
                 let permission = Permissions::Boxed(BoxedPermissions {
                     other: Deny,
                     tools: BTreeMap::from([(workspace_tool(), Allow)]),
+                    execute: Deny,
                     external_directory: Deny,
                     doom_loop: Deny,
                 });
-                let tools =
-                    BTreeMap::from([("*".into(), false), (format!("{SERVER_NAME}_*"), true)]);
                 let server = LocalServer {
                     kind: Local::Local,
                     command,
                     enabled: true,
                 };
-                (
-                    permission,
-                    tools,
-                    Some(BTreeMap::from([(SERVER_NAME, server)])),
-                )
+                (permission, Some(BTreeMap::from([(SERVER_NAME, server)])))
             }
         };
         Self {
@@ -259,7 +289,6 @@ impl<'a> Config<'a> {
             )]),
             instructions: instructions.map(|path| [path]),
             permission,
-            tools,
             mcp,
             snapshot: false,
         }
@@ -273,7 +302,8 @@ pub(crate) struct Plan {
     pub(crate) offered: Option<String>,
     pub(crate) decline: Option<Decline>,
     durable: Option<DurableHome>,
-    engine: tempfile::TempDir,
+    engine: EngineHome,
+    pub(crate) session: String,
     pub(crate) env: BTreeMap<String, OsString>,
     pub(crate) directory: PathBuf,
     pub(crate) managed: PathBuf,
@@ -302,7 +332,8 @@ impl Plan {
             decline,
         } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
         let env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
-        let argv = argv(ctx.bin, &pin, &directory, offered.as_deref(), boxed)?;
+        let session = offered.clone().unwrap_or_else(cold_session);
+        let argv = argv(ctx.bin, &pin, &session);
         Ok(Self {
             store,
             transcript: declared && durable.is_some(),
@@ -311,6 +342,7 @@ impl Plan {
             decline,
             durable,
             engine,
+            session,
             env,
             directory,
             managed: managed.into(),
@@ -320,13 +352,23 @@ impl Plan {
         })
     }
 
+    pub(crate) fn check_isolation(&self) -> Result<(), LaunchError> {
+        check_managed(&self.managed)?;
+        let state = self.engine.path().join("state/opencode/service.json");
+        if present(&state)? {
+            return Err(LaunchError::Service(state));
+        }
+        Ok(())
+    }
+
     pub(crate) fn decline_rejoin(&mut self, bin: &str, reason: Decline) -> Result<(), LaunchError> {
         self.offered = None;
         self.decline = Some(reason);
         self.store = Store::cold(self.durable.as_ref(), self.engine.path())?;
         self.env
             .insert("OPENCODE_DB".into(), self.store.database().into());
-        self.argv = argv(bin, &self.pin, &self.directory, None, false)?;
+        self.session = cold_session();
+        self.argv = argv(bin, &self.pin, &self.session);
         Ok(())
     }
 }
@@ -400,31 +442,18 @@ fn rejoin(
     Ok(store)
 }
 
-fn argv(
-    bin: &str,
-    pin: &Pin,
-    directory: &Path,
-    offered: Option<&str>,
-    boxed: bool,
-) -> Result<Vec<String>, LaunchError> {
-    let mut argv = ArgvBuilder::new(bin)
-        .args(["run", "--pure"])
-        .args(boxed.then_some("--print-logs"))
-        .args([
-            "--format",
-            "json",
-            "--title",
-            "Brokkr",
-            "-m",
-            &pin.model,
-            "--variant",
-            &pin.effort,
-        ]);
-    if let Some(id) = offered {
-        let directory = directory.to_str().ok_or(LaunchError::Target)?;
-        argv = argv.args(["-s", id, "--dir", directory]);
-    }
-    Ok(argv.build())
+fn cold_session() -> String {
+    format!("ses_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn argv(bin: &str, pin: &Pin, session: &str) -> Vec<String> {
+    ArgvBuilder::new(bin)
+        .arg("run")
+        .args(INVOCATION_FLAGS)
+        .args(["--format", "json", "--title", "Brokkr", "-m"])
+        .arg(format!("{}#{}", pin.model, pin.effort))
+        .args(["-s", session])
+        .build()
 }
 
 fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<(Hands<'a>, bool), LaunchError> {
@@ -531,16 +560,44 @@ fn working_directory(workdir: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-fn stage(ctx: &LaunchContext<'_>) -> Result<tempfile::TempDir, std::io::Error> {
-    let root = mcp::host_config_root(ctx.workdir, ctx.input)?;
-    let engine = mcp::private_config_dir(&root, "brokkr-opencode-")?;
-    for name in ["config/opencode", "data", "cache", "state", "tmp"] {
-        fs::create_dir_all(engine.path().join(name))?;
+struct EngineHome {
+    root: tempfile::TempDir,
+    config: fs::File,
+}
+
+impl EngineHome {
+    fn path(&self) -> &Path {
+        self.root.path()
     }
-    let config_mode = fs::Permissions::from_mode(0o555);
-    fs::set_permissions(engine.path().join("config/opencode"), config_mode)?;
-    fs::write(engine.path().join("catalog.json"), CATALOG)?;
-    Ok(engine)
+}
+
+impl Drop for EngineHome {
+    fn drop(&mut self) {
+        // The temporary directory must be able to unlink service.json.
+        let _ = self
+            .config
+            .set_permissions(fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn stage(ctx: &LaunchContext<'_>) -> Result<EngineHome, std::io::Error> {
+    use std::io::Write;
+    let root = mcp::host_config_root(ctx.workdir, ctx.input)?;
+    let root = mcp::private_config_dir(&root, "brokkr-opencode-")?;
+    for name in ["config/opencode", "data", "cache", "state", "tmp"] {
+        fs::create_dir_all(root.path().join(name))?;
+    }
+    fs::write(root.path().join("catalog.json"), CATALOG)?;
+    let config = root.path().join("config/opencode");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(config.join("service.json"))?
+        .write_all(br#"{"disabled":true}"#)?;
+    let config = fs::File::open(config)?;
+    config.set_permissions(fs::Permissions::from_mode(0o555))?;
+    Ok(EngineHome { root, config })
 }
 
 fn configured_environment(
@@ -575,11 +632,11 @@ fn environment(
         ("XDG_STATE_HOME", root.join("state").into()),
         ("TMPDIR", root.join("tmp").into()),
         ("OPENCODE_MODELS_PATH", root.join("catalog.json").into()),
-        ("OPENCODE_PURE", "1".into()),
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
-        ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
         ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
+        ("OPENCODE_DISABLE_FREE_MODELS", "1".into()),
+        ("OPENCODE_PTY_SOCKET_DIR", root.join("tmp").into()),
         ("OPENCODE_DISABLE_MODELS_FETCH", "1".into()),
         (
             "OPENCODE_CONFIG_CONTENT",

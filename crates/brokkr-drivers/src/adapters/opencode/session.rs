@@ -7,11 +7,11 @@ use brokkr_core::seat::{
 
 use super::super::{AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
 use super::export::Export;
-use super::{spawn_fed_clean, without_ansi, Emitted, Fold, Plan, TurnError};
+use super::{check_logs, spawn_fed_clean, Emitted, Fold, Plan, TurnError};
 use crate::adapters::spawn::FoldDisposition;
-use crate::adapters::stderr::{CapturedStderr, StderrEnd};
+use crate::adapters::stderr::StderrEnd;
 use crate::drivers::kept_rejoin::{masks, Decline};
-use crate::drivers::opencode::launch::{check_managed, LaunchError, Store, REJOIN};
+use crate::drivers::opencode::launch::{LaunchError, Store, INVOCATION_FLAGS, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
 
@@ -25,15 +25,9 @@ pub(crate) fn kept_directory(store: &Store, id: &str) -> Result<PathBuf, LaunchE
     Ok(directory.to_path_buf())
 }
 
-pub(super) fn session_missing(stderr: &[u8]) -> bool {
-    without_ansi(&String::from_utf8_lossy(stderr))
-        .lines()
-        .any(|line| line.trim() == "Error: Session not found")
-}
-
 pub(super) struct TurnProof {
     before: Option<Export>,
-    version: Option<String>,
+    pub(super) version: Option<String>,
 }
 
 impl TurnProof {
@@ -61,7 +55,6 @@ impl TurnProof {
         };
         let before = match preflight(plan, ctx, id) {
             Ok(export) => Some(export),
-            Err(error @ TurnError::UnknownSession(_)) => return Err(error),
             Err(error) => {
                 plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
                 None
@@ -71,25 +64,27 @@ impl TurnProof {
     }
 
     pub(super) fn complete(
-        self,
+        &self,
         plan: &Plan,
         ctx: &LaunchContext<'_>,
         fold: &Fold,
     ) -> Result<ConfirmedTurn, TurnError> {
         let bytes = export_bytes(plan, ctx, &fold.session)?;
         let export = Export::read(&bytes, &fold.session)?;
-        export.verify_pin(&plan.pin)?;
         if plan.transcript {
             plan.store.require_database()?;
             export.verify_turn(
                 &plan.directory,
                 self.before.as_ref(),
-                fold.finished_part.as_ref(),
+                fold.finished_message.as_deref(),
             )?;
+        }
+        export.verify_pin(&plan.pin)?;
+        if plan.transcript {
             plan.store.publish(&bytes).map_err(TurnError::Keep)?;
         }
         Ok(ConfirmedTurn {
-            version: self.version,
+            version: self.version.clone(),
         })
     }
 }
@@ -100,9 +95,10 @@ fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, T
     if export.directory() != plan.directory {
         return Err(TurnError::ExportDirectory);
     }
+    let retained = plan.store.retained_export().map_err(TurnError::Keep)?;
+    let retained = Export::read(&retained, id)?;
+    export.require_history(&retained)?;
     export.verify_pin(&plan.pin)?;
-    // The snapshot includes any unfinished work since the last confirmed turn.
-    plan.store.publish(&bytes).map_err(TurnError::Keep)?;
     Ok(export)
 }
 
@@ -164,30 +160,19 @@ fn check_address(
 }
 
 fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
-    let argv = ArgvBuilder::new(ctx.bin).args(["export", id]).build();
-    let (success, bytes, stderr) = capture(plan, ctx, &argv)?;
-    if let Some(offered) = plan
-        .offered
-        .as_ref()
-        .filter(|_| !success && session_missing(stderr.bytes()))
-    {
-        return Err(TurnError::UnknownSession(offered.clone()));
-    }
-    success.then_some(bytes).ok_or(TurnError::Export)
-}
-
-fn capture(
-    plan: &Plan,
-    ctx: &LaunchContext<'_>,
-    argv: &[String],
-) -> Result<(bool, Vec<u8>, CapturedStderr), TurnError> {
-    check_managed(&plan.managed)?;
-    let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, ctx.bindings)?;
+    let argv = ArgvBuilder::new(ctx.bin)
+        .args(["session", "export"])
+        .args(INVOCATION_FLAGS)
+        .arg(id)
+        .build();
+    plan.check_isolation()?;
+    let mut fed = spawn_fed_clean(&argv, "", &plan.directory, &plan.env, ctx.bindings)?;
     let (output, halted) = read_export(fed.take_stdout());
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
     let captured = stderr.take(halted);
     complete_capture(halted, captured.end())?;
-    Ok((status.success(), output, captured))
+    check_logs(captured.bytes(), plan.boxed)?;
+    status.success().then_some(output).ok_or(TurnError::Export)
 }
 
 fn read_export(stdout: impl Read) -> (Vec<u8>, bool) {

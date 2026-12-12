@@ -636,87 +636,70 @@ the operator to install.
 | `opencode-qwen4-max` | `alibaba-token-plan/qwen4-max` | `low`, `high`, `xhigh` | `ALIBABA_TOKEN_PLAN_API_KEY` |
 | `opencode-glm54` | `alibaba-token-plan/glm-5.4` | `low`, `high`, `max` | `ALIBABA_TOKEN_PLAN_API_KEY` |
 
-The driver requires `-m` and `--variant` and checks the effort against its
-model's list before starting opencode. The engine stages a pinned catalog,
-fixes the provider's base URL from it, disables catalog fetch and auto-update,
-and enables only the named provider. The catalog supplies the token-plan models
-missing from the bundled opencode 1.19.6 catalog.
-[Controller's record](../evidence/adapters/opencode-cli-1-19.md)
+Install OpenCode 2.5.1. The adapter passes the model and effort to Brokkr,
+which sends a single `-m provider/model#effort` to OpenCode. The engine
+stages a pinned catalog, fixes the provider's base URL from it, disables
+catalog fetch and auto-update, enables only the named provider, and
+disables free models. [Controller's record](../evidence/adapters/opencode-cli-2-5.md)
 
-The engine builds a fresh HOME and XDG directories, makes the opencode config folder
-read-only and runs with `--pure`. It disables repository config and adds an
-absolute AGENTS.md instruction if the file exists in the working directory.
-Hosts with a managed opencode.json or opencode.jsonc are refused before
-launch. Linux looks in `/etc/opencode`. Native web tools are unavailable.
-At level 1, the driver uses explicit deny rules for the defaults that would
-ask. Bash starts denied and admits the granted command globs. A permitted
-shell command runs with the authority of the unboxed seat.
+The engine builds a fresh HOME and XDG directories, writes a disabled
+service.json before making the config folder read-only, and gives
+each invocation `--standalone` and `--print-logs`. The PTY sockets live
+under the seat's private temporary directory. The driver disables
+project and Claude configuration and passes the working directory's
+AGENTS.md as an absolute instruction path when present. A host with
+managed `opencode.json` or `opencode.jsonc` is refused.
+[Controller's record](../evidence/adapters/opencode-cli-2-5.md#service-and-processes-new-in-2x)
 
-A turn must end with `step_finish` and reason `stop`. An error row or an
-auto-rejected permission request refuses even when opencode exits 0. The
-driver reads `opencode export` in the same private environment and requires
-the session and every assistant message to agree with the pinned model and
-effort. An unreadable export also refuses the seat.
+At level 1, permissions deny by default and allow the native read,
+edit, write, glob, grep and skill tools. The read rules deny `.env`
+files, and external-directory requests are denied. Shell grants become
+command globs followed by deny rules for shell operators. A permitted
+shell command runs with the authority of the unboxed seat. Web fetch,
+web search, questions and Code Mode `execute` are denied.
+[Controller's record](../evidence/adapters/opencode-cli-2-5.md#level-1-permission-surface-what-a-seat-must-deny-in-2x)
 
-The driver sums tokens and cost across the turn's steps. DeepSeek contributes
-the cost opencode computed. A zero cost with token usage, as measured on the
-Alibaba token plan, is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-1-19.md)
+A turn must end with `step_finish` and reason `stop`. An error row,
+an auto-rejected permission request, or a configuration normalization
+warning refuses the turn. The driver reads `opencode session export
+--standalone <id>` in the same private environment and requires the
+session and all message model objects to agree with the pin, including
+effort. An unreadable export refuses the turn. The driver sums
+input, output, reasoning, and cache read and write counts across steps.
+A zero cost with token usage, as measured on the Alibaba token plan,
+is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-2-5.md#facts)
 
 At level 2, the example adapter keeps its OpenCode SQLite store with
 `OPENCODE_DB` in the site's own directory in the keyed seat tree outside
 the worktree (decision 0161). Sweep keeps that directory through visits
 and retries while the run is live and applies the seat-tree rules when
 the run ends. Without a retained home, the store lasts for the launch.
-The cold turn gets its id from OpenCode. Every stdout row must carry that
-id, and a post-turn export must confirm it and the working directory.
-The driver does not create sessions with `opencode import`.
+The engine chooses the cold session ID and passes it with `-s`.
 
-An unboxed work seat on the measured OpenCode 1.19.6 shape can rejoin with
-`-s <id> --dir <directory>` under the same isolation and pin. The explicit
-directory avoids the hang observed when rejoining from another directory.
-The driver checks every stdout row against the offer and requires the new
-turn to appear in the export after the pre-turn history. The run can
-rejoin a previously confirmed root after an interrupted turn. If the driver
-cannot qualify the offer, it records a resume refusal and starts a fresh
-session. A qualified session that OpenCode reports missing refuses the turn.
+An eligible unboxed work seat rejoins with `-s <id>`. The driver checks
+that the live export contains the history last kept for that root before
+running the turn. The final export must contain the pre-turn history
+followed by the newly streamed assistant turn, in the same session and
+directory. OpenCode can create an empty session for an unknown ID.
+Missing or different history causes an `instance-changed` decline and
+a cold turn. Other qualification failures keep their existing refusal
+tokens. [Controller's record](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)
 
 `brokkr runs inspect` identifies the retained transcript by session id and
 store directory. Open it with `brokkr runs transcript --run <run> --seat <seat>`.
-The reader opens the kept export beside the SQLite store read-only. After the
-next export, a running tool left by an interrupted turn appears as
-unfinished. [Controller's record](../evidence/adapters/opencode-cli-1-19.md#level-2-sessions-and-resume)
+The reader opens the kept export beside the SQLite store read-only.
 
 #### Level 3 with workspace hands
 
-Boxed seats use a temporary store for the turn and refuse a rejoin before
-opening a store. The record measured cold and replacement boxed launches.
-
-The level 3 shape uses the same private configuration and adds a local
-Brokkr MCP server. The driver binds `brokkr hands serve` to the site's
-sealed workspace, artifact root and reach. The prompt names its tool
-`brokkr_workspace`. The boxed configuration disables native tools,
-including web tools, with `tools` and starts `permission` at deny. It
-allows the hands tool by name and keeps external-directory and doom-loop
-requests denied. Level 1's tool-permission grants do not apply here because
-the boxed seat has no Bash tool. The scripted native-slip turn recorded
-tool errors for attempted Bash, Write and WebFetch calls.
-[Controller's level 3 record](../evidence/adapters/opencode-cli-1-19.md#level-3-native-tools-off-the-engines-mcp-server-on)
-
-Boxed runs add `--print-logs`. The driver scans captured stderr in memory
-after removing terminal escapes. A `server unavailable` diagnostic keyed to
-the hands server refuses the turn before export, even if opencode exits 0
-with an answer. A successful turn still requires complete stderr capture.
-The refusal uses fixed text and the usual masking path, and the startup
-logs stay out of the journal.
-
-The driver accepts answers that use no tool if the other checks pass.
-The record's sentinel start lines and calls prove startup in the recorded
-turns. A completed hands call confirms the server answered during a run.
-The record measured the tool and permission wildcard forms separately.
-It used a sentinel in place of the real box, leaving the box's reach,
-a server dying mid-turn, and an MCP call under a `deny` or `ask` permission
-unmeasured.
-[Controller's level 3 record](../evidence/adapters/opencode-cli-1-19.md#level-3-native-tools-off-the-engines-mcp-server-on)
+Boxed seats use a temporary store and refuse rejoin before opening a
+store. Their configuration starts at deny and allows only the engine's
+local MCP tool `brokkr_workspace`. The engine binds `brokkr hands serve`
+to the site's sealed workspace, artifact root and reach. Boxed turns
+refuse a captured `mcp connect failed` diagnostic for the engine server
+or a completed call to another tool. A tool-less turn may answer if
+the other checks pass. The measured provider request offered exactly the
+hands tool. The recording uses a sentinel in place of the real box.
+[Controller's level 3 record](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
 
 ### pi, a provisional harness
 

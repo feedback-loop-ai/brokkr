@@ -43,14 +43,33 @@ fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnEr
 fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("stream.ndjson"), rows).unwrap();
-    fs::write(root.join("export.json"), exported()).unwrap();
     let fake = executable(
         root,
         "fake-opencode",
         &format!("#!/bin/sh\nset -eu\n{body}\n"),
     );
-    invoke_at(root, &fake, "Reply READY")
+    with_context(root, &fake, "Reply READY", |ctx| {
+        let plan = Plan::build(&ctx, &root.join("managed"))?;
+        let rows = rows
+            .lines()
+            .map(|line| {
+                if let Ok(mut row) = serde_json::from_str::<Value>(line) {
+                    row["sessionID"] = json!(plan.session);
+                    row.to_string()
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(root.join("stream.ndjson"), rows).unwrap();
+        fs::write(
+            root.join("export.json"),
+            exported().replace(SESSION, &plan.session),
+        )
+        .unwrap();
+        invoke(plan, &ctx, None, &mut |_| {})
+    })
 }
 
 #[test]
@@ -119,26 +138,20 @@ fn opencode_pre_session_refusals_keep_their_class_and_mask() {
     let rate_limited = json!({
         "type": "error",
         "sessionID": SESSION,
-        "error": {"name": "APIError", "data": {"statusCode": 429}}
+        "error": {"type": "provider.auth", "message": "refused", "status": 429}
     });
     for (rows, class, status, words) in [
         (
             rate_limited.to_string(),
             RefusalClass::RateLimit,
             Some(429),
-            "opencode reported APIError (HTTP 429)",
-        ),
-        (
-            record!("bad-key", "ndjson").into(),
-            RefusalClass::Other,
-            Some(401),
-            "opencode reported APIError (HTTP 401)",
+            "opencode reported provider.auth (HTTP 429)",
         ),
         (
             record!("no-key-named", "ndjson").into(),
             RefusalClass::Other,
             None,
-            "opencode reported UnknownError: model 'alibaba-token-plan/qwen4-max' was not found or ALIBABA_TOKEN_PLAN_API_KEY is unset",
+            "opencode reported provider.no-route: model 'alibaba-token-plan/qwen4-max' is unavailable or ALIBABA_TOKEN_PLAN_API_KEY is unset",
         ),
     ] {
         let invocation = run_stream(&rows, "cat stream.ndjson").unwrap();
@@ -176,7 +189,7 @@ fn opencode_rejects_bad_rows_and_provider_errors_after_work() {
     let provider_error = json!({
         "type": "error",
         "sessionID": SESSION,
-        "error": {"name": "APIError", "data": {"statusCode": 429}}
+        "error": {"type": "provider.auth", "message": "refused", "status": 429}
     });
     let rows = format!("{started}\n{provider_error}");
     assert!(matches!(
@@ -189,7 +202,7 @@ fn opencode_rejects_bad_rows_and_provider_errors_after_work() {
     let unavailable = json!({
         "type": "error",
         "sessionID": SESSION,
-        "error": {"name": "UnknownError", "data": {"message": "Unexpected server error. Check server logs for details."}}
+        "error": {"type": "provider.no-route", "message": "Model unavailable"}
     });
     let rows = format!("{started}\n{unavailable}");
     assert!(matches!(
@@ -218,7 +231,11 @@ fn opencode_launch_and_export_failures_cannot_answer() {
     assert_eq!(invocation.answer, None);
     assert_eq!(invocation.refusal, None);
 
-    let body = r#"if [ "$1" = export ]; then cat export.json; exit 7; fi
+    let body = r#"if [ "$1" = session ]; then
+    [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ] || exit 8
+    cat export.json
+    exit 7
+fi
 cat stream.ndjson"#;
     assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
     let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
@@ -319,122 +336,82 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
 }
 
 #[test]
-fn opencode_refuses_to_retract_a_masked_unknown_session() {
+fn opencode_refuses_a_service_state_file_before_invocation() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let fake = executable(
-        &root,
-        "missing-session",
-        "#!/bin/sh\n[ \"$1\" = export ] || exit 2\nprintf 'Error: Session not found\\n' >&2\nexit 1\n",
-    );
-    with_context(&root, &fake, "", |ctx| {
-        let mut input = kept_rejoin_input(&root);
-        let managed = root.join("managed");
-        let cold = Plan::build(
-            &LaunchContext {
-                input: &input,
-                ..ctx
-            },
-            &managed,
-        )
-        .unwrap();
-        fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
-        let mut export: Value = serde_json::from_str(exported()).unwrap();
-        export["info"]["directory"] = json!(root);
-        cold.store
-            .publish(&serde_json::to_vec(&export).unwrap())
-            .unwrap();
-        input["resume_context"]["owned_target"] = json!({
-            "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
-        });
-        drop(cold);
-
-        let bindings = [binding("SESSION", SESSION)];
-        let ctx = LaunchContext {
-            input: &input,
-            session: Some(SESSION),
-            bindings: &bindings,
-            ..ctx
-        };
-        let plan = Plan::build(&ctx, &managed).unwrap();
-        assert_eq!(plan.offered.as_deref(), Some(SESSION), "{:?}", plan.decline);
-
-        let mut rows = Vec::new();
-        let outcome = invoke(plan, &ctx, Some(REJOIN.version.into()), &mut |event| {
-            rows.push(event.row.clone());
-        });
-        assert!(matches!(outcome, Err(TurnError::MaskedAddress)));
-        assert!(rows.is_empty());
+    let root = dir.path();
+    with_context(root, &root.join("unused"), "", |ctx| {
+        let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        let state = Path::new(&plan.env["XDG_STATE_HOME"]).join("opencode/service.json");
+        fs::create_dir(state.parent().unwrap()).unwrap();
+        fs::write(&state, "{}").unwrap();
+        assert!(matches!(
+            invoke(plan, &ctx, None, &mut |_| {}),
+            Err(TurnError::Launch(LaunchError::Service(path))) if path == state
+        ));
     });
-}
-
-fn kept_rejoin_input(root: &Path) -> Value {
-    use crate::adapter_data::KEPT_SESSION_HOME;
-    use crate::drivers::opencode::launch::tests::durable_attempt;
-    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
-
-    let ((boundary, hands), shape) = REJOIN.standing;
-    let mut sealed = SealedServing::default();
-    sealed.isolation.cold = SealedAssessment::Measured;
-    sealed.isolation.replacement = SealedAssessment::Measured;
-    sealed
-        .isolation
-        .resume
-        .insert(shape.into(), SealedAssessment::Measured);
-    let mut input = json!({
-        KEPT_SESSION_HOME: durable_attempt(root),
-        "boundary": boundary, "hands": hands,
-        "resume_context": {
-            "originating_harness_version": REJOIN.version,
-            "assessment": {
-                (shape): {
-                    "status": "supported", "identity": {"applies_to": REJOIN.version},
-                    "classes": ["work"], "boundaries": [boundary], "hands": hands,
-                    "evidence": {"accounting": "resume-warm"}
-                }
-            }
-        },
-        (SERVING_INPUTS): sealed.value(),
-    });
-    let context = input["resume_context"].as_object_mut().unwrap();
-    REJOIN.kind.write_into(context);
-    REJOIN.kind.write_root_session_into(context);
-    input
 }
 
 #[test]
-fn opencode_only_classifies_a_missing_session_on_a_rejoin() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let fake = executable(
-        root,
-        "opencode",
-        r#"#!/bin/sh
-if [ -f report-missing ]; then printf 'Error: Session not found\n' >&2; fi
-exit 1
-"#,
-    );
-    let marker = root.join("report-missing");
-    fs::write(&marker, "").unwrap();
-    with_context(root, &fake, "", |ctx| {
-        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-        for offered in [None, Some(SESSION.to_owned())] {
-            plan.offered = offered;
-            match (plan.offered.as_deref(), run_turn(&plan, &ctx, &mut |_| {})) {
-                (None, Ok(TurnOutcome::Refused(invocation))) => {
-                    assert_eq!(invocation.exit_code, 1);
-                    assert_eq!(invocation.answer, None);
-                }
-                (Some(SESSION), Err(TurnError::UnknownSession(id))) => assert_eq!(id, SESSION),
-                _ => panic!("a missing-session diagnostic was misclassified"),
-            }
-        }
-        fs::remove_file(&marker).unwrap();
-        let invocation = match run_turn(&plan, &ctx, &mut |_| {}) {
-            Ok(TurnOutcome::Refused(invocation)) => invocation,
-            _ => panic!("a plain exit on rejoin must carry its exit code"),
-        };
-        assert_eq!(invocation.exit_code, 1);
-        assert_eq!(invocation.answer, None);
-    });
+fn opencode_refuses_to_answer_on_a_recorded_config_warning() {
+    for stderr in [
+        record!("cap-invalid-json-deny", "stderr"),
+        record!("cap-invalid-value-deny", "stderr"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("warning");
+        fs::write(&log, stderr).unwrap();
+        let body = format!(
+            r#"if [ "$1" = session ]; then cat export.json; exit 0; fi
+[ "$3" = --print-logs ]
+cat '{}' >&2
+cat stream.ndjson"#,
+            log.display(),
+        );
+        assert!(matches!(
+            run_stream(record!("invalid-config-content", "ndjson"), &body),
+            Err(TurnError::ConfigWarning)
+        ));
+    }
+}
+
+#[test]
+fn opencode_boxed_refuses_the_recorded_mcp_failure_and_unexpected_tool() {
+    let stderr = record!("l3-mcp-start-failure", "stderr");
+    let hands = stderr.replace("server=brokkr-hands ", &format!("server={SERVER_NAME} "));
+    assert!(matches!(
+        check_logs(hands.as_bytes(), true),
+        Err(TurnError::HandsUnavailable)
+    ));
+    check_logs(stderr.as_bytes(), true).unwrap();
+    check_logs(hands.as_bytes(), false).unwrap();
+
+    let mut fold = Fold {
+        boxed: true,
+        ..Fold::default()
+    };
+    let pin = pin(FLASH, "high");
+    let rows = record!("l3-scripted-hands-call", "ndjson")
+        .replace("brokkr-hands_workspace_exec", &workspace_tool());
+    for row in rows.lines() {
+        fold.read(row.as_bytes(), &pin, &mut |_| {}).unwrap();
+    }
+    fold.ended(0).unwrap();
+    let mut fold = Fold {
+        boxed: true,
+        ..Fold::default()
+    };
+    let unexpected = rows.replace(&workspace_tool(), "shell");
+    let read = unexpected
+        .lines()
+        .try_for_each(|row| fold.read(row.as_bytes(), &pin, &mut |_| {}));
+    assert!(matches!(read, Err(TurnError::BoxedTool)));
+
+    let mut fold = Fold {
+        boxed: true,
+        ..Fold::default()
+    };
+    for row in record!("l3-scripted-native-slip", "ndjson").lines() {
+        fold.read(row.as_bytes(), &pin, &mut |_| {}).unwrap();
+    }
+    fold.ended(0).unwrap();
 }

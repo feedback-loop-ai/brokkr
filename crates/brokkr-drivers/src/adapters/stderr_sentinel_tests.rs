@@ -311,19 +311,15 @@ fn an_exec_state_spawn_failure_after_a_silent_validator_names_no_validator_stder
 }
 
 fn opencode(dir: &Path, shim: &Path) -> PathBuf {
-    const STREAM: &str = include_str!(
-        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson"
-    );
-    const EXPORT: &str = include_str!(
-        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson"
-    );
+    use super::opencode::tests::{exported, stream, SESSION};
+
     let rows = dir.join("opencode-rows");
     let export = dir.join("opencode-export");
-    std::fs::write(&rows, STREAM).unwrap();
-    std::fs::write(&export, EXPORT).unwrap();
+    std::fs::write(&rows, stream()).unwrap();
+    std::fs::write(&export, exported()).unwrap();
     let body = format!(
         r#"#!/bin/sh
-if [ "$1" = export ]; then cat '{}'; else cat '{}'; exec '{}'; fi
+if [ "$1" = session ]; then sed "s/{SESSION}/$5/g" '{}'; else sed "s/{SESSION}/${{11}}/g" '{}'; exec '{}'; fi
 "#,
         export.display(),
         rows.display(),

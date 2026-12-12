@@ -258,6 +258,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0159](0159-opencode-kept-sessions.md) | OpenCode keeps a transcript and rejoins its confirmed root | Run-local store, provider-confirmed rejoin and a retained export for local reading. | accepted | built |
 | [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | accepted | built |
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
+| [0165](0165-opencode-2-5-1.md) | opencode 2.5.1 | Standalone launches, checked configuration, and history-confirmed sessions use the measured 2.5.1 interface. | proposed | built |
 
 ## Numbers without a decision
 
@@ -267,6 +268,9 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
 | 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
+| 0162 | Allocated to the open #1679 work (Grok), which has not landed on this branch. This row goes when #1679's decision lands. |
+| 0163 | Allocated to the open #1682 work (Muse), which has not landed on this branch. This row goes when #1682's decision lands. |
+| 0164 | Allocated to the open #1703 work (Pi Gemini), which has not landed on this branch. This row goes when #1703's decision lands. |
 
 ## How a decision is made
 

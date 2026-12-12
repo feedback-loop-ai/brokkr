@@ -316,3 +316,29 @@ fn assess_harness_versions_aggregates_distinct_measured_sets() {
         (C::CannotCompare, vec!["2.1.308"])
     );
 }
+
+#[test]
+fn opencode_version_banner_preserves_the_shared_major_check() {
+    let recording = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/evidence/adapters/opencode-cli-2-5/version.txt"
+    ))
+    .unwrap();
+    assert_eq!(parse_observed_version(&recording).as_deref(), Some("2.5.1"));
+    for (banner, expected) in [
+        ("opencode   v2.5.1\n", Some("2.5.1")),
+        ("opencode 2.5.1\n", Some("2.5.1")),
+        ("codex v2.5.1\n", None),
+        ("opencode vbad\n", None),
+        ("opencode other v2.5.1\n", None),
+    ] {
+        assert_eq!(
+            parse_observed_version(banner.as_bytes()).as_deref(),
+            expected
+        );
+    }
+    assert_eq!(
+        assess_harness_versions("1.19.6", ["2.5.1"]),
+        (VersionCompatibility::Incompatible, vec!["2.5.1"])
+    );
+}

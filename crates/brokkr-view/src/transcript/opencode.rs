@@ -8,7 +8,7 @@ use super::{Admitted, Block, Projection, Role, TurnCollector, Unavailable};
 #[derive(Deserialize)]
 struct Export {
     info: SessionInfo,
-    messages: Vec<Record<Message>>,
+    messages: Vec<Record<WireMessage>>,
 }
 
 #[derive(Deserialize)]
@@ -22,6 +22,66 @@ struct SessionInfo {
 enum Record<T> {
     Known(T),
     Unknown(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireMessage {
+    Current(CurrentMessage),
+    Legacy(Box<Message>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum CurrentMessage {
+    User { text: String },
+    Assistant(Box<CurrentAssistant>),
+    Idle,
+    ModelSwitched,
+}
+
+#[derive(Deserialize)]
+struct CurrentAssistant {
+    model: CurrentModel,
+    tokens: Option<Tokens>,
+    cost: Option<f64>,
+    finish: Option<String>,
+    error: Option<Value>,
+    content: Vec<Record<Part>>,
+}
+
+#[derive(Deserialize)]
+struct CurrentModel {
+    #[serde(flatten)]
+    provider: ProviderModel,
+    id: Option<String>,
+}
+
+impl WireMessage {
+    fn project(self, projection: &mut Projection, collector: &mut TurnCollector) {
+        let message = match self {
+            Self::Legacy(message) => *message,
+            Self::Current(CurrentMessage::Idle | CurrentMessage::ModelSwitched) => return,
+            Self::Current(CurrentMessage::User { text }) => Message {
+                info: Some(MessageInfo::User { model: None }),
+                parts: vec![Record::Known(Part::Text { text })],
+            },
+            Self::Current(CurrentMessage::Assistant(assistant)) => Message {
+                info: Some(MessageInfo::Assistant {
+                    model: Model {
+                        provider: assistant.model.provider,
+                        model: assistant.model.id,
+                    },
+                    tokens: assistant.tokens.map(Tokens::with_total),
+                    cost: assistant.cost,
+                    finish: assistant.finish,
+                    error: assistant.error,
+                }),
+                parts: assistant.content,
+            },
+        };
+        message.project(projection, collector);
+    }
 }
 
 #[derive(Deserialize)]
@@ -51,17 +111,23 @@ enum MessageInfo {
 
 #[derive(Deserialize)]
 struct Model {
-    #[serde(rename = "providerID")]
-    provider: Option<String>,
+    #[serde(flatten)]
+    provider: ProviderModel,
     #[serde(rename = "modelID")]
     model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProviderModel {
+    #[serde(rename = "providerID")]
+    id: Option<String>,
     variant: Option<String>,
 }
 
 impl Model {
     fn display(&self) -> Option<String> {
-        let variant = self.variant.as_deref().unwrap_or("default");
-        let (provider, model) = self.provider.as_deref().zip(self.model.as_deref())?;
+        let variant = self.provider.variant.as_deref().unwrap_or("default");
+        let (provider, model) = self.provider.id.as_deref().zip(self.model.as_deref())?;
         Some(format!("Model: {provider}/{model} ({variant})"))
     }
 }
@@ -82,20 +148,31 @@ struct Cache {
 }
 
 impl Tokens {
+    fn components(&self) -> [Option<f64>; 5] {
+        let cache = self.cache.as_ref();
+        [
+            self.input,
+            self.output,
+            self.reasoning,
+            cache.and_then(|cache| cache.read),
+            cache.and_then(|cache| cache.write),
+        ]
+    }
+
+    fn with_total(mut self) -> Self {
+        self.total = self.components().into_iter().sum::<Option<f64>>();
+        self
+    }
+
     fn display(&self) -> (bool, Option<String>) {
+        let [input, output, reasoning, cache_read, cache_write] = self.components();
         let counts = [
             ("total", self.total),
-            ("input", self.input),
-            ("output", self.output),
-            ("reasoning", self.reasoning),
-            (
-                "cache read",
-                self.cache.as_ref().and_then(|cache| cache.read),
-            ),
-            (
-                "cache write",
-                self.cache.as_ref().and_then(|cache| cache.write),
-            ),
+            ("input", input),
+            ("output", output),
+            ("reasoning", reasoning),
+            ("cache read", cache_read),
+            ("cache write", cache_write),
         ];
         let lines: Vec<_> = counts
             .into_iter()
@@ -117,6 +194,7 @@ enum Part {
         text: String,
     },
     Tool {
+        #[serde(alias = "name")]
         tool: Option<String>,
         state: Option<Tool>,
     },
@@ -131,7 +209,22 @@ struct Tool {
     status: Option<ToolStatus>,
     input: Option<Value>,
     output: Option<String>,
-    error: Option<String>,
+    error: Option<ToolError>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolError {
+    Legacy(String),
+    Current { message: String },
+}
+
+impl ToolError {
+    fn message(self) -> String {
+        match self {
+            Self::Legacy(message) | Self::Current { message } => message,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -150,7 +243,7 @@ impl Tool {
         use ToolStatus::{Completed, Error, Pending, Running, Unknown};
         let (status, result) = match self.status {
             Some(Completed) => ("completed", self.output),
-            Some(Error) => ("error", self.error),
+            Some(Error) => ("error", self.error.map(ToolError::message)),
             Some(Running) => ("running", None),
             Some(Pending) => ("pending", None),
             Some(Unknown) => {
