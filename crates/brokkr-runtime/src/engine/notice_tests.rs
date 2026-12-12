@@ -1531,7 +1531,7 @@ fn a_recipe_cannot_declare_or_suppress_the_notice_structurally() {
     // `capabilities` and `tools`, written right after `hands` (0091: `from`).
     let seat_keys = "results, inputs, limits, secrets, class, agent, role, driver, hands, \
                      capabilities, tools, panel, aggregate, sequence, select, from, snapshot, \
-                     replay";
+                     replay, gate_read";
     let hands_key =
         "bundle: seat 'work' hands: hands has unknown key 'notice'; known: kind, network, \
          binds, max_cpus (decision 0043)"

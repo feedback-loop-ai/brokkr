@@ -2,7 +2,7 @@ mod attempt_correlation;
 pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
-mod fixture;
+pub(super) mod fixture;
 pub(super) use fixture::{bundle, fs_journal, journal_over, set_site_hands};
 mod park_cause;
 mod supersede;
@@ -1435,6 +1435,7 @@ fn an_all_gate_sequence_arms_no_observation_outside_its_steps() {
         inputs: Vec::new(),
         secrets: Vec::new(),
         body,
+        gate_read: None,
     };
 
     let sequence = seat(SeatBody::Sequence {

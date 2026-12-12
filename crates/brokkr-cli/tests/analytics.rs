@@ -471,3 +471,187 @@ fn graph_prints_its_view_as_json_or_as_tables_the_terminals_columns_fit() {
         "{painted}"
     );
 }
+
+fn seed_gate_read_journal(ws: &Workspace) {
+    let head_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let head_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    ws.journal(
+        "gate.db",
+        "r-gate",
+        "review",
+        &[
+            (
+                EventType::EffectRequested,
+                json!({
+                    "effect_id": "e-full",
+                    "phase": "review",
+                    "seat": "review",
+                    "gate_read": {
+                        "mode": "full",
+                        "trigger": "first_visit",
+                        "current_head": head_a
+                    }
+                }),
+            ),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "e-full", "attempt_id": "a1", "driver": "claude", "provenance": [{"provider": "claude"}]}),
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({
+                    "effect_id": "e-full",
+                    "attempt_id": "a1",
+                    "checkpoint": {
+                        "step": "claude-code-session-finished",
+                        "total_cost_usd": 0.12,
+                        "input_tokens": 9000,
+                        "output_tokens": 1000
+                    }
+                }),
+            ),
+            (
+                EventType::EffectSucceeded,
+                json!({"effect_id": "e-full", "attempt_id": "a1", "result": {"result": "residual"}}),
+            ),
+            (
+                EventType::TransitionDecided,
+                json!({"from": "review", "result": "residual", "rule_id": "R1", "next": "review", "severity": "normal", "inputs": {}}),
+            ),
+            (
+                EventType::PhaseEntered,
+                json!({"phase": "review"}),
+            ),
+            (
+                EventType::EffectRequested,
+                json!({
+                    "effect_id": "e-delta",
+                    "phase": "review",
+                    "seat": "review",
+                    "gate_read": {
+                        "mode": "delta",
+                        "since_head": head_a,
+                        "current_head": head_b,
+                        "changed_files": ["src/lib.rs"],
+                        "changed_files_total": 1,
+                        "standing_findings": []
+                    }
+                }),
+            ),
+            (
+                EventType::EffectStarted,
+                json!({"effect_id": "e-delta", "attempt_id": "a2", "driver": "claude", "provenance": [{"provider": "claude"}]}),
+            ),
+            (
+                EventType::EffectCheckpointed,
+                json!({
+                    "effect_id": "e-delta",
+                    "attempt_id": "a2",
+                    "checkpoint": {
+                        "step": "claude-code-session-finished",
+                        "total_cost_usd": 0.02,
+                        "input_tokens": 1500,
+                        "output_tokens": 500
+                    }
+                }),
+            ),
+            (
+                EventType::EffectSucceeded,
+                json!({"effect_id": "e-delta", "attempt_id": "a2", "result": {"result": "clean"}}),
+            ),
+            (
+                EventType::TransitionDecided,
+                json!({"from": "review", "result": "clean", "rule_id": "R2", "next": "done", "severity": "normal", "inputs": {}}),
+            ),
+            (
+                EventType::PhaseEntered,
+                json!({"phase": "done"}),
+            ),
+            (EventType::RunCompleted, json!({})),
+        ],
+    );
+}
+
+#[test]
+fn inspect_and_analytics_surface_separated_full_and_delta_gate_reads() {
+    let ws = Workspace::new();
+    seed_gate_read_journal(&ws);
+    let db = ws.path().join("gate.db");
+    let db_str = db.to_str().unwrap();
+
+    // 1. runs inspect --json
+    let (code, inspected, stderr) = ws.brokkr(&[
+        "runs", "inspect", "--run", "r-gate", "--db", db_str, "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(inspected["gate_reads"]["full"]["count"], 1);
+    assert_eq!(inspected["gate_reads"]["delta"]["count"], 1);
+    assert_eq!(inspected["gate_reads"]["triggers"]["first_visit"], 1);
+
+    // 2. runs inspect (plain text)
+    let out = crate::built::brokkr(["runs", "inspect", "--run", "r-gate", "--db", db_str])
+        .current_dir(ws.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inspect_text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        inspect_text.contains("gate reads  full 1"),
+        "{inspect_text}"
+    );
+    assert!(
+        inspect_text.contains("gate read  full (first_visit)"),
+        "{inspect_text}"
+    );
+    assert!(
+        inspect_text.contains("gate read  delta (1 file)"),
+        "{inspect_text}"
+    );
+
+    // 3. stats analytics --json (hits migrated SQLite RowOnly::gate_reads!)
+    let (code, stats, stderr) = ws.brokkr(&[
+        "stats",
+        "analytics",
+        "--db",
+        db_str,
+        "--range",
+        "24h",
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stats["gate_reads"]["full"]["count"], 1);
+    assert_eq!(stats["gate_reads"]["delta"]["count"], 1);
+    assert_eq!(stats["gate_reads"]["triggers"]["first_visit"], 1);
+
+    // 4. stats analytics (plain text)
+    let out = crate::built::brokkr(["stats", "analytics", "--db", db_str, "--range", "24h"])
+        .current_dir(ws.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stats_text = String::from_utf8_lossy(&out.stdout);
+    assert!(stats_text.contains("gate reads     full 1"), "{stats_text}");
+
+    // 5. stats analytics filtered to a different realm omits gate_reads cleanly
+    let (code, filtered, stderr) = ws.brokkr(&[
+        "stats",
+        "analytics",
+        "--db",
+        db_str,
+        "--range",
+        "24h",
+        "--realm",
+        "other-realm",
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(filtered.get("gate_reads").is_none(), "{filtered}");
+}

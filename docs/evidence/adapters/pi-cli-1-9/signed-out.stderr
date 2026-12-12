@@ -1,0 +1,5 @@
+No API key found for deepseek.
+
+Use /login to log into a provider via OAuth or API key. See:
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /var/tmp/probe-pi/inst/node_modules/@earendil-works/pi-coding-agent/docs/models.md

@@ -264,6 +264,7 @@ fn gate_seat(body: SeatBody, results: &[&str], max_attempts: u64, gate: bool) ->
         inputs: Vec::new(),
         secrets: Vec::new(),
         body,
+        gate_read: None,
     }
 }
 
@@ -2554,6 +2555,21 @@ fn assert_journal_free_of_route_and_carriers(events: &[EventEnvelope], layer: &P
 /// What no surface a bound route's attempt emits may carry: the route's
 /// distinctive content, its argv value, its file path, its digest, and
 /// every member of the private start context. Matched case-insensitively.
+fn assert_dsh_route_start(root: &Path, start: &Value, index: usize, digest: &str) {
+    let private = &start["input"]["resume_context"];
+    assert_eq!(
+        private["route_overlay"],
+        json!({"value": "recipe/route.yml", "digest": digest}),
+        "start {index}"
+    );
+    assert_eq!(
+        private["assessment"]["headless-work"]["status"], "supported",
+        "start {index}: {private}"
+    );
+    let handed = std::fs::read_to_string(root.join(format!("seen-{}", index + 1))).unwrap();
+    assert_eq!(handed.matches(ROUTE_MARKER).count(), 2, "{handed}");
+}
+
 fn route_and_carrier_needles(layer: &Path, digest: &str) -> Vec<String> {
     let route_file = layer.join("route.yml").display().to_string();
     vec![
@@ -3050,18 +3066,7 @@ fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
         .collect();
     assert_eq!(starts.len(), 2, "the failing first attempt is retried");
     for (index, start) in starts.iter().enumerate() {
-        let private = &start["input"]["resume_context"];
-        assert_eq!(
-            private["route_overlay"],
-            json!({"value": "recipe/route.yml", "digest": digest}),
-            "start {index}"
-        );
-        assert_eq!(
-            private["assessment"]["headless-work"]["status"], "unmeasured",
-            "start {index}: {private}"
-        );
-        let handed = std::fs::read_to_string(root.join(format!("seen-{}", index + 1))).unwrap();
-        assert_eq!(handed.matches(ROUTE_MARKER).count(), 2, "{handed}");
+        assert_dsh_route_start(&root, start, index, &digest);
     }
 
     // The two attempts, as journaled: a launch row each, the first failed
@@ -3471,22 +3476,13 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
         ]
     );
     for (index, start) in starts.iter().enumerate() {
-        let private = &start["input"]["resume_context"];
+        assert_dsh_route_start(&root, start, index, &digest);
         assert_eq!(
-            private["route_overlay"],
-            json!({"value": "recipe/route.yml", "digest": digest}),
-            "start {index}"
+            start["input"]["resume_context"]["assessment"]["headless-work"]["identity"]
+                ["wrapper_digest"],
+            measured,
+            "start {index}: {start}"
         );
-        assert_eq!(
-            private["assessment"]["headless-work"]["status"], "supported",
-            "start {index}: {private}"
-        );
-        assert_eq!(
-            private["assessment"]["headless-work"]["identity"]["wrapper_digest"], measured,
-            "start {index}: {private}"
-        );
-        let handed = std::fs::read_to_string(root.join(format!("seen-{}", index + 1))).unwrap();
-        assert_eq!(handed.matches(ROUTE_MARKER).count(), 2, "{handed}");
     }
     assert_eq!(
         starts[0]["input"]["resume_context"].get("owned_target"),

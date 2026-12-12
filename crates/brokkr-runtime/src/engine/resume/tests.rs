@@ -132,6 +132,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     let originating = OriginatingRoot {
         harness_version: Some("0.1.5-rc.1".into()),
         wrapper_digest: Some("a".repeat(64)),
+        boundary: Some(ResumeBoundary::Bounded(Boundary::Namespace)),
     };
     let target = ResumeTarget {
         provider_id: "session-1".into(),
@@ -149,6 +150,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     );
     assert_eq!(context["originating_harness_version"], "0.1.5-rc.1");
     assert_eq!(context["originating_wrapper_digest"], "a".repeat(64));
+    assert_eq!(context["originating_boundary"], "namespace");
     assert_eq!(context["owned_target"]["provider_id"], "session-1");
     assert_eq!(
         context["owned_target"]["persistence_locator"],
@@ -175,6 +177,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     assert!(cold.get("owned_target").is_none());
     assert!(cold.get("originating_harness_version").is_none());
     assert!(cold.get("originating_wrapper_digest").is_none());
+    assert!(cold.get("originating_boundary").is_none());
     assert!(cold.get("route_overlay").is_none());
 
     // An offered root whose harness version was not recorded still
@@ -183,6 +186,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     let versionless = OriginatingRoot {
         harness_version: None,
         wrapper_digest: Some("b".repeat(64)),
+        boundary: None,
     };
     let context = start_context(
         json!({"headless-work": {"status": "supported"}}),
@@ -194,6 +198,7 @@ fn the_private_context_carries_the_owned_target_and_originating_digest() {
     );
     assert!(context.get("originating_harness_version").is_none());
     assert_eq!(context["originating_wrapper_digest"], "b".repeat(64));
+    assert!(context.get("originating_boundary").is_none());
 }
 
 /// The route-overlay binding rides the private context as exactly the
@@ -331,5 +336,114 @@ fn eligible_offer_stops_at_newest_non_persistent_root() {
         eligible_offer(&turn2, &key, &context, "work", true, true, |_| false),
         None,
         "newest persistent: false root must shadow older persistent: true root"
+    );
+}
+
+/// A session opened under `work-site` (`boundary=harness`, no hands) is never
+/// offered to a `boxed-workspace` (`boundary=namespace`, `hands=boxed`) seat,
+/// and vice versa: `InstanceKey` keeps the two standings strictly disjoint.
+#[test]
+fn codex_work_site_and_boxed_workspace_instances_never_share_an_offer() {
+    use brokkr_core::realms::Boundary;
+    use serde_json::json;
+
+    let work_manifest = json!({ "hands": {} });
+    let boxed_manifest = json!({ "hands": { "work": { "kind": "workspace" } } });
+    let cmd = vec![
+        "{brokkr}".to_string(),
+        "driver".to_string(),
+        "codex".to_string(),
+        "--".to_string(),
+    ];
+    let work_key = InstanceKey::new(
+        None,
+        None,
+        &cmd,
+        &work_manifest,
+        "work",
+        "0.17.0",
+        SeatClass::Work,
+        Some(Boundary::Harness),
+    )
+    .digest();
+    let boxed_key = InstanceKey::new(
+        None,
+        None,
+        &cmd,
+        &boxed_manifest,
+        "work",
+        "0.17.0",
+        SeatClass::Work,
+        Some(Boundary::Namespace),
+    )
+    .digest();
+    assert_ne!(work_key, boxed_key);
+
+    let key = SiteKey::single("work", None);
+    let site_ref = key.digest();
+    let work_ctx = SiteContext::new(site_ref.clone(), work_key.clone(), SeatClass::Work);
+    let boxed_ctx = SiteContext::new(site_ref.clone(), boxed_key, SeatClass::Work);
+
+    let opened_under_work = vec![
+        crate::envelope_builder::EnvelopeBuilder::new(
+            EventType::EffectRequested,
+            json!({ "effect_id": "fx-1", "seat": "work" }),
+        )
+        .at("2026-12-08T00:00:00Z")
+        .hash("1".repeat(64))
+        .build(),
+        crate::envelope_builder::EnvelopeBuilder::new(
+            EventType::EffectStarted,
+            json!({ "effect_id": "fx-1" }),
+        )
+        .attempt(Some("att-1"))
+        .at("2026-12-08T00:00:01Z")
+        .hash("2".repeat(64))
+        .build(),
+        crate::envelope_builder::EnvelopeBuilder::new(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-1",
+                "checkpoint": {
+                    "site_ref": site_ref,
+                    "instance_ref": work_key,
+                    "root_session": {
+                        "kind": "codex-thread",
+                        "id": "01a252ba-e109-7fd2-b3be-e79a55932d9c",
+                        "persistent": true
+                    }
+                }
+            }),
+        )
+        .attempt(Some("att-1"))
+        .at("2026-12-08T00:00:02Z")
+        .hash("3".repeat(64))
+        .build(),
+    ];
+
+    assert_eq!(
+        eligible_offer(
+            &opened_under_work,
+            &key,
+            &work_ctx,
+            "work",
+            true,
+            true,
+            |_| false
+        )
+        .map(|t| t.provider_id),
+        Some("01a252ba-e109-7fd2-b3be-e79a55932d9c".to_string())
+    );
+    assert_eq!(
+        eligible_offer(
+            &opened_under_work,
+            &key,
+            &boxed_ctx,
+            "work",
+            true,
+            true,
+            |_| false
+        ),
+        None
     );
 }

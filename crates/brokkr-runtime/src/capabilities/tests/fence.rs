@@ -10,10 +10,12 @@ impl SiteCapabilities {
     /// model shape has.
     pub(crate) fn unjudged(asks: SiteAsks, outcomes: Vec<Outcome>) -> SiteCapabilities {
         let strict = vec![Vec::new(); outcomes.len()];
+        let measured_versions = vec![Vec::new(); outcomes.len()];
         SiteCapabilities {
             asks,
             outcomes,
             strict,
+            measured_versions,
         }
     }
 }

@@ -1,0 +1,5 @@
+cwd: /var/tmp/probe-opencode/work/tp-default
+key: tokenplan (value elided; sourced inside the env -i shell)
+stdin: /dev/null
+env -i HOME=/var/tmp/probe-opencode/home-tpdefault PATH=/var/tmp/probe-opencode/inst/node_modules/.bin:<node-bin>:/usr/bin:/bin TMPDIR=/var/tmp/probe-opencode/tmp XDG_CONFIG_HOME=/var/tmp/probe-opencode/home-tpdefault/.config XDG_DATA_HOME=/var/tmp/probe-opencode/home-tpdefault/.local/share XDG_CACHE_HOME=/var/tmp/probe-opencode/home-tpdefault/.cache XDG_STATE_HOME=/var/tmp/probe-opencode/home-tpdefault/.local/state OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_EXTERNAL_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_CONFIG_CONTENT=\{\"enabled_providers\":\[\"alibaba-token-plan\"\]\} timeout 120 strace -f -qq -s 200 -e trace=connect\,sendmmsg -e signal=none -o /var/tmp/probe-opencode/rec/token-plan-default-host.strace opencode run --pure --format json --title tp -m alibaba-token-plan/qwen4-max Reply\ with\ exactly\ READY
+elapsed_s: 6.659414182

@@ -55,3 +55,23 @@ fn a_reach_is_written_as_its_parts_and_read_back_whole() {
     let read = crate::object::json(written, |reader| Sealed::read_driver(reader));
     assert_eq!(read.unwrap(), whole());
 }
+
+#[test]
+fn private_common_round_trips_wire_and_driver_reader() {
+    let source = |path: &str, identity| Source::new(path.into(), identity);
+    let private = PrivateCommon::new(
+        source("/tmp/store", Some((7, 8))),
+        source("/tmp/trusted", Some((9, 10))),
+    );
+    assert_eq!(private.store().path(), Path::new("/tmp/store"));
+    assert_eq!(private.trusted().path(), Path::new("/tmp/trusted"));
+    let reach = whole().with_private_common(private.clone());
+    assert_eq!(reach.private_common(), Some(&private));
+    let json = serde_json::to_string(&reach).unwrap();
+    assert!(json.contains(r#""private_common":{"store":{"path":"/tmp/store""#));
+    let read = crate::object::json(&json, |reader| Sealed::read_driver(reader)).unwrap();
+    assert_eq!(read, reach);
+    let direct: Sealed = serde_json::from_str(&json).unwrap();
+    assert_eq!(direct, reach);
+    assert_eq!(whole().private_common(), None);
+}

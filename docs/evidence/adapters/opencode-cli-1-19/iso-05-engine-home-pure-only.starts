@@ -1,0 +1,2 @@
+15:07:55 start project pid=1011996 ppid=1011760 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --pure --format json --title iso -m capture/m Reply with exactly READY
+15:07:55 start projectdot pid=1011997 ppid=1011760 cwd=/var/tmp/probe-opencode/work/iso/ws parent=opencode run --pure --format json --title iso -m capture/m Reply with exactly READY

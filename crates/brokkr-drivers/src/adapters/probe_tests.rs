@@ -94,7 +94,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             .to_string()
         }
         AdapterKind::Dsh => dsh_probe_answer_script(),
-        AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => {
+        AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Pi | AdapterKind::Agy | AdapterKind::Exec => {
             unreachable!("the probe answers on claude, codex and dsh")
         }
     };
@@ -167,7 +167,12 @@ fn a_probe_that_answers_then_hangs_reports_its_answer() {
                 env.set("DSH_HOME", dir.path());
                 Vec::new()
             }
-            AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => {
+            AdapterKind::Lanetally
+            | AdapterKind::Qoder
+            | AdapterKind::Opencode
+            | AdapterKind::Pi
+            | AdapterKind::Agy
+            | AdapterKind::Exec => {
                 unreachable!("the probe answers on claude, codex and dsh")
             }
         };
@@ -227,6 +232,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             AdapterKind::Lanetally
             | AdapterKind::Dsh
             | AdapterKind::Qoder
+            | AdapterKind::Opencode
+            | AdapterKind::Pi
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the stop's stderr is proven on claude and codex")

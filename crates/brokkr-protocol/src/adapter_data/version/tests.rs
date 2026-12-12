@@ -2,8 +2,8 @@
 //! comparison (#1240).
 
 use super::{
-    compare_harness_version, parse_observed_version, recordable_version, ObservedVersionReader,
-    VersionCompatibility,
+    assess_harness_versions, compare_harness_version, parse_observed_version, recordable_version,
+    ObservedVersionReader, VersionCompatibility,
 };
 
 #[test]
@@ -244,4 +244,75 @@ fn streaming_reader_matches_parse_observed_version_across_chunk_boundaries() {
     reader.push(b"1.0.0 \xff");
     reader.push(b"2.0.0\n");
     assert_eq!(reader.finish(), None);
+}
+
+#[test]
+fn assess_harness_versions_aggregates_distinct_measured_sets() {
+    use VersionCompatibility as C;
+
+    // Empty measured set answers Same with no entries.
+    assert_eq!(
+        assess_harness_versions("2.1.316", std::iter::empty()),
+        (C::Same, vec![])
+    );
+
+    // Single exact match answers Same.
+    assert_eq!(
+        assess_harness_versions("2.1.287", ["2.1.287"]),
+        (C::Same, vec![])
+    );
+
+    // Multiple same-major shapes where observed matches one lowers Compatible to Same.
+    assert_eq!(
+        assess_harness_versions("2.1.308", ["2.1.316", "2.1.287", "2.1.308", "2.1.287"]),
+        (C::Same, vec![])
+    );
+
+    // Multiple same-major shapes where observed matches none answers Compatible
+    // with distinct sorted entries (including major 0).
+    assert_eq!(
+        assess_harness_versions("2.1.336", ["2.1.316", "2.1.287", "2.1.308", "2.1.287"]),
+        (C::Compatible, vec!["2.1.287", "2.1.308", "2.1.316"])
+    );
+    assert_eq!(
+        assess_harness_versions("0.174.0", ["0.164.0"]),
+        (C::Compatible, vec!["0.164.0"])
+    );
+
+    // Different major anywhere wins over Same and Compatible, never lowered.
+    assert_eq!(
+        assess_harness_versions("2.1.308", ["2.1.308", "1.9.0", "2.1.316"]),
+        (C::Incompatible, vec!["1.9.0"])
+    );
+    assert_eq!(
+        assess_harness_versions("3.0.0", ["2.1.308", "1.5.14", "2.1.287"]),
+        (C::Incompatible, vec!["1.5.14", "2.1.287", "2.1.308"])
+    );
+
+    // A measured set holding both a free-text version and another major refuses
+    // as Incompatible, naming only the incompatible version numbers.
+    assert_eq!(
+        assess_harness_versions(
+            "3.0.0",
+            ["wrapper sha256 abc over 2.1.287", "2.1.308", "1.5.14"]
+        ),
+        (C::Incompatible, vec!["1.5.14", "2.1.308"])
+    );
+
+    // An incomparable measured entry is never lowered by a Same sibling.
+    assert_eq!(
+        assess_harness_versions("2.1.308", ["2.1.308", "wrapper free text"]),
+        (C::CannotCompare, vec!["wrapper free text"])
+    );
+
+    // An incomparable observed token against versioned + free-text measured
+    // entries returns CannotCompare with all distinct entries sorted.
+    assert_eq!(
+        assess_harness_versions("1.2", ["2.1.308", "free text"]),
+        (C::CannotCompare, vec!["2.1.308", "free text"])
+    );
+    assert_eq!(
+        assess_harness_versions("", ["2.1.308"]),
+        (C::CannotCompare, vec!["2.1.308"])
+    );
 }

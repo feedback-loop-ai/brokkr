@@ -134,11 +134,29 @@ fn build_bundle(root: &Path, verify_hook: &str, snapshot: Option<Value>) -> Bund
 }
 
 fn drive_run(bundle: Bundle, db: &Path, repo: &Path) -> Status {
+    drive_run_explained(bundle, db, repo).0
+}
+
+/// The run's status, and why it parked: its park reason and the payload of
+/// every failed or indeterminate effect and park, which name the cause the
+/// park reason only classes.
+fn drive_run_explained(bundle: Bundle, db: &Path, repo: &Path) -> (Status, String) {
     let store = Store::open(db).unwrap();
     let mut engine = Engine::start(store, bundle, "env-test", Some(repo.to_path_buf())).unwrap();
     engine.drive().unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
-    fold(&events).unwrap().run.status()
+    let run = fold(&events).unwrap().run;
+    let causes: Vec<String> = (events.iter())
+        .filter(|event| {
+            matches!(
+                event.event_type,
+                EventType::EffectFailed | EventType::EffectIndeterminate | EventType::RunParked
+            )
+        })
+        .map(|event| event.payload.to_string())
+        .collect();
+    let why = format!("park reason {:?}: {}", run.park_reason(), causes.join("; "));
+    (run.status(), why)
 }
 
 #[test]
@@ -160,8 +178,8 @@ fn opted_in_snapshot_reads_head_and_ships_under_dubious_ownership() {
     );
 
     // Opted-in snapshot run scopes safe.directory for snapshot, HeadReads, TreeReads, and ship.
-    let status = drive_run(bundle, &dir.path().join("forge.db"), &repo);
-    assert_eq!(status, Status::Completed);
+    let (status, why) = drive_run_explained(bundle, &dir.path().join("forge.db"), &repo);
+    assert_eq!(status, Status::Completed, "{why}");
 
     let new_head = git_scoped(&repo, &["rev-parse", "HEAD"]);
     assert_ne!(new_head, base_head);

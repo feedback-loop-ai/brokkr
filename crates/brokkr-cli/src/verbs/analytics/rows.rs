@@ -54,6 +54,7 @@ pub(super) struct RowOnly {
     provider: Vec<SiteFact>,
     realm_provider: Vec<SiteFact>,
     recipe_provider: Vec<SiteFact>,
+    gate_reads: Vec<brokkr_view::GateReadFact>,
 }
 
 impl RowOnly {
@@ -66,6 +67,7 @@ impl RowOnly {
         window: Window,
         before: Window,
         realm: Option<&str>,
+        skip_gate_read_runs: &std::collections::BTreeSet<&str>,
     ) -> Result<RowOnly, brokkr_store::StoreError> {
         Reading {
             store,
@@ -74,7 +76,7 @@ impl RowOnly {
             before,
             realm,
         }
-        .read()
+        .read(skip_gate_read_runs)
     }
 }
 
@@ -94,7 +96,10 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn read(&self) -> Result<RowOnly, brokkr_store::StoreError> {
+    fn read(
+        &self,
+        skip_gate_read_runs: &std::collections::BTreeSet<&str>,
+    ) -> Result<RowOnly, brokkr_store::StoreError> {
         let (spends_by_run, spends) = self.spends()?;
         Ok(RowOnly {
             window: self.window,
@@ -107,7 +112,35 @@ impl Reading<'_> {
             provider: self.sites(RowSiteOrder::Provider)?,
             realm_provider: self.sites(RowSiteOrder::RealmProvider)?,
             recipe_provider: self.sites(RowSiteOrder::RecipeProvider)?,
+            gate_reads: self.gate_reads(skip_gate_read_runs)?,
         })
+    }
+
+    fn gate_reads(
+        &self,
+        skip_runs: &std::collections::BTreeSet<&str>,
+    ) -> Result<Vec<brokkr_view::GateReadFact>, brokkr_store::StoreError> {
+        let mut facts = Vec::new();
+        for run_id in self
+            .store
+            .gate_read_run_ids(Some((self.window.from, self.window.to)))?
+        {
+            if skip_runs.contains(run_id.as_str()) {
+                continue;
+            }
+            let (_, events) = self.store.open_kept(&run_id)?;
+            let state = fold(&events).ok();
+            let realm = aggregate(&events, state.as_ref())
+                .realm
+                .unwrap_or_else(|| self.label.to_string());
+            if brokkr_view::realm_in_scope(self.realm, &realm) {
+                facts.extend(brokkr_view::gate_reads::facts_of(
+                    &events,
+                    Some(self.window),
+                ));
+            }
+        }
+        Ok(facts)
     }
 
     /// The window's spends, and the same costs grouped by their run.
@@ -314,6 +347,12 @@ impl FactSource for RowOnly {
         };
         for site in sites {
             visit(site.clone());
+        }
+    }
+
+    fn gate_reads(&self, visit: &mut dyn FnMut(brokkr_view::GateReadFact)) {
+        for fact in &self.gate_reads {
+            visit(fact.clone());
         }
     }
 }
@@ -596,7 +635,16 @@ fn read_in_snapshot(
     mut between: impl FnMut(Stage),
 ) -> Result<RowSource, brokkr_store::StoreError> {
     let held = hold_whole(rows, &mut between)?;
-    let row = RowOnly::read(rows.store, rows.label, rows.window, rows.before, rows.realm)?;
+    let skip_runs: std::collections::BTreeSet<&str> =
+        held.iter().map(|run| run.run_id.as_str()).collect();
+    let row = RowOnly::read(
+        rows.store,
+        rows.label,
+        rows.window,
+        rows.before,
+        rows.realm,
+        &skip_runs,
+    )?;
     between(Stage::Rows);
     if held.is_empty() {
         // Nothing stands behind its row: the rows alone, still merged as
@@ -743,6 +791,13 @@ impl FactSource for HearthSource {
         match self {
             HearthSource::Whole(whole) => whole.sites_in(order, visit),
             HearthSource::Rows(rows) => rows.facts.sites_in(order, visit),
+        }
+    }
+
+    fn gate_reads(&self, visit: &mut dyn FnMut(brokkr_view::GateReadFact)) {
+        match self {
+            HearthSource::Whole(whole) => whole.gate_reads(visit),
+            HearthSource::Rows(rows) => rows.facts.gate_reads(visit),
         }
     }
 }

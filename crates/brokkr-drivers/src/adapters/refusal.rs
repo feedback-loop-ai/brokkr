@@ -14,13 +14,14 @@ mod codex_thread;
 
 pub(super) use codex_thread::{
     codex_thread_refusal, codex_thread_refusal_since, find_codex_thread, thread_header,
+    walk_codex_threads, WalkOutcome, CODEX_WALK_MAX_DIRS,
 };
 
 /// One line of wire text, whitespace-collapsed and clamped: every field a
 /// refusal quotes comes off the harness's stream and may be arbitrarily
 /// long and newline-bearing. Control characters go too, so a terminal
 /// escape never lands in a durable record.
-pub(super) fn bounded_wire_line(text: &str, limit: usize) -> String {
+pub(crate) fn bounded_wire_line(text: &str, limit: usize) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()

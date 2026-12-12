@@ -138,7 +138,7 @@ fn parse_and_resolve_driver(
     super::resolve_driver(args, &argv)
 }
 
-const ALL_DRIVER_KINDS: [(&str, brokkr_drivers::adapters::AdapterKind); 7] = [
+const ALL_DRIVER_KINDS: [(&str, brokkr_drivers::adapters::AdapterKind); 8] = [
     ("claude", brokkr_drivers::adapters::AdapterKind::Claude),
     (
         "lanetally",
@@ -149,6 +149,7 @@ const ALL_DRIVER_KINDS: [(&str, brokkr_drivers::adapters::AdapterKind); 7] = [
     ("qoder", brokkr_drivers::adapters::AdapterKind::Qoder),
     ("agy", brokkr_drivers::adapters::AdapterKind::Agy),
     ("exec", brokkr_drivers::adapters::AdapterKind::Exec),
+    ("pi", brokkr_drivers::adapters::AdapterKind::Pi),
 ];
 
 /// #1481 (D1, D4): for every admitted spelling across all seven built-in

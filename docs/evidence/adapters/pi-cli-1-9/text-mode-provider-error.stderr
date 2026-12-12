@@ -1,0 +1,2 @@
+Warning: Model "no-such-model" not found for provider "deepseek". Using custom model id.
+400: {"message":"The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed no-such-model. (request_id: e05f151d-e350-4ead-9279-8dbefb7a5e50)","type":"invalid_request_error","param":null,"code":"invalid_request_error"}

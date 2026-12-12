@@ -189,6 +189,8 @@ pub struct Analytics {
     pub per_day: Vec<Day>,
     pub waiting_by_step: Vec<StepWait>,
     pub rework: Rework,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_reads: Option<crate::GateReadSummary>,
     pub models: Vec<ModelShare>,
     pub realms: Vec<RealmRow>,
     /// One row per realm and recipe with runs in the range.

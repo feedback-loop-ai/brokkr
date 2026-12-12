@@ -939,7 +939,8 @@ fn version_observer_and_refused_to_start_bind() {
         observed_version_in(
             &ver_cmd(make_v("ok", "printf '1.5.14\\n'").to_str().unwrap()),
             wd,
-            &owned
+            &owned,
+            &[]
         ),
         Some("1.5.14".into())
     );
@@ -951,7 +952,8 @@ fn version_observer_and_refused_to_start_bind() {
                     .unwrap()
             ),
             wd,
-            &owned
+            &owned,
+            &[]
         ),
         None
     );
@@ -959,7 +961,8 @@ fn version_observer_and_refused_to_start_bind() {
         observed_version_in(
             &ver_cmd(make_v("bad_utf8", "printf '\\377\\n'").to_str().unwrap()),
             wd,
-            &owned
+            &owned,
+            &[]
         ),
         None
     );
@@ -967,15 +970,16 @@ fn version_observer_and_refused_to_start_bind() {
         observed_version_in(
             &ver_cmd(make_v("words", "printf 'no-version\\n'").to_str().unwrap()),
             wd,
-            &owned
+            &owned,
+            &[]
         ),
         None
     );
     assert_eq!(
-        observed_version_in(&ver_cmd("/no/such/agy-bin"), wd, &owned),
+        observed_version_in(&ver_cmd("/no/such/agy-bin"), wd, &owned, &[]),
         None
     );
-    assert_eq!(observed_version_in(&[], wd, &owned), None);
+    assert_eq!(observed_version_in(&[], wd, &owned, &[]), None);
 
     // Refused-to-start turn with declared root emits no root_session and keeps no rejoin state.
     let mut outcome = Err(super::super::Ended::Driver(String::new()));
@@ -1242,6 +1246,7 @@ fn version_probe_applies_sealed_removals_and_readmits_workspace_before_launch() 
             &cmd,
             vdir.path().to_str().unwrap(),
             &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+            &[],
         ),
         Some("1.5.14".into())
     );

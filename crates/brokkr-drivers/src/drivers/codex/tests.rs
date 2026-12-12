@@ -9,7 +9,9 @@ use serde_json::json;
 use super::*;
 use crate::adapters::codex::{Unlaunchable, Unlaunched};
 use crate::adapters::step::Step;
-use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, resume_input, strings};
+use crate::drivers::tests::helpers::{
+    executable, invoke_kind, launch_ctx, resume_input_standing, strings,
+};
 use crate::drivers::{DriverRun, PromptStageError};
 use crate::RefusalClass;
 
@@ -26,7 +28,7 @@ fn codex_shipped_recipe_launch_argv_is_byte_identical_cold_and_resumed() {
     let dir = tempfile::tempdir().unwrap();
     let bin = versioned_codex(dir.path(), "0.162.1");
     let workdir = dir.path().to_str().unwrap();
-    let input = resume_input(CODEX_SHAPE, "0.162.1", workdir);
+    let input = resume_input_standing(CODEX_SHAPE, "0.162.1", "harness", "none", workdir);
     let extra = strings(&[
         "--model",
         "gpt-5.4",
@@ -201,4 +203,66 @@ pub(crate) fn run_codex_on_hold(
     CodexDriver
         .run_attempt(hold, &ctx, &mut run)
         .map_err(|e| e.to_string())
+}
+
+#[test]
+fn codex_driver_mismatched_rejoin_fails_closed_on_prior_usage_baseline() {
+    let mut env = crate::env_guard::EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let offered = "01a252ba-e109-7fd2-b3be-e79a55932d9c";
+    let other = "01a252ba-e109-7fd2-b3be-e79a55932d99";
+    crate::adapters::codex_fold::usage::tests::stage_rollout_baseline(
+        dir.path(),
+        offered,
+        100,
+        50,
+        20,
+    );
+    env.set("CODEX_HOME", dir.path());
+
+    let bin = executable(
+        dir.path(),
+        "codex",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\n\
+             printf '{{\"type\":\"thread.started\",\"thread_id\":\"{other}\"}}\\n'\n\
+             printf '{{\"type\":\"turn.started\"}}\\n'\n\
+             printf '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":250,\"cached_input_tokens\":90,\"output_tokens\":60}}}}\\n'\n"
+        ),
+    );
+    let plan = LaunchPlan {
+        command: vec![bin],
+        rejoining: Some(offered.into()),
+        refusal: None,
+        sandbox: Some("read-only".into()),
+        kind: TranscriptKind::CodexThread.label(),
+        harness_version: Some("0.166.0".into()),
+        wrapper_digest: None,
+        persistent: true,
+        confirms_from_locator: true,
+        effort: None,
+    };
+    let mut hold = LaunchHold::new("codex", plan);
+    let mut probe = crate::adapters::probe::ProbeAnswer::new(false);
+    let mut emitted = Vec::new();
+    let workdir = dir.path().to_str().unwrap();
+    let invocation = run_codex_on_hold(
+        None,
+        "continue",
+        workdir,
+        &[],
+        &mut hold,
+        &mut probe,
+        &mut |e| emitted.push((e.step, e.row.clone())),
+    )
+    .expect("mismatched attempt runs to completion");
+
+    assert_eq!(invocation.launch, crate::adapters::LaunchTerminal::Mismatch);
+    assert!(invocation.session_meta.get("input_tokens").is_none());
+    assert!(invocation.session_meta.get("cache_read_tokens").is_none());
+    assert!(invocation.session_meta.get("output_tokens").is_none());
+    for (_, row) in &emitted {
+        assert!(row.get("input_tokens").is_none());
+        assert!(row.get("output_tokens").is_none());
+    }
 }

@@ -2853,15 +2853,15 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     // harness/none AND inline/not-applicable rejoins as `supported`; both
     // identity fields now name the proof-exercised 0.154.0, with 0030's
     // historical 0.148.0 measurement and the earlier 0.153.4 applicability
-    // retained in evidence.
+    // retained in evidence. Claude and DSH are qualified on Linux.
     let codex_resume = adapters.adapter("codex").unwrap().resume.shape("work-site");
     let codex_resume = codex_resume.expect("codex declares work-site");
     assert_eq!(codex_resume.status, ResumeStatus::Supported);
     assert_eq!(
         codex_resume.identity,
         ResumeIdentity::Measured {
-            version: "0.154.0".into(),
-            applies_to: "0.154.0".into(),
+            version: "0.166.0".into(),
+            applies_to: "0.166.0".into(),
             wrapper_digest: None,
         }
     );
@@ -2880,37 +2880,38 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     }
     // Claude's Linux-qualified 2.1.336 `boxed-workspace` and `work-site` shapes
     // are pinned in `crates/brokkr-runtime/tests/claude_resume_agents.rs`.
-    // The DSH and Lanetally rejoins below stay `unmeasured`.
-    for (provider, shape) in [("dsh", "headless-work"), ("lanetally", "wrapper-work-site")] {
-        let entry = adapters
-            .adapter(provider)
-            .unwrap()
-            .resume
-            .shape(shape)
-            .unwrap_or_else(|| panic!("{provider} declares {shape}"));
-        assert_eq!(
-            entry.status,
-            ResumeStatus::Unmeasured,
-            "{provider} is not enabled by the Codex ruling"
-        );
-        assert!(
-            entry
-                .reason
-                .as_deref()
-                .is_some_and(|why| why.contains("main does not perform")),
-            "{provider} names its non-shipping disposition"
-        );
-    }
-    match &adapters
-        .adapter("dsh")
+    // The Lanetally rejoin below stays `unmeasured`.
+    let (provider, shape) = ("lanetally", "wrapper-work-site");
+    let entry = adapters
+        .adapter(provider)
         .unwrap()
         .resume
-        .shape("headless-work")
-        .unwrap()
-        .identity
-    {
-        ResumeIdentity::Measured { wrapper_digest, .. } => assert!(wrapper_digest.is_none()),
-        other => panic!("dsh stays a measured identity: {other:?}"),
+        .shape(shape)
+        .unwrap_or_else(|| panic!("{provider} declares {shape}"));
+    assert_eq!(
+        entry.status,
+        ResumeStatus::Unmeasured,
+        "{provider} is not enabled by the Codex ruling"
+    );
+    assert!(
+        entry
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("main does not perform")),
+        "{provider} names its non-shipping disposition"
+    );
+    let dsh = adapters.adapter("dsh").unwrap();
+    for shape in ["headless-boxed", "headless-work"] {
+        let entry = dsh.resume.shape(shape).unwrap();
+        assert_eq!(entry.status, ResumeStatus::Supported);
+        assert_eq!(
+            entry.identity,
+            ResumeIdentity::Measured {
+                version: "0.2.2-rc.5".into(),
+                applies_to: "0.2.2-rc.5".into(),
+                wrapper_digest: None,
+            }
+        );
     }
 
     let library = Library::load(&root.join("agents")).expect("the shipped library loads");
@@ -5631,7 +5632,7 @@ fn the_shipped_codex_declares_the_notice_and_keeps_its_launch_and_qualification(
     let site = &raw["resume"]["work-site"];
     assert_eq!(
         site["identity"],
-        json!({"version": "0.154.0", "applies_to": "0.154.0"})
+        json!({"version": "0.166.0", "applies_to": "0.166.0"})
     );
     assert_eq!(site["status"], "supported");
     assert_eq!(site["classes"], json!(["work"]));
@@ -5646,7 +5647,15 @@ fn the_shipped_codex_declares_the_notice_and_keeps_its_launch_and_qualification(
     );
     assert_eq!(
         codex.resume.value()["work-site"]["identity"],
-        json!({"version": "0.154.0", "applies_to": "0.154.0"})
+        json!({"version": "0.166.0", "applies_to": "0.166.0"})
+    );
+    let boxed = codex.resume.shape("boxed-workspace").unwrap();
+    assert_eq!(boxed.status, ResumeStatus::Supported);
+    assert_eq!(boxed.hands, "boxed");
+    assert_eq!(boxed.boundaries, vec!["namespace".to_string()]);
+    assert_eq!(
+        codex.resume.value()["boxed-workspace"]["identity"],
+        json!({"version": "0.166.0", "applies_to": "0.166.0"})
     );
 
     // The dated observations: appended after the seven historical lines,
@@ -5657,7 +5666,7 @@ fn the_shipped_codex_declares_the_notice_and_keeps_its_launch_and_qualification(
         .iter()
         .map(|line| line.as_str().unwrap())
         .collect();
-    assert_eq!(limitations.len(), 12);
+    assert_eq!(limitations.len(), 14);
     // The seven historical lines, byte for byte as they stood at aa58d07a.
     assert_eq!(
         limitations[..7],
@@ -5695,34 +5704,28 @@ fn the_shipped_codex_declares_the_notice_and_keeps_its_launch_and_qualification(
              --output-schema are parsed by resume and stay unqualified.",
         ]
     );
-    // The historical evidence and reason, likewise unmoved.
-    assert_eq!(
-        site["evidence"],
-        json!({
-            "interface": "decision 0030 on codex-cli 0.148.0 measured that codex exec resume \
-                has no sandbox flag (-s is rejected) and takes the class only as -c sandbox_mode; \
-                .forge/tasks/controller-codex-proof-2026-09-16-live.json on codex-cli 0.154.0 \
-                re-confirms it, and .forge/tasks/controller-codex-interface-2026-09-17.json \
-                supplies effort configuration, the resume option surface and the stdin '-' \
-                positional.",
-            "restrictions": "2026-09-16 live proof, restriction axis, codex-cli 0.154.0: a cold \
-                -s read-only write was denied, a bare resume wrote, and restoring -c \
-                sandbox_mode=read-only denied it again with 'Read-only file system', EXIT=2.",
-            "root": "2026-09-16 live proof, same-root axis, codex-cli 0.154.0: the resumed \
-                thread id equals the cold one, 01a0aaa4-8667-7753-94b8-b0a60607524b.",
-            "accounting": "2026-09-16 live proof, accounting axis, codex-cli 0.154.0: two \
-                resumes reported 303 then 308 output tokens, so usage is per invocation, not \
-                cumulative; rising input is almost entirely cached re-read history.",
-        })
-    );
-    assert_eq!(
-        site["reason"],
-        "2026-09-15 operator ruling preserves the harness work-site rejoin main performs under \
-         decision 0030; identity fields name the proof-exercised 0.154.0. An offer's class \
-         cannot ride a bare resume: codex exec resume has no sandbox flag, so the adapter \
-         re-imposes it as -c sandbox_mode=<class>. Identity, boundary, hands and accounting \
-         still bind. --ephemeral and --output-schema stay unqualified."
-    );
+    // The 2026-12-08 0.166.0 evidence and reason.
+    for axis in ["interface", "restrictions", "root", "accounting"] {
+        assert!(
+            site["evidence"][axis]
+                .as_str()
+                .unwrap()
+                .contains("docs/evidence/adapters/codex-resume-0-166.md"),
+            "work-site evidence.{axis}"
+        );
+        assert!(
+            codex.resume.value()["boxed-workspace"]["evidence"][axis]
+                .as_str()
+                .unwrap()
+                .contains("docs/evidence/adapters/codex-resume-0-166.md"),
+            "boxed-workspace evidence.{axis}"
+        );
+    }
+    assert!(site["reason"].as_str().unwrap().contains("0.166.0"));
+    assert!(codex.resume.value()["boxed-workspace"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("0.166.0"));
     assert_eq!(
         site.as_object().unwrap().keys().collect::<Vec<_>>(),
         [
@@ -5737,7 +5740,7 @@ fn the_shipped_codex_declares_the_notice_and_keeps_its_launch_and_qualification(
         ]
     );
     assert_eq!(
-        limitations[7..],
+        limitations[7..12],
         [
             "2026-09-24 operator-supplied host hands-discovery measurement, not a resume axis: \
              installed codex-cli 0.156.0, hands server attached as hands.workspace attaches it. \
