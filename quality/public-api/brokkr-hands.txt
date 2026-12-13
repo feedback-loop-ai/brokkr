@@ -850,6 +850,7 @@ pub struct brokkr_hands::secret::BoundSecret
 impl brokkr_hands::secret::BoundSecret
 pub fn brokkr_hands::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
 impl brokkr_hands::secret::BoundSecret
+pub fn brokkr_hands::secret::BoundSecret::mask_only(alloc::string::String, brokkr_hands::secret::Secret) -> Self
 pub fn brokkr_hands::secret::BoundSecret::name(&self) -> &str
 pub fn brokkr_hands::secret::BoundSecret::secret(&self) -> &brokkr_hands::secret::Secret
 pub struct brokkr_hands::secret::Guard<'b>

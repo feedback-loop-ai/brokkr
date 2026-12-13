@@ -163,6 +163,7 @@ impl HarnessDriver for ExecDriver {
             refusal: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
+            staged_secrets: Vec::new(),
         })
     }
 }

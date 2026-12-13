@@ -779,8 +779,11 @@ needs no write-back.
 
 An unboxed seat needs a later, explicit operator grant. Pi's native read
 tool can reach the refresh token and the DPoP private key in its agent
-directory. The compiler refuses an unboxed hire it can resolve, and the
-driver checks for boxed hands before staging the credential.
+directory. An unboxed seat running as the same Unix user can read the
+staged copy just as it can read the operator's file, which is why the
+Gemini seats are boxed by default. The compiler refuses an unboxed hire
+it can resolve, and the driver checks for boxed hands before staging the
+credential.
 
 Neon and Hydrogen accept `low`, `medium`, `high` and `xhigh`. Carbon
 accepts `low`, `medium` and `high`. The driver's model table refuses

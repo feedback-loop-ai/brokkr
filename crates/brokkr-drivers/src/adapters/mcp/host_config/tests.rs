@@ -62,3 +62,35 @@ fn host_staging_refuses_roots_reachable_through_sealed_binds() {
         "the host temporary directory is inside the seat's paths"
     );
 }
+
+#[test]
+fn host_stage_root_uses_external_scratch_dir_and_falls_back_for_seat_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let external = dir.path().join("external-scratch");
+    let in_work = workdir.join(".brokkr/work/scratch");
+    let link_to_work = dir.path().join("link-to-work");
+    let file = dir.path().join("not-a-dir");
+    for path in [&workdir, &external, &in_work] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    symlink(&in_work, &link_to_work).unwrap();
+    std::fs::write(&file, b"").unwrap();
+    let cwd = workdir.to_str().unwrap();
+
+    assert_eq!(
+        host_stage_root(cwd, &json!({"scratch_dir": external})).unwrap(),
+        external.canonicalize().unwrap()
+    );
+    let fallback = host_config_root(cwd, &json!({})).unwrap();
+    for input in [
+        json!({}),
+        json!({"scratch_dir": ""}),
+        json!({"scratch_dir": in_work}),
+        json!({"scratch_dir": link_to_work}),
+        json!({"scratch_dir": file}),
+        json!({"scratch_dir": dir.path().join("missing")}),
+    ] {
+        assert_eq!(host_stage_root(cwd, &input).unwrap(), fallback, "{input}");
+    }
+}

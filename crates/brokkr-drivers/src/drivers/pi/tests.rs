@@ -63,7 +63,7 @@ impl Replay<'_> {
         .unwrap();
         let mut rows = Vec::new();
         let shape = expected_tools.map_or(fold::Shape::Unchecked, fold::Shape::boxed);
-        let mut fold = fold::Fold::new(pin, effort, shape);
+        let mut fold = fold::Fold::new(pin, effort, shape, bindings, &[]);
         let turn = streamed_lines(
             child,
             &mut fold,
@@ -71,7 +71,7 @@ impl Replay<'_> {
             fold::Fold::observed,
         )
         .unwrap();
-        (fold.finish(turn, bindings, || {}), rows)
+        (fold.finish(turn, || {}), rows)
     }
 }
 
@@ -578,11 +578,11 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
             unread,
             captured: CapturedStderr::for_test(end),
         };
-        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked);
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked, &[], &[]);
         for line in ready().lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
-        let invocation = fold.finish(turn, &[], || {}).unwrap();
+        let invocation = fold.finish(turn, || {}).unwrap();
         assert_eq!(words(&invocation), reason);
     }
 

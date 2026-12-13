@@ -145,6 +145,7 @@ fn direct_probe_with_eligible_version_is_stopped_by_publication_probe_guard() {
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: Some(true),
+        staged_secrets: Vec::new(),
     });
     let mut emitted = Vec::new();
     let mut hold = cold_version_hold("1.5.14");

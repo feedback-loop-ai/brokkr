@@ -422,6 +422,9 @@ pub(crate) struct Invocation {
     /// (#1227 Y5). `None` for every other adapter, which observes `result_path`
     /// once in `run_seat_with` as on main.
     pub(crate) result_exists: Option<bool>,
+    /// File-backed secrets staged by the driver (such as pi's Ultra entry)
+    /// that must join every post-invocation masking path in `run_seat_with`.
+    pub(crate) staged_secrets: Vec<secret::BoundSecret>,
 }
 
 /// Provider-reported model ids are journal data, so admit only the
@@ -3199,6 +3202,7 @@ fn finish_dsh(
             refusal,
             launch: LaunchTerminal::Cold,
             result_exists: None,
+            staged_secrets: Vec::new(),
         },
         startup,
     })
@@ -3757,7 +3761,7 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let bindings = match route_credential::resolve_attempt_bindings(kind, input) {
+    let mut bindings = match route_credential::resolve_attempt_bindings(kind, input) {
         Ok(bindings) => bindings,
         Err(error) => {
             // A missing secret or unreadable store is a determinate
@@ -3785,7 +3789,7 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
+    let mut invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
         // A probe's rows are not streamed: its one answer is reported
         // after the invocation, as the checkpoint that answer emitted
         // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
@@ -3835,6 +3839,7 @@ fn run_seat_with(
             return;
         }
     };
+    bindings.extend(std::mem::take(&mut invocation.staged_secrets));
     // A probe reports its one answer, its typed refusal, or neither. Its
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
@@ -3863,6 +3868,7 @@ fn run_seat_with(
         answer: _,
         launch,
         result_exists,
+        staged_secrets: _,
     } = invocation;
     // The same choke point for what the folds kept aside: the session
     // record and a provider's refusal prose both come from the child's
