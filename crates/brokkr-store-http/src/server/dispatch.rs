@@ -10,7 +10,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
     has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, EventLog,
-    Judgement,
+    Judgement, ProjectionStore,
 };
 use brokkr_store::{Attribution, CooldownRound, EntryId, NewEntry, NewLiftGrant, StoreError};
 use serde::de::DeserializeOwned;
@@ -317,8 +317,27 @@ fn log_identity(ports: Ports<'_>, log_id: Uuid) -> Result<Uuid, StoreError> {
     Ok(ports.event_log.remote_log_id()?.unwrap_or(log_id))
 }
 
+fn check_projected_runs(
+    projection: &dyn ProjectionStore,
+    lost: &LostLocks,
+) -> Result<(), StoreError> {
+    for (run_id, _, _) in projection.list_runs()? {
+        lost.check_run(&run_id)?;
+    }
+    Ok(())
+}
+
+fn rebuild_served(ctx: &DispatchCtx<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
+    if lost.has_runs() {
+        check_projected_runs(ctx.ports.projections, lost)?;
+        for run_id in ctx.ports.event_log.list_run_ids()? {
+            lost.check_run(&run_id)?;
+        }
+    }
+    ctx.ports.projections.rebuild_from(ctx.ports.event_log)
+}
+
 fn rebuild(ctx: &DispatchCtx<'_>, req: RebuildReq, lost: &LostLocks) -> Result<u64, StoreError> {
-    lost.check_all_runs()?;
     let projection = ctx.ports.projections;
     match req {
         RebuildReq::Served { id } => {
@@ -327,13 +346,21 @@ fn rebuild(ctx: &DispatchCtx<'_>, req: RebuildReq, lost: &LostLocks) -> Result<u
                 return Err(PortRefusal::DifferentLog.into_store());
             }
             match remote {
-                Some(served) => crate::client::with_served_log_id(served, || {
-                    projection.rebuild_from(ctx.ports.event_log)
-                }),
-                None => projection.rebuild_from(ctx.ports.event_log),
+                Some(served) => {
+                    crate::client::with_served_log_id(served, || rebuild_served(ctx, lost))
+                }
+                None => rebuild_served(ctx, lost),
             }
         }
-        RebuildReq::Shipped { runs } => projection.rebuild_from(&ShippedLog::new(runs)),
+        RebuildReq::Shipped { runs } => {
+            if lost.has_runs() {
+                check_projected_runs(projection, lost)?;
+                for run in &runs {
+                    lost.check_run(&run.run_id)?;
+                }
+            }
+            projection.rebuild_from(&ShippedLog::new(runs))
+        }
     }
 }
 
@@ -575,8 +602,10 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
 }
 
 fn sync_pending(ports: Ports<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
-    lost.check_cooldown_append()?;
-    let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
+    let mut load = |peer: &str, abandoned| {
+        lost.check_cooldown_append()?;
+        load_pending(ports.event_log, lost, peer, abandoned)
+    };
     ports.coordination.sync_pending_cooldowns(&mut load)
 }
 
