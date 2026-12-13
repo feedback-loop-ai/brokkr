@@ -1,3 +1,4 @@
+use crate::transcript::Role;
 use serde_json::{json, Value};
 
 use super::super::{project, Block, Projection, Snapshot, TranscriptKind};
@@ -49,7 +50,7 @@ fn recorded_roles_use_the_closed_harness_vocabulary() {
     for kind in READERS {
         for word in ["user", "assistant", "tool", "developer", "system"] {
             let projection = project_prose(kind, None, word);
-            assert_eq!(projection.turns[0].role, word, "{kind:?}");
+            assert_eq!(projection.turns[0].role.into_wire(), word, "{kind:?}");
             assert_eq!(projection.unrecognized_records, 0, "{kind:?} {word}");
         }
         for word in [
@@ -63,7 +64,11 @@ fn recorded_roles_use_the_closed_harness_vocabulary() {
             "tool\u{202e}",
         ] {
             let projection = project_prose(kind, None, word);
-            assert_eq!(projection.turns[0].role, "unknown", "{kind:?} {word:?}");
+            assert_eq!(
+                projection.turns[0].role,
+                Role::InvalidRecorded,
+                "{kind:?} {word:?}"
+            );
             assert_eq!(projection.unrecognized_records, 1, "{kind:?} {word:?}");
         }
     }
@@ -144,7 +149,11 @@ fn codex_projects_only_timestamp_shaped_strings() {
 fn invalid_recorded_roles_use_a_fixed_word_and_count_once() {
     for kind in READERS {
         let invalid = project_prose(kind, Some(json!(VALID_TIMESTAMP)), BOUND_VALUE);
-        assert_eq!(invalid.turns[0].role, "unknown", "{kind:?} role");
+        assert_eq!(
+            invalid.turns[0].role,
+            Role::InvalidRecorded,
+            "{kind:?} role"
+        );
         assert_eq!(invalid.turns[0].ts, VALID_TIMESTAMP, "{kind:?} timestamp");
         assert_eq!(invalid.unrecognized_records, 1, "{kind:?} count");
 
@@ -154,7 +163,11 @@ fn invalid_recorded_roles_use_a_fixed_word_and_count_once() {
                 json!({"type": "future"}),
             ]
         });
-        assert_eq!(combined.turns[0].role, "unknown", "{kind:?} role");
+        assert_eq!(
+            combined.turns[0].role,
+            Role::InvalidRecorded,
+            "{kind:?} role"
+        );
         assert_eq!(combined.turns[0].ts, "", "{kind:?} timestamp");
         assert_eq!(combined.unrecognized_records, 1, "{kind:?} count");
     }

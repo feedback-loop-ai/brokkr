@@ -12,9 +12,14 @@ use crate::transcript::DshHome;
 pub(super) fn dsh_child_env_for<'a>(
     home: &'a DshHome,
     facts: &'a GitFacts,
+    git_config: Option<&'a str>,
 ) -> Vec<(&'a str, &'a str)> {
     use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
+    let (key, plain) = seat_git_environment();
+    let mut env = vec![
+        inherited_git_group_closed(),
+        (key, git_config.unwrap_or(plain)),
+    ];
     env.extend(home.child_home().map(|home| ("DSH_HOME", home)));
     for (key, value) in &facts.identity {
         env.push((key, value));
@@ -146,7 +151,7 @@ pub(crate) fn invoke_dsh_launch_observed(
             Value::String(EFFORT_NOT_APPLICABLE.to_string()),
         );
     }
-    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut hold = LaunchHold::new(AdapterKind::Dsh.checkpoint_harness(), launch.plan());
     let mut watch = prepare_dsh_watch(
         &launch,
         bindings,
@@ -637,6 +642,39 @@ fn probe_command(
     harness_command(&command, workdir, &dsh_child_env(launch), bindings)
 }
 
+/// The Git facts and optional scoped environment for a dsh child.
+pub(super) fn git_context(workdir: &str, input: &Value) -> (GitFacts, Option<String>) {
+    use crate::hands::{git_facts_for, HandsBoundary};
+    if workdir.is_empty() {
+        return (GitFacts::default(), None);
+    }
+    let path = Path::new(workdir);
+    match mcp::sealed_container(input) {
+        Some(_) => (
+            git_facts_for(path, HandsBoundary::Container),
+            Some(crate::hands::environment::seat_git_environment_for(path).1),
+        ),
+        None => (git_facts_for(path, HandsBoundary::Namespace), None),
+    }
+}
+
+/// Spawn one dsh child with the given stdout disposition, and drain its
+/// stderr on a thread so a chatty session cannot deadlock the fold.
+pub(super) fn spawn_dsh(
+    command: &[String],
+    workdir: &str,
+    stdout: Stdio,
+    launch: &DshLaunch,
+    bindings: &[secret::BoundSecret],
+) -> Result<(Spawned, StderrCapture), String> {
+    let env = dsh_child_env(launch);
+    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
+}
+
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_child_env_for(&launch.home, &launch.facts, launch.git_config.as_deref())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -650,6 +688,7 @@ mod tests {
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
         DshLaunch {
+            git_config: None,
             command: vec!["/nonexistent/dsh".to_string()],
             rejoining: None,
             refusal: None,

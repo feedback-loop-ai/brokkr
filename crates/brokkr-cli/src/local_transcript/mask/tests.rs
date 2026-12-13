@@ -63,7 +63,7 @@ fn assert_one_notice_contains(read: &TranscriptRead, needles: &[&str]) {
 fn sample_read(text: &str) -> TranscriptRead {
     let mut read = empty_read();
     read.turns.push(Turn {
-        role: "assistant".into(),
+        role: brokkr_view::transcript::Role::Assistant,
         ts: "2026-11-30T12:00:00Z".into(),
         blocks: vec![Block {
             kind: BlockKind::Text,

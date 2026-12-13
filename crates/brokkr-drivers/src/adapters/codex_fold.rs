@@ -7,8 +7,8 @@ use super::capability_calls::{onto_codex_row, read_codex};
 use super::refusal::codex_refusal;
 use super::row::FoldInput;
 use super::{
-    add_usage, fold_result_meta, model_in_json, CapturedId, CodexThreadEcho, Emitted, Locator, Row,
-    Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
+    add_usage, fold_result_meta, model_in_json, AdapterKind, CapturedId, CodexThreadEcho, Emitted,
+    Locator, Row, Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
 };
 use crate::drivers::{RefusalClassifier, RowOutcome};
 
@@ -166,11 +166,12 @@ fn fold_codex_event(
             state.turn += 1;
             emit(&Emitted::new(
                 Step::TurnStarted,
-                json!({"turn": state.turn, "harness":"codex"}),
+                json!({"turn": state.turn, "harness": AdapterKind::Codex.checkpoint_harness()}),
             ));
         }
         Some(Event::Item(step)) => {
-            let checkpoint = json!({"turn": state.turn, "harness":"codex"});
+            let checkpoint =
+                json!({"turn": state.turn, "harness": AdapterKind::Codex.checkpoint_harness()});
             let checkpoint = onto_codex_row(read_codex(row), row, checkpoint);
             emit(&Emitted::new(step, checkpoint));
         }
@@ -237,7 +238,10 @@ fn turn_checkpoint(
     }
     Map::from_iter([
         ("turn".into(), Value::from(turn)),
-        ("harness".into(), Value::from("codex")),
+        (
+            "harness".into(),
+            Value::from(AdapterKind::Codex.checkpoint_harness()),
+        ),
         (
             "model".into(),
             Value::from(model.as_deref().unwrap_or(MODEL_NOT_REPORTED)),

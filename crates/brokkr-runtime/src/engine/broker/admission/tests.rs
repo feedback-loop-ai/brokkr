@@ -1138,6 +1138,7 @@ fn the_door_refuses_a_lease_whose_reach_was_redirected() {
     let mut incoming = claim(&work, ["run-a", "a1"], Protects::Nothing, &[writer]);
     incoming.authored = Authored {
         boxes: vec![(spec, reach)],
+        ..Authored::default()
     };
     // A disjoint, unreplaceable source is admitted with nothing at stake.
     let held = host.admit(&incoming).unwrap();
@@ -1234,6 +1235,7 @@ fn a_box_held_with_no_sealed_reach_is_redirected_by_its_worktree() {
     };
     held.authored = Authored {
         boxes: vec![(spec, Reach::Unbounded)],
+        ..Authored::default()
     };
     let worktree = std::fs::canonicalize(&work).unwrap();
     assert_eq!(redirected(&held), Some(worktree));
