@@ -213,24 +213,18 @@ pub(super) fn plan_for_existing_effect(
     )))
 }
 
-/// Project `plan` into structured `input["gate_read"]` metadata using the
-/// single shared typed [`brokkr_core::gate_read::GateReadInput`] struct
-/// (decision 0071 rulings 3 and 5). A delta names its patch, and a patch path
-/// no text can name is refused, never spelled lossily as another file; a full
-/// read names no patch.
-pub(super) fn attach_input(
-    input: &mut Value,
+/// Project the journal plan into the gate-read field of a seat's input.
+/// A delta requires a patch path that can be spelled as text. A full read
+/// needs no path.
+pub(super) fn input_for_plan(
     plan: &GateReadPlan,
     patch_path: &Path,
-) -> Result<(), Unspelled> {
+) -> Result<brokkr_core::gate_read::GateReadInput, Unspelled> {
     let patch_path = match plan.mode() {
         GateReadMode::Full => String::new(),
         GateReadMode::Delta => spelled(patch_path, RunPath::GateReadPatch)?.to_owned(),
     };
-    let typed = plan.to_input(patch_path);
-    input["gate_read"] =
-        serde_json::to_value(typed).expect("GateReadInput serialization is infallible");
-    Ok(())
+    Ok(plan.to_input(patch_path))
 }
 
 /// Forward `gate_read` metadata from a seat input to a panel member or

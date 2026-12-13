@@ -89,8 +89,8 @@ fn deadline_try(deadline: u64) -> Try {
         ("PATH", "/usr/bin:/bin"),
         ("HOME", fixture.operator_home.to_str().unwrap()),
         ("DSH_HOME", fixture.dsh_home.to_str().unwrap()),
-        ("TMPDIR", fixture.staging.to_str().unwrap()),
-        ("BROKKR_DSH_BIN", fixture.binary.to_str().unwrap()),
+        ("TMPDIR", fixture.tmpdir.to_str().unwrap()),
+        ("BROKKR_DSH_BIN", fixture.shim.to_str().unwrap()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))

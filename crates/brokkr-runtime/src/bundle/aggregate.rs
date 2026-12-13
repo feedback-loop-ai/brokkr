@@ -43,6 +43,17 @@ impl Aggregate {
         }
     }
 
+    /// The word a seat's input and its attempt's `driver` label carry for
+    /// this aggregate. Pinned apart from [`Aggregate::word`]: both are
+    /// digested and journaled, so neither may move with the other, nor
+    /// with a `Debug` rendering.
+    pub(crate) fn input_word(self) -> &'static str {
+        match self {
+            Aggregate::UnanimousPass => "UnanimousPass",
+            Aggregate::ReviewPanel => "ReviewPanel",
+        }
+    }
+
     /// The aggregate a bundle names by `word`, if it names one.
     pub(super) fn parse(word: &str) -> Option<Aggregate> {
         Aggregate::ALL
