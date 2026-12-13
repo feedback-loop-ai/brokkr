@@ -430,7 +430,7 @@ impl CoordinationStore for HttpStore {
         self.call_for(
             Op::Cooldown(CooldownOp::MarkPending),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
+            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
         )
     }
 
@@ -450,7 +450,7 @@ impl CoordinationStore for HttpStore {
         self.call_for(
             Op::Cooldown(CooldownOp::MarkPendingWriter),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
+            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
         )
     }
 
@@ -466,7 +466,7 @@ impl CoordinationStore for HttpStore {
         self.call_for(
             Op::Cooldown(CooldownOp::ClearPendingWriter),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
+            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
         )
     }
 
@@ -490,7 +490,11 @@ impl CoordinationStore for HttpStore {
     /// Peers' streams are read from the server's own event log, so
     /// `load_pending` is not called.
     fn sync_pending_cooldowns(&self, _load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
-        self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
+        self.call_for(
+            Op::Cooldown(CooldownOp::SyncPending),
+            &Empty {},
+            &[SubjectRef::ALL_RUNS, SubjectRef::CooldownAppend],
+        )
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {
@@ -501,7 +505,7 @@ impl CoordinationStore for HttpStore {
         self.call_for(
             Op::Cooldown(CooldownOp::ClearPending),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
+            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
         )
     }
 
@@ -516,7 +520,7 @@ impl CoordinationStore for HttpStore {
     ) -> Result<Vec<LiftId>, StoreError> {
         let subjects: Vec<_> = grants
             .iter()
-            .map(|grant| SubjectRef::Run(grant.run_id))
+            .map(|grant| SubjectRef::run(grant.run_id))
             .collect();
         let grants = grants
             .iter()

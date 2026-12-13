@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
-    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
-    Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
+    has_wait_event, read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest,
+    EventLog, Judge, Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
@@ -121,7 +121,7 @@ impl EventLog for HttpStore {
         self.call_for(
             Op::Log(LogOp::CreateRunWithEventsFenced),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::Dispatch],
+            &[SubjectRef::run(run_id), SubjectRef::Dispatch],
         )
     }
 
@@ -138,11 +138,15 @@ impl EventLog for HttpStore {
             envelopes: envelopes.to_vec(),
             fence: self.fence_for(run_id),
         };
-        self.call_for(
-            Op::Log(LogOp::AppendEnvelopes),
-            &req,
-            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
-        )
+        if has_wait_event(envelopes) {
+            self.call_for(
+                Op::Log(LogOp::AppendEnvelopes),
+                &req,
+                &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
+            )
+        } else {
+            self.call_run(Op::Log(LogOp::AppendEnvelopes), &req, run_id)
+        }
     }
 
     fn import_run_stream(
@@ -218,10 +222,18 @@ impl ProjectionStore for HttpStore {
         self.call(Op::Projection(ProjectionOp::ListRuns), &Empty {})
     }
 
-    /// Rebuild over the served log in its projection transaction. A log
-    /// from another store ships its verified runs whole.
+    /// Rebuild over the served log in its projection transaction. A local log
+    /// ships its verified runs whole; a remote log with a mismatched stable
+    /// serving-instance identity is refused.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         let op = Op::Projection(ProjectionOp::RebuildFrom);
+        if let Some(id) = super::served_log_id() {
+            return self.call_for(
+                op,
+                &RebuildReq::Served { id: Text(id) },
+                &[SubjectRef::ALL_RUNS],
+            );
+        }
         let started = Instant::now();
         let mut previous = None;
         for _ in 0..REBUILD_ROUNDS {
@@ -229,9 +241,13 @@ impl ProjectionStore for HttpStore {
                 return self.ship_rebuild(op, log);
             };
             if previous == Some(id) {
-                return self.ship_rebuild(op, log);
+                return Err(PortRefusal::DifferentLog.into_store());
             }
-            match self.call(op, &RebuildReq::Served { id: Text(id) }) {
+            match self.call_for(
+                op,
+                &RebuildReq::Served { id: Text(id) },
+                &[SubjectRef::ALL_RUNS],
+            ) {
                 Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
                 result => return result,
             }
@@ -277,7 +293,7 @@ fn judge_all(
 impl HttpStore {
     fn ship_rebuild(&self, op: Op, log: &dyn EventLog) -> Result<u64, StoreError> {
         let runs = shipped_runs(log)?;
-        self.call(op, &RebuildReq::Shipped { runs })
+        self.call_for(op, &RebuildReq::Shipped { runs }, &[SubjectRef::ALL_RUNS])
     }
 
     /// A judged claim over HTTP (decision 0156 ruling 4): the server
@@ -300,7 +316,7 @@ impl HttpStore {
         self.call_for(
             Op::Claim(op),
             &req,
-            &[SubjectRef::Run(run_id), SubjectRef::Dispatch],
+            &[SubjectRef::run(run_id), SubjectRef::Dispatch],
         )
     }
 

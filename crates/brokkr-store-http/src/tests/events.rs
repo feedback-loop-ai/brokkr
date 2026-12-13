@@ -14,7 +14,7 @@ use crate::server::dispatch::dispatch;
 use crate::server::http::Status as Http;
 use crate::server::shipped::ShippedLog;
 use crate::server::{Leases, Reply};
-use crate::wire::WireError;
+use crate::wire::{PortRefusal, WireError};
 use crate::HttpStoreError;
 
 use super::{
@@ -275,9 +275,23 @@ fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
     let source = remote.client(Scope::Worker);
     start(&journal(&source), "run-shipped");
     let target = Served::split();
+    let admin = target.client(Scope::Admin);
+    let event = start(&journal(&admin), "run-served");
+    admin
+        .apply_envelopes("run-served", Some(&manifest("feat")), &[event])
+        .unwrap();
     let source = Box::new(source);
     assert!(EventLog::remote_log_id(&source).unwrap().is_some());
-    rebuild(&journal(&target.client(Scope::Admin)), &source);
+    let err = admin.rebuild_from(&source).unwrap_err();
+    assert!(PortRefusal::DifferentLog.matches(&err), "{err:?}");
+    assert_eq!(
+        admin.list_runs().unwrap(),
+        vec![(
+            "run-served".into(),
+            "feat".into(),
+            "2026-12-10T00:00:01Z".into()
+        )]
+    );
 }
 
 /// The server's own refusal of `body` at `op` over `ports`.
@@ -729,10 +743,46 @@ fn should_pause_rebuild(request: &crate::server::http::Request, own_id: uuid::Uu
         )
 }
 
+const HARNESS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn bind_loopback_stop() -> (
+    std::net::TcpListener,
+    std::net::SocketAddr,
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    (listener, addr, url, stop)
+}
+
+struct StopOnDrop {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    addr: std::net::SocketAddr,
+    serving: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.addr);
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
+}
+
+enum RebuildSignal {
+    Paused,
+    Finished(Result<u64, StoreError>),
+}
+
 fn serve_pausing_rebuild(
     listener: std::net::TcpListener,
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    received: std::sync::mpsc::Sender<()>,
+    received: std::sync::mpsc::Sender<RebuildSignal>,
     peer_done: std::sync::mpsc::Receiver<()>,
 ) {
     let server =
@@ -749,7 +799,9 @@ fn serve_pausing_rebuild(
             }
             scope.spawn(move || {
                 let mut stream = stream;
-                let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+                let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20) else {
+                    return;
+                };
                 let answer = || server.answer(&request, uuid::Uuid::new_v4());
                 let gate = should_pause_rebuild(&request, own_id)
                     .then(|| pause.lock().unwrap().take())
@@ -757,8 +809,8 @@ fn serve_pausing_rebuild(
                 let reply = match gate {
                     Some((tx, rx)) => {
                         let old = (request.path == Op::Log(LogOp::ListRunIds).path()).then(answer);
-                        tx.send(()).unwrap();
-                        rx.recv().unwrap();
+                        let _ = tx.send(RebuildSignal::Paused);
+                        let _ = rx.recv_timeout(HARNESS_WAIT);
                         old.unwrap_or_else(answer)
                     }
                     None => answer(),
@@ -766,23 +818,26 @@ fn serve_pausing_rebuild(
                 let Reply::Whole(status, body) = reply else {
                     panic!("expected a whole response");
                 };
-                crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+                let _ = crate::server::http::write_answer(&mut stream, status, &body);
             });
         }
     });
 }
 
 fn assert_proxied_reindex(target_is_proxy: bool) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let url = format!("http://127.0.0.1:{}", addr.port());
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (listener, addr, url, stop) = bind_loopback_stop();
     let stopping = std::sync::Arc::clone(&stop);
-    let (received, rebuild_seen) = std::sync::mpsc::channel();
+    let (signal_tx, signal_rx) = std::sync::mpsc::channel();
     let (projected, peer_done) = std::sync::mpsc::channel();
+    let pause_tx = signal_tx.clone();
     let serving = std::thread::spawn(move || {
-        serve_pausing_rebuild(listener, stopping, received, peer_done);
+        serve_pausing_rebuild(listener, stopping, pause_tx, peer_done);
     });
+    let _stop_server = StopOnDrop {
+        stop,
+        addr,
+        serving: Some(serving),
+    };
 
     let upstream = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
     let proxy = Served::serving(
@@ -800,20 +855,30 @@ fn assert_proxied_reindex(target_is_proxy: bool) {
         (upstream, proxy.client(Scope::Read))
     };
 
-    let rebuilding = std::thread::spawn(move || target.rebuild_from(&source).unwrap());
-    rebuild_seen.recv().unwrap();
+    let rebuilding = std::thread::spawn(move || {
+        let _ = signal_tx.send(RebuildSignal::Finished(target.rebuild_from(&source)));
+    });
+    match signal_rx.recv_timeout(HARNESS_WAIT) {
+        Ok(RebuildSignal::Paused) => {}
+        Ok(RebuildSignal::Finished(result)) => {
+            panic!("rebuild finished before reaching upstream gate: {result:?}");
+        }
+        Err(err) => panic!("timed out waiting for rebuild gate: {err}"),
+    }
     let peer = crate::HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
     let ev = start(&journal(&peer), "run-peer");
     peer.apply_envelopes("run-peer", Some(&manifest("feat")), &[ev])
         .unwrap();
     projected.send(()).unwrap();
 
-    let count = rebuilding.join().unwrap();
+    let count = match signal_rx.recv_timeout(HARNESS_WAIT) {
+        Ok(RebuildSignal::Finished(result)) => result.unwrap(),
+        Ok(RebuildSignal::Paused) => panic!("unexpected second pause"),
+        Err(err) => panic!("timed out waiting for rebuild completion: {err}"),
+    };
+    rebuilding.join().unwrap();
     let rows = peer.list_runs().unwrap();
     drop(proxy);
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = std::net::TcpStream::connect(addr);
-    serving.join().unwrap();
 
     assert_eq!(count, 1);
     assert_eq!(
@@ -859,4 +924,110 @@ fn a_proxy_refuses_identity_and_rebuild_when_its_upstream_is_unreachable() {
         &admin.rebuild_from(&live.client(Scope::Read)).unwrap_err(),
         "rebuild-from",
     );
+}
+
+#[test]
+fn a_proxy_keeps_the_accepted_log_identity_when_upstream_restarts_on_another_log() {
+    let source_a = Served::split();
+    start(&journal(&source_a.client(Scope::Worker)), "run-a");
+    let id_a = source_a
+        .client(Scope::Read)
+        .remote_log_id()
+        .unwrap()
+        .unwrap();
+    let source_a_admin = source_a.client(Scope::Admin);
+
+    let (listener, addr, url, stop) = bind_loopback_stop();
+    let stopping = std::sync::Arc::clone(&stop);
+    let seen_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let seen_b_writer = std::sync::Arc::clone(&seen_b);
+
+    let serving = std::thread::spawn(move || {
+        let first = crate::Server::new(source_a_admin, super::config()).unwrap();
+        if let Ok((stream, _)) = listener.accept() {
+            if !stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                first.connection(stream);
+            }
+        }
+        drop(first);
+
+        let log_b =
+            crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
+                .unwrap();
+        for stream in listener.incoming().flatten() {
+            if stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let mut stream = stream;
+            let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20) else {
+                continue;
+            };
+            seen_b_writer
+                .lock()
+                .unwrap()
+                .push((request.path.clone(), request.body.clone()));
+            let Reply::Whole(status, body) = log_b.answer(&request, uuid::Uuid::new_v4()) else {
+                panic!("expected a whole response");
+            };
+            let _ = crate::server::http::write_answer(&mut stream, status, &body);
+        }
+    });
+    let _stop_server = StopOnDrop {
+        stop,
+        addr,
+        serving: Some(serving),
+    };
+
+    let upstream = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
+    let proxy = Served::serving(
+        crate::Server::new(upstream, super::config()).unwrap(),
+        (),
+        std::path::PathBuf::new(),
+        None,
+    );
+    let err = proxy
+        .client(Scope::Admin)
+        .rebuild_from(&source_a.client(Scope::Read))
+        .unwrap_err();
+    assert!(PortRefusal::DifferentLog.matches(&err), "{err:?}");
+
+    let rebuild_path = Op::Projection(crate::op::ProjectionOp::RebuildFrom).path();
+    let seen = seen_b.lock().unwrap();
+    let rebuild_req = seen
+        .iter()
+        .find(|(path, _)| path == &rebuild_path)
+        .expect("log B should receive the forwarded served rebuild");
+    assert!(
+        matches!(
+            serde_json::from_slice::<crate::body::RebuildReq>(&rebuild_req.1),
+            Ok(crate::body::RebuildReq::Served { id }) if id.0 == id_a
+        ),
+        "expected Served(id_a), got {:?}",
+        String::from_utf8_lossy(&rebuild_req.1)
+    );
+    drop(proxy);
+}
+
+#[test]
+fn a_cross_server_rebuild_on_one_database_with_mismatched_identities_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let server = crate::Server::with_ports(
+            super::Split::open(dir.path()),
+            super::split_ports,
+            super::config(),
+        )
+        .unwrap();
+        Served::serving(server, (), dir.path().join("queue.db"), None)
+    };
+    let (s1, s2) = (open(), open());
+    let target = s1.client(Scope::Admin);
+    let ev = start(&journal(&target), "run-shared");
+    target
+        .apply_envelopes("run-shared", Some(&manifest("feat")), &[ev])
+        .unwrap();
+
+    let err = target.rebuild_from(&s2.client(Scope::Read)).unwrap_err();
+    assert!(PortRefusal::DifferentLog.matches(&err), "{err:?}");
+    assert_eq!(target.list_runs().unwrap().len(), 1);
 }
