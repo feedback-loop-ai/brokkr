@@ -12,7 +12,7 @@ use brokkr_store::ports::{
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
 
-use super::{HttpStore, Locked};
+use super::{HttpStore, Locked, SubjectRef};
 use crate::body::{
     AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
     LeaseReq, LinkReq, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq, ShippedRun,
@@ -91,7 +91,7 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             manifest: manifest.clone(),
         };
-        self.call(Op::Log(LogOp::CreateRun), &req)
+        self.call_run(Op::Log(LogOp::CreateRun), &req, run_id)
     }
 
     fn create_run_with_events(
@@ -100,9 +100,10 @@ impl EventLog for HttpStore {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.call(
+        self.call_run(
             Op::Log(LogOp::CreateRunWithEvents),
             &stream(run_id, manifest, envelopes),
+            run_id,
         )
     }
 
@@ -117,7 +118,11 @@ impl EventLog for HttpStore {
             stream: stream(run_id, manifest, envelopes),
             lease: lease(claim.entry, claim.worker, claim.generation),
         };
-        self.call(Op::Log(LogOp::CreateRunWithEventsFenced), &req)
+        self.call_for(
+            Op::Log(LogOp::CreateRunWithEventsFenced),
+            &req,
+            &[SubjectRef::Run(run_id), SubjectRef::Dispatch],
+        )
     }
 
     fn append_envelopes(
@@ -133,7 +138,11 @@ impl EventLog for HttpStore {
             envelopes: envelopes.to_vec(),
             fence: self.fence_for(run_id),
         };
-        self.call(Op::Log(LogOp::AppendEnvelopes), &req)
+        self.call_for(
+            Op::Log(LogOp::AppendEnvelopes),
+            &req,
+            &[SubjectRef::Run(run_id), SubjectRef::CooldownAppend],
+        )
     }
 
     fn import_run_stream(
@@ -142,14 +151,15 @@ impl EventLog for HttpStore {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.call(
+        self.call_run(
             Op::Log(LogOp::ImportRunStream),
             &stream(run_id, manifest, envelopes),
+            run_id,
         )
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.call(Op::Log(LogOp::Head), &run(run_id))
+        self.call_run(Op::Log(LogOp::Head), &run(run_id), run_id)
     }
 
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
@@ -157,7 +167,7 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             from_seq,
         };
-        self.call(Op::Log(LogOp::ReadStream), &req)
+        self.call_run(Op::Log(LogOp::ReadStream), &req, run_id)
     }
 
     fn read_pending_cooldown_stream(
@@ -169,19 +179,19 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             abandoned_target,
         };
-        self.call(Op::Log(LogOp::ReadPendingCooldownStream), &req)
+        self.call_run(Op::Log(LogOp::ReadPendingCooldownStream), &req, run_id)
     }
 
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        self.call(Op::Log(LogOp::Manifest), &run(run_id))
+        self.call_run(Op::Log(LogOp::Manifest), &run(run_id), run_id)
     }
 
     fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
-        self.call(Op::Log(LogOp::RunMetadata), &run(run_id))
+        self.call_run(Op::Log(LogOp::RunMetadata), &run(run_id), run_id)
     }
 
     fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        self.call(Op::Log(LogOp::RunClaimLease), &run(run_id))
+        self.call_run(Op::Log(LogOp::RunClaimLease), &run(run_id), run_id)
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
@@ -201,7 +211,7 @@ impl ProjectionStore for HttpStore {
             manifest: manifest.cloned(),
             envelopes: envelopes.to_vec(),
         };
-        self.call(Op::Projection(ProjectionOp::ApplyEnvelopes), &req)
+        self.call_run(Op::Projection(ProjectionOp::ApplyEnvelopes), &req, run_id)
     }
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
@@ -278,7 +288,7 @@ impl HttpStore {
     /// every round ends as [`StoreError::Contended`].
     /// One step on a claimed entry under its lease.
     pub(super) fn claim_step(&self, op: ClaimOp, step: StepReq) -> Result<(), StoreError> {
-        self.call(Op::Claim(op), &step)
+        self.call_dispatch(Op::Claim(op), &step)
     }
 
     /// A claimed entry's link to its run, as `op` writes it.
@@ -287,7 +297,11 @@ impl HttpStore {
             step,
             run_id: run_id.to_string(),
         };
-        self.call(Op::Claim(op), &req)
+        self.call_for(
+            Op::Claim(op),
+            &req,
+            &[SubjectRef::Run(run_id), SubjectRef::Dispatch],
+        )
     }
 
     pub(super) fn claim_judged(
@@ -317,11 +331,11 @@ impl HttpStore {
         check: ClaimCheck<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let ask = AskReq::of(ask);
-        let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+        let candidates = self.call_dispatch(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
         let judged = judge_all(candidates, judge);
         check(judged.len() as u32)?;
         let reply: ClaimReply =
-            self.call(Op::Claim(ClaimOp::ClaimNext), &ClaimReq { ask, judged })?;
+            self.call_dispatch(Op::Claim(ClaimOp::ClaimNext), &ClaimReq { ask, judged })?;
         if reply.settled {
             Ok(reply.outcome.into())
         } else {

@@ -319,3 +319,232 @@ fn a_lost_upstream_lock_through_a_proxy_fences_only_its_holder() {
     assert_eq!(holder.list_run_ids().unwrap(), vec!["run-b".to_string()]);
     drop((held_b, taken));
 }
+
+fn assert_lock_lost(err: &StoreError, expected_op: &str) {
+    assert!(
+        matches!(http_refusal(err), Some(HttpStoreError::LockLost(op)) if *op == expected_op),
+        "expected LockLost({expected_op:?}), got {err:?}"
+    );
+}
+
+fn split_capturing_after(
+    skip: usize,
+) -> (
+    Served,
+    std::sync::mpsc::Receiver<std::net::TcpStream>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let served = Served::split_after(Some((
+        skip,
+        Box::new(move |server, stream| {
+            conn_tx.send(stream.try_clone().unwrap()).unwrap();
+            server.connection(stream);
+            let _ = done_tx.send(());
+        }),
+    )));
+    (served, conn_rx, done_rx)
+}
+
+fn cut_and_wait(
+    conn_rx: std::sync::mpsc::Receiver<std::net::TcpStream>,
+    done_rx: std::sync::mpsc::Receiver<()>,
+) {
+    conn_rx
+        .recv()
+        .unwrap()
+        .shutdown(std::net::Shutdown::Both)
+        .unwrap();
+    done_rx.recv().unwrap();
+}
+
+fn apply_one(
+    client: &HttpStore,
+    event: &brokkr_core::envelope::EventEnvelope,
+) -> Result<(), StoreError> {
+    use brokkr_store::ports::ProjectionStore;
+    client.apply_envelopes(
+        &event.run_id,
+        Some(&super::manifest("feat")),
+        std::slice::from_ref(event),
+    )
+}
+
+fn append_done(
+    client: &HttpStore,
+    prev: &brokkr_core::envelope::EventEnvelope,
+) -> Result<(), StoreError> {
+    use brokkr_core::envelope::EventType;
+    let next_ev = super::next(
+        prev,
+        EventType::RunCompleted,
+        serde_json::json!({"outcome": "ok"}),
+    );
+    client.append_envelopes(&prev.run_id, (prev.seq, &prev.event_hash), &[next_ev])
+}
+
+fn run_moved_after_disconnect(
+    conn_rx: std::sync::mpsc::Receiver<std::net::TcpStream>,
+    done_rx: std::sync::mpsc::Receiver<()>,
+    retake: impl FnOnce() -> PortLock,
+    on_worker: impl FnOnce() + Send + 'static,
+) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        on_worker();
+    });
+    ready_rx.recv().unwrap();
+    cut_and_wait(conn_rx, done_rx);
+    let peer = retake();
+    go_tx.send(()).unwrap();
+    worker.join().unwrap();
+    drop(peer);
+}
+
+#[test]
+fn a_moved_run_lock_guard_is_refused_on_another_thread_after_disconnect() {
+    use brokkr_core::envelope::EventType;
+    let (served, conn_rx, done_rx) = split_capturing_after(1);
+    let one = served.client(Scope::Worker);
+    let first = super::start(&super::journal(&one), "run-m");
+    let held = acquired(|| one.try_lock_run("run-m").unwrap());
+
+    run_moved_after_disconnect(
+        conn_rx,
+        done_rx,
+        || acquired(|| served.client(Scope::Worker).try_lock_run("run-m").unwrap()),
+        move || {
+            assert_lock_lost(&append_done(&one, &first).unwrap_err(), "append-envelopes");
+            assert_lock_lost(&apply_one(&one, &first).unwrap_err(), "apply-envelopes");
+            let cd = super::next(&first, EventType::RunCompleted, serde_json::json!({}));
+            assert_lock_lost(&one.apply_cooldowns("run-m", &[cd]).unwrap_err(), "apply");
+            one.create_run("run-other", &super::manifest("other"))
+                .unwrap();
+            drop(held);
+            assert_eq!(one.head("run-m").unwrap().0, 1);
+        },
+    );
+}
+
+#[test]
+fn a_moved_dispatch_lock_guard_refuses_claim_steps_on_another_thread() {
+    use brokkr_store::ports::{ClaimRequest, Judgement};
+    use brokkr_store::{EntryId, Generation};
+
+    let (served, conn_rx, done_rx) = split_capturing_after(0);
+    let one = served.client(Scope::Worker);
+    let held = acquired(|| one.try_lock_dispatch().unwrap());
+
+    run_moved_after_disconnect(
+        conn_rx,
+        done_rx,
+        || acquired(|| served.client(Scope::Worker).try_lock_dispatch().unwrap()),
+        move || {
+            assert_lock_lost(&one.dispatch_hold(1).unwrap_err(), "dispatch-hold");
+            let ask = ClaimRequest {
+                worker: "w1",
+                generation: Generation(1),
+                now: "2026-12-13T00:00:00Z",
+            };
+            assert_lock_lost(
+                &one.claim_next(&ask, &mut |_| Judgement::Defer).unwrap_err(),
+                "claim-candidates",
+            );
+            assert_lock_lost(
+                &one.queue_spawn_port(EntryId(1), "w1", Generation(1), "go")
+                    .unwrap_err(),
+                "spawn-port",
+            );
+            one.create_run("run-other", &super::manifest("other"))
+                .unwrap();
+            drop(held);
+            assert_eq!(one.dispatch_holder().unwrap(), None);
+        },
+    );
+}
+
+#[test]
+fn a_lost_cooldown_append_lock_refuses_pending_writes_only() {
+    let (served, conn_rx, done_rx) = split_capturing_after(0);
+    let one = served.client(Scope::Worker);
+    let held = one.lock_cooldown_append().unwrap().unwrap();
+    cut_and_wait(conn_rx, done_rx);
+
+    thread::spawn(move || {
+        assert_lock_lost(
+            &one.mark_cooldown_pending_writer("run-cd", 1, "w1")
+                .unwrap_err(),
+            "mark-pending-writer",
+        );
+        one.create_run("run-cd", &super::manifest("cd")).unwrap();
+        drop(held);
+        one.mark_cooldown_pending_writer("run-cd", 1, "w1").unwrap();
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn two_clones_on_one_thread_serve_b_and_refuse_a_after_a_drops() {
+    let (served, conn_rx, done_rx) = split_capturing_after(2);
+    let base = served.client(Scope::Worker);
+    let ev_a = super::start(&super::journal(&base), "run-a");
+    let ev_b = super::start(&super::journal(&base), "run-b");
+    let clone_a = base.clone();
+    let clone_b = base.clone();
+
+    let held_a = acquired(|| clone_a.try_lock_run("run-a").unwrap());
+    let held_b = acquired(|| clone_b.try_lock_run("run-b").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let peer = acquired(|| served.client(Scope::Worker).try_lock_run("run-a").unwrap());
+
+    apply_one(&clone_b, &ev_b).unwrap();
+    apply_one(&clone_a, &ev_b).unwrap();
+    assert_lock_lost(&apply_one(&clone_a, &ev_a).unwrap_err(), "apply-envelopes");
+    assert_lock_lost(&apply_one(&clone_b, &ev_a).unwrap_err(), "apply-envelopes");
+    drop((held_a, held_b, peer));
+}
+
+#[test]
+fn a_proxy_forwards_and_checks_locks_by_subject_across_threads_and_clones() {
+    let (upstream, conn_rx, done_rx) = split_capturing_after(2);
+    let upstream_direct = upstream.client(Scope::Admin);
+    let proxy_server = crate::Server::new(upstream_direct.clone(), config()).unwrap();
+    let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), None);
+
+    let holder = proxy.client(Scope::Worker);
+    let holder_b = holder.clone();
+    let ev_a = super::start(&super::journal(&holder), "run-a");
+    let ev_b = super::start(&super::journal(&holder), "run-b");
+
+    let held_a = acquired(|| holder.try_lock_run("run-a").unwrap());
+    let held_b = acquired(|| holder_b.try_lock_run("run-b").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let peer = acquired(|| {
+        upstream
+            .client(Scope::Worker)
+            .try_lock_run("run-a")
+            .unwrap()
+    });
+
+    apply_one(&holder_b, &ev_b).unwrap();
+    assert_lock_lost(&apply_one(&holder, &ev_a).unwrap_err(), "apply-envelopes");
+    assert_eq!(upstream_direct.head("run-a").unwrap().0, 1);
+
+    thread::spawn(move || {
+        assert_lock_lost(&apply_one(&holder, &ev_a).unwrap_err(), "apply-envelopes");
+        assert_lock_lost(
+            &append_done(&holder, &ev_a).unwrap_err(),
+            "append-envelopes",
+        );
+        drop(held_a);
+        assert_eq!(holder.head("run-a").unwrap().0, 1);
+    })
+    .join()
+    .unwrap();
+    drop((held_b, peer));
+}

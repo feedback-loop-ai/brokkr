@@ -65,9 +65,10 @@ the field. An explicit JSON null is a supplied manifest and is refused as
 encoded absence as null.
 
 A rebuild uses the authenticated read-only `event-log/identity` operation to
-get a remote source's serving-instance identifier. The destination accepts
-that identifier only when it serves the source itself, so URL aliases rebuild
-from the same log inside the projection write transaction. When the source is
+get a remote source's underlying log identifier (a proxy forwards its
+upstream's). The destination accepts that identifier only when it serves the
+same underlying log, so URL aliases and proxies rebuild from the same log
+inside the projection write transaction. When the source is
 local or the destination reports a different log, the rebuild ships the
 source's verified runs whole. A change to a published body, path or meaning
 is a `/v2`, never an edit of `/v1`.
@@ -127,14 +128,18 @@ through JSON and back and compare variant and text.
 3. **The cool-down sync** runs on the server, over its own event log.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
-   `X-Brokkr-Lock`. Requests from that client and its clones carry the
-   identifiers of their held guards. The server checks them under the same
-   mutex that invalidates an identifier and releases its lock when the
-   connection closes. Losing a held connection refuses further calls from
-   its holder with `LockLost` until the guard drops. A backend whose run
-   and dispatch locks are local files has them held by name in the server,
-   which is its remote clients' one way to it. The identifiers change
-   across server restarts.
+   `X-Brokkr-Lock`. Operator ruling, 2026-12-13: a lost lock refuses by its
+   subject — requests from that client and every clone of it, on any thread,
+   carry the identifiers of held guards whose subject the call touches (that
+   run for a run lock, the claim steps for the dispatch lock, or the
+   cool-down append steps for a cool-down append lock), so losing a lock's
+   connection refuses later calls on that subject with `LockLost` until the
+   guard drops while calls on other subjects go through, and thread identity
+   plays no part in lock proofs. The server checks the carried identifiers
+   under the same mutex that invalidates an identifier and releases its lock
+   when the connection closes. A backend whose run and dispatch locks are
+   local files has them held by name in the server, which is its remote
+   clients' one way to it. The identifiers change across server restarts.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
    elsewhere is not ended through one (`ProbeHoldUnserved`). Settlement

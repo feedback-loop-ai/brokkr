@@ -67,17 +67,52 @@ struct Client {
     locks: Mutex<Vec<HeldLock>>,
 }
 
-/// Who owns a held lock proof: the thread that took it directly, or a
-/// downstream server lock proof when a [`Server`](crate::Server) proxies this
-/// client.
+/// Who owns a held lock proof: this client directly, or a downstream server
+/// lock proof when a [`Server`](crate::Server) proxies this client.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LockOwner {
-    Thread(ThreadId),
+    Direct,
     Forwarded(Uuid),
+}
+
+/// What a held lock guards (decision 0156 ruling 4.4).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum LockSubject {
+    Run(String),
+    Dispatch,
+    CooldownAppend,
+}
+
+/// A lock subject touched by one client call.
+#[derive(Clone, Copy)]
+pub(crate) enum SubjectRef<'a> {
+    Run(&'a str),
+    Dispatch,
+    CooldownAppend,
+}
+
+impl LockSubject {
+    fn as_ref(&self) -> SubjectRef<'_> {
+        match self {
+            LockSubject::Run(run_id) => SubjectRef::Run(run_id),
+            LockSubject::Dispatch => SubjectRef::Dispatch,
+            LockSubject::CooldownAppend => SubjectRef::CooldownAppend,
+        }
+    }
+
+    fn matches(&self, target: SubjectRef<'_>) -> bool {
+        match (self, target) {
+            (LockSubject::Run(held), SubjectRef::Run(run_id)) => held == run_id,
+            (LockSubject::Dispatch, SubjectRef::Dispatch)
+            | (LockSubject::CooldownAppend, SubjectRef::CooldownAppend) => true,
+            _ => false,
+        }
+    }
 }
 
 struct HeldLock {
     owner: LockOwner,
+    subject: LockSubject,
     proof: Uuid,
 }
 
@@ -113,14 +148,18 @@ pub(crate) fn with_lock_scope<T>(incoming: &[Uuid], issued: Uuid, call: impl FnO
     call()
 }
 
-fn lock_applies(owner: LockOwner, scope: Option<&LockScope>, thread: ThreadId) -> bool {
-    match scope {
+fn lock_applies(held: &HeldLock, scope: Option<&LockScope>, subjects: &[SubjectRef<'_>]) -> bool {
+    let owned = match scope {
         Some(scope) => scope
             .incoming
             .iter()
-            .any(|&id| owner == LockOwner::Forwarded(id)),
-        None => owner == LockOwner::Thread(thread),
-    }
+            .any(|&id| held.owner == LockOwner::Forwarded(id)),
+        None => held.owner == LockOwner::Direct,
+    };
+    owned
+        && subjects
+            .iter()
+            .any(|&subject| held.subject.matches(subject))
 }
 
 /// A route fence standing on one thread while its fenced append runs.
@@ -194,8 +233,14 @@ impl HttpStore {
         })
     }
 
-    /// POST `req` to `op`, without reading the answer.
-    fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
+    /// POST `req` to `op`, carrying any held lock proofs for `subjects`,
+    /// without reading the answer.
+    fn post<Q: Serialize>(
+        &self,
+        op: Op,
+        req: &Q,
+        subjects: &[SubjectRef<'_>],
+    ) -> Result<Response<Body>, HttpStoreError> {
         let body = serde_json::to_vec(req).expect("a request body is plain JSON");
         let mut request = self
             .inner
@@ -203,7 +248,7 @@ impl HttpStore {
             .post(self.inner.endpoint.url(&op.path()))
             .header("Authorization", self.inner.token.bearer())
             .content_type("application/json");
-        let proofs = self.inner.proofs_for_call();
+        let proofs = self.inner.proofs_for_call(subjects);
         if !proofs.is_empty() {
             request = request.header(LOCK_HEADER, proofs.join(","));
         }
@@ -215,13 +260,44 @@ impl HttpStore {
             })
     }
 
-    /// Call `op` with `req` and read its answer.
+    /// Call `op` with `req` and read its answer, carrying no subject-scoped
+    /// lock proofs.
     pub(crate) fn call<Q: Serialize, R: DeserializeOwned>(
         &self,
         op: Op,
         req: &Q,
     ) -> Result<R, StoreError> {
-        let mut response = self.post(op, req)?;
+        self.call_for(op, req, &[])
+    }
+
+    /// Call `op` with `req` for one run and read its answer.
+    pub(crate) fn call_run<Q: Serialize, R: DeserializeOwned>(
+        &self,
+        op: Op,
+        req: &Q,
+        run_id: &str,
+    ) -> Result<R, StoreError> {
+        self.call_for(op, req, &[SubjectRef::Run(run_id)])
+    }
+
+    /// Call `op` with `req` as a dispatch claim step and read its answer.
+    pub(crate) fn call_dispatch<Q: Serialize, R: DeserializeOwned>(
+        &self,
+        op: Op,
+        req: &Q,
+    ) -> Result<R, StoreError> {
+        self.call_for(op, req, &[SubjectRef::Dispatch])
+    }
+
+    /// Call `op` with `req`, carrying held lock proofs for `subjects`, and
+    /// read its answer.
+    pub(crate) fn call_for<Q: Serialize, R: DeserializeOwned>(
+        &self,
+        op: Op,
+        req: &Q,
+        subjects: &[SubjectRef<'_>],
+    ) -> Result<R, StoreError> {
+        let mut response = self.post(op, req, subjects)?;
         let status = response.status().as_u16();
         let body = read(op, &mut response)?;
         match status {
@@ -230,12 +306,17 @@ impl HttpStore {
         }
     }
 
-    /// Ask for `op`'s lock, holding the answer's connection open for as
-    /// long as the lock is held: the server releases it when the
+    /// Ask for `op`'s lock on `subject`, holding the answer's connection open
+    /// for as long as the lock is held: the server releases it when the
     /// connection closes, so a client that dies releases it too.
-    fn lock<Q: Serialize>(&self, op: LockOp, req: &Q) -> Result<Locked, StoreError> {
+    fn lock<Q: Serialize>(
+        &self,
+        op: LockOp,
+        req: &Q,
+        subject: LockSubject,
+    ) -> Result<Locked, StoreError> {
         let op = Op::Lock(op);
-        let mut response = self.post(op, req)?;
+        let mut response = self.post(op, req, &[subject.as_ref()])?;
         let status = response.status().as_u16();
         if status != 200 {
             let body = read(op, &mut response)?;
@@ -259,9 +340,13 @@ impl HttpStore {
                 let proof = proof.ok_or(HttpStoreError::LockProof)?;
                 let owner = LOCK_SCOPE.with(|slot| match slot.borrow().as_ref() {
                     Some(scope) => LockOwner::Forwarded(scope.issued),
-                    None => LockOwner::Thread(thread::current().id()),
+                    None => LockOwner::Direct,
                 });
-                self.inner.locks().push(HeldLock { owner, proof });
+                self.inner.locks().push(HeldLock {
+                    owner,
+                    subject,
+                    proof,
+                });
                 let client = Arc::clone(&self.inner);
                 Locked::Acquired(PortLock::new(move || {
                     client.locks().retain(|held| held.proof != proof);
@@ -328,14 +413,13 @@ impl Client {
         self.locks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn proofs_for_call(&self) -> Vec<String> {
-        let thread = thread::current().id();
+    fn proofs_for_call(&self, subjects: &[SubjectRef<'_>]) -> Vec<String> {
         let locks = self.locks();
         LOCK_SCOPE.with(|slot| {
             let scope = slot.borrow();
             locks
                 .iter()
-                .filter(|held| lock_applies(held.owner, scope.as_ref(), thread))
+                .filter(|held| lock_applies(held, scope.as_ref(), subjects))
                 .map(|held| held.proof.to_string())
                 .collect()
         })
