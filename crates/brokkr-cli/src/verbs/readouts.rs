@@ -14,7 +14,6 @@ use brokkr_runtime::engine::evidence::{self, Retirement, RetirementHistory};
 use brokkr_runtime::realms::Hearth;
 use brokkr_store::{Store, StoreError};
 use brokkr_view::capability_calls::{CallEvidence, CapabilityCall, NO_RETAINED};
-use serde_json::json;
 
 use crate::cli_args::{CompareArgs, CostsArgs, InspectArgs, JournalArgs, LedgerArgs, RealmsArgs};
 use crate::cli_args::{ReadViewArgs, ReplayArgs, RunsArgs};
@@ -24,7 +23,7 @@ use crate::store_target::read::{self as port_read, PortRunsAsk, PortTarget};
 use crate::store_target::StoreTarget;
 use crate::{compare, fleet, ledger, realms, render, run_view, selector, tui};
 use crate::{hearths_of, journal_of, now_rfc3339, open_journal, resolve_in_hearths};
-use crate::{summarize, ui_journal, watch_loop, Access, Exit, Invocation};
+use crate::{ui_journal, watch_loop, Access, Exit, Invocation};
 
 /// `brokkr stats costs`: per-seat cost and session accounting.
 pub(crate) fn costs(workspace: &Path, CostsArgs { run, journal }: CostsArgs) -> Result<ExitCode> {
@@ -574,12 +573,12 @@ pub(crate) fn replay(
     let state = fold(&events)?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({
-            "events": events.len(),
-            "chain": "verified",
-            "replay": "deterministic",
-            "state": summarize(&state, &events),
-        }))?
+        serde_json::to_string_pretty(&crate::json_document::Replay {
+            chain: "verified",
+            events: events.len(),
+            replay: "deterministic",
+            state: brokkr_view::summary(&state, &events),
+        })?
     );
     Ok(Exit::Completed.into())
 }

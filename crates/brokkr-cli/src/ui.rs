@@ -32,6 +32,8 @@ use crate::local_transcript::{self, Discovery};
 use crate::run_pages;
 use limits::{Deadline, Exceeded, Limits, Slots, Unread};
 
+mod words;
+
 const PAGE: &str = include_str!("ui.html");
 
 /// Where the page's `ENDING_TONE` table is written as it is served.
@@ -43,6 +45,7 @@ const FORMAT_MARKS_SLOT: &str = "(?!format-marks)(?!)";
 /// terminal renderer's character ranges for visible format marks.
 pub(crate) fn page() -> String {
     PAGE.replacen(ENDING_TONE_SLOT, &crate::render::ending::ending_tones(), 1)
+        .replacen("/* view-palette */{}", &words::palette(), 1)
         .replacen(
             FORMAT_MARKS_SLOT,
             &crate::render::display_format_pattern(),

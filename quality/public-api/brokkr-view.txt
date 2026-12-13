@@ -5,6 +5,7 @@ pub use brokkr_view::LateRange
 pub use brokkr_view::LateTail
 pub use brokkr_view::RuleSeverity
 pub use brokkr_view::SeatCost
+pub use brokkr_view::Severity
 pub use brokkr_view::TokenUsage
 pub use brokkr_view::Transcript
 pub use brokkr_view::reported_cost
@@ -81,12 +82,24 @@ pub brokkr_view::transcript::LegacyProvenance::Absent
 pub brokkr_view::transcript::LegacyProvenance::Claude
 pub brokkr_view::transcript::LegacyProvenance::LaneTally
 pub brokkr_view::transcript::LegacyProvenance::Other
+pub enum brokkr_view::transcript::Role
+pub brokkr_view::transcript::Role::Assistant
+pub brokkr_view::transcript::Role::Developer
+pub brokkr_view::transcript::Role::InvalidRecorded
+pub brokkr_view::transcript::Role::NoTurn
+pub brokkr_view::transcript::Role::System
+pub brokkr_view::transcript::Role::Tool
+pub brokkr_view::transcript::Role::User
+impl brokkr_view::transcript::Role
+pub const fn brokkr_view::transcript::Role::into_wire(self) -> &'static str
 pub enum brokkr_view::transcript::TranscriptKind
 pub brokkr_view::transcript::TranscriptKind::AgyConversation
 pub brokkr_view::transcript::TranscriptKind::ClaudeSession
 pub brokkr_view::transcript::TranscriptKind::CodexThread
 pub brokkr_view::transcript::TranscriptKind::DshSession
 pub brokkr_view::transcript::TranscriptKind::None
+pub brokkr_view::transcript::TranscriptKind::OpencodeSession
+pub brokkr_view::transcript::TranscriptKind::PiSession
 impl brokkr_view::transcript::TranscriptKind
 pub fn brokkr_view::transcript::TranscriptKind::as_str(self) -> &'static str
 pub fn brokkr_view::transcript::TranscriptKind::parse(&str) -> core::option::Option<brokkr_view::transcript::TranscriptKind>
@@ -163,7 +176,7 @@ pub fn brokkr_view::transcript::TranscriptRead::readable(core::option::Option<br
 pub fn brokkr_view::transcript::TranscriptRead::refused(core::option::Option<brokkr_core::seat::Transcript>, bool, brokkr_view::transcript::Unavailable, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, bool, u64, u64, core::option::Option<alloc::string::String>) -> brokkr_view::transcript::TranscriptRead
 pub struct brokkr_view::transcript::Turn
 pub brokkr_view::transcript::Turn::blocks: alloc::vec::Vec<brokkr_view::transcript::Block>
-pub brokkr_view::transcript::Turn::role: alloc::string::String
+pub brokkr_view::transcript::Turn::role: brokkr_view::transcript::Role
 pub brokkr_view::transcript::Turn::ts: alloc::string::String
 pub struct brokkr_view::transcript::ValidReference
 pub brokkr_view::transcript::ValidReference::home: alloc::string::String
@@ -181,6 +194,7 @@ pub fn brokkr_view::transcript::full_session(&brokkr_view::transcript::ValidRefe
 pub fn brokkr_view::transcript::notices(bool, u64, u64) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_view::transcript::portable_display_literal(&str) -> alloc::string::String
 pub fn brokkr_view::transcript::project(brokkr_view::transcript::TranscriptKind, &brokkr_view::transcript::Snapshot<'_>) -> brokkr_view::transcript::Projection
+pub fn brokkr_view::transcript::project_reference(&brokkr_view::transcript::ValidReference, &brokkr_view::transcript::Snapshot<'_>) -> brokkr_view::transcript::Projection
 pub fn brokkr_view::transcript::rows(&brokkr_view::transcript::Admitted<'_>) -> alloc::vec::Vec<brokkr_view::transcript::Row>
 pub fn brokkr_view::transcript::select_reference(core::option::Option<&brokkr_core::seat::Transcript>, brokkr_view::transcript::LegacyProvenance, core::option::Option<&str>, core::option::Option<&str>) -> brokkr_view::transcript::Selection
 pub fn brokkr_view::transcript::valid_codex_id(&str) -> bool
@@ -257,6 +271,21 @@ pub fn brokkr_view::Need::commands(&self, &str) -> alloc::vec::Vec<alloc::string
 pub fn brokkr_view::Need::label(&self) -> &'static str
 pub fn brokkr_view::Need::prompt(&self) -> core::option::Option<alloc::string::String>
 pub fn brokkr_view::Need::way_out(&self, &str) -> alloc::vec::Vec<alloc::string::String>
+pub enum brokkr_view::NodeState
+pub brokkr_view::NodeState::Active
+pub brokkr_view::NodeState::Failed
+pub brokkr_view::NodeState::Finished
+pub brokkr_view::NodeState::Indeterminate
+pub brokkr_view::NodeState::Unknown
+impl brokkr_view::NodeState
+pub const brokkr_view::NodeState::ALL: &'static [Self]
+impl brokkr_view::NodeState
+pub const fn brokkr_view::NodeState::as_str(self) -> &'static str
+pub enum brokkr_view::NoticeKind
+pub brokkr_view::NoticeKind::CapabilityGap
+pub brokkr_view::NoticeKind::Fallback
+impl brokkr_view::NoticeKind
+pub const fn brokkr_view::NoticeKind::as_str(self) -> &'static str
 pub enum brokkr_view::Outcome
 pub brokkr_view::Outcome::Failed
 pub brokkr_view::Outcome::Indeterminate
@@ -317,6 +346,14 @@ impl brokkr_view::ScopeError
 pub fn brokkr_view::ScopeError::named_with(&self, impl core::ops::function::Fn(&str) -> alloc::string::String) -> brokkr_view::ScopeError
 impl core::fmt::Display for brokkr_view::ScopeError
 pub fn brokkr_view::ScopeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_view::SeatStatus
+pub brokkr_view::SeatStatus::Carried
+pub brokkr_view::SeatStatus::Failed
+pub brokkr_view::SeatStatus::Indeterminate
+pub brokkr_view::SeatStatus::Succeeded
+pub brokkr_view::SeatStatus::Working
+impl brokkr_view::SeatStatus
+pub const fn brokkr_view::SeatStatus::as_str(self) -> &'static str
 pub enum brokkr_view::Section
 pub brokkr_view::Section::NeedsYou
 pub brokkr_view::Section::Older
@@ -343,6 +380,16 @@ impl brokkr_view::Standing
 pub fn brokkr_view::Standing::label(self) -> &'static str
 pub fn brokkr_view::Standing::status_word(self, core::option::Option<&str>, core::option::Option<brokkr_core::ending::Ending>) -> &str
 pub fn brokkr_view::Standing::wants(self, core::option::Option<brokkr_core::ending::Ending>, bool) -> core::option::Option<brokkr_core::ending::Wants>
+pub enum brokkr_view::StatusClass
+pub brokkr_view::StatusClass::AwaitingOperator
+pub brokkr_view::StatusClass::Completed
+pub brokkr_view::StatusClass::Neutral
+pub brokkr_view::StatusClass::Running
+pub brokkr_view::StatusClass::Stopped
+impl brokkr_view::StatusClass
+pub const brokkr_view::StatusClass::ALL: &'static [Self]
+impl brokkr_view::StatusClass
+pub const fn brokkr_view::StatusClass::as_str(self) -> &'static str
 pub enum brokkr_view::Table
 pub brokkr_view::Table::NotFound
 pub brokkr_view::Table::NotFound::text: alloc::string::String
@@ -541,7 +588,7 @@ pub brokkr_view::GateFinding::line: core::option::Option<u64>
 pub brokkr_view::GateFinding::participant: alloc::string::String
 pub brokkr_view::GateFinding::producer: alloc::string::String
 pub brokkr_view::GateFinding::security: bool
-pub brokkr_view::GateFinding::severity: &'static str
+pub brokkr_view::GateFinding::severity: brokkr_core::policy::Severity
 pub brokkr_view::GateFinding::site: alloc::string::String
 pub brokkr_view::GateFinding::summary: alloc::string::String
 pub struct brokkr_view::GateReadBucket
@@ -659,8 +706,9 @@ pub struct brokkr_view::Node
 pub brokkr_view::Node::key: alloc::string::String
 pub brokkr_view::Node::label: alloc::string::String
 pub brokkr_view::Node::served: brokkr_view::ModelAtBoundary
-pub brokkr_view::Node::state: alloc::string::String
-pub brokkr_view::Node::state_class: alloc::string::String
+pub brokkr_view::Node::state: brokkr_view::NodeState
+impl serde_core::ser::Serialize for brokkr_view::Node
+pub fn brokkr_view::Node::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 pub struct brokkr_view::Offered
 pub brokkr_view::Offered::admission: brokkr_view::Admission
 pub brokkr_view::Offered::command: brokkr_view::Command
@@ -698,8 +746,8 @@ pub brokkr_view::Participant::phase: core::option::Option<alloc::string::String>
 pub brokkr_view::Participant::provenance: core::option::Option<brokkr_view::Provenance>
 pub brokkr_view::Participant::served: brokkr_view::ModelAtBoundary
 pub brokkr_view::Participant::session_id: core::option::Option<alloc::string::String>
-pub brokkr_view::Participant::status: alloc::string::String
-pub brokkr_view::Participant::status_class: alloc::string::String
+pub brokkr_view::Participant::status: brokkr_view::SeatStatus
+pub brokkr_view::Participant::status_class: brokkr_view::StatusClass
 pub brokkr_view::Participant::terminal_line: brokkr_view::Cell
 pub brokkr_view::Participant::tokens: brokkr_view::TokenCells
 pub brokkr_view::Participant::transcript: core::option::Option<brokkr_core::seat::Transcript>
@@ -794,7 +842,7 @@ pub brokkr_view::Ruling::next: alloc::string::String
 pub brokkr_view::Ruling::problem: core::option::Option<alloc::string::String>
 pub brokkr_view::Ruling::result: core::option::Option<alloc::string::String>
 pub brokkr_view::Ruling::rule_id: alloc::string::String
-pub brokkr_view::Ruling::severity_class: alloc::string::String
+pub brokkr_view::Ruling::severity_class: brokkr_view::StatusClass
 pub brokkr_view::Ruling::superseded: core::option::Option<brokkr_view::Superseded>
 pub struct brokkr_view::RunBoundary
 pub brokkr_view::RunBoundary::text: alloc::string::String
@@ -822,7 +870,7 @@ pub brokkr_view::RunFacts::recipe: core::option::Option<alloc::string::String>
 pub brokkr_view::RunFacts::reviews: brokkr_view::Reviews
 pub brokkr_view::RunFacts::started: core::option::Option<i64>
 pub struct brokkr_view::RunNotice
-pub brokkr_view::RunNotice::kind: alloc::string::String
+pub brokkr_view::RunNotice::kind: brokkr_view::NoticeKind
 pub brokkr_view::RunNotice::text: alloc::string::String
 pub struct brokkr_view::RunRow
 pub brokkr_view::RunRow::acknowledgement: core::option::Option<brokkr_view::Acknowledgement>
@@ -1007,7 +1055,7 @@ pub fn brokkr_view::Waits::of(&brokkr_view::WaitFact, &[brokkr_view::Cooling]) -
 pub struct brokkr_view::What
 pub brokkr_view::What::arrow: core::option::Option<alloc::string::String>
 pub brokkr_view::What::badge: core::option::Option<alloc::string::String>
-pub brokkr_view::What::badge_class: core::option::Option<alloc::string::String>
+pub brokkr_view::What::badge_class: core::option::Option<brokkr_view::StatusClass>
 pub brokkr_view::What::problem: core::option::Option<alloc::string::String>
 pub brokkr_view::What::text: alloc::string::String
 pub struct brokkr_view::WholeRead
