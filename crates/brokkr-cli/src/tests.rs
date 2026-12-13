@@ -214,6 +214,7 @@ pub(crate) fn every_run(realms: Option<PathBuf>, db: Option<PathBuf>, json: bool
         read: ReadViewArgs {
             journal,
             store: None,
+            secrets_file: None,
             json,
         },
         ..RunsArgs::default()
@@ -444,6 +445,7 @@ pub(crate) fn read_at(db: &std::path::Path, json: bool) -> ReadViewArgs {
     ReadViewArgs {
         journal: at(db),
         store: None,
+        secrets_file: None,
         json,
     }
 }

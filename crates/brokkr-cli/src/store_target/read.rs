@@ -36,7 +36,7 @@ use crate::selector::{self, RunRef};
 pub(crate) enum PortTarget<'a> {
     Fs(&'a Path),
     Postgres(&'a PgConfig),
-    Http(&'a Endpoint, &'a Path),
+    Http(&'a Endpoint, &'a Path, Option<&'a Path>),
 }
 
 /// Read-only parameters for `brokkr runs` over a port-based backend.
@@ -55,7 +55,7 @@ pub(crate) struct PortRunsAsk<'a> {
 /// `--db` path otherwise.
 pub(crate) fn maybe_runs_port(
     (workspace, realms): (&Path, Option<&Path>),
-    (store, db): (Option<&str>, Option<std::path::PathBuf>),
+    (store, db, secrets_file): (Option<&str>, Option<std::path::PathBuf>, Option<&Path>),
     ask: PortRunsAsk<'_>,
 ) -> Result<Result<ExitCode, Option<std::path::PathBuf>>> {
     let target =
@@ -64,7 +64,7 @@ pub(crate) fn maybe_runs_port(
         Some(StoreTarget::Sqlite(path)) => return Ok(Err(Some(path.clone()))),
         Some(StoreTarget::Fs(dir)) => PortTarget::Fs(dir),
         Some(StoreTarget::Postgres(cfg)) => PortTarget::Postgres(cfg),
-        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace),
+        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace, secrets_file),
         None => return Ok(Err(db)),
     };
     crate::validate_realms(workspace, realms)?;
@@ -202,8 +202,8 @@ impl PortBackend {
                 label: pg_label(cfg),
                 hint_target: cfg.hint_url(),
             }),
-            PortTarget::Http(endpoint, workspace) => Ok(Self::Http {
-                store: http::connect(workspace, endpoint, None)?,
+            PortTarget::Http(endpoint, workspace, secrets_file) => Ok(Self::Http {
+                store: http::connect(workspace, endpoint, secrets_file)?,
                 label: http::label(endpoint),
             }),
         }

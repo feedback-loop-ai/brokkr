@@ -141,6 +141,11 @@ pub(crate) struct ReindexArgs {
     /// `--index` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with_all = ["db", "runs", "index"])]
     pub(crate) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
 }
@@ -274,6 +279,7 @@ pub(crate) fn reindex(
         runs,
         index,
         store,
+        secrets_file,
         journal,
     }: ReindexArgs,
 ) -> Result<ExitCode> {
@@ -286,13 +292,17 @@ pub(crate) fn reindex(
     match explicit {
         Some(target) => {
             crate::validate_realms(workspace, journal.realms.as_deref())?;
-            reindex_explicit(workspace, target?)
+            reindex_explicit(workspace, target?, secrets_file.as_deref())
         }
         None => reindex_local(workspace, runs, index, journal),
     }
 }
 
-fn reindex_explicit(workspace: &Path, target: StoreTarget) -> Result<ExitCode> {
+fn reindex_explicit(
+    workspace: &Path,
+    target: StoreTarget,
+    secrets_file: Option<&Path>,
+) -> Result<ExitCode> {
     match target {
         StoreTarget::Postgres(cfg) => pg::reindex_postgres(&cfg)?.print(),
         StoreTarget::Fs(dir) => {
@@ -300,7 +310,7 @@ fn reindex_explicit(workspace: &Path, target: StoreTarget) -> Result<ExitCode> {
             reindex_split(&paths.runs, &paths.index)
         }
         StoreTarget::Http(endpoint) => {
-            let store = crate::store_target::http::connect(workspace, &endpoint, None)?;
+            let store = crate::store_target::http::connect(workspace, &endpoint, secrets_file)?;
             PortReindexReport::rebuild(crate::store_target::http::label(&endpoint), &store, &store)?
                 .print()
         }

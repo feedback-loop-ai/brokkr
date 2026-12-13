@@ -200,6 +200,7 @@ fn load_inspect(
     workspace: &Path,
     realms: Option<PathBuf>,
     target: Option<&StoreTarget>,
+    secrets_file: Option<&Path>,
     ask @ (run, _, now): (&str, Shows, &str),
     read: Reads<'_>,
 ) -> Result<Loaded> {
@@ -210,7 +211,7 @@ fn load_inspect(
         }
         Some(StoreTarget::Fs(d)) => PortTarget::Fs(d),
         Some(StoreTarget::Postgres(c)) => PortTarget::Postgres(c),
-        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace),
+        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace, secrets_file),
     };
     crate::validate_realms(workspace, realms.as_deref())?;
     let (v, r, st, evs) = port_read::inspect_load(port, run, now)?;
@@ -226,6 +227,7 @@ fn inspect_with(
             ReadViewArgs {
                 journal: JournalArgs { realms, db },
                 store,
+                secrets_file,
                 json,
             },
         phase,
@@ -246,6 +248,7 @@ fn inspect_with(
         workspace,
         realms,
         target.as_ref(),
+        secrets_file.as_deref(),
         (&run, Shows::of(whole), &now),
         read,
     )?;
@@ -594,6 +597,7 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
             ReadViewArgs {
                 journal: JournalArgs { realms, db },
                 store,
+                secrets_file,
                 json,
             },
         limit,
@@ -619,7 +623,7 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
     };
     let db = match port_read::maybe_runs_port(
         (workspace, realms.as_deref()),
-        (store.as_deref(), db),
+        (store.as_deref(), db, secrets_file.as_deref()),
         ask,
     )? {
         Ok(code) => return Ok(code),

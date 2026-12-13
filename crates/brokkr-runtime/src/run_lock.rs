@@ -42,6 +42,10 @@ use time::OffsetDateTime;
 use crate::bundle::ENGINE_VERSION;
 use crate::engine::EngineError;
 use crate::lock_file;
+use crate::lock_identity::{
+    inode_run_name, open_inode_dir_readonly, resolve_lock_root, take_inode_run, InodeRunErr,
+    LockIdentity,
+};
 
 /// The directory the run locks stand in, named after the journal.
 pub(crate) const DIRECTORY: &str = ".runs";
@@ -113,21 +117,20 @@ pub(crate) fn named(run_id: &str, holder: &Option<Holder>) -> String {
 /// or process exit.
 #[derive(Debug)]
 pub(crate) enum RunLock {
-    File { _held: lock_file::Held },
-    Remote { _held: PortLock },
+    File {
+        _held: lock_file::Held,
+        _inode_held: Option<lock_file::Held>,
+    },
+    Remote {
+        _held: PortLock,
+    },
 }
 
 /// Canonicalize a local store/journal path so `fs:<dir>` and `fs:<dir>/` (or
-/// paths through symlinks/`.`/`..`) always contend on the exact same lock file.
+/// paths through symlinks/`.`/`..`, including dangling symlink chains) always
+/// contend on the exact same lock file.
 pub(crate) fn canonical_lock_root(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
-    let mut normalized = PathBuf::new();
-    for comp in path.components() {
-        normalized.push(comp.as_os_str());
-    }
-    normalized
+    resolve_lock_root(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Take the run's lock as this process's driver: at once or not at all,
@@ -218,8 +221,11 @@ fn take_remote_lock(journal: &DynJournal, run_id: &str) -> Result<RunLock, Engin
 /// ruling 3).
 pub(crate) fn held_at(journal: &Path, run_id: &str) -> Result<RunLock, RunLockError> {
     let root = canonical_lock_root(journal);
-    let held = locked_at(&root, run_id)?;
-    Ok(RunLock::File { _held: held })
+    let (held, inode_held) = locked_at(&root, run_id)?;
+    Ok(RunLock::File {
+        _held: held,
+        _inode_held: inode_held,
+    })
 }
 
 /// Take the local file run lock (`<canonical>.runs/<run_id>.lock`) as a
@@ -245,16 +251,37 @@ struct Facts {
 
 /// [`take`], over the journal's path and the facts to record.
 fn take_at(journal: &Path, run_id: &str, facts: &Facts) -> Result<RunLock, RunLockError> {
-    let held = locked_at(journal, run_id)?;
+    let (held, inode_held) = locked_at(journal, run_id)?;
     record(&held, facts);
-    Ok(RunLock::File { _held: held })
+    if let Some(inode) = inode_held.as_ref() {
+        record(inode, facts);
+    }
+    Ok(RunLock::File {
+        _held: held,
+        _inode_held: inode_held,
+    })
 }
 
 /// The opened run lock `run_id` of `journal`, taken at once or not at all.
-fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockError> {
+fn locked_at(
+    journal: &Path,
+    run_id: &str,
+) -> Result<(lock_file::Held, Option<lock_file::Held>), RunLockError> {
     if !safe(run_id) {
         return Err(RunLockError::UnsafeId(run_id.to_string()));
     }
+    let inode = LockIdentity::of(journal).ok().and_then(|id| id.inode);
+    let inode_held = match take_inode_run(inode, run_id) {
+        Ok(held) => held,
+        Err(InodeRunErr::Directory(path)) => return Err(RunLockError::Directory(path)),
+        Err(InodeRunErr::File(path)) => return Err(RunLockError::File(path)),
+        Err(InodeRunErr::Contended(opened)) => {
+            return Err(RunLockError::Driven {
+                run_id: run_id.to_string(),
+                holder: recorded(opened),
+            });
+        }
+    };
     let dir = directory(journal)?;
     let name = format!("{run_id}{SUFFIX}");
     let Some(opened) = lock_file::opened(&dir, name.as_str()) else {
@@ -262,7 +289,7 @@ fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockErr
     };
     // A lock that cannot be taken now, for whatever reason, is another's.
     match lock_file::hold(opened) {
-        Ok(held) => Ok(held),
+        Ok(held) => Ok((held, inode_held)),
         Err(opened) => Err(RunLockError::Driven {
             run_id: run_id.to_string(),
             holder: recorded(opened),
@@ -327,16 +354,24 @@ pub(crate) fn safe(run_id: &str) -> bool {
 /// admission's read of a running run's driver (decision 0125 ruling 1):
 /// `None` where nothing is recorded or it does not read. The facts are the
 /// last driver's, and a pid in them may since be another process's.
+fn read_recorded_file(dir: impl AsFd, name: impl rustix::path::Arg) -> Option<Holder> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = openat(dir, name, flags, Mode::empty()).ok()?;
+    let kind = fstat(&file).ok()?;
+    let regular = FileType::from_raw_mode(kind.st_mode) == FileType::RegularFile;
+    regular.then(|| recorded(file)).flatten()
+}
+
 pub(crate) fn recorded_at(journal: &Path, run_id: &str) -> Option<Holder> {
     if !safe(run_id) {
         return None;
     }
-    let root = canonical_lock_root(journal);
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = openat(CWD, beside(&root, run_id), flags, Mode::empty()).ok()?;
-    let kind = fstat(&file).ok()?;
-    let regular = FileType::from_raw_mode(kind.st_mode) == FileType::RegularFile;
-    regular.then(|| recorded(file)).flatten()
+    let identity = LockIdentity::of(journal).ok()?;
+    if let Some(holder) = read_recorded_file(CWD, beside(&identity.canonical, run_id)) {
+        return Some(holder);
+    }
+    let dir = open_inode_dir_readonly()?;
+    read_recorded_file(&dir, inode_run_name(identity.inode?, run_id).as_str())
 }
 
 /// The lock's path, for the operator's refusal.

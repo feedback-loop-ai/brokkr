@@ -14,6 +14,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub(crate) enum ClientError {
     #[error(transparent)]
+    Folder(#[from] crate::folder::FolderError),
+    #[error(transparent)]
     Placement(#[from] SecretsStoreError),
     #[error(transparent)]
     Secret(#[from] secret::StoreError),
@@ -53,7 +55,7 @@ pub(crate) fn connect(
 ) -> Result<HttpStore, ClientError> {
     let place = resolve_secrets_store_here(
         secrets_file.map(Path::to_path_buf),
-        crate::folder::workspace_secrets(workspace),
+        crate::folder::workspace_secrets(workspace)?,
     )?;
     let token = token(&place)?;
     let roots = std::env::var_os("BROKKR_STORE_CA")
@@ -83,6 +85,7 @@ fn read_roots(path: PathBuf) -> Result<Vec<Vec<u8>>, ClientError> {
 pub(crate) struct RemoteJournal {
     pub(crate) endpoint: Endpoint,
     pub(crate) workspace: PathBuf,
+    pub(crate) secrets_file: Option<PathBuf>,
     store: HttpStore,
 }
 
@@ -94,9 +97,11 @@ impl RemoteJournal {
     ) -> Result<Self, ClientError> {
         let store = connect(workspace, &endpoint, secrets_file)?;
         let workspace = std::path::absolute(workspace)?;
+        let secrets_file = secrets_file.map(std::path::absolute).transpose()?;
         Ok(Self {
             endpoint,
             workspace,
+            secrets_file,
             store,
         })
     }

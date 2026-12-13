@@ -553,6 +553,7 @@ fn store_inspect_args(
         read: crate::cli_args::ReadViewArgs {
             journal: crate::cli_args::JournalArgs { realms, db },
             store,
+            secrets_file: None,
             json,
         },
         phase: None,
@@ -638,6 +639,7 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
             read: crate::cli_args::ReadViewArgs {
                 journal: crate::cli_args::JournalArgs::default(),
                 store: Some("mysql://bad".into()),
+                secrets_file: None,
                 json: true,
             },
             limit: None,
@@ -950,7 +952,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert!(matches!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&format!("sqlite:{}", missing_db.display())), None),
+            (Some(&format!("sqlite:{}", missing_db.display())), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap(),
@@ -959,7 +961,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert!(matches!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (None, None),
+            (None, None, None),
             ask("2026-11-28T12:00:00Z")
         )
         .unwrap(),
@@ -967,7 +969,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     ));
     let bad_err = super::read::maybe_runs_port(
         (tmp.path(), None),
-        (Some("bad://x"), None),
+        (Some("bad://x"), None, None),
         ask("2026-11-28T12:00:00Z"),
     )
     .unwrap_err();
@@ -978,7 +980,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert_eq!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&format!("fs:{}", split.display())), None),
+            (Some(&format!("fs:{}", split.display())), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap()
@@ -994,7 +996,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert_eq!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&server.url()), None),
+            (Some(&server.url()), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap()

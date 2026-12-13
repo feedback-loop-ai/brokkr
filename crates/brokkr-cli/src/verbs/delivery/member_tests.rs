@@ -36,12 +36,12 @@ fn member_arguments_are_refused_before_the_existing_command_checks() {
         (
             MemberRetryArgs {
                 delivery: DeliveryArgs {
-                    secrets_file: Some("keys.env".into()),
+                    bundle: Some("bundle".into()),
                     ..Default::default()
                 },
                 ..Default::default()
             },
-            "--secrets-file",
+            "--bundle",
         ),
     ] {
         assert_eq!(
@@ -49,6 +49,16 @@ fn member_arguments_are_refused_before_the_existing_command_checks() {
             format!("{named} belong to 'retry --member' alone")
         );
     }
+    // `--secrets-file` is valid on any `runs operator` command for HTTP store tokens.
+    let with_secrets = MemberRetryArgs {
+        delivery: DeliveryArgs {
+            secrets_file: Some("keys.env".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    validate("stop", &with_secrets).unwrap();
+    validate("retry", &with_secrets).unwrap();
     let supersede_only = |command: &str, takes: &str| {
         format!("--findings, --by-run, --by-seq and --by-realm belong to 'supersede'; '{command}' takes {takes}")
     };

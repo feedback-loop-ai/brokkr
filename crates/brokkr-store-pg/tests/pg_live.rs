@@ -11,7 +11,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
     ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judgement,
-    NewEvent, ProjectionStore, RunMetadata,
+    NewEvent, PortLockOutcome, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{EntryId, EntryState, Generation, NewEntry, StoreError};
 use brokkr_store_pg::{
@@ -215,6 +215,7 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
     verify_live_rebuild_and_cooldowns(&cfg, &journal);
     verify_live_export_import_canonical(&base_cfg, &journal, &manifest);
     verify_live_skip_locked_and_unified(&cfg, journal.coordination());
+    verify_live_advisory_lock_liveness(&cfg, journal.coordination());
 }
 
 fn verify_concurrent_head_moved(cfg: &PgConfig, run_id: &str, head_seq: u64, head_hash: &str) {
@@ -414,6 +415,63 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
         unified.list_run_ids().expect("list ids"),
         vec!["pg-live-run-1".to_string()]
     );
+}
+
+fn verify_live_advisory_lock_liveness(cfg: &PgConfig, coord: &PgCoordinationStore) {
+    // Covers CHECK_ADVISORY_LOCK_SQL on real PostgreSQL for both negative
+    // (`dispatch`) and positive (`pg-live-lock-c`) 64-bit advisory keys, and
+    // confirms `PortLock::is_held` flips to `false` when the dedicated lock
+    // session terminates.
+    let PortLockOutcome::Acquired(mut dispatch_lock) = coord
+        .try_lock_dispatch()
+        .expect("acquire live dispatch lock")
+    else {
+        panic!("expected live dispatch advisory lock");
+    };
+    let PortLockOutcome::Acquired(mut run_lock) = coord
+        .try_lock_run("pg-live-lock-c")
+        .expect("acquire live run lock")
+    else {
+        panic!("expected live run advisory lock");
+    };
+    assert!(
+        dispatch_lock.is_held(),
+        "live PG dispatch lock must report held"
+    );
+    assert!(run_lock.is_held(), "live PG run lock must report held");
+    assert!(matches!(
+        coord.try_lock_dispatch().expect("contended dispatch"),
+        PortLockOutcome::Contended
+    ));
+    assert!(matches!(
+        coord.try_lock_run("pg-live-lock-c").expect("contended run"),
+        PortLockOutcome::Contended
+    ));
+
+    let mut observer = PgClient::connect(cfg).expect("connect observer");
+    observer
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks              WHERE locktype = 'advisory' AND objsubid = 1 AND granted              AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .expect("terminate advisory lock sessions");
+
+    assert!(
+        !dispatch_lock.is_held(),
+        "live PG dispatch lock must report lost after backend termination"
+    );
+    assert!(
+        !run_lock.is_held(),
+        "live PG run lock must report lost after backend termination"
+    );
+    assert!(matches!(
+        coord.try_lock_dispatch().expect("reacquire dispatch"),
+        PortLockOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        coord.try_lock_run("pg-live-lock-c").expect("reacquire run"),
+        PortLockOutcome::Acquired(_)
+    ));
 }
 
 fn append_live_effect_lifecycle(
