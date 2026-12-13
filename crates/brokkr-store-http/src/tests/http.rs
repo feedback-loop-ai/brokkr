@@ -209,7 +209,7 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
             "POST /v1/event-log/list-run-ids HTTP/1.1\r\nAuthorization: {admin}\r\n{extra}\r\n{body}"
         )
     };
-    let cases: [(String, &str); 12] = [
+    let cases: [(String, &str); 10] = [
         (
             "GET / HTTP/1.1\r\nContent-Length: 0\r\n\r\n".to_string(),
             "405",
@@ -231,21 +231,6 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
             ok("Transfer-Encoding: chunked\r\nContent-Length: 2\r\n", "{}"),
             "400",
         ),
-        (
-            ok("Content-Length: 2\r\nX-Brokkr-Lock: invalid\r\n", "{}"),
-            "400",
-        ),
-        (
-            ok(
-                concat!(
-                    "Content-Length: 2\r\n",
-                    "X-Brokkr-Lock: 00000000-0000-0000-0000-000000000000\r\n",
-                    "X-Brokkr-Lock: 00000000-0000-0000-0000-000000000000\r\n",
-                ),
-                "{}",
-            ),
-            "400",
-        ),
         (ok("Content-Length: 1\r\n", "{}"), "400"),
         (ok("Content-Length: 9\r\n", "{}"), "400"),
         ("NOT HTTP AT ALL\r\n\r\n".to_string(), "400"),
@@ -258,13 +243,17 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
         let answer = served.raw(request.as_bytes());
         assert_eq!(status(&answer), expected, "{request:?} -> {answer}");
     }
-    let mut invalid_proof = ok("X-Brokkr-Lock: ?\r\nContent-Length: 2\r\n", "{}").into_bytes();
-    let position = invalid_proof.iter().position(|byte| *byte == b'?').unwrap();
-    invalid_proof[position] = 0xff;
-    assert_eq!(status(&served.raw(&invalid_proof)), "400");
     let huge = format!("X-Pad: {}\r\nContent-Length: 2\r\n", "p".repeat(20 * 1024));
     assert_eq!(status(&served.raw(ok(&huge, "{}").as_bytes())), "431");
-    let answer = served.raw(&post("/v1/event-log/head", Some(&admin), "{}"));
+    for bad_body in [
+        r#"{}"#,
+        r#"{"body":{},"extra":1}"#,
+        r#"{"body":{},"locks":[{"subject":"dispatch","proof":"invalid"}]}"#,
+    ] {
+        let answer = served.raw(&post("/v1/event-log/list-run-ids", Some(&admin), bad_body));
+        assert_eq!(status(&answer), "400", "{bad_body} -> {answer}");
+    }
+    let answer = served.raw(&post("/v1/event-log/head", Some(&admin), r#"{"body":{}}"#));
     assert_eq!(status(&answer), "400");
     assert!(answer.contains("the request body is not this operation's: missing field `run_id`"));
 }

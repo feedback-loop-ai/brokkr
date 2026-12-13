@@ -17,7 +17,7 @@ fn at(seconds: i64) -> OffsetDateTime {
 }
 
 /// 2026-12-10T00:00:00Z, before every wait here ends.
-fn now() -> OffsetDateTime {
+pub(super) fn now() -> OffsetDateTime {
     at(1_796_860_800)
 }
 
@@ -226,10 +226,14 @@ fn probe_holds_are_refused_over_http() {
     ));
 }
 
-/// Append one phase event to `run_id` inside the route fence at `now`.
-fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<u64, StoreError> {
+/// Append one phase event to `run_id` inside `route`'s fence at `now`.
+pub(super) fn fenced_append_route(
+    j: &Dyn<'_>,
+    run_id: &str,
+    route: (&str, &str),
+) -> Result<u64, StoreError> {
     let head = j.event_log().head(run_id).unwrap();
-    let appended = j.append_clear_fenced(run_id, &[("openai", "responses")], now(), &mut || {
+    let appended = j.append_clear_fenced(run_id, &[route], now(), &mut || {
         let event = NewEvent {
             event_type: EventType::PhaseEntered,
             payload: json!({"phase": "retry"}),
@@ -243,6 +247,11 @@ fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<u64, StoreError> {
             .map(|()| event)
     });
     appended.map(|event| event.seq)
+}
+
+/// Append one phase event to `run_id` inside the route fence at `now`.
+fn fenced_append(j: &Dyn<'_>, run_id: &str) -> Result<u64, StoreError> {
+    fenced_append_route(j, run_id, ("openai", "responses"))
 }
 
 #[test]

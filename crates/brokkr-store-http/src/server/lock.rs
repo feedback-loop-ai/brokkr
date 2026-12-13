@@ -15,11 +15,94 @@ use std::sync::{Arc, Mutex, PoisonError};
 use brokkr_store::ports::{PortLock, PortLockOutcome};
 use brokkr_store::StoreError;
 
-use super::dispatch::answer_with;
+use uuid::Uuid;
+
+use super::dispatch::{answer_with, DispatchCtx};
 use super::http::Status;
-use super::{Ports, Reply};
-use crate::body::{Empty, LockReply, RunReq};
+use super::Reply;
+use crate::body::{Empty, LockProof, LockReply, LockSubject, RunReq};
 use crate::op::LockOp;
+use crate::HttpStoreError;
+
+/// The lock subjects whose carried proofs are no longer live on this server.
+#[derive(Default)]
+pub(crate) struct LostLocks {
+    runs: BTreeSet<String>,
+    dispatch: bool,
+    cooldown_append: bool,
+}
+
+impl LostLocks {
+    /// Partition a request's carried lock proofs into lost subjects and live
+    /// incoming proof identifiers.
+    pub(crate) fn from_request(locks: &[LockProof], live: &BTreeSet<Uuid>) -> (Self, Vec<Uuid>) {
+        let mut lost = Self::default();
+        let mut incoming = Vec::new();
+        for entry in locks {
+            if live.contains(&entry.proof.0) {
+                incoming.push(entry.proof.0);
+            } else {
+                lost.insert(&entry.subject);
+            }
+        }
+        (lost, incoming)
+    }
+
+    fn insert(&mut self, subject: &LockSubject) {
+        match subject {
+            LockSubject::Run(run_id) => {
+                self.runs.insert(run_id.clone());
+            }
+            LockSubject::Dispatch => self.dispatch = true,
+            LockSubject::CooldownAppend => self.cooldown_append = true,
+        }
+    }
+
+    /// Every lost subject, for forwarding to an upstream HTTP store.
+    pub(crate) fn subjects(&self) -> Vec<LockSubject> {
+        let mut subjects: Vec<LockSubject> =
+            self.runs.iter().cloned().map(LockSubject::Run).collect();
+        if self.dispatch {
+            subjects.push(LockSubject::Dispatch);
+        }
+        if self.cooldown_append {
+            subjects.push(LockSubject::CooldownAppend);
+        }
+        subjects
+    }
+
+    /// Refuse if `run_id`'s carried lock proof is lost.
+    pub(crate) fn check_run(&self, run_id: &str) -> Result<(), StoreError> {
+        if self.runs.contains(run_id) {
+            return Err(HttpStoreError::LockLost("server").into());
+        }
+        Ok(())
+    }
+
+    /// Refuse if any carried run lock proof is lost.
+    pub(crate) fn check_all_runs(&self) -> Result<(), StoreError> {
+        if !self.runs.is_empty() {
+            return Err(HttpStoreError::LockLost("server").into());
+        }
+        Ok(())
+    }
+
+    /// Refuse if a carried dispatch lock proof is lost.
+    pub(crate) fn check_dispatch(&self) -> Result<(), StoreError> {
+        if self.dispatch {
+            return Err(HttpStoreError::LockLost("server").into());
+        }
+        Ok(())
+    }
+
+    /// Refuse if a carried cool-down append lock proof is lost.
+    pub(crate) fn check_cooldown_append(&self) -> Result<(), StoreError> {
+        if self.cooldown_append {
+            return Err(HttpStoreError::LockLost("server").into());
+        }
+        Ok(())
+    }
+}
 
 /// A lock the server holds for a client's connection.
 pub(crate) enum Hold {
@@ -94,21 +177,24 @@ pub(crate) fn appending(lock: Option<PortLock>) -> Reply {
 }
 
 /// Answer one lock request.
-pub(super) fn lock(ports: Ports<'_>, leases: &Leases, op: LockOp, body: &[u8]) -> Reply {
-    let coordination = ports.coordination;
+pub(super) fn lock(ctx: &DispatchCtx<'_>, op: LockOp, body: &[u8]) -> Reply {
+    let coordination = ctx.ports.coordination;
     match op {
-        LockOp::Run => answer_with(body, |req: RunReq| {
+        LockOp::Run => answer_with(ctx, body, |req: RunReq, lost| {
+            lost.check_run(&req.run_id)?;
             let name = format!("run:{}", req.run_id);
-            outcome(leases, coordination.try_lock_run(&req.run_id), name)
+            outcome(ctx.leases, coordination.try_lock_run(&req.run_id), name)
         }),
-        LockOp::Dispatch => answer_with(body, |_: Empty| {
+        LockOp::Dispatch => answer_with(ctx, body, |_: Empty, lost| {
+            lost.check_dispatch()?;
             outcome(
-                leases,
+                ctx.leases,
                 coordination.try_lock_dispatch(),
                 "dispatch".to_string(),
             )
         }),
-        LockOp::CooldownAppend => answer_with(body, |_: Empty| {
+        LockOp::CooldownAppend => answer_with(ctx, body, |_: Empty, lost| {
+            lost.check_cooldown_append()?;
             coordination.lock_cooldown_append().map(appending)
         }),
     }

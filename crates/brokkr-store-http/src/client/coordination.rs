@@ -17,11 +17,11 @@ use brokkr_store::{
 };
 
 use super::ports::{beside, entry, lease, port_lock, run, step, unstorable};
-use super::{HttpStore, LockSubject, Locked, SubjectRef};
+use super::{HttpStore, Locked};
 use crate::body::{
     AdoptReq, CommandReq, EffectReq, Empty, EndProbeReq, EnqueueReq, EnvelopesReq, FailReq,
-    FenceReq, GrantReq, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq, SiteReq,
-    WriterMarkReq, WriterReq,
+    FenceReq, GrantReq, LockSubject, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq,
+    SiteReq, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, Op};
 use crate::wire::{
@@ -80,17 +80,17 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             envelopes: envelopes.to_vec(),
         };
-        self.call_run(Op::Cooldown(CooldownOp::ApplyCooldowns), &req, run_id)
+        self.call(Op::Cooldown(CooldownOp::ApplyCooldowns), &req)
     }
 
     fn dispatch_hold(&self, pid: u32) -> Result<Generation, StoreError> {
-        self.call_dispatch(Op::Claim(ClaimOp::DispatchHold), &PidReq { pid })
+        self.call(Op::Claim(ClaimOp::DispatchHold), &PidReq { pid })
             .map(Generation)
     }
 
     fn dispatch_holder(&self) -> Result<Option<(Generation, u32, String)>, StoreError> {
         let holder: Option<(i64, u32, String)> =
-            self.call_dispatch(Op::Claim(ClaimOp::DispatchHolder), &Empty {})?;
+            self.call(Op::Claim(ClaimOp::DispatchHolder), &Empty {})?;
         Ok(holder.map(|(generation, pid, at)| (Generation(generation), pid, at)))
     }
 
@@ -134,7 +134,7 @@ impl CoordinationStore for HttpStore {
         generation: Generation,
     ) -> Result<bool, StoreError> {
         let req = lease(entry, worker, generation);
-        self.call_dispatch(Op::Claim(ClaimOp::ClaimLeaseStands), &req)
+        self.call(Op::Claim(ClaimOp::ClaimLeaseStands), &req)
     }
 
     fn queue_reconcile_link(
@@ -179,7 +179,7 @@ impl CoordinationStore for HttpStore {
             refused: refused.map(Into::into),
             bound,
         };
-        let disposal: WireDisposal = self.call_dispatch(Op::Claim(ClaimOp::FailPort), &req)?;
+        let disposal: WireDisposal = self.call(Op::Claim(ClaimOp::FailPort), &req)?;
         Ok(disposal.into())
     }
 
@@ -208,7 +208,7 @@ impl CoordinationStore for HttpStore {
             event_seq,
             site: site.to_string(),
         };
-        self.call_run(Op::Cooldown(CooldownOp::CooldownRounds), &req, run_id)
+        self.call(Op::Cooldown(CooldownOp::CooldownRounds), &req)
             .map(cooldowns_from)
     }
 
@@ -224,7 +224,7 @@ impl CoordinationStore for HttpStore {
             site: site.to_string(),
         };
         let rounds: BTreeMap<u64, WireHeld> =
-            self.call_run(Op::Cooldown(CooldownOp::CooldownHeldRounds), &req, run_id)?;
+            self.call(Op::Cooldown(CooldownOp::CooldownHeldRounds), &req)?;
         Ok(rounds
             .into_iter()
             .map(|(round, held)| (round, held.into()))
@@ -236,7 +236,7 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             effect_id: effect_id.to_string(),
         };
-        let lifts: WireEffectLifts = self.call_run(Op::Lift(LiftOp::EffectLifts), &req, run_id)?;
+        let lifts: WireEffectLifts = self.call(Op::Lift(LiftOp::EffectLifts), &req)?;
         Ok(lifts.into())
     }
 
@@ -269,8 +269,7 @@ impl CoordinationStore for HttpStore {
             seconds: row.seconds,
             held: held.map(Into::into),
         };
-        let append: WireRoundAppend =
-            self.call_run(Op::Cooldown(CooldownOp::AppendRound), &req, row.run_id)?;
+        let append: WireRoundAppend = self.call(Op::Cooldown(CooldownOp::AppendRound), &req)?;
         Ok(append.into())
     }
 
@@ -311,7 +310,7 @@ impl CoordinationStore for HttpStore {
             settled: settled.to_vec(),
             now,
         };
-        self.call_run(Op::Cooldown(CooldownOp::SettleProbeHolds), &req, run_id)
+        self.call(Op::Cooldown(CooldownOp::SettleProbeHolds), &req)
     }
 
     fn check_probe_holds(&self, run_id: &str, settled: &[String]) -> Result<(), StoreError> {
@@ -388,7 +387,7 @@ impl CoordinationStore for HttpStore {
             step: step(entry, worker, generation, reason),
             expected_lease: expected_lease.to_string(),
         };
-        self.call_dispatch(Op::Claim(ClaimOp::AdoptPort), &req)
+        self.call(Op::Claim(ClaimOp::AdoptPort), &req)
     }
 
     fn queue_spawn_port(
@@ -414,11 +413,8 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             envelopes: envelopes.to_vec(),
         };
-        let apply: WireCooldownApply = self.call_run(
-            Op::Cooldown(CooldownOp::ApplyCooldownsCounted),
-            &req,
-            run_id,
-        )?;
+        let apply: WireCooldownApply =
+            self.call(Op::Cooldown(CooldownOp::ApplyCooldownsCounted), &req)?;
         Ok(apply.into())
     }
 
@@ -427,11 +423,7 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             seq: target_seq,
         };
-        self.call_for(
-            Op::Cooldown(CooldownOp::MarkPending),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
-        )
+        self.call(Op::Cooldown(CooldownOp::MarkPending), &req)
     }
 
     fn mark_cooldown_pending_writer(
@@ -447,11 +439,7 @@ impl CoordinationStore for HttpStore {
             },
             writer_id: writer_id.to_string(),
         };
-        self.call_for(
-            Op::Cooldown(CooldownOp::MarkPendingWriter),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
-        )
+        self.call(Op::Cooldown(CooldownOp::MarkPendingWriter), &req)
     }
 
     fn clear_cooldown_pending_writer(
@@ -463,11 +451,7 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             writer_id: writer_id.to_string(),
         };
-        self.call_for(
-            Op::Cooldown(CooldownOp::ClearPendingWriter),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
-        )
+        self.call(Op::Cooldown(CooldownOp::ClearPendingWriter), &req)
     }
 
     /// A shared lock a contended answer cannot stand for, so one is
@@ -490,11 +474,7 @@ impl CoordinationStore for HttpStore {
     /// Peers' streams are read from the server's own event log, so
     /// `load_pending` is not called.
     fn sync_pending_cooldowns(&self, _load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
-        self.call_for(
-            Op::Cooldown(CooldownOp::SyncPending),
-            &Empty {},
-            &[SubjectRef::ALL_RUNS, SubjectRef::CooldownAppend],
-        )
+        self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {
@@ -502,11 +482,7 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             seq: through_seq,
         };
-        self.call_for(
-            Op::Cooldown(CooldownOp::ClearPending),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
-        )
+        self.call(Op::Cooldown(CooldownOp::ClearPending), &req)
     }
 
     fn pending_cooldown_runs(&self) -> Result<Vec<(String, u64)>, StoreError> {
@@ -518,10 +494,6 @@ impl CoordinationStore for HttpStore {
         grants: &[NewLiftGrant<'_>],
         now: OffsetDateTime,
     ) -> Result<Vec<LiftId>, StoreError> {
-        let subjects: Vec<_> = grants
-            .iter()
-            .map(|grant| SubjectRef::run(grant.run_id))
-            .collect();
         let grants = grants
             .iter()
             .map(|grant| NewGrantReq {
@@ -538,11 +510,7 @@ impl CoordinationStore for HttpStore {
                 reason: grant.reason.to_string(),
             })
             .collect();
-        let ids: Vec<i64> = self.call_for(
-            Op::Lift(LiftOp::GrantLifts),
-            &GrantReq { grants, now },
-            &subjects,
-        )?;
+        let ids: Vec<i64> = self.call(Op::Lift(LiftOp::GrantLifts), &GrantReq { grants, now })?;
         Ok(ids.into_iter().map(LiftId).collect())
     }
 
@@ -551,7 +519,7 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             command_id: command_id.to_string(),
         };
-        self.call_run(Op::Lift(LiftOp::MarkLiftHandled), &req, run_id)
+        self.call(Op::Lift(LiftOp::MarkLiftHandled), &req)
     }
 
     fn is_lift_handled(&self, run_id: &str, command_id: &str) -> Result<bool, StoreError> {
@@ -559,6 +527,6 @@ impl CoordinationStore for HttpStore {
             run_id: run_id.to_string(),
             command_id: command_id.to_string(),
         };
-        self.call_run(Op::Lift(LiftOp::IsLiftHandled), &req, run_id)
+        self.call(Op::Lift(LiftOp::IsLiftHandled), &req)
     }
 }
