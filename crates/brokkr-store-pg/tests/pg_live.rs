@@ -703,9 +703,8 @@ fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_
 #[test]
 #[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
 fn live_pg_queue_merge_releases_merged_wait_and_survives_reread() {
-    let Some(base_cfg) = live_pg_config() else {
-        return;
-    };
+    let base_cfg =
+        live_pg_config().expect("set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test");
     let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "merge");
     let pg = PgStore::connect(&cfg).expect("initial connect");
     let _pg_again = PgStore::connect(&cfg).expect("idempotent second connect");

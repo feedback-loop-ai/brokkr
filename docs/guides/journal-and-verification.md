@@ -510,12 +510,16 @@ small integers in every store and collide). Pass the same `--store` (or
 keep `BROKKR_STORE_URL` set) so a backend target routes to that backend
 or is refused instead of acting on the workspace's journal.
 
-`brokkr queue dispatch` and `brokkr queue sweep` take neither `--store`
-nor an entry id, ignore `BROKKR_STORE_URL`, and open `forge.db`
-(decision 0131 R5), as do `brokkr run`, `resume`, the remaining journal
-verbs, `operator`, `stats` and the engine loop (Slice 2B of
-[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
-Migration is optional. The
+`brokkr queue dispatch` (both standing and `--once`) accepts `--store
+<TARGET>` (mutually exclusive with `--db`, overriding
+`BROKKR_STORE_URL`) and routes `fs:<dir>` and `postgres://` targets
+through the storage ports (decision 0148, Slice 2B of
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)), as do
+`brokkr run`, `resume`, `runs conclude` and `runs operator`.
+`brokkr queue dispatch set-bound`, `brokkr queue dispatch status`,
+`brokkr queue sweep`, the remaining journal verbs and `stats` take no
+`--store`, ignore `BROKKR_STORE_URL`, and open `forge.db` (decision
+0131 R5). Migration is optional. The
 [command reference](../reference/cli.md#brokkr-journal-migrate) lists
 each command's flags.
 

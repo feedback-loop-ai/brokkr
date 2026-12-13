@@ -83,6 +83,9 @@ pub(super) fn exec_schema(
             .unwrap_or_default();
         return Some(Ok((rows, "SELECT".into())));
     }
+    if norm == "SELECT has_table_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')" {
+        return Some(exec_table_exists(db, pstr(params, 0)));
+    }
     if norm
         .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
     {
@@ -108,6 +111,14 @@ pub(super) fn exec_schema(
             .collect();
         return Some(Ok((rows, "SELECT".into())));
     }
+    exec_schema_meta_and_alter(db, norm, params)
+}
+
+fn exec_schema_meta_and_alter(
+    db: &mut MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
     if norm.starts_with("INSERT INTO brokkr_pg_schema_meta") {
         db.schema_meta
             .entry(pstr(params, 0).into())
@@ -145,8 +156,16 @@ pub(super) fn exec_schema(
     None
 }
 
-fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
+fn exec_table_exists(db: &MockDb, table: &str) -> SqlRes {
     if db.omit_tables.contains(table) {
+        return Ok((Vec::new(), "SELECT 0".into()));
+    }
+    let readable = u8::from(!db.denied_tables.contains(table)).to_string();
+    Ok((vec![vec![Some(readable)]], "SELECT 1".into()))
+}
+
+fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
+    if db.omit_tables.contains(table) || db.denied_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
