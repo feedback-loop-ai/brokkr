@@ -443,7 +443,7 @@ now hires or the adapter no longer maps.
 | `dsh` | `glm`, `glm53`, `muse`, `pro`, `qwen-flash`, `qwen-max`, `qwen-plus`, `qwen36-flash`, `qwen37-max`, `qwen4-max`, `spark-flash`, `studio-flash`, `studio-flash41`, `studio-pro` |
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
 | `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-glm54`, `opencode-qwen4-max` |
-| `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-glm54`, `pi-qwen4-max` |
+| `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-gemini4-carbon`, `pi-gemini4-hydrogen`, `pi-gemini4-neon`, `pi-glm54`, `pi-qwen4-max` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
 agent hires it, to its row above. An adapter file is bundle data, so
