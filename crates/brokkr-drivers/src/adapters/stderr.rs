@@ -8,7 +8,7 @@
 //! INCOMPLETE. No one may mistake either for the end of the child's report
 //! (fix rounds 430s4a4 and 430s4a6 H1; decision 0071 rulings 3 and 9).
 
-use std::io::{ErrorKind, PipeReader, PipeWriter, Read};
+use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 const STDERR_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Poll timeout slice used by [`wait_ready`] so `EINTR` or idle waits re-check
-/// cleanly while cancel-pipe closure wakes `poll` immediately.
+/// cleanly while a cancel-pipe event wakes `poll` immediately.
 const POLL_SLICE_MS: i32 = 50;
 
 /// Put a piped stdio descriptor into non-blocking mode so `read`/`write`
@@ -52,8 +52,8 @@ fn poll_fds(fds: &mut [libc::pollfd; 2]) -> (i32, std::io::Error) {
     (rc, std::io::Error::last_os_error())
 }
 
-/// Wait until `fd` is ready for `events` (or hung up/errored), `cancel_fd`
-/// closes, or `poll(2)` fails with a non-`EINTR` error.
+/// Wait until `fd` is ready for `events` (or hung up/errored), the cancel
+/// pipe has an event, or `poll(2)` fails with a non-`EINTR` error.
 pub(super) fn wait_ready(fd: i32, events: i16, cancel_fd: i32) -> WaitReady {
     wait_ready_with(fd, events, cancel_fd, &mut poll_fds)
 }
@@ -397,10 +397,10 @@ impl StderrCapture {
     }
 
     /// Wait a bounded moment for the reader to reach EOF, then take what it
-    /// has. If the reader ended within the bound, join it cleanly; otherwise
-    /// close its cancel pipe so `poll` wakes immediately and join it cleanly
-    /// without detaching a live thread (for non-fd test seams without a cancel
-    /// pipe, detach as before). A reader that has not reached EOF is named
+    /// has. Signal the cancel pipe before joining a reader still waiting for
+    /// EOF. The signal wakes `poll` even if a concurrent fork inherited
+    /// the write end. Non-fd test seams without a cancel pipe detach.
+    /// A reader that has not reached EOF is named
     /// [`StderrEnd::Incomplete`], never complete.
     fn settle(self) -> CapturedStderr {
         let state = self.buffer.state.lock().expect("stderr buffer");
@@ -415,8 +415,8 @@ impl StderrCapture {
         drop(state);
         if finished {
             let _ = self.reader.join();
-        } else if let Some(cancel) = self.cancel {
-            drop(cancel);
+        } else if let Some(mut cancel) = self.cancel {
+            let _ = cancel.write_all(&[1]);
             let _ = self.reader.join();
         } else {
             drop(self.reader);
@@ -533,5 +533,29 @@ impl StderrCapture {
             .finished
             .wait_while(state, |state| !state.finished)
             .expect("stderr buffer");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn settle_cancels_stderr_with_an_inherited_pipe_writer() {
+        let (capture, probe) = capture_settled_probe();
+        let inherited = capture.cancel.as_ref().unwrap().try_clone().unwrap();
+        let (settled, wait) = mpsc::channel();
+        let watchdog = std::thread::spawn(move || {
+            let result = wait.recv_timeout(Duration::from_secs(3));
+            drop(inherited);
+            result
+        });
+
+        let stderr = capture.take(true);
+        let _ = settled.send(());
+        assert_eq!(watchdog.join().unwrap(), Ok(()));
+        probe.assert_settled();
+        assert!(matches!(stderr.end(), StderrEnd::Incomplete));
     }
 }
