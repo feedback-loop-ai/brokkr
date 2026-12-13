@@ -21,7 +21,7 @@ use brokkr_hands::hands::HandsBoundary;
 
 use super::worktree::{
     git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under,
-    GitCandidate, TreeReading, Untracked,
+    GitCandidate, GitTrust, TreeReading, Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
@@ -662,9 +662,9 @@ pub(super) fn candidate_reading(
     excludes: &[String],
     boundary: HandsBoundary,
 ) -> CandidateReading {
-    let safe_directory = !excludes.is_empty() || boundary == HandsBoundary::Container;
+    let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
     candidate_reading_with(
-        || git_candidate_scoped(repo, safe_directory),
+        || git_candidate_scoped(repo, trust),
         || read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary),
     )
 }

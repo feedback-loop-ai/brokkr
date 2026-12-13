@@ -11,6 +11,8 @@ use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
 use serde::Serialize;
 
+use super::super::worktree::{git_command, GitTrust};
+
 pub(crate) const PATH_LIMIT: usize = 50;
 
 type Diff = BTreeMap<Vec<u8>, String>;
@@ -60,8 +62,8 @@ pub(super) struct PrivateTreeContext<'a> {
     pub(super) head_oid: &'a str,
 }
 
-pub(super) fn read(repo: &Path, safe_directory: bool) -> Option<Snapshot> {
-    let make = || git(repo, safe_directory);
+pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
+    let make = || git(repo, trust);
     read_with(&make, repo, "HEAD")
 }
 
@@ -76,7 +78,7 @@ impl Drop for TempIndexFile {
 /// Read the tracked tree using the private store's index (copied into a
 /// trusted temporary file) and private objects as a read-only alternate while
 /// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
-pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, safe_directory: bool) -> Option<Snapshot> {
+pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Option<Snapshot> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
     let mut file = fs::OpenOptions::new()
@@ -88,7 +90,7 @@ pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, safe_directory: bool) -
     file.write_all(ctx.index_bytes).ok()?;
     file.flush().ok()?;
     drop(file);
-    let make = || git_in_private(ctx, &index_path, safe_directory);
+    let make = || git_in_private(ctx, &index_path, trust);
     read_with(&make, ctx.work_tree, ctx.head_oid)
 }
 
@@ -100,24 +102,14 @@ fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Option<Snaps
     })
 }
 
-fn git(repo: &Path, safe_directory: bool) -> Command {
-    let mut command = if safe_directory {
-        crate::snapshot::git_in_worktree(repo)
-    } else {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(repo);
-        cmd
-    };
+fn git(repo: &Path, trust: GitTrust) -> Command {
+    let mut command = git_command(repo, trust);
     apply_tree_flags(&mut command);
     command
 }
 
-fn git_in_private(
-    ctx: &PrivateTreeContext<'_>,
-    index_path: &Path,
-    safe_directory: bool,
-) -> Command {
-    let mut command = git(ctx.work_tree, safe_directory);
+fn git_in_private(ctx: &PrivateTreeContext<'_>, index_path: &Path, trust: GitTrust) -> Command {
+    let mut command = git(ctx.work_tree, trust);
     command
         .arg("-c")
         .arg("core.commitGraph=false")
@@ -395,7 +387,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let absent = dir.path().join("missing");
-        assert_eq!(read(&absent, false).map(|_| ()), None);
+        assert_eq!(read(&absent, GitTrust::Ownership).map(|_| ()), None);
         assert_eq!(read_flagged_file(dir.path(), b"../outside"), None);
         assert_eq!(missing(io::ErrorKind::PermissionDenied.into()), None);
     }

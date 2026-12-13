@@ -37,8 +37,7 @@ mod patch_file;
 use super::input::{spelled, RunPath, Unspelled};
 
 use crate::snapshot::{
-    apply_git_hardening, git_in_worktree, refuse_active_content_filters, run_with_stdin,
-    verify_repository,
+    apply_git_hardening, refuse_active_content_filters, run_with_stdin, verify_repository,
 };
 
 /// Fail-closed dispatch refusal when a journaled delta `gate_read` plan no
@@ -257,43 +256,17 @@ pub(super) fn forward_input(target: &mut Value, seat_input: &Value) {
     }
 }
 
-/// Which ownership policy applies to the host's gate-read Git observations.
-#[derive(Clone, Copy)]
-pub(super) enum GitTrust {
-    Ownership,
-    VerifySnapshot,
-    Container,
-}
-
-impl GitTrust {
-    pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
-        if bundle.boundary == brokkr_core::realms::Boundary::Container {
-            Self::Container
-        } else if super::heads::safe_directory_scoped(bundle) {
-            Self::VerifySnapshot
-        } else {
-            Self::Ownership
-        }
-    }
-}
+pub(super) use super::worktree::GitTrust;
 
 /// Disable repo hooks, fsmonitor, replace refs, and lazy fetches on all
 /// gate-read paths.
 fn git_cmd(repo: &Path, trust: GitTrust) -> Command {
-    use brokkr_hands::hands::{git_command_for, HandsBoundary};
-
-    let mut cmd = match trust {
-        GitTrust::VerifySnapshot => git_in_worktree(repo),
-        GitTrust::Ownership => hardened_git(git_command_for(repo, HandsBoundary::Namespace)),
-        GitTrust::Container => hardened_git(git_command_for(repo, HandsBoundary::Container)),
-    };
+    let mut cmd = super::worktree::git_command(repo, trust);
+    if trust == GitTrust::Ownership {
+        cmd.env_remove("GIT_INDEX_FILE");
+        apply_git_hardening(&mut cmd);
+    }
     cmd.env("GIT_NO_LAZY_FETCH", "1");
-    cmd
-}
-
-fn hardened_git(mut cmd: Command) -> Command {
-    cmd.env_remove("GIT_INDEX_FILE");
-    apply_git_hardening(&mut cmd);
     cmd
 }
 

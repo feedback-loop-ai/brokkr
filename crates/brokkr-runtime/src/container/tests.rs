@@ -819,3 +819,51 @@ fn ensure_workspace_work_dir_refuses_symlinked_ancestors_and_hardlinked_gitignor
         "missing workdir refusal must include path, got: {missing_err}"
     );
 }
+
+#[test]
+fn container_ro_ledger_resolves_layout_symlink_and_external_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_repo = dir.path().join("real-repo");
+    fs::create_dir(&real_repo).unwrap();
+    let link_repo = dir.path().join("link-repo");
+    std::os::unix::fs::symlink(&real_repo, &link_repo).unwrap();
+    let outside_state = dir.path().join("external-state");
+
+    let bundle = compile_minimal_container_bundle(dir.path());
+    let store = brokkr_store::Store::open(&dir.path().join("ledger.db")).unwrap();
+    let mut engine =
+        crate::Engine::start(store, bundle, "ledger-layout", Some(real_repo.clone())).unwrap();
+    let run_id = engine.run_id.clone();
+
+    // Recipe-library layout (`state: None`) exempts `.forge/ledger/<run_id>.md`.
+    assert_eq!(
+        engine.container_ro_ledger(&real_repo),
+        Some(PathBuf::from(format!(".forge/ledger/{run_id}.md")))
+    );
+
+    // Adopter folder layout exempts `.brokkr/state/ledger/<run_id>.md`.
+    engine.state = Some(real_repo.join(".brokkr/state"));
+    assert_eq!(
+        engine.container_ro_ledger(&real_repo),
+        Some(PathBuf::from(format!(".brokkr/state/ledger/{run_id}.md")))
+    );
+
+    // Symlinked workdir with canonicalized folder state resolves to the same relative path.
+    engine.repo = link_repo.clone();
+    engine.state = Some(fs::canonicalize(&real_repo).unwrap().join(".brokkr/state"));
+    assert_eq!(
+        engine.container_ro_ledger(&link_repo),
+        Some(PathBuf::from(format!(".brokkr/state/ledger/{run_id}.md")))
+    );
+
+    // External state outside the workdir exempts nothing inside the workdir.
+    engine.repo = real_repo.clone();
+    engine.state = Some(outside_state);
+    assert_eq!(engine.container_ro_ledger(&real_repo), None);
+
+    // Missing workdir with external state fails closed to None.
+    assert_eq!(
+        engine.container_ro_ledger(&dir.path().join("missing-workdir")),
+        None
+    );
+}

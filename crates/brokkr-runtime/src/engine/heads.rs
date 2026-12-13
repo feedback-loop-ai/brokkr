@@ -12,37 +12,29 @@
 //! compared, "equal by construction", with no HEAD read of its own. A
 //! head that moves after the observation is the drift ship refuses.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
-use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
 use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError, WorkspaceSnapshot};
 
-use super::worktree::git_head_scoped;
+use super::worktree::{git_head_scoped, GitTrust};
 use super::{Engine, EngineError};
 
 pub(crate) mod tree;
-
-/// Container runs and opted-in verify snapshot runs scope Git trust to the
-/// exact worktree (#1570, #1571). Other runs retain Git's ownership check.
-pub(super) fn safe_directory_scoped(bundle: &crate::bundle::Bundle) -> bool {
-    bundle.boundary == Boundary::Container || crate::snapshot::verify_snapshot(bundle).is_some()
-}
 
 /// One read of the HEAD of a repository.
 #[cfg(test)]
 type ReadHead = dyn Fn(&Path) -> Option<String> + Send + Sync;
 
-/// Where the engine reads HEAD: git (strictly unscoped by default, or scoped
-/// with `-c safe.directory=<repo>` when the run opts into verify snapshotting),
-/// or a planned sequence in a test (decision 0071 ruling 2).
+/// Where the engine reads HEAD: git under its bundle's [`GitTrust`], or a
+/// planned sequence in a test (decision 0071 ruling 2).
 pub(super) enum HeadReads {
     Git {
-        safe_directory: bool,
+        trust: GitTrust,
     },
     #[cfg(test)]
     Scripted(Box<ReadHead>),
@@ -52,26 +44,25 @@ pub(super) enum HeadReads {
 impl Default for HeadReads {
     fn default() -> HeadReads {
         HeadReads::Git {
-            safe_directory: false,
+            trust: GitTrust::Ownership,
         }
     }
 }
 
 impl HeadReads {
-    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
-    /// opted-in verify snapshot runs (#1571) so gate spans and `ship` drift
-    /// checks read the same commit, keeping non-opted namespace runs strictly
-    /// unscoped.
+    /// Choose Git ownership trust for `bundle` (decision 0071 ruling 5;
+    /// decision 0162 ruling 4) so gate spans, delta dispatch checks, and `ship`
+    /// drift checks agree on the exact checkout.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
         HeadReads::Git {
-            safe_directory: safe_directory_scoped(bundle),
+            trust: GitTrust::for_bundle(bundle),
         }
     }
 
     /// The repository's HEAD at `repo`, as this seam reads it now.
     pub(super) fn read(&self, repo: &Path) -> Option<String> {
         match self {
-            Self::Git { safe_directory } => git_head_scoped(repo, *safe_directory),
+            Self::Git { trust } => git_head_scoped(repo, *trust),
             #[cfg(test)]
             Self::Scripted(read) => read(repo),
         }
@@ -95,19 +86,18 @@ type ReadTree = dyn Fn(&Path) -> Option<tree::Snapshot> + Send + Sync;
 /// Where the engine reads the tracked tree for an armed span (0071 ruling 2).
 pub(super) enum TreeReads {
     Git {
-        safe_directory: bool,
+        trust: GitTrust,
     },
     #[cfg(test)]
     Scripted(Box<ReadTree>),
 }
 
 impl TreeReads {
-    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
-    /// opted-in verify snapshot runs (#1571) so gate-span tree reads agree
-    /// with `HeadReads`, keeping non-opted namespace runs strictly unscoped.
+    /// Choose Git ownership trust for `bundle` so gate-span tree reads agree
+    /// with [`HeadReads`] (decision 0071 ruling 5; decision 0162 ruling 4).
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
         Self::Git {
-            safe_directory: safe_directory_scoped(bundle),
+            trust: GitTrust::for_bundle(bundle),
         }
     }
 
@@ -289,7 +279,7 @@ impl Engine {
     /// The host repository's tracked tree, whatever store is staged.
     fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
-            TreeReads::Git { safe_directory } => tree::read(&self.repo, *safe_directory),
+            TreeReads::Git { trust } => tree::read(&self.repo, *trust),
             #[cfg(test)]
             TreeReads::Scripted(read) => read(&self.repo),
         }
@@ -314,12 +304,10 @@ impl Engine {
         // A delta gate read refuses active content filters (#1088), so a
         // filtered tree never passes as unchanged.
         if self.active_gate_read.is_some() {
-            use super::gate_read::{check_content_filters, GitTrust};
-            check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle)).ok()?;
+            super::gate_read::check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle))
+                .ok()?;
         }
-        if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
-            (&self.trees, &self.private_git)
-        {
+        if let (TreeReads::Git { trust }, Some((scope, store))) = (&self.trees, &self.private_git) {
             let index_bytes = store.read_worktree_index()?;
             let objects_dir = store.verified_objects_dir()?;
             let ctx = tree::PrivateTreeContext {
@@ -330,7 +318,7 @@ impl Engine {
                 objects_dir: &objects_dir,
                 head_oid,
             };
-            return tree::read_private(&ctx, *safe_directory);
+            return tree::read_private(&ctx, *trust);
         }
         self.host_tree()
     }
@@ -380,12 +368,22 @@ impl Engine {
         });
     }
 
+    /// Workspace-relative path of this run's Markdown ledger when the run-local
+    /// state lives inside `workdir` (decision 0071 ruling 5; decision 0162 ruling 2).
+    pub(crate) fn container_ro_ledger(&self, workdir: &Path) -> Option<PathBuf> {
+        let run_local = self.run_local();
+        let rel_state = run_local.strip_prefix(workdir).ok().or_else(|| {
+            let resolved = std::fs::canonicalize(workdir).ok()?;
+            run_local.strip_prefix(&resolved).ok()
+        })?;
+        Some(crate::places::ledger_path(rel_state, &self.run_id))
+    }
+
     fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
-        let state = Path::new(crate::places::FOLDER).join(crate::places::STATE);
-        let ledger = crate::places::ledger_path(&state, &self.run_id);
-        crate::container::snapshot_for_ro_guard(&workdir, &excludes, Some(&ledger))
+        let ledger = self.container_ro_ledger(&workdir);
+        crate::container::snapshot_for_ro_guard(&workdir, &excludes, ledger.as_deref())
     }
 
     /// Arm the container guard after the engine publishes its gate-read patch.
