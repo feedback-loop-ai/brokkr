@@ -113,6 +113,7 @@ pub use demand::{Unended, UsageEvent, UsageRow};
 pub use error::StoreError;
 pub use event_index::IndexFault;
 pub use import::{verified_events, verify_export, Adoption, Arrival, ImportError, VerifyError};
+pub use literal::reject_hard_linked_sqlite;
 pub use opening::Opened;
 pub use orders::OrderRefusal;
 pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
@@ -339,10 +340,12 @@ impl Store {
 
     fn open_writing(path: &Path) -> Result<Store, StoreError> {
         let bound = literal::journal(path)?;
+        literal::reject_hard_linked_sqlite(&bound, path)?;
         // A bound path has a parent unless it is the root, which exists.
         let _ = std::fs::create_dir_all(bound.parent().unwrap_or(&bound));
         let mut conn =
             Connection::open(&bound).map_err(|error| literal::as_given(error, path, &bound))?;
+        literal::reject_hard_linked_sqlite(&bound, path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         ensure_wal(&conn, path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -391,8 +394,10 @@ impl Store {
 
     fn open_reading(path: &Path) -> Result<Store, StoreError> {
         let bound = literal::journal(path)?;
+        literal::reject_hard_linked_sqlite(&bound, path)?;
         let conn = Connection::open_with_flags(&bound, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| literal::as_given(error, path, &bound))?;
+        literal::reject_hard_linked_sqlite(&bound, path)?;
         Store::reading(conn, path, BUSY_TIMEOUT)
     }
 

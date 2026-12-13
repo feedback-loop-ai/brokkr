@@ -13,7 +13,7 @@ use crate::op::{LogOp, Op};
 use crate::server::dispatch::dispatch;
 use crate::server::http::Status as Http;
 use crate::server::shipped::ShippedLog;
-use crate::server::{DispatchGuard, Leases, Locks, Reply};
+use crate::server::Reply;
 use crate::wire::WireError;
 use crate::HttpStoreError;
 
@@ -285,17 +285,10 @@ fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
 
 /// The server's own refusal of `body` at `op` over `ports`.
 fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> WireError {
-    let leases = Leases::default();
-    let mut dispatch_guard = DispatchGuard::None;
     let reply = dispatch(
         ports,
-        Locks {
-            leases: &leases,
-            dispatch_guard: &mut dispatch_guard,
-            run_lock: None,
-        },
         uuid::Uuid::nil(),
-        Op::Log(op),
+        crate::server::dispatch::WorkOp::Log(op),
         body.to_string().as_bytes(),
     );
     let Reply::Whole(Http::Conflict, body) = reply else {

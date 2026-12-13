@@ -344,6 +344,8 @@ impl brokkr_store::ports::PortLock
 pub fn brokkr_store::ports::PortLock::checked(impl core::ops::function::FnOnce() + core::marker::Send + 'static, impl core::ops::function::FnMut() -> bool + core::marker::Send + 'static) -> Self
 pub fn brokkr_store::ports::PortLock::is_held(&mut self) -> bool
 pub fn brokkr_store::ports::PortLock::new(impl core::ops::function::FnOnce() + core::marker::Send + 'static) -> Self
+pub fn brokkr_store::ports::PortLock::session_ports(&self) -> core::option::Option<&brokkr_store::ports::SessionPorts>
+pub fn brokkr_store::ports::PortLock::with_session(impl core::ops::function::FnOnce() + core::marker::Send + 'static, impl core::ops::function::FnMut() -> bool + core::marker::Send + 'static, brokkr_store::ports::SessionPorts) -> Self
 impl core::fmt::Debug for brokkr_store::ports::PortLock
 pub fn brokkr_store::ports::PortLock::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for brokkr_store::ports::PortLock
@@ -358,6 +360,10 @@ pub brokkr_store::ports::Screened::judged: u32
 pub brokkr_store::ports::Screened::latched: alloc::vec::Vec<(brokkr_store::EntryId, brokkr_store::Seen, alloc::string::String)>
 impl brokkr_store::ports::Screened
 pub fn brokkr_store::ports::Screened::into_outcome(self, impl core::ops::function::FnOnce(brokkr_store::ports::Pending) -> core::result::Result<brokkr_store::ports::Claimed, brokkr_store::StoreError>) -> core::result::Result<brokkr_store::ports::ClaimOutcome, brokkr_store::StoreError>
+pub struct brokkr_store::ports::SessionPorts
+pub brokkr_store::ports::SessionPorts::coordination: core::option::Option<alloc::boxed::Box<(dyn brokkr_store::ports::CoordinationStore + core::marker::Send)>>
+pub brokkr_store::ports::SessionPorts::event_log: core::option::Option<alloc::boxed::Box<(dyn brokkr_store::ports::EventLog + core::marker::Send)>>
+pub brokkr_store::ports::SessionPorts::projections: core::option::Option<alloc::boxed::Box<(dyn brokkr_store::ports::ProjectionStore + core::marker::Send)>>
 pub struct brokkr_store::ports::SqliteCoordinationStore
 impl brokkr_store::ports::SqliteCoordinationStore
 pub fn brokkr_store::ports::SqliteCoordinationStore::active_cooldowns_read_only(impl core::convert::AsRef<std::path::Path>, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
@@ -1278,6 +1284,9 @@ pub brokkr_store::StoreError::DivergentEventLog::run_id: alloc::string::String
 pub brokkr_store::StoreError::ForeignDatabase
 pub brokkr_store::StoreError::ForeignDatabase::expected: &'static str
 pub brokkr_store::StoreError::ForeignDatabase::path: std::path::PathBuf
+pub brokkr_store::StoreError::HardLinkRefused
+pub brokkr_store::StoreError::HardLinkRefused::links: u64
+pub brokkr_store::StoreError::HardLinkRefused::path: std::path::PathBuf
 pub brokkr_store::StoreError::HeadMoved
 pub brokkr_store::StoreError::HeadMoved::expected_seq: u64
 pub brokkr_store::StoreError::HeadMoved::found_seq: u64
@@ -1288,6 +1297,7 @@ pub brokkr_store::StoreError::InvalidManifest::run_id: alloc::string::String
 pub brokkr_store::StoreError::InvalidPath(std::path::PathBuf)
 pub brokkr_store::StoreError::Io(core::io::error::Error)
 pub brokkr_store::StoreError::Json(serde_json::error::Error)
+pub brokkr_store::StoreError::LockLost
 pub brokkr_store::StoreError::Orders(brokkr_store::OrderRefusal)
 pub brokkr_store::StoreError::ProjectionLag
 pub brokkr_store::StoreError::ProjectionLag::run_id: alloc::string::String
@@ -1842,6 +1852,7 @@ pub fn brokkr_store::decode_worktree_row(&str, alloc::string::String, alloc::str
 pub fn brokkr_store::keyed(i64, alloc::string::String) -> brokkr_store::Keyed
 pub fn brokkr_store::place_of(&brokkr_store::Paged) -> (i64, &str)
 pub fn brokkr_store::redact_export(&str) -> core::result::Result<alloc::string::String, serde_json::error::Error>
+pub fn brokkr_store::reject_hard_linked_sqlite(&std::path::Path, &std::path::Path) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::resolve_worktree_by_path<C>(&mut C, &std::path::Path, impl core::ops::function::FnMut(&mut C, &str) -> core::result::Result<core::option::Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>, impl core::ops::function::FnMut(&mut C) -> core::result::Result<alloc::vec::Vec<brokkr_store::TreeRecord>, brokkr_store::StoreError>) -> core::result::Result<core::option::Option<brokkr_store::TreeRecord>, brokkr_store::StoreError>
 pub fn brokkr_store::validate_new_worktree(&brokkr_store::NewTreeRecord<'_>) -> core::result::Result<alloc::string::String, brokkr_store::WorktreeRefusal>
 pub fn brokkr_store::validate_seat_record(&serde_json::value::Value, u64, brokkr_store::SeatRecordVersion) -> core::result::Result<(), brokkr_store::SeatRecordError>

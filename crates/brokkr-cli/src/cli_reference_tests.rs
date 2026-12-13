@@ -1793,3 +1793,32 @@ fn a_documented_command_that_clap_refuses_is_named() {
         ["doc.md:2: `cd repo && brokkr runs inspect --bogus`: error: unexpected argument '--bogus' found"]
     );
 }
+
+#[test]
+fn every_cli_verb_with_store_accepts_secrets_file() {
+    use clap::CommandFactory;
+
+    fn visit(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
+        let has_store = cmd
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("store"));
+        let has_secrets = cmd
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("secrets-file"));
+        if has_store && !has_secrets {
+            missing.push(path.to_owned());
+        }
+        for sub in cmd.get_subcommands() {
+            let next = format!("{path} {}", sub.get_name());
+            visit(sub, &next, missing);
+        }
+    }
+
+    let root = Cli::command();
+    let mut missing = Vec::new();
+    visit(&root, "brokkr", &mut missing);
+    assert!(
+        missing.is_empty(),
+        "every --store verb must accept --secrets-file, missing on: {missing:?}"
+    );
+}

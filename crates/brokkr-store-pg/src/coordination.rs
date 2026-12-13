@@ -184,11 +184,13 @@ pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, Store
 pub(crate) fn dispatch_hold(client: &mut PgClient, pid: u32) -> Result<Generation, StoreError> {
     let pid_str = pid.to_string();
     let now = now_rfc3339();
-    let res = client
-        .query(INSERT_DISPATCH_HOLDER_SQL, &[Some(&pid_str), Some(&now)])
-        .map_err(PgError::into_store_error)?;
-    let generation = res.rows[0].get_i64(0).map_err(PgError::into_store_error)?;
-    Ok(Generation(generation))
+    client.in_guarded_write(|tx| {
+        let res = tx
+            .query(INSERT_DISPATCH_HOLDER_SQL, &[Some(&pid_str), Some(&now)])
+            .map_err(PgError::into_store_error)?;
+        let generation = res.rows[0].get_i64(0).map_err(PgError::into_store_error)?;
+        Ok(Generation(generation))
+    })
 }
 
 pub(crate) fn dispatch_holder(

@@ -778,42 +778,47 @@ fn assert_sqlite_alias_contends_and_reports_status(
     running.joined();
 }
 
-#[cfg(target_os = "linux")]
-fn assert_linux_hardlink_survives_removed_lock_and_split_env(
-    owner: &Owner,
-    primary: &Path,
-    hard: &Path,
-) {
-    let target = format!("sqlite:{}", primary.display());
-    let mut running = Owner::spawn(owner.command_for(&target, "127.0.0.1:0"));
+/// Operator ruling 2026-12-13 (decision 0156 R7): every CLI verb that opens or
+/// locks a SQLite journal refuses a file with `st_nlink > 1` by name (cases A,
+/// B and C), identically on Linux and macOS.
+fn assert_hard_linked_sqlite_journal_refused_by_cli(owner: &Owner, primary: &Path, hard: &Path) {
+    // Case A: start serve while single-link, then hard-link `hard` while running.
+    let target_primary = format!("sqlite:{}", primary.display());
+    let mut running = Owner::spawn(owner.command_for(&target_primary, "127.0.0.1:0"));
     let _ = running.url("http");
-    let before = dispatch_holder_count(primary);
-    std::fs::remove_file(format!("{}.dispatch.lock", primary.display())).unwrap();
-    let split_env = tempfile::tempdir().unwrap();
-    let run_split = |args: &[&str]| {
-        brokkr(args)
+    std::fs::hard_link(primary, hard).unwrap();
+    let hard_str = hard.to_str().unwrap();
+    for args in [
+        vec!["queue", "dispatch", "--once", "--db", hard_str],
+        vec!["queue", "dispatch", "status", "--db", hard_str],
+        vec!["queue", "sweep", "--dry-run", "--db", hard_str],
+        vec!["runs", "--db", hard_str, "--json"],
+    ] {
+        let out = brokkr(&args)
             .current_dir(owner.dir.path())
-            .env("TMPDIR", split_env.path())
-            .env("HOME", split_env.path())
-            .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
             .env_remove("BROKKR_STORE_URL")
             .output()
-            .unwrap()
-    };
-    let hard_str = hard.to_str().unwrap();
-    let local = run_split(&["queue", "dispatch", "--once", "--db", hard_str]);
-    refused(&local, "dispatcher");
-    assert_eq!(dispatch_holder_count(primary), before);
-    let out = success(&run_split(&[
-        "queue", "dispatch", "status", "--db", hard_str,
-    ]));
-    assert!(
-        out.starts_with("held by generation 2 (pid "),
-        "status across hard link with split TMPDIR/HOME did not report live holder: {out}"
-    );
+            .unwrap();
+        refused(&out, "WAL");
+        refused(&out, "corrupt");
+    }
     running.signal(Signal::TERM);
     running.joined();
+
+    // Cases B & C: already hard-linked (regardless of XDG_STATE_HOME / HOME):
+    // `serve` and every verb refuse both names.
+    let split_env = tempfile::tempdir().unwrap();
+    for name in [primary, hard] {
+        let serve_target = format!("sqlite:{}", name.display());
+        let out = owner
+            .command_for(&serve_target, "127.0.0.1:0")
+            .env("XDG_STATE_HOME", split_env.path())
+            .env("HOME", split_env.path())
+            .output()
+            .unwrap();
+        refused(&out, "WAL");
+        refused(&out, "corrupt");
+    }
 }
 
 #[test]
@@ -884,22 +889,12 @@ fn serve_and_local_dispatch_share_one_lock_across_every_sqlite_alias() {
         "lexical .. must never open /work/journal.db"
     );
 
-    // 4. Hard link to the same SQLite file (including Linux resilience when
-    //    the beside-journal lock file is removed and TMPDIR/HOME diverge).
+    // 4. Hard links to a SQLite journal are refused by name everywhere.
     let owner4 = Owner::new("sqlite");
     let primary4 = owner4.dir.path().join("journal.db");
     brokkr_store::Store::open(&primary4).unwrap();
     let hard4 = owner4.dir.path().join("archive.db");
-    std::fs::hard_link(&primary4, &hard4).unwrap();
-    assert_sqlite_alias_contends_and_reports_status(
-        &owner4,
-        &primary4,
-        &hard4,
-        &[&hard4, &primary4],
-        &primary4,
-    );
-    #[cfg(target_os = "linux")]
-    assert_linux_hardlink_survives_removed_lock_and_split_env(&owner4, &primary4, &hard4);
+    assert_hard_linked_sqlite_journal_refused_by_cli(&owner4, &primary4, &hard4);
 
     // 5. Symlinked parent directory (models macOS /tmp -> /private/tmp, /var -> /private/var).
     let owner5 = Owner::new("sqlite");
@@ -1073,6 +1068,157 @@ fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
     server.joined();
 }
 
+fn assert_pg_run_append_on_killed_session_commits_nothing(
+    mock_pg: &brokkr_store_pg::test_support::MockPgServer,
+    cfg: &brokkr_store_pg::PgConfig,
+    remote: &HttpStore,
+    local_pg: &brokkr_store_pg::PgStore,
+) {
+    use brokkr_core::envelope::EventType;
+    use brokkr_store::ports::NewEvent;
+    use brokkr_store_http::HttpStoreError;
+    use std::sync::{Arc, Mutex};
+
+    let manifest = serde_json::json!({"engine":"0.18.0","feature":"r2","bundle_name":"b"});
+    let ev1 = NewEvent {
+        event_type: EventType::RunStarted,
+        payload: serde_json::json!({"feature": "r2", "manifest": manifest}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-13T00:00:00Z",
+    }
+    .seal(
+        "run-r2",
+        1,
+        "ev-r2-1".to_string(),
+        brokkr_core::canonical::ZERO_HASH,
+    );
+    remote
+        .create_run_with_events("run-r2", &manifest, std::slice::from_ref(&ev1))
+        .unwrap();
+    let PortLockOutcome::Acquired(remote_run_lock) = remote.try_lock_run("run-r2").unwrap() else {
+        panic!("expected remote PG run lock");
+    };
+
+    let local_held = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&local_held);
+    let peer = brokkr_store_pg::PgCoordinationStore::connect(cfg).unwrap();
+    mock_pg.kill_session_after_next_advisory_check("run", "run-r2", move || {
+        let PortLockOutcome::Acquired(lock) = peer.try_lock_run("run-r2").unwrap() else {
+            panic!("local driver must acquire run-r2 lock once remote session dies");
+        };
+        *slot.lock().unwrap() = Some(lock);
+    });
+
+    let ev2 = NewEvent {
+        event_type: EventType::PhaseEntered,
+        payload: serde_json::json!({"phase": "build", "attempt": 1}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-13T00:00:01Z",
+    }
+    .seal("run-r2", 2, "ev-r2-2".to_string(), &ev1.event_hash);
+    let err = remote
+        .append_envelopes("run-r2", (1, &ev1.event_hash), &[ev2])
+        .unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&err),
+            Some(HttpStoreError::LockLost("append-envelopes"))
+        ),
+        "remote append after post-check run-lock session kill must fail LockLost: {err:?}"
+    );
+    assert!(local_held.lock().unwrap().is_some());
+    assert_eq!(local_pg.head("run-r2").unwrap(), (1, ev1.event_hash));
+    drop((remote_run_lock, local_held));
+}
+
+fn assert_pg_dispatch_link_on_killed_session_commits_nothing(
+    mock_pg: &brokkr_store_pg::test_support::MockPgServer,
+    cfg: &brokkr_store_pg::PgConfig,
+    remote: &HttpStore,
+    local_pg: &brokkr_store_pg::PgStore,
+) {
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
+    use brokkr_store::{EntryState, NewEntry};
+    use brokkr_store_http::HttpStoreError;
+    use std::sync::{Arc, Mutex};
+
+    let entry_id = local_pg
+        .enqueue(
+            &NewEntry {
+                payload: "job-r2",
+                priority: 1,
+                waits: &[],
+            },
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+    let PortLockOutcome::Acquired(remote_disp_lock) = remote.try_lock_dispatch().unwrap() else {
+        panic!("expected remote PG dispatch lease");
+    };
+    let gen = remote.dispatch_hold(std::process::id()).unwrap();
+    let ask = ClaimRequest {
+        worker: "remote-r2",
+        generation: gen,
+        now: "2026-12-13T00:00:02Z",
+    };
+    let ClaimOutcome::Claimed(claimed) =
+        remote.claim_next(&ask, &mut |_| Judgement::Admit).unwrap()
+    else {
+        panic!("expected remote claim_next to succeed while dispatch session is live");
+    };
+    assert_eq!(claimed.id, entry_id);
+
+    let local_held = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&local_held);
+    let peer = brokkr_store_pg::PgCoordinationStore::connect(cfg).unwrap();
+    mock_pg.kill_session_after_next_advisory_check("dispatch", "store", move || {
+        let PortLockOutcome::Acquired(lock) = peer.try_lock_dispatch().unwrap() else {
+            panic!("local dispatcher must acquire dispatch lock once serve session dies");
+        };
+        *slot.lock().unwrap() = Some(lock);
+    });
+
+    let err = remote
+        .queue_link_port(entry_id, "remote-r2", gen, "run-r2-link", "link")
+        .unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&err),
+            Some(HttpStoreError::LockLost("link-port"))
+        ),
+        "remote link_port after post-check dispatch session kill must fail LockLost: {err:?}"
+    );
+    assert!(local_held.lock().unwrap().is_some());
+    assert_eq!(
+        local_pg.queue_entry(entry_id).unwrap().state,
+        EntryState::Launching
+    );
+    drop((remote_disp_lock, local_held));
+}
+
+/// Operator ruling 2026-12-13 (decision 0156 R4): on PostgreSQL, a remote
+/// holder's run-scoped writes go through the run-lock session and dispatch
+/// claim steps go through the dispatch session.
+#[test]
+fn pg_writes_go_through_lock_session_so_post_check_kill_commits_nothing() {
+    let (mock_pg, cfg, pg_url) = start_mock_pg();
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
+    cmd.env("PGPASSWORD", "pw");
+    let mut server = Owner::spawn(cmd);
+    let url = server.url("http");
+    let remote = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
+    let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
+
+    assert_pg_run_append_on_killed_session_commits_nothing(&mock_pg, &cfg, &remote, &local_pg);
+    assert_pg_dispatch_link_on_killed_session_commits_nothing(&mock_pg, &cfg, &remote, &local_pg);
+
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
 #[test]
 fn http_store_refuses_malformed_brokkr_file_even_with_valid_host_token() {
     let owner = Owner::new("fs");
@@ -1126,6 +1272,24 @@ fn http_store_refuses_malformed_brokkr_file_even_with_valid_host_token() {
     refused(&out_host, "Permission denied");
     refused(&out_flag, "Permission denied");
 
+    let state_file_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir(state_file_ws.path().join(".brokkr")).unwrap();
+    std::fs::write(state_file_ws.path().join(".brokkr/state"), "not a dir").unwrap();
+    let out_state_file = brokkr([
+        "runs",
+        "--store",
+        &url,
+        "--secrets-file",
+        explicit.to_str().unwrap(),
+        "--json",
+    ])
+    .current_dir(state_file_ws.path())
+    .env("XDG_CONFIG_HOME", &xdg)
+    .env_remove("BROKKR_STORE_URL")
+    .output()
+    .unwrap();
+    refused(&out_state_file, "Not a directory");
+
     server.signal(Signal::TERM);
     server.joined();
 }
@@ -1147,15 +1311,69 @@ fn start_parked_run_with_secrets_file(ws: &PortWs, url: &str, sf: &str, feature:
     parse_stdout(&parked)["run_id"].as_str().unwrap().to_owned()
 }
 
-fn assert_repin_uses_explicit_secrets_file(ws: &PortWs, url: &str, sf: &str) {
+fn assert_repin_uses_explicit_secrets_file(ws: &PortWs, owner: &Owner, url: &str, sf: &str) {
+    let realms = ws.path().join("realms.json");
+    let write_realms = |boundary: &str| {
+        let doc = serde_json::json!({
+            "schema": "forge.realms/v4",
+            "journal": "forge.db",
+            "realms": [{
+                "name": "here",
+                "path": ".",
+                "default_branch": "main",
+                "boundary": boundary
+            }]
+        });
+        std::fs::write(&realms, serde_json::to_string(&doc).unwrap()).unwrap();
+    };
+    write_realms("namespace");
+    success(&ws.cli(&[
+        "queue",
+        "add",
+        "--store",
+        url,
+        "--secrets-file",
+        sf,
+        "--realms",
+        realms.to_str().unwrap(),
+        "--base",
+        "HEAD",
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        "sf-repin-entry",
+        "--reason",
+        "queue entry to latch and repin",
+    ]));
+    write_realms("open");
+    // Real HTTP dispatch pass detects the realms-map drift and latches entry 2.
+    success(&ws.cli(&[
+        "queue",
+        "dispatch",
+        "--once",
+        "--store",
+        url,
+        "--secrets-file",
+        sf,
+    ]));
+    let admin = HttpStore::connect(url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
+    assert!(
+        admin
+            .queue_entry(brokkr_store::EntryId(2))
+            .unwrap()
+            .latch
+            .is_some(),
+        "entry 2 must be latched after realms-map drift"
+    );
+
     refused(
-        &ws.cli(&["queue", "repin", "1", "--store", url, "--reason", "check"]),
+        &ws.cli(&["queue", "repin", "2", "--store", url, "--reason", "check"]),
         "BROKKR_STORE_TOKEN",
     );
     let repin_out = ws.cli(&[
         "queue",
         "repin",
-        "1",
+        "2",
         "--store",
         url,
         "--secrets-file",
@@ -1163,11 +1381,75 @@ fn assert_repin_uses_explicit_secrets_file(ws: &PortWs, url: &str, sf: &str) {
         "--reason",
         "explicit secrets file repin",
     ]);
+    assert!(
+        repin_out.status.success(),
+        "authenticated queue repin must succeed: stdout={} stderr={}",
+        String::from_utf8_lossy(&repin_out.stdout),
+        String::from_utf8_lossy(&repin_out.stderr),
+    );
     let repin_stderr = String::from_utf8_lossy(&repin_out.stderr);
     assert!(
-        !repin_stderr.contains("BROKKR_STORE_TOKEN")
-            && !repin_stderr.contains("unexpected argument"),
-        "queue repin must accept --secrets-file and reach the HTTP store: {repin_stderr}"
+        repin_stderr.contains("re-pinned queue entry 2 to the realms map on disk"),
+        "expected repin confirmation, got: {repin_stderr}"
+    );
+    assert!(
+        admin
+            .queue_entry(brokkr_store::EntryId(2))
+            .unwrap()
+            .latch
+            .is_none(),
+        "authenticated repin must clear entry 2's latch in the HTTP store"
+    );
+    std::fs::remove_file(&realms).unwrap();
+
+    assert_sqlite_only_and_serve_parse_secrets_file(ws, owner, url, sf);
+}
+
+fn assert_sqlite_only_and_serve_parse_secrets_file(
+    ws: &PortWs,
+    owner: &Owner,
+    url: &str,
+    sf: &str,
+) {
+    let hold_http = ws.cli(&[
+        "queue",
+        "hold",
+        "1",
+        "--reason",
+        "check",
+        "--store",
+        url,
+        "--secrets-file",
+        sf,
+    ]);
+    let hold_err = String::from_utf8_lossy(&hold_http.stderr);
+    assert!(!hold_http.status.success());
+    assert!(
+        !hold_err.contains("unexpected argument"),
+        "queue hold must parse --secrets-file: {hold_err}"
+    );
+    assert!(hold_err.contains("SQLite journal only"), "{hold_err}");
+
+    let serve_http = brokkr([
+        "serve",
+        "--store",
+        url,
+        "--tokens",
+        owner.tokens.to_str().unwrap(),
+        "--secrets-file",
+        sf,
+    ])
+    .output()
+    .unwrap();
+    let serve_err = String::from_utf8_lossy(&serve_http.stderr);
+    assert!(!serve_http.status.success());
+    assert!(
+        !serve_err.contains("unexpected argument"),
+        "serve must parse --secrets-file: {serve_err}"
+    );
+    assert!(
+        serve_err.contains("serve requires a journal on this host or PostgreSQL"),
+        "{serve_err}"
     );
 }
 
@@ -1225,7 +1507,6 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         sf,
         "--json",
     ]));
-    assert_repin_uses_explicit_secrets_file(&ws, &url, sf);
     let dispatched = success(&ws.cli(&[
         "queue",
         "dispatch",
@@ -1271,6 +1552,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
     ]);
     success(&inspected);
     assert_eq!(parse_stdout(&inspected)["summary"]["run_id"], run_id);
+    assert_repin_uses_explicit_secrets_file(&ws, &owner, &url, sf);
 
     server.signal(Signal::TERM);
     server.joined();

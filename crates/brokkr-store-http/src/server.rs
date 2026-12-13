@@ -19,15 +19,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{
-    CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore,
+    CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore, SessionPorts,
 };
-use brokkr_store::StoreError;
+use brokkr_store::{EntryState, StoreError};
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::body::{LockReply, Refusal};
 use crate::lock_subject::{self, LockSubject, RequestSubjects};
-use crate::op::Op;
+use crate::op::{ClaimOp, LogOp, Op};
 use crate::token::TokenDigests;
 use crate::wire::WireError;
 use crate::{HttpStoreError, Scope, Token};
@@ -38,6 +38,7 @@ pub(crate) mod lock;
 pub(crate) mod shipped;
 mod transport;
 
+use dispatch::WorkOp;
 use http::Status;
 pub(crate) use lock::{DispatchGuard, HeldLock, Hold, Leases, Locks};
 use transport::Transport;
@@ -232,6 +233,98 @@ impl<B> Backend<B> {
             .iter()
             .all(|&proof| self.verify_one_proof(proof, subjects))
     }
+
+    fn dispatch_session(&self, proofs: &[Uuid]) -> Option<&SessionPorts> {
+        self.dispatch_guard.session_ports().or_else(|| {
+            proofs.iter().find_map(|proof| {
+                let active = self.locks.get(proof)?;
+                (active.subject == LockSubject::Dispatch)
+                    .then(|| active.hold.session_ports())
+                    .flatten()
+            })
+        })
+    }
+
+    fn run_session(&self, proofs: &[Uuid], runs: &[String]) -> Option<&SessionPorts> {
+        proofs.iter().find_map(|proof| {
+            let active = self.locks.get(proof)?;
+            let LockSubject::Run(ref run_id) = active.subject else {
+                return None;
+            };
+            runs.iter()
+                .any(|target| target == run_id)
+                .then(|| active.hold.session_ports())
+                .flatten()
+        })
+    }
+
+    /// Thread the held lock's session-bound storage port for the single port
+    /// written by `op` so PostgreSQL writes commit atomically on the session
+    /// holding the advisory lock without deadlocking cross-port fences
+    /// (decision 0156 ruling 4).
+    fn ports_for<'a>(
+        &'a self,
+        mut ports: Ports<'a>,
+        op: WorkOp,
+        proofs: &[Uuid],
+        subjects: &RequestSubjects,
+    ) -> Ports<'a> {
+        let dispatch_session = subjects
+            .dispatch
+            .then(|| self.dispatch_session(proofs))
+            .flatten();
+        let run_session = self.run_session(proofs, &subjects.runs);
+        match op {
+            WorkOp::Log(LogOp::CreateRunWithEventsFenced) => {
+                if let Some(log) = run_session
+                    .and_then(|s| s.event_log.as_deref())
+                    .or_else(|| dispatch_session.and_then(|s| s.event_log.as_deref()))
+                {
+                    ports.event_log = log;
+                }
+            }
+            WorkOp::Log(_) => {
+                if let Some(log) = run_session.and_then(|s| s.event_log.as_deref()) {
+                    ports.event_log = log;
+                }
+            }
+            WorkOp::Projection(_) => {
+                if let Some(proj) = run_session.and_then(|s| s.projections.as_deref()) {
+                    ports.projections = proj;
+                }
+            }
+            WorkOp::Claim(_) | WorkOp::Entry(_) | WorkOp::Cooldown(_) | WorkOp::Lift(_) => {
+                let chosen = if subjects.dispatch {
+                    dispatch_session
+                } else {
+                    run_session
+                };
+                if let Some(coord) = chosen.and_then(|s| s.coordination.as_deref()) {
+                    ports.coordination = coord;
+                }
+            }
+        }
+        ports
+    }
+}
+
+fn is_lock_lost_reply(reply: &Reply) -> bool {
+    let expected = serde_json::to_vec(&WireError::LockLost).expect("WireError::LockLost is JSON");
+    matches!(reply, Reply::Whole(Status::Conflict, body) if body == &expected)
+}
+
+fn resolve_subjects(op: Op, body: &[u8], coordination: &dyn CoordinationStore) -> RequestSubjects {
+    let mut subjects = lock_subject::subjects_of(op, body);
+    if op == Op::Claim(ClaimOp::SpawnPort) {
+        if let Some(entry) = lock_subject::spawn_entry(body) {
+            if let Ok(row) = coordination.queue_entry(entry) {
+                if let EntryState::Claimed { run, .. } = row.state {
+                    subjects.runs.push(run);
+                }
+            }
+        }
+    }
+    subjects
 }
 
 impl<B: EventLog + ProjectionStore + CoordinationStore + Send> Server<B> {
@@ -421,35 +514,55 @@ impl<B: Send> Server<B> {
             );
         }
         let mut backend = self.backend();
-        let subjects =
-            (!request.locks.is_empty()).then(|| lock_subject::subjects_of(op, &request.body));
-        if let Some(subjects) = subjects.as_ref() {
-            if !backend.verify_locks(&request.locks, subjects) {
-                return Reply::json(Status::Conflict, &WireError::LockLost);
+        let subjects = (!request.locks.is_empty()
+            || backend.dispatch_guard.session_ports().is_some())
+        .then(|| resolve_subjects(op, &request.body, (self.ports)(&backend.value).coordination));
+        if !request.locks.is_empty() {
+            if let Some(subjects) = subjects.as_ref() {
+                if !backend.verify_locks(&request.locks, subjects) {
+                    return Reply::json(Status::Conflict, &WireError::LockLost);
+                }
             }
         }
-        let Backend {
-            value,
-            dispatch_guard,
-            ..
-        } = &mut *backend;
-        let value: &B = value;
-        let ports = (self.ports)(value);
-        let run_lock = self
-            .run_lock
-            .map(|hook| move |run_id: &str| hook(value, run_id));
-        let locks = Locks {
-            leases: &self.leases,
-            dispatch_guard,
-            run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
+        let work = match op {
+            Op::Lock(lock_op) => {
+                let Backend {
+                    value,
+                    dispatch_guard,
+                    ..
+                } = &mut *backend;
+                let value: &B = value;
+                let ports = (self.ports)(value);
+                let run_lock = self
+                    .run_lock
+                    .map(|hook| move |run_id: &str| hook(value, run_id));
+                let locks = Locks {
+                    leases: &self.leases,
+                    dispatch_guard,
+                    run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
+                };
+                let reply = lock::lock(ports, locks, lock_op, &request.body);
+                if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
+                    backend.invalidate_dispatch();
+                }
+                return reply;
+            }
+            Op::Log(op) => WorkOp::Log(op),
+            Op::Projection(op) => WorkOp::Projection(op),
+            Op::Claim(op) => WorkOp::Claim(op),
+            Op::Entry(op) => WorkOp::Entry(op),
+            Op::Cooldown(op) => WorkOp::Cooldown(op),
+            Op::Lift(op) => WorkOp::Lift(op),
         };
-        let reply = dispatch::dispatch(ports, locks, self.log_id, op, &request.body);
-        if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
-            backend.invalidate_dispatch();
-        }
-        if let Some(subjects) = subjects.as_ref() {
-            if !backend.verify_locks(&request.locks, subjects) {
-                return Reply::json(Status::Conflict, &WireError::LockLost);
+        let base_ports = (self.ports)(&backend.value);
+        let ports = match subjects.as_ref() {
+            Some(subjects) => backend.ports_for(base_ports, work, &request.locks, subjects),
+            None => base_ports,
+        };
+        let reply = dispatch::dispatch(ports, self.log_id, work, &request.body);
+        if is_lock_lost_reply(&reply) {
+            if let Some(subjects) = subjects.as_ref() {
+                let _ = backend.verify_locks(&request.locks, subjects);
             }
         }
         reply
@@ -476,6 +589,22 @@ impl<B: Send> Server<B> {
             hold: Hold::Backend {
                 held: PortLock::checked(|| {}, move || alive.load(Ordering::SeqCst)),
             },
+        };
+        self.backend().insert_lock(proof, held, Arc::clone(&closed));
+        (proof, closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_lock_for_test(
+        &self,
+        subject: LockSubject,
+        held: PortLock,
+    ) -> (Uuid, Arc<AtomicBool>) {
+        let proof = Uuid::new_v4();
+        let closed = Arc::new(AtomicBool::new(false));
+        let held = HeldLock {
+            subject,
+            hold: Hold::Backend { held },
         };
         self.backend().insert_lock(proof, held, Arc::clone(&closed));
         (proof, closed)

@@ -3364,6 +3364,9 @@ pub brokkr_runtime::RunLockError::Driven
 pub brokkr_runtime::RunLockError::Driven::holder: core::option::Option<brokkr_runtime::Holder>
 pub brokkr_runtime::RunLockError::Driven::run_id: alloc::string::String
 pub brokkr_runtime::RunLockError::File(std::path::PathBuf)
+pub brokkr_runtime::RunLockError::HardLinkRefused
+pub brokkr_runtime::RunLockError::HardLinkRefused::links: u64
+pub brokkr_runtime::RunLockError::HardLinkRefused::path: std::path::PathBuf
 pub brokkr_runtime::RunLockError::UnsafeId(alloc::string::String)
 pub enum brokkr_runtime::SeatBody
 pub brokkr_runtime::SeatBody::Invocation(brokkr_runtime::Invocation)

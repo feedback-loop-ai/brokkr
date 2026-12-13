@@ -135,6 +135,7 @@ fn open_connection_untouched(
     let bound = literal::journal(path)?;
     // A missing file has nothing to follow: SQLite refuses it below.
     let real = std::fs::canonicalize(&bound).unwrap_or(bound);
+    literal::reject_hard_linked_sqlite(&real, path)?;
     let before = Sight::of(&real);
     let (query, unlocked) = match (before.sides, policy, before.header) {
         (SideFiles::Rollback, _, _) => {
@@ -160,6 +161,7 @@ fn open_connection_untouched(
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
     let conn = Connection::open_with_flags(&uri, flags)
         .map_err(|error| literal::as_given(error, path, &real))?;
+    literal::reject_hard_linked_sqlite(&real, path)?;
     Ok((conn, unlocked))
 }
 

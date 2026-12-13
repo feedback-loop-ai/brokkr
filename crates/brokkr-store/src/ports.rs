@@ -17,7 +17,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsString};
-use std::fmt;
 use std::fs::{File, Metadata};
 use std::io;
 use std::num::NonZeroU32;
@@ -49,6 +48,8 @@ mod fs_openat;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod lock;
+pub use lock::{PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
 use open_sqlite::{open_standalone_store, read_only_store};
 mod owned_sqlite;
@@ -577,68 +578,6 @@ pub fn cooldown_time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreE
 /// PostgreSQL coordination stores (decision 0071 ruling 5; `#1455` Slice 2B).
 pub fn lease_text(worker: &str, generation: Generation) -> String {
     format!("{}:{worker}", generation.0)
-}
-
-/// Owned backend lock guard (such as a PostgreSQL session advisory lock held on
-/// a dedicated connection) released automatically when dropped (decision 0071
-/// ruling 2 closure seam).
-pub struct PortLock {
-    release: Option<Box<dyn FnOnce() + Send>>,
-    check: Option<Box<dyn FnMut() -> bool + Send>>,
-}
-
-impl PortLock {
-    /// Wrap a release closure invoked once on drop.
-    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            release: Some(Box::new(release)),
-            check: None,
-        }
-    }
-
-    /// Wrap a release closure beside a liveness check invoked before
-    /// re-granting work under this lock (such as verifying a remote advisory
-    /// lock session is still connected).
-    pub fn checked(
-        release: impl FnOnce() + Send + 'static,
-        check: impl FnMut() -> bool + Send + 'static,
-    ) -> Self {
-        Self {
-            release: Some(Box::new(release)),
-            check: Some(Box::new(check)),
-        }
-    }
-
-    /// Whether the underlying backend lock is still held. Locks without a
-    /// remote session check (such as local `flock` guards) report `true`.
-    pub fn is_held(&mut self) -> bool {
-        self.check.as_mut().is_none_or(|check| check())
-    }
-}
-
-impl Drop for PortLock {
-    fn drop(&mut self) {
-        self.release.take().expect("PortLock dropped once")();
-    }
-}
-
-impl fmt::Debug for PortLock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PortLock").finish_non_exhaustive()
-    }
-}
-
-/// Outcome of attempting to acquire a backend-level run or dispatch lock
-/// through [`CoordinationStore`] (decision 0071 ruling 3).
-#[derive(Debug)]
-pub enum PortLockOutcome {
-    /// This caller acquired the lock and holds it until the guard drops.
-    Acquired(PortLock),
-    /// Another active process or session holds the lock.
-    Contended,
-    /// This backend relies on local filesystem locks (`flock`) beside its
-    /// configured local path rather than remote session locks.
-    LocalFilesystem,
 }
 
 /// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]

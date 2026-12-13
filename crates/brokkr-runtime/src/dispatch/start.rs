@@ -444,7 +444,9 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::TokenCountOutOfRange(..)
         | StoreError::UnknownHead { .. }
         | StoreError::Unparsed { .. }
-        | StoreError::UnsafeRunId(_)) => Refused::Store(other),
+        | StoreError::UnsafeRunId(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::LockLost) => Refused::Store(other),
     }
 }
 

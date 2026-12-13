@@ -31,9 +31,7 @@ use uuid::Uuid;
 
 use super::DispatcherError;
 use crate::lock_file;
-use crate::lock_identity::{
-    probe_dispatch_inode, probe_held, take_dispatch_inode, InodeLockErr, LockIdentity,
-};
+use crate::lock_identity::{probe_held, LockIdentity};
 
 /// What a journal's dispatch lock is named, after the journal's own name.
 const LOCK: &str = ".dispatch.lock";
@@ -47,7 +45,6 @@ pub struct Dispatcher {
     pub generation: Generation,
     pub(super) journal: Option<Uuid>,
     pub(super) _held: lock_file::Held,
-    pub(super) _inode_held: Option<lock_file::Held>,
 }
 
 impl Dispatcher {
@@ -90,30 +87,16 @@ pub fn dispatched(journal: &Path) -> bool {
     let Ok(identity) = LockIdentity::of(journal) else {
         return false;
     };
-    probe_held(CWD, beside(&identity.canonical)) || probe_dispatch_inode(&identity)
+    probe_held(CWD, beside(&identity.canonical))
 }
 
-/// Acquire both the `(dev, ino)` lock and the canonical path lock beside
-/// `identity.canonical` using `open` for the canonical path lock.
+/// Acquire the canonical path lock beside `identity.canonical` using `open`.
 fn acquire_local_dispatch(
     identity: &LockIdentity,
     display_path: &Path,
     open: impl FnOnce(&Path) -> Option<OwnedFd>,
     holder: impl FnOnce() -> Result<Option<(Generation, u32, String)>, StoreError>,
-) -> Result<Result<(lock_file::Held, Option<lock_file::Held>), DispatcherError>, StoreError> {
-    let inode_held = match take_dispatch_inode(identity) {
-        Ok(held) => held,
-        Err(InodeLockErr::Contended) => {
-            // The inode lock is already contended, so refusal is unconditional.
-            // A hard-linked SQLite WAL database opened beside the holder in one
-            // process can fail its diagnostic holder read; keep the refusal.
-            return Ok(Err(DispatcherError::Dispatched(
-                display_path.to_path_buf(),
-                holder().ok().flatten(),
-            )));
-        }
-        Err(InodeLockErr::Invalid(path)) => return Ok(Err(DispatcherError::Lock(path))),
-    };
+) -> Result<Result<lock_file::Held, DispatcherError>, StoreError> {
     let path = beside(&identity.canonical);
     let Some(opened) = open(&path) else {
         return Ok(Err(DispatcherError::Lock(path)));
@@ -125,7 +108,7 @@ fn acquire_local_dispatch(
             holder()?,
         )));
     };
-    Ok(Ok((held, inode_held)))
+    Ok(Ok(held))
 }
 
 /// [`take_dispatch`], opening its lock file by `open`.
@@ -135,11 +118,10 @@ pub(super) fn take_dispatch_with(
 ) -> Result<Result<Dispatcher, DispatcherError>, StoreError> {
     let given = store.path().to_path_buf();
     let identity = LockIdentity::of(&given)?;
-    let (held, inode_held) =
-        match acquire_local_dispatch(&identity, &given, open, || store.dispatch_holder())? {
-            Ok(locks) => locks,
-            Err(refused) => return Ok(Err(refused)),
-        };
+    let held = match acquire_local_dispatch(&identity, &given, open, || store.dispatch_holder())? {
+        Ok(lock) => lock,
+        Err(refused) => return Ok(Err(refused)),
+    };
     // Held from here, so a holder row the journal does not record lets
     // the lock go as surely as a dispatcher dropped.
     let journal = store.journal()?;
@@ -148,20 +130,14 @@ pub(super) fn take_dispatch_with(
         generation,
         journal,
         _held: held,
-        _inode_held: inode_held,
     }))
 }
 
 /// Held dispatch lock for a decoupled port store (`fs:<dir>` or `postgres://`).
 #[derive(Debug)]
 enum PortDispatchLock {
-    File {
-        _held: lock_file::Held,
-        _inode_held: Option<lock_file::Held>,
-    },
-    Remote {
-        _held: PortLock,
-    },
+    File { _held: lock_file::Held },
+    Remote { _held: PortLock },
 }
 
 /// Active dispatcher holding a per-store dispatch lock, a monotonic
@@ -178,9 +154,7 @@ impl PortDispatcher {
     /// lifetime and liveness checks (such as `brokkr serve`).
     pub fn into_lock(self) -> PortLock {
         match self._lock {
-            PortDispatchLock::File { _held, _inode_held } => {
-                PortLock::new(move || drop((_held, _inode_held)))
-            }
+            PortDispatchLock::File { _held } => PortLock::new(move || drop(_held)),
             PortDispatchLock::Remote { _held } => _held,
         }
     }
@@ -203,19 +177,16 @@ pub fn take_port_dispatch(
 ) -> Result<Result<PortDispatcher, DispatcherError>, StoreError> {
     let lock = if let Some(path) = local_path {
         let identity = LockIdentity::of(path)?;
-        let (held, inode_held) = match acquire_local_dispatch(
+        let held = match acquire_local_dispatch(
             &identity,
             &identity.canonical,
             |p| lock_file::opened(CWD, p),
             || journal.coordination().dispatch_holder(),
         )? {
-            Ok(locks) => locks,
+            Ok(lock) => lock,
             Err(refused) => return Ok(Err(refused)),
         };
-        PortDispatchLock::File {
-            _held: held,
-            _inode_held: inode_held,
-        }
+        PortDispatchLock::File { _held: held }
     } else {
         match journal.coordination().try_lock_dispatch()? {
             PortLockOutcome::Acquired(guard) => PortDispatchLock::Remote { _held: guard },

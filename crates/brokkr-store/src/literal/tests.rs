@@ -113,3 +113,71 @@ fn a_nul_byte_is_refused_at_its_place_in_the_path_as_given() {
         }
     }
 }
+
+/// Every SQLite open and cooldown-lock acquisition refuses a hard-linked file
+/// (`st_nlink > 1`) by name, naming SQLite's per-name WAL corruption risk
+/// (decision 0156 ruling 7).
+#[test]
+fn hard_linked_sqlite_journals_are_refused_by_every_open_and_lock() {
+    use crate::ports::{CoordinationStore, SqliteCoordinationStore, SqliteProjectionStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal.db");
+    let alias = dir.path().join("archive.db");
+    drop(Store::open(&journal).unwrap());
+    std::fs::hard_link(&journal, &alias).unwrap();
+
+    for target in [&journal, &alias] {
+        for err in [
+            Store::open(target).err().expect("open refused"),
+            Store::open_read_only(target)
+                .err()
+                .expect("open_read_only refused"),
+            Store::read_untouched(target, std::time::Duration::from_secs(1), |_| {
+                Ok::<_, StoreError>(())
+            })
+            .unwrap_err(),
+        ] {
+            let msg = err.to_string();
+            assert!(
+                matches!(err, StoreError::HardLinkRefused { ref path, links: 2 } if path == target),
+                "expected HardLinkRefused for {target:?}, got {err:?}"
+            );
+            assert!(msg.contains("WAL") && msg.contains("corrupt"), "{msg}");
+        }
+    }
+
+    let proj = dir.path().join("index.db");
+    let proj_alias = dir.path().join("index-alias.db");
+    drop(SqliteProjectionStore::open(&proj).unwrap());
+    std::fs::hard_link(&proj, &proj_alias).unwrap();
+    assert!(matches!(
+        SqliteProjectionStore::open(&proj_alias),
+        Err(StoreError::HardLinkRefused { ref path, links: 2 }) if path == &proj_alias
+    ));
+
+    let coord_path = dir.path().join("queue.db");
+    let coord_alias = dir.path().join("queue-alias.db");
+    let coord = SqliteCoordinationStore::open(&coord_path).unwrap();
+    coord.mark_cooldown_pending("r1", 1).unwrap();
+    std::fs::hard_link(&coord_path, &coord_alias).unwrap();
+    assert!(matches!(
+        SqliteCoordinationStore::open(&coord_alias),
+        Err(StoreError::HardLinkRefused { ref path, links: 2 }) if path == &coord_alias
+    ));
+    assert!(matches!(
+        coord.lock_cooldown_append(),
+        Err(StoreError::HardLinkRefused { ref path, links: 2 }) if path == &coord_path
+    ));
+    assert!(matches!(
+        coord.sync_pending_cooldowns(&mut |_, _| Ok(Vec::new())),
+        Err(StoreError::HardLinkRefused { ref path, links: 2 }) if path == &coord_path
+    ));
+    // Directories and missing paths are not regular SQLite files and pass.
+    super::reject_hard_linked_sqlite(dir.path(), dir.path()).unwrap();
+    let absent = dir.path().join("absent.db");
+    super::reject_hard_linked_sqlite(&absent, &absent).unwrap();
+    assert!(StoreError::LockLost
+        .to_string()
+        .contains("lock session was lost"));
+}

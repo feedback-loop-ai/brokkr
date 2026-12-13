@@ -226,10 +226,7 @@ fn a_dispatcher_whose_lock_file_was_removed_is_fenced_out_by_the_next() {
         waits: &[],
     };
     let entry = store.queue_add(new, by).unwrap();
-    let mut first = take_dispatch(&mut store).unwrap().unwrap();
-    // Simulate a lost OS lock (e.g., lock file removed on macOS or PG session dropped)
-    // to prove the journal's monotonic generation still fences out `first`.
-    first._inode_held = None;
+    let first = take_dispatch(&mut store).unwrap().unwrap();
     std::fs::remove_file(beside(&path)).unwrap();
     let mut other = Store::open(&path).unwrap();
     let second = take_dispatch(&mut other).unwrap().unwrap();
