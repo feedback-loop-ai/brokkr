@@ -277,7 +277,7 @@ enum End {
 
 #[cfg(target_os = "linux")]
 fn end_with_setsid_child(end: End) {
-    use rustix::process::{kill_process, test_kill_process, Pid, Signal};
+    use rustix::process::{kill_process, Pid, Signal};
 
     let (_temp, root) = crate::qoder_driver::root();
     fake(&root);
@@ -308,12 +308,9 @@ fn end_with_setsid_child(end: End) {
         "{end:?}: {report:?}"
     );
     for generation in ["serve", "pty"] {
-        let pid = std::fs::read_to_string(root.join(format!("{generation}.pid"))).unwrap();
-        let child = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
-        assert_eq!(
-            test_kill_process(child),
-            Err(rustix::io::Errno::SRCH),
-            "{end:?}: {generation} pid {child:?}"
+        assert_pid_gone(
+            &root.join(format!("{generation}.pid")),
+            &format!("{end:?}: {generation}"),
         );
     }
 }
@@ -387,12 +384,42 @@ run)
         if [ -f wrong-pin ]; then replay wrong-pin.json > "$OPENCODE_DB"; fi
         if [ -f lost-history ]; then replay lost-history.json > "$OPENCODE_DB"; fi
         if [ -f append ]; then replay warm.json > "$OPENCODE_DB"; fi
-        replay warm.ndjson
-        printf '{"result":"complete","notes":"warm"}' > result.json
+        if [ -f warm-detached ]; then
+            setsid sh -c '
+                echo $$ > warm-child.pid
+                i=0
+                while [ ! -f cold-started ] && [ "$i" -lt 250 ]; do
+                    sleep 0.02
+                    i=$((i + 1))
+                done
+                if [ -f cold-started ]; then
+                    printf "{\"result\":\"complete\",\"notes\":\"warm-detached\"}" > result.json
+                fi
+            ' </dev/null >/dev/null 2>&1 &
+            while [ ! -s warm-child.pid ]; do sleep 0.01; done
+            replay warm.ndjson
+        elif [ -f warm-dir-result ]; then
+            mkdir result.json
+            replay warm.ndjson
+        else
+            replay warm.ndjson
+            printf '{"result":"complete","notes":"warm"}' > result.json
+        fi
     else
         if [ ! -f kept-db ]; then
             printf '%s' "$HOME" > cold-home
             printf '%s' "$OPENCODE_DB" > kept-db
+        else
+            : > cold-ran
+        fi
+        if [ -f warm-detached ] && [ -s warm-child.pid ]; then
+            : > cold-started
+            pid="$(cat warm-child.pid)"
+            i=0
+            while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+                sleep 0.02
+                i=$((i + 1))
+            done
         fi
         replay cold.json > "$OPENCODE_DB"
         replay cold.ndjson
@@ -992,10 +1019,22 @@ fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), history);
 }
 
-#[test]
-fn cold_rerun_after_history_decline_never_reads_the_warm_turns_result() {
-    let name =
-        "opencode_driver::cold_rerun_after_history_decline_never_reads_the_warm_turns_result";
+fn assert_pid_gone(pid_file: &Path, label: &str) {
+    use rustix::process::{test_kill_process, Pid};
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let child = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    assert_eq!(
+        test_kill_process(child),
+        Err(rustix::io::Errno::SRCH),
+        "{label} pid {child:?}"
+    );
+}
+
+fn run_declined_history_case(
+    name: &str,
+    flags: &[&str],
+    check: impl FnOnce(&Path, &AttemptReport),
+) {
     if !brokkr_protocol::process::in_its_own_engine(name) {
         return;
     }
@@ -1004,18 +1043,67 @@ fn cold_rerun_after_history_decline_never_reads_the_warm_turns_result() {
     let home = store_home(&cold);
     std::fs::copy(home.join("session-export.json"), home.join("sessions.db")).unwrap();
     std::fs::write(root.join("lost-history"), "").unwrap();
-    std::fs::write(root.join("cold-no-result"), "").unwrap();
-
+    for flag in flags {
+        std::fs::write(root.join(flag), "").unwrap();
+    }
     let report = resume_attempt(&root, Some(&cold));
     assert!(
         matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
-        "cold rerun without its own result must refuse, not accept warm result: {report:?}"
-    );
-    assert!(
-        !root.join("result.json").exists(),
-        "declined warm result must be removed before the cold rerun"
+        "declined warm turn must refuse: {report:?}"
     );
     let launched = launch(&report);
     assert_eq!(launched["launch"], "cold");
     assert_eq!(launched["resume_refusal"], "instance-changed");
+    check(&root, &report);
+}
+
+#[test]
+fn cold_rerun_after_history_decline_never_reads_the_warm_turns_result() {
+    run_declined_history_case(
+        "opencode_driver::cold_rerun_after_history_decline_never_reads_the_warm_turns_result",
+        &["cold-no-result"],
+        |root, _| {
+            assert!(
+                !root.join("result.json").exists(),
+                "declined warm result must be removed before the cold rerun"
+            );
+        },
+    );
+}
+
+#[test]
+fn cold_rerun_after_history_decline_reaps_warm_detached_descendants() {
+    run_declined_history_case(
+        "opencode_driver::cold_rerun_after_history_decline_reaps_warm_detached_descendants",
+        &["cold-no-result", "warm-detached"],
+        |root, _| {
+            assert!(
+                !root.join("result.json").exists(),
+                "detached child from declined warm turn must not write result.json"
+            );
+            assert_pid_gone(&root.join("warm-child.pid"), "detached warm child");
+        },
+    );
+}
+
+#[test]
+fn declined_warm_turn_journals_decline_and_refuses_directory_at_result_path() {
+    run_declined_history_case(
+        "opencode_driver::declined_warm_turn_journals_decline_and_refuses_directory_at_result_path",
+        &["warm-dir-result"],
+        |root, report| {
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode result path holds a directory, not a regular file"),
+                "refusal must name the directory: {}",
+                report.stderr
+            );
+            assert!(root.join("result.json").is_dir());
+            assert!(
+                !root.join("cold-ran").exists(),
+                "cold rerun must not spawn when result path holds a directory"
+            );
+        },
+    );
 }

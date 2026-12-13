@@ -340,6 +340,22 @@ fn a_probe_whose_output_outlives_it_keeps_its_status() {
     assert!(handled().held.is_empty(), "{:?}", handled().held);
 }
 
+#[test]
+fn a_launched_child_in_a_serving_driver_is_held_until_ended() {
+    const TEST: &str =
+        "process::reaper::tests::a_launched_child_in_a_serving_driver_is_held_until_ended";
+    if !crate::process::in_its_own_engine(TEST) {
+        return;
+    }
+    serve_unswept();
+    let mut cmd = sleeping();
+    let launched = crate::process::Launched::spawn(&mut cmd).unwrap();
+    let pid = Pid::from_child(&launched.child).as_raw_pid();
+    assert_eq!(held_pids(), vec![pid]);
+    assert_eq!(launched.end(), Ok(None));
+    assert!(held_pids().is_empty());
+}
+
 /// `child`'s status once killed, reaped within [`PATIENCE`].
 fn killed(child: &mut Child) -> std::process::ExitStatus {
     child.kill().unwrap();

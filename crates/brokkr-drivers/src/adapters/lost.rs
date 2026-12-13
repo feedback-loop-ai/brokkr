@@ -67,9 +67,14 @@ pub(super) fn invocation_failed(
 /// returned no exit status, and no command exits with a negative code.
 const SIGNALLED: i32 = -1;
 
+/// `code`, or [`SIGNALLED`] when a signal ended the command.
+pub(crate) fn code_or_signalled(code: Option<i32>) -> i32 {
+    code.unwrap_or(SIGNALLED)
+}
+
 /// The code the command exited with, or [`SIGNALLED`] if a signal ended it.
 pub(crate) fn exit_code(status: std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(SIGNALLED)
+    code_or_signalled(status.code())
 }
 
 /// Did the command exit with a code of its own, other than 0? A signal is
