@@ -29,31 +29,31 @@ flowchart TB
     core["brokkr-core — PURE<br/>envelope · hashing · fold · policy"]
     store[("brokkr-store<br/>SQLite journal, hash-chained")]
     store-pg[("brokkr-store-pg<br/>PostgreSQL storage backend")]
+    store-http[("brokkr-store-http<br/>HTTP storage backend and its server")]
     protocol["brokkr-protocol<br/>forge-driver/v1 over stdio · the capability grammar"]
     hands["brokkr-hands<br/>the sandbox: the box · secrets · the broker's records"]
     drivers["brokkr-drivers<br/>the built-in harness drivers"]
     view["brokkr-view — PURE<br/>one display derivation"]
     bridge["brokkr-bridge<br/>Looper dispatch over verified journals"]
-    cli --> runtime & view & bridge & core & store & store-pg & protocol & hands & drivers
+    cli --> runtime & view & bridge & core & store & store-pg & store-http & protocol & hands & drivers
     runtime --> core & store & protocol & hands
     view --> core
     bridge --> core & store & runtime
     store --> core
     store-pg --> core & store
+    store-http --> core & store
     protocol --> core
     hands --> protocol
     drivers --> core & protocol & hands
   end
   drivers -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]
-  store-http[("brokkr-store-http<br/>HTTP storage backend and its server")]
-  store-http --> core & store
 ```
 
 Every edge is a declared dependency, every `[dependencies]` entry between
 workspace crates is an edge, and every crate is drawn (decision 0037).
 `brokkr-cli` acts as the composition root owning `StoreTarget` backend selection
-and the concrete `brokkr-store-pg` dependency, keeping `brokkr-runtime`
+and the concrete `brokkr-store-pg` and `brokkr-store-http` dependencies, keeping `brokkr-runtime`
 backend-agnostic against `brokkr_store::ports` traits (decision 0128; Slice 2
 wires `Engine`, `launch`, and `dispatch` generically against those ports).
 
