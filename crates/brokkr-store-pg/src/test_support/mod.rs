@@ -414,21 +414,23 @@ fn release_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: 
     unlocked
 }
 
-fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+fn release_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, include_session: bool) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
     table.candidate_rows.remove(&conn_id);
+    if include_session {
+        table.session_held.retain(|_, (owner, _)| *owner != conn_id);
+    }
     cvar.notify_all();
 }
 
+fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+    release_locks(locks, conn_id, false);
+}
+
 fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    table.held.retain(|_, (owner, _)| *owner != conn_id);
-    table.candidate_rows.remove(&conn_id);
-    table.session_held.retain(|_, (owner, _)| *owner != conn_id);
-    cvar.notify_all();
+    release_locks(locks, conn_id, true);
 }
 
 fn serve_conn(

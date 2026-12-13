@@ -307,6 +307,14 @@ struct PassContext<'a> {
     workspace: Option<sweep::Workspace<'a>>,
 }
 
+/// The three pass seams behind trait-object references, shared across the
+/// pass's internal steps so they do not repeat the closure bounds.
+type DynSeams<'a> = Seams<
+    &'a mut dyn FnMut() -> Result<(), Ending>,
+    &'a mut dyn FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+    &'a mut dyn FnMut() -> bool,
+>;
+
 /// The private seams a test hands [`pass_with`]: `observe` records each
 /// step's order, and `launch` starts each run, a fault in its place where
 /// a test stands a refused start at the pass's own step.
@@ -315,6 +323,9 @@ struct Watch<O> {
     launch: start::Launch,
 }
 
+/// [`Watch`] with its stage observer behind a trait-object reference.
+type PassWatch<'a> = Watch<&'a mut dyn FnMut(Stage)>;
+
 /// [`pass_in`], with the private seams of [`Watch`]: the tests that bind
 /// ruling 1's fixed order and ruling 2's disposals, private so no
 /// production consumer carries an observer or a fault.
@@ -322,7 +333,7 @@ fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     context: PassContext<'_>,
-    seams: PassSeams<'_, S, P>,
+    mut seams: PassSeams<'_, S, P>,
     mut watch: Watch<O>,
 ) -> Result<Passed, Box<Ended>>
 where
@@ -331,7 +342,23 @@ where
     O: FnMut(Stage),
 {
     let mut passed = Passed::default();
-    match run(store, dispatcher, context, seams, &mut passed, &mut watch) {
+    let mut seams: DynSeams<'_> = Seams {
+        stands: &mut seams.stands,
+        spawn: &mut seams.spawn,
+        claims: seams.claims,
+    };
+    let mut watch: PassWatch<'_> = Watch {
+        observe: &mut watch.observe,
+        launch: watch.launch,
+    };
+    match run(
+        store,
+        dispatcher,
+        context,
+        &mut seams,
+        &mut passed,
+        &mut watch,
+    ) {
         Ok(()) => Ok(passed),
         Err(ending) => Err(Box::new(Ended { ending, passed })),
     }
@@ -339,7 +366,7 @@ where
 
 /// The pass's steps, keeping everything they did in `passed` so an ending
 /// can carry it.
-fn run<S, P, O>(
+fn run(
     store: &mut Store,
     dispatcher: &Dispatcher,
     PassContext {
@@ -348,21 +375,16 @@ fn run<S, P, O>(
         host_secrets,
         workspace,
     }: PassContext<'_>,
-    mut seams: PassSeams<'_, S, P>,
+    seams: &mut DynSeams<'_>,
     passed: &mut Passed,
-    watch: &mut Watch<O>,
-) -> Result<(), Ending>
-where
-    S: FnMut() -> Result<(), Ending>,
-    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
-    O: FnMut(Stage),
-{
-    let observe = &mut watch.observe;
+    watch: &mut PassWatch<'_>,
+) -> Result<(), Ending> {
+    let observe = &mut *watch.observe;
     observe(Stage::Reconcile);
     if !reconcile_once(store, dispatcher, passed)? {
         return Ok(());
     }
-    if !spawned_after_reconcile(store, dispatcher, passed, &mut seams)? {
+    if !spawned_after_reconcile(store, dispatcher, passed, seams)? {
         return Ok(());
     }
     // 0106d spends an entry's retry budget here.
@@ -392,30 +414,25 @@ where
         waits,
         observe,
     };
-    start_turns(store, dispatcher, judged, &mut seams, &mut turns)
+    start_turns(store, dispatcher, judged, seams, &mut turns)
 }
 
 /// The state a pass's turn-ordered start loop updates across candidates.
-struct TurnContext<'a, O> {
+struct TurnContext<'a> {
     demand: &'a mut crate::admission::demand::Judge,
     shared: &'a start::Shared<'a>,
     passed: &'a mut Passed,
     waits: Vec<Option<Waiting>>,
-    observe: &'a mut O,
+    observe: &'a mut dyn FnMut(Stage),
 }
 
-fn start_turns<S, P, O>(
+fn start_turns(
     store: &mut Store,
     dispatcher: &Dispatcher,
     judged: Vec<Judged>,
-    seams: &mut PassSeams<'_, S, P>,
-    ctx: &mut TurnContext<'_, O>,
-) -> Result<(), Ending>
-where
-    S: FnMut() -> Result<(), Ending>,
-    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
-    O: FnMut(Stage),
-{
+    seams: &mut DynSeams<'_>,
+    ctx: &mut TurnContext<'_>,
+) -> Result<(), Ending> {
     let mut turns = TurnQueue::new(judged.into_iter().enumerate().map(|(index, judged)| {
         let Judged {
             entry,
