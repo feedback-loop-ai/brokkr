@@ -135,12 +135,31 @@ fn the_dispatcher_keeps_the_realms_turn_when_its_claim_recheck_refuses() {
     ));
 }
 
-#[test]
-fn the_dispatcher_gives_a_realms_successor_the_room_a_refused_head_leaves() {
-    use crate::admission::capacity::tests::route;
+fn with_measured_machine<T>(
+    memory_bytes: u64,
+    run: impl FnOnce(&crate::admission::Machine<'_>) -> T,
+) -> T {
     use crate::admission::demand::{Driven, Measurement};
     use crate::admission::{Available, Machine};
     use brokkr_protocol::process::usage::MemoryPressure;
+
+    let measure = |_: &[Driven<'_>]| Measurement::Measured {
+        machine: Available {
+            memory_bytes,
+            memory_total: 4_000_000_000,
+            idle_millicores: 4_000,
+            cores_millicores: 4_000,
+        },
+        pressure: MemoryPressure::Normal,
+        runs: Vec::new(),
+    };
+    let machine = Machine::with(&[], &measure);
+    run(&machine)
+}
+
+#[test]
+fn the_dispatcher_gives_a_realms_successor_the_room_a_refused_head_leaves() {
+    use crate::admission::capacity::tests::route;
 
     let measured = |slots: u32, memory_bytes: u64| {
         let mut host_json = ceilings(slots, slots, json!({"cloud": route(1, "cloud")}));
@@ -149,18 +168,9 @@ fn the_dispatcher_gives_a_realms_successor_the_room_a_refused_head_leaves() {
             "peak_memory_bytes": 800_000_000u64,
             "peak_load_millicores": 500u64
         }}});
-        let measure = |_: &[Driven<'_>]| Measurement::Measured {
-            machine: Available {
-                memory_bytes,
-                memory_total: 4_000_000_000,
-                idle_millicores: 4_000,
-                cores_millicores: 4_000,
-            },
-            pressure: MemoryPressure::Normal,
-            runs: Vec::new(),
-        };
-        let machine = Machine::with(&[], &measure);
-        cooled_head_pass(&host_json, Some(&machine))
+        with_measured_machine(memory_bytes, |machine| {
+            cooled_head_pass(&host_json, Some(machine))
+        })
     };
 
     let (passed, head, ready, other) = measured(1, 2_000_000_000);
@@ -192,50 +202,37 @@ fn add_heavy_bundle(fixture: &Fixture) {
 }
 
 fn run_measured_pass(fixture: &mut Fixture, dispatcher: &Dispatcher, allow_claims: bool) -> Passed {
-    use crate::admission::demand::{Driven, Measurement};
-    use crate::admission::{Available, Machine};
-    use brokkr_protocol::process::usage::MemoryPressure;
-
-    let measure = |_: &[Driven<'_>]| Measurement::Measured {
-        machine: Available {
-            memory_bytes: 1_200_000_000,
-            memory_total: 4_000_000_000,
-            idle_millicores: 4_000,
-            cores_millicores: 4_000,
-        },
-        pressure: MemoryPressure::Normal,
-        runs: Vec::new(),
-    };
-    let machine = Machine::with(&[], &measure);
-    let probe = |_: &Path| Ok(1 << 40);
-    let mut host_json = ceilings(4, 4, json!({}));
-    host_json["schema"] = json!("forge.host/v5");
-    host_json["demand"] = json!({"recipes": {
-        "fixture": {"peak_memory_bytes": 800_000_000u64, "peak_load_millicores": 500u64},
-        "heavy": {"peak_memory_bytes": 1_500_000_000u64, "peak_load_millicores": 500u64}
-    }});
-    let file = fixture.declare(&host_json);
-    let configured = crate::admission::Host {
-        file: &file,
-        temp: Path::new("/brokkr-test-temp"),
-        free: &probe,
-        machine: Some(&machine),
-    };
-    let secrets = crate::places::host_secrets(Some(fixture.root.clone().into()), None).unwrap();
-    pass_in(
-        &mut fixture.store,
-        dispatcher,
-        &configured,
-        OsString::new(),
-        &secrets,
-        Seams {
-            stands: || Ok(()),
-            claims: move || allow_claims,
-            spawn: spawned_one,
-        },
-        None,
-    )
-    .unwrap()
+    with_measured_machine(1_200_000_000, |machine| {
+        let probe = |_: &Path| Ok(1 << 40);
+        let mut host_json = ceilings(4, 4, json!({}));
+        host_json["schema"] = json!("forge.host/v5");
+        host_json["demand"] = json!({"recipes": {
+            "fixture": {"peak_memory_bytes": 800_000_000u64, "peak_load_millicores": 500u64},
+            "heavy": {"peak_memory_bytes": 1_500_000_000u64, "peak_load_millicores": 500u64}
+        }});
+        let file = fixture.declare(&host_json);
+        let configured = crate::admission::Host {
+            file: &file,
+            temp: Path::new("/brokkr-test-temp"),
+            free: &probe,
+            machine: Some(machine),
+        };
+        let secrets = crate::places::host_secrets(Some(fixture.root.clone().into()), None).unwrap();
+        pass_in(
+            &mut fixture.store,
+            dispatcher,
+            &configured,
+            OsString::new(),
+            &secrets,
+            Seams {
+                stands: || Ok(()),
+                claims: move || allow_claims,
+                spawn: spawned_one,
+            },
+            None,
+        )
+        .unwrap()
+    })
 }
 
 #[test]
