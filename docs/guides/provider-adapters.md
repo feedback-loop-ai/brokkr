@@ -26,7 +26,7 @@ machine, and refuses to guess about the rest:
 ```
 $ brokkr doctor
 warn     claude: 2.1.251 (Claude Code) · serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5) · observed 2.1.251 differs from measured 2.1.287, 2.1.308, 2.1.316 (same major, compatible)
-warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · observed 0.159.0 differs from measured 0.164.0 (same major, compatible)
+warn     codex: codex-cli 0.177.1 · serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · observed 0.177.1 differs from measured 0.164.0, 0.166.0 (same major, compatible)
 warn     dsh: 0.1.5-rc.2 · serves flash (deepseek-flash), glm (dashscope/glm-5.2), … · composite a64fcd6d048603ecb1767b229fa0fb6a30d9ae7cda92a47cdc82360d9ee3ddd1 plugin 074d1b111148cd3f1770a5afc23e1589fbef61cc940c49385e97da8117e2eda5 (no declared wrapper_digest) · observed 0.1.5-rc.2 differs from measured 0.1.5-rc.1, 0.2.1-rc.2 (same major, compatible)
 warn     lanetally: binary 'claude-lanetally' not found — seats resolving to this provider will fail to spawn …
 ok       boundaries: namespace (bubblewrap 0.11.0) · container · harness · open offered; seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)
