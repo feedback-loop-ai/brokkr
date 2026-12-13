@@ -56,17 +56,20 @@ pub(super) fn v4_to_v5(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgErro
 }
 
 /// Write each unfilled entry's realm, where its launch selected one, kept
-/// as every queue text is ([`encode_pg_text`]).
+/// as every queue text is ([`encode_pg_text`]). The active payload's realm
+/// is validated on every row, including rows overwritten by a version 4
+/// re-pin, while placement uses the original selection.
 fn fill(tx: &mut PgClient) -> Result<(), PgError> {
     let unfilled = tx.query(UNFILLED_SQL, &[])?;
     for row in &unfilled.rows {
         let id = row.get_i64(0)?.to_string();
         let payload = row.get_str(1)?;
+        let active = realm_of_payload(&decode_pg_text(payload)?)
+            .map_err(|error| PgError::IncompatibleSchema(error.to_string()))?;
         let realm = if row.get_opt_str(2)? == Some(payload) {
             original_realm(&id, row.get_opt_str(3)?)?
         } else {
-            realm_of_payload(&decode_pg_text(payload)?)
-                .map_err(|error| PgError::IncompatibleSchema(error.to_string()))?
+            active
         };
         if let Some(realm) = realm {
             let realm = encode_pg_text(&realm);
@@ -76,13 +79,17 @@ fn fill(tx: &mut PgClient) -> Result<(), PgError> {
     Ok(())
 }
 
-// The version 4 latch, as far as the original realm. Other differences
-// do not bear on queue placement.
+// The version 4 latch, matching the closed `realm-drift/v1` schema so
+// unreadable evidence or an absent `was` field is refused rather than
+// absorbed into a fallback placement.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LegacyFinding {
     encoding: FindingEncoding,
     realm: String,
     differences: Vec<LegacyDifference>,
+    #[serde(default, rename = "on_disk")]
+    _on_disk: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,24 +98,56 @@ enum FindingEncoding {
     V1,
 }
 
-#[derive(Deserialize)]
+/// Explicit tri-state for a `realm` difference's `was` field: keeps an
+/// absent field apart from an explicit JSON `null` (no-realm queue).
+#[derive(Default, Deserialize)]
 #[serde(untagged)]
-enum LegacyDifference {
-    Realm { realm: RealmChange },
-    Other(serde::de::IgnoredAny),
+enum SelectedRealm {
+    Named(String),
+    Unmapped(()),
+    #[default]
+    #[serde(skip_deserializing)]
+    Absent,
 }
 
 #[derive(Deserialize)]
-struct RealmChange {
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    was: Option<String>,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum LegacyDifference {
+    Realm {
+        #[serde(default)]
+        was: SelectedRealm,
+        #[serde(rename = "now")]
+        _now: Option<String>,
+    },
+    Map(serde::de::IgnoredAny),
+    GrantAdded(serde::de::IgnoredAny),
+    GrantRemoved(serde::de::IgnoredAny),
+    GrantChanged(serde::de::IgnoredAny),
+    Boundary(serde::de::IgnoredAny),
+    House,
+    Dialect,
+}
+
+impl LegacyDifference {
+    fn original_realm(self) -> Option<SelectedRealm> {
+        match self {
+            Self::Realm { was, .. } => Some(was),
+            Self::Map(_)
+            | Self::GrantAdded(_)
+            | Self::GrantRemoved(_)
+            | Self::GrantChanged(_)
+            | Self::Boundary(_)
+            | Self::House
+            | Self::Dialect => None,
+        }
+    }
 }
 
 /// Version 4 overwrote the launch on a repin. The latch released by the
 /// first repin records the selection it overwrote. If the release
 /// attribution repeats, its earliest latch still precedes later pins.
-/// Refuse an unwitnessed
-/// overwrite rather than placing an entry in the replacement realm.
+/// Refuse an unwitnessed overwrite or unreadable evidence rather than
+/// placing an entry in the replacement or no-realm queue.
 fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgError> {
     let unknown = || {
         PgError::IncompatibleSchema(format!(
@@ -120,14 +159,20 @@ fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgE
         encoding: FindingEncoding::V1,
         realm,
         differences,
+        ..
     } = serde_json::from_str(&finding).map_err(|_| unknown())?;
-    let original = differences
+    if differences.is_empty() {
+        return Err(unknown());
+    }
+    let original = match differences
         .into_iter()
-        .find_map(|difference| match difference {
-            LegacyDifference::Realm { realm } => Some(realm.was),
-            LegacyDifference::Other(_) => None,
-        })
-        .unwrap_or_else(|| (!realm.is_empty()).then_some(realm));
+        .find_map(LegacyDifference::original_realm)
+    {
+        Some(SelectedRealm::Named(name)) => Some(name),
+        Some(SelectedRealm::Unmapped(())) => None,
+        Some(SelectedRealm::Absent) => return Err(unknown()),
+        None => (!realm.is_empty()).then_some(realm),
+    };
     if original.as_deref().is_some_and(|realm| !is_name(realm)) {
         return Err(unknown());
     }

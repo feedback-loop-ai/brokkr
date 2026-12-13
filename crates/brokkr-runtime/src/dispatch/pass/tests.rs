@@ -1801,15 +1801,14 @@ fn two_realms(root: &Path) -> (std::path::PathBuf, serde_json::Value) {
     (beta, realms)
 }
 
-#[test]
-fn the_dispatcher_keeps_the_realms_turn_when_its_claim_recheck_refuses() {
-    use crate::admission::capacity::{
-        tests::{route, write_cooling},
-        Capacity,
-    };
+fn cooled_head_pass(
+    host_json: &serde_json::Value,
+    machine: Option<&crate::admission::Machine<'_>>,
+) -> (Passed, EntryId, EntryId, EntryId) {
+    use crate::admission::capacity::tests::write_cooling;
 
     let (mut fixture, _, dispatcher, _) = setup(0);
-    let file = fixture.declare(&ceilings(1, 1, json!({"cloud": route(1, "cloud")})));
+    let file = fixture.declare(host_json);
     let (beta, realms) = two_realms(&fixture.root);
     fixture.seat("cloudy", "cloudy");
     fixture.copy_bundle("cloud");
@@ -1829,18 +1828,37 @@ fn the_dispatcher_keeps_the_realms_turn_when_its_claim_recheck_refuses() {
         claims: || true,
         spawn: spawned_one,
     };
+    let probe = |_: &Path| Ok(1 << 40);
+    let configured = crate::admission::Host {
+        file: &file,
+        temp: Path::new("/brokkr-test-temp"),
+        free: &probe,
+        machine,
+    };
+    let secrets = crate::places::host_secrets(Some(fixture.root.clone().into()), None).unwrap();
+    let passed = pass_in(
+        store,
+        &dispatcher,
+        &configured,
+        OsString::new(),
+        &secrets,
+        seams,
+        None,
+    )
+    .unwrap();
+    (passed, head, ready, other)
+}
 
-    let passed = run_pass(store, &dispatcher, &file, seams).unwrap();
+#[test]
+fn the_dispatcher_keeps_the_realms_turn_when_its_claim_recheck_refuses() {
+    use crate::admission::capacity::{tests::route, Capacity};
+
+    let host_json = ceilings(1, 1, json!({"cloud": route(1, "cloud")}));
+    let (passed, head, ready, other) = cooled_head_pass(&host_json, None);
     let started: Vec<_> = passed.started.iter().map(|started| started.entry).collect();
     assert_eq!(started, [ready]);
-    assert_eq!(
-        passed
-            .claims_refused
-            .iter()
-            .map(|refused| refused.entry)
-            .collect::<Vec<_>>(),
-        [head, other]
-    );
+    let refused: Vec<_> = passed.claims_refused.iter().map(|r| r.entry).collect();
+    assert_eq!(refused, [head, other]);
     assert!(matches!(
         &passed.claims_refused[0].reason,
         Reason::Capacity(Capacity::CoolingDown { provider, route, .. })
@@ -1985,4 +2003,51 @@ fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
         decoy.canonicalize().unwrap().as_path(),
         "decoy beside host.file must never be bound"
     );
+}
+
+#[test]
+fn the_dispatcher_gives_a_realms_successor_the_room_a_refused_head_leaves() {
+    use crate::admission::capacity::tests::route;
+    use crate::admission::demand::{Driven, Measurement};
+    use crate::admission::{Available, Machine};
+    use brokkr_protocol::process::usage::MemoryPressure;
+
+    let measured = |slots: u32, memory_bytes: u64| {
+        let mut host_json = ceilings(slots, slots, json!({"cloud": route(1, "cloud")}));
+        host_json["schema"] = json!("forge.host/v5");
+        host_json["demand"] = json!({"recipes": {"fixture": {
+            "peak_memory_bytes": 800_000_000u64,
+            "peak_load_millicores": 500u64
+        }}});
+        let measure = |_: &[Driven<'_>]| Measurement::Measured {
+            machine: Available {
+                memory_bytes,
+                memory_total: 4_000_000_000,
+                idle_millicores: 4_000,
+                cores_millicores: 4_000,
+            },
+            pressure: MemoryPressure::Normal,
+            runs: Vec::new(),
+        };
+        let machine = Machine::with(&[], &measure);
+        cooled_head_pass(&host_json, Some(&machine))
+    };
+
+    let (passed, head, ready, other) = measured(1, 2_000_000_000);
+    let started: Vec<_> = passed.started.iter().map(|s| s.entry).collect();
+    assert_eq!(started, [ready]);
+    let refused: Vec<_> = passed.claims_refused.iter().map(|r| r.entry).collect();
+    assert_eq!(refused, [head, other]);
+
+    let (tight, _, ready, other) = measured(2, 1_200_000_000);
+    assert_eq!(
+        tight.started.iter().map(|s| s.entry).collect::<Vec<_>>(),
+        [ready]
+    );
+    assert_eq!(tight.waits.len(), 1);
+    assert_eq!(tight.waits[0].entry, other);
+    assert!(matches!(
+        tight.waits[0].reasons.as_slice(),
+        [Reason::Demand(_)]
+    ));
 }

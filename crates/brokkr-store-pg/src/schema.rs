@@ -831,7 +831,7 @@ fn drop_legacy_indexes(
     Ok(())
 }
 
-fn current_schema(tx: &mut PgClient) -> Result<String, PgError> {
+pub(crate) fn current_schema(tx: &mut PgClient) -> Result<String, PgError> {
     let res = tx.query(SELECT_CURRENT_SCHEMA_SQL, &[])?;
     let schema = res
         .rows

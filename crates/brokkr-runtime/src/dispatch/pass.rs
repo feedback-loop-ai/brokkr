@@ -28,8 +28,9 @@ use crate::admission::{self, AdmissionError, Host, Judged, Reason, Standing};
 use crate::launch::LaunchError;
 use crate::sweep::{self, SweepError, Swept};
 
-/// The queue admission judged, and the reasons no entry waits on.
-type JudgedQueue = (Vec<Judged>, Vec<Reason>);
+/// The queue admission judged, the reasons no entry waits on, and the
+/// live demand judge whose reservations commit only when a start succeeds.
+type JudgedQueue = (Vec<Judged>, Vec<Reason>, crate::admission::demand::Judge);
 
 /// The three seams a pass is handed in place of a process, a binary check
 /// and a stop (decision 0110 rulings 1 and 5): `stands` is ruling 4's
@@ -372,7 +373,8 @@ where
         return Ok(());
     };
     observe(Stage::Judge);
-    let Some((mut judged, unstarted)) = judge_queue(store, dispatcher, host, passed)? else {
+    let Some((mut judged, unstarted, mut demand)) = judge_queue(store, dispatcher, host, passed)?
+    else {
         return Ok(());
     };
     passed.unstarted = unstarted;
@@ -383,6 +385,35 @@ where
         host_secrets,
         launch: watch.launch,
     };
+    let mut turns = TurnContext {
+        demand: &mut demand,
+        shared: &shared,
+        passed,
+        observe,
+    };
+    start_turns(store, dispatcher, judged, &mut seams, &mut turns)
+}
+
+/// The state a pass's turn-ordered start loop updates across candidates.
+struct TurnContext<'a, O> {
+    demand: &'a mut crate::admission::demand::Judge,
+    shared: &'a start::Shared<'a>,
+    passed: &'a mut Passed,
+    observe: &'a mut O,
+}
+
+fn start_turns<S, P, O>(
+    store: &mut Store,
+    dispatcher: &Dispatcher,
+    judged: Vec<Judged>,
+    seams: &mut PassSeams<'_, S, P>,
+    ctx: &mut TurnContext<'_, O>,
+) -> Result<(), Ending>
+where
+    S: FnMut() -> Result<(), Ending>,
+    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+    O: FnMut(Stage),
+{
     let mut turns = TurnQueue::new(judged.into_iter().map(|judged| {
         let Judged {
             entry,
@@ -399,11 +430,27 @@ where
         (realm, admitted)
     }));
     while let Some(admitted) = turns.next(|admitted| (admitted.entry.priority, admitted.entry.id)) {
-        observe(Stage::Start);
-        let left = &mut passed.left;
-        let outcome = start::start(store, dispatcher, admitted, &shared, &mut seams, left)?;
-        match record_start(passed, outcome) {
-            NextTurn::Advance => turns.finish_turn(),
+        let reservation = match ctx.demand.check(admitted.entry.id, admitted.room.recipe()) {
+            Ok(reservation) => reservation,
+            Err(unfit) => {
+                ctx.passed.waits.push(Waiting {
+                    entry: admitted.entry.id,
+                    reasons: vec![Reason::Demand(unfit)],
+                });
+                continue;
+            }
+        };
+        (ctx.observe)(Stage::Start);
+        let left = &mut ctx.passed.left;
+        let outcome = start::start(store, dispatcher, admitted, ctx.shared, seams, left)?;
+        let started = matches!(outcome, start::Outcome::Started(_));
+        match record_start(ctx.passed, outcome) {
+            NextTurn::Advance => {
+                if started {
+                    ctx.demand.commit(reservation);
+                }
+                turns.finish_turn();
+            }
             NextTurn::Retain => {}
             NextTurn::Stop => break,
         }
@@ -621,7 +668,7 @@ fn judge_queue(
         operator: "dispatch",
         reason: &reason,
     };
-    match admission::judge_within(store, host, by) {
+    match admission::judge_for_dispatch(store, host, by) {
         Ok(judged) => Ok(Some(judged)),
         Err(error) => match start::admission_refused(error) {
             start::AdmissionRefused::Store(error) => {

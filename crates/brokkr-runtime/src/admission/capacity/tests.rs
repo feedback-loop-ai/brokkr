@@ -17,7 +17,9 @@ use brokkr_store::{
 };
 use serde_json::{json, Value};
 
-use super::super::{judge_within, pass, pass_within, HostError, Reason, Standing};
+use super::super::{
+    judge, judge_within, judge_within_reporting, pass, pass_within, HostError, Reason, Standing,
+};
 use super::*;
 use crate::launch::{BundleSource, LaunchRequest, NewRun, RunMap};
 
@@ -1986,3 +1988,38 @@ fn a_claim_is_refused_while_a_wait_of_its_entry_does_not_hold() {
 }
 
 pub(crate) mod gates;
+
+#[test]
+fn judge_within_preserves_listing_order_like_judge_and_judge_within_reporting() {
+    let mut fixture = Fixture::new();
+    let first = fixture.queue();
+    let second = fixture.queue();
+    fixture
+        .store
+        .queue_command(first, brokkr_store::QueueCommand::Hold, BY)
+        .unwrap();
+    let file = fixture.declare(&ceilings(2, 2, json!({})));
+    let probe = |_: &Path| Ok(PLENTY);
+    let host = Host {
+        file: &file,
+        temp: TEMP.as_ref(),
+        free: &probe,
+        machine: None,
+    };
+    let ids = |entries: Vec<crate::admission::Judged>| -> Vec<EntryId> {
+        entries.into_iter().map(|j| j.entry.id).collect()
+    };
+    assert_eq!(ids(judge(&mut fixture.store, BY).unwrap()), [first, second]);
+    assert_eq!(
+        ids(
+            judge_within_reporting(&mut fixture.store, &host, BY, |_| {})
+                .unwrap()
+                .0
+        ),
+        [first, second]
+    );
+    assert_eq!(
+        ids(judge_within(&mut fixture.store, &host, BY).unwrap().0),
+        [first, second]
+    );
+}

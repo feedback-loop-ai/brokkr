@@ -210,17 +210,19 @@ pub(super) fn sized(
     now: Stamp,
     queue: Vec<Judged>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    sized_queue(store, host, now, queue, false)
+    let (queue, named, _) = measure_queue(store, host, now, queue, true)?;
+    Ok((queue, named))
 }
 
-/// Size the queue and return its admitted entries in turn order.
-pub(super) fn sized_for_dispatch(
+/// Measure static machine room for a dispatch pass and return the live
+/// demand judge so reservations commit only after a claim succeeds.
+pub(super) fn prepare_dispatch(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
     queue: Vec<Judged>,
-) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    sized_queue(store, host, now, queue, true)
+) -> Result<(Vec<Judged>, Vec<Reason>, Judge), AdmissionError> {
+    measure_queue(store, host, now, queue, false)
 }
 
 fn unstopped(judged: &Judged) -> bool {
@@ -230,50 +232,49 @@ fn unstopped(judged: &Judged) -> bool {
         .is_some_and(|verdict| verdict.reasons.is_empty())
 }
 
-fn sized_queue(
+fn measure_queue(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
     mut queue: Vec<Judged>,
-    dispatch: bool,
-) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    reserve_demand: bool,
+) -> Result<(Vec<Judged>, Vec<Reason>, Judge), AdmissionError> {
     if !queue.iter().any(unstopped) {
-        return Ok((queue, census(store, false)?.unstarted));
+        return Ok((queue, census(store, false)?.unstarted, Judge::unmeasured()));
     }
     let measure = Measure::take(store, host, now)?;
     let mut demand = Judge::take(store, host, &measure.hosting)?;
-    let ranks = size_turns(&mut queue, &measure, &mut demand);
-    if dispatch {
-        let mut ordered: Vec<_> = ranks.into_iter().zip(queue).collect();
-        ordered.sort_by_key(|(rank, _)| *rank);
-        queue = ordered.into_iter().map(|(_, entry)| entry).collect();
+    if reserve_demand {
+        size_turns(&mut queue, &measure, &mut demand);
+    } else {
+        for judged in queue.iter_mut().filter(|judged| unstopped(judged)) {
+            let room = measure
+                .room(&judged.entry, &judged.launch, demand.measured())
+                .map_err(Reason::Capacity);
+            record_room(judged, room);
+        }
     }
     let unread = demand.unreadable().into_iter().map(Reason::Demand);
     let named = measure.unstarted.into_iter().chain(unread);
-    Ok((queue, named.collect()))
+    Ok((queue, named.collect(), demand))
 }
 
 /// Each realm gets its first turn where it first appears in the listing.
 /// On its turn an entry without room leaves the turn to its own realm.
-fn size_turns(queue: &mut [Judged], measure: &Measure<'_>, demand: &mut Judge) -> Vec<usize> {
+fn size_turns(queue: &mut [Judged], measure: &Measure<'_>, demand: &mut Judge) {
     let mut turns = TurnQueue::new(queue.iter().enumerate().map(|(index, judged)| {
         (
             judged.entry.realm.clone(),
             unstopped(judged).then_some(index),
         )
     }));
-    let mut ranks = vec![usize::MAX; queue.len()];
-    let mut rank = 0;
     while let Some(index) = turns.next(|&i| (queue[i].entry.priority, queue[i].entry.id)) {
         let judged = &mut queue[index];
         size_entry(judged, measure, demand);
         if judged.room.is_some() {
-            ranks[index] = rank;
-            rank += 1;
             turns.finish_turn();
         }
     }
-    ranks
 }
 
 fn size_entry(judged: &mut Judged, measure: &Measure<'_>, demand: &mut Judge) {
@@ -283,6 +284,10 @@ fn size_entry(judged: &mut Judged, measure: &Measure<'_>, demand: &mut Judge) {
         judged.demand = sized;
         fits.map(|()| room).map_err(Reason::Demand)
     });
+    record_room(judged, room);
+}
+
+fn record_room(judged: &mut Judged, room: Result<Room, Reason>) {
     let verdict = judged
         .verdict
         .as_mut()
@@ -462,6 +467,11 @@ pub(crate) enum Unclaimed {
 type Awaiting = (Wait, EntryState, Vec<EventEnvelope>);
 
 impl Room {
+    /// The recipe name this room was sized for.
+    pub(crate) fn recipe(&self) -> &str {
+        &self.recipe
+    }
+
     /// Claim the entry this room was measured for, as the pass read it,
     /// for the dispatcher of `generation`, journaling `reason`, and record
     /// this room's digest on the claim, in the journal the pass measured.

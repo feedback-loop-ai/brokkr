@@ -342,12 +342,30 @@ fn mock_schema_bump_and_alter_model_only_what_postgres_would_do() {
     }
 }
 
+fn assert_walk_refused(client: &mut PgClient, sql: &str) {
+    let refused = client
+        .in_transaction(
+            |tx| tx.query(sql, &[None, None, None, Some("2")]),
+            std::convert::identity,
+        )
+        .unwrap_err();
+    assert!(matches!(refused, PgError::Server { .. }), "{refused:?}");
+}
+
 #[test]
 fn mock_claim_walk_skips_only_the_entry_a_standing_latch_names() {
     let (_srv, mut client) = two_pending_latched([(1, latch(1, false))]);
     let found = rows(&mut client, CLAIM_WALK, &[None, None, None, Some("2")]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0][0].as_deref(), Some("2"));
+
+    let predicate = "AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)";
+    for broken in [
+        CLAIM_WALK.replace(predicate, ""),
+        CLAIM_WALK.replace("AND l.released_at IS NULL", "AND l.released_at IS NOT NULL"),
+    ] {
+        assert_walk_refused(&mut client, &broken);
+    }
 }
 
 #[test]
@@ -370,11 +388,5 @@ fn mock_claim_walk_reads_one_realm_and_refuses_a_walk_that_names_none() {
     assert_eq!(first(&mut client, None)[0][0].as_deref(), Some("2"));
     assert!(first(&mut client, Some("beta")).is_empty());
     let unscoped = CLAIM_WALK.replace("AND realm IS NOT DISTINCT FROM $3", "");
-    let refused = client
-        .in_transaction(
-            |tx| tx.query(&unscoped, &[None, None, None, Some("2")]),
-            std::convert::identity,
-        )
-        .unwrap_err();
-    assert!(matches!(refused, PgError::Server { .. }), "{refused:?}");
+    assert_walk_refused(&mut client, &unscoped);
 }

@@ -65,28 +65,58 @@ pub(super) fn mark_claim(db: &mut MockDb, id: i64) {
     db.queue_claim_marks.insert(id, next);
 }
 
+fn desc_order(dir: &str) -> Option<bool> {
+    match dir {
+        "DESC" => Some(true),
+        "ASC" => Some(false),
+        _ => None,
+    }
+}
+
 fn migration_rows(db: &MockDb, sql: &str) -> SqlRes {
-    let ordering = sql.split_once(
-        "AND released_by = first_pin.operator AND released_reason = first_pin.reason ORDER BY seq ",
-    );
-    let newest_first = match ordering.map(|(_, tail)| tail) {
-        Some("ASC LIMIT 1 ) original ON TRUE WHERE e.realm IS NULL ORDER BY e.id ASC") => false,
-        Some("DESC LIMIT 1 ) original ON TRUE WHERE e.realm IS NULL ORDER BY e.id ASC") => true,
-        _ => return Err(("0A000".into(), format!("unhandled realm migration: {sql}"))),
+    let prefix = "SELECT e.id, e.payload, latest.payload, original.finding \
+        FROM brokkr_queue_entries e \
+        LEFT JOIN LATERAL ( SELECT payload FROM brokkr_queue_repins \
+        WHERE entry_id = e.id ORDER BY seq ";
+    let middle = " LIMIT 1 ) latest ON TRUE \
+        LEFT JOIN LATERAL ( SELECT operator, reason, recorded_at FROM brokkr_queue_repins \
+        WHERE entry_id = e.id ORDER BY seq ASC LIMIT 1 ) first_pin ON TRUE \
+        LEFT JOIN LATERAL ( SELECT finding FROM brokkr_queue_latches WHERE entry_id = e.id \
+        AND released_at = first_pin.recorded_at \
+        AND released_by = first_pin.operator AND released_reason = first_pin.reason \
+        ORDER BY seq ";
+    let suffix = " LIMIT 1 ) original ON TRUE WHERE e.realm IS NULL ORDER BY e.id ASC";
+    let parsed = sql
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .and_then(|rest| rest.split_once(middle))
+        .and_then(|(latest, original)| Some((desc_order(latest)?, desc_order(original)?)));
+    let Some((latest_newest, original_newest)) = parsed else {
+        return Err(("0A000".into(), format!("unhandled realm migration: {sql}")));
     };
     let rows = db
         .queue_entries
         .iter()
         .filter(|(id, _)| !db.queue_realms.contains_key(id))
-        .map(|(&id, row)| migration_row(db, id, &row.0, newest_first))
+        .map(|(&id, row)| migration_row(db, id, &row.0, latest_newest, original_newest))
         .collect();
     Ok((rows, "SELECT".into()))
 }
 
-fn migration_row(db: &MockDb, id: i64, payload: &str, newest_first: bool) -> Vec<Option<String>> {
+fn migration_row(
+    db: &MockDb,
+    id: i64,
+    payload: &str,
+    latest_newest: bool,
+    original_newest: bool,
+) -> Vec<Option<String>> {
     let mut pins = db.queue_repins.values().filter(|pin| pin.0 == id);
     let first = pins.next();
-    let latest = pins.next_back().or(first);
+    let latest = if latest_newest {
+        pins.next_back().or(first)
+    } else {
+        first
+    };
     let finding = first.and_then(|pin| {
         let mut released = db.queue_latches.values().filter(|latch| {
             latch.0 == id
@@ -94,7 +124,7 @@ fn migration_row(db: &MockDb, id: i64, payload: &str, newest_first: bool) -> Vec
                 && latch.6.as_ref() == Some(&pin.3)
                 && latch.7.as_ref() == Some(&pin.4)
         });
-        if newest_first {
+        if original_newest {
             released.next_back()
         } else {
             released.next()

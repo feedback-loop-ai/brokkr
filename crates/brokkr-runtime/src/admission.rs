@@ -62,7 +62,7 @@ mod awaited;
 pub(crate) use awaited::wait_holds;
 pub(crate) mod capacity;
 mod cooling;
-mod demand;
+pub(crate) mod demand;
 mod governing;
 mod host;
 mod standing;
@@ -517,7 +517,19 @@ pub fn judge_within(
     by: Attribution<'_>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
     let judged = judge(store, by)?;
-    capacity::sized_for_dispatch(store, host, time::OffsetDateTime::now_utc(), judged)
+    capacity::sized(store, host, time::OffsetDateTime::now_utc(), judged)
+}
+
+/// [`judge`] plus static machine room and a live demand judge for the
+/// dispatcher's turn loop, so demand reservations commit only after a claim
+/// succeeds.
+pub(crate) fn judge_for_dispatch(
+    store: &mut Store,
+    host: &Host<'_>,
+    by: Attribution<'_>,
+) -> Result<(Vec<Judged>, Vec<Reason>, demand::Judge), AdmissionError> {
+    let judged = judge(store, by)?;
+    capacity::prepare_dispatch(store, host, time::OffsetDateTime::now_utc(), judged)
 }
 
 /// Judge the whole queue, reporting each entry immediately after its drift is latched.
