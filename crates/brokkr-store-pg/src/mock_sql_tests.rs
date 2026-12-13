@@ -446,7 +446,7 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     let srv = MockPgServer::start();
     let mut client = PgClient::connect(&srv.config()).unwrap();
     let catalog_probe = "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
-    let unreadable_probe = "SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')";
+    let catalog_cols = crate::test_support::schema_sql::CATALOG_COLUMNS_SQL;
     let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
 
     srv.db.lock().unwrap().column_select_grants.insert(
@@ -458,16 +458,38 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         vec![vec![Some("1".into())]]
     );
     assert_eq!(
-        rows(
-            &mut client,
-            unreadable_probe,
-            &[Some("brokkr_queue_merges")]
-        ),
+        rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]),
         vec![
-            vec![Some("seq".into())],
-            vec![Some("entry_id".into())],
-            vec![Some("operator".into())],
-            vec![Some("recorded_at".into())],
+            vec![
+                Some("seq".into()),
+                Some("bigint".into()),
+                Some("NO".into()),
+                Some("0".into())
+            ],
+            vec![
+                Some("entry_id".into()),
+                Some("bigint".into()),
+                Some("NO".into()),
+                Some("0".into())
+            ],
+            vec![
+                Some("operator".into()),
+                Some("text".into()),
+                Some("NO".into()),
+                Some("0".into())
+            ],
+            vec![
+                Some("reason".into()),
+                Some("text".into()),
+                Some("NO".into()),
+                Some("1".into())
+            ],
+            vec![
+                Some("recorded_at".into()),
+                Some("text".into()),
+                Some("NO".into()),
+                Some("0".into())
+            ],
         ]
     );
     assert_eq!(
@@ -495,25 +517,29 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         let mut db = srv.db.lock().unwrap();
         db.column_select_grants.clear();
         db.denied_tables.insert("brokkr_queue_merges".into());
+        db.table_reference_grants.insert("brokkr_worktrees".into());
+        db.denied_tables.insert("brokkr_worktrees".into());
     }
+    let denied_rows = rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]);
+    assert_eq!(denied_rows.len(), 5);
+    assert!(denied_rows.iter().all(|r| r[3].as_deref() == Some("0")));
     assert_eq!(
         rows(
             &mut client,
-            unreadable_probe,
-            &[Some("brokkr_queue_merges")]
+            INFO_SCHEMA_COLS_SQL,
+            &[Some("brokkr_worktrees")]
         )
         .len(),
-        5
+        7
+    );
+    assert_eq!(
+        rows(&mut client, catalog_probe, &[Some("brokkr_worktrees")]),
+        vec![vec![Some("0".into())]]
     );
     srv.db
         .lock()
         .unwrap()
         .omit_tables
         .insert("brokkr_queue_merges".into());
-    assert!(rows(
-        &mut client,
-        unreadable_probe,
-        &[Some("brokkr_queue_merges")]
-    )
-    .is_empty());
+    assert!(rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]).is_empty());
 }

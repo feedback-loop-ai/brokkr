@@ -1,6 +1,8 @@
 //! Additive coordination schema for queue merge witnesses (decision 0068 ruling 1, `#1695`).
 
-use super::{ColumnSpec, PgColType, TableSpec};
+use std::collections::BTreeMap;
+
+use super::{check_table_columns, ColumnSpec, PgColType, TableSpec};
 use crate::{wire::PgClient, PgError};
 
 pub(crate) const QUEUE_MERGES_TABLE: &str = "brokkr_queue_merges";
@@ -9,6 +11,19 @@ const SELECT_QUEUE_MERGES_EXISTS_SQL: &str = "SELECT has_any_column_privilege(c.
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
+
+const SELECT_QUEUE_MERGES_COLUMNS_SQL: &str = "SELECT a.attname,
+    format_type(a.atttypid, NULL),
+    CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
+    has_column_privilege(c.oid, a.attnum, 'SELECT')::int
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema()
+      AND c.relname = $1
+      AND c.relkind IN ('r', 'p')
+      AND a.attnum > 0
+      AND NOT a.attisdropped";
 
 pub(super) const QUEUE_MERGES_SPEC: TableSpec = TableSpec {
     name: QUEUE_MERGES_TABLE,
@@ -43,4 +58,22 @@ pub(crate) fn queue_merges_table_exists(tx: &mut PgClient) -> Result<bool, PgErr
         return Err(PgError::insufficient_privilege(QUEUE_MERGES_TABLE));
     }
     Ok(true)
+}
+
+/// Verify `brokkr_queue_merges` columns and `SELECT` privileges in a single
+/// `pg_catalog` query so existence, types, nullability, and readability are
+/// read atomically without widening `SELECT` checks onto other tables.
+pub(super) fn verify_queue_merges_columns(
+    tx: &mut PgClient,
+    table: &TableSpec,
+) -> Result<(), PgError> {
+    let res = tx.query(SELECT_QUEUE_MERGES_COLUMNS_SQL, &[Some(table.name)])?;
+    let mut observed = BTreeMap::new();
+    for row in &res.rows {
+        observed.insert(
+            row.get_str(0)?,
+            (row.get_str(1)?, row.get_str(2)?, row.get_i64(3)? != 0),
+        );
+    }
+    check_table_columns(table, &observed)
 }
