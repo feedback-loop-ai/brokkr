@@ -282,6 +282,7 @@ Usage: brokkr runs list [OPTIONS]
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--limit <N>` |  |  | Print one page of at most N runs, and where the next page starts (`next`) |
 | `--after <CURSOR>` |  |  | Print the page after this cursor: a page's `next` |

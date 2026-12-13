@@ -1053,12 +1053,22 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
     let mut server = owner.serve(None);
     let url = server.url("http");
 
+    // `PortWs::new` writes `host.json` for admission without provisioning any
+    // host or workspace secrets file, so the token lives only in `explicit`.
     let ws = PortWs::new(ok_script());
     let explicit = ws.path().join("only-here.env");
     brokkr_hands::secret::store_set(&explicit, "BROKKR_STORE_TOKEN", ADMIN).unwrap();
     let sf = explicit.to_str().unwrap();
 
-    success(&ws.cli_without_host(&[
+    refused(
+        &ws.cli(&["queue", "dispatch", "--once", "--store", &url]),
+        "BROKKR_STORE_TOKEN",
+    );
+    refused(
+        &ws.cli(&["runs", "--store", &url, "--json"]),
+        "BROKKR_STORE_TOKEN",
+    );
+    success(&ws.cli(&[
         "queue",
         "add",
         "--store",
@@ -1072,7 +1082,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         "--reason",
         "explicit secrets file dispatch",
     ]));
-    let listed_q = success(&ws.cli_without_host(&[
+    let listed_q = success(&ws.cli(&[
         "queue",
         "list",
         "--store",
@@ -1082,7 +1092,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         "--json",
     ]));
     assert!(listed_q.contains("sf-dispatched"), "{listed_q}");
-    success(&ws.cli_without_host(&[
+    success(&ws.cli(&[
         "queue",
         "cooldowns",
         "--store",
@@ -1091,7 +1101,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         sf,
         "--json",
     ]));
-    let dispatched = success(&ws.cli_without_host(&[
+    let dispatched = success(&ws.cli(&[
         "queue",
         "dispatch",
         "--once",
@@ -1104,7 +1114,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let run_id = loop {
-        let out = ws.cli_without_host(&["runs", "--store", &url, "--secrets-file", sf, "--json"]);
+        let out = ws.cli(&["runs", "--store", &url, "--secrets-file", sf, "--json"]);
         let json = parse_stdout(&out);
         if let Some(run) = json["runs"]
             .as_array()
@@ -1134,7 +1144,8 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         sf,
         "--json",
     ]);
-    assert_eq!(parse_stdout(&inspected)["run_id"], run_id);
+    success(&inspected);
+    assert_eq!(parse_stdout(&inspected)["summary"]["run_id"], run_id);
 
     server.signal(Signal::TERM);
     server.joined();
@@ -1169,7 +1180,7 @@ fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
     ]));
 
     let conclude_id = start_parked_run_with_secrets_file(&ws, &url, sf, "sf-conclude");
-    success(&ws.cli_without_host(&[
+    let concluded = ws.cli_without_host(&[
         "runs",
         "conclude",
         "--run",
@@ -1182,10 +1193,30 @@ fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
         &url,
         "--secrets-file",
         sf,
-    ]));
+    ]);
+    assert_eq!(
+        concluded.status.code(),
+        Some(3),
+        "stderr={}",
+        String::from_utf8_lossy(&concluded.stderr)
+    );
+    let concluded_json = parse_stdout(&concluded);
+    assert_eq!(concluded_json["status"], "stopped");
+    assert_eq!(concluded_json["ending"], "withdrawn");
 
     success(&ws.cli_without_host(&["journal", "reindex", "--store", &url, "--secrets-file", sf]));
-    success(&ws.cli_without_host(&["doctor", "--store", &url, "--secrets-file", sf]));
+    if let Some(alone) = crate::isolated::alone() {
+        let out = alone
+            .brokkr(["doctor", "--store", &url, "--secrets-file", sf])
+            .current_dir(ws.path())
+            .env("XDG_CONFIG_HOME", ws.path().join(".no-host-config"))
+            .env_remove("BROKKR_STORE_URL")
+            .env_remove("PGPASSWORD")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        success(&out);
+    }
 
     server.signal(Signal::TERM);
     server.joined();

@@ -278,8 +278,9 @@ mod tests {
         // Hard-linked SQLite journals contend on both dispatch and run locks and report status.
         let primary = dir.path().join("journal.db");
         let hard = dir.path().join("archive.db");
-        let mut s1 = Store::open(&primary).unwrap();
+        drop(Store::open(&primary).unwrap());
         std::fs::hard_link(&primary, &hard).unwrap();
+        let mut s1 = Store::open(&primary).unwrap();
         let mut s2 = Store::open(&hard).unwrap();
         assert_eq!(
             LockIdentity::of(&primary).unwrap().inode,
@@ -287,12 +288,18 @@ mod tests {
         );
         let disp = take_dispatch(&mut s1).unwrap().unwrap();
         assert!(dispatched(&hard));
-        assert!(take_dispatch(&mut s2).unwrap().is_err());
+        assert!(matches!(
+            take_dispatch(&mut s2).unwrap(),
+            Err(crate::dispatch::DispatcherError::Dispatched(ref at, _)) if at == &hard
+        ));
         drop(disp);
         assert!(!dispatched(&hard));
 
         let run_guard = run_lock::take(&s1, "run-hard").unwrap();
-        assert!(run_lock::take(&s2, "run-hard").is_err());
+        assert!(matches!(
+            run_lock::take(&s2, "run-hard"),
+            Err(run_lock::RunLockError::Driven { ref run_id, .. }) if run_id == "run-hard"
+        ));
         assert_eq!(
             run_lock::recorded_at(&hard, "run-hard").unwrap().pid,
             std::process::id()

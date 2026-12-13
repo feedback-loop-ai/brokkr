@@ -114,9 +114,12 @@ fn acquire_local_dispatch(
     let inode_held = match take_inode_dispatch(identity.inode) {
         Ok(held) => held,
         Err(InodeLockErr::Contended) => {
+            // The inode lock is already contended, so refusal is unconditional.
+            // A hard-linked SQLite WAL database opened beside the holder in one
+            // process can fail its diagnostic holder read; keep the refusal.
             return Ok(Err(DispatcherError::Dispatched(
                 display_path.to_path_buf(),
-                holder()?,
+                holder().ok().flatten(),
             )));
         }
         Err(InodeLockErr::Invalid(path)) => return Ok(Err(DispatcherError::Lock(path))),
