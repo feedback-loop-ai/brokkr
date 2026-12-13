@@ -233,17 +233,23 @@ fn catalog_column_meta(
     }
 }
 
-fn exec_catalog_columns(db: &MockDb, table: &str, use_info_schema: bool) -> SqlRes {
+fn visible_table_columns(db: &MockDb, table: &str) -> Vec<&'static crate::schema::ColumnSpec> {
     if db.omit_tables.contains(table) {
-        return Ok((Vec::new(), "SELECT".into()));
+        return Vec::new();
     }
-    let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
-    let rows = cols
+    mock_table_spec(table)
+        .map_or(&[][..], |spec| spec.columns)
         .iter()
         .filter(|c| {
             !db.omit_columns
                 .contains(&(table.to_string(), c.name.to_string()))
         })
+        .collect()
+}
+
+fn exec_catalog_columns(db: &MockDb, table: &str, use_info_schema: bool) -> SqlRes {
+    let rows = visible_table_columns(db, table)
+        .into_iter()
         .map(|c| {
             let readable = column_has_select(db, table, c.name);
             let (ty, null_word) = catalog_column_meta(db, table, c, use_info_schema, readable);
@@ -259,18 +265,10 @@ fn exec_catalog_columns(db: &MockDb, table: &str, use_info_schema: bool) -> SqlR
 }
 
 fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
-    if db.omit_tables.contains(table) {
-        return Ok((Vec::new(), "SELECT".into()));
-    }
     let exposes_columns = table_exposes_info_schema_columns(db, table);
-    let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
-    let rows = cols
-        .iter()
-        .filter(|c| {
-            !db.omit_columns
-                .contains(&(table.to_string(), c.name.to_string()))
-                && (exposes_columns || column_has_select(db, table, c.name))
-        })
+    let rows = visible_table_columns(db, table)
+        .into_iter()
+        .filter(|c| exposes_columns || column_has_select(db, table, c.name))
         .map(|c| {
             let (ty, null_word) = column_meta(db, table, c);
             vec![Some(c.name.to_string()), Some(ty), Some(null_word)]

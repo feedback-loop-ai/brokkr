@@ -252,15 +252,7 @@ fn pg_read_only_v4_database_without_queue_merges_table_succeeds_without_ddl() {
     assert_eq!(listed[0].state, EntryState::Queued);
     assert_eq!(listed[1].state, expected_claimed);
 
-    let queries = srv.db.lock().unwrap().queries.clone();
-    assert!(
-        queries.iter().all(|q| !q.starts_with("CREATE ")
-            && !q.starts_with("DROP ")
-            && !q.starts_with("INSERT ")
-            && !q.starts_with("ALTER ")
-            && !q.contains("FROM brokkr_queue_merges")),
-        "read-only open executed mutating or missing-table SQL: {queries:?}"
-    );
+    crate::worktree_tests::assert_read_only_without_table(&srv, "brokkr_queue_merges");
 
     // When the additive table does exist, a missing column and a wrong-typed column
     // fail closed with distinguishable exact schema errors.
@@ -1062,4 +1054,46 @@ fn coordination_queue_roundtrips_nul_bearing_payload_and_worker_id() {
         crate::schema::decode_pg_text(stored_lease).unwrap(),
         format!("1:{raw_worker}")
     );
+}
+
+#[test]
+fn queue_audit_table_builds_shared_audit_shape() {
+    let spec = crate::schema::queue_audit_table(
+        "brokkr_queue_merges",
+        &crate::schema::QUEUE_AUDIT_COLUMNS,
+        &["CREATE INDEX IF NOT EXISTS test_idx ON brokkr_queue_merges (entry_id)"],
+    );
+    assert_eq!(spec.name, "brokkr_queue_merges");
+    let col_names: Vec<&str> = spec.columns.iter().map(|c| c.name).collect();
+    assert_eq!(
+        col_names,
+        vec!["seq", "entry_id", "operator", "reason", "recorded_at"]
+    );
+    assert!(spec.checks.is_empty());
+    assert!(spec.table_constraints.is_empty());
+    assert_eq!(
+        spec.indexes,
+        &["CREATE INDEX IF NOT EXISTS test_idx ON brokkr_queue_merges (entry_id)"]
+    );
+
+    let repins = crate::schema::SchemaKind::Coordination
+        .tables()
+        .iter()
+        .find(|t| t.name == "brokkr_queue_repins")
+        .expect("brokkr_queue_repins table spec");
+    let repin_cols: Vec<&str> = repins.columns.iter().map(|c| c.name).collect();
+    assert_eq!(
+        repin_cols,
+        vec![
+            "seq",
+            "entry_id",
+            "payload",
+            "operator",
+            "reason",
+            "recorded_at"
+        ]
+    );
+    assert!(repins.checks.is_empty());
+    assert!(repins.table_constraints.is_empty());
+    assert!(repins.indexes.is_empty());
 }
