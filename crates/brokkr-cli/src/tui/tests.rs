@@ -231,17 +231,38 @@ pub(super) fn read_of(turns: Vec<Turn>, truncated: bool) -> TranscriptRead {
     )
 }
 
+fn block(kind: BlockKind, text: impl Into<String>) -> brokkr_view::transcript::Block {
+    brokkr_view::transcript::Block {
+        kind,
+        text: text.into(),
+    }
+}
+
+fn assistant_turn(blocks: Vec<brokkr_view::transcript::Block>) -> Turn {
+    Turn {
+        role: Role::Assistant,
+        ts: T1.to_string(),
+        blocks,
+    }
+}
+
+fn open_first_turn(views: &Views, why: &str) -> (Tui, String) {
+    let mut tui = at_transcript(views);
+    apply(&mut tui, views, Key::Down);
+    apply(&mut tui, views, Key::Enter);
+    let text = tui.reading.clone().expect(why);
+    (tui, text)
+}
+
 /// A transcript of `count` prose turns, each naming its own index — so
 /// "the SAME turn" is askable by text, not just by position.
 pub(super) fn turns_of(count: usize) -> Vec<Turn> {
     (0..count)
-        .map(|index| Turn {
-            role: Role::Assistant,
-            ts: T1.to_string(),
-            blocks: vec![brokkr_view::transcript::Block {
-                kind: BlockKind::Text,
-                text: format!("prose of turn {index}"),
-            }],
+        .map(|index| {
+            assistant_turn(vec![block(
+                BlockKind::Text,
+                format!("prose of turn {index}"),
+            )])
         })
         .collect()
 }
@@ -951,14 +972,10 @@ fn the_participant_level_shows_the_stream_the_resume_line_and_the_transcript() {
     // With one: prose and tool markers, the truncation flag SHOWN, and
     // the shared full-session line rendered verbatim.
     views.transcript = Some(read_of(
-        vec![Turn {
-            role: Role::Assistant,
-            ts: T1.to_string(),
-            blocks: vec![brokkr_view::transcript::Block {
-                kind: BlockKind::Text,
-                text: "the seat's own words".to_string(),
-            }],
-        }],
+        vec![assistant_turn(vec![block(
+            BlockKind::Text,
+            "the seat's own words",
+        )])],
         true,
     ));
     let frame = frame_of(&tui, &views, 100, 26);
@@ -3011,27 +3028,13 @@ fn the_transcript_cursor_moves_over_turns_and_survives_an_appending_refresh() {
 fn enter_on_a_transcript_turn_opens_the_whole_turn_in_the_reader() {
     let mut views = views();
     views.transcript = Some(read_of(
-        vec![Turn {
-            role: Role::Assistant,
-            ts: T1.to_string(),
-            blocks: vec![
-                brokkr_view::transcript::Block {
-                    kind: BlockKind::Text,
-                    text: "the whole prose of a long turn".to_string(),
-                },
-                brokkr_view::transcript::Block {
-                    kind: BlockKind::Tool,
-                    text: "Write · specs/interactive-tui/spec.md".to_string(),
-                },
-            ],
-        }],
+        vec![assistant_turn(vec![
+            block(BlockKind::Text, "the whole prose of a long turn"),
+            block(BlockKind::Tool, "Write · specs/interactive-tui/spec.md"),
+        ])],
         false,
     ));
-    let mut tui = at_transcript(&views);
-
-    apply(&mut tui, &views, Key::Down);
-    apply(&mut tui, &views, Key::Enter);
-    let text = tui.reading.clone().expect("Enter opens the reader");
+    let (mut tui, text) = open_first_turn(&views, "Enter opens the reader");
     assert!(text.contains("assistant"), "{text}");
     assert!(text.contains(T1), "{text}");
     assert!(text.contains("the whole prose of a long turn"), "{text}");
@@ -3273,10 +3276,7 @@ fn a_hostile_transcript_turn_renders_inert_in_the_reader() {
         }],
         false,
     ));
-    let mut tui = at_transcript(&views);
-    apply(&mut tui, &views, Key::Down);
-    apply(&mut tui, &views, Key::Enter);
-    let text = tui.reading.clone().expect("the hostile turn still opens");
+    let (tui, text) = open_first_turn(&views, "the hostile turn still opens");
     assert!(
         !text.contains('\x1b') && !text.contains('\x07') && !text.contains('\u{202E}'),
         "reading holds sanitized text only: {text:?}"
@@ -3752,26 +3752,9 @@ fn the_brand_mark_rides_the_graph_pane_and_pulses_when_the_fleet_forges() {
 /// of the selected phase" is asked by moving the cursor and nothing
 /// else.
 fn box_phases() -> Vec<Phase> {
-    vec![
-        gphase("intake", 1, false, Vec::new()),
-        gphase("ship", 2, false, Vec::new()),
-        gphase(
-            "design",
-            2,
-            false,
-            vec![
-                gcolumn(
-                    Some("positions"),
-                    vec![
-                        gnode("simplicity", NodeState::Finished),
-                        gnode("robustness", NodeState::Active),
-                    ],
-                ),
-                gcolumn(Some("review"), vec![gnode("only", NodeState::Finished)]),
-            ],
-        ),
-        gphase("verify", 1, true, Vec::new()),
-    ]
+    let mut phases = rail_phases();
+    phases.insert(1, gphase("ship", 2, false, Vec::new()));
+    phases
 }
 
 fn box_plan(cursor: &str) -> Plan {
@@ -5242,10 +5225,7 @@ fn a_turn_taller_than_the_pane_opens_whole_and_scrolls() {
     });
     let mut views = views();
     views.transcript = Some(read_of(vec![tall], false));
-    let mut tui = at_transcript(&views);
-    apply(&mut tui, &views, Key::Down);
-    apply(&mut tui, &views, Key::Enter);
-    let text = tui.reading.clone().expect("the tall turn opens");
+    let (mut tui, text) = open_first_turn(&views, "the tall turn opens");
     assert!(
         text.contains(&long),
         "the whole retained turn, not the pane's clip"

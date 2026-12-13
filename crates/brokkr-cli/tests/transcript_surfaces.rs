@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::envelope::EventType;
 use brokkr_store::Store;
-use brokkr_view::transcript::{LegacyProvenance, TranscriptRead};
+use brokkr_view::transcript::{LegacyProvenance, TranscriptRead, Turn};
 use serde_json::{json, Value};
 
 /// `HOME` is process-global and the in-process browser routes resolve it
@@ -479,16 +479,7 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
     );
     let rendered = String::from_utf8_lossy(&whole_text.stdout);
     for (index, turn) in read.turns.iter().enumerate() {
-        let header = format!(
-            "turn {} · {} · {}",
-            index + 1,
-            turn.role.into_wire(),
-            turn.ts
-        );
-        assert!(rendered.contains(header.trim_end()), "{rendered}");
-        for block in &turn.blocks {
-            assert!(rendered.contains(&block.text), "{rendered}");
-        }
+        assert_rendered_turn(&rendered, index, turn);
     }
     for notice in &read.notices {
         assert!(rendered.contains(notice), "{rendered}");
@@ -519,16 +510,7 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
         assert!(selected_text.status.success());
         let rendered = String::from_utf8_lossy(&selected_text.stdout);
         let turn = &read.turns[index];
-        let header = format!(
-            "turn {} · {} · {}",
-            index + 1,
-            turn.role.into_wire(),
-            turn.ts
-        );
-        assert!(rendered.contains(header.trim_end()), "{rendered}");
-        for block in &turn.blocks {
-            assert!(rendered.contains(&block.text), "{rendered}");
-        }
+        assert_rendered_turn(&rendered, index, turn);
         for notice in &read.notices {
             assert!(rendered.contains(notice), "{rendered}");
         }
@@ -546,6 +528,20 @@ fn compare(world: &World, read: &TranscriptRead, selected: Option<usize>) {
                 }
             }
         }
+    }
+}
+
+/// Assert that `rendered` carries `turn`'s one-based header and every block.
+fn assert_rendered_turn(rendered: &str, index: usize, turn: &Turn) {
+    let header = format!(
+        "turn {} · {} · {}",
+        index + 1,
+        turn.role.into_wire(),
+        turn.ts
+    );
+    assert!(rendered.contains(header.trim_end()), "{rendered}");
+    for block in &turn.blocks {
+        assert!(rendered.contains(&block.text), "{rendered}");
     }
 }
 
