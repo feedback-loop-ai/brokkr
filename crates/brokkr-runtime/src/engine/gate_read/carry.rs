@@ -1,6 +1,7 @@
 //! Observe finding locators against the three-context commit-range patch
 //! and verified Git blobs (decision 0109 ruling 5).
 
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::process::Command;
@@ -99,16 +100,32 @@ fn blob_lines(objects: &mut ObjectReader<'_>, commit: &str, path: &str) -> Optio
     Some((lines + usize::from(partial)) as u64)
 }
 
-/// Check per-path hunks against the exact bytes that will be published.
+/// Check per-path hunks against the exact file sections that will be published.
 pub(super) struct PatchCoverage<'a> {
-    pub(super) repo: &'a Path,
-    pub(super) safe_directory: bool,
-    pub(super) since: &'a str,
-    pub(super) head: &'a str,
-    pub(super) patch: &'a str,
+    repo: &'a Path,
+    safe_directory: bool,
+    since: &'a str,
+    head: &'a str,
+    sections: HashSet<&'a str>,
 }
 
-impl PatchCoverage<'_> {
+impl<'a> PatchCoverage<'a> {
+    pub(super) fn new(
+        repo: &'a Path,
+        safe_directory: bool,
+        since: &'a str,
+        head: &'a str,
+        patch: &'a str,
+    ) -> Self {
+        Self {
+            repo,
+            safe_directory,
+            since,
+            head,
+            sections: patch_sections(patch).collect(),
+        }
+    }
+
     fn placement(&self, finding: &Finding) -> Option<HunkPlacement> {
         let path = finding.file().to_string();
         let file_patch = path_patch(
@@ -117,7 +134,9 @@ impl PatchCoverage<'_> {
             self.head,
             &path,
         )?;
-        if !self.patch.contains(&file_patch) {
+        // A literal pathspec can select a removed file and its replacement
+        // directory's descendants, interleaved in the full patch.
+        if !patch_sections(&file_patch).all(|section| self.sections.contains(section)) {
             return None;
         }
         hunk_placement(file_patch.as_bytes(), finding.line())
@@ -149,13 +168,27 @@ pub(super) fn preserves_carried(
     })
 }
 
+const PATCH_SECTION_START: &str = "\ndiff --git ";
+
+fn patch_sections(patch: &str) -> impl Iterator<Item = &str> {
+    let mut starts = patch
+        .match_indices(PATCH_SECTION_START)
+        .map(|(start, _)| start + 1)
+        .peekable();
+    std::iter::from_fn(move || {
+        let start = starts.next()?;
+        let end = starts.peek().copied().unwrap_or(patch.len());
+        Some(&patch[start..end])
+    })
+}
+
 fn path_patch(cmd: &mut Command, since: &str, head: &str, path: &str) -> Option<String> {
     let bytes = read_bounded_patch(cmd.args(diff_patch_args(since, head)).arg(path)).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
     if text.is_empty() {
         return Some(String::new());
     }
-    let start = text.find("\ndiff --git ")?;
+    let start = text.find(PATCH_SECTION_START)?;
     Some(text[start..].to_owned())
 }
 

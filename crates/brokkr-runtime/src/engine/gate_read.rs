@@ -202,7 +202,6 @@ pub(super) fn plan_for_request(
         GitDiffObservation::Unreadable
         | GitDiffObservation::HeadOnly { .. }
         | GitDiffObservation::AncestorLost { .. }
-        | GitDiffObservation::ObjectBudgetExceeded { .. }
         | GitDiffObservation::WorktreeDirty { .. } => Vec::new(),
     };
     let plan = plan_gate_read(policy, prior.as_ref(), git);
@@ -386,24 +385,16 @@ fn observe_git_diff_with(
     let Some(current_head) = current_head else {
         return GitDiffObservation::Unreadable;
     };
-    match ancestry(since_head, &current_head) {
-        Ancestry::Proven => {}
+    let ancestry_exceeds_budget = match ancestry(since_head, &current_head) {
+        Ancestry::Proven => false,
+        Ancestry::BudgetExceeded => true,
         Ancestry::Lost => {
             return GitDiffObservation::AncestorLost {
                 current_head,
                 worktree_dirty,
             }
         }
-        Ancestry::BudgetExceeded if wt == WorktreeState::Unreadable => {
-            return GitDiffObservation::Unreadable;
-        }
-        Ancestry::BudgetExceeded => {
-            return GitDiffObservation::ObjectBudgetExceeded {
-                current_head,
-                worktree_dirty,
-            }
-        }
-    }
+    };
     match wt {
         WorktreeState::Clean => {}
         WorktreeState::Dirty => return GitDiffObservation::WorktreeDirty { current_head },
@@ -424,6 +415,13 @@ fn observe_git_diff_with(
         has_binary || has_gitlink,
     ) else {
         return GitDiffObservation::Unreadable;
+    };
+    // A clean checkout still supplies the earlier trigger facts after the
+    // ancestry budget runs out. The byte limit then prevents delta admission.
+    let patch = if patch == PatchObservation::Complete && ancestry_exceeds_budget {
+        PatchObservation::ExceedsMaxBytes
+    } else {
+        patch
     };
     GitDiffObservation::Delta {
         current_head,
@@ -814,13 +812,7 @@ pub(super) fn write_patch_summary(
         current_head,
         *changed_files_total,
     )?;
-    let coverage = carry::PatchCoverage {
-        repo,
-        safe_directory,
-        since: since_head,
-        head: current_head,
-        patch: &text,
-    };
+    let coverage = carry::PatchCoverage::new(repo, safe_directory, since_head, current_head, &text);
     let reason = if !carry::covers_standing(&coverage, standing_findings) {
         Some("generated diff no longer covers a standing finding")
     } else if !carry::preserves_carried(&coverage, carried_findings, prior_findings) {

@@ -1608,6 +1608,48 @@ fn two_hunk_repo() -> (tempfile::TempDir, PathBuf, String, String) {
 }
 
 #[test]
+fn patch_regeneration_accepts_interleaved_sections_of_a_directory_pathspec() {
+    let (dir, repo, since) = init_repo_on_main();
+    let order = dir.path().join("diff-order");
+    std::fs::write(&order, "base.txt/a\nother.txt\nbase.txt/b\nbase.txt\n").unwrap();
+    git(
+        &repo,
+        &["config", "diff.orderFile", order.to_str().unwrap()],
+    );
+    std::fs::remove_file(repo.join("base.txt")).unwrap();
+    std::fs::create_dir(repo.join("base.txt")).unwrap();
+    std::fs::write(repo.join("base.txt/a"), "first\n").unwrap();
+    std::fs::write(repo.join("base.txt/b"), "second\n").unwrap();
+    std::fs::write(repo.join("other.txt"), "interleaved\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "replace the file"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let events = env_with_prior_verdict("review", &since);
+    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
+    assert!(matches!(
+        &plan,
+        GateReadPlan::Delta { changed_files_total: 4, standing_findings, .. }
+        if standing_findings.len() == 1 && standing_findings[0].line() == Some(1)
+    ));
+    let published = render_patch_summary(&repo, false, &since, &head, 4).unwrap();
+    assert_eq!(
+        published
+            .lines()
+            .filter(|line| line.starts_with("diff --git "))
+            .collect::<Vec<_>>(),
+        [
+            "diff --git a/base.txt/a b/base.txt/a",
+            "diff --git a/other.txt b/other.txt",
+            "diff --git a/base.txt/b b/base.txt/b",
+            "diff --git a/base.txt b/base.txt",
+        ]
+    );
+    let path = dir.path().join("interleaved.patch");
+    write_patch_summary(&repo, false, &plan, &path).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), published);
+}
+
+#[test]
 fn patch_regeneration_refuses_a_standing_line_dropped_by_git_config() {
     let (dir, repo, since, head) = two_hunk_repo();
     let mut events = env_with_prior_verdict("review", &since);
@@ -1633,19 +1675,9 @@ fn patch_regeneration_refuses_a_standing_line_dropped_by_git_config() {
     write_patch_summary(&repo, false, &plan, &initial).unwrap();
     let original = std::fs::read_to_string(initial).unwrap();
     assert!(original.lines().any(|line| line == " line 14"));
-    let coverage = carry::PatchCoverage {
-        repo: &repo,
-        safe_directory: false,
-        since: &since,
-        head: &head,
-        patch: "",
-    };
+    let coverage = carry::PatchCoverage::new(&repo, false, &since, &head, "");
     assert!(!carry::covers_standing(&coverage, standing_findings));
-    let coverage = carry::PatchCoverage {
-        head: &since,
-        patch: &original,
-        ..coverage
-    };
+    let coverage = carry::PatchCoverage::new(&repo, false, &since, &since, &original);
     assert!(!carry::covers_standing(&coverage, standing_findings));
 
     git(&repo, &["config", "diff.interHunkContext", "0"]);
@@ -1871,13 +1903,11 @@ fn verified_ancestry_refuses_a_mismatched_intermediate_commit() {
     );
 }
 
-#[test]
-fn oversized_commit_message_requires_a_whole_read() {
-    let (dir, repo, since) = init_repo_on_main();
-    let message = dir.path().join("message");
+fn commit_with_oversized_message(dir: &Path, repo: &Path) {
+    let message = dir.join("message");
     std::fs::write(&message, "x".repeat(17 * 1024 * 1024)).unwrap();
     git(
-        &repo,
+        repo,
         &[
             "commit",
             "--allow-empty",
@@ -1886,6 +1916,62 @@ fn oversized_commit_message_requires_a_whole_read() {
             message.to_str().unwrap(),
         ],
     );
+}
+
+#[test]
+fn protected_path_takes_precedence_over_oversized_ancestry() {
+    let (dir, repo, since) = init_repo_on_main();
+    std::fs::create_dir(repo.join("contracts")).unwrap();
+    std::fs::write(repo.join("contracts/spec.json"), "{}\n").unwrap();
+    git(&repo, &["add", "contracts/spec.json"]);
+    commit_with_oversized_message(dir.path(), &repo);
+    let events = env_with_prior_verdict("review", &since);
+    let policy = GateReadPolicy {
+        delta_touches: vec![DeltaGlob::parse("contracts/**").unwrap()],
+        ..delta_policy()
+    };
+    assert_eq!(
+        plan_for_request(&repo, false, &events, "review", &policy),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaTouches,
+            since_head: Some(since),
+            current_head: Some(git(&repo, &["rev-parse", "HEAD"])),
+            worktree_dirty: false,
+        },
+    );
+}
+
+#[test]
+fn unchanged_finding_blob_can_exhaust_the_object_budget() {
+    let (_dir, repo, _) = init_repo_on_main();
+    let since = commit_file(
+        &repo,
+        "base.txt",
+        &"line\n".repeat(4 * 1024 * 1024),
+        "large base",
+    );
+    let events = env_with_prior_verdict("review", &since);
+    assert_eq!(
+        observe_git_diff(&repo, Some(&since), false),
+        GitDiffObservation::Delta {
+            current_head: since.clone(),
+            changed_files: vec![],
+            patch: PatchObservation::Complete,
+        },
+    );
+    assert_budget_plan(
+        &repo,
+        &since,
+        &events,
+        WholeReadTrigger::DeltaBytesGt,
+        false,
+    );
+}
+
+#[test]
+fn oversized_commit_message_requires_a_whole_read() {
+    let (dir, repo, since) = init_repo_on_main();
+    commit_with_oversized_message(dir.path(), &repo);
     let mut events = env_with_prior_verdict("review", &since);
     assert_budget_plan(
         &repo,

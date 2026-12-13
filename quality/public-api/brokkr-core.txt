@@ -1186,9 +1186,6 @@ pub brokkr_core::gate_read::GitDiffObservation::Delta::patch: brokkr_core::gate_
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::current_head: core::option::Option<alloc::string::String>
 pub brokkr_core::gate_read::GitDiffObservation::HeadOnly::worktree_dirty: bool
-pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded
-pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded::current_head: alloc::string::String
-pub brokkr_core::gate_read::GitDiffObservation::ObjectBudgetExceeded::worktree_dirty: bool
 pub brokkr_core::gate_read::GitDiffObservation::Unreadable
 pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty
 pub brokkr_core::gate_read::GitDiffObservation::WorktreeDirty::current_head: alloc::string::String

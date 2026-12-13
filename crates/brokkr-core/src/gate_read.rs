@@ -176,7 +176,7 @@ pub struct PriorGateVerdict {
 pub enum PatchObservation {
     /// Complete text patch within the 256 KiB patch cap.
     Complete,
-    /// Generated patch exceeded the 256 KiB cap (`delta_bytes_gt`).
+    /// The generated patch or verified ancestry exceeded its byte cap (`delta_bytes_gt`).
     ExceedsMaxBytes,
     /// Diff contained binary or `-diff` non-text files, or a gitlink on
     /// either side (`delta_incomplete`).
@@ -198,18 +198,13 @@ pub enum GitDiffObservation {
         current_head: String,
         worktree_dirty: bool,
     },
-    /// Verifying ancestry exceeded the cumulative object byte limit.
-    ObjectBudgetExceeded {
-        current_head: String,
-        worktree_dirty: bool,
-    },
     /// Current HEAD was read, and the worktree has uncommitted tracked state,
     /// an untracked path no tracked ignore rule hides, or `assume-unchanged`
     /// or `skip-worktree` state
     /// (decision 0109 rulings 9 and 10).
     WorktreeDirty { current_head: String },
-    /// `prior_head` is an ancestor of `current_head` on a clean worktree with
-    /// this sorted changed-path set and patch completeness observation.
+    /// A clean worktree with this sorted changed-path set and patch
+    /// completeness observation. A complete patch also requires verified ancestry.
     Delta {
         current_head: String,
         changed_files: Vec<String>,
@@ -223,7 +218,6 @@ impl GitDiffObservation {
             Self::Unreadable => None,
             Self::HeadOnly { current_head, .. } => current_head.as_deref(),
             Self::AncestorLost { current_head, .. }
-            | Self::ObjectBudgetExceeded { current_head, .. }
             | Self::WorktreeDirty { current_head }
             | Self::Delta { current_head, .. } => Some(current_head.as_str()),
         }
@@ -232,9 +226,9 @@ impl GitDiffObservation {
     fn worktree_dirty(&self) -> bool {
         match self {
             Self::Unreadable | Self::WorktreeDirty { .. } => true,
-            Self::HeadOnly { worktree_dirty, .. }
-            | Self::AncestorLost { worktree_dirty, .. }
-            | Self::ObjectBudgetExceeded { worktree_dirty, .. } => *worktree_dirty,
+            Self::HeadOnly { worktree_dirty, .. } | Self::AncestorLost { worktree_dirty, .. } => {
+                *worktree_dirty
+            }
             Self::Delta { .. } => false,
         }
     }
@@ -408,7 +402,7 @@ fn hydrate_standing_findings(
 /// 6. `delta_touches` — any changed path matches a protected glob.
 /// 7. `delta_files_gt` — changed file count strictly exceeds configured `N`.
 /// 8. `delta_incomplete` — the generated patch contains non-text differences.
-/// 9. `delta_bytes_gt` — the generated patch exceeds the byte limit.
+/// 9. `delta_bytes_gt` — the generated patch or verified objects exceed the byte limit.
 ///
 /// Otherwise, return [`GateReadPlan::Delta`] with a bounded changed-file list and
 /// prior standing findings.
@@ -448,19 +442,6 @@ pub fn plan_gate_read(
             worktree_dirty,
         } => GateReadPlan::Full {
             trigger: WholeReadTrigger::AncestorLost,
-            since_head: Some(since_head.to_string()),
-            current_head: Some(current_head),
-            worktree_dirty,
-        },
-        GitDiffObservation::ObjectBudgetExceeded {
-            current_head,
-            worktree_dirty,
-        } => GateReadPlan::Full {
-            trigger: if worktree_dirty || prior.worktree_dirty {
-                WholeReadTrigger::WorktreeDirty
-            } else {
-                WholeReadTrigger::DeltaBytesGt
-            },
             since_head: Some(since_head.to_string()),
             current_head: Some(current_head),
             worktree_dirty,
