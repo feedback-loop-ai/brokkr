@@ -825,35 +825,21 @@ fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
     )
 }
 
-/// Drive one qualified cold probe whose shim is `body`, forwarding each
-/// settled observation alongside the transcript path, and report what it
-/// answered beside the wall time.
+/// Stage a cold qualified probe's retained transcript parent, shim executable,
+/// launch plan, and command vector.
 #[cfg(unix)]
-fn run_qualified_probe_observed(
+fn prepare_qualified_probe(
     dir: &std::path::Path,
     name: &str,
-    requested: bool,
     body: impl FnOnce(&std::path::Path) -> String,
-    mut observer: impl FnMut(&std::path::Path, &DshObservation),
-) -> (Invocation, std::time::Duration) {
+) -> (std::path::PathBuf, DshLaunch, Vec<String>) {
     let root = dir.join("seat");
     let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     let shim = executable(dir, name, &body(&transcript));
     let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
     let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
-    let began = std::time::Instant::now();
-    let invocation = super::dsh_launch::invoke_dsh_launch_observed(
-        launch,
-        command,
-        &[],
-        &mut ProbeAnswer::new(requested),
-        &mut |_| {},
-        super::tests::wait_for_exit,
-        &mut |obs| observer(&transcript, obs),
-    )
-    .expect("the qualified probe reports");
-    (invocation, began.elapsed())
+    (transcript, launch, command)
 }
 
 /// Drive one qualified cold probe whose shim is `body` and report what it
@@ -865,7 +851,19 @@ fn run_qualified_probe(
     requested: bool,
     body: impl FnOnce(&std::path::Path) -> String,
 ) -> (Invocation, std::time::Duration) {
-    run_qualified_probe_observed(dir, name, requested, body, |_, _| {})
+    let (_, launch, command) = prepare_qualified_probe(dir, name, body);
+    let began = std::time::Instant::now();
+    let invocation = super::dsh_launch::invoke_dsh_launch_observed(
+        launch,
+        command,
+        &[],
+        &mut ProbeAnswer::new(requested),
+        &mut |_| {},
+        super::tests::wait_for_exit,
+        &mut |_| {},
+    )
+    .expect("the qualified probe reports");
+    (invocation, began.elapsed())
 }
 
 /// Assert that a qualified probe reported its turn-1 `seat-turn` answer.
@@ -921,34 +919,68 @@ fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout noise must
 /// not delay the transcript's answer either. The old route polled only on
 /// a receive timeout, so continuous noise lines held the transcript off.
-/// Write the transcript synchronously on the first malformed observation
-/// while 63 more noise lines are already buffered in the same pipe write,
-/// and require the probe to answer on that pass instead of draining the
-/// rest of the noise first.
+/// Feed a pre-populated, closed channel into `invoke_dsh_stream_json_with`
+/// — one init line followed by 64 malformed lines — and write the transcript
+/// synchronously on the first malformed observation. Because all noise lines
+/// are already queued with no reader thread racing `DSH_POLL_IDLE`, a
+/// regression that polls only on timeout drains all 64 noise lines under
+/// every schedule; the child fixture blocks on a writerless FIFO so
+/// `ProbeStopped` holds regardless of how long the test pauses.
 #[cfg(unix)]
 #[test]
 fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("hold.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let (transcript, launch, command) =
+        prepare_qualified_probe(dir.path(), "dsh-qualified-probe-noise", |_| {
+            format!(
+                "#!/bin/sh\nwhile :; do read _ <'{fifo}'; done\n",
+                fifo = fifo.display(),
+            )
+        });
+    let mode = launch.stream_mode.expect("stream-json launch");
+    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut watch = DshRootWatch::new(&launch, Transcript::dsh_at(launch.persistence_home.clone()));
+    let mut session_meta = Map::new();
+    let mut probe = ProbeAnswer::new(true);
+
+    let (lines, reads) = std::sync::mpsc::channel();
+    lines
+        .send(Ok(
+            r#"{"type":"system","subtype":"init","session_id":"session-1"}"#.to_string(),
+        ))
+        .unwrap();
+    for _ in 0..64 {
+        lines.send(Ok("not a stream line".to_string())).unwrap();
+    }
+    drop(lines);
+
     let mut malformed_seen = 0usize;
     let mut probe_stopped = false;
-    let (invocation, _) = run_qualified_probe_observed(
-        dir.path(),
-        "dsh-qualified-probe-noise",
-        true,
-        |_| {
-            let noise = "not a stream line\n".repeat(64);
-            format!(
-                "#!/bin/sh\n\
-                 printf '%s' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}\n{noise}'\n\
-                 exec sleep 30\n",
-            )
+    let run = super::dsh_launch::invoke_dsh_stream_json_with(
+        super::dsh_launch::DshStreamCall {
+            command: &command,
+            mode,
+            launch: &launch,
+            bindings: &[],
+            probe: &mut probe,
+            watch: &mut watch,
+            hold: &mut hold,
+            session_meta: &mut session_meta,
         },
-        |transcript, obs| {
+        move |_| reads,
+        &mut |_| {},
+        &mut |obs| {
             if obs.line == DshStreamLine::Malformed {
                 malformed_seen += 1;
                 if malformed_seen == 1 {
                     std::fs::write(
-                        transcript,
+                        &transcript,
                         format!("{DSH_PROBE_SESSION_LINE}\n{DSH_PROBE_ANSWER_LINE}\n"),
                     )
                     .unwrap();
@@ -957,7 +989,10 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
                 probe_stopped = true;
             }
         },
-    );
+        super::tests::wait_for_exit,
+    )
+    .expect("the qualified probe reports");
+
     assert_eq!(
         malformed_seen, 1,
         "the probe must poll the transcript on the first malformed line before the remaining stdout noise"
@@ -966,7 +1001,7 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
         probe_stopped,
         "the probe must stop the noisy child once the transcript answers"
     );
-    assert_turn_one_answer(invocation);
+    assert_turn_one_answer(run.invocation);
 }
 
 /// #430 M1 (returned review, decision 0103 ruling 4(a); decision 0071

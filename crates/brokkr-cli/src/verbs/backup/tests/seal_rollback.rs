@@ -190,9 +190,9 @@ fn open_dir_no_follow_publish_at_and_sync_dir_file_cover_error_paths() {
     assert_eq!(dup.kind(), std::io::ErrorKind::AlreadyExists);
 
     // `/dev/null` is not a syncable directory on either Linux (`EINVAL`) or
-    // macOS (`ENOTTY`/`ENOTSUP`), so `sync_dir_file` must surface an error on
-    // both platforms; macOS directory `EINVAL` suppression is proven directly
-    // through `sync_dir_file_with`.
+    // macOS (`ENODEV`/`ENOTTY`/`ENOTSUP`), so `sync_dir_file` must surface an
+    // error on both platforms; macOS directory `EINVAL` suppression is proven
+    // directly through `sync_dir_file_with`.
     let dev_null = fs::File::open("/dev/null").unwrap();
     let null_err = sync_dir_file(&dev_null).unwrap_err();
     #[cfg(target_os = "macos")]
@@ -200,11 +200,12 @@ fn open_dir_no_follow_publish_at_and_sync_dir_file_cover_error_paths() {
         matches!(
             null_err.raw_os_error(),
             Some(code)
-                if code == rustix::io::Errno::NOTTY.raw_os_error()
+                if code == rustix::io::Errno::NODEV.raw_os_error()
+                    || code == rustix::io::Errno::NOTTY.raw_os_error()
                     || code == rustix::io::Errno::NOTSUP.raw_os_error()
                     || code == rustix::io::Errno::OPNOTSUPP.raw_os_error()
         ),
-        "expected ENOTTY/ENOTSUP/EOPNOTSUPP from syncing /dev/null on macOS, got {null_err:?}"
+        "expected ENODEV/ENOTTY/ENOTSUP/EOPNOTSUPP from syncing /dev/null on macOS, got {null_err:?}"
     );
     #[cfg(not(target_os = "macos"))]
     assert_eq!(null_err.kind(), std::io::ErrorKind::InvalidInput);
