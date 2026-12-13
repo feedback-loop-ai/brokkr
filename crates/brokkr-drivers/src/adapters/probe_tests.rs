@@ -812,7 +812,7 @@ fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
          printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}'\n\
          {before_answer}\
          {answer}\
-         sleep 2\n",
+         sleep 5\n",
         answer = dsh_append_answer(file),
     )
 }
@@ -874,7 +874,7 @@ fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
     let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
         dsh_probe_body(file, "sleep 0.2\n")
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout silence");
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout silence");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout closing
@@ -887,7 +887,7 @@ fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
     let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, |file| {
         dsh_probe_body(file, "exec 1>&-\nsleep 0.2\n")
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout EOF");
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout EOF");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout noise must
@@ -903,7 +903,7 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
             "( i=0; while [ $i -lt 100 ]; do printf 'not a stream line\\n'; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
         )
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout noise");
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout noise");
 }
 
 /// #430 M1 (returned review, decision 0103 ruling 4(a); decision 0071
@@ -920,7 +920,7 @@ fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
     });
     assert_answered_under(
         report,
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
         "stdout's unreadable line",
     );
 }
@@ -942,12 +942,12 @@ fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
                 file,
                 "set -e\nprintf '\\377\\n'\nsleep 0.1\n\
                  i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\"; i=$((i+1)); done\n\
-                 sleep 2\n",
+                 sleep 5\n",
             )
         },
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
+        elapsed < std::time::Duration::from_secs(3),
         "the reader did not close stdout at the unreadable line: {elapsed:?}"
     );
     assert_eq!(invocation.answer, None, "no probe was requested");

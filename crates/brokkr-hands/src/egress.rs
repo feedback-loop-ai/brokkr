@@ -704,13 +704,39 @@ impl DeadlinedClient {
     }
 
     fn apply_read_deadline(&self) -> io::Result<()> {
-        self.stream
-            .set_read_timeout(self.deadline.timeout_or_err()?)
+        let timeout = self.deadline.timeout_or_err()?;
+        apply_read_timeout_with(timeout, |dur| self.stream.set_read_timeout(dur))
     }
 
     fn apply_write_deadline(&self) -> io::Result<()> {
         self.stream
             .set_write_timeout(self.deadline.timeout_or_err()?)
+    }
+}
+
+/// Apply a per-read socket timeout, tolerating the peer-closed errors
+/// (`EINVAL`, `ENOTCONN`, `ECONNRESET`, `EPIPE`) macOS returns from
+/// `setsockopt(SO_RCVTIMEO)` after the client closes with unread request
+/// bytes still buffered in the kernel, so the following `read` drains the
+/// buffered head and preserves its target in the denial record.
+fn apply_read_timeout_with(
+    timeout: Duration,
+    set_timeout: impl FnOnce(Duration) -> io::Result<()>,
+) -> io::Result<()> {
+    match set_timeout(timeout) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::InvalidInput
+                    | io::ErrorKind::NotConnected
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
     }
 }
 

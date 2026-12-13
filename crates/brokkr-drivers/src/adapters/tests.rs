@@ -7422,7 +7422,7 @@ fn a_qualified_dsh_child_confirms_the_root_and_folds_current_only() {
     });
     let (rejoined, boundary) = owned_dsh_root(dir.path(), &offered, "session-1", &dsh_session_file)
         .expect("the published address re-admits its own root");
-    assert_eq!(rejoined, root);
+    assert_eq!(rejoined, std::fs::canonicalize(&root).unwrap());
     assert_eq!(
         boundary, 28,
         "the current work is the next offer's baseline"
@@ -13064,7 +13064,7 @@ fn an_eighty_character_multibyte_dsh_locator_round_trips_through_warm_planning()
     assert!(!launch.command.contains(&"--new".to_string()));
     assert_eq!(
         launch.root,
-        dir.path().join(&locator),
+        std::fs::canonicalize(dir.path().join(&locator)).unwrap(),
         "the original root, not a replacement allocation"
     );
     assert_eq!(dsh_staging_calls(), 1);

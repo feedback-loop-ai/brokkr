@@ -13,8 +13,8 @@ use tempfile::TempDir;
 
 use super::super::bundle::{
     open_dir_no_follow, open_regular_file_with_stat, publish_noclobber_at,
-    publish_noclobber_dir_at, sync_dir_file, unlink_if_same_at, BundleError, RollbackFailure,
-    RollbackStep, UnlinkOutcome, BUNDLE_MANIFEST_FILE, DEFAULT_MAX_ARTIFACT_BYTES,
+    publish_noclobber_dir_at, sync_dir_file, sync_dir_file_with, unlink_if_same_at, BundleError,
+    RollbackFailure, RollbackStep, UnlinkOutcome, BUNDLE_MANIFEST_FILE, DEFAULT_MAX_ARTIFACT_BYTES,
 };
 use super::super::collect::{publish_seal_files, take_bundle_with, BundleOptions};
 use super::super::signature::BUNDLE_SIGNATURE_FILE;
@@ -189,12 +189,18 @@ fn open_dir_no_follow_publish_at_and_sync_dir_file_cover_error_paths() {
         publish_noclobber_at(&staged, dir_handle.as_fd(), OsStr::new("existing")).unwrap_err();
     assert_eq!(dup.kind(), std::io::ErrorKind::AlreadyExists);
 
+    // `/dev/null` is not a syncable directory on either Linux (`EINVAL`) or
+    // macOS (`ENOTTY`/`ENOTSUP`), so `sync_dir_file` must surface an error on
+    // both platforms; macOS directory `EINVAL` suppression is proven directly
+    // through `sync_dir_file_with`.
     let dev_null = fs::File::open("/dev/null").unwrap();
-    let null_sync = sync_dir_file(&dev_null);
-    #[cfg(target_os = "macos")]
-    assert!(null_sync.is_ok());
-    #[cfg(not(target_os = "macos"))]
-    assert!(null_sync.is_err());
+    assert!(sync_dir_file(&dev_null).is_err());
+    let invalid =
+        sync_dir_file_with(|| Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)));
+    let expected_kind = (!cfg!(target_os = "macos")).then_some(std::io::ErrorKind::InvalidInput);
+    assert_eq!(invalid.err().map(|err| err.kind()), expected_kind);
+    let other = sync_dir_file_with(|| Err(std::io::Error::other("sync failed")));
+    assert_eq!(other.unwrap_err().kind(), std::io::ErrorKind::Other);
 }
 
 #[test]

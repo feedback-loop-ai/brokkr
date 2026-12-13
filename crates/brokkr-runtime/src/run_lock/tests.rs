@@ -106,13 +106,12 @@ fn a_taken_lock_records_the_holders_facts() {
 /// 0700, by its own name; the file refuses a link, a second link and a
 /// mode others may read, by its own name. The linked directory is one
 /// this user owns at 0700, so only `O_NOFOLLOW` refuses it.
-#[test]
-fn the_directory_and_file_refuse_links_other_modes_and_owners() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("forge.db");
+fn assert_directory_and_file_refuse(root: &Path) {
+    let path = root.join("forge.db");
     let store = Store::open(&path).unwrap();
-    let at = runs(&path);
-    let elsewhere = dir.path().join("elsewhere");
+    let canonical = canonical_lock_root(&path);
+    let at = runs(&canonical);
+    let elsewhere = root.join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
     std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -151,8 +150,8 @@ fn the_directory_and_file_refuse_links_other_modes_and_owners() {
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
     drop(take(&store, "run").unwrap());
 
-    let file = lock(&path, "run");
-    let other = dir.path().join("other");
+    let file = lock(&canonical, "run");
+    let other = root.join("other");
     std::fs::write(&other, "").unwrap();
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_file(&file).unwrap();
@@ -168,14 +167,38 @@ fn the_directory_and_file_refuse_links_other_modes_and_owners() {
     );
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, "").unwrap();
-    std::fs::hard_link(&file, dir.path().join("second")).unwrap();
+    std::fs::hard_link(&file, root.join("second")).unwrap();
     assert_eq!(
         take(&store, "run").unwrap_err(),
         RunLockError::File(file.clone())
     );
-    std::fs::remove_file(dir.path().join("second")).unwrap();
+    std::fs::remove_file(root.join("second")).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
     assert_eq!(take(&store, "run").unwrap_err(), RunLockError::File(file));
+}
+
+#[test]
+fn the_directory_and_file_refuse_links_other_modes_and_owners() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_directory_and_file_refuse(dir.path());
+}
+
+/// A temporary directory paired with a symlink pointing at a real child
+/// directory, reproducing macOS's `/var` -> `/private/var` path aliasing on
+/// Linux (#1659).
+pub(crate) fn symlinked_tempdir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    (dir, link)
+}
+
+#[test]
+fn the_directory_and_file_refuse_under_a_symlinked_root() {
+    let (_dir, link) = symlinked_tempdir();
+    assert_directory_and_file_refuse(&link);
 }
 
 /// A run id that would reach outside the lock directory is refused by

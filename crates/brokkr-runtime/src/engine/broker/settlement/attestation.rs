@@ -106,10 +106,9 @@ pub(super) fn reserved_for(
     // view.
     let found = inventory(root.dir(), root.path(), ["", run], budget)?;
     let journal = beside(journal);
-    let ours = found
-        .standing
-        .into_iter()
-        .filter(|held| (held.run == run) & (held.journal == journal) & !held.attempts.is_empty());
+    let ours = found.standing.into_iter().filter(|held| {
+        (held.run == run) & (beside(&held.journal) == journal) & !held.attempts.is_empty()
+    });
     let whole = |held: Standing| {
         let at = root.path().join(&held.repo).join(run).join(RESERVATION);
         match (held.whole, held.newer) {
