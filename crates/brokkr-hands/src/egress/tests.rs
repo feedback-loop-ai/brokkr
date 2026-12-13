@@ -1819,28 +1819,85 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
     assert!(state.snapshot().decisions.is_empty());
 }
 
+fn read_once_bounded(sock: ProxySocket) -> io::Result<usize> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        let res = match &sock {
+            ProxySocket::Tcp(s) => Read::read(&mut { s }, &mut buf),
+            ProxySocket::Unix(s) => Read::read(&mut { s }, &mut buf),
+        };
+        let _ = tx.send(res);
+    });
+    rx.recv_timeout(Duration::from_millis(200))
+        .expect("read must stay bounded after set_read_timeout fallback")
+}
+
 #[test]
 fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
     let dur = Duration::from_secs(5);
-    assert!(apply_read_timeout_with(dur, |got| {
+
+    // 1. Success passes the timeout through; non-peer-closed errors propagate.
+    let (srv, _cli) = UnixStream::pair().unwrap();
+    let sock = ProxySocket::Unix(srv);
+    assert!(apply_read_timeout_with(&sock, dur, |_, got| {
         assert_eq!(got, dur);
         Ok(())
     })
     .is_ok());
+    let err = apply_read_timeout_with(&sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+    // 2. Peer-closed errors drain already-buffered request bytes without blocking.
+    let (srv, mut cli) = UnixStream::pair().unwrap();
+    let req = b"POST http://up.example.test/drop HTTP/1.1\r\n\r\n";
+    cli.write_all(req).unwrap();
+    drop(cli);
+    let sock = ProxySocket::Unix(srv);
+    apply_read_timeout_with(&sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::InvalidInput))
+    })
+    .unwrap();
+    let ProxySocket::Unix(mut srv) = sock else {
+        unreachable!();
+    };
+    let mut drained = Vec::new();
+    srv.read_to_end(&mut drained).unwrap();
+    assert_eq!(drained, req);
+
+    // 3. Every tolerated error switches a real open silent socket (Unix and TCP)
+    //    to non-blocking so the subsequent read returns WouldBlock immediately.
     for kind in [
         io::ErrorKind::InvalidInput,
         io::ErrorKind::NotConnected,
         io::ErrorKind::ConnectionReset,
         io::ErrorKind::BrokenPipe,
     ] {
-        assert!(
-            apply_read_timeout_with(dur, |_| Err(io::Error::from(kind))).is_ok(),
-            "peer-closed setsockopt error {kind:?} must allow draining buffered head"
+        let (srv, _silent_peer) = UnixStream::pair().unwrap();
+        let sock = ProxySocket::Unix(srv);
+        apply_read_timeout_with(&sock, dur, |_, _| Err(io::Error::from(kind))).unwrap();
+        let err = read_once_bounded(sock).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::WouldBlock,
+            "fallback for {kind:?} must fail immediately instead of blocking"
         );
     }
-    let err = apply_read_timeout_with(dur, |_| {
-        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _silent_tcp_peer = TcpStream::connect(addr).unwrap();
+    let (srv_tcp, _) = listener.accept().unwrap();
+    let tcp_sock = ProxySocket::Tcp(srv_tcp);
+    apply_read_timeout_with(&tcp_sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::InvalidInput))
     })
-    .unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    .unwrap();
+    assert_eq!(
+        read_once_bounded(tcp_sock).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }

@@ -900,7 +900,7 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-noise", true, |file| {
         dsh_probe_body(
             file,
-            "( i=0; while [ $i -lt 100 ]; do printf 'not a stream line\\n'; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
+            "( i=0; while [ $i -lt 250 ]; do printf 'not a stream line\\n' || exit 0; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
         )
     });
     assert_answered_under(report, std::time::Duration::from_secs(3), "stdout noise");

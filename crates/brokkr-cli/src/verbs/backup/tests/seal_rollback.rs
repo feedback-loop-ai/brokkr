@@ -194,7 +194,20 @@ fn open_dir_no_follow_publish_at_and_sync_dir_file_cover_error_paths() {
     // both platforms; macOS directory `EINVAL` suppression is proven directly
     // through `sync_dir_file_with`.
     let dev_null = fs::File::open("/dev/null").unwrap();
-    assert!(sync_dir_file(&dev_null).is_err());
+    let null_err = sync_dir_file(&dev_null).unwrap_err();
+    #[cfg(target_os = "macos")]
+    assert!(
+        matches!(
+            null_err.raw_os_error(),
+            Some(code)
+                if code == rustix::io::Errno::NOTTY.raw_os_error()
+                    || code == rustix::io::Errno::NOTSUP.raw_os_error()
+                    || code == rustix::io::Errno::OPNOTSUPP.raw_os_error()
+        ),
+        "expected ENOTTY/ENOTSUP/EOPNOTSUPP from syncing /dev/null on macOS, got {null_err:?}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(null_err.kind(), std::io::ErrorKind::InvalidInput);
     let invalid =
         sync_dir_file_with(|| Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)));
     let expected_kind = (!cfg!(target_os = "macos")).then_some(std::io::ErrorKind::InvalidInput);
