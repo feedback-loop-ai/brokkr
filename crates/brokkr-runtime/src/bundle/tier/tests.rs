@@ -986,6 +986,40 @@ fn pi_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
 }
 
 #[test]
+fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
+    let workspace = Workspace::new();
+    workspace.adapter(json!("fresh-1"));
+    let mut command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    command["hands"] = json!("workspace");
+    let bundle = workspace.compile(command, &[]).unwrap();
+    let SeatBody::Invocation(Invocation::Single { written, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single inline seat");
+    };
+    assert_eq!(
+        &written[1..],
+        [
+            "driver",
+            "pi",
+            "--",
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ]
+    );
+}
+
+#[test]
 fn pi_ultra_model_evidence_requires_a_nonempty_string() {
     let workspace = provisional_workspace("pi", "pi-gemini4-hydrogen");
     let path = workspace.path("adapters/pi.json");
@@ -996,7 +1030,7 @@ fn pi_ultra_model_evidence_requires_a_nonempty_string() {
         invalid(&workspace),
         format!(
             "adapter 'pi' ({}) 'models.pi-gemini4-hydrogen' needs a non-empty string 'measured'",
-            path.display()
+            path.canonicalize().unwrap().display()
         )
     );
 }

@@ -235,6 +235,17 @@ pub(crate) fn serve_io(
 }
 
 /// [`super::run_seat_with`] over a start not yet read, as the suites drive it.
+/// Settle one already-built [`super::Invocation`] through [`super::run_seat_with`].
+#[cfg(test)]
+pub(crate) fn settle_invocation(
+    kind: AdapterKind,
+    start: &Value,
+    invocation: super::Invocation,
+    send: &mut impl FnMut(crate::Body),
+) {
+    run_seat_with(kind, Ok(()), start, send, |_, _, _, _| Ok(invocation));
+}
+
 #[cfg(test)]
 pub(super) fn run_seat_with(
     kind: AdapterKind,

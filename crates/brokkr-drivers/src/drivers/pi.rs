@@ -227,6 +227,7 @@ pub(crate) struct PiPlan {
     workdir: String,
     controls: Controls,
     turn: TurnPlan,
+    staged_secrets: Vec<secret::BoundSecret>,
 }
 
 enum TurnPlan {
@@ -438,7 +439,7 @@ impl PiPlan {
     }
 
     fn run_turn(
-        &self,
+        &mut self,
         ctx: &LaunchContext<'_>,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, DriverError> {
@@ -469,7 +470,13 @@ impl PiPlan {
             (&self.workdir, &env),
             ctx.bindings,
         )?;
-        let mut fold = fold::Fold::new(&self.controls.pin, &self.controls.effort, shape);
+        let mut fold = fold::Fold::new(
+            &self.controls.pin,
+            &self.controls.effort,
+            shape,
+            ctx.bindings,
+            &self.staged_secrets,
+        );
         let mut early = None;
         let turn = streamed_lines(
             fed,
@@ -485,7 +492,7 @@ impl PiPlan {
             fold::Fold::observed,
         )?;
         let header = fold.header.take();
-        let invocation = fold.finish(turn, ctx.bindings, || {
+        let mut invocation = fold.finish(turn, || {
             if let Some(early) = early.as_mut() {
                 early.invalidate(emit);
             } else if let Some(row) = retraction.as_ref() {
@@ -493,6 +500,7 @@ impl PiPlan {
             }
         })?;
         let Some(kept) = kept else {
+            invocation.staged_secrets = std::mem::take(&mut self.staged_secrets);
             return Ok(invocation);
         };
         kept.retained.settle(
@@ -522,9 +530,11 @@ fn plan_with(
     }
     hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
     let dir = stage_host(ctx, &hands)?;
-    if ultra {
-        auth::stage(dir.path()).map_err(LaunchError::from)?;
-    }
+    let staged_secrets = if ultra {
+        auth::stage(dir.path()).map_err(LaunchError::from)?
+    } else {
+        Vec::new()
+    };
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
     let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
@@ -542,6 +552,7 @@ fn plan_with(
         workdir,
         controls,
         turn,
+        staged_secrets,
     })
 }
 
@@ -613,7 +624,7 @@ fn agent_environment(agent_dir: &str) -> [(&str, &str); 1] {
 }
 
 fn stage_host(ctx: &LaunchContext<'_>, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
-    let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
+    let root = mcp::host_stage_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
     stage(&root, hands)
 }
 

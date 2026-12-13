@@ -4,7 +4,39 @@ fn bound(name: &str, value: &[u8]) -> BoundSecret {
     BoundSecret {
         name: name.to_string(),
         secret: Secret::new(value.to_vec()),
+        mask_only: false,
     }
+}
+
+#[test]
+fn mask_only_secret_redacts_every_surface_without_binding_environment() {
+    let staged = BoundSecret::mask_only(
+        "STAGED_TOKEN".to_string(),
+        Secret::new(b"ultra-refresh-value".to_vec()),
+    );
+    let declared = bound("ENV_TOKEN", b"declared-env-value");
+    let bindings = [declared, staged];
+    let mut cmd = std::process::Command::new("true");
+    bind_environment(&mut cmd, &bindings).unwrap();
+    let envs: Vec<_> = cmd.get_envs().collect();
+    assert_eq!(
+        envs,
+        vec![(
+            std::ffi::OsStr::new("ENV_TOKEN"),
+            Some(std::ffi::OsStr::new("declared-env-value"))
+        )]
+    );
+    assert_eq!(
+        mask_projected("tok=ultra-refresh-value env=declared-env-value", &bindings),
+        "tok=[secret:STAGED_TOKEN] env=[secret:ENV_TOKEN]"
+    );
+    assert_eq!(
+        BoundSecret::mask_ansi_evidence(b"err=ultra-refresh-value", &bindings),
+        "err=[secret:STAGED_TOKEN]"
+    );
+    let mut value = serde_json::json!({"note": "ultra-refresh-value"});
+    mask_json(&mut value, &bindings);
+    assert_eq!(value, serde_json::json!({"note": "[secret:STAGED_TOKEN]"}));
 }
 
 // -------------------------------------------------- layer 4: type

@@ -148,8 +148,10 @@ enum Refusal {
     Effort { asked: String, served: String },
     #[error("effort_refused: pi reported Invalid thinking level")]
     InvalidThinking,
-    #[error("not_logged_in: pi found no API key; {0}")]
+    #[error("not_logged_in: pi found no API key; set {0}")]
     SignedOut(&'static str),
+    #[error("not_logged_in: pi found no API key for {0}")]
+    SignedOutProvider(String),
     #[error("not_logged_in: pi found no {PI_ULTRA_ROUTE} credential; run `{SIGN_IN}`")]
     UltraSignedOut,
     #[error("launch_refused: pi reported Unknown option")]
@@ -174,10 +176,35 @@ enum Refusal {
     UnexpectedTool { tool: String, expected: String },
 }
 
+/// Mask raw evidence bytes against both declared seat bindings and staged
+/// file-backed credentials (such as pi's Ultra entry).
+fn mask_evidence(raw: &[u8], declared: &[BoundSecret], staged: &[BoundSecret]) -> String {
+    let words = plain_evidence(raw, declared);
+    if staged.is_empty() {
+        return words;
+    }
+    plain_evidence(words.as_bytes(), staged)
+}
+
+/// Mask projected text against staged file-backed credentials only, leaving
+/// declared seat bindings to the single downstream checkpoint choke point.
+fn mask_staged(text: String, staged: &[BoundSecret]) -> String {
+    if staged.is_empty() {
+        return text;
+    }
+    secret::mask_projected(&text, staged)
+}
+
+/// Mask projected text against both declared seat bindings and staged
+/// file-backed credentials.
+fn mask_text_with(text: &str, declared: &[BoundSecret], staged: &[BoundSecret]) -> String {
+    mask_staged(secret::mask_projected(text, declared), staged)
+}
+
 impl Refusal {
-    fn masked(self, bindings: &[BoundSecret]) -> PreSessionRefusal {
-        let words = plain_evidence(self.to_string().as_bytes(), bindings);
-        let words = secret::mask_projected(&words, bindings);
+    fn masked(self, declared: &[BoundSecret], staged: &[BoundSecret]) -> PreSessionRefusal {
+        let words = mask_evidence(self.to_string().as_bytes(), declared, staged);
+        let words = mask_text_with(&words, declared, staged);
         let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
         let (class, status) = if matches!(self, Self::Quota(_)) {
             (RefusalClass::RateLimit, Some(429))
@@ -192,12 +219,69 @@ impl Refusal {
 /// A per-minute or other 429 keeps the ordinary provider error.
 fn provider_error(pin: &str, words: String) -> Refusal {
     if split_route(pin).0 == Some(PI_ULTRA_ROUTE)
-        && matches!(words.split_once([' ', ':']), Some(("429", _)))
+        && matches!(
+            words.split_once(|ch: char| ch.is_whitespace() || ch == ':'),
+            Some(("429", _))
+        )
         && allowance_reached(&words)
     {
         return Refusal::Quota(words);
     }
     Refusal::Provider(words)
+}
+
+/// Provider API-key environment variables from pi 1.9's `--help` record.
+const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("ant-ling", "ANT_LING_API_KEY"),
+    ("baseten", "BASETEN_API_KEY"),
+    ("cerebras", "CEREBRAS_API_KEY"),
+    ("deepseek", "DEEPSEEK_API_KEY"),
+    ("fireworks", "FIREWORKS_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("meta", "META_API_KEY"),
+    ("minimax", "MINIMAX_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("moonshot", "MOONSHOT_API_KEY"),
+    ("nvidia", "NVIDIA_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("opencode", "OPENCODE_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("qwen-token-plan", "QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+    ("qwen-token-plan-cn", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"),
+    (
+        "qwen-token-plan-individual",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    ),
+    (
+        "qwen-token-plan-individual-cn",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    ),
+    ("together", "TOGETHER_API_KEY"),
+    ("xai", "XAI_API_KEY"),
+    ("xiaomi", "XIAOMI_API_KEY"),
+    ("xiaomi-token-plan-ams", "XIAOMI_TOKEN_PLAN_AMS_API_KEY"),
+    ("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY"),
+    ("xiaomi-token-plan-sgp", "XIAOMI_TOKEN_PLAN_SGP_API_KEY"),
+    ("zai", "ZAI_API_KEY"),
+    ("zai-coding-cn", "ZAI_CODING_CN_API_KEY"),
+];
+
+fn provider_api_key_var(provider: &str) -> Option<&'static str> {
+    PROVIDER_API_KEY_VARS
+        .iter()
+        .find_map(|&(route, var)| (route == provider).then_some(var))
+}
+
+fn signed_out_refusal(pin: &str) -> Refusal {
+    let provider = split_route(pin).0.unwrap_or(pin);
+    if provider == PI_ULTRA_ROUTE {
+        return Refusal::UltraSignedOut;
+    }
+    match provider_api_key_var(provider) {
+        Some(var) => Refusal::SignedOut(var),
+        None => Refusal::SignedOutProvider(provider.to_owned()),
+    }
 }
 
 fn allowance_reached(words: &str) -> bool {
@@ -288,6 +372,8 @@ pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
     shape: Shape<'a>,
+    declared: &'a [BoundSecret],
+    staged: &'a [BoundSecret],
     pub(super) header: Option<Header>,
     position: Position,
     usage: Usage,
@@ -299,11 +385,19 @@ pub(super) struct Fold<'a> {
 }
 
 impl<'a> Fold<'a> {
-    pub(super) fn new(pin: &'a str, effort: &'a str, shape: Shape<'a>) -> Self {
+    pub(super) fn new(
+        pin: &'a str,
+        effort: &'a str,
+        shape: Shape<'a>,
+        declared: &'a [BoundSecret],
+        staged: &'a [BoundSecret],
+    ) -> Self {
         Self {
             pin,
             effort,
             shape,
+            declared,
+            staged,
             header: None,
             position: Position::Opening,
             usage: Usage::default(),
@@ -370,9 +464,12 @@ impl<'a> Fold<'a> {
                     args,
                 },
             ) => {
-                let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
+                let mut row = json!({
+                    "tool_use_id": mask_staged(tool_call_id, self.staged),
+                    "tool": mask_staged(tool_name, self.staged),
+                });
                 if let Some(path) = args.path {
-                    row["target"] = Value::String(path);
+                    row["target"] = Value::String(mask_staged(path, self.staged));
                 }
                 self.tool(Step::ItemStarted, row, emit);
             }
@@ -384,8 +481,11 @@ impl<'a> Fold<'a> {
                     is_error,
                 },
             ) => {
-                let row =
-                    json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
+                let row = json!({
+                    "tool_use_id": mask_staged(tool_call_id, self.staged),
+                    "tool": mask_staged(tool_name, self.staged),
+                    "is_error": is_error,
+                });
                 self.tool(Step::ItemCompleted, row, emit);
             }
             (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
@@ -467,14 +567,7 @@ impl<'a> Fold<'a> {
             return Some(Refusal::InvalidThinking);
         }
         if observed.said("No API key found for") {
-            return Some(match split_route(self.pin).0 {
-                Some(PI_ULTRA_ROUTE) => Refusal::UltraSignedOut,
-                Some("qwen-token-plan") => Refusal::SignedOut("set QWEN_TOKEN_PLAN_TEAM_API_KEY"),
-                Some("qwen-token-plan-individual") => {
-                    Refusal::SignedOut("set QWEN_TOKEN_PLAN_API_KEY")
-                }
-                _ => Refusal::SignedOut("set DEEPSEEK_API_KEY"),
-            });
+            return Some(signed_out_refusal(self.pin));
         }
         if self.rejoining() {
             if observed.said("No project session found with id") {
@@ -543,7 +636,6 @@ impl<'a> Fold<'a> {
     pub(super) fn finish(
         self,
         turn: Turn,
-        bindings: &[BoundSecret],
         retract: impl FnOnce(),
     ) -> Result<Invocation, DriverError> {
         let rejoining = self.rejoining();
@@ -557,7 +649,7 @@ impl<'a> Fold<'a> {
             _ => self.refusal.or(end),
         };
         let definitive = matches!(refusal, Some(Refusal::Identity(_)));
-        let refusal = refusal.map(|refusal| refusal.masked(bindings));
+        let refusal = refusal.map(|refusal| refusal.masked(self.declared, self.staged));
         if let Some(late) = refusal
             .as_ref()
             .filter(|_| definitive || self.worked || rejoining)
@@ -573,7 +665,7 @@ impl<'a> Fold<'a> {
                 turn.exit_code,
                 meta,
                 Some(json!({
-                    "text": secret::mask_projected(&self.answer, bindings)
+                    "text": mask_text_with(&self.answer, self.declared, self.staged)
                 })),
             )
         };
@@ -581,12 +673,15 @@ impl<'a> Fold<'a> {
             exit_code,
             session_meta,
             notes: String::new(),
-            stderr: turn.captured.evidence(|raw| plain_evidence(raw, bindings)),
+            stderr: turn
+                .captured
+                .evidence(|raw| mask_evidence(raw, self.declared, self.staged)),
             state: None,
             refusal,
             answer,
             launch: LaunchTerminal::Cold,
             result_exists: None,
+            staged_secrets: Vec::new(),
         })
     }
 }

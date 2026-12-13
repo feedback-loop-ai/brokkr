@@ -358,6 +358,7 @@ fn invocation(
         answer,
         launch: LaunchTerminal::Cold,
         result_exists: None,
+        staged_secrets: Vec::new(),
     }
 }
 

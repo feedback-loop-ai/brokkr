@@ -631,6 +631,7 @@ fn drive_fed<D: HarnessDriver, S, R: BufRead>(
         answer: probe.take(),
         launch: crate::adapters::LaunchTerminal::Cold,
         result_exists: None,
+        staged_secrets: Vec::new(),
     })
 }
 
