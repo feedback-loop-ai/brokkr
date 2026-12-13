@@ -35,7 +35,7 @@
 //! latch; it holds for as long as it cannot be read.
 //!
 //! The machine's room for an entry nothing else stops is judged after
-//! these ([`pass_within`], [`judge_within_reporting`]; #430's third slice), from the
+//! these ([`pass_within`], [`judge_within`]; #430's third slice), from the
 //! machine's own host configuration (the operator's ruling of
 //! 2026-10-10): provider and route concurrency, the free-space floors
 //! and the boxed-build ceiling, in the order `admission/capacity.rs`
@@ -511,8 +511,7 @@ pub(crate) fn pass_within_at(
 
 /// [`judge`], and then the machine's room as [`pass_within`] judges it,
 /// with the unstarted runs it names.
-#[cfg(test)]
-pub(crate) fn judge_within(
+pub fn judge_within(
     store: &mut Store,
     host: &Host<'_>,
     by: Attribution<'_>,

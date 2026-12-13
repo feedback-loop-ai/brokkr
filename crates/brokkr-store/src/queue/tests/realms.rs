@@ -256,15 +256,13 @@ fn a_version_8_repin_validates_its_active_payload_while_keeping_original_realm()
     let dir = tempfile::tempdir().unwrap();
     let (path, mut store) = journal_after(dir.path(), "");
     let entry = add(&mut store, Some("alpha"), 1, 0, &[]);
-    let valid_repin = launch_in(Some("beta"), 2);
-    store
-        .queue_repin(
-            entry,
-            &valid_repin,
-            store.queue_entry(entry).unwrap().seen(),
-            BY,
-        )
-        .unwrap();
+    let earlier_repin = launch_in(Some("beta"), 2);
+    let valid_repin = launch_in(Some("gamma"), 3);
+    for repin in [&earlier_repin, &valid_repin] {
+        store
+            .queue_repin(entry, repin, store.queue_entry(entry).unwrap().seen(), BY)
+            .unwrap();
+    }
     downgrade_to_v8(&store.conn);
     drop(store);
 
@@ -283,6 +281,14 @@ fn a_version_8_repin_validates_its_active_payload_while_keeping_original_realm()
     let bad_dir = tempfile::tempdir().unwrap();
     let (bad_path, mut bad_store) = journal_after(bad_dir.path(), "");
     let bad_entry = add(&mut bad_store, Some("alpha"), 1, 0, &[]);
+    bad_store
+        .queue_repin(
+            bad_entry,
+            &earlier_repin,
+            bad_store.queue_entry(bad_entry).unwrap().seen(),
+            BY,
+        )
+        .unwrap();
     let bad_payload = r#"{"map":{"named":{"realm":"ALPHA"}}}"#;
     let tx = bad_store.conn.unchecked_transaction().unwrap();
     let seq = record(&tx, bad_entry, "repin", None, BY).unwrap();
