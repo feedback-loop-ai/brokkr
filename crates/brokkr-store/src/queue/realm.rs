@@ -14,7 +14,7 @@ use brokkr_core::realms::is_name;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
-use super::storage::PINNED_PAYLOAD;
+use super::storage::LATEST_PIN_PAYLOAD;
 use super::{QueueRefusal, ORDER};
 use crate::schema::holds;
 use crate::StoreError;
@@ -55,6 +55,21 @@ pub fn realm_of_payload(payload: &str) -> Result<Option<String>, QueueRefusal> {
         Map::Unmapped => Ok(None),
         Map::Ambient(pin) | Map::Named(pin) => pin.realm.map(validate).transpose(),
     }
+}
+
+/// Derive an entry's fixed realm from the launch it was queued with and
+/// validate its active re-pinned payload when one stands. Both the version 9
+/// backfill and pre-version-9 read-only reads call this one rule so neither
+/// accepts an invalid active pin that the other refuses.
+pub(super) fn realm_of_entry(
+    original: &str,
+    repin: Option<&str>,
+) -> Result<Option<String>, QueueRefusal> {
+    let realm = realm_of_payload(original)?;
+    if let Some(active) = repin {
+        realm_of_payload(active)?;
+    }
+    Ok(realm)
 }
 
 fn validate(realm: String) -> Result<String, QueueRefusal> {
@@ -106,21 +121,19 @@ pub(super) fn add_realms(conn: &Connection) -> Result<(), StoreError> {
 fn backfill(conn: &Connection) -> Result<(), StoreError> {
     let rows = conn
         .prepare(&format!(
-            "SELECT entry_id, payload, {PINNED_PAYLOAD} FROM queue_entries ORDER BY entry_id"
+            "SELECT entry_id, payload, {LATEST_PIN_PAYLOAD} FROM queue_entries ORDER BY entry_id"
         ))?
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(2)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut fill = conn.prepare("UPDATE queue_entries SET realm = ?1 WHERE entry_id = ?2")?;
-    for (entry, payload, active) in rows {
-        let realm = realm_of_payload(&payload)?;
-        realm_of_payload(&active)?;
-        if let Some(realm) = realm {
+    for (entry, payload, repin) in rows {
+        if let Some(realm) = realm_of_entry(&payload, repin.as_deref())? {
             fill.execute(params![realm, entry])?;
         }
     }

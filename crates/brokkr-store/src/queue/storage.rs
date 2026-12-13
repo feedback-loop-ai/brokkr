@@ -20,6 +20,11 @@ mod triggers;
 pub(crate) use triggers::has_foreign_queue_triggers;
 use triggers::queue_triggers_intact;
 
+/// The latest re-pinned launch an entry carries, or `NULL` while it still
+/// stands for the launch it was queued with. A version 1 queue holds no pins.
+pub(super) const LATEST_PIN_PAYLOAD: &str = "(SELECT pin.payload FROM queue_pins AS pin
+    WHERE pin.entry_id = queue_entries.entry_id ORDER BY pin.seq DESC LIMIT 1)";
+
 /// The launch an entry stands for: the one it was last re-pinned to,
 /// else the one it was queued with. A version 1 queue holds no pins.
 pub(super) const PINNED_PAYLOAD: &str = "COALESCE((SELECT pin.payload FROM queue_pins AS pin

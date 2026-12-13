@@ -210,19 +210,19 @@ pub(super) fn sized(
     now: Stamp,
     queue: Vec<Judged>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    let (queue, named, _) = measure_queue(store, host, now, queue, true)?;
+    let (queue, named, _) = sized_queue(store, host, now, queue, true)?;
     Ok((queue, named))
 }
 
 /// Measure static machine room for a dispatch pass and return the live
 /// demand judge so reservations commit only after a claim succeeds.
-pub(super) fn prepare_dispatch(
+pub(super) fn sized_for_dispatch(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
     queue: Vec<Judged>,
 ) -> Result<(Vec<Judged>, Vec<Reason>, Judge), AdmissionError> {
-    measure_queue(store, host, now, queue, false)
+    sized_queue(store, host, now, queue, false)
 }
 
 fn unstopped(judged: &Judged) -> bool {
@@ -232,7 +232,7 @@ fn unstopped(judged: &Judged) -> bool {
         .is_some_and(|verdict| verdict.reasons.is_empty())
 }
 
-fn measure_queue(
+fn sized_queue(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
