@@ -65,6 +65,8 @@ pub struct SiteSpawn {
     pub charter: Option<CharterPin>,
     /// The engine-sealed namespace reached by an egress-enabled exec launch.
     pub egress_reach: Option<Box<Sealed>>,
+    /// The number of egress sites sharing this composite attempt's record budget.
+    pub egress_site_count: Option<std::num::NonZeroUsize>,
 }
 
 /// The engine-private input key the sealed launch record rides under,
@@ -91,6 +93,7 @@ impl SiteSpawn {
             class: None,
             charter: None,
             egress_reach: None,
+            egress_site_count: None,
         }
     }
 

@@ -967,6 +967,9 @@ fn inspect_shows_egress_totals_in_both_formats_on_an_indexed_run() {
         json!({"egress": {"s": digest}}),
         json!({"step": "seat-turn"}),
     );
+    use crate::run_pages::{console, Console};
+    let (shown, _) = console(&store, "egress", Console::Run, None, None, 0, 0).unwrap();
+    assert_eq!(shown.view().egress, None);
     store
         .append_next(
             "egress",
@@ -983,11 +986,45 @@ fn inspect_shows_egress_totals_in_both_formats_on_an_indexed_run() {
             None,
         )
         .unwrap();
+    let moved = store.head_hash("egress").unwrap();
+    let (refreshed, read) = console(
+        &store,
+        "egress",
+        Console::Run,
+        Some(shown),
+        Some(&moved),
+        0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        (refreshed.view().egress.unwrap().counts.denied, read),
+        (9, 1),
+        "the incremental read carries the one new checkpoint",
+    );
     let head = store.open_run("egress").unwrap();
-    assert!(matches!(
-        store.run_read("egress", &head, head.seq).unwrap(),
-        brokkr_store::RunRead::Current { state: Some(_), .. }
-    ));
+    let brokkr_store::RunRead::Current {
+        state: Some(_),
+        egress,
+        page,
+        ..
+    } = store.run_read("egress", &head, head.seq).unwrap()
+    else {
+        panic!("expected an indexed run at the verified head");
+    };
+    use brokkr_core::egress::{EgressCounts, EgressTotals};
+    let denials = |denied| EgressCounts {
+        denied,
+        ..Default::default()
+    };
+    assert_eq!(page.len(), 0);
+    assert_eq!(
+        egress,
+        Some(EgressTotals {
+            counts: denials(9),
+            dropped: denials(8)
+        })
+    );
     let inspect = |json| {
         let args = InspectArgs {
             run: "egress".into(),

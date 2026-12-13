@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use crate::fleet::RunWaits;
 use crate::run_pages::fetch::{landed_count, Fetch};
 use crate::run_pages::page::{held_start, Checkpoints, WINDOW};
+use brokkr_core::egress::EgressTotals;
 use brokkr_core::fold::{fold, FoldError, RunState};
 use brokkr_core::seat::row::SeatRow;
 use brokkr_core::{EventEnvelope, EventType};
@@ -146,7 +147,7 @@ fn whole(store: &Store, run: &str, now: &str) -> Result<Viewed, StoreError> {
 struct Frame {
     head: u64,
     trail: Vec<EventEnvelope>,
-    egress: Vec<EventEnvelope>,
+    egress: Option<EgressTotals>,
     seats: Vec<SeatRow>,
     causes: BTreeMap<String, u64>,
     state: Box<RunState>,
@@ -194,7 +195,7 @@ impl Frame {
     fn view(&self) -> Option<RunView> {
         let parts = Parts {
             trail: &self.trail,
-            egress: &self.egress,
+            egress: self.egress,
             seats: &self.seats,
             page: &self.trail,
             causes: &self.causes,
@@ -601,13 +602,14 @@ fn carried(
     let Ok(landed) = reader.store.load_after(reader.run, head.seq, &head.hash) else {
         return opened(reader, asked, reading);
     };
-    let at = landed.last().map_or_else(
-        || head.clone(),
-        |event| Opened {
-            seq: event.seq,
-            hash: event.event_hash.clone(),
-        },
-    );
+    let mut at = head.clone();
+    if let Some(event) = landed.last() {
+        at.seq = event.seq;
+        at.hash.clone_from(&event.event_hash);
+        for event in &landed {
+            at.egress.observe(event);
+        }
+    }
     let restarted = landed
         .iter()
         .any(|event| event.event_type == EventType::EffectStarted);

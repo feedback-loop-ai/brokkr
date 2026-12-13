@@ -1,6 +1,7 @@
 //! Exercise the engine's driver runner and journal with a stand-in for the
 //! host-side namespace launcher. The hands suite checks the real namespace.
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,9 +11,14 @@ use brokkr_core::EventEnvelope;
 use brokkr_protocol::{AttemptOutcome, Body, Cleanup, ResultStatus};
 
 use super::*;
+use crate::argv::Executable;
+use crate::bundle::SeatClass;
 use crate::engine::panel::MemberRun;
+use crate::engine::site_spawn::{compose_segments, Composing};
 use crate::engine::tests::{accepted, capabilities, wire};
-use crate::engine::DriverRun;
+use crate::engine::{BuiltBoundary, DriverRun};
+use brokkr_protocol::native_controls::Origin;
+use brokkr_protocol::native_controls::Segment;
 
 const EFFECT: &str = "egress-effect";
 const ATTEMPT: &str = "egress-attempt";
@@ -20,7 +26,7 @@ const DEADLINE: Duration = Duration::from_secs(3);
 
 // The stand-in consumes the encoded handoff the engine typed for its wrapper.
 // A denial uses only the local socket and never needs DNS or an upstream.
-const SCRIPT: &str = r#"
+const SCRIPT: &str = r#"#!/usr/bin/env python3
 import json
 import os
 import pathlib
@@ -29,7 +35,11 @@ import socket
 import sys
 import time
 
-marker, ending, capabilities, accepted, result = sys.argv[1:]
+args = sys.argv[1:]
+assert args[:2] == ["hands", "exec"]
+driver = args[args.index("--") + 1:]
+assert driver[1:4] == ["driver", "exec", "--"]
+marker, ending, capabilities, accepted, result = driver[4:]
 input()
 print(capabilities, flush=True)
 input()
@@ -75,24 +85,40 @@ fn launched(engine: &mut Engine, site: &str, marker: &Path, ending: &str) -> Sit
         result: Some(json!({"result": "pass"})),
         error: None,
     });
-    let mut spawn = SiteSpawn::inherit(vec![
-        "python3".into(),
-        "-c".into(),
-        SCRIPT.into(),
+    let wrapper = marker.with_extension("wrapper");
+    std::fs::write(&wrapper, SCRIPT).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = vec![
+        wrapper.to_str().unwrap().into(),
+        "driver".into(),
+        "exec".into(),
+        "--".into(),
         marker.to_str().unwrap().into(),
         ending.into(),
         capabilities(),
         accepted(EFFECT, ATTEMPT, None),
         result,
-    ]);
-    spawn.egress_reach = Some(Box::new(seal(
+    ];
+    let sealed = seal(
         &spec,
         &workdir.with_file_name("home"),
         &workdir,
         &git_facts(&workdir),
         None,
-    )));
-    spawn
+    );
+    let at = Composing {
+        boundary: BuiltBoundary::Namespace,
+        class: SeatClass::Work,
+        hands: Some(&spec),
+        candidate: None,
+        workdir: &workdir,
+        boxed: (&Executable(Some(wrapper)), &workdir, Some(&sealed)),
+        roots: &[],
+        result_path: "",
+        unboxed: None,
+        container: &Default::default(),
+    };
+    compose_segments(&at, vec![Segment::new(Origin::Authored, &command)])
 }
 
 fn evidence(engine: &Engine) -> Vec<EventEnvelope> {

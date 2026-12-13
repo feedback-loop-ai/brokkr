@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 
+use brokkr_core::egress::EgressTotals;
 use brokkr_core::fold::RunState;
 use brokkr_core::seat::row::{facts, inner, live, Datum, Member, Outcome, SeatFacts, SeatRow};
 use brokkr_core::{EventEnvelope, EventType};
@@ -65,7 +66,7 @@ impl RunView {
             journal: journal_rows(events, &scan, &buckets, &marks, &commands, cause),
             event_count: events.len(),
             dashboard: dashboard(applied),
-            egress: crate::egress::summarize(applied),
+            egress: crate::egress::summarize(events, state).map(Into::into),
         };
         viewed(applied, &scan, &buckets, &marks, read, state, waits)
     }
@@ -76,8 +77,8 @@ impl RunView {
 pub struct Parts<'a> {
     /// Every event of the run but its checkpoints, in seq order.
     pub trail: &'a [EventEnvelope],
-    /// The run's egress checkpoints at the head, independently of the page.
-    pub egress: &'a [EventEnvelope],
+    /// The run's egress totals at the head, independently of the page.
+    pub egress: Option<EgressTotals>,
     /// The run's seat rows, in the order they were opened.
     pub seats: &'a [SeatRow],
     /// A page of the journal, checkpoints included, in seq order.
@@ -126,7 +127,7 @@ pub fn composed_whole(
         trail,
         seats,
         page: journal,
-        egress: journal,
+        egress: crate::egress::summarize(journal, state),
         // Named by the journal's own ids instead.
         causes: &BTreeMap::new(),
         head_seq: u64::try_from(journal.len()).unwrap_or(u64::MAX),
@@ -247,7 +248,7 @@ fn composed(
         journal: journal_rows(parts.page, &scan, &buckets, &marks, &commands, cause),
         event_count: usize::try_from(parts.head_seq).unwrap_or(usize::MAX),
         dashboard: dashboard::kept(applied, parts.seats, parts.last_at),
-        egress: crate::egress::summarize(derived(parts.egress, state).as_slice()),
+        egress: parts.egress.map(Into::into),
     };
     Some(viewed(
         applied,

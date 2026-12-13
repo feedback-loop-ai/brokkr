@@ -675,6 +675,7 @@ impl Engine {
         // channel, and five consumers plus the engine would otherwise
         // have to parse a packed grammar to make a control decision.
         let (mut selection, provenance, chains) = select_candidates(events, at.effect_id, at.body);
+        selection.egress_site_count = super::egress::attempt_site_count(&self.bundle, at);
         // The delivery door is a spawn-time fact of the selected link
         // (decision 0046 ruling 4): it rides the input the driver reads,
         // beside the journal path a ship seat receives, and outside the

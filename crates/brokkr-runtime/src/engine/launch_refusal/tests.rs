@@ -85,6 +85,7 @@ fn bare_spawn(segments: Vec<Segment>) -> SiteSpawn {
         class: None,
         charter: None,
         egress_reach: None,
+        egress_site_count: None,
     }
 }
 

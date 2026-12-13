@@ -1,6 +1,7 @@
 //! Host-owned namespace egress, from the sealed store to attempt evidence.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
 use brokkr_core::egress::EgressEvidence;
 use brokkr_core::realms::Boundary;
@@ -13,7 +14,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::{Engine, EngineError, SiteSpawn};
-use crate::bundle::{Bundle, SeatBody};
+use crate::bundle::Bundle;
 
 #[derive(Debug, Error)]
 pub(crate) enum LaunchRefusal {
@@ -86,7 +87,7 @@ pub(crate) fn prepare(
     // Within a composite attempt each compiled site can run once. Give each
     // policy an equal share of the attempt's record budget.
     let mut config = ProxyConfig::default();
-    config.max_decision_records /= attempt_site_count(bundle, site);
+    config.max_decision_records /= spawn.egress_site_count.unwrap_or(NonZeroUsize::MIN);
     let proxy = EgressProxy::start(policy.clone(), secrets, ProxyListen::Unix, config)?;
     let (key, handoff) = proxy.seat_config().namespace_handoff(spec)?;
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -94,28 +95,25 @@ pub(crate) fn prepare(
     Ok(Some((proxy, env)))
 }
 
-fn attempt_site_count(bundle: &Bundle, site: &str) -> usize {
-    let scope = attempt_scope(bundle, site);
-    bundle
-        .hands
-        .iter()
-        .filter(|(label, spec)| spec.egress.is_some() && attempt_scope(bundle, label) == scope)
-        .count()
-}
-
-fn attempt_scope<'a>(bundle: &Bundle, site: &'a str) -> &'a str {
-    let Some((seat, inner)) = site.split_once(':') else {
-        return site;
-    };
-    if matches!(
-        bundle.seats.get(seat).map(|seat| &seat.body),
-        Some(SeatBody::Select { .. })
-    ) {
-        return inner
-            .split_once(':')
-            .map_or(site, |(case, _)| &site[..seat.len() + 1 + case.len()]);
-    }
-    seat
+/// Count the adopting sites in the compiled body for this exact seat and
+/// selected case. Labels are derived for lookup, never split into owners:
+/// a phase can itself contain a colon.
+pub(super) fn attempt_site_count(
+    bundle: &Bundle,
+    at: &super::dispatch::Dispatch<'_>,
+) -> Option<NonZeroUsize> {
+    let (body, _) = bundle.seats.get(at.seat_name)?.body.selected(at.case)?;
+    let count = super::invocation_sites(body)
+        .into_iter()
+        .filter(|(site, _)| {
+            let label = super::site_label(at.site_name, site);
+            bundle
+                .hands
+                .get(&label)
+                .is_some_and(|spec| spec.egress.is_some())
+        })
+        .count();
+    NonZeroUsize::new(count)
 }
 
 #[derive(Serialize)]

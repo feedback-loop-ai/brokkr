@@ -54,6 +54,82 @@ fn worked(store: &mut Store, turns: u64) {
     }
 }
 
+#[test]
+fn the_opened_egress_tally_excludes_a_repaired_late_checkpoint() {
+    use brokkr_core::egress::{EgressCounts, EgressTotals};
+
+    let (_dir, mut store) = store();
+    worked(&mut store, 0);
+    let checkpoint = |overflow| {
+        let mut payload = turn(1);
+        payload["egress"] = json!({
+            "decisions": [{"decision": {"outcome": "denied", "reason": "malformed_request"}}],
+            "dropped": {"allowed": 0, "denied": overflow, "upstream_failed_after_egress": 0},
+        });
+        payload
+    };
+    store
+        .append_next(
+            "r",
+            EventType::EffectCheckpointed,
+            checkpoint(8),
+            None,
+            None,
+        )
+        .unwrap();
+    let terminal = store
+        .append_next(
+            "r",
+            EventType::RunStopped,
+            json!({"reason": "stopped"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let late = terminal.seq + 1;
+    plant_unfenced(
+        &mut store,
+        "r",
+        EventType::EffectCheckpointed,
+        checkpoint(40),
+    );
+    let before = store.open_run("r").unwrap();
+    plant_unfenced(
+        &mut store,
+        "r",
+        EventType::OperatorCommanded,
+        json!({
+            "command": "repair", "args": {
+                "terminal_seq": terminal.seq,
+                "first_seq": late, "last_seq": late,
+                "event_types": [EventType::EffectCheckpointed.as_str()],
+                "reason": "legacy late checkpoint",
+            },
+            "command_id": "repair-1", "operator": "operator",
+        }),
+    );
+    let (after, events) = store.open_kept("r").unwrap();
+    let state = fold(&events).unwrap();
+    assert_eq!(
+        (before.seq, after.seq, state.applies(late)),
+        (late, late + 1, false)
+    );
+    let denied = |counts, dropped| {
+        Some(EgressTotals {
+            counts: EgressCounts {
+                denied: counts,
+                ..Default::default()
+            },
+            dropped: EgressCounts {
+                denied: dropped,
+                ..Default::default()
+            },
+        })
+    };
+    assert_eq!(before.egress.totals(None), denied(50, 48));
+    assert_eq!(after.egress.totals(Some(&state)), denied(9, 8));
+}
+
 /// Events, comparable: each by its seq and its hash, which covers it.
 fn keys(events: &[EventEnvelope]) -> Vec<(u64, String)> {
     let key = |event: &EventEnvelope| (event.seq, event.event_hash.clone());

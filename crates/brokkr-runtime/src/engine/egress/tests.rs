@@ -164,35 +164,77 @@ fn without_credentials() -> HandsSpec {
 
 #[test]
 fn the_egress_record_budget_is_shared_only_by_sites_of_one_attempt() {
+    use crate::bundle::SeatBody;
+    use crate::engine::dispatch::{site_name, Dispatch};
+    use crate::engine::tests::{draft_then_finish, member};
+
     let (_dir, mut engine) = worktree_seated("egress-effect");
-    set_site_hands(&mut engine.bundle, "work", without_credentials());
-    set_site_hands(&mut engine.bundle, "review", without_credentials());
-    set_site_hands(&mut engine.bundle, "work:plain", HandsSpec::default());
-    assert_eq!(attempt_site_count(&engine.bundle, "work"), 1);
-
-    set_site_hands(&mut engine.bundle, "work:check:lint", without_credentials());
-    assert_eq!(attempt_site_count(&engine.bundle, "work:check:lint"), 2);
-
-    engine.bundle.seats.get_mut("work").unwrap().body = SeatBody::Select {
-        cases: Default::default(),
-        default: None,
-    };
+    let bundle = &mut engine.bundle;
+    let single = bundle.seats["work"].clone();
+    bundle.seats.insert("work:other".into(), single.clone());
+    bundle.seats.insert(
+        "work:selector".into(),
+        crate::bundle::Seat {
+            body: SeatBody::Select {
+                cases: [
+                    (
+                        "feature".into(),
+                        SeatBody::Sequence {
+                            steps: draft_then_finish(
+                                "role.md",
+                                vec![],
+                                &["drafted"],
+                                vec![member("lint", vec![]), member("format", vec![])],
+                            ),
+                        },
+                    ),
+                    ("chore".into(), single.body.clone()),
+                ]
+                .into(),
+                default: None,
+            },
+            ..single
+        },
+    );
+    for site in [
+        "work",
+        "work:other",
+        "work:selector:feature:draft",
+        "work:selector:feature:finish:lint",
+        "work:selector:chore",
+    ] {
+        set_site_hands(bundle, site, without_credentials());
+    }
     set_site_hands(
-        &mut engine.bundle,
-        "work:feature:check:lint",
-        without_credentials(),
+        bundle,
+        "work:selector:feature:finish:format",
+        HandsSpec::default(),
     );
-    set_site_hands(
-        &mut engine.bundle,
-        "work:feature:publish",
-        without_credentials(),
-    );
-    set_site_hands(&mut engine.bundle, "work:chore", without_credentials());
-    assert_eq!(
-        attempt_site_count(&engine.bundle, "work:feature:publish"),
-        2
-    );
-    assert_eq!(attempt_site_count(&engine.bundle, "work:chore"), 1);
+
+    for (seat_name, case, expected) in [
+        ("work", None, 1),
+        ("work:other", None, 1),
+        ("work:selector", Some("feature"), 2),
+        ("work:selector", Some("chore"), 1),
+    ] {
+        let (body, _) = bundle.seats[seat_name].body.selected(case).unwrap();
+        let at = Dispatch {
+            effect_id: "effect",
+            attempt_id: "attempt",
+            seat_name,
+            case,
+            site_name: &site_name(seat_name, case),
+            body,
+            gate: false,
+            events: &[],
+        };
+        assert_eq!(
+            attempt_site_count(bundle, &at).map(NonZeroUsize::get),
+            Some(expected),
+            "{}",
+            at.site_name
+        );
+    }
 }
 
 pub(crate) fn finish_policyless_drivers(engine: &mut Engine) {

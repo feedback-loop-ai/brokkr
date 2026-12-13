@@ -49,10 +49,12 @@ fn loaded(store: &Store, run_id: &str) -> Verdict {
         Some(last) => Opened {
             seq: last.seq,
             hash: last.event_hash.clone(),
+            egress: Default::default(),
         },
         None => Opened {
             seq: 0,
             hash: ZERO_HASH.to_string(),
+            egress: Default::default(),
         },
     }))
 }
@@ -227,6 +229,7 @@ fn a_run_is_opened_as_the_whole_read_reads_it() {
             Verdict::Opened(Opened {
                 seq: 4,
                 hash: last.event_hash.clone(),
+                egress: Default::default(),
             }),
         ),
         (
@@ -234,6 +237,7 @@ fn a_run_is_opened_as_the_whole_read_reads_it() {
             Verdict::Opened(Opened {
                 seq: 0,
                 hash: ZERO_HASH.to_string(),
+                egress: Default::default(),
             }),
         ),
         (

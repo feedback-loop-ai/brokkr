@@ -9,7 +9,9 @@ mod evidence;
 mod ip;
 mod validate;
 
-pub use evidence::{EgressCounts, EgressEvidence, EgressMatch, EgressRecord};
+pub use evidence::{
+    EgressCounts, EgressEvidence, EgressMatch, EgressRecord, EgressTally, EgressTotals,
+};
 
 /// Optional per-site policy digest map in a local run manifest.
 pub const MANIFEST_FIELD: &str = "egress";
@@ -19,11 +21,12 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::canonical;
+use crate::shape::Object;
 
 pub use self::ip::{
     is_blocked_egress_ipv4_octets, is_blocked_egress_ipv6_segments, is_numeric_ipv4_spelling,
@@ -105,8 +108,19 @@ pub struct EgressRule {
     pub methods: Option<BTreeSet<HttpMethod>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_prefixes: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_credential",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub credential: Option<CredentialBinding>,
+}
+
+fn deserialize_credential<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CredentialBinding>, D::Error> {
+    Option::<Object<CredentialBinding>>::deserialize(deserializer)
+        .map(|binding| binding.map(|Object(binding)| binding))
 }
 
 fn default_ports() -> Vec<u16> {
@@ -119,7 +133,15 @@ fn default_ports() -> Vec<u16> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EgressPolicy {
+    #[serde(deserialize_with = "deserialize_rules")]
     pub rules: Vec<EgressRule>,
+}
+
+fn deserialize_rules<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<EgressRule>, D::Error> {
+    Vec::<Object<EgressRule>>::deserialize(deserializer)
+        .map(|rules| rules.into_iter().map(|Object(rule)| rule).collect())
 }
 
 /// Inbound HTTP request coordinates evaluated against an [`EgressPolicy`].
@@ -292,7 +314,7 @@ impl EgressPolicy {
     /// depth (decision 0065), unknown fields, and invalid rules.
     pub fn parse_json(raw: &str) -> Result<Self, EgressPolicyError> {
         let value = canonical::parse_strict(raw)?;
-        let policy: Self = serde_json::from_value(value)?;
+        let Object(policy): Object<Self> = serde_json::from_value(value)?;
         policy.validate()?;
         Ok(policy)
     }
@@ -354,21 +376,12 @@ impl EgressPolicy {
         let rules = self
             .rules
             .iter()
-            .map(|rule| {
-                let mut ports = rule.ports.clone();
-                ports.sort_unstable();
-                let path_prefixes = rule.path_prefixes.as_ref().map(|prefixes| {
-                    let mut sorted = prefixes.clone();
-                    sorted.sort();
-                    sorted
-                });
-                EgressRule {
-                    host: rule.host.clone(),
-                    ports,
-                    methods: rule.methods.clone(),
-                    path_prefixes,
-                    credential: rule.credential.clone(),
-                }
+            .map(|rule| EgressRule {
+                host: rule.host.clone(),
+                ports: sorted(&rule.ports),
+                methods: rule.methods.clone(),
+                path_prefixes: rule.path_prefixes.as_deref().map(sorted),
+                credential: rule.credential.clone(),
             })
             .collect();
         Self { rules }
@@ -377,6 +390,24 @@ impl EgressPolicy {
     fn canonical_value(&self) -> Value {
         serde_json::to_value(self.normalized()).expect("EgressPolicy serialization cannot fail")
     }
+}
+
+impl EgressRule {
+    /// Key for comparing request selectors independently of set order.
+    pub fn request_key(&self) -> impl Ord + '_ {
+        (
+            &self.host,
+            &self.methods,
+            sorted(&self.ports),
+            self.path_prefixes.as_deref().map(sorted),
+        )
+    }
+}
+
+fn sorted<T: Ord + Clone>(values: &[T]) -> Vec<T> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    sorted
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

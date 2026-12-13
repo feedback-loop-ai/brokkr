@@ -27,6 +27,14 @@ fn hands_egress_is_strict_typed_and_pinned_on_resume() {
     shared["hands"]["network"] = json!(true);
     for (declared, expected) in [
         (seat(json!([[]])), SpecRefusal::EgressShape),
+        (
+            seat(json!({"rules": [[HOST, [443], null, null, null]]})),
+            SpecRefusal::EgressShape,
+        ),
+        (
+            seat(json!({"rules": [{"host": HOST, "credential": ["X-Key", null, "K", null]}]})),
+            SpecRefusal::EgressShape,
+        ),
         (shared, SpecRefusal::EgressWithNetwork),
         (
             seat(json!({"rules": [], "extra": true})),
@@ -192,6 +200,44 @@ fn egress_conflicting_explicit_placeholders_are_refused_at_compile() {
         site,
         source: EgressProxyError::ConflictingPlaceholders { secret_name },
     }) if site == "work" && secret_name == "K"));
+}
+
+#[test]
+fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
+    let fixture = fixture();
+    let mut policy = credential_policy("K");
+    let rule = &mut policy["rules"][0];
+    rule["ports"] = json!([443, 8443]);
+    rule["path_prefixes"] = json!(["/v1", "/v2"]);
+    rule["credential"]["placeholder_token"] = json!("tok-aaaaaaaa");
+    let mut other = rule.clone();
+    other["ports"] = json!([8443, 443]);
+    other["path_prefixes"] = json!(["/v2", "/v1"]);
+    other["credential"] = json!({
+        "header_name": "x-key",
+        "secret_name": "OTHER",
+        "placeholder_token": "tok-bbbbbbbb",
+    });
+    let rules = policy["rules"].as_array_mut().unwrap();
+    rules.push(other);
+    rules[0]["credential"]["header_name"] = json!("X-Key");
+    let mut scheme_conflict = policy.clone();
+    scheme_conflict["rules"][1]["credential"] = policy["rules"][0]["credential"].clone();
+    scheme_conflict["rules"][1]["credential"]["scheme"] = json!("Different");
+    for conflicting in [policy.clone(), scheme_conflict] {
+        let refused = fixture.compile(seat(conflicting));
+        assert!(
+            matches!(refused, Err(CompileError::EgressCredential {
+                site,
+                source: EgressProxyError::ShadowedCredential { first: 0, second: 1 },
+            }) if site == "work"),
+            "expected a typed shadowing refusal"
+        );
+    }
+
+    policy["rules"][1]["path_prefixes"] = json!(["/different"]);
+    let bundle = fixture.compile(seat(policy)).unwrap();
+    assert_eq!(bundle.hands["work"].egress.as_ref().unwrap().rules.len(), 2);
 }
 
 #[test]

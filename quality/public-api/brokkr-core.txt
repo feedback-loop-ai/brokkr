@@ -596,11 +596,20 @@ pub brokkr_core::egress::EgressRule::host: alloc::string::String
 pub brokkr_core::egress::EgressRule::methods: core::option::Option<alloc::collections::btree::set::BTreeSet<brokkr_core::egress::HttpMethod>>
 pub brokkr_core::egress::EgressRule::path_prefixes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub brokkr_core::egress::EgressRule::ports: alloc::vec::Vec<u16>
+impl brokkr_core::egress::EgressRule
+pub fn brokkr_core::egress::EgressRule::request_key(&self) -> impl core::cmp::Ord + '_
+pub struct brokkr_core::egress::EgressTally
+impl brokkr_core::egress::EgressTally
+pub fn brokkr_core::egress::EgressTally::observe(&mut self, &brokkr_core::envelope::EventEnvelope)
+pub fn brokkr_core::egress::EgressTally::totals(self, core::option::Option<&brokkr_core::fold::RunState>) -> core::option::Option<brokkr_core::egress::EgressTotals>
 pub struct brokkr_core::egress::EgressTarget
 pub brokkr_core::egress::EgressTarget::host: alloc::string::String
 pub brokkr_core::egress::EgressTarget::port: u16
 impl brokkr_core::egress::EgressTarget
 pub fn brokkr_core::egress::EgressTarget::sanitized(&str, u16) -> Self
+pub struct brokkr_core::egress::EgressTotals
+pub brokkr_core::egress::EgressTotals::counts: brokkr_core::egress::EgressCounts
+pub brokkr_core::egress::EgressTotals::dropped: brokkr_core::egress::EgressCounts
 pub struct brokkr_core::egress::RuleMatch<'a>
 pub brokkr_core::egress::RuleMatch::normalized_host: alloc::string::String
 pub brokkr_core::egress::RuleMatch::path_prefix: core::option::Option<&'a str>

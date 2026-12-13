@@ -6,6 +6,7 @@
 //! run (ruling 7).
 
 use brokkr_core::canonical::ZERO_HASH;
+use brokkr_core::egress::EgressTally;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope};
 use rusqlite::params;
 
@@ -19,6 +20,8 @@ use crate::{patiently, Store, StoreError};
 pub struct Opened {
     pub seq: u64,
     pub hash: String,
+    /// The egress tally through this verified head.
+    pub egress: EgressTally,
 }
 
 /// The chain verified so far: the run its first event names, which
@@ -73,12 +76,15 @@ fn extend(chain: &mut Option<Verified>, event: &EventEnvelope) -> Result<(), Cha
         Some(verified) => {
             verified.head.seq = event.seq;
             verified.head.hash.clone_from(&event.event_hash);
+            verified.head.egress.observe(event);
         }
         None => {
-            let head = Opened {
+            let mut head = Opened {
                 seq: event.seq,
                 hash: event.event_hash.clone(),
+                egress: EgressTally::default(),
             };
+            head.egress.observe(event);
             *chain = Some(Verified {
                 run_id: event.run_id.clone(),
                 head,
@@ -153,6 +159,7 @@ impl Store {
                 Ok(Opened {
                     seq: 0,
                     hash: ZERO_HASH.to_string(),
+                    egress: EgressTally::default(),
                 })
             }
         }

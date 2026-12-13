@@ -520,6 +520,8 @@ pub struct brokkr_view::EgressSummary
 pub brokkr_view::EgressSummary::counts: brokkr_core::egress::evidence::EgressCounts
 pub brokkr_view::EgressSummary::dropped: brokkr_core::egress::evidence::EgressCounts
 pub brokkr_view::EgressSummary::text: alloc::string::String
+impl core::convert::From<brokkr_core::egress::evidence::EgressTotals> for brokkr_view::EgressSummary
+pub fn brokkr_view::EgressSummary::from(brokkr_core::egress::evidence::EgressTotals) -> Self
 pub struct brokkr_view::FactUnion
 impl brokkr_view::FactUnion
 pub fn brokkr_view::FactUnion::new(alloc::vec::Vec<alloc::boxed::Box<dyn brokkr_view::FactSource>>) -> brokkr_view::FactUnion
@@ -720,7 +722,7 @@ impl brokkr_view::Participant
 pub fn brokkr_view::Participant::legacy_provenance(&self) -> brokkr_view::transcript::LegacyProvenance
 pub struct brokkr_view::Parts<'a>
 pub brokkr_view::Parts::causes: &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
-pub brokkr_view::Parts::egress: &'a [brokkr_core::envelope::EventEnvelope]
+pub brokkr_view::Parts::egress: core::option::Option<brokkr_core::egress::evidence::EgressTotals>
 pub brokkr_view::Parts::head_seq: u64
 pub brokkr_view::Parts::last_at: &'a str
 pub brokkr_view::Parts::page: &'a [brokkr_core::envelope::EventEnvelope]

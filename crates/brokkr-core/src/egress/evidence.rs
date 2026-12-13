@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::fold::{terminal_event, RunState};
+use crate::{EventEnvelope, EventType};
+
 use super::{EgressDecision, HttpMethod};
 
 /// The winning rule and its longest matching configured prefix.
@@ -69,4 +72,54 @@ impl EgressCounts {
 pub struct EgressEvidence {
     pub decisions: Vec<EgressRecord>,
     pub dropped: EgressCounts,
+}
+
+/// Run-wide evidence counts, including the counts past the journal cap.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EgressTotals {
+    pub counts: EgressCounts,
+    pub dropped: EgressCounts,
+}
+
+/// The compact egress read at a verified head. The tally also remembers
+/// the totals when the run concluded, for a fold that repairs a late tail.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EgressTally {
+    all: Option<EgressTotals>,
+    through_terminal: Option<EgressTotals>,
+    concluded: bool,
+}
+
+impl EgressTally {
+    /// Observe one envelope, in journal order, holding no decision details.
+    pub fn observe(&mut self, event: &EventEnvelope) {
+        if event.event_type == EventType::EffectCheckpointed {
+            if let Some(evidence) = event
+                .payload
+                .get("egress")
+                .and_then(|raw| EgressEvidence::deserialize(raw).ok())
+            {
+                let totals = self.all.get_or_insert_default();
+                totals.dropped.add(evidence.dropped);
+                totals.counts.add(evidence.dropped);
+                for record in evidence.decisions {
+                    totals.counts.record(&record.decision);
+                }
+            }
+        } else if !self.concluded && terminal_event(event.event_type).is_some() {
+            self.through_terminal = self.all;
+            self.concluded = true;
+        }
+    }
+
+    /// The totals visible at this head. In a valid repaired fold all
+    /// post-terminal checkpoints are in its late tail: the relation
+    /// refuses a checkpoint positioned after the terminal event.
+    pub fn totals(self, state: Option<&RunState>) -> Option<EgressTotals> {
+        if state.is_some_and(|state| state.late_tail.is_some()) {
+            self.through_terminal
+        } else {
+            self.all
+        }
+    }
 }

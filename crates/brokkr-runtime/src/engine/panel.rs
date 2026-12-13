@@ -299,6 +299,7 @@ impl Engine {
                     selection.get(&site),
                     input["result_path"].as_str().unwrap_or_default(),
                 );
+                spawn.egress_site_count = selection.egress_site_count;
                 let (link, brokers) = (selection.get(&site), selection.brokers(&label));
                 let served = (brokers, hands.as_ref());
                 self.mark_serving(&label, link, served, Some(&mut spawn), &mut input);

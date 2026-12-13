@@ -159,10 +159,7 @@ fn egress(raw: &Value, network: bool) -> Result<EgressPolicy, SpecRefusal> {
     if network {
         return Err(SpecRefusal::EgressWithNetwork);
     }
-    if !raw.is_object() {
-        return Err(SpecRefusal::EgressShape);
-    }
-    let policy: EgressPolicy =
+    let brokkr_core::shape::Object(policy): brokkr_core::shape::Object<EgressPolicy> =
         serde_json::from_value(raw.clone()).map_err(|_| SpecRefusal::EgressShape)?;
     policy
         .validate()

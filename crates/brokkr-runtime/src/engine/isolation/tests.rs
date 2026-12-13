@@ -62,6 +62,7 @@ fn container_serve_options_stay_identical_across_boxed_and_brokered_isolation() 
         rewalk: None,
         charter: None,
         egress_reach: None,
+        egress_site_count: None,
     };
     let serving = SealedServing {
         dialect: SealedDialect {

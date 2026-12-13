@@ -32,7 +32,7 @@ pub(crate) fn page(
     let waits = Waits::of(&WaitFact::applied(&trail, state.as_deref()), &[]);
     let parts = Parts {
         trail: &trail,
-        egress: &egress,
+        egress,
         seats: &seats,
         page: &page,
         causes: &causes,

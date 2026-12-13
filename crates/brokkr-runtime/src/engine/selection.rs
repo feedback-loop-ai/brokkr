@@ -73,6 +73,7 @@ pub(super) struct Selection {
     pub(super) plans: BTreeMap<Site, SitePlan>,
     /// The brokers provisioning sealed, by site label (U7d2).
     pub(super) brokers: BTreeMap<String, Vec<SealedBroker>>,
+    pub(super) egress_site_count: Option<std::num::NonZeroUsize>,
 }
 
 impl Selection {

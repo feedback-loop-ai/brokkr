@@ -1149,6 +1149,7 @@ fn switch_screens(
         head: Opened {
             seq: 3,
             hash: "a head the journal never held".to_string(),
+            egress: Default::default(),
         },
         ..shown
     };

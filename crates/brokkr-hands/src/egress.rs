@@ -217,6 +217,8 @@ pub enum EgressProxyError {
     InvalidSecretValue { secret_name: String },
     #[error("conflicting explicit placeholder tokens configured for secret '{secret_name}'")]
     ConflictingPlaceholders { secret_name: String },
+    #[error("egress rules {first} and {second} match the same requests but bind the same header differently")]
+    ShadowedCredential { first: usize, second: usize },
     #[error("egress placeholder token for secret '{secret_name}' overlaps a bound secret value")]
     UnsafePlaceholder { secret_name: String },
     #[error("namespace egress socket requires hands.network=false (--unshare-net active)")]
@@ -646,7 +648,26 @@ fn explicit_placeholders(
             .map_err(|reason| EgressProxyError::InvalidSecretName { reason })?;
         record_explicit_placeholder(&mut placeholders, credential)?;
     }
+    check_shadowed_credentials(policy)?;
     Ok(placeholders)
+}
+
+fn check_shadowed_credentials(policy: &EgressPolicy) -> Result<(), EgressProxyError> {
+    let mut seen = BTreeMap::new();
+    for (second, rule) in policy.rules.iter().enumerate() {
+        let Some(binding) = &rule.credential else {
+            continue;
+        };
+        let key = (rule.request_key(), binding.header_name.to_ascii_lowercase());
+        let (first, earlier) = seen.entry(key).or_insert((second, binding));
+        if binding.secret_name != earlier.secret_name || binding.scheme != earlier.scheme {
+            return Err(EgressProxyError::ShadowedCredential {
+                first: *first,
+                second,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn record_explicit_placeholder(

@@ -227,6 +227,9 @@ pub brokkr_hands::egress::EgressProxyError::MissingSecret
 pub brokkr_hands::egress::EgressProxyError::MissingSecret::secret_name: alloc::string::String
 pub brokkr_hands::egress::EgressProxyError::NotUnixEndpoint
 pub brokkr_hands::egress::EgressProxyError::Policy(brokkr_core::egress::EgressPolicyError)
+pub brokkr_hands::egress::EgressProxyError::ShadowedCredential
+pub brokkr_hands::egress::EgressProxyError::ShadowedCredential::first: usize
+pub brokkr_hands::egress::EgressProxyError::ShadowedCredential::second: usize
 pub brokkr_hands::egress::EgressProxyError::UnsafePlaceholder
 pub brokkr_hands::egress::EgressProxyError::UnsafePlaceholder::secret_name: alloc::string::String
 pub enum brokkr_hands::egress::ProxyEndpoint

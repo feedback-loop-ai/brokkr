@@ -36,7 +36,7 @@ fn composed_late_wait(state: Option<&RunState>) -> RunView {
     let events = late_wait::trail("r");
     let account = Account::whole("r", &events);
     let parts = Parts {
-        egress: &[],
+        egress: None,
         trail: &events,
         seats: account.seats(),
         page: &events,
@@ -210,7 +210,7 @@ fn rows_naming_a_request_the_trail_does_not_ask_compose_no_view() {
     let (account, causes) = (Account::whole("r", &events), BTreeMap::new());
     let composed = |trail| {
         let parts = Parts {
-            egress: &[],
+            egress: None,
             trail,
             seats: account.seats(),
             page: &events,
@@ -325,7 +325,7 @@ fn a_page_holding_the_acceptance_keeps_the_command_its_trail_holds() {
     let (account, causes) = (Account::whole("r", &events), BTreeMap::new());
     let page = [events[3].clone()];
     let parts = Parts {
-        egress: &[],
+        egress: None,
         trail: &events,
         seats: account.seats(),
         page: &page,
@@ -401,7 +401,7 @@ fn a_reused_command_id_keeps_each_disposition_at_its_own_time() {
     let (account, causes) = (Account::whole("r", &events), BTreeMap::new());
     let page = &events[2..];
     let parts = Parts {
-        egress: &[],
+        egress: None,
         trail: &events,
         seats: account.seats(),
         page,

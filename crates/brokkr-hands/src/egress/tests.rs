@@ -1822,24 +1822,44 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
 #[test]
 fn an_oversized_request_body_keeps_the_parsed_method() {
     let (proxy, addr) = denial_suite_proxy();
-    let response = send_tcp(
-        addr,
-        b"POST /v1/chat HTTP/1.1\r\nHost: api.example.test:8080\r\nContent-Length: 999\r\n\r\n",
-    );
-    assert!(response.starts_with("HTTP/1.1 413"), "{response}");
-    let evidence = proxy.shutdown_evidence();
-    assert_eq!(
-        evidence.decisions,
-        [EgressRecord {
+    let target = Some(EgressTarget {
+        host: "api.example.test".into(),
+        port: 8080,
+    });
+    let requests = [
+        (
+            "POST",
+            "Content-Length: 999",
+            413,
+            HttpMethod::Post,
+            EgressDenyReason::BodyTooLarge,
+        ),
+        (
+            "PUT",
+            "Expect: unsupported",
+            400,
+            HttpMethod::Put,
+            EgressDenyReason::MalformedRequest,
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (method, header, status, parsed, reason) in requests {
+        let request = format!(
+            "{method} /v1/chat HTTP/1.1\r\nHost: api.example.test:8080\r\n{header}\r\n\r\n"
+        );
+        let response = send_tcp(addr, request.as_bytes());
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{response}"
+        );
+        expected.push(EgressRecord {
             decision: EgressDecision::Denied {
-                target: Some(EgressTarget {
-                    host: "api.example.test".into(),
-                    port: 8080
-                }),
-                reason: EgressDenyReason::BodyTooLarge,
+                target: target.clone(),
+                reason,
             },
-            denied_method: Some(HttpMethod::Post),
+            denied_method: Some(parsed),
             matched: None,
-        }]
-    );
+        });
+    }
+    assert_eq!(proxy.shutdown_evidence().decisions, expected);
 }

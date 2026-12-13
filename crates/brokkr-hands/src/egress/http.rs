@@ -471,14 +471,14 @@ fn parse_request(
         resolve_target_and_host(parts[1], &headers).ok_or_else(|| ParseFailure::malformed(None))?;
     let target = EgressTarget::sanitized(&raw_host, port);
     validate_connection_tokens(&headers, credential_header_names, &target)?;
-    let expect_continue = validate_expect_headers(&headers, &target)?;
+    let with_method = |mut failure: ParseFailure| {
+        failure.method = Some(method);
+        failure
+    };
+    let expect_continue = validate_expect_headers(&headers, &target).map_err(with_method)?;
     let content_length =
-        parse_request_content_length(&headers, config.max_request_body_bytes, &target).map_err(
-            |mut failure| {
-                failure.method = Some(method);
-                failure
-            },
-        )?;
+        parse_request_content_length(&headers, config.max_request_body_bytes, &target)
+            .map_err(with_method)?;
     Ok(ParsedRequest {
         method,
         raw_host,

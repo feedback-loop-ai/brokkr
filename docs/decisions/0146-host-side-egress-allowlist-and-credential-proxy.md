@@ -201,7 +201,9 @@ not a switch") and `#1461` in incremental slices:
    parsed strictly before the closed policy is decoded and validated.
    Credential names pass decision 0012's shared secret-name check during
    compile and again when the proxy resolves bindings. Explicit placeholders
-   for one secret must agree across the policy. The local manifest's `egress` map pins one canonical policy
+   for one secret must agree across the policy. Rules with identical match
+   criteria must agree on the secret and scheme for the same case-insensitive
+   header name. The local manifest's `egress` map pins one canonical policy
    digest per adopting site. Resume compares that map as part of the compiled bundle
    identity. With no declaration, the key is absent. The numbered
    manifest and effect extension schemas await operator acceptance under
@@ -230,8 +232,10 @@ not a switch") and `#1461` in incremental slices:
    matching configured prefix. Headers, query strings, and request bodies
    stay out of the evidence. Panel members and sequence steps retain their
    usual checkpoint member tags. Composite attempts share the record budget
-   across the declared sites of the selected body. `brokkr runs inspect` counts all outcomes,
-   including the counted overflow.
+   across the declared sites of the compiled seat and selected case.
+   `brokkr runs inspect` counts all outcomes, including the counted overflow.
+   The verified SQLite opening carries compact totals independently of the
+   journal page. A valid repair withholds the late tail.
 
 7. **R7 — HTTP response framing.** Upstream `Transfer-Encoding`, including
    chunked responses, remains refused with `UpstreamProtocolError`.
