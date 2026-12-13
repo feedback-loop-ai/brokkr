@@ -83,7 +83,7 @@ pub(super) fn is_answer(kind: AdapterKind, event: &Row<'_>) -> bool {
 /// 0012, layer 5), then the two sentinels the seat record's fields require
 /// when the harness reported neither. Every fold emits a JSON object and
 /// the seat record (0034) is defined on objects.
-pub(super) fn seat_row(
+pub(crate) fn seat_row(
     kind: AdapterKind,
     bindings: &[crate::secret::BoundSecret],
     data: &Value,

@@ -1,5 +1,5 @@
 //! Pure fold and fail-closed verification for digest-bound, single-use
-//! operator approvals (proposed decision 0147, #1608).
+//! operator approvals (decision 0147, #1608).
 //!
 //! Zero I/O and zero wall-clock reads: callers pass `now` explicitly.
 

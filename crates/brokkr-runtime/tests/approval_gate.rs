@@ -1,5 +1,5 @@
 //! Integration tests for opt-in bundle approval gates, runtime enforcement,
-//! and fenced operator approve/reject commands (proposed decision 0147, #1608).
+//! and fenced operator approve/reject commands (decision 0147, #1608).
 
 #[path = "../../../tests/support/approval_policy.rs"]
 mod approval_policy;

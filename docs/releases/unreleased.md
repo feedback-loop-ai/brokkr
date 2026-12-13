@@ -4,26 +4,54 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Added
 
+- **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
+  seats can rejoin their confirmed session on the measured 1.19.6 shape.
+  The local transcript reader shows messages, reasoning and tool state
+  from the retained export.
+
 - **Provisional opencode seats** (#1653). The example adapter and
   `brokkr driver opencode` serve four explicitly pinned models in listed
   work and review offices. The driver checks the exported model and effort
   before accepting a completed turn.
 
+- **Boxed hands for opencode** (#1655). Listed provisional work and
+  review offices can use the engine's workspace tool with native
+  opencode tools disabled. The driver refuses a reported hands-server
+  startup failure before it accepts a turn.
+
 - **Provisional pi coding agent** ([#1649](https://github.com/feedback-loop-ai/brokkr/issues/1649)).
   `brokkr driver pi` and the example adapter serve four pinned models
-  in listed unboxed work offices. The driver always loads the Bash
-  allow-gate, checks the served model and thinking level, and refuses
+  in listed work offices. For unboxed seats the driver loads the Bash
+  allow-gate. It checks the served model and thinking level, and refuses
   provider errors even when pi exits zero. It records provider tokens
   and leaves cost unreported.
 
+- **Retained transcripts and confirmed rejoin for pi** ([#1650](https://github.com/feedback-loop-ai/brokkr/issues/1650)).
+  `brokkr inspect` reads an unboxed pi seat's retained turns, tool results and
+  recorded aborts. An eligible unboxed work seat on pi 1.9.0 rejoins by its
+  exact file path when pi confirms the original ID, creation timestamp
+  and working directory. Each unboxed visit passes the engine's session directory
+  and reapplies the isolation flags.
+
+- **Boxed hands for pi** ([#1651](https://github.com/feedback-loop-ai/brokkr/issues/1651)).
+  A listed office at a boxing site uses the engine's workspace tool.
+  The driver disables pi's built-in tools and refuses the turn unless
+  pi declares exactly the engine workspace tool. Boxed turns use `--no-session`.
+
 - **Antigravity CLI tool calls in the journal**
   ([#1269](https://github.com/feedback-loop-ai/brokkr/issues/1269), slice 2).
-  Each native tool call of an `agy` seat that runs (or fails after the gate
-  admitted it) enters the journal as a `seat-turn` row, and each `search_web`
-  call under a `web-search` grant is stamped with its tool, capability,
-  dialect and attempt-owned call id. Its search query and tool arguments are
-  not journaled, by the seat record's rule, and MCP calls through
-  `call_mcp_tool` are not observed by this reader.
+  A native tool call of an `agy` seat enters the journal as a `seat-turn` row
+  only once its step reads a terminal state (`DONE`, or `ERROR` after the gate
+  admitted it; a call left at `ACTIVE` yields no row), and a `search_web` call
+  is stamped with its tool, capability, dialect and attempt-owned call id only
+  under a held `web-search` capability (an unheld call is refused and yields no
+  checkpoint). Its search query and tool arguments are not journaled, by the
+  seat record's rule, and MCP calls through `call_mcp_tool` are not observed
+  by this reader. The step reader reads `tool_name` strictly (rejecting any
+  non-string, including `null`, when present), no longer reads `tool_info` or
+  cold-turn `step_update.usage` (still reading `usage` on a confirmed rejoin),
+  and counts any emitted tool `seat-turn` row as work begun on the seat
+  alongside a finished answer.
 
 - **Claude Code `2.1.336` session resumption qualified on Linux** (#226):
   `adapters/claude.json` qualifies `resume.boxed-workspace` on Linux

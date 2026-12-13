@@ -1,5 +1,5 @@
 //! Fenced operator commands that journal `operator-approval/v1` grants,
-//! rejections, and revocations (proposed decision 0147, #1608).
+//! rejections, and revocations (decision 0147, #1608).
 //!
 //! Every digest assertion and ledger invariant is verified BEFORE anything is
 //! appended; a refusal writes nothing to the journal.
