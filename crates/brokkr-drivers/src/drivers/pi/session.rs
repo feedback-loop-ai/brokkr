@@ -121,10 +121,29 @@ impl Start {
     }
 }
 
+/// Directory descriptor for one pi session store. Releases any advisory
+/// `flock` with an explicit `LOCK_UN` before closing so a forked child
+/// holding a pre-exec copy of the open file description cannot keep the
+/// lock held past drop.
+struct StoreDir(File);
+
+impl StoreDir {
+    fn lock(dir: File) -> Result<Self, StoreError> {
+        lock(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for StoreDir {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
 pub(super) struct Session {
     pub(super) header: Header,
     pub(super) path: PathBuf,
-    dir: File,
+    dir: StoreDir,
 }
 
 impl Session {
@@ -140,12 +159,12 @@ impl Session {
         {
             return Err(StoreError::Address);
         }
-        let dir = root.open_store(home, STORE_PREFIX)?;
-        lock(&dir)?;
-        let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
+        let dir = StoreDir::lock(root.open_store(home, STORE_PREFIX)?)?;
+        let kept: Header = read_row(open_child(&dir.0, IDENTITY_FILE)?)?;
         kept.check(id, None)?;
         let path = home.join(target.persistence_locator);
-        let FileHeader::Session(header) = read_row(open_child(&dir, target.persistence_locator)?)?;
+        let FileHeader::Session(header) =
+            read_row(open_child(&dir.0, target.persistence_locator)?)?;
         header.check(id, Some(&kept))?;
         Ok(Self {
             header: kept,
@@ -162,7 +181,7 @@ impl Session {
         Ok(Self {
             header,
             path: home.join(name),
-            dir,
+            dir: StoreDir(dir),
         })
     }
 
@@ -172,14 +191,19 @@ impl Session {
         if self.path.file_name() != Some(std::ffi::OsStr::new(&name)) {
             return Err(StoreError::Address);
         }
-        let FileHeader::Session(header) = read_row(open_child(&self.dir, &name)?)?;
+        let FileHeader::Session(header) = read_row(open_child(&self.dir.0, &name)?)?;
         Ok(header.check(&self.header.id, Some(&self.header))?)
     }
 
+    #[cfg(test)]
+    pub(super) fn clone_dir(&self) -> io::Result<File> {
+        self.dir.0.try_clone()
+    }
+
     pub(super) fn keep_identity(&self) -> Result<(), StoreError> {
-        lock(&self.dir)?;
+        lock(&self.dir.0)?;
         let file = openat(
-            &self.dir,
+            &self.dir.0,
             IDENTITY_FILE,
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
