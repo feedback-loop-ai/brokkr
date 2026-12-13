@@ -301,21 +301,32 @@ fn pg_read_only_v4_database_without_queue_merges_table_succeeds_without_ddl() {
     );
 }
 
+fn seed_v4_merged_queue() -> MockPgServer {
+    let srv = seed_v4_claimed_queue();
+    srv.db.lock().unwrap().queue_merges.insert(
+        1,
+        vec![(
+            "reviewer".into(),
+            "PR merged".into(),
+            "2026-12-12T00:00:00Z".into(),
+        )],
+    );
+    srv
+}
+
+fn assert_queue_reads_denied(ro: &PgStore, table: &str) {
+    assert_store_permission_denied(ro.queue_entry(EntryId(1)).unwrap_err(), table);
+    assert_store_permission_denied(ro.list_queue().unwrap_err(), table);
+}
+
 #[test]
 fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
-    let srv = seed_v4_claimed_queue();
-    {
-        let mut db = srv.db.lock().unwrap();
-        db.queue_merges.insert(
-            1,
-            vec![(
-                "reviewer".into(),
-                "PR merged".into(),
-                "2026-12-12T00:00:00Z".into(),
-            )],
-        );
-        db.denied_tables.insert("brokkr_queue_merges".into());
-    }
+    let srv = seed_v4_merged_queue();
+    srv.db
+        .lock()
+        .unwrap()
+        .denied_tables
+        .insert("brokkr_queue_merges".into());
 
     // Even though information_schema.columns hides brokkr_queue_merges from an
     // unprivileged role, pg_catalog sees the table and surfaces SQLSTATE 42501
@@ -344,11 +355,43 @@ fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
         .unwrap()
         .denied_tables
         .insert("brokkr_queue_merges".into());
-    assert_store_permission_denied(
-        ro.queue_entry(EntryId(1)).unwrap_err(),
-        "brokkr_queue_merges",
+    assert_queue_reads_denied(&ro, "brokkr_queue_merges");
+}
+
+#[test]
+fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges() {
+    let srv = seed_v4_merged_queue();
+    {
+        let mut db = srv.db.lock().unwrap();
+        // Column-level SELECT covering all required merge columns (no table-level
+        // grant) must open and read merged=true; denying brokkr_worktrees must not
+        // widen 42501 refusal onto queue opens or worktree reads.
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["seq", "entry_id", "operator", "reason", "recorded_at"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        );
+        db.denied_tables.insert("brokkr_worktrees".into());
+    }
+
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    let expected_merged = EntryState::Claimed {
+        run: "run-1".into(),
+        merged: true,
+    };
+    assert_eq!(ro.queue_entry(EntryId(1)).unwrap().state, expected_merged);
+    assert_eq!(ro.list_queue().unwrap()[1].state, expected_merged);
+    assert!(ro.list_worktrees().unwrap().is_empty());
+
+    // Narrowing column grants to exclude entry_id must still fail closed with
+    // SQLSTATE 42501 when queue reads evaluate EXISTS on brokkr_queue_merges.
+    srv.db.lock().unwrap().column_select_grants.insert(
+        "brokkr_queue_merges".into(),
+        ["reason".to_owned()].into_iter().collect(),
     );
-    assert_store_permission_denied(ro.list_queue().unwrap_err(), "brokkr_queue_merges");
+    assert_queue_reads_denied(&ro, "brokkr_queue_merges");
 }
 
 #[test]

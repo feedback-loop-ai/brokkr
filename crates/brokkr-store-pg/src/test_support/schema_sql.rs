@@ -83,7 +83,7 @@ pub(super) fn exec_schema(
             .unwrap_or_default();
         return Some(Ok((rows, "SELECT".into())));
     }
-    if norm == "SELECT has_table_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')" {
+    if norm == "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')" {
         return Some(exec_table_exists(db, pstr(params, 0)));
     }
     if norm
@@ -160,7 +160,20 @@ fn exec_table_exists(db: &MockDb, table: &str) -> SqlRes {
     if db.omit_tables.contains(table) {
         return Ok((Vec::new(), "SELECT 0".into()));
     }
-    let readable = u8::from(!db.denied_tables.contains(table)).to_string();
+    let has_select = if db.denied_tables.contains(table) {
+        false
+    } else if let Some(granted) = db.column_select_grants.get(table) {
+        mock_table_spec(table).is_some_and(|spec| {
+            spec.columns.iter().any(|c| {
+                !db.omit_columns
+                    .contains(&(table.to_string(), c.name.to_string()))
+                    && granted.contains(c.name)
+            })
+        })
+    } else {
+        true
+    };
+    let readable = u8::from(has_select).to_string();
     Ok((vec![vec![Some(readable)]], "SELECT 1".into()))
 }
 
@@ -168,12 +181,14 @@ fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
     if db.omit_tables.contains(table) || db.denied_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
+    let granted = db.column_select_grants.get(table);
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
     let rows = cols
         .iter()
         .filter(|c| {
             !db.omit_columns
                 .contains(&(table.to_string(), c.name.to_string()))
+                && granted.is_none_or(|cols| cols.contains(c.name))
         })
         .map(|c| {
             let key = (table.to_string(), c.name.to_string());

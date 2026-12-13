@@ -149,6 +149,7 @@ pub struct MockDb {
     pub index_defs: BTreeMap<(String, String), String>,
     pub omit_tables: BTreeSet<String>,
     pub denied_tables: BTreeSet<String>,
+    pub column_select_grants: BTreeMap<String, BTreeSet<String>>,
     pub omit_columns: BTreeSet<(String, String)>,
     pub override_column_meta: BTreeMap<(String, String), (String, String)>,
     pub omit_checks: BTreeSet<(String, String)>,

@@ -5,7 +5,7 @@ use brokkr_store::{admit_queue_command, Attribution, EntryId, QueueCommand, Stor
 
 use super::{decode_entry_state, query_entry_row, SELECT_ENTRY_STATUS_FOR_UPDATE_SQL};
 use crate::error::PgError;
-use crate::schema::{encode_pg_text, table_exists, QUEUE_MERGES_TABLE};
+use crate::schema::{encode_pg_text, queue_merges_table_exists};
 use crate::wire::PgClient;
 
 // Both queue views and claims read the witness alongside the entry's state.
@@ -24,7 +24,7 @@ pub(crate) fn select_queue_sql(
     with_merges: &'static str,
     without_merges: &'static str,
 ) -> Result<&'static str, StoreError> {
-    if table_exists(tx, QUEUE_MERGES_TABLE).map_err(PgError::into_store_error)? {
+    if queue_merges_table_exists(tx).map_err(PgError::into_store_error)? {
         Ok(with_merges)
     } else {
         Ok(without_merges)

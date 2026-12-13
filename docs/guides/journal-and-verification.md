@@ -479,8 +479,7 @@ queue details to know before using `--store`:
   unjudged, printing a note on `stderr`.
 - `queue add --store fs:<dir>` (or `postgres://`) accepts `--reason` and
   succeeds without journaling the reason, printing on `stderr` only that
-  the reason is not journaled and that no dispatcher reads that queue
-  yet.
+  the reason is not journaled on that store backend.
 
 **Note — journal-only queue commands accept `--store` and fail closed on
 a backend ([#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):**
@@ -518,7 +517,8 @@ through the storage ports (decision 0148, Slice 2B of
 `brokkr run`, `resume`, `runs conclude` and `runs operator`.
 `brokkr queue dispatch set-bound`, `brokkr queue dispatch status`,
 `brokkr queue sweep`, the remaining journal verbs and `stats` take no
-`--store`, ignore `BROKKR_STORE_URL`, and open `forge.db` (decision
+`--store`, ignore `BROKKR_STORE_URL`, and open the resolved SQLite
+journal (`--db` / `--realms`, defaulting to `forge.db`) (decision
 0131 R5). Migration is optional. The
 [command reference](../reference/cli.md#brokkr-journal-migrate) lists
 each command's flags.

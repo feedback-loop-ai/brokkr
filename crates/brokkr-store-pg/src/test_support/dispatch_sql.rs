@@ -238,6 +238,13 @@ pub(super) fn merge_col(db: &MockDb, id: i64) -> Option<String> {
     Some(u8::from(db.queue_merges.contains_key(&id)).to_string())
 }
 
+fn merges_permission_denied() -> (String, String) {
+    (
+        crate::error::SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
+        "permission denied for table brokkr_queue_merges".into(),
+    )
+}
+
 pub(super) fn require_merges_table(db: &MockDb) -> Result<(), (String, String)> {
     if db.omit_tables.contains(crate::schema::QUEUE_MERGES_TABLE) {
         return Err((
@@ -246,10 +253,19 @@ pub(super) fn require_merges_table(db: &MockDb) -> Result<(), (String, String)> 
         ));
     }
     if db.denied_tables.contains(crate::schema::QUEUE_MERGES_TABLE) {
-        return Err((
-            crate::error::SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
-            "permission denied for table brokkr_queue_merges".into(),
-        ));
+        return Err(merges_permission_denied());
+    }
+    Ok(())
+}
+
+fn require_merges_select(db: &MockDb) -> Result<(), (String, String)> {
+    require_merges_table(db)?;
+    if db
+        .column_select_grants
+        .get(crate::schema::QUEUE_MERGES_TABLE)
+        .is_some_and(|cols| !cols.contains("entry_id"))
+    {
+        return Err(merges_permission_denied());
     }
     Ok(())
 }
@@ -442,7 +458,7 @@ const SELECT_AWAITED_WITH_MERGES: &str = concat!(
 
 fn check_merges_table(db: &MockDb, with_merges: bool) -> Result<(), (String, String)> {
     if with_merges {
-        require_merges_table(db)
+        require_merges_select(db)
     } else {
         Ok(())
     }
@@ -544,7 +560,7 @@ pub(super) fn exec_awaited_waits(
     if norm != SELECT_AWAITED_WITH_MERGES {
         return None;
     }
-    if let Err(err) = require_merges_table(db) {
+    if let Err(err) = require_merges_select(db) {
         return Some(Err(err));
     }
     let target = pi64(params, 0);
