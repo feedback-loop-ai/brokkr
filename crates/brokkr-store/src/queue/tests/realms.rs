@@ -268,6 +268,13 @@ fn a_version_8_repin_validates_its_active_payload_while_keeping_original_realm()
     downgrade_to_v8(&store.conn);
     drop(store);
 
+    let read_only = Store::open_read_only(&path).unwrap();
+    let ro_entry = read_only.queue_entry(entry).unwrap();
+    assert_eq!(ro_entry.realm, at("alpha"));
+    assert_eq!(ro_entry.payload, valid_repin);
+    assert_eq!(read_only.queue_list().unwrap(), vec![ro_entry]);
+    drop(read_only);
+
     let store = opened_whole(&path);
     let read = store.queue_entry(entry).unwrap();
     assert_eq!(read.realm, at("alpha"));
@@ -300,6 +307,17 @@ fn a_version_8_repin_validates_its_active_payload_while_keeping_original_realm()
         .unwrap();
     drop(orig_store);
     for path in [&bad_path, &orig_path] {
+        let read_only = Store::open_read_only(path).unwrap();
+        for refused in [
+            read_only.queue_list().unwrap_err(),
+            read_only.queue_entry(EntryId(1)).unwrap_err(),
+        ] {
+            assert!(
+                matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(ref realm)) if realm == "ALPHA"),
+                "{refused:?}"
+            );
+        }
+        drop(read_only);
         let refused = Store::open(path).err().unwrap();
         assert!(
             matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(ref realm)) if realm == "ALPHA"),

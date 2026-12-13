@@ -292,6 +292,23 @@ fn postgres_migrates_a_repinned_entry_to_its_original_realm() {
             serde_json::json!([{"realm": {"was": null, "now": "beta"}}]),
         ),
         (Some("beta"), serde_json::json!(["house"])),
+        (Some("beta"), serde_json::json!(["dialect"])),
+        (
+            Some("beta"),
+            serde_json::json!([{"grant_added": "web-search"}]),
+        ),
+        (
+            Some("beta"),
+            serde_json::json!([{"grant_removed": "web-search"}]),
+        ),
+        (
+            Some("beta"),
+            serde_json::json!([{"grant_changed": "web-search"}]),
+        ),
+        (
+            Some("beta"),
+            serde_json::json!([{"boundary": {"was": "harness", "now": "open"}}]),
+        ),
         (None, serde_json::json!([{"map": {"was": "a", "now": "b"}}])),
     ] {
         let realm_field = match (was, differences[0].get("map").is_some()) {
@@ -349,6 +366,34 @@ fn postgres_refuses_to_guess_an_overwritten_realm_without_a_historical_latch() {
             r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":42,"now":"beta"}}]}"#,
         ),
         Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"bogus":1}]}"#),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"map":null}]}"#),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"map":{}}]}"#),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"map":{"was":"a","now":42}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"map":{"was":"a","extra":1}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"grant_added":null}]}"#,
+        ),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"grant_removed":1}]}"#),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"grant_changed":{}}]}"#,
+        ),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"boundary":null}]}"#),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"boundary":{"was":"chroot","now":"namespace"}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"boundary":{"was":"namespace"}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","now":42}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","extra":1}}]}"#,
+        ),
     ] {
         let srv = version_four_repin(finding);
         let refused = PgStore::connect(&srv.config())

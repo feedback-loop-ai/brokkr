@@ -3,7 +3,7 @@
 //! and its claim mark, the rising number a claim writes so a realm's turn
 //! survives a reclaim, as the SQLite journal's `claim` commands do.
 
-use brokkr_core::realms::is_name;
+use brokkr_core::realms::{is_name, Boundary};
 use brokkr_store::realm_of_payload;
 use serde::Deserialize;
 
@@ -98,47 +98,51 @@ enum FindingEncoding {
     V1,
 }
 
-/// Explicit tri-state for a `realm` difference's `was` field: keeps an
-/// absent field apart from an explicit JSON `null` (no-realm queue).
-#[derive(Default, Deserialize)]
+/// A `realm` difference's required `was` field: keeps an absent field (a
+/// deserialization error) apart from an explicit JSON `null` (no-realm queue).
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum SelectedRealm {
     Named(String),
     Unmapped(()),
-    #[default]
-    #[serde(skip_deserializing)]
-    Absent,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum LegacyDifference {
     Realm {
-        #[serde(default)]
         was: SelectedRealm,
         #[serde(rename = "now")]
         _now: Option<String>,
     },
-    Map(serde::de::IgnoredAny),
-    GrantAdded(serde::de::IgnoredAny),
-    GrantRemoved(serde::de::IgnoredAny),
-    GrantChanged(serde::de::IgnoredAny),
-    Boundary(serde::de::IgnoredAny),
+    Map {
+        #[serde(rename = "was")]
+        _was: String,
+        #[serde(rename = "now")]
+        _now: Option<String>,
+    },
+    GrantAdded(String),
+    GrantRemoved(String),
+    GrantChanged(String),
+    Boundary {
+        #[serde(rename = "was")]
+        _was: Boundary,
+        #[serde(rename = "now")]
+        _now: Boundary,
+    },
     House,
     Dialect,
 }
 
 impl LegacyDifference {
-    fn original_realm(self) -> Option<SelectedRealm> {
+    fn original_realm(self) -> Option<Option<String>> {
         match self {
-            Self::Realm { was, .. } => Some(was),
-            Self::Map(_)
-            | Self::GrantAdded(_)
-            | Self::GrantRemoved(_)
-            | Self::GrantChanged(_)
-            | Self::Boundary(_)
-            | Self::House
-            | Self::Dialect => None,
+            Self::Realm { was, .. } => Some(match was {
+                SelectedRealm::Named(name) => Some(name),
+                SelectedRealm::Unmapped(()) => None,
+            }),
+            Self::GrantAdded(_name) | Self::GrantRemoved(_name) | Self::GrantChanged(_name) => None,
+            Self::Map { .. } | Self::Boundary { .. } | Self::House | Self::Dialect => None,
         }
     }
 }
@@ -168,9 +172,7 @@ fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgE
         .into_iter()
         .find_map(LegacyDifference::original_realm)
     {
-        Some(SelectedRealm::Named(name)) => Some(name),
-        Some(SelectedRealm::Unmapped(())) => None,
-        Some(SelectedRealm::Absent) => return Err(unknown()),
+        Some(selection) => selection,
         None => (!realm.is_empty()).then_some(realm),
     };
     if original.as_deref().is_some_and(|realm| !is_name(realm)) {

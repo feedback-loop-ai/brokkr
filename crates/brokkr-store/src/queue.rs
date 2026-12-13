@@ -90,6 +90,7 @@ pub(crate) use port_claim::{
     fail_port_claim, link_port_claim_mode, reclaim_port_claim, reconcile_reclaim_port_claim,
     LinkedStep,
 };
+use realm::realm_of_entry;
 pub use realm::realm_of_payload;
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
@@ -300,7 +301,11 @@ fn realm_column(stored: Stored) -> &'static str {
     }
 }
 
-fn read_realm(stored: Stored, column: Option<String>) -> Result<Option<String>, StoreError> {
+fn read_realm(
+    stored: Stored,
+    column: Option<String>,
+    repin: Option<&str>,
+) -> Result<Option<String>, StoreError> {
     match stored {
         Stored::V9 => Ok(column),
         Stored::V1
@@ -310,7 +315,7 @@ fn read_realm(stored: Stored, column: Option<String>) -> Result<Option<String>, 
         | Stored::V5
         | Stored::V6
         | Stored::V7
-        | Stored::V8 => Ok(realm_of_payload(&column.expect("queued payload"))?),
+        | Stored::V8 => Ok(realm_of_entry(&column.expect("queued payload"), repin)?),
     }
 }
 
@@ -346,7 +351,7 @@ fn waiting(conn: &Connection, stored: Stored) -> Result<Vec<Waiting>, StoreError
     unclaimed
         .into_iter()
         .filter(|(_, standing)| *standing != Standing::Dropped)
-        .map(|((id, priority, realm), _)| Ok((id, priority, read_realm(stored, realm)?)))
+        .map(|((id, priority, realm), _)| Ok((id, priority, read_realm(stored, realm, None)?)))
         .collect()
 }
 
@@ -636,7 +641,11 @@ fn entries(
     let mut latches = latched.then(|| conn.prepare(STANDING_LATCH)).transpose()?;
     let order = waiting(conn, stored)?;
     for entry in &mut listed {
-        entry.realm = read_realm(stored, entry.realm.take())?;
+        entry.realm = read_realm(
+            stored,
+            entry.realm.take(),
+            entry.pin.is_some().then_some(entry.payload.as_str()),
+        )?;
         entry.position = entry.position.map(|_| place_in(&order, entry.id));
         if let Some(latches) = &mut latches {
             entry.latch = latches.query_row([entry.id.0], latch_row).optional()?;
@@ -699,7 +708,9 @@ fn last_claims(
     let mut marks = BTreeMap::<_, i64>::new();
     for row in rows {
         let (realm, mark) = row?;
-        let latest = marks.entry(read_realm(stored, realm)?).or_insert(mark);
+        let latest = marks
+            .entry(read_realm(stored, realm, None)?)
+            .or_insert(mark);
         *latest = (*latest).max(mark);
     }
     Ok(marks)
