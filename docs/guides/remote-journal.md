@@ -76,3 +76,9 @@ brokkr queue dispatch --store https://journal.example.net:8431/
 brokkr runs --store https://journal.example.net:8431/
 brokkr runs inspect --run latest --store https://journal.example.net:8431/
 ```
+
+Queue verbs that act on the SQLite journal only (`hold`, `release`, `move`,
+`drop`, `merged`, and `judge`, decision 0131 R5) refuse `--store https://…`
+(and loopback `http://…`) just as they refuse `fs:` and `postgres://`. Run
+them directly against the SQLite journal; `queue add`, `list`, `cooldowns`,
+`repin`, and `dispatch` work over HTTPS.

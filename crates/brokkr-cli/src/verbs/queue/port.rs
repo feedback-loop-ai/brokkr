@@ -42,6 +42,7 @@ pub(super) fn route(
     realms: Option<&Path>,
     store: Option<&str>,
     db: Option<PathBuf>,
+    secrets_file: Option<&Path>,
 ) -> Result<Route> {
     let named = StoreTarget::explicit_from_env(store, db.as_deref(), realms.is_some());
     let coordination = match named.transpose()? {
@@ -50,7 +51,7 @@ pub(super) fn route(
         Some(StoreTarget::Fs(dir)) => Coordination::Fs(existing_fs_store(&dir)?),
         Some(StoreTarget::Postgres(cfg)) => Coordination::Postgres(cfg),
         Some(StoreTarget::Http(endpoint)) => {
-            let store = http::connect(workspace, &endpoint)?;
+            let store = http::connect(workspace, &endpoint, secrets_file)?;
             Coordination::Http(endpoint, store)
         }
     };

@@ -109,6 +109,13 @@ fn a_token_holds_the_widest_scope_it_was_configured_with() {
     );
     assert_eq!(tokens.scope_of(b"other"), None);
     assert!(Scope::Admin.covers(Scope::Worker) && !Scope::Read.covers(Scope::Worker));
+
+    let line = token(Scope::Read).digest_line(Scope::Read);
+    assert!(TokenDigests::parse(&format!("\n{line}\n")).is_ok());
+    assert!(matches!(
+        TokenDigests::parse(&format!("{line} extra")),
+        Err(HttpStoreError::TokenLine(1))
+    ));
 }
 
 #[test]

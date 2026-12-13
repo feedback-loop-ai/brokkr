@@ -170,3 +170,103 @@ fn a_disconnected_holder_is_fenced_out_after_a_peer_takes_the_lock() {
     assert_eq!(one.list_run_ids().unwrap(), Vec::<String>::new());
     drop(peer);
 }
+
+#[test]
+fn for_journal_uses_real_run_lock_hook_and_refuses_lost_dispatch_lock() {
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use crate::{Ports, Server, TokenDigests};
+
+    struct HookBackend {
+        local: super::Local,
+        held: Mutex<Option<String>>,
+        return_local: AtomicBool,
+    }
+
+    fn hook_ports(b: &HookBackend) -> Ports<'_> {
+        Ports {
+            event_log: &b.local.ports,
+            projections: &b.local.ports,
+            coordination: &b.local.ports,
+        }
+    }
+
+    fn hook_run_lock(b: &HookBackend, run_id: &str) -> Result<PortLockOutcome, StoreError> {
+        if b.return_local.load(Ordering::SeqCst) {
+            return Ok(PortLockOutcome::LocalFilesystem);
+        }
+        let mut guard = b.held.lock().unwrap();
+        if guard.as_deref() == Some(run_id) {
+            return Ok(PortLockOutcome::Contended);
+        }
+        *guard = Some(run_id.to_owned());
+        Ok(PortLockOutcome::Acquired(PortLock::new(|| {})))
+    }
+
+    let alive = Arc::new(AtomicBool::new(true));
+    let check = Arc::clone(&alive);
+    let dispatch_guard = PortLock::checked(|| {}, move || check.load(Ordering::SeqCst));
+    let digests =
+        TokenDigests::parse(&super::token(Scope::Worker).digest_line(Scope::Worker)).unwrap();
+    let backend = HookBackend {
+        local: super::Local::new(),
+        held: Mutex::new(Some("pre-held".to_owned())),
+        return_local: AtomicBool::new(false),
+    };
+    let server = Server::for_journal(backend, hook_ports, digests, dispatch_guard, hook_run_lock);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let stop = Arc::new(AtomicBool::new(false));
+
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    thread::scope(|scope| {
+        let stop_ref = &stop;
+        let server_ref = &server;
+        let listener_ref = &listener;
+        scope.spawn(move || server_ref.serve(listener_ref, stop_ref));
+        let _stop_guard = StopOnDrop(&stop);
+
+        let client = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+        // A run already held outside the HTTP server must contend via the hook.
+        assert!(contended(client.try_lock_run("pre-held").unwrap()));
+        let run_lock = acquired(|| client.try_lock_run("r1").unwrap());
+        assert!(contended(client.try_lock_run("r1").unwrap()));
+        drop(run_lock);
+
+        let lease = acquired(|| client.try_lock_dispatch().unwrap());
+        assert!(contended(client.try_lock_dispatch().unwrap()));
+        drop(lease);
+
+        // Wait until the server releases the previous lease, then drop the
+        // underlying dispatch guard session and confirm the server refuses
+        // subsequent dispatch leases rather than assuming it still holds it.
+        let lease2 = acquired(|| client.try_lock_dispatch().unwrap());
+        drop(lease2);
+        alive.store(false, Ordering::SeqCst);
+        for _ in 0..2 {
+            let err = client.try_lock_dispatch().unwrap_err();
+            assert!(
+                matches!(
+                    http_refusal(&err),
+                    Some(HttpStoreError::Status { status: 503, refusal, .. })
+                        if refusal == "the server lost its journal dispatch lock"
+                ),
+                "{err:?}"
+            );
+        }
+
+        stop.store(true, Ordering::SeqCst);
+    });
+
+    // `lock_from_backend` fails closed if a served backend returns LocalFilesystem.
+    let err = crate::server::lock::lock_from_backend(Ok(PortLockOutcome::LocalFilesystem))
+        .err()
+        .expect("LocalFilesystem must fail closed for served journals");
+    assert!(err.to_string().contains("does not hold its own run locks"));
+}

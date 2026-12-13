@@ -584,6 +584,7 @@ pub fn lease_text(worker: &str, generation: Generation) -> String {
 /// ruling 2 closure seam).
 pub struct PortLock {
     release: Option<Box<dyn FnOnce() + Send>>,
+    check: Option<Box<dyn FnMut() -> bool + Send>>,
 }
 
 impl PortLock {
@@ -591,7 +592,27 @@ impl PortLock {
     pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
         Self {
             release: Some(Box::new(release)),
+            check: None,
         }
+    }
+
+    /// Wrap a release closure beside a liveness check invoked before
+    /// re-granting work under this lock (such as verifying a remote advisory
+    /// lock session is still connected).
+    pub fn checked(
+        release: impl FnOnce() + Send + 'static,
+        check: impl FnMut() -> bool + Send + 'static,
+    ) -> Self {
+        Self {
+            release: Some(Box::new(release)),
+            check: Some(Box::new(check)),
+        }
+    }
+
+    /// Whether the underlying backend lock is still held. Locks without a
+    /// remote session check (such as local `flock` guards) report `true`.
+    pub fn is_held(&mut self) -> bool {
+        self.check.as_mut().is_none_or(|check| check())
     }
 }
 

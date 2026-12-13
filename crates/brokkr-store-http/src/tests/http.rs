@@ -527,3 +527,100 @@ fn a_lock_line_cut_before_its_terminator_is_refused() {
     );
     serving.join().unwrap();
 }
+
+#[test]
+fn response_write_budget_starts_after_backend_reply_is_ready() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use brokkr_store::ports::{CoordinationStore, OwnedSqlitePorts};
+    use brokkr_store::NewEntry;
+
+    use crate::{Ports, Server};
+
+    fn slow_ports(ports: &OwnedSqlitePorts) -> Ports<'_> {
+        thread::sleep(Duration::from_millis(120));
+        Ports {
+            event_log: ports,
+            projections: ports,
+            coordination: ports,
+        }
+    }
+
+    let local = super::Local::new();
+    let mut cfg = config();
+    cfg.read_wait = Duration::from_millis(60);
+    let server = Server::with_ports(local.ports, slow_ports, cfg).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let stop = Arc::new(AtomicBool::new(false));
+
+    thread::scope(|scope| {
+        let stop_ref = &stop;
+        let server_ref = &server;
+        let listener_ref = &listener;
+        scope.spawn(move || server_ref.serve(listener_ref, stop_ref));
+
+        let client = HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
+        let entry = NewEntry {
+            payload: r#"{"feature":"delayed"}"#,
+            priority: 0,
+            waits: &[],
+        };
+        let result = client.enqueue(&entry, "2026-12-13T00:00:00Z");
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(result.unwrap().0, 1);
+    });
+}
+
+#[test]
+fn serve_connections_drains_request_accepted_just_before_stop() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::Server;
+
+    let local = super::Local::new();
+    let server = Server::new(local.ports, config()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = AtomicBool::new(false);
+
+    thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let req = post(
+                "/v1/event-log/list-run-ids",
+                Some(&bearer(Scope::Read)),
+                "{}",
+            );
+            stream.write_all(&req).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        });
+
+        let mut accepted = false;
+        server
+            .serve_connections(
+                || {
+                    if accepted {
+                        return Ok(None);
+                    }
+                    accepted = true;
+                    let (stream, _) = listener.accept()?;
+                    stop.store(true, Ordering::SeqCst);
+                    Ok(Some(stream))
+                },
+                None,
+                &stop,
+            )
+            .unwrap();
+
+        let response = client.join().unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK\r\n"),
+            "accepted request was dropped instead of drained: {response:?}"
+        );
+    });
+}

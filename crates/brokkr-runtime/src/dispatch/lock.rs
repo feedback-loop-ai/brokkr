@@ -133,6 +133,24 @@ pub struct PortDispatcher {
     _lock: PortDispatchLock,
 }
 
+impl PortDispatcher {
+    /// Hand the underlying dispatch lock guard to a caller that owns its
+    /// lifetime and liveness checks (such as `brokkr serve`).
+    pub fn into_lock(self) -> PortLock {
+        match self._lock {
+            PortDispatchLock::File { _held } => PortLock::new(move || drop(_held)),
+            PortDispatchLock::Remote { _held } => _held,
+        }
+    }
+}
+
+/// Acquire the local file run lock (`<canonical>.runs/<run_id>.lock`) as a
+/// [`PortLockOutcome`] so a journal server contends on the same `flock` as
+/// local drivers and operator commands.
+pub fn try_lock_run_file(journal: &Path, run_id: &str) -> Result<PortLockOutcome, StoreError> {
+    crate::run_lock::try_lock_run_file(journal, run_id)
+}
+
 /// Acquire a real per-store dispatch lock and monotonic generation for a
 /// decoupled [`DynJournal`]: canonical `flock` on `<canonical_root>.dispatch.lock`
 /// for `fs:<dir>`, or a PostgreSQL session advisory lock via
@@ -158,7 +176,7 @@ pub fn take_port_dispatch(
             PortLockOutcome::Contended => {
                 let holder = journal.coordination().dispatch_holder()?;
                 return Ok(Err(DispatcherError::Dispatched(
-                    PathBuf::from("postgres"),
+                    PathBuf::from("remote store"),
                     holder,
                 )));
             }

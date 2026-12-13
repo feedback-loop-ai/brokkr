@@ -1,17 +1,27 @@
 //! PostgreSQL session and transaction advisory locks for per-run drivers,
 //! per-store dispatchers, and route-cooldown fencing (`#1455` Slice 2B).
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use brokkr_store::ports::{PortLock, PortLockOutcome};
 use brokkr_store::StoreError;
 use sha2::{Digest, Sha256};
 
 use crate::config::PgConfig;
 use crate::error::PgError;
-use crate::wire::PgClient;
+use crate::wire::{PgClient, QueryResult};
 
 const TRY_ADVISORY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock($1::bigint)";
 const ADVISORY_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock($1::bigint)";
 const ADVISORY_XACT_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
+const CHECK_ADVISORY_LOCK_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks     WHERE locktype = 'advisory' AND pid = pg_backend_pid()     AND ((classid::bigint << 32) | objid::bigint) = $1::bigint     AND objsubid = 1 AND granted)";
+
+fn pg_bool(res: &QueryResult) -> bool {
+    res.rows
+        .first()
+        .and_then(|row| row.get_str(0).ok())
+        .is_some_and(|v| v == "t")
+}
 
 /// Derive a deterministic 64-bit PostgreSQL advisory lock key scoped by
 /// `namespace` and `subject`.
@@ -60,16 +70,25 @@ pub(crate) fn try_acquire_session_lock(
     let res = client
         .query(TRY_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
-    let acquired = res
-        .rows
-        .first()
-        .and_then(|row| row.get_str(0).ok())
-        .is_some_and(|v| v == "t" || v == "true");
-    if !acquired {
+    if !pg_bool(&res) {
         return Ok(PortLockOutcome::Contended);
     }
-    Ok(PortLockOutcome::Acquired(PortLock::new(move || {
-        let _ = client.query(ADVISORY_UNLOCK_SQL, &[Some(key.as_str())]);
-        drop(client);
-    })))
+    let shared = Arc::new(Mutex::new(client));
+    let release_client = Arc::clone(&shared);
+    let release_key = key.clone();
+    Ok(PortLockOutcome::Acquired(PortLock::checked(
+        move || {
+            let mut client = release_client
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let _ = client.query(ADVISORY_UNLOCK_SQL, &[Some(release_key.as_str())]);
+        },
+        move || {
+            let mut client = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            client
+                .query(CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
+                .ok()
+                .is_some_and(|res| pg_bool(&res))
+        },
+    )))
 }

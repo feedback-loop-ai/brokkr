@@ -951,7 +951,7 @@ Usage: brokkr queue judge [OPTIONS] --reason <REASON>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue move
 
@@ -967,7 +967,7 @@ Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 | `--to <TO>` |  |  | The place to put it at, from 1, as `brokkr queue list` shows it |
 
 ## brokkr queue hold
@@ -984,7 +984,7 @@ Usage: brokkr queue hold [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue release
 
@@ -1000,7 +1000,7 @@ Usage: brokkr queue release [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue repin
 
@@ -1032,7 +1032,7 @@ Usage: brokkr queue drop [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue merged
 
@@ -1048,7 +1048,7 @@ Usage: brokkr queue merged [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue dispatch
 

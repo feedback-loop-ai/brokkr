@@ -547,6 +547,18 @@ fn in_state(state: Option<PathBuf>, name: &str) -> PathBuf {
     state.unwrap_or_else(|| LIBRARY_STATE.into()).join(name)
 }
 
+/// The workspace-side secrets store candidate for `workspace` without requiring
+/// a `.brokkr/` folder: the discovered folder's `state/secrets.env` when
+/// present, else `<workspace>/.forge/secrets.env`.
+pub(crate) fn workspace_secrets(workspace: &Path) -> PathBuf {
+    let state = Layout::discover(workspace)
+        .ok()
+        .and_then(|layout| layout.state(false).ok().flatten());
+    state
+        .unwrap_or_else(|| workspace.join(LIBRARY_STATE))
+        .join(SECRETS)
+}
+
 /// The run-local directory a verb writes beside the repository `repo`
 /// names (ruling 3): the folder's `state/` of the repository `repo`
 /// stands in, from wherever in it, else a library's own `.forge/` under

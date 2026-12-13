@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::http::Status;
-use super::lock::{self, Leases};
+use super::lock::{self, Locks};
 use super::shipped::ShippedLog;
 use super::{Ports, Reply};
 use crate::body::{
@@ -73,7 +73,7 @@ fn journal(
 /// Answer `op` over `ports`.
 pub(crate) fn dispatch(
     ports: Ports<'_>,
-    leases: &Leases,
+    locks: Locks<'_>,
     log_id: uuid::Uuid,
     op: Op,
     body: &[u8],
@@ -85,7 +85,7 @@ pub(crate) fn dispatch(
         Op::Entry(op) => entry(ports.coordination, op, body),
         Op::Cooldown(op) => cooldown(ports, op, body),
         Op::Lift(op) => lift(ports.coordination, op, body),
-        Op::Lock(op) => lock::lock(ports, leases, op, body),
+        Op::Lock(op) => lock::lock(ports, locks, op, body),
     }
 }
 
