@@ -702,3 +702,161 @@ fn a_null_projection_manifest_is_refused_on_owned_sqlite_ports() {
         assert_null_manifest_refused(j, "run-existing");
     });
 }
+
+fn server_identity(server: &crate::Server<super::Split>) -> uuid::Uuid {
+    let req = crate::server::http::Request {
+        path: Op::Log(LogOp::Identity).path(),
+        token: Some(super::secret(Scope::Read).into_bytes()),
+        locks: Vec::new(),
+        body: b"{}".to_vec(),
+    };
+    let Reply::Whole(Http::Ok, body) = server.answer(&req, uuid::Uuid::new_v4()) else {
+        panic!("expected an identity reply");
+    };
+    serde_json::from_slice::<crate::wire::Text<uuid::Uuid>>(&body)
+        .unwrap()
+        .0
+}
+
+fn should_pause_rebuild(request: &crate::server::http::Request, own_id: uuid::Uuid) -> bool {
+    if request.path == Op::Log(LogOp::ListRunIds).path() {
+        return true;
+    }
+    request.path == Op::Projection(crate::op::ProjectionOp::RebuildFrom).path()
+        && matches!(
+            serde_json::from_slice::<crate::body::RebuildReq>(&request.body),
+            Ok(crate::body::RebuildReq::Served { id }) if id.0 == own_id
+        )
+}
+
+fn serve_pausing_rebuild(
+    listener: std::net::TcpListener,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    received: std::sync::mpsc::Sender<()>,
+    peer_done: std::sync::mpsc::Receiver<()>,
+) {
+    let server =
+        crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
+            .unwrap();
+    let own_id = server_identity(&server);
+    let pause = std::sync::Mutex::new(Some((received, peer_done)));
+    std::thread::scope(|scope| {
+        let server = &server;
+        let pause = &pause;
+        for stream in listener.incoming().flatten() {
+            if stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            scope.spawn(move || {
+                let mut stream = stream;
+                let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+                let answer = || server.answer(&request, uuid::Uuid::new_v4());
+                let gate = should_pause_rebuild(&request, own_id)
+                    .then(|| pause.lock().unwrap().take())
+                    .flatten();
+                let reply = match gate {
+                    Some((tx, rx)) => {
+                        let old = (request.path == Op::Log(LogOp::ListRunIds).path()).then(answer);
+                        tx.send(()).unwrap();
+                        rx.recv().unwrap();
+                        old.unwrap_or_else(answer)
+                    }
+                    None => answer(),
+                };
+                let Reply::Whole(status, body) = reply else {
+                    panic!("expected a whole response");
+                };
+                crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+            });
+        }
+    });
+}
+
+fn assert_proxied_reindex(target_is_proxy: bool) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = std::sync::Arc::clone(&stop);
+    let (received, rebuild_seen) = std::sync::mpsc::channel();
+    let (projected, peer_done) = std::sync::mpsc::channel();
+    let serving = std::thread::spawn(move || {
+        serve_pausing_rebuild(listener, stopping, received, peer_done);
+    });
+
+    let upstream = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
+    let proxy = Served::serving(
+        crate::Server::new(upstream.clone(), super::config()).unwrap(),
+        (),
+        std::path::PathBuf::new(),
+        None,
+    );
+    let (target, source) = if target_is_proxy {
+        (
+            proxy.client(Scope::Admin),
+            crate::HttpStore::connect(&url, super::token(Scope::Read)).unwrap(),
+        )
+    } else {
+        (upstream, proxy.client(Scope::Read))
+    };
+
+    let rebuilding = std::thread::spawn(move || target.rebuild_from(&source).unwrap());
+    rebuild_seen.recv().unwrap();
+    let peer = crate::HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    let ev = start(&journal(&peer), "run-peer");
+    peer.apply_envelopes("run-peer", Some(&manifest("feat")), &[ev])
+        .unwrap();
+    projected.send(()).unwrap();
+
+    let count = rebuilding.join().unwrap();
+    let rows = peer.list_runs().unwrap();
+    drop(proxy);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    serving.join().unwrap();
+
+    assert_eq!(count, 1);
+    assert_eq!(
+        rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        vec!["run-peer"]
+    );
+}
+
+#[test]
+fn reindex_from_a_proxy_source_rebuilds_inside_the_projection_transaction() {
+    assert_proxied_reindex(false);
+}
+
+#[test]
+fn reindex_into_a_proxy_target_rebuilds_inside_the_projection_transaction() {
+    assert_proxied_reindex(true);
+}
+
+fn assert_remote_op(err: &StoreError, expected_op: &str) {
+    assert!(
+        matches!(http_refusal(err), Some(HttpStoreError::Remote { op, .. }) if *op == expected_op),
+        "expected Remote({expected_op:?}), got {err:?}"
+    );
+}
+
+#[test]
+fn a_proxy_refuses_identity_and_rebuild_when_its_upstream_is_unreachable() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    drop(listener);
+    let dead = crate::HttpStore::connect(&dead_url, super::token(Scope::Admin)).unwrap();
+    let proxy = Served::serving(
+        crate::Server::new(dead, super::config()).unwrap(),
+        (),
+        std::path::PathBuf::new(),
+        None,
+    );
+    let admin = proxy.client(Scope::Admin);
+    assert_remote_op(&admin.remote_log_id().unwrap_err(), "identity");
+
+    let live = Served::split();
+    assert_remote_op(
+        &admin.rebuild_from(&live.client(Scope::Read)).unwrap_err(),
+        "rebuild-from",
+    );
+}
