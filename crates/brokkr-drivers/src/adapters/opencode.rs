@@ -1,5 +1,7 @@
 //! Fold opencode stream rows and verify the completed turn against its export.
 
+use std::path::Path;
+
 use brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -67,6 +69,8 @@ pub(crate) enum TurnError {
     Export,
     #[error("opencode export disagrees with the pin '{expected}' and names '{served}'")]
     Substitution { expected: String, served: String },
+    #[error("opencode result file already existed before the turn started")]
+    StaleResult,
     #[error("opencode cannot bind the configuration variable {0}")]
     Binding(String),
     #[error(transparent)]
@@ -199,12 +203,15 @@ fn invoke_turn(
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
     plan.check_isolation()?;
+    let result = result_path(ctx.input);
+    require_absent(result)?;
     let mut fold = match run_turn(plan, ctx, emit)? {
         TurnOutcome::Fold(fold) => fold,
         TurnOutcome::Refused(invocation) => return Ok(invocation),
     };
     let confirmed = match proof.complete(plan, ctx, &fold) {
         Err(TurnError::ExportHistory) => {
+            clear_result(result)?;
             plan.decline_rejoin(ctx.bin, Decline::instance_changed(TurnError::ExportHistory))?;
             return invoke_turn(plan, ctx, proof.version, emit);
         }
@@ -215,6 +222,34 @@ fn invoke_turn(
     let mut invocation = answer(fold, &plan.pin, ctx.bindings);
     confirmed.publish(plan, ctx, id, &mut invocation, emit)?;
     Ok(invocation)
+}
+
+fn result_path(input: &Value) -> Option<&Path> {
+    input
+        .get("result_path")
+        .and_then(Value::as_str)
+        .map(Path::new)
+}
+
+fn require_absent(path: Option<&Path>) -> Result<(), TurnError> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(TurnError::StaleResult),
+    }
+}
+
+fn clear_result(path: Option<&Path>) -> Result<(), TurnError> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(TurnError::StaleResult),
+    }
 }
 
 enum TurnOutcome {

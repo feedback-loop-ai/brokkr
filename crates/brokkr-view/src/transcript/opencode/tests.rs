@@ -51,6 +51,7 @@ fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
     );
     assert_eq!(interrupted.turns.len(), 2);
     let tool = &interrupted.turns[1].blocks;
+    assert_eq!(tool[1], Block::text("Error: aborted: Step interrupted"));
     assert_eq!(tool[2].kind, BlockKind::Tool);
     assert_eq!(tool[2].text.lines().next(), Some("shell (error)"));
     assert_eq!(tool[3].kind, BlockKind::ToolResult);
@@ -239,4 +240,46 @@ fn a_kept_export_must_name_the_session_in_the_reference() {
     let projected = crate::transcript::project_reference(&reference, &snapshot);
     assert_eq!(projected.unavailable, Some(Unavailable::InvalidReference));
     assert_eq!(projected.turns, []);
+}
+
+#[test]
+fn recorded_killed_exports_decode_typed_and_unknown_assistant_errors() {
+    for name in [
+        "session-export-killed.json",
+        "session-export-group-killed.json",
+    ] {
+        let raw = recordings::read("../../docs/evidence/adapters/opencode-cli-2-5", name);
+        let projected = project_bytes(raw.as_bytes());
+        assert_eq!(projected.unavailable, None, "{name}");
+        assert_eq!(projected.turns.len(), 2, "{name}");
+        assert_eq!(
+            projected.turns[1].blocks[1],
+            Block::text("Error: aborted: Step interrupted"),
+            "{name}"
+        );
+    }
+
+    let mut export: Value = serde_json::from_str(&recordings::read(
+        "../../docs/evidence/adapters/opencode-cli-2-5",
+        "session-export-killed.json",
+    ))
+    .unwrap();
+    for shape in [
+        serde_json::json!({"unexpected": "raw-should-not-appear"}),
+        serde_json::json!("plain-string-error"),
+    ] {
+        export["messages"][1]["error"] = shape;
+        let projected = project_bytes(&serde_json::to_vec(&export).unwrap());
+        assert_eq!(projected.unavailable, None);
+        assert_eq!(
+            projected.turns[1].blocks[1],
+            Block::omitted("unknown OpenCode error")
+        );
+        assert!(!projected.turns[1].blocks[1]
+            .text
+            .contains("raw-should-not-appear"));
+        assert!(!projected.turns[1].blocks[1]
+            .text
+            .contains("plain-string-error"));
+    }
 }

@@ -169,8 +169,9 @@ impl Serialize for ShellPermissions<'_> {
         for grant in &self.0 {
             map.serialize_entry(grant, &Allow)?;
         }
-        // Item 34 measures shell parsing of chains and substitutions, and an
-        // admitted output redirection. Deny these characters after the grants.
+        // Item 34 measures shell parsing of chains and substitutions, while
+        // `ls -1 > redir.txt` passed an `ls *` grant. Emit operator deny globs
+        // after the grants as defence in depth (unmeasured against parsed redirections).
         for pattern in ["*;*", "*&*", "*|*", "*$(*", "*`*", "*>*", "*<*", "*\n*"] {
             map.serialize_entry(pattern, &Deny)?;
         }

@@ -383,6 +383,7 @@ run)
         if [ -f lost-history ]; then replay lost-history.json > "$OPENCODE_DB"; fi
         if [ -f append ]; then replay warm.json > "$OPENCODE_DB"; fi
         replay warm.ndjson
+        printf '{"result":"complete","notes":"warm"}' > result.json
     else
         if [ ! -f kept-db ]; then
             printf '%s' "$HOME" > cold-home
@@ -390,8 +391,10 @@ run)
         fi
         replay cold.json > "$OPENCODE_DB"
         replay cold.ndjson
+        if [ ! -f cold-no-result ]; then
+            printf '{"result":"complete"}' > result.json
+        fi
     fi
-    printf '{"result":"complete"}' > result.json
     ;;
 esac
 "#,
@@ -473,9 +476,11 @@ fn resume_attempt_at(
         });
         id.to_string()
     });
+    let result_path = workdir.join("result.json");
+    let _ = std::fs::remove_file(&result_path);
     let mut input = json!({
         "feature": "session replay", "phase": "work", "workdir": workdir,
-        "result_path": workdir.join("result.json"), "allowed_results": ["complete"],
+        "result_path": result_path, "allowed_results": ["complete"],
         (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
         "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
         "boundary": "not applicable", "hands": "none", "resume_context": context,
@@ -980,4 +985,32 @@ fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
     assert_eq!(read.path.as_deref(), path.to_str());
     assert_eq!(read.turns[3].blocks[1].text, "PELICAN");
     assert_eq!(std::fs::read_to_string(path).unwrap(), history);
+}
+
+#[test]
+fn cold_rerun_after_history_decline_never_reads_the_warm_turns_result() {
+    let name =
+        "opencode_driver::cold_rerun_after_history_decline_never_reads_the_warm_turns_result";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let home = store_home(&cold);
+    std::fs::copy(home.join("session-export.json"), home.join("sessions.db")).unwrap();
+    std::fs::write(root.join("lost-history"), "").unwrap();
+    std::fs::write(root.join("cold-no-result"), "").unwrap();
+
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "cold rerun without its own result must refuse, not accept warm result: {report:?}"
+    );
+    assert!(
+        !root.join("result.json").exists(),
+        "declined warm result must be removed before the cold rerun"
+    );
+    let launched = launch(&report);
+    assert_eq!(launched["launch"], "cold");
+    assert_eq!(launched["resume_refusal"], "instance-changed");
 }

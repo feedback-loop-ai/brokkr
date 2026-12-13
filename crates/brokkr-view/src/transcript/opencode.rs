@@ -46,8 +46,46 @@ struct CurrentAssistant {
     tokens: Option<Tokens>,
     cost: Option<f64>,
     finish: Option<String>,
-    error: Option<Value>,
+    error: Option<CurrentError>,
     content: Vec<Record<Part>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CurrentError {
+    Structured {
+        #[serde(rename = "type")]
+        kind: String,
+        message: String,
+    },
+    Unknown(IgnoredAny),
+}
+
+enum AssistantError {
+    Current(CurrentError),
+    Legacy(Value),
+}
+
+impl<'de> Deserialize<'de> for AssistantError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(Self::Legacy)
+    }
+}
+
+impl AssistantError {
+    fn project(self, blocks: &mut Vec<Block>) {
+        match self {
+            Self::Current(CurrentError::Structured { kind, message }) => {
+                blocks.push(Block::text(format!("Error: {kind}: {message}")));
+            }
+            Self::Current(CurrentError::Unknown(_)) => {
+                blocks.push(Block::omitted("unknown OpenCode error"));
+            }
+            Self::Legacy(error) => {
+                blocks.push(Block::text(format!("Error: {error}")));
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -75,7 +113,7 @@ impl WireMessage {
                     tokens: assistant.tokens.map(Tokens::with_total),
                     cost: assistant.cost,
                     finish: assistant.finish,
-                    error: assistant.error,
+                    error: assistant.error.map(AssistantError::Current),
                 }),
                 parts: assistant.content,
             },
@@ -103,7 +141,7 @@ enum MessageInfo {
         tokens: Option<Tokens>,
         cost: Option<f64>,
         finish: Option<String>,
-        error: Option<Value>,
+        error: Option<AssistantError>,
     },
     #[serde(other)]
     Unknown,
@@ -295,7 +333,7 @@ impl MessageInfo {
                     .chain([format!("Finish: {finish}")]);
                 blocks.push(Block::text(lines.collect::<Vec<_>>().join("\n")));
                 if let Some(error) = error {
-                    blocks.push(Block::text(format!("Error: {error}")));
+                    error.project(blocks);
                 }
                 Role::Assistant
             }

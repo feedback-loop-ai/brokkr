@@ -4,6 +4,7 @@ Status: proposed
 Date: 2026-12-13
 Built: built
 Amends: 0150, 0159, 0160
+Supersedes in part: 0161
 
 The controller measured OpenCode 2.5.1 at levels 1, 2 and 3. This decision
 implements the operator's rulings R1–R4 and R6. Decision 0149's shared
@@ -27,7 +28,12 @@ a measured 2.x seat on 1.19.
    [Measured seat shape](../evidence/adapters/opencode-cli-2-5.md#the-level-1-seat-shape-for-2x-measured-2026-12-12)
 3. The level 1 permission block starts at deny and allows the measured
    native read, write, edit, glob, grep and skill actions. Shell grants
-   become ordered globs with operator denials after the grants.
+   become ordered globs. As measured in the record (question 4), output
+   redirection can pass a shell grant (`ls -1 > redir.txt`), so a program
+   whose output redirection matters is not granted at an unboxed office;
+   the driver writes operator deny globs after the grants as defence in
+   depth, and whether OpenCode's parser matches them against redirections
+   is unmeasured.
    External-directory requests and native dotenv reads remain denied. Web tools,
    `question` and Code Mode `execute` are denied. The boxed block
    allows only the exact engine MCP tool. The driver refuses a
@@ -48,8 +54,11 @@ a measured 2.x seat on 1.19.
    offer needs a live export containing the recorded history and a
    final export containing the pre-turn history and the streamed
    assistant finish. The 2.x export retains assistant message IDs and
-   the final idle outcome. Missing or changed history declines as
-   `instance-changed` and starts cold. OpenCode can create an empty
-   session for an unknown ID, so history supplies that decline. Other qualification rules
+   the final idle outcome. This supersedes decision 0161 ruling 5's refusal-and-retraction rule
+   for OpenCode 2.5: as measured in the record (question 5), OpenCode
+   2.5 silently creates a new empty session with an unknown `-s` ID
+   rather than refusing with "Session not found", so missing or changed
+   pre-turn history in the export is the only guard and declines as
+   `instance-changed`, starting cold with a replacement root. Other qualification rules
    still apply. The private export and root use the existing transcript
    and launch fields. [Level 2 measurements](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)

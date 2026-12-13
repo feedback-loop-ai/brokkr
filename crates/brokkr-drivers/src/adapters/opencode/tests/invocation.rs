@@ -415,3 +415,62 @@ fn opencode_boxed_refuses_the_recorded_mcp_failure_and_unexpected_tool() {
     }
     fold.ended(0).unwrap();
 }
+
+#[test]
+fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let existing = root.join("result.json");
+    let missing = root.join("absent.json");
+    let subdir = root.join("dir");
+    std::fs::write(&existing, r#"{"result":"complete","notes":"stale"}"#).unwrap();
+    std::fs::create_dir(&subdir).unwrap();
+
+    require_absent(None).unwrap();
+    require_absent(Some(&missing)).unwrap();
+    assert!(matches!(
+        require_absent(Some(&existing)),
+        Err(TurnError::StaleResult)
+    ));
+    assert!(matches!(
+        require_absent(Some(&existing.join("child"))),
+        Err(TurnError::StaleResult)
+    ));
+
+    clear_result(None).unwrap();
+    clear_result(Some(&missing)).unwrap();
+    assert!(matches!(
+        clear_result(Some(&subdir)),
+        Err(TurnError::StaleResult)
+    ));
+    clear_result(Some(&existing)).unwrap();
+    assert!(!existing.exists());
+
+    // A pre-existing result_path refuses before spawning any child.
+    std::fs::write(&existing, r#"{"result":"complete","notes":"stale"}"#).unwrap();
+    let marker = root.join("spawned");
+    let bin = executable(
+        root,
+        "must-not-run",
+        &format!("#!/bin/sh\n: > {}\n", marker.display()),
+    );
+    let input = json!({"result_path": existing});
+    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+    let ctx = LaunchContext {
+        bin: bin.to_str().unwrap(),
+        seat: &seat,
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        prompt: "Reply READY",
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    };
+    let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+    assert!(matches!(
+        invoke(plan, &ctx, None, &mut |_| {}),
+        Err(TurnError::StaleResult)
+    ));
+    assert!(!marker.exists(), "child must not spawn with a stale result");
+}

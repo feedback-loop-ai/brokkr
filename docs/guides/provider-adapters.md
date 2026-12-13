@@ -654,8 +654,12 @@ managed `opencode.json` or `opencode.jsonc` is refused.
 At level 1, permissions deny by default and allow the native read,
 edit, write, glob, grep and skill tools. The read rules deny `.env`
 files, and external-directory requests are denied. Shell grants become
-command globs followed by deny rules for shell operators. A permitted
-shell command runs with the authority of the unboxed seat. Web fetch,
+command globs followed by operator deny globs as defence in depth. Output
+redirection can pass a shell grant (`ls -1 > redir.txt`), so do not grant
+a program whose output redirection matters at an unboxed office; whether
+OpenCode's parser matches the operator deny globs against redirections is
+unmeasured. A permitted shell command runs with the authority of the
+unboxed seat. Web fetch,
 web search, questions and Code Mode `execute` are denied.
 [Controller's record](../evidence/adapters/opencode-cli-2-5.md#level-1-permission-surface-what-a-seat-must-deny-in-2x)
 

@@ -157,7 +157,9 @@ impl ObservedVersionReader {
     }
 
     fn push_token_char(&mut self, ch: char) {
-        if self.token_too_long || self.token_buf.len() + ch.len_utf8() > 80 {
+        // Hold one extra byte for OpenCode's display-only `v` prefix so
+        // `recordable_version` applies the 80-byte cap after stripping it.
+        if self.token_too_long || self.token_buf.len() + ch.len_utf8() > 81 {
             self.token_too_long = true;
         } else {
             self.token_buf.push(ch);
