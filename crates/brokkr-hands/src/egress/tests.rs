@@ -1819,18 +1819,26 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
     assert!(state.snapshot().decisions.is_empty());
 }
 
-fn read_once_bounded(sock: ProxySocket) -> io::Result<usize> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        let res = match &sock {
-            ProxySocket::Tcp(s) => Read::read(&mut { s }, &mut buf),
-            ProxySocket::Unix(s) => Read::read(&mut { s }, &mut buf),
-        };
-        let _ = tx.send(res);
-    });
-    rx.recv_timeout(Duration::from_millis(200))
-        .expect("read must stay bounded after set_read_timeout fallback")
+fn assert_nonblocking_would_block(sock: &ProxySocket, context: &str) {
+    let flags = match sock {
+        ProxySocket::Tcp(s) => rustix::fs::fcntl_getfl(s).unwrap(),
+        ProxySocket::Unix(s) => rustix::fs::fcntl_getfl(s).unwrap(),
+    };
+    assert!(
+        flags.contains(rustix::fs::OFlags::NONBLOCK),
+        "{context}: socket must be switched to non-blocking before reading"
+    );
+    let mut buf = [0u8; 64];
+    let err = match sock {
+        ProxySocket::Tcp(s) => Read::read(&mut { s }, &mut buf),
+        ProxySocket::Unix(s) => Read::read(&mut { s }, &mut buf),
+    }
+    .unwrap_err();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::WouldBlock,
+        "{context}: fallback must fail immediately with WouldBlock instead of blocking"
+    );
 }
 
 #[test]
@@ -1879,12 +1887,7 @@ fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
         let (srv, _silent_peer) = UnixStream::pair().unwrap();
         let sock = ProxySocket::Unix(srv);
         apply_read_timeout_with(&sock, dur, |_, _| Err(io::Error::from(kind))).unwrap();
-        let err = read_once_bounded(sock).unwrap_err();
-        assert_eq!(
-            err.kind(),
-            io::ErrorKind::WouldBlock,
-            "fallback for {kind:?} must fail immediately instead of blocking"
-        );
+        assert_nonblocking_would_block(&sock, &format!("Unix fallback for {kind:?}"));
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1896,8 +1899,5 @@ fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
         Err(io::Error::from(io::ErrorKind::InvalidInput))
     })
     .unwrap();
-    assert_eq!(
-        read_once_bounded(tcp_sock).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    assert_nonblocking_would_block(&tcp_sock, "TCP fallback for InvalidInput");
 }

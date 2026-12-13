@@ -792,13 +792,21 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
     );
 }
 
+/// The valid session header and one `assistant/message` answer written to
+/// a dsh transcript once turn 1 completes.
+#[cfg(unix)]
+const DSH_PROBE_SESSION_LINE: &str =
+    r#"{"type":"session","version":3,"id":"session-1","delegationDepth":0}"#;
+#[cfg(unix)]
+const DSH_PROBE_ANSWER_LINE: &str = r#"{"type":"assistant/message","seq":0,"data":{"message":{"source":{"model":"deepseek-flash"}},"usage":{"inputTokens":5,"outputTokens":2}}}"#;
+
 /// The valid session header and one `assistant/message` answer appended to
 /// `file`, as the headless runner writes them once turn 1 completes.
 #[cfg(unix)]
 fn dsh_append_answer(file: &std::path::Path) -> String {
     format!(
-        "printf '{{\"type\":\"session\",\"version\":3,\"id\":\"session-1\",\"delegationDepth\":0}}\\n' > '{file}'\n\
-         printf '{{\"type\":\"assistant/message\",\"seq\":0,\"data\":{{\"message\":{{\"source\":{{\"model\":\"deepseek-flash\"}}}},\"usage\":{{\"inputTokens\":5,\"outputTokens\":2}}}}}}\\n' >> '{file}'\n",
+        "printf '{DSH_PROBE_SESSION_LINE}\\n' > '{file}'\n\
+         printf '{DSH_PROBE_ANSWER_LINE}\\n' >> '{file}'\n",
         file = file.display(),
     )
 }
@@ -817,14 +825,16 @@ fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
     )
 }
 
-/// Drive one qualified cold probe whose shim is `body` and report what it
+/// Drive one qualified cold probe whose shim is `body`, forwarding each
+/// settled observation alongside the transcript path, and report what it
 /// answered beside the wall time.
 #[cfg(unix)]
-fn run_qualified_probe(
+fn run_qualified_probe_observed(
     dir: &std::path::Path,
     name: &str,
     requested: bool,
     body: impl FnOnce(&std::path::Path) -> String,
+    mut observer: impl FnMut(&std::path::Path, &DshObservation),
 ) -> (Invocation, std::time::Duration) {
     let root = dir.join("seat");
     let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
@@ -840,10 +850,30 @@ fn run_qualified_probe(
         &mut ProbeAnswer::new(requested),
         &mut |_| {},
         super::tests::wait_for_exit,
-        &mut |_| {},
+        &mut |obs| observer(&transcript, obs),
     )
     .expect("the qualified probe reports");
     (invocation, began.elapsed())
+}
+
+/// Drive one qualified cold probe whose shim is `body` and report what it
+/// answered beside the wall time.
+#[cfg(unix)]
+fn run_qualified_probe(
+    dir: &std::path::Path,
+    name: &str,
+    requested: bool,
+    body: impl FnOnce(&std::path::Path) -> String,
+) -> (Invocation, std::time::Duration) {
+    run_qualified_probe_observed(dir, name, requested, body, |_, _| {})
+}
+
+/// Assert that a qualified probe reported its turn-1 `seat-turn` answer.
+#[cfg(unix)]
+fn assert_turn_one_answer(invocation: Invocation) {
+    let answer = invocation.answer.expect("the probe reports its answer");
+    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
+    assert_eq!(answer["turn"], json!(1), "{answer}");
 }
 
 /// A qualified probe must report its turn-1 answer inside `bound`; the
@@ -859,9 +889,7 @@ fn assert_answered_under(
         elapsed < bound,
         "the probe waited for {waited}: {elapsed:?}"
     );
-    let answer = invocation.answer.expect("the probe reports its answer");
-    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
-    assert_eq!(answer["turn"], json!(1), "{answer}");
+    assert_turn_one_answer(invocation);
 }
 
 /// #430 M2 (decision 0103 ruling 4(a); decision 0071 ruling 9): a probe
@@ -892,18 +920,53 @@ fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout noise must
 /// not delay the transcript's answer either. The old route polled only on
-/// a receive timeout, so a line every 20 ms held the transcript off.
+/// a receive timeout, so continuous noise lines held the transcript off.
+/// Write the transcript synchronously on the first malformed observation
+/// while 63 more noise lines are already buffered in the same pipe write,
+/// and require the probe to answer on that pass instead of draining the
+/// rest of the noise first.
 #[cfg(unix)]
 #[test]
 fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-noise", true, |file| {
-        dsh_probe_body(
-            file,
-            "( i=0; while [ $i -lt 250 ]; do printf 'not a stream line\\n' || exit 0; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
-        )
-    });
-    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout noise");
+    let mut malformed_seen = 0usize;
+    let mut probe_stopped = false;
+    let (invocation, _) = run_qualified_probe_observed(
+        dir.path(),
+        "dsh-qualified-probe-noise",
+        true,
+        |_| {
+            let noise = "not a stream line\n".repeat(64);
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}\n{noise}'\n\
+                 exec sleep 30\n",
+            )
+        },
+        |transcript, obs| {
+            if obs.line == DshStreamLine::Malformed {
+                malformed_seen += 1;
+                if malformed_seen == 1 {
+                    std::fs::write(
+                        transcript,
+                        format!("{DSH_PROBE_SESSION_LINE}\n{DSH_PROBE_ANSWER_LINE}\n"),
+                    )
+                    .unwrap();
+                }
+            } else if obs.line == DshStreamLine::ProbeStopped {
+                probe_stopped = true;
+            }
+        },
+    );
+    assert_eq!(
+        malformed_seen, 1,
+        "the probe must poll the transcript on the first malformed line before the remaining stdout noise"
+    );
+    assert!(
+        probe_stopped,
+        "the probe must stop the noisy child once the transcript answers"
+    );
+    assert_turn_one_answer(invocation);
 }
 
 /// #430 M1 (returned review, decision 0103 ruling 4(a); decision 0071
