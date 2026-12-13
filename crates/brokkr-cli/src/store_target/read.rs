@@ -203,7 +203,7 @@ impl PortBackend {
                 hint_target: cfg.hint_url(),
             }),
             PortTarget::Http(endpoint, workspace) => Ok(Self::Http {
-                store: http::connect(workspace, endpoint)?,
+                store: http::connect(workspace, endpoint, None)?,
                 label: http::label(endpoint),
             }),
         }

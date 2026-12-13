@@ -86,6 +86,7 @@ pub(crate) fn resolve_run_backend(
     store: Option<&str>,
     db: Option<PathBuf>,
     has_realms: bool,
+    secrets_file: Option<&Path>,
 ) -> Result<RunBackend> {
     match StoreTarget::explicit_from_env(store, db.as_deref(), has_realms).transpose()? {
         None => Ok(RunBackend::Sqlite(None)),
@@ -93,7 +94,7 @@ pub(crate) fn resolve_run_backend(
         Some(StoreTarget::Fs(root)) => Ok(RunBackend::Port(PortTarget::Fs(root))),
         Some(StoreTarget::Postgres(cfg)) => Ok(RunBackend::Port(PortTarget::Postgres(cfg))),
         Some(StoreTarget::Http(endpoint)) => Ok(RunBackend::Port(PortTarget::Http(
-            RemoteJournal::open(workspace, endpoint)?,
+            RemoteJournal::open(workspace, endpoint, secrets_file)?,
         ))),
     }
 }

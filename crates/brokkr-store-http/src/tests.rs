@@ -202,7 +202,6 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
         self.serving.take().unwrap().join().unwrap();
     }
 }

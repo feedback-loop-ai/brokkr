@@ -11,7 +11,9 @@ use brokkr_store_http::{HttpStore, Token};
 use rustix::process::{kill_process, Pid, Signal};
 use sha2::Digest;
 
-use super::{ok_script, parse_stdout, PortWs};
+use super::{
+    fail_once_script, ok_script, parse_stdout, start_mock_pg, wait_until_completed, PortWs,
+};
 use crate::built::brokkr;
 
 const READER: &str = "test-read-token-for-http-store";
@@ -40,23 +42,16 @@ impl Owner {
     }
 
     fn command(&self, listen: &str) -> Command {
-        let mut cmd = brokkr([
-            "serve",
-            "--listen",
-            listen,
-            "--store",
-            &self.target,
-            "--tokens",
-        ]);
+        self.command_for(&self.target, listen)
+    }
+
+    fn command_for(&self, target: &str, listen: &str) -> Command {
+        let mut cmd = brokkr(["serve", "--listen", listen, "--store", target, "--tokens"]);
         cmd.arg(&self.tokens).current_dir(self.dir.path());
         cmd
     }
 
-    fn serve(&self, tls: Option<(&Path, &Path)>) -> RunningServer {
-        let mut cmd = self.command("127.0.0.1:0");
-        if let Some((cert, key)) = tls {
-            cmd.arg("--tls-cert").arg(cert).arg("--tls-key").arg(key);
-        }
+    fn spawn(mut cmd: Command) -> RunningServer {
         let mut server = RunningServer {
             child: cmd.stdout(Stdio::piped()).spawn().unwrap(),
             address: None,
@@ -77,6 +72,14 @@ impl Owner {
                 .unwrap(),
         );
         server
+    }
+
+    fn serve(&self, tls: Option<(&Path, &Path)>) -> RunningServer {
+        let mut cmd = self.command("127.0.0.1:0");
+        if let Some((cert, key)) = tls {
+            cmd.arg("--tls-cert").arg(cert).arg("--tls-key").arg(key);
+        }
+        Self::spawn(cmd)
     }
 }
 
@@ -167,6 +170,28 @@ fn refused(out: &Output, cause: &str) {
     assert!(stderr.contains(cause), "{stderr}");
 }
 
+fn refused_serve(mut cmd: Command, cause: &str) {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            let out = child.wait_with_output().unwrap();
+            refused(&out, cause);
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("second serve unexpectedly kept running instead of refusing with {cause:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn status(mut stream: TcpStream) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -190,17 +215,31 @@ fn sqlite_http_worker_claims_appends_and_reads_the_enqueued_run() {
     let run = runs["runs"][0]["run_id"]
         .as_str()
         .unwrap_or_else(|| panic!("{runs}"));
+    // Wait for the detached HTTP driver to finish appending through `RunCompleted`
+    // before changing credentials, then verify the later driver event through `runs inspect`.
+    assert!(
+        wait_until_completed(&ws, run, &url),
+        "detached HTTP driver never reached completed state for {run}"
+    );
+    let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let events = worker.read_stream(run, 1).unwrap();
+    assert!(events.len() > 1, "expected driver events beyond RunStarted");
+    assert_eq!(
+        events[0].event_type,
+        brokkr_core::envelope::EventType::RunStarted
+    );
+    assert_eq!(
+        events.last().unwrap().event_type,
+        brokkr_core::envelope::EventType::RunCompleted
+    );
     let inspected = ws.cli(&["runs", "inspect", "--run", run, "--store", &url, "--json"]);
     success(&inspected);
     let view = parse_stdout(&inspected);
     assert_eq!(view["summary"]["feature"], "remote-check");
     assert_eq!(view["summary"]["run_id"], run);
-    let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
-    let events = worker.read_stream(run, 1).unwrap();
-    assert_eq!(
-        events[0].event_type,
-        brokkr_core::envelope::EventType::RunStarted
-    );
+    assert_eq!(view["summary"]["status"], "completed");
+    assert_eq!(view["summary"]["phase"], "done");
+    assert_eq!(view["summary"]["seq"], events.len() as u64);
     let entry = worker.queue_entry(brokkr_store::EntryId(1)).unwrap();
     assert!(
         matches!(entry.state, brokkr_store::EntryState::Claimed { run: linked, .. } if linked == run)
@@ -210,7 +249,7 @@ fn sqlite_http_worker_claims_appends_and_reads_the_enqueued_run() {
     success(&repaired);
     let repaired = parse_stdout(&repaired);
     assert_eq!(repaired["runs"], 1);
-    assert!(repaired["events"].as_u64().unwrap() >= 1);
+    assert_eq!(repaired["events"].as_u64().unwrap(), events.len() as u64);
 
     server.signal(Signal::INT);
     server.joined();
@@ -247,11 +286,20 @@ fn server_drains_requests_before_releasing_dispatch_lock() {
     assert_eq!(local.status.code(), Some(1), "{local:?}");
     assert!(String::from_utf8_lossy(&local.stderr).contains("dispatcher"));
 
-    let store =
-        HttpStore::connect(&server.url("http"), Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let url = server.url("http");
+    let store = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
     let PortLockOutcome::Acquired(_held) = store.try_lock_dispatch().unwrap() else {
         panic!("remote dispatcher could not take its lease");
     };
+    let ws = PortWs::new(ok_script());
+    provision(&ws, WORKER);
+    let remote_contended = ws.cli(&["queue", "dispatch", "--once", "--store", &url]);
+    refused(&remote_contended, "remote store");
+    assert!(
+        !String::from_utf8_lossy(&remote_contended.stderr).contains("postgres"),
+        "HTTP contention must not name postgres: {}",
+        String::from_utf8_lossy(&remote_contended.stderr)
+    );
     let mut inflight = server.request("/v1/event-log/list-run-ids", WORKER, "{");
     assert_eq!(
         status(server.request("/v1/event-log/list-run-ids", WORKER, "{}")),
@@ -324,6 +372,13 @@ fn serve_refuses_non_loopback_cleartext_and_mints_a_matching_digest() {
         &owner.command("0.0.0.0:0").output().unwrap(),
         "cannot listen on 0.0.0.0:0 without TLS",
     );
+    refused(
+        &owner
+            .command_for("https://journal.example.net/", "127.0.0.1:0")
+            .output()
+            .unwrap(),
+        "serve requires a journal on this host or PostgreSQL",
+    );
     let minted = brokkr(["serve", "token", "--scope", "worker"])
         .output()
         .unwrap();
@@ -333,4 +388,330 @@ fn serve_refuses_non_loopback_cleartext_and_mints_a_matching_digest() {
         String::from_utf8(minted.stderr).unwrap(),
         format!("worker {:x}\n", sha2::Sha256::digest(token.trim_end()))
     );
+}
+
+#[test]
+fn serve_refuses_second_server_on_sqlite_and_fs_journal_aliases() {
+    let owner = Owner::new("sqlite");
+    let real_db = owner.dir.path().join("journal.db");
+    brokkr_store::Store::open(&real_db).unwrap();
+    let link_db = owner.dir.path().join("current.db");
+    std::os::unix::fs::symlink(&real_db, &link_db).unwrap();
+    let real_target = format!("sqlite:{}", real_db.display());
+    let link_target = format!("sqlite:{}", link_db.display());
+
+    // Symlink first, canonical second -> refused.
+    let mut first = Owner::spawn(owner.command_for(&link_target, "127.0.0.1:0"));
+    refused_serve(owner.command_for(&real_target, "127.0.0.1:0"), "dispatcher");
+    first.signal(Signal::TERM);
+    first.joined();
+
+    // Canonical first, symlink second -> refused.
+    let mut second = Owner::spawn(owner.command_for(&real_target, "127.0.0.1:0"));
+    refused_serve(owner.command_for(&link_target, "127.0.0.1:0"), "dispatcher");
+    second.signal(Signal::TERM);
+    second.joined();
+
+    // fs: lexical alias and symlink alias both refuse a second server.
+    let fs_owner = Owner::new("fs");
+    let mut fs_server = fs_owner.serve(None);
+    let lexical_alias = format!(
+        "fs:{}/../journal",
+        fs_owner.dir.path().join("journal").display()
+    );
+    refused_serve(
+        fs_owner.command_for(&lexical_alias, "127.0.0.1:0"),
+        "dispatcher",
+    );
+    let fs_link = fs_owner.dir.path().join("journal-link");
+    std::os::unix::fs::symlink(fs_owner.dir.path().join("journal"), &fs_link).unwrap();
+    let symlink_alias = format!("fs:{}", fs_link.display());
+    refused(
+        &fs_owner
+            .command_for(&symlink_alias, "127.0.0.1:0")
+            .output()
+            .unwrap(),
+        "symlink",
+    );
+    fs_server.signal(Signal::TERM);
+    fs_server.joined();
+}
+
+#[test]
+fn serve_run_locks_contend_with_local_file_locks_on_fs_and_sqlite() {
+    let owner = Owner::new("fs");
+    let fs_root = owner.dir.path().join("journal");
+    let ws = PortWs::new(fail_once_script());
+    // Park a run locally on fs:<dir>, leaving the run ready to be concluded.
+    let parked = ws.cli(&[
+        "run",
+        "--store",
+        &owner.target,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        "lock-check",
+        "--no-view",
+    ]);
+    assert_eq!(parked.status.code(), Some(2), "{parked:?}");
+    let run_id = parse_stdout(&parked)["run_id"].as_str().unwrap().to_owned();
+
+    // Hold the run's real local flock as a detached local driver would, then
+    // start `brokkr serve` on that store and issue remote `runs conclude`.
+    let local_hold = match brokkr_runtime::dispatch::try_lock_run_file(&fs_root, &run_id).unwrap() {
+        PortLockOutcome::Acquired(guard) => guard,
+        other => panic!("expected local run lock Acquired, got {other:?}"),
+    };
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+    provision(&ws, WORKER);
+    let denied = ws.cli(&[
+        "runs",
+        "conclude",
+        "--run",
+        &run_id,
+        "--store",
+        &url,
+        "--cause",
+        "operator-stopped",
+        "--reason",
+        "while local driver holds lock",
+    ]);
+    refused(&denied, "is driven by");
+
+    // Releasing the local driver's lock lets remote `runs conclude` proceed.
+    drop(local_hold);
+    let concluded = ws.cli(&[
+        "runs",
+        "conclude",
+        "--run",
+        &run_id,
+        "--store",
+        &url,
+        "--cause",
+        "operator-stopped",
+        "--reason",
+        "after local driver exited",
+    ]);
+    assert_eq!(concluded.status.code(), Some(3), "{concluded:?}");
+    assert_eq!(parse_stdout(&concluded)["status"], "stopped");
+
+    // Reverse direction on SQLite: a remote run lock held through `serve`
+    // blocks a local process taking the same SQLite run lock.
+    server.signal(Signal::TERM);
+    server.joined();
+    let sql_owner = Owner::new("sqlite");
+    let sql_path = sql_owner.dir.path().join("journal");
+    let mut sql_server = sql_owner.serve(None);
+    let client = HttpStore::connect(
+        &sql_server.url("http"),
+        Token::new(WORKER.to_owned()).unwrap(),
+    )
+    .unwrap();
+    let PortLockOutcome::Acquired(remote_hold) = client.try_lock_run("run-remote-held").unwrap()
+    else {
+        panic!("expected remote run lock Acquired");
+    };
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&sql_path, "run-remote-held").unwrap(),
+        PortLockOutcome::Contended
+    ));
+    drop(remote_hold);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&sql_path, "run-remote-held").unwrap(),
+        PortLockOutcome::Acquired(_)
+    ) {
+        assert!(Instant::now() < deadline, "remote run lock never released");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sql_server.signal(Signal::TERM);
+    sql_server.joined();
+}
+
+#[test]
+fn serve_refuses_remote_dispatch_lease_after_pg_advisory_lock_session_drops() {
+    let (mock_pg, cfg, pg_url) = start_mock_pg();
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
+    cmd.env("PGPASSWORD", "pw");
+    let mut server = Owner::spawn(cmd);
+    let url = server.url("http");
+    let client = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+
+    // Server holds the PG dispatch advisory lock and grants a remote lease.
+    let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
+    assert!(matches!(
+        local_pg.try_lock_dispatch().unwrap(),
+        PortLockOutcome::Contended
+    ));
+    let PortLockOutcome::Acquired(lease) = client.try_lock_dispatch().unwrap() else {
+        panic!("expected remote dispatch lease");
+    };
+    drop(lease);
+    // Remote PG run lock also delegates through PgStore's advisory locks.
+    let PortLockOutcome::Acquired(run_lock) = client.try_lock_run("pg-run-1").unwrap() else {
+        panic!("expected remote PG run lock");
+    };
+    assert!(matches!(
+        local_pg.try_lock_run("pg-run-1").unwrap(),
+        PortLockOutcome::Contended
+    ));
+    drop(run_lock);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while matches!(
+        local_pg.try_lock_run("pg-run-1").unwrap(),
+        PortLockOutcome::Contended
+    ) {
+        assert!(Instant::now() < deadline, "PG run lock never released");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Close ONLY the dedicated advisory-lock session while journal connections stay live.
+    mock_pg.close_advisory_lock_sessions();
+    let PortLockOutcome::Acquired(local_disp) = local_pg.try_lock_dispatch().unwrap() else {
+        panic!("local PG dispatcher should acquire lock after server session dropped");
+    };
+    assert!(client.list_run_ids().unwrap().is_empty());
+
+    let ws = PortWs::new(ok_script());
+    provision(&ws, WORKER);
+    refused(
+        &ws.cli(&["queue", "dispatch", "--once", "--store", &url]),
+        "the server lost its journal dispatch lock",
+    );
+    drop(local_disp);
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+#[test]
+fn explicit_secrets_file_resolves_http_store_token_for_queue_add_run_and_resume() {
+    let owner = Owner::new("fs");
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+
+    // Explicit `--secrets-file` works on `queue add`, `run`, and `resume`
+    // when no workspace or host secrets store has the token.
+    let ws = PortWs::new(fail_once_script());
+    let explicit = ws.path().join("explicit-store.env");
+    brokkr_hands::secret::store_set(&explicit, "BROKKR_STORE_TOKEN", ADMIN).unwrap();
+    let explicit_str = explicit.to_str().unwrap();
+
+    refused(
+        &ws.cli_without_host(&[
+            "queue",
+            "add",
+            "--store",
+            &url,
+            "--bundle",
+            ws.bundle().to_str().unwrap(),
+            "--feature",
+            "missing-flag",
+            "--reason",
+            "no token without flag",
+        ]),
+        "BROKKR_STORE_TOKEN",
+    );
+    success(&ws.cli_without_host(&[
+        "queue",
+        "add",
+        "--store",
+        &url,
+        "--secrets-file",
+        explicit_str,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        "with-flag",
+        "--reason",
+        "token in explicit secrets file",
+    ]));
+    let parked = ws.cli_without_host(&[
+        "run",
+        "--store",
+        &url,
+        "--secrets-file",
+        explicit_str,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        "run-with-flag",
+        "--no-view",
+    ]);
+    assert_eq!(parked.status.code(), Some(2), "{parked:?}");
+    let run_id = parse_stdout(&parked)["run_id"].as_str().unwrap().to_owned();
+    std::fs::write(
+        ws.path().join("script.json"),
+        serde_json::to_string(&ok_script()).unwrap(),
+    )
+    .unwrap();
+    // Record operator retry via the local fs: store, then resume over HTTP
+    // using only the explicit `--secrets-file` (no workspace or host token).
+    let retried = ws.cli_without_host(&[
+        "runs",
+        "operator",
+        "retry",
+        "--run",
+        &run_id,
+        "--reason",
+        "retry before explicit secrets-file resume",
+        "--store",
+        &owner.target,
+    ]);
+    success(&retried);
+    let resumed = ws.cli_without_host(&[
+        "resume",
+        "--run",
+        &run_id,
+        "--store",
+        &url,
+        "--secrets-file",
+        explicit_str,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--no-view",
+    ]);
+    success(&resumed);
+    assert_eq!(parse_stdout(&resumed)["status"], "completed");
+
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+#[test]
+fn http_store_outside_workspace_names_missing_token_and_consults_host_store() {
+    let owner = Owner::new("fs");
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+
+    // Outside any workspace: names missing BROKKR_STORE_TOKEN and consults
+    // the host secrets store when provisioned.
+    let outside = tempfile::tempdir().unwrap();
+    let empty_xdg = outside.path().join("xdg");
+    let missing = brokkr(["runs", "--store", &url, "--json"])
+        .current_dir(outside.path())
+        .env("XDG_CONFIG_HOME", &empty_xdg)
+        .env_remove("BROKKR_STORE_URL")
+        .output()
+        .unwrap();
+    refused(&missing, "BROKKR_STORE_TOKEN");
+    assert!(
+        !String::from_utf8_lossy(&missing.stderr).contains(".brokkr"),
+        "outside workspace must not demand .brokkr: {}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let host_secrets = empty_xdg.join("brokkr/secrets.env");
+    brokkr_hands::secret::store_set(&host_secrets, "BROKKR_STORE_TOKEN", READER).unwrap();
+    let listed = brokkr(["runs", "--store", &url, "--json"])
+        .current_dir(outside.path())
+        .env("XDG_CONFIG_HOME", &empty_xdg)
+        .env_remove("BROKKR_STORE_URL")
+        .output()
+        .unwrap();
+    success(&listed);
+    assert_eq!(parse_stdout(&listed)["runs"], serde_json::json!([]));
+
+    server.signal(Signal::TERM);
+    server.joined();
 }

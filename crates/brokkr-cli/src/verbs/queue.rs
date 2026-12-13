@@ -23,8 +23,8 @@ use serde::Serialize;
 use self::port::{journal_only, route, Route};
 use super::delivery::{new_run, operator_name};
 use crate::cli_args::{
-    JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
-    QueueShowArgs,
+    JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueEntryCore,
+    QueueJudgeArgs, QueueListArgs, QueueRepinArgs, QueueShowArgs,
 };
 use crate::render::Safe;
 use crate::{open_journal, Access, Exit, Invocation};
@@ -84,6 +84,7 @@ fn add(
         launch.realms.as_deref(),
         backend.store.as_deref(),
         launch.db.clone(),
+        launch.delivery.secrets_file.as_deref(),
     )?;
     let workspace = std::path::absolute(workspace)?;
     let (launch, coordination) = match route {
@@ -186,9 +187,17 @@ fn open_entry_journal(
     workspace: &Path,
     args: QueueEntryArgs,
 ) -> Result<(brokkr_store::EntryId, String, brokkr_store::Store)> {
-    let journal = journal_only(args.journal, args.backend.store.as_deref())?.journal(workspace)?;
+    let QueueEntryArgs {
+        core: QueueEntryCore {
+            entry,
+            reason,
+            journal,
+        },
+        backend,
+    } = args;
+    let journal = journal_only(journal, backend.store.as_deref())?.journal(workspace)?;
     let store = open_journal(&journal, Access::Append)?;
-    Ok((args.entry, args.reason, store))
+    Ok((entry, reason, store))
 }
 
 /// `brokkr queue move|hold|release|drop|merged`.
@@ -233,11 +242,13 @@ fn release_journal(
 /// Admission compares the entry against the map it stands for from then
 /// on. The differences are the latch's, read from the journal, so the
 /// line `stderr` is told passes through [`Safe`] as the table's cells do.
-fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Result<ExitCode> {
-    let QueueEntryArgs {
-        entry,
-        reason,
-        journal,
+fn repin(workspace: &Path, args: QueueRepinArgs, stderr: &mut impl Write) -> Result<ExitCode> {
+    let QueueRepinArgs {
+        core: QueueEntryCore {
+            entry,
+            reason,
+            journal,
+        },
         backend,
     } = args;
     let (realms, store, db) = (
@@ -245,7 +256,7 @@ fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Res
         backend.store.as_deref(),
         journal.db.clone(),
     );
-    let accepted = match route(workspace, realms, store, db)? {
+    let accepted = match route(workspace, realms, store, db, None)? {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal }.journal(workspace)?;
             let mut store = open_journal(&journal, Access::Append)?;
@@ -274,6 +285,7 @@ fn list(
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
+        None,
     )?;
     let coordination = match named {
         Route::Journal(db) => {

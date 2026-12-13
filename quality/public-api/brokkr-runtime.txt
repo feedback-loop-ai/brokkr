@@ -1996,6 +1996,8 @@ pub fn brokkr_runtime::dispatch::Passed::waiting(&self) -> usize
 pub struct brokkr_runtime::dispatch::PortDispatcher
 pub brokkr_runtime::dispatch::PortDispatcher::generation: brokkr_store::queue::claim::Generation
 pub brokkr_runtime::dispatch::PortDispatcher::worker: alloc::string::String
+impl brokkr_runtime::dispatch::PortDispatcher
+pub fn brokkr_runtime::dispatch::PortDispatcher::into_lock(self) -> brokkr_store::ports::PortLock
 pub struct brokkr_runtime::dispatch::PortPassReport
 pub brokkr_runtime::dispatch::PortPassReport::adopted: alloc::vec::Vec<brokkr_runtime::dispatch::PortStarted>
 pub brokkr_runtime::dispatch::PortPassReport::deferred: usize
@@ -2076,6 +2078,7 @@ pub fn brokkr_runtime::dispatch::reconcile(&mut brokkr_store::Store, &brokkr_run
 pub fn brokkr_runtime::dispatch::stand(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, &brokkr_runtime::admission::Host<'_>, &std::ffi::os_str::OsString, &std::path::Path, brokkr_runtime::dispatch::Stand<'_>) -> core::result::Result<brokkr_runtime::dispatch::Stopped, alloc::boxed::Box<brokkr_runtime::dispatch::Ended>>
 pub fn brokkr_runtime::dispatch::take_dispatch(&mut brokkr_store::Store) -> core::result::Result<core::result::Result<brokkr_runtime::dispatch::Dispatcher, brokkr_runtime::dispatch::DispatcherError>, brokkr_store::error::StoreError>
 pub fn brokkr_runtime::dispatch::take_port_dispatch(&brokkr_store::ports::journal::DynJournal, core::option::Option<&std::path::Path>) -> core::result::Result<core::result::Result<brokkr_runtime::dispatch::PortDispatcher, brokkr_runtime::dispatch::DispatcherError>, brokkr_store::error::StoreError>
+pub fn brokkr_runtime::dispatch::try_lock_run_file(&std::path::Path, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_runtime::dispatch::workspace(&std::path::Path, brokkr_store::queue::EntryId) -> core::result::Result<std::path::PathBuf, brokkr_runtime::dispatch::DriverError>
 pub mod brokkr_runtime::engine
 pub mod brokkr_runtime::engine::artifacts

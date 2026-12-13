@@ -21,8 +21,8 @@ pub(crate) use orders::{
 mod queue;
 pub(crate) use member_retry::MemberRetryArgs;
 pub(crate) use queue::{
-    QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
-    QueueShowArgs,
+    QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueEntryCore, QueueJudgeArgs,
+    QueueListArgs, QueueRepinArgs, QueueShowArgs,
 };
 mod secrets;
 pub(super) use secrets::SecretsCmd;

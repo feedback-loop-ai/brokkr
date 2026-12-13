@@ -300,7 +300,7 @@ fn reindex_explicit(workspace: &Path, target: StoreTarget) -> Result<ExitCode> {
             reindex_split(&paths.runs, &paths.index)
         }
         StoreTarget::Http(endpoint) => {
-            let store = crate::store_target::http::connect(workspace, &endpoint)?;
+            let store = crate::store_target::http::connect(workspace, &endpoint, None)?;
             PortReindexReport::rebuild(crate::store_target::http::label(&endpoint), &store, &store)?
                 .print()
         }

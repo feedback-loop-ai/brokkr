@@ -18,7 +18,10 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, ProjectionStore};
+use brokkr_store::ports::{
+    CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore,
+};
+use brokkr_store::StoreError;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -35,7 +38,7 @@ pub(crate) mod shipped;
 mod transport;
 
 use http::Status;
-pub(crate) use lock::{Hold, Leases};
+pub(crate) use lock::{DispatchGuard, Hold, Leases, Locks};
 use transport::Transport;
 
 /// How a [`Server`] is admitted to and bounded.
@@ -112,10 +115,13 @@ impl Reply {
     }
 }
 
+type RunLockHook<B> = fn(&B, &str) -> Result<PortLockOutcome, StoreError>;
+
 /// The `/v1` contract served over one backend.
 pub struct Server<B> {
     backend: Mutex<Backend<B>>,
     ports: fn(&B) -> Ports<'_>,
+    run_lock: Option<RunLockHook<B>>,
     tokens: TokenDigests,
     config: ServerConfig,
     leases: Leases,
@@ -128,7 +134,7 @@ pub struct Server<B> {
 struct Backend<B> {
     value: B,
     locks: BTreeSet<Uuid>,
-    _dispatch_guard: Option<PortLock>,
+    dispatch_guard: DispatchGuard,
 }
 
 impl<B: EventLog + ProjectionStore + CoordinationStore + Send> Server<B> {
@@ -149,45 +155,57 @@ impl<B: Send> Server<B> {
         config: ServerConfig,
     ) -> Result<Server<B>, HttpStoreError> {
         let tokens = TokenDigests::new(&config.tokens)?;
-        Ok(Self::build(backend, ports, config, tokens, None))
+        Ok(Self::build(
+            backend,
+            ports,
+            None,
+            config,
+            tokens,
+            DispatchGuard::None,
+        ))
     }
 
-    /// Serve a journal whose local dispatch lock the caller has acquired.
-    /// The guard lives with the server, and remote dispatchers contend for
-    /// a connection-held lease while the local dispatch lock is held.
+    /// Serve a journal whose dispatch lock the caller has acquired, using
+    /// `run_lock` to take each run lock directly through the backend's own
+    /// lock (file `flock` or PostgreSQL advisory lock). The dispatch guard
+    /// lives with the server and is verified before granting remote dispatch
+    /// leases.
     pub fn for_journal(
         backend: B,
         ports: fn(&B) -> Ports<'_>,
         tokens: TokenDigests,
         dispatch_guard: PortLock,
+        run_lock: fn(&B, &str) -> Result<PortLockOutcome, StoreError>,
     ) -> Self {
         Self::build(
             backend,
             ports,
+            Some(run_lock),
             ServerConfig::new(Vec::new()),
             tokens,
-            Some(dispatch_guard),
+            DispatchGuard::Held(dispatch_guard),
         )
     }
 
     fn build(
         backend: B,
         ports: fn(&B) -> Ports<'_>,
+        run_lock: Option<RunLockHook<B>>,
         config: ServerConfig,
         tokens: TokenDigests,
-        dispatch_guard: Option<PortLock>,
+        dispatch_guard: DispatchGuard,
     ) -> Self {
-        let leases = Leases::new(dispatch_guard.is_some());
         Server {
             backend: Mutex::new(Backend {
                 value: backend,
                 locks: BTreeSet::new(),
-                _dispatch_guard: dispatch_guard,
+                dispatch_guard,
             }),
             ports,
+            run_lock,
             tokens,
             config,
-            leases,
+            leases: Leases::default(),
             log_id: Uuid::new_v4(),
             open: AtomicUsize::new(0),
             requesting: AtomicUsize::new(0),
@@ -195,12 +213,10 @@ impl<B: Send> Server<B> {
     }
 
     /// Serve every connection `listener` accepts, each on its own thread,
-    /// until a connection arrives after `stop` is set; the caller wakes a
-    /// stopped server by connecting to it once. Returns when every
-    /// connection it served has closed.
+    /// until `stop` is set. Drains requests already accepted and returns when
+    /// every connection it served has closed.
     pub fn serve(&self, listener: &TcpListener, stop: &AtomicBool) {
-        let mut incoming = listener.incoming().flatten();
-        let _ = self.serve_connections(|| Ok(incoming.next()), None, stop);
+        let _ = self.serve_until(listener, None, stop);
     }
 
     /// Serve a TCP listener with optional TLS. On shutdown, finish HTTP
@@ -217,7 +233,7 @@ impl<B: Send> Server<B> {
         result
     }
 
-    fn serve_connections(
+    pub(crate) fn serve_connections(
         &self,
         mut next: impl FnMut() -> io::Result<Option<TcpStream>>,
         tls: Option<&std::sync::Arc<rustls::ServerConfig>>,
@@ -226,9 +242,6 @@ impl<B: Send> Server<B> {
         thread::scope(|scope| {
             while let Some(stream) = next().inspect_err(|_| stop.store(true, Ordering::SeqCst))? {
                 let active = Active::new(&self.requesting);
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
                 let open = Active::new(&self.open);
                 if open.count > self.config.connections_max {
                     turn_away(stream, tls);
@@ -271,10 +284,10 @@ impl<B: Send> Server<B> {
             |buf, _left| stream.read(buf),
         );
         let request = http::read_request(&mut reader, self.config.body_max);
-        stream.deadline(Instant::now() + self.config.read_wait);
         match request {
             Ok(request) => {
                 let reply = self.answer(&request);
+                stream.deadline(Instant::now() + self.config.read_wait);
                 let _ = send(self, &mut stream, reply, stop, active);
             }
             Err(unread) => {
@@ -309,7 +322,7 @@ impl<B: Send> Server<B> {
                 "the token's scope does not cover that operation",
             );
         }
-        let backend = self.backend();
+        let mut backend = self.backend();
         if request
             .locks
             .iter()
@@ -317,13 +330,22 @@ impl<B: Send> Server<B> {
         {
             return Reply::json(Status::Conflict, &WireError::LockLost);
         }
-        dispatch::dispatch(
-            (self.ports)(&backend.value),
-            &self.leases,
-            self.log_id,
-            op,
-            &request.body,
-        )
+        let Backend {
+            value,
+            dispatch_guard,
+            ..
+        } = &mut *backend;
+        let value: &B = value;
+        let ports = (self.ports)(value);
+        let run_lock = self
+            .run_lock
+            .map(|hook| move |run_id: &str| hook(value, run_id));
+        let locks = Locks {
+            leases: &self.leases,
+            dispatch_guard,
+            run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
+        };
+        dispatch::dispatch(ports, locks, self.log_id, op, &request.body)
     }
 
     fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
