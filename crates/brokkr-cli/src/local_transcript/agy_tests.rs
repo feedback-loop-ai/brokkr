@@ -103,7 +103,7 @@ fn agy_printed_sentinel_is_masked_by_the_one_mask_secrets_path() {
             assert!(
                 !block.text.contains(SENTINEL),
                 "sentinel leaked in {}: {}",
-                turn.role,
+                turn.role.into_wire(),
                 block.text
             );
         }

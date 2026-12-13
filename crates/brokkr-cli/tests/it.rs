@@ -93,6 +93,7 @@ mod init_cli;
 mod init_doctor;
 mod init_stacks;
 mod journal_backup;
+mod json_documents;
 #[path = "layering/main.rs"]
 mod layering;
 mod literal_journal;

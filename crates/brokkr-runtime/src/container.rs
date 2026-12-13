@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    snapshot_workspace_excluding, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
+    snapshot_workspace_with_ledger, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
     HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions, SnapshotError,
     WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
 };
@@ -435,9 +435,10 @@ pub fn ensure_workspace_work_dir(workdir: &Path) -> std::io::Result<PathBuf> {
 pub(crate) fn snapshot_for_ro_guard(
     workdir: &Path,
     excludes: &[PathBuf],
+    ledger: Option<&Path>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
     let refs: Vec<&Path> = excludes.iter().map(PathBuf::as_path).collect();
-    snapshot_workspace_excluding(workdir, &refs)
+    snapshot_workspace_with_ledger(workdir, &refs, ledger)
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or
@@ -544,6 +545,22 @@ pub(crate) fn find_mixed_container_panel(bundle: &crate::Bundle) -> Option<Mixed
         .find_map(|(name, seat)| find_mixed_in_body(bundle, name, &seat.body))
 }
 
+/// The directory a run's seat results stand in, and each result file an
+/// effect's input names under it (#346): one derivation for the seat
+/// input, the read-only excludes and the directory's creation alike.
+pub(crate) struct ResultPaths {
+    dir: PathBuf,
+}
+
+impl ResultPaths {
+    /// `<effect><suffix>.json` in the directory, spelled as the seat's
+    /// input carries it.
+    pub(crate) fn file(&self, effect_id: &str, suffix: &str) -> String {
+        let file = self.dir.join(format!("{effect_id}{suffix}.json"));
+        file.to_string_lossy().into_owned()
+    }
+}
+
 impl crate::Engine {
     /// Install the loaded host/realm container profile on this engine (#1570).
     pub fn set_container_profile(&mut self, profile: ContainerProfile) {
@@ -556,13 +573,16 @@ impl crate::Engine {
         hands_boundary(self.boundary)
     }
 
-    /// Directory where seat result JSON files are written: `<workdir>/.brokkr/work/results`
+    /// Where seat result JSON files are written: `<workdir>/.brokkr/work/results`
     /// when `workspace_scratch` is enabled, otherwise `<run_local>/results`.
-    pub(crate) fn results_dir(&self, workdir: &Path) -> PathBuf {
-        if self.container.profile.workspace_scratch() {
-            places::workspace_work_dir(workdir).join(crate::engine::RESULTS)
+    pub(crate) fn result_paths(&self, workdir: &Path) -> ResultPaths {
+        let parent = if self.container.profile.workspace_scratch() {
+            places::workspace_work_dir(workdir)
         } else {
-            self.run_local().join(crate::engine::RESULTS)
+            self.run_local()
+        };
+        ResultPaths {
+            dir: parent.join(crate::engine::RESULTS),
         }
     }
 
@@ -584,7 +604,7 @@ impl crate::Engine {
     pub(crate) fn container_ro_excludes(&self, workdir: &Path) -> Vec<PathBuf> {
         let run_local = self.run_local();
         let mut excludes = vec![
-            self.results_dir(workdir),
+            self.result_paths(workdir).dir,
             crate::engine::boxed::artifact_root(&run_local),
             run_local.join(crate::engine::SEAT_SCRATCH),
         ];
@@ -613,8 +633,14 @@ impl crate::Engine {
             let work = ensure_workspace_work_dir(&workdir)?;
             let scratch = work.join(crate::engine::SEAT_SCRATCH);
             with_path(&scratch, std::fs::create_dir_all(&scratch))?;
+            if self.boundary == Boundary::Container {
+                // Results live elsewhere in this mode. Establish the
+                // artifact root's parent before any read-only span starts.
+                crate::engine::boxed::make_root(&self.run_local())
+                    .map_err(std::io::Error::other)?;
+            }
         }
-        let results = self.results_dir(&workdir);
+        let results = self.result_paths(&workdir).dir;
         with_path(&results, std::fs::create_dir_all(&results))
     }
 

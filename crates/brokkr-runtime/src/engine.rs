@@ -90,6 +90,7 @@ pub use launch_refusal::{
 };
 mod isolation;
 pub(crate) mod journal;
+pub(crate) mod kept_sessions;
 pub use isolation::{sealed_isolation, serving_inputs};
 pub use journal::EngineStore;
 use journal::JournalFence;
@@ -826,7 +827,7 @@ impl Engine {
         let gate_read = seat.and_then(|s| s.gate_read.as_ref()).map(|policy| {
             let plan = gate_read::plan_for_request(
                 &self.repo,
-                heads::safe_directory_scoped(&self.bundle),
+                gate_read::GitTrust::for_bundle(&self.bundle),
                 events,
                 &phase,
                 policy,
@@ -1004,7 +1005,7 @@ impl Engine {
             built_boundary(self.boundary),
             Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)
         );
-        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed));
+        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed), &command);
         SiteComposer::compose(
             &ctx,
             ComposeInputs {

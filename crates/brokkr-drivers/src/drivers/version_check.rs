@@ -74,8 +74,8 @@ impl<'a> VersionProbeTarget<'a> {
 ///
 /// - A probe start (`probe == true`, as `brokkr system probe harness` uses) is
 ///   never refused so re-measuring a new major version stays possible.
-/// - A launch whose sealed plan carries no measured versions (or has no sealed
-///   serving inputs) spawns no probe and proceeds unchanged.
+/// - The shared probe also supplies the version for kept-session qualification.
+///   Without either a sealed measurement or qualification, no probe runs.
 /// - When [`assess_harness_versions`] answers
 ///   [`VersionCompatibility::Incompatible`], the launch is refused before any
 ///   session spawns, naming the harness, the installed version and the
@@ -88,26 +88,28 @@ pub(crate) fn check_launch_version(
     input: &Value,
     probe: bool,
     bindings: &[secret::BoundSecret],
-) -> Result<(), DriverError> {
+    qualifies_rejoin: bool,
+) -> Result<Option<String>, DriverError> {
     if probe {
         // Probe starts (`EngineMessage::Start { probe: Some(_), .. }`, as
         // `brokkr probe harness` uses) are never refused by this check so
         // re-measuring a new major version stays possible.
-        return Ok(());
+        return Ok(None);
     }
     let Some(target) = target else {
-        return Ok(());
+        return Ok(None);
     };
     let edge = mcp::Edge::new(input);
-    let Some(sealed) = edge.sealed().and_then(|res| res.as_ref().ok()) else {
-        return Ok(());
-    };
-    let measured = &sealed.isolation.measured_versions;
-    if measured.is_empty() {
-        return Ok(());
+    let measured = edge
+        .sealed()
+        .and_then(|res| res.as_ref().ok())
+        .map(|sealed| sealed.isolation.measured_versions.as_slice())
+        .unwrap_or_default();
+    if measured.is_empty() && !qualifies_rejoin {
+        return Ok(None);
     }
     let Some(observed) = target.observed(bindings) else {
-        return Ok(());
+        return Ok(None);
     };
     let (verdict, incompatible) =
         assess_harness_versions(&observed, measured.iter().map(String::as_str));
@@ -118,7 +120,7 @@ pub(crate) fn check_launch_version(
             measured: secret::mask_projected(&incompatible.join(", "), bindings),
         });
     }
-    Ok(())
+    Ok(Some(observed))
 }
 
 #[cfg(test)]

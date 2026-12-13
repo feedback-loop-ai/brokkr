@@ -255,6 +255,14 @@ fn a_run_lock_ends_and_an_uninstalled_recipe_counts() {
         class(LaunchError::Engine(unbuilt)),
         Class::Counted(StartRefusal::Compile, ref said) if *said == words
     ));
+    let scope = LaunchError::ContainerGitScope {
+        repo: PathBuf::from("/workspace/*"),
+    };
+    assert!(matches!(
+        class(scope),
+        Class::Counted(StartRefusal::Compile, ref said)
+            if said == "the container boundary cannot express an exact Git safe.directory for '/workspace/*'"
+    ));
     let recipe = LaunchError::RecipeNotFound {
         name: "recipe".into(),
         recipes_dir: "recipes".into(),

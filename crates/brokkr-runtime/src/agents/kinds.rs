@@ -201,6 +201,13 @@ pub(crate) struct Standing {
 }
 
 impl SeatKinds {
+    pub(crate) fn keeps_sessions_in_engine_tree(&self, standing: Option<Standing>) -> bool {
+        self.driver
+            .and_then(AdapterKind::kept_rejoin_standing)
+            .is_some_and(|((boundary, hands), _)| standing == Some(Standing { boundary, hands }))
+            && self.declared_root_session_kind().is_some()
+    }
+
     /// Whether this harness may write `kind` at `member`: the check every
     /// write takes, and the one a stamped offer's transcript takes too
     /// (the controller's ruling R32).
@@ -304,7 +311,13 @@ impl SeatKinds {
             return false;
         };
         adapter.rejoin.as_ref().is_some_and(|(root_kind, shapes)| {
-            root_kind == kind && rejoins_declared_root(self.driver, standing, shapes)
+            root_kind == kind
+                && rejoins_declared_root(
+                    self.driver,
+                    standing,
+                    shapes,
+                    AdapterKind::kept_rejoin_standing,
+                )
         })
     }
 
@@ -443,12 +456,14 @@ fn codex_rejoins(kind: &str, standing: Option<Standing>, adapter: Option<&Adapte
 /// ruling Y1); Agy reaches it only at a standing listed in
 /// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
 /// covers the site — a declaration can narrow this and cannot widen it (#1492,
-/// decision 0075 addendum of 2026-12-01, rule R5). Every other driver offers
-/// a declared root where any named `supported` shape covers the site.
+/// decision 0075 addendum of 2026-12-01, rule R5). An engine-kept root requires
+/// the descriptor's standing and paired shape. Other adapters can use any
+/// named `supported` shape that covers the site.
 fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,
     rejoin: &ResumeAssessment,
+    kept_standing: impl FnOnce(AdapterKind) -> Option<((&'static str, &'static str), &'static str)>,
 ) -> bool {
     let covers = |shape: &ResumeShape| {
         shape.covers(
@@ -457,18 +472,26 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
-    match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Pi) => false,
-        Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
+    match (driver, driver.and_then(kept_standing)) {
+        (Some(AdapterKind::Qoder), _) | (Some(AdapterKind::Pi | AdapterKind::Opencode), None) => {
+            false
+        }
+        (_, Some(((boundary, hands), shape))) => {
+            standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
+        }
+        (Some(AdapterKind::Agy), None) => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),
-        None
-        | Some(
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Dsh
-            | AdapterKind::Exec,
+        (
+            None
+            | Some(
+                AdapterKind::Claude
+                | AdapterKind::Lanetally
+                | AdapterKind::Codex
+                | AdapterKind::Dsh
+                | AdapterKind::Exec,
+            ),
+            None,
         ) => rejoin.0.values().any(covers),
     }
 }
@@ -512,10 +535,16 @@ impl DeclaredKinds {
     /// that site's model-bearing built-in driver ([`built_in_model_driver`])
     /// and no other. Inline exec and an inline raw command answer to none.
     pub(crate) fn seat(&self, provider: Option<&str>, argv: &[String]) -> SeatKinds {
-        let pinned = provider.or_else(|| built_in_model_driver(argv));
+        let driver = built_in(argv);
+        let pinned = provider.or_else(|| {
+            driver
+                .filter(|kind| kind.keeps_sessions_in_engine_tree())
+                .map(AdapterKind::command_name)
+                .or_else(|| built_in_model_driver(argv))
+        });
         SeatKinds {
             adapter: pinned.and_then(|provider| self.0.get(provider)).cloned(),
-            driver: built_in(argv),
+            driver,
         }
     }
 }
