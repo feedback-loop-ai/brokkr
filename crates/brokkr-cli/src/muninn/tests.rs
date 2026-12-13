@@ -420,8 +420,7 @@ fn parked_dossier() -> Dossier {
     let fleet = Fleet::new();
     fleet.parked("parked-run");
     fleet.completed("done-run");
-    let store = Store::open_read_only(&fleet.db()).unwrap();
-    dossier(&store, NOW).unwrap()
+    dossier_at_now(&fleet.db())
 }
 
 // ------------------------------------------------------------- the dossier

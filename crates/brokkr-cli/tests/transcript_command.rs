@@ -63,6 +63,7 @@ fn world_with_events(events: impl IntoIterator<Item = (EventType, Value)>) -> Wo
 fn seat_started_events(
     effect_id: &str,
     seat: &str,
+    phase: &str,
     attempt_id: &str,
     provider: Option<&str>,
 ) -> [(EventType, Value); 2] {
@@ -73,7 +74,7 @@ fn seat_started_events(
     [
         (
             EventType::EffectRequested,
-            json!({"effect_id": effect_id, "seat": seat, "phase": "intake"}),
+            json!({"effect_id": effect_id, "seat": seat, "phase": phase}),
         ),
         (EventType::EffectStarted, started),
     ]
@@ -81,7 +82,9 @@ fn seat_started_events(
 
 /// A run with one participant and no transcript reference yet.
 pub(super) fn world() -> World {
-    world_with_events(seat_started_events("eff1", "review", "att1", None))
+    world_with_events(seat_started_events(
+        "eff1", "review", "intake", "att1", None,
+    ))
 }
 
 /// Record the selected participant's transcript reference.
@@ -130,7 +133,7 @@ fn world_effects(effects: &[(&str, &str, Option<&str>)]) -> World {
         .enumerate()
         .flat_map(|(index, (effect_id, seat, provider))| {
             let attempt_id = format!("att{index}");
-            seat_started_events(effect_id, seat, &attempt_id, *provider)
+            seat_started_events(effect_id, seat, "intake", &attempt_id, *provider)
         });
     world_with_events(events)
 }
@@ -743,15 +746,14 @@ fn latest_and_a_unique_label_resolve_the_shared_read() {
 /// must be decided and the phase advanced before the second is legal.
 fn world_repeated_visits(first_effect_id: &str, seat: &str) -> World {
     let none = json!({"kind": "none", "locator": "", "home": ""});
-    world_with_events([
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": first_effect_id, "seat": seat, "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": first_effect_id, "attempt_id": "att0"}),
-        ),
+    let mut events = Vec::from(seat_started_events(
+        first_effect_id,
+        seat,
+        "intake",
+        "att0",
+        None,
+    ));
+    events.extend([
         (
             EventType::EffectCheckpointed,
             json!({"effect_id": first_effect_id, "attempt_id": "att0",
@@ -768,20 +770,14 @@ fn world_repeated_visits(first_effect_id: &str, seat: &str) -> World {
                    "from": "intake", "next": "design", "result": "intook"}),
         ),
         (EventType::PhaseEntered, json!({"phase": "design"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff2", "seat": seat, "phase": "design"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff2", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff2", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished", "transcript": none}}),
-        ),
-    ])
+    ]);
+    events.extend(seat_started_events("eff2", seat, "design", "att1", None));
+    events.push((
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "eff2", "attempt_id": "att1",
+               "checkpoint": {"step": "session-finished", "transcript": none}}),
+    ));
+    world_with_events(events)
 }
 
 /// Two `implement` participants from two phase visits.
