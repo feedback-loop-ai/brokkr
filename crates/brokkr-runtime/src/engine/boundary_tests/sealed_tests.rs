@@ -104,13 +104,21 @@ fn retiring_confine_leaves_plain_seat_member_and_step_argv_untouched() {
     for boundary in brokkr_core::realms::BOUNDARIES {
         engine.boundary = boundary;
         let single = engine.compose("attempt", false, command.clone(), None, None, "result.json");
-        assert_eq!(
-            single,
-            SiteSpawn {
-                class: Some(SeatClass::Work),
-                ..SiteSpawn::inherit(command.clone())
-            }
-        );
+        let mut expected = SiteSpawn {
+            class: Some(SeatClass::Work),
+            ..SiteSpawn::inherit(command.clone())
+        };
+        if boundary == brokkr_core::realms::Boundary::Container {
+            use brokkr_hands::hands::environment::{
+                inherited_git_group_closed, seat_git_environment_for,
+            };
+            let (key, value) = seat_git_environment_for(&engine.workdir());
+            let (count, zero) = inherited_git_group_closed();
+            expected.env = SpawnEnv::InheritOverlay(
+                [(key.into(), value.into()), (count.into(), zero.into())].into(),
+            );
+        }
+        assert_eq!(single, expected);
         // The member composer is shared by a panel and a panel step.
         for (site, prefix) in [("work", ""), ("work:check", "check:")] {
             let runs = engine.member_runs(
