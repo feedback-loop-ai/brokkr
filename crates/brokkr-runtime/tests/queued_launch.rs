@@ -619,3 +619,97 @@ fn is(refused: &ShelfRefusal, expected: &ShelfRefusal) -> bool {
         other => panic!("not a refusal this test expects: {other}"),
     }
 }
+
+#[test]
+fn judge_within_latches_drift_and_adds_the_machines_room() {
+    use brokkr_runtime::admission::{
+        judge, judge_within, pass_within, Capacity, Difference, Host, Judged, Reason,
+        Standing as AdmissionStanding,
+    };
+    use brokkr_store::{Attribution, EntryId, NewEntry};
+
+    let fleet = Fleet::new();
+    let mut store = Store::open(&fleet.journal()).unwrap();
+    let by = Attribution {
+        operator: "tester",
+        reason: "judge_within latches drift and checks room",
+    };
+
+    let add = |store: &mut Store, payload: &str| {
+        store
+            .queue_add(
+                NewEntry {
+                    payload,
+                    priority: 0,
+                    waits: &[],
+                },
+                by,
+            )
+            .unwrap()
+    };
+
+    let drifted = add(&mut store, &fleet.relative("a", "bundle", fleet.named()));
+
+    // Drift realm `a` from harness to open, then queue a clean entry under the moved map.
+    write(
+        &fleet.root.join("realms.json"),
+        &json!({"schema": "forge.realms/v6", "journal": "forge.db", "realms": [
+            {"name": "a", "path": "a", "default_branch": "main", "boundary": "open"},
+            {"name": "b", "path": "b", "default_branch": "main", "boundary": "open",
+             "capabilities": {"web-search": {"dialect": "codex-native-search"}}}]}),
+    );
+    let clean = add(&mut store, &fleet.relative("a", "bundle", fleet.named()));
+
+    let host_file = fleet.root.join("host.json");
+    let probe = |_: &Path| Ok(u64::MAX);
+    let host = Host {
+        file: &host_file,
+        temp: &fleet.root,
+        free: &probe,
+        machine: None,
+    };
+
+    let (judged, unstarted) = judge_within(&mut store, &host, by).unwrap();
+    assert_eq!(unstarted, vec![]);
+    assert!(store.queue_entry(drifted).unwrap().latch.is_some());
+    assert_eq!(store.queue_entry(clean).unwrap().latch, None);
+
+    let summarize = |entries: Vec<Judged>| -> Vec<(EntryId, AdmissionStanding, Vec<Reason>)> {
+        entries
+            .into_iter()
+            .filter_map(|j| {
+                let verdict = j.verdict?;
+                Some((j.entry.id, verdict.standing(), verdict.reasons))
+            })
+            .collect()
+    };
+
+    let latched = Reason::RealmLatched {
+        realm: "a".into(),
+        differences: vec![Difference::Boundary {
+            was: Boundary::Harness,
+            now: Boundary::Open,
+        }],
+        moved: false,
+    };
+    let undeclared = Reason::Capacity(Capacity::Undeclared(host_file.clone()));
+
+    let within = summarize(judged);
+    assert_eq!(
+        within,
+        vec![
+            (drifted, AdmissionStanding::Held, vec![latched.clone()]),
+            (clean, AdmissionStanding::Waiting, vec![undeclared]),
+        ]
+    );
+    assert_eq!(
+        summarize(judge(&mut store, by).unwrap()),
+        vec![
+            (drifted, AdmissionStanding::Held, vec![latched]),
+            (clean, AdmissionStanding::Admissible, vec![]),
+        ]
+    );
+    let (passed, passed_unstarted) = pass_within(&store, &host).unwrap();
+    assert_eq!(summarize(passed), within);
+    assert_eq!(passed_unstarted, vec![]);
+}
