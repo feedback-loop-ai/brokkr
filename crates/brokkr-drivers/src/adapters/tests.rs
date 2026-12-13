@@ -1,6 +1,7 @@
 use super::claude_fold::Source::Claude;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
+use super::start::{run_seat_unread as run_seat, run_seat_with};
 use super::*;
 use crate::adapter_data::DshStreamMode;
 use crate::env_guard::EnvGuard;
@@ -169,10 +170,9 @@ pub(super) fn invoke_case(
         kind,
         pinned,
         prompt,
-        input,
+        &SeatStart::for_invocation(input, case.probe),
         case.session,
         bindings,
-        case.probe,
         &mut |row| emit(&row.row),
         stage_prompt,
     )
@@ -524,10 +524,9 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
         AdapterKind::Exec,
         Pinned::of("exec", &tpl),
         "prompt",
-        &json!({}),
+        &SeatStart::for_invocation(&json!({}), false),
         None,
         &[],
-        false,
         &mut |d| steps.push(d.step),
         |_| {
             Err(PromptStageError::Create(std::io::Error::other(
@@ -14071,13 +14070,13 @@ fn a_bound_dsh_route_reaches_neither_the_composite_nor_the_launch_row_nor_the_jo
             Ok(()),
             &start,
             &mut |body| messages.push(body),
-            |prompt, input, _, emit| {
+            |prompt, start, _, emit| {
                 let launch = dsh_plan_probed(
                     &child,
                     &bound_extra,
                     &workdir,
                     session,
-                    input,
+                    &start.input,
                     &install.seams,
                 );
                 let invocation = invoke_dsh_launch(
@@ -17320,7 +17319,7 @@ fn canonical_seat_dir() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
+pub(super) fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
     let mut env = EnvGuard::lock();
     let (dir, root) = canonical_seat_dir();
     env.set("DSH_HOME", &root);

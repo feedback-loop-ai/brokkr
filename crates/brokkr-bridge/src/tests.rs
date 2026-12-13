@@ -1314,15 +1314,16 @@ fn sync_admits_the_sealed_audience_with_or_without_a_trailing_slash() {
 }
 
 #[test]
-fn checkpoint_fields_outside_the_producer_vocabulary_stay_withheld() {
-    // `effort`, `reasoning_output_tokens`, `cache_write_5m_tokens`, and
-    // `cache_write_1h_tokens` reached checkpoints after the producer
-    // vocabulary was fixed. Forwarding them is a change to that vocabulary,
-    // ruled on its consumer's side, so they are withheld on purpose and this
-    // pins it: the next field is a decision, not a drift.
+fn effort_and_reasoning_tokens_are_forwarded_and_fields_outside_the_vocabulary_stay_withheld() {
+    // `effort` and `reasoning_output_tokens` are named by the typed
+    // checkpoint the vocabulary is derived from (#346), so they leave.
+    // `cache_write_5m_tokens` and `cache_write_1h_tokens` are withheld by
+    // name: forwarding them is a change to the consumer's contract, ruled
+    // on its side, and this pins it.
     let checkpoint = json!({
         "step": "seat-turn",
         "input_tokens": 12,
+        "output_tokens": 40,
         "effort": "high",
         "reasoning_output_tokens": 34,
         "cache_write_tokens": 80,
@@ -1332,8 +1333,17 @@ fn checkpoint_fields_outside_the_producer_vocabulary_stay_withheld() {
     let safe = safe_checkpoint(&checkpoint);
     assert_eq!(
         safe,
-        json!({"step": "seat-turn", "input_tokens": 12, "cache_write_tokens": 80})
+        json!({"step": "seat-turn", "input_tokens": 12, "output_tokens": 40,
+               "effort": "high", "reasoning_output_tokens": 34, "cache_write_tokens": 80})
     );
     let usage = observed_usage(&json!({"checkpoint": checkpoint}));
-    assert_eq!(usage, json!({"input_tokens": 12, "cache_write_tokens": 80}));
+    assert_eq!(
+        usage,
+        json!({"input_tokens": 12, "output_tokens": 40, "cache_write_tokens": 80})
+    );
+    // A checkpoint the typed record cannot read leaves nothing.
+    assert_eq!(
+        safe_checkpoint(&json!({"step": "seat-turn", "outcome": "maybe"})),
+        json!({"state":"withheld", "reason":"no-policy-permitted-checkpoint-fields"})
+    );
 }

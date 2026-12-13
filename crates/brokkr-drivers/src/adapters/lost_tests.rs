@@ -25,7 +25,7 @@ fn exec_start(dir: &Path, feature: &str, dialect: Option<Value>) -> Value {
 fn exec(extra: &[&str], start: &Value) -> (Vec<Body>, bool) {
     let extra: Vec<String> = extra.iter().map(|part| part.to_string()).collect();
     let mut bodies = Vec::new();
-    let answered = run_seat(AdapterKind::Exec, &extra, start, None, &mut |body| {
+    let answered = run_seat_unread(AdapterKind::Exec, &extra, start, None, &mut |body| {
         bodies.push(body);
     });
     (bodies, answered)
@@ -206,7 +206,7 @@ fn codex_in(
     let start = json!({"effect_id": "effect", "attempt_id": "attempt", "input": input});
     let extra = ["--sandbox".to_string(), "read-only".into()];
     let mut bodies = Vec::new();
-    let answered = run_seat(AdapterKind::Codex, &extra, &start, session, &mut |body| {
+    let answered = run_seat_unread(AdapterKind::Codex, &extra, &start, session, &mut |body| {
         bodies.push(body);
     });
     let marked = std::fs::read_to_string(&marker).unwrap_or_default();
