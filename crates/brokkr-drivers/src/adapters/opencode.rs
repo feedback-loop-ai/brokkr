@@ -7,10 +7,13 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 use super::escapes::without_ansi;
-use super::spawn::{spawn_fed_clean, ConcludeError, Unstarted};
+use super::spawn::{
+    harness_command_clean, spawn_fed_clean, spawn_fed_tracked, ConcludeError, TrackedConcludeError,
+    Unstarted,
+};
 use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
-use super::stream_turn::{plain, streamed_lines, Line, Turn};
+use super::stream_turn::{plain, streamed_lines, streamed_tracked_lines, Line, Turn};
 use super::{AdapterKind, Invocation, LaunchTerminal};
 use crate::drivers::kept_rejoin::{publish_decline, track_launch, Decline};
 use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
@@ -70,6 +73,10 @@ pub(crate) enum TurnError {
     Substitution { expected: String, served: String },
     #[error("opencode result file already existed before the turn started")]
     StaleResult,
+    #[error("opencode result path holds a {0}, not a regular file")]
+    NonFileResult(ResultEntryKind),
+    #[error("could not clear opencode result file: {0}")]
+    ClearResult(#[source] std::io::Error),
     #[error("opencode cannot bind the configuration variable {0}")]
     Binding(String),
     #[error(transparent)]
@@ -78,6 +85,37 @@ pub(crate) enum TurnError {
     Spawn(#[from] Unstarted),
     #[error(transparent)]
     Conclude(#[from] ConcludeError),
+    #[error(transparent)]
+    Tracked(#[from] TrackedConcludeError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultEntryKind {
+    Directory,
+    Symlink,
+    Other,
+}
+
+impl ResultEntryKind {
+    fn of(kind: std::fs::FileType) -> Self {
+        if kind.is_dir() {
+            Self::Directory
+        } else if kind.is_symlink() {
+            Self::Symlink
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl std::fmt::Display for ResultEntryKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Directory => "directory",
+            Self::Symlink => "symbolic link",
+            Self::Other => "special file",
+        })
+    }
 }
 
 #[derive(Default)]
@@ -210,8 +248,8 @@ fn invoke_turn(
     };
     let confirmed = match proof.complete(plan, ctx, &fold) {
         Err(TurnError::ExportHistory) => {
-            clear_result(result)?;
             plan.decline_rejoin(ctx.bin, Decline::instance_changed(TurnError::ExportHistory))?;
+            clear_result(result)?;
             return invoke_turn(plan, ctx, proof.version, emit);
         }
         result => result?,
@@ -230,13 +268,21 @@ fn result_path(input: &Value) -> Option<&Path> {
         .map(Path::new)
 }
 
-fn require_absent(path: Option<&Path>) -> Result<(), TurnError> {
-    let Some(path) = path else {
-        return Ok(());
-    };
+fn inspect_result(path: &Path) -> Result<Option<std::fs::FileType>, std::io::Error> {
     match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(TurnError::StaleResult),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+        Ok(meta) => Ok(Some(meta.file_type())),
+    }
+}
+
+fn require_absent(path: Option<&Path>) -> Result<(), TurnError> {
+    match path.map(inspect_result) {
+        None | Some(Ok(None)) => Ok(()),
+        Some(Ok(Some(kind))) if !kind.is_file() => {
+            Err(TurnError::NonFileResult(ResultEntryKind::of(kind)))
+        }
+        Some(_) => Err(TurnError::StaleResult),
     }
 }
 
@@ -244,10 +290,10 @@ fn clear_result(path: Option<&Path>) -> Result<(), TurnError> {
     let Some(path) = path else {
         return Ok(());
     };
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(TurnError::StaleResult),
+    match inspect_result(path).map_err(TurnError::ClearResult)? {
+        None => Ok(()),
+        Some(kind) if kind.is_file() => std::fs::remove_file(path).map_err(TurnError::ClearResult),
+        Some(kind) => Err(TurnError::NonFileResult(ResultEntryKind::of(kind))),
     }
 }
 
@@ -261,30 +307,12 @@ fn run_turn(
     ctx: &LaunchContext<'_>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<TurnOutcome, TurnError> {
-    let fed = spawn_fed_clean(
-        &plan.argv,
-        ctx.prompt,
-        &plan.directory,
-        &plan.env,
-        ctx.bindings,
-    )?;
     let mut fold = Fold {
         offered: Some(plan.session.clone()),
         boxed: plan.boxed,
         ..Fold::default()
     };
-    let turn = streamed_lines(
-        fed,
-        &mut fold,
-        |fold, row| match fold.read(row, &plan.pin, emit) {
-            Ok(()) => Line::Read,
-            Err(error) => {
-                fold.error = Some(error);
-                Line::Unsettled
-            }
-        },
-        |fold| fold.finish.is_some(),
-    )?;
+    let turn = stream_turn(plan, ctx, &mut fold, emit)?;
     check_logs(turn.captured.bytes(), plan.boxed)?;
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
@@ -299,6 +327,37 @@ fn run_turn(
             None,
         ))),
         Err(error) => Err(error),
+    }
+}
+
+fn stream_turn(
+    plan: &Plan,
+    ctx: &LaunchContext<'_>,
+    fold: &mut Fold,
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<Turn, TurnError> {
+    let read = |fold: &mut Fold, row: &[u8]| match fold.read(row, &plan.pin, emit) {
+        Ok(()) => Line::Read,
+        Err(error) => {
+            fold.error = Some(error);
+            Line::Unsettled
+        }
+    };
+    let observed = |fold: &Fold| fold.finish.is_some();
+    if plan.offered.is_some() {
+        let builder = harness_command_clean(&plan.argv, &plan.directory, &plan.env, ctx.bindings)
+            .map_err(Unstarted::Command)?;
+        let fed = spawn_fed_tracked(builder, ctx.prompt)?;
+        Ok(streamed_tracked_lines(fed, fold, read, observed)?)
+    } else {
+        let fed = spawn_fed_clean(
+            &plan.argv,
+            ctx.prompt,
+            &plan.directory,
+            &plan.env,
+            ctx.bindings,
+        )?;
+        Ok(streamed_lines(fed, fold, read, observed)?)
     }
 }
 
@@ -325,13 +384,43 @@ fn failed_mcp_server(line: &str) -> Option<String> {
     if !line.contains("message=\"mcp connect failed\"") {
         return None;
     }
-    let server = line
-        .split_ascii_whitespace()
-        .find_map(|field| field.strip_prefix("server="))
-        .map(|name| name.trim_matches('"'))
+    let server = server_field(line)
         .filter(|name| plain(name))
         .unwrap_or("unknown");
     Some(server.into())
+}
+
+fn server_field(mut rest: &str) -> Option<&str> {
+    while let Some((field, tail)) = next_field(rest) {
+        if let Some(raw) = field.strip_prefix("server=") {
+            return field_value(raw);
+        }
+        rest = tail;
+    }
+    None
+}
+
+fn next_field(rest: &str) -> Option<(&str, &str)> {
+    let rest = rest.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+    if rest.is_empty() {
+        return None;
+    }
+    let mut quoted = false;
+    for (idx, ch) in rest.char_indices() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if !quoted && ch.is_ascii_whitespace() {
+            return Some((&rest[..idx], &rest[idx..]));
+        }
+    }
+    Some((rest, ""))
+}
+
+fn field_value(raw: &str) -> Option<&str> {
+    match raw.strip_prefix('"') {
+        Some(quoted) => quoted.strip_suffix('"'),
+        None => Some(raw),
+    }
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), TurnError> {

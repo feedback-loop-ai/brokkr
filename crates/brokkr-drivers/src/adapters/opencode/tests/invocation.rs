@@ -251,7 +251,7 @@ cat stream.ndjson"#;
     .unwrap();
     assert_eq!(noted.answer, Some(json!("READY")));
     assert!(matches!(
-        run_stream("", "exit 0"),
+        run_stream("", "cat >/dev/null; exit 0"),
         Err(TurnError::Incomplete)
     ));
     assert!(matches!(
@@ -484,9 +484,7 @@ fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
     let root = dir.path();
     let existing = root.join("result.json");
     let missing = root.join("absent.json");
-    let subdir = root.join("dir");
     std::fs::write(&existing, r#"{"result":"complete","notes":"stale"}"#).unwrap();
-    std::fs::create_dir(&subdir).unwrap();
 
     require_absent(None).unwrap();
     require_absent(Some(&missing)).unwrap();
@@ -501,10 +499,6 @@ fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
 
     clear_result(None).unwrap();
     clear_result(Some(&missing)).unwrap();
-    assert!(matches!(
-        clear_result(Some(&subdir)),
-        Err(TurnError::StaleResult)
-    ));
     clear_result(Some(&existing)).unwrap();
     assert!(!existing.exists());
 
@@ -535,4 +529,201 @@ fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
         Err(TurnError::StaleResult)
     ));
     assert!(!marker.exists(), "child must not spawn with a stale result");
+}
+
+#[test]
+fn opencode_clear_result_refuses_non_files_with_typed_reasons() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let existing = root.join("result.json");
+    let subdir = root.join("dir");
+    let link = root.join("link.json");
+    let sock = root.join("result.sock");
+    let locked = root.join("locked");
+    let locked_file = locked.join("result.json");
+    std::fs::write(&existing, "{}").unwrap();
+    std::fs::create_dir(&subdir).unwrap();
+    symlink(&existing, &link).unwrap();
+    let _listener = UnixListener::bind(&sock).unwrap();
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(&locked_file, "{}").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    for (path, kind, label) in [
+        (&subdir, ResultEntryKind::Directory, "directory"),
+        (&link, ResultEntryKind::Symlink, "symbolic link"),
+        (&sock, ResultEntryKind::Other, "special file"),
+    ] {
+        assert!(matches!(
+            require_absent(Some(path)),
+            Err(TurnError::NonFileResult(got)) if got == kind
+        ));
+        let err = clear_result(Some(path)).unwrap_err();
+        assert!(matches!(err, TurnError::NonFileResult(got) if got == kind));
+        assert_eq!(
+            err.to_string(),
+            format!("opencode result path holds a {label}, not a regular file")
+        );
+    }
+    assert!(
+        link.symlink_metadata().is_ok(),
+        "symlink must not be removed"
+    );
+    assert!(matches!(
+        clear_result(Some(&existing.join("child"))),
+        Err(TurnError::ClearResult(_))
+    ));
+    let locked_err = clear_result(Some(&locked_file)).unwrap_err();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(locked_err, TurnError::ClearResult(_)));
+}
+
+#[test]
+fn opencode_boxed_reads_quoted_mcp_server_name_whole() {
+    for (line, expected) in [
+        (
+            r#"level=WARN message="mcp connect failed" server="office tools" status=failed"#,
+            "unknown",
+        ),
+        (
+            r#"level=WARN message="mcp connect failed" server="brokkr-hands" status=failed"#,
+            "brokkr-hands",
+        ),
+        (
+            r#"level=WARN message="mcp connect failed" server="unterminated"#,
+            "unknown",
+        ),
+        (
+            r#"level=WARN message="mcp connect failed" server="" status=failed"#,
+            "unknown",
+        ),
+        (
+            r#"level=WARN message="mcp connect failed" note="server=fake" server=real"#,
+            "real",
+        ),
+        (r#"level=WARN message="mcp connect failed"   "#, "unknown"),
+    ] {
+        let err = check_logs(line.as_bytes(), true).unwrap_err();
+        assert!(
+            matches!(&err, TurnError::HandsUnavailable(server) if server == expected),
+            "line={line:?} got={err:?}"
+        );
+    }
+}
+
+#[test]
+fn opencode_tracked_warm_turn_refuses_unsettled_tree_and_cleans_up_errors() {
+    use crate::adapters::spawn::{
+        feed_tracked_builder, harness_command_clean, spawn_fed_tracked, FoldDisposition,
+        TrackedConcludeError,
+    };
+    use crate::process::Unsettled;
+
+    const TEST: &str = "adapters::opencode::tests::invocation::opencode_tracked_warm_turn_refuses_unsettled_tree_and_cleans_up_errors";
+    if !crate::process::in_its_own_engine(TEST) {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let tracked = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| (*s).into()).collect();
+        let builder = harness_command_clean(&argv, root, &BTreeMap::new(), &[]).unwrap();
+        spawn_fed_tracked(builder, "").unwrap()
+    };
+
+    assert!(matches!(
+        harness_command_clean(&[], root, &BTreeMap::new(), &[]),
+        Err(HarnessCommandRefusal::Empty)
+    ));
+
+    let refuse_thread = |_| Err(io::Error::other("no thread"));
+    assert!(matches!(
+        feed_tracked_builder(
+            std::process::Command::new("true"),
+            "",
+            refuse_thread,
+            |_| unreachable!(),
+        ),
+        Err(Unstarted::Stderr(_))
+    ));
+    assert!(matches!(
+        feed_tracked_builder(
+            std::process::Command::new("true"),
+            "",
+            |job| std::thread::Builder::new().spawn(job),
+            refuse_thread,
+        ),
+        Err(Unstarted::Prompt(_))
+    ));
+
+    // Dropping an unconcluded TrackedFedChild ends and reaps its child cleanly.
+    drop(tracked(&["sh", "-c", "exec sleep 30"]));
+
+    // Stopped disposition ends the child tree immediately.
+    let (code, stderr) = tracked(&["sh", "-c", "exec sleep 30"])
+        .conclude(FoldDisposition::Stopped)
+        .unwrap();
+    assert_eq!(code, None);
+    let _ = stderr.take(true);
+
+    // An unsettled process tree refuses the turn with a typed error.
+    let err = tracked(&["true"])
+        .conclude_with(FoldDisposition::ObservedOutcome, |launched| {
+            let _ = launched.end();
+            Err(Unsettled::Descendants { pids: vec![42] })
+        })
+        .err()
+        .unwrap();
+    let turn_err = TurnError::from(err);
+    assert!(matches!(
+        &turn_err,
+        TurnError::Tracked(TrackedConcludeError::Unsettled(Unsettled::Descendants { pids }))
+            if pids == &[42]
+    ));
+    assert!(
+        turn_err.to_string().contains("descendants 42"),
+        "{turn_err}"
+    );
+
+    // Warm-turn stream_turn paths: missing binary, success, and prompt BrokenPipe.
+    let run_warm = |bin: &Path, prompt: &str| {
+        with_context(root, bin, prompt, |ctx| {
+            let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+            plan.offered = Some(SESSION.into());
+            let mut fold = Fold::default();
+            stream_turn(&plan, &ctx, &mut fold, &mut |_| {})
+        })
+    };
+    with_context(root, &root.join("unused"), "", |ctx| {
+        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        plan.offered = Some(SESSION.into());
+        plan.argv.clear();
+        let mut fold = Fold::default();
+        assert!(matches!(
+            stream_turn(&plan, &ctx, &mut fold, &mut |_| {}),
+            Err(TurnError::Spawn(Unstarted::Command(
+                HarnessCommandRefusal::Empty
+            )))
+        ));
+    });
+    assert!(matches!(
+        run_warm(&root.join("missing-opencode"), ""),
+        Err(TurnError::Spawn(Unstarted::Spawn(error))) if error.kind() == io::ErrorKind::NotFound
+    ));
+    let ok_warm = executable(root, "ok-warm", "#!/bin/sh\ncat >/dev/null\n");
+    let turn = run_warm(&ok_warm, "hi").unwrap();
+    assert_eq!(turn.exit_code, 0);
+    assert!(turn.clean);
+    let closed = executable(root, "closed-stdin-warm", "#!/bin/sh\nexec 0<&-\n");
+    let big = "P".repeat(262_144);
+    assert!(matches!(
+        run_warm(&closed, &big),
+        Err(TurnError::Tracked(TrackedConcludeError::Conclude(
+            ConcludeError::Unstarted(Unstarted::Prompt(error))
+        ))) if error.kind() == io::ErrorKind::BrokenPipe
+    ));
 }

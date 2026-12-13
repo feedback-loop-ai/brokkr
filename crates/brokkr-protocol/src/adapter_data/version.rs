@@ -43,7 +43,7 @@ pub struct ObservedVersionReader {
     state: ScanState,
     token_buf: String,
     token_too_long: bool,
-    opencode_prefix: bool,
+    prefix: PrefixState,
     found: Option<String>,
 }
 
@@ -53,6 +53,14 @@ enum ScanState {
     BeforeLine,
     OnFirstLine,
     Done,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum PrefixState {
+    #[default]
+    FirstToken,
+    AfterOpencode,
+    Other,
 }
 
 impl ObservedVersionReader {
@@ -167,8 +175,9 @@ impl ObservedVersionReader {
     }
 
     fn commit_token(&mut self) {
-        // OpenCode 2.5.1 prints "opencode v2.5.1".
-        let token = if self.opencode_prefix {
+        // OpenCode 2.5.1 prints "opencode v2.5.1": strip a display `v` only
+        // from the token that directly follows a leading `opencode` token.
+        let token = if self.prefix == PrefixState::AfterOpencode {
             self.token_buf.strip_prefix('v').unwrap_or(&self.token_buf)
         } else {
             &self.token_buf
@@ -180,7 +189,10 @@ impl ObservedVersionReader {
             self.found = Some(token.to_owned());
             self.state = ScanState::Done;
         }
-        self.opencode_prefix = self.token_buf == "opencode";
+        self.prefix = match self.prefix {
+            PrefixState::FirstToken if self.token_buf == "opencode" => PrefixState::AfterOpencode,
+            _ => PrefixState::Other,
+        };
         self.token_buf.clear();
         self.token_too_long = false;
     }

@@ -127,6 +127,16 @@ impl From<ConcludeError> for String {
     }
 }
 
+/// Why concluding a [`TrackedFedChild`] failed: its process tree could not be
+/// confirmed ended, or delivering its prompt failed (decision 0071 ruling 8).
+#[derive(Debug, Error)]
+pub(crate) enum TrackedConcludeError {
+    #[error("agent CLI process tree did not settle: {0}")]
+    Unsettled(#[from] crate::process::Unsettled),
+    #[error(transparent)]
+    Conclude(#[from] ConcludeError),
+}
+
 /// What a stdin-fed model harness's live stdout fold observed before
 /// concluding [`FedChild`]. Every stdin-fed model harness (`claude`/
 /// `lanetally`, `codex`, `qoder`, `agy`) reports its fold through this single
@@ -164,17 +174,21 @@ impl FoldDisposition {
     }
 }
 
-/// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
-fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+fn spawn_child<C>(
+    mut builder: Command,
+    stdin: Stdio,
+    stdout: Stdio,
+    run: impl FnMut(&mut Command) -> std::io::Result<C>,
+) -> Result<C, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
-    let child = run_with_cpu_budget(
-        builder,
-        CpuBudget::detect,
-        budget_with_affinity,
-        crate::process::spawned::spawn,
-    )?;
+    let child = run_with_cpu_budget(builder, CpuBudget::detect, budget_with_affinity, run)?;
     lost::spawned();
     Ok(child)
+}
+
+/// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
+fn spawned(builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+    spawn_child(builder, stdin, stdout, crate::process::spawned::spawn)
 }
 
 fn spawn_draining_builder(
@@ -269,7 +283,7 @@ impl ChildKillGate {
     }
 }
 
-fn child_pid(child: &Spawned) -> Pid {
+fn child_pid(child: &std::process::Child) -> Pid {
     let raw = i32::try_from(child.id()).expect("spawned child pid fits in i32");
     Pid::from_raw(raw).expect("spawned child pid is positive")
 }
@@ -446,14 +460,14 @@ impl PromptFeed {
     }
 }
 
-fn finish_prompt(
+fn finish_prompt<S>(
     outcome: PromptOutcome,
     disposition: FoldDisposition,
-    status: ExitStatus,
+    exit_code: i32,
+    status: S,
     stderr: StderrCapture,
-) -> Result<(ExitStatus, StderrCapture), ConcludeError> {
-    let absorb_epipe =
-        disposition.absorbs_epipe() || lost::exited_non_zero(lost::exit_code(status));
+) -> Result<(S, StderrCapture), ConcludeError> {
+    let absorb_epipe = disposition.absorbs_epipe() || lost::exited_non_zero(exit_code);
     match outcome {
         PromptOutcome::Done(Ok(())) => Ok((status, stderr)),
         PromptOutcome::Incomplete if absorb_epipe => Ok((status, stderr)),
@@ -493,20 +507,77 @@ fn wait_then_reap_with<T>(
     reap()
 }
 
-struct LiveFedChild {
-    child: Spawned,
+struct FeedParts {
     stderr: StderrCapture,
     prompt: PromptFeed,
     kill_gate: ChildKillGate,
     pid: Pid,
 }
 
-impl LiveFedChild {
-    fn abort(mut self) {
-        self.kill_gate.disarm();
-        let _ = super::stop_harness(&mut self.child);
+impl FeedParts {
+    fn start(
+        child: &mut std::process::Child,
+        prompt: &str,
+        spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
+        spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
+    ) -> Result<Self, Unstarted> {
+        // Start draining stderr BEFORE feeding stdin so a large prompt plus a
+        // chatty wrapper cannot fill both pipes and deadlock.
+        let stderr = try_drain_stderr_with(child, spawn_stderr).map_err(Unstarted::Stderr)?;
+        let pid = child_pid(child);
+        let kill_gate = ChildKillGate::new(pid);
+        let stdin = child.stdin.take().expect("piped");
+        let prompt = match PromptFeed::start_fd_with(
+            stdin,
+            prompt.as_bytes().to_vec(),
+            kill_gate.clone(),
+            spawn_prompt,
+        ) {
+            Ok(feed) => feed,
+            Err(err) => {
+                kill_gate.disarm();
+                let _ = stderr.take(true);
+                return Err(Unstarted::Prompt(err));
+            }
+        };
+        Ok(Self {
+            stderr,
+            prompt,
+            kill_gate,
+            pid,
+        })
+    }
+
+    fn wait_exited<T>(&self, reap: impl FnOnce() -> T) -> T {
+        wait_then_reap_with(
+            &self.kill_gate,
+            &mut || {
+                waitid(
+                    WaitId::Pid(self.pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                )
+                .map(|status| status.is_some())
+            },
+            reap,
+        )
+    }
+
+    fn abandon(self) {
         let _ = self.prompt.settle();
         let _ = self.stderr.take(true);
+    }
+}
+
+struct LiveFedChild {
+    child: Spawned,
+    parts: FeedParts,
+}
+
+impl LiveFedChild {
+    fn abort(mut self) {
+        self.parts.kill_gate.disarm();
+        let _ = super::stop_harness(&mut self.child);
+        self.parts.abandon();
     }
 
     fn conclude(
@@ -514,36 +585,25 @@ impl LiveFedChild {
         disposition: FoldDisposition,
     ) -> Result<(ExitStatus, StderrCapture), ConcludeError> {
         let wait_result = if disposition.is_stopped() {
-            self.kill_gate.disarm();
+            self.parts.kill_gate.disarm();
             super::stop_harness(&mut self.child)
         } else {
-            // Keep `kill_gate` armed while the child is alive and unreaped so a
-            // fatal prompt error arriving after stdout EOF kills it immediately;
-            // loop `waitid(WNOWAIT)` on `EINTR`, then disarm unconditionally
-            // BEFORE `child.wait()` so a reaped/recycled PID is never targeted
-            // even if `waitid` fails with a non-`EINTR` error.
-            wait_then_reap_with(
-                &self.kill_gate,
-                &mut || {
-                    waitid(
-                        WaitId::Pid(self.pid),
-                        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-                    )
-                    .map(|status| status.is_some())
-                },
-                || self.child.wait(),
-            )
+            self.parts.wait_exited(|| self.child.wait())
         };
         let status = match wait_result {
             Ok(status) => status,
             Err(err) => {
-                let _ = self.prompt.settle();
-                let _ = self.stderr.take(true);
+                self.parts.abandon();
                 return Err(ConcludeError::Unconcluded(Unconcluded(err)));
             }
         };
-        let prompt_outcome = self.prompt.settle();
-        finish_prompt(prompt_outcome, disposition, status, self.stderr)
+        finish_prompt(
+            self.parts.prompt.settle(),
+            disposition,
+            lost::exit_code(status),
+            status,
+            self.parts.stderr,
+        )
     }
 }
 
@@ -587,7 +647,7 @@ impl FedChild {
 
     #[cfg(test)]
     pub(crate) fn kill_gate(&self) -> ChildKillGate {
-        self.live().kill_gate.clone()
+        self.live().parts.kill_gate.clone()
     }
 
     /// Disarm the kill gate, kill and reap the child, and cancel/join both
@@ -634,6 +694,74 @@ pub(crate) fn spawn_fed_with(
     feed_builder(builder, prompt, spawn_stderr, spawn_prompt)
 }
 
+/// A spawned harness whose whole process tree is tracked through
+/// [`crate::process::Launched`] and ended and reaped on conclusion or drop.
+pub(crate) struct TrackedFedChild {
+    live: Option<(crate::process::Launched, FeedParts)>,
+}
+
+impl Drop for TrackedFedChild {
+    fn drop(&mut self) {
+        if let Some((child, parts)) = self.live.take() {
+            parts.kill_gate.disarm();
+            let _ = child.end();
+            parts.abandon();
+        }
+    }
+}
+
+impl TrackedFedChild {
+    /// Take the child's piped stdout handle for live folding.
+    pub(crate) fn take_stdout(&mut self) -> std::process::ChildStdout {
+        self.live
+            .as_mut()
+            .expect("live tracked child")
+            .0
+            .child
+            .stdout
+            .take()
+            .expect("piped")
+    }
+
+    /// Conclude the child, ending and reaping its entire process tree through
+    /// [`crate::process::Launched::end`], then settle its prompt and stderr.
+    pub(crate) fn conclude(
+        self,
+        disposition: FoldDisposition,
+    ) -> Result<(Option<i32>, StderrCapture), TrackedConcludeError> {
+        self.conclude_with(disposition, crate::process::Launched::end)
+    }
+
+    pub(crate) fn conclude_with(
+        mut self,
+        disposition: FoldDisposition,
+        end: impl FnOnce(crate::process::Launched) -> Result<Option<i32>, crate::process::Unsettled>,
+    ) -> Result<(Option<i32>, StderrCapture), TrackedConcludeError> {
+        let (child, parts) = self.live.take().expect("live tracked child");
+        let ended = if disposition.is_stopped() {
+            parts.kill_gate.disarm();
+            end(child)
+        } else {
+            parts.wait_exited(|| end(child))
+        };
+        let code = match ended {
+            Ok(code) => code,
+            Err(unsettled) => {
+                parts.abandon();
+                return Err(TrackedConcludeError::Unsettled(unsettled));
+            }
+        };
+        finish_prompt(
+            parts.prompt.settle(),
+            disposition,
+            lost::code_or_signalled(code),
+            code,
+            parts.stderr,
+        )
+        .map_err(TrackedConcludeError::Conclude)
+    }
+}
+
 /// Feed a child with an engine-built environment through the registered spawn path.
 pub(crate) fn spawn_fed_clean(
     command: &[String],
@@ -646,7 +774,39 @@ pub(crate) fn spawn_fed_clean(
     feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
 }
 
-fn harness_command_clean(
+/// Feed `builder` while tracking and reaping its whole process tree through
+/// [`crate::process::Launched`].
+pub(crate) fn spawn_fed_tracked(
+    builder: Command,
+    prompt: &str,
+) -> Result<TrackedFedChild, Unstarted> {
+    feed_tracked_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+}
+
+pub(crate) fn feed_tracked_builder(
+    builder: Command,
+    prompt: &str,
+    spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
+    spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
+) -> Result<TrackedFedChild, Unstarted> {
+    let mut child = spawn_child(
+        builder,
+        Stdio::piped(),
+        Stdio::piped(),
+        crate::process::Launched::spawn,
+    )?;
+    match FeedParts::start(&mut child.child, prompt, spawn_stderr, spawn_prompt) {
+        Ok(parts) => Ok(TrackedFedChild {
+            live: Some((child, parts)),
+        }),
+        Err(err) => {
+            let _ = child.end();
+            Err(err)
+        }
+    }
+}
+
+pub(crate) fn harness_command_clean(
     command: &[String],
     workdir: &std::path::Path,
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
@@ -670,34 +830,16 @@ fn feed_builder(
     spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
 ) -> Result<FedChild, Unstarted> {
-    let piped = Stdio::piped;
-    let (mut child, stderr) = spawn_draining_builder(builder, piped(), piped(), spawn_stderr)?;
-    let pid = child_pid(&child);
-    let kill_gate = ChildKillGate::new(pid);
-    let stdin = child.stdin.take().expect("piped");
-    let prompt = match PromptFeed::start_fd_with(
-        stdin,
-        prompt.as_bytes().to_vec(),
-        kill_gate.clone(),
-        spawn_prompt,
-    ) {
-        Ok(feed) => feed,
-        Err(err) => {
-            kill_gate.disarm();
-            let _ = super::stop_harness(&mut child);
-            let _ = stderr.take(true);
-            return Err(Unstarted::Prompt(err));
-        }
-    };
-    Ok(FedChild {
-        live: Some(LiveFedChild {
-            child,
-            stderr,
-            prompt,
-            kill_gate,
-            pid,
+    let mut child = spawned(builder, Stdio::piped(), Stdio::piped())?;
+    match FeedParts::start(&mut child, prompt, spawn_stderr, spawn_prompt) {
+        Ok(parts) => Ok(FedChild {
+            live: Some(LiveFedChild { child, parts }),
         }),
-    })
+        Err(err) => {
+            let _ = super::stop_harness(&mut child);
+            Err(err)
+        }
+    }
 }
 
 /// [`spawn_fed`] with `env` set for the child alone, beside its `workdir`:
@@ -761,10 +903,12 @@ pub(crate) fn spawn_fed_custom_ready(
     FedChild {
         live: Some(LiveFedChild {
             child,
-            stderr,
-            prompt,
-            kill_gate,
-            pid,
+            parts: FeedParts {
+                stderr,
+                prompt,
+                kill_gate,
+                pid,
+            },
         }),
     }
 }

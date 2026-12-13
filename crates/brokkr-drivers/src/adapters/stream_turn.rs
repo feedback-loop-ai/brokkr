@@ -12,8 +12,10 @@ use thiserror::Error;
 
 use super::escapes::without_ansi;
 use super::lost;
-use super::spawn::{ConcludeError, FedChild, FoldDisposition};
-use super::stderr::CapturedStderr;
+use super::spawn::{
+    ConcludeError, FedChild, FoldDisposition, TrackedConcludeError, TrackedFedChild,
+};
+use super::stderr::{CapturedStderr, StderrCapture};
 use crate::PreSessionRefusal;
 
 /// The exit a refused seat reads when the driver stopped its harness at
@@ -83,15 +85,49 @@ pub(crate) fn streamed_lines<S>(
     turn_read(fed, std::io::BufReader::new(stdout), state, line, observed)
 }
 
+/// The turn of a tree-tracked harness `fed`, ending and reaping its entire
+/// process tree before returning.
+pub(crate) fn streamed_tracked_lines<S>(
+    mut fed: TrackedFedChild,
+    state: &mut S,
+    line: impl FnMut(&mut S, &[u8]) -> Line,
+    observed: impl FnOnce(&S) -> bool,
+) -> Result<Turn, TrackedConcludeError> {
+    let stdout = fed.take_stdout();
+    read_and_conclude(
+        std::io::BufReader::new(stdout),
+        state,
+        line,
+        observed,
+        |disposition| {
+            let (code, stderr) = fed.conclude(disposition)?;
+            Ok((lost::code_or_signalled(code), code == Some(0), stderr))
+        },
+    )
+}
+
 /// The turn of the harness `fed`, its stdout read from `reader` by
 /// [`read_lines`]: the one place a [`Turn`] is built, whatever the reader.
 pub(crate) fn turn_read<S>(
     fed: FedChild,
     reader: impl BufRead,
     state: &mut S,
-    mut line: impl FnMut(&mut S, &[u8]) -> Line,
+    line: impl FnMut(&mut S, &[u8]) -> Line,
     observed: impl FnOnce(&S) -> bool,
 ) -> Result<Turn, ConcludeError> {
+    read_and_conclude(reader, state, line, observed, |disposition| {
+        let (status, stderr) = fed.conclude(disposition)?;
+        Ok((lost::exit_code(status), status.success(), stderr))
+    })
+}
+
+fn read_and_conclude<S, E>(
+    reader: impl BufRead,
+    state: &mut S,
+    mut line: impl FnMut(&mut S, &[u8]) -> Line,
+    observed: impl FnOnce(&S) -> bool,
+    conclude: impl FnOnce(FoldDisposition) -> Result<(i32, bool, StderrCapture), E>,
+) -> Result<Turn, E> {
     // The reader is dropped before the wait, so a harness still writing
     // meets a closed pipe rather than a full one.
     let Read {
@@ -101,15 +137,15 @@ pub(crate) fn turn_read<S>(
     } = read_lines(reader, |bytes| line(state, bytes));
     let halted = stopped.is_some() || unsettled || unread;
     let disposition = FoldDisposition::of(halted, observed(state));
-    let (status, stderr) = fed.conclude(disposition)?;
+    let (code, clean, stderr) = conclude(disposition)?;
     let captured = stderr.take(halted);
     let exit_code = match halted {
         true => STOPPED_AT_REFUSAL,
-        false => lost::exit_code(status),
+        false => code,
     };
     Ok(Turn {
         exit_code,
-        clean: status.success(),
+        clean,
         unread,
         captured,
     })

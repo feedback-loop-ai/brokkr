@@ -317,14 +317,20 @@ fn assess_harness_versions_aggregates_distinct_measured_sets() {
     );
 }
 
-#[test]
-fn opencode_version_banner_preserves_the_shared_major_check() {
-    let recording = std::fs::read(concat!(
+fn recorded_opencode_version_banner() -> Vec<u8> {
+    std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/evidence/adapters/opencode-cli-2-5/version.txt"
     ))
-    .unwrap();
-    assert_eq!(parse_observed_version(&recording).as_deref(), Some("2.5.1"));
+    .unwrap()
+}
+
+#[test]
+fn opencode_version_banner_preserves_the_shared_major_check() {
+    assert_eq!(
+        parse_observed_version(&recorded_opencode_version_banner()).as_deref(),
+        Some("2.5.1")
+    );
     for (banner, expected) in [
         ("opencode   v2.5.1\n", Some("2.5.1")),
         ("opencode 2.5.1\n", Some("2.5.1")),
@@ -388,4 +394,34 @@ fn version_banner_cap_applies_after_stripping_opencode_v_prefix() {
         assess_harness_versions(&observed, ["2.5.1"]),
         (VersionCompatibility::Incompatible, vec!["2.5.1"])
     );
+}
+
+#[test]
+fn opencode_v_prefix_applies_only_to_token_after_leading_opencode() {
+    assert_eq!(
+        parse_observed_version(&recorded_opencode_version_banner()).as_deref(),
+        Some("2.5.1")
+    );
+    assert_eq!(
+        parse_observed_version(b"codex-cli backed by opencode v2.5.1 version 0.175.0\n").as_deref(),
+        Some("0.175.0")
+    );
+    assert_eq!(
+        assess_harness_versions("0.175.0", ["0.164.0"]),
+        (VersionCompatibility::Compatible, vec!["0.164.0"])
+    );
+    for (banner, expected) in [
+        ("  \n  opencode v2.5.1\n", Some("2.5.1")),
+        ("wrapper opencode v2.5.1\n", None),
+        ("opencode opencode v2.5.1\n", None),
+        ("opencode cli v2.5.1\n", None),
+        ("v2.5.1\n", None),
+        ("opencode v\n", None),
+    ] {
+        assert_eq!(
+            parse_observed_version(banner.as_bytes()).as_deref(),
+            expected,
+            "banner: {banner:?}"
+        );
+    }
 }
