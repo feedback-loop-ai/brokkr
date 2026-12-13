@@ -424,3 +424,94 @@ fn postgres_v4_repin_refuses_an_invalid_active_realm_name() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn mock_realm_migration_refuses_unknown_sort_direction() {
+    let srv = MockPgServer::seeded(4, |_| {});
+    let mut pg = crate::PgClient::connect(&srv.config()).unwrap();
+    let sql = crate::schema::UNFILLED_SQL;
+    let cases = [
+        sql.replace(
+            "ORDER BY seq DESC LIMIT 1\n    ) latest",
+            "ORDER BY seq SIDEWAYS LIMIT 1\n    ) latest",
+        ),
+        sql.replace(
+            "ORDER BY seq ASC LIMIT 1\n    ) original",
+            "ORDER BY seq SIDEWAYS LIMIT 1\n    ) original",
+        ),
+    ];
+    for bad in cases {
+        assert_ne!(bad, sql);
+        let refused = pg.query(&bad, &[]).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                PgError::Server { ref sqlstate, ref message, constraint: None }
+                    if sqlstate == "0A000" && message.starts_with("unhandled realm migration: ")
+            ),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn mock_realm_migration_matches_only_latches_released_by_the_first_repin() {
+    let latch_row = |entry_id: i64, finding: &str, op: &str, reason: &str, at: &str| {
+        (
+            entry_id,
+            finding.to_string(),
+            "dispatch".to_string(),
+            "drift".to_string(),
+            NOW.to_string(),
+            Some(op.to_string()),
+            Some(reason.to_string()),
+            Some(at.to_string()),
+        )
+    };
+    let srv = MockPgServer::seeded(4, |db| {
+        db.queue_entries.insert(1, pending(launch(Some("gamma"))));
+        db.queue_repins.insert(
+            1,
+            (
+                1,
+                launch(Some("beta")),
+                BY.operator.into(),
+                BY.reason.into(),
+                NOW.into(),
+            ),
+        );
+        db.queue_latches
+            .insert(1, latch_row(2, "wrong-entry", BY.operator, BY.reason, NOW));
+        db.queue_latches.insert(
+            2,
+            latch_row(1, "wrong-operator", "other-op", BY.reason, NOW),
+        );
+        db.queue_latches.insert(
+            3,
+            latch_row(1, "wrong-reason", BY.operator, "other-reason", NOW),
+        );
+        db.queue_latches.insert(
+            4,
+            latch_row(
+                1,
+                "wrong-time",
+                BY.operator,
+                BY.reason,
+                "2026-12-10T12:00:01Z",
+            ),
+        );
+    });
+
+    let mut pg = crate::PgClient::connect(&srv.config()).unwrap();
+    let rows = pg.query(crate::schema::UNFILLED_SQL, &[]).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].columns[3], None);
+
+    srv.db.lock().unwrap().queue_latches.insert(
+        5,
+        latch_row(1, "matched-latch", BY.operator, BY.reason, NOW),
+    );
+    let rows = pg.query(crate::schema::UNFILLED_SQL, &[]).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get_str(3).unwrap(), "matched-latch");
+}
