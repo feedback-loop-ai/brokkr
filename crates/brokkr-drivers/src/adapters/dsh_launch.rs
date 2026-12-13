@@ -151,7 +151,7 @@ pub(crate) fn invoke_dsh_launch_observed(
             Value::String(EFFORT_NOT_APPLICABLE.to_string()),
         );
     }
-    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut hold = LaunchHold::new(AdapterKind::Dsh.checkpoint_harness(), launch.plan());
     let mut watch = prepare_dsh_watch(
         &launch,
         bindings,

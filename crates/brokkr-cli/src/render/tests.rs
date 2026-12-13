@@ -496,22 +496,11 @@ fn width_and_colour_come_from_the_environment_through_pure_rules() {
     assert!(!color_enabled(true, true, false), "NO_COLOR");
     assert!(!color_enabled(true, false, true), "TERM=dumb");
 
-    assert_eq!(status_code("completed"), GREEN);
-    assert_eq!(status_code("succeeded"), GREEN);
-    assert_eq!(status_code("stopped"), RED);
-    assert_eq!(status_code("failed"), RED);
-    assert_eq!([status_code("running"), status_code("waiting")], [BOLD; 2]);
-    assert_eq!(status_code("working"), BOLD);
-    assert_eq!(status_code("indeterminate"), DIM);
-    // One classification, expressed as ANSI here and as a ratatui style
-    // in the TUI: `status_code` is `tone` plus a table (decision 0014).
-    assert!(matches!(tone("completed"), Tone::Good));
-    assert!(matches!(tone("stopped"), Tone::Bad));
-    assert!(matches!(tone("working"), Tone::Live));
-    assert!(
-        matches!(tone("indeterminate"), Tone::Quiet),
-        "an unknown status is never guessed into one of the four"
-    );
+    assert_eq!(status_code(StatusClass::Completed), GREEN);
+    assert_eq!(status_code(StatusClass::Stopped), RED);
+    assert_eq!(status_code(StatusClass::Running), BOLD);
+    assert_eq!(status_code(StatusClass::AwaitingOperator), DIM);
+    assert_eq!(status_code(StatusClass::Neutral), DIM);
 
     // Colour is a post-processing wrap of an already-rendered plain
     // string: the goldens all run plain and this proves the wrapping.
@@ -549,18 +538,26 @@ fn width_and_colour_come_from_the_environment_through_pure_rules() {
 /// the glyphs stay and the bytes a piped frame writes hold no escape.
 #[test]
 fn the_plain_graph_shows_each_class_glyph_in_the_consoles_colour() {
-    let unknown = ("", "·", "\x1b[2m·\x1b[0m");
-    let finished = ("on-phosphor", "⏺", "\x1b[32m⏺\x1b[0m");
+    use brokkr_view::NodeState;
+    let unknown = (NodeState::Unknown, "·", "\x1b[2m·\x1b[0m");
+    let finished = (NodeState::Finished, "⏺", "\x1b[32m⏺\x1b[0m");
     for (first, still, painted) in [unknown, finished] {
+        let state = format!("· {}", first.as_str());
+        let word = state.trim_end();
         let mut view = view(None);
-        let classes = [first, "on-park", "on-halt", "in-active"];
+        let classes = [
+            first,
+            NodeState::Indeterminate,
+            NodeState::Failed,
+            NodeState::Active,
+        ];
         let nodes = view
             .phases
             .iter_mut()
             .flat_map(|phase| phase.columns.iter_mut())
             .flat_map(|column| column.nodes.iter_mut());
         for (node, class) in nodes.zip(classes) {
-            node.state_class = class.to_string();
+            node.state = class;
         }
         let frame = |color| {
             let style = Style { color, width: 80 };
@@ -574,11 +571,11 @@ fn the_plain_graph_shows_each_class_glyph_in_the_consoles_colour() {
         let graph = format!(
             "graph
   intake ×1
-    → {still} intake · finished
+    → {still} intake {word}
   design ×1  ←current
     ⑂ positions
-      ⊙ simplicity · finished
-      ⊗ robustness · finished
+      ⊙ simplicity · indeterminate
+      ⊗ robustness · failed
     → ∙ chief · active
 "
         );
@@ -587,11 +584,11 @@ fn the_plain_graph_shows_each_class_glyph_in_the_consoles_colour() {
         let graph = format!(
             "graph
   intake ×1
-    → {painted} intake · finished
+    → {painted} intake {word}
   \x1b[32mdesign\x1b[0m ×1  ←current
     ⑂ positions
-      \x1b[33m⊙\x1b[0m simplicity · finished
-      \x1b[31m⊗\x1b[0m robustness · finished
+      \x1b[33m⊙\x1b[0m simplicity · indeterminate
+      \x1b[31m⊗\x1b[0m robustness · failed
     → \x1b[35m\x1b[1m∙\x1b[0m chief · active
 "
         );
@@ -1525,12 +1522,12 @@ fn the_transcript_text_names_turns_and_sanitizes_content() {
     };
     let turns = vec![
         brokkr_view::transcript::Turn {
-            role: "assistant".to_string(),
+            role: brokkr_view::transcript::Role::Assistant,
             ts: T0.to_string(),
             blocks: vec![brokkr_view::transcript::Block::text("hello\u{1b}[2J")],
         },
         brokkr_view::transcript::Turn {
-            role: "user".to_string(),
+            role: brokkr_view::transcript::Role::User,
             ts: String::new(),
             blocks: vec![brokkr_view::transcript::Block::tool("Read · src/lib.rs")],
         },

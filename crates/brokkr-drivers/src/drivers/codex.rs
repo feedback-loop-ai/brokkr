@@ -82,11 +82,13 @@ impl HarnessDriver for CodexDriver {
     }
 
     fn driver_name(&self) -> String {
-        "codex".to_string()
+        crate::adapter_data::AdapterKind::Codex
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "codex"
+        crate::adapter_data::AdapterKind::Codex.command_name()
     }
 
     fn supports_resume(&self) -> bool {
@@ -147,7 +149,7 @@ impl HarnessDriver for CodexDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let mut hold = LaunchHold::new("codex", planned.plan);
+        let mut hold = LaunchHold::new(AdapterKind::Codex.checkpoint_harness(), planned.plan);
         let invocation = self.run_attempt(&mut hold, ctx, run)?;
         // Ruling 8's ONE pre-work replacement, and only on evidence that no
         // session opened at all: unconfirmed rejoin, no work row, non-zero
@@ -163,7 +165,7 @@ impl HarnessDriver for CodexDriver {
                 TranscriptKind::CodexThread.label(),
                 Some("harness-refused"),
             );
-            let mut replacement = LaunchHold::new("codex", cold);
+            let mut replacement = LaunchHold::new(AdapterKind::Codex.checkpoint_harness(), cold);
             // No recursion: a failed replacement reports its own outcome.
             return self.run_attempt(&mut replacement, ctx, run);
         }

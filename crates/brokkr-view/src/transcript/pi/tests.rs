@@ -1,5 +1,5 @@
 use super::*;
-use crate::transcript::{project, Snapshot, TranscriptKind};
+use crate::transcript::{project, Role, Snapshot, TranscriptKind};
 
 fn fold(text: &str, overflow: bool) -> Projection {
     project(
@@ -37,7 +37,7 @@ fn unknown_pi_entries_and_branches_are_visible_and_bad_rows_are_skipped() {
         projection.turns[1].blocks,
         [Block::omitted("session branch")]
     );
-    assert_eq!(projection.turns[2].role, "unknown");
+    assert_eq!(projection.turns[2].role, Role::InvalidRecorded);
     assert_eq!(
         projection.turns[2].blocks,
         [Block::omitted("unknown pi entry")]
@@ -49,7 +49,7 @@ fn unknown_pi_entries_and_branches_are_visible_and_bad_rows_are_skipped() {
             Block::reasoning("reason")
         ]
     );
-    assert_eq!(projection.turns[4].role, "unknown");
+    assert_eq!(projection.turns[4].role, Role::InvalidRecorded);
     assert_eq!(
         fold("{\"type\":\"session\",\"version\":2}\n", false).unavailable,
         Some(Unavailable::UnsupportedFormat)
