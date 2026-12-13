@@ -24,30 +24,26 @@ use crate::gate_read_invocation_fixture::single_invocation;
 
 fn plan_for_request(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     events: &[EventEnvelope],
     phase: &str,
     policy: &GateReadPolicy,
 ) -> GateReadPlan {
-    super::plan_for_request(repo, safe_directory, events, (phase, None), policy)
+    super::plan_for_request(repo, trust, events, (phase, None), policy)
 }
 
-fn observe_git_diff(
-    repo: &Path,
-    prior_head: Option<&str>,
-    safe_directory: bool,
-) -> GitDiffObservation {
-    let mut objects = objects::ObjectReader::new(repo, safe_directory);
-    super::observe_git_diff(repo, prior_head, safe_directory, &mut objects)
+fn observe_git_diff(repo: &Path, prior_head: Option<&str>, trust: GitTrust) -> GitDiffObservation {
+    let mut objects = objects::ObjectReader::new(repo, trust);
+    super::observe_git_diff(repo, prior_head, trust, &mut objects)
 }
 
 fn write_patch_summary(
     repo: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
     plan: &GateReadPlan,
     path: &Path,
 ) -> Result<(), GateReadPatchError> {
-    super::write_patch_summary(repo, safe_directory, plan, &[], path)
+    super::write_patch_summary(repo, trust, plan, &[], path)
 }
 
 fn init_repo_on_main() -> (tempfile::TempDir, PathBuf, String) {
@@ -103,10 +99,90 @@ fn env_with_prior_verdict(phase: &str, head: &str) -> Vec<brokkr_core::EventEnve
 }
 
 #[test]
+fn gate_read_git_scopes_only_the_exact_container_checkout() {
+    use brokkr_core::realms::Boundary;
+
+    let (dir, repo, _) = init_repo_on_main();
+    let engine = gate_engine(dir.path(), &repo, "trust.db", "scope");
+    let mut bundle = engine.bundle;
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&repo, &alias).unwrap();
+    let scopes = |command: Command| {
+        command
+            .get_args()
+            .filter_map(|arg| arg.to_str()?.strip_prefix("safe.directory="))
+            .map(PathBuf::from)
+            .collect::<Vec<_>>()
+    };
+    for boundary in [Boundary::Namespace, Boundary::Harness, Boundary::Open] {
+        bundle.boundary = boundary;
+        let trust = GitTrust::for_bundle(&bundle);
+        assert!(scopes(git_cmd(&alias, trust)).is_empty());
+        assert_eq!(
+            scopes(preflight_git(&alias, trust)),
+            [alias.clone(), repo.clone()]
+        );
+    }
+
+    bundle.boundary = Boundary::Container;
+    let trust = GitTrust::for_bundle(&bundle);
+    let nested = alias.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let wildcard = dir.path().join("*");
+    std::os::unix::fs::symlink(&repo, &wildcard).unwrap();
+    for build in [git_cmd, preflight_git] {
+        assert_eq!(
+            scopes(build(&alias, trust)).as_slice(),
+            std::slice::from_ref(&repo)
+        );
+        assert_eq!(
+            scopes(build(&nested, trust)).as_slice(),
+            std::slice::from_ref(&repo)
+        );
+        assert!(scopes(build(&wildcard, trust)).is_empty());
+    }
+}
+
+#[test]
+fn gate_read_git_hardens_every_trust_path() {
+    let (_dir, repo, _) = init_repo_on_main();
+    for trust in [
+        GitTrust::Ownership,
+        GitTrust::VerifySnapshot,
+        GitTrust::Container,
+    ] {
+        for command in [
+            git_cmd(&repo, trust),
+            preflight_git(&repo, trust),
+            objects::ObjectReader::new(&repo, trust).command(),
+        ] {
+            let args: Vec<&str> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+            for flag in [
+                "core.hooksPath=/dev/null",
+                "core.fsmonitor=false",
+                "core.useBuiltinFSMonitor=false",
+                "core.useReplaceRefs=false",
+            ] {
+                assert!(args.contains(&flag), "missing {flag} in {args:?}");
+            }
+            let envs: Vec<_> = command.get_envs().collect();
+            assert!(
+                envs.contains(&(OsStr::new("GIT_INDEX_FILE"), None)),
+                "missing GIT_INDEX_FILE removal in {envs:?}"
+            );
+            assert!(
+                envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))),
+                "missing GIT_NO_LAZY_FETCH=1 in {envs:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() {
     let empty = canonical_tempdir();
     assert_eq!(
-        observe_git_diff(empty.path(), None, false),
+        observe_git_diff(empty.path(), None, GitTrust::Ownership),
         GitDiffObservation::HeadOnly {
             current_head: None,
             worktree_dirty: true,
@@ -114,13 +190,13 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     );
     let fake_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     assert_eq!(
-        observe_git_diff(empty.path(), Some(fake_sha), false),
+        observe_git_diff(empty.path(), Some(fake_sha), GitTrust::Ownership),
         GitDiffObservation::Unreadable
     );
 
     let (_dir, repo, base_head) = init_repo_on_main();
     assert_eq!(
-        observe_git_diff(&repo, Some(fake_sha), true),
+        observe_git_diff(&repo, Some(fake_sha), GitTrust::VerifySnapshot),
         GitDiffObservation::AncestorLost {
             current_head: base_head.clone(),
             worktree_dirty: false,
@@ -137,7 +213,7 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     std::fs::create_dir_all(repo.join(".forge/results")).unwrap();
     std::fs::write(repo.join(".forge/results/e1.json"), "{}\n").unwrap();
     assert_eq!(
-        observe_git_diff(&repo, Some(&f1), false),
+        observe_git_diff(&repo, Some(&f1), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: f1.clone(),
             changed_files: vec![],
@@ -150,7 +226,7 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     git(&repo, &["commit", "-q", "-m", "feat v2"]);
     let f2 = git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
-        observe_git_diff(&repo, Some(&f1), false),
+        observe_git_diff(&repo, Some(&f1), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: f2.clone(),
             changed_files: vec!["feat.rs".to_string()],
@@ -165,7 +241,7 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     git(&repo, &["commit", "-q", "-m", "rebased"]);
     let f3 = git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
-        observe_git_diff(&repo, Some(&f2), false),
+        observe_git_diff(&repo, Some(&f2), GitTrust::Ownership),
         GitDiffObservation::AncestorLost {
             current_head: f3,
             worktree_dirty: false,
@@ -192,7 +268,7 @@ fn git_mv_out_of_protected_dir_emits_source_path_and_triggers_delta_touches() {
     let head = git(&repo, &["rev-parse", "HEAD"]);
 
     assert_eq!(
-        observe_git_diff(&repo, Some(&prior_head), false),
+        observe_git_diff(&repo, Some(&prior_head), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: head.clone(),
             changed_files: vec!["contracts/x.json".into(), "other/x.json".into()],
@@ -207,7 +283,7 @@ fn git_mv_out_of_protected_dir_emits_source_path_and_triggers_delta_touches() {
     };
     let events = env_with_prior_verdict("correctness", &prior_head);
     assert_eq!(
-        plan_for_request(&repo, false, &events, "correctness", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &events, "correctness", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaTouches,
             since_head: Some(prior_head.clone()),
@@ -221,7 +297,7 @@ fn git_mv_out_of_protected_dir_emits_source_path_and_triggers_delta_touches() {
     let patch_path = patch_summary_path(out_dir.path(), "e-mv");
     write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &GateReadPlan::Delta {
             since_head: prior_head,
             current_head: head,
@@ -264,7 +340,7 @@ fn moving_or_fast_forwarding_mutable_main_ref_never_drops_commits_from_delta() {
     };
     let events = env_with_prior_verdict("correctness", &head_a);
     assert_eq!(
-        observe_git_diff(&repo, Some(&head_a), false),
+        observe_git_diff(&repo, Some(&head_a), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: head_e.clone(),
             changed_files: vec!["contracts/x.json".into()],
@@ -272,7 +348,7 @@ fn moving_or_fast_forwarding_mutable_main_ref_never_drops_commits_from_delta() {
         }
     );
     assert_eq!(
-        plan_for_request(&repo, false, &events, "correctness", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &events, "correctness", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaTouches,
             since_head: Some(head_a),
@@ -288,7 +364,7 @@ fn moving_or_fast_forwarding_mutable_main_ref_never_drops_commits_from_delta() {
     let head_b = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["update-ref", "refs/heads/main", &head_b]);
     assert_eq!(
-        observe_git_diff(&repo, Some(&head_e), false),
+        observe_git_diff(&repo, Some(&head_e), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: head_b,
             changed_files: vec!["src_a.rs".into()],
@@ -309,7 +385,7 @@ fn dirty_worktree_with_unchanged_head_forces_full_worktree_dirty() {
     // Edit tracked protected file without committing (HEAD unchanged).
     std::fs::write(repo.join("contracts/x.json"), "{\"v\":2}\n").unwrap();
     assert_eq!(
-        observe_git_diff(&repo, Some(&head), false),
+        observe_git_diff(&repo, Some(&head), GitTrust::Ownership),
         GitDiffObservation::WorktreeDirty {
             current_head: head.clone(),
         }
@@ -321,7 +397,7 @@ fn dirty_worktree_with_unchanged_head_forces_full_worktree_dirty() {
     };
     let events = env_with_prior_verdict("correctness", &head);
     assert_eq!(
-        plan_for_request(&repo, false, &events, "correctness", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &events, "correctness", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::WorktreeDirty,
             since_head: Some(head.clone()),
@@ -334,7 +410,7 @@ fn dirty_worktree_with_unchanged_head_forces_full_worktree_dirty() {
     git(&repo, &["checkout", "--", "contracts/x.json"]);
     std::fs::write(repo.join("untracked.rs"), "fn rogue() {}\n").unwrap();
     assert_eq!(
-        observe_git_diff(&repo, Some(&head), false),
+        observe_git_diff(&repo, Some(&head), GitTrust::Ownership),
         GitDiffObservation::WorktreeDirty { current_head: head }
     );
 }
@@ -350,7 +426,7 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
     git(&repo, &["commit", "-q", "-m", "add tricky filenames"]);
     let head_b = git(&repo, &["rev-parse", "HEAD"]);
 
-    let obs = observe_git_diff(&repo, Some(&head_a), false);
+    let obs = observe_git_diff(&repo, Some(&head_a), GitTrust::Ownership);
     assert_eq!(
         obs,
         GitDiffObservation::Delta {
@@ -369,7 +445,7 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
     let tricky_patch = patch_summary_path(out_dir.path(), "e-tricky");
     write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &GateReadPlan::Delta {
             since_head: head_a,
             current_head: head_b.clone(),
@@ -410,7 +486,7 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
         delta_touches: vec![],
     };
     let events = env_with_prior_verdict("correctness", &head_b);
-    let plan = plan_for_request(&repo, false, &events, "correctness", &policy);
+    let plan = plan_for_request(&repo, GitTrust::Ownership, &events, "correctness", &policy);
     match &plan {
         GateReadPlan::Delta {
             changed_files,
@@ -424,7 +500,14 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
     }
     let patch_101 = patch_summary_path(out_dir.path(), "e-101");
     let prior = prior_verdict(&events, "correctness").unwrap();
-    super::write_patch_summary(&repo, false, &plan, &prior.findings, &patch_101).unwrap();
+    super::write_patch_summary(
+        &repo,
+        GitTrust::Ownership,
+        &plan,
+        &prior.findings,
+        &patch_101,
+    )
+    .unwrap();
     let patch_text = std::fs::read_to_string(&patch_101).unwrap();
     assert!(patch_text.contains("file_101.txt"), "{patch_text}");
     assert!(patch_text.contains("+marker_101"), "{patch_text}");
@@ -453,7 +536,7 @@ fn write_patch_summary_and_bound_patch_text_propagate_errors_fail_closed() {
     let full_path = patch_summary_path(out_dir.path(), "e-full");
     write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &GateReadPlan::Full {
             trigger: WholeReadTrigger::FirstVisit,
             since_head: None,
@@ -469,7 +552,7 @@ fn write_patch_summary_and_bound_patch_text_propagate_errors_fail_closed() {
     let empty_path = patch_summary_path(out_dir.path(), "e-empty");
     write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &delta_plan(&head_a, &head_a, &[]),
         &empty_path,
     )
@@ -479,7 +562,7 @@ fn write_patch_summary_and_bound_patch_text_propagate_errors_fail_closed() {
 
     // Populated delta writes real unified diff + stat
     let delta_path = patch_summary_path(out_dir.path(), "e-delta");
-    write_patch_summary(&repo, false, &plan, &delta_path).unwrap();
+    write_patch_summary(&repo, GitTrust::Ownership, &plan, &delta_path).unwrap();
     let delta_text = std::fs::read_to_string(&delta_path).unwrap();
     assert!(delta_text.contains("a.txt"), "{delta_text}");
     assert!(delta_text.contains("+hello"), "{delta_text}");
@@ -492,7 +575,8 @@ fn write_patch_summary_propagates_git_and_create_dir_errors_fail_closed() {
 
     // Unreadable git fails closed with GateReadPatchError::GitDiff
     let bad_path = patch_summary_path(out_dir.path(), "e-bad");
-    let git_err = write_patch_summary(out_dir.path(), false, &plan, &bad_path).unwrap_err();
+    let git_err =
+        write_patch_summary(out_dir.path(), GitTrust::Ownership, &plan, &bad_path).unwrap_err();
     assert!(
         matches!(git_err, GateReadPatchError::GitDiff { .. }),
         "{git_err}"
@@ -502,7 +586,8 @@ fn write_patch_summary_propagates_git_and_create_dir_errors_fail_closed() {
     let blocked_dir = canonical_tempdir();
     std::fs::write(blocked_dir.path().join(GATE_READS_DIR), "not a dir").unwrap();
     let blocked_path = patch_summary_path(blocked_dir.path(), "e-blocked");
-    let dir_err = write_patch_summary(&repo, false, &plan, &blocked_path).unwrap_err();
+    let dir_err =
+        write_patch_summary(&repo, GitTrust::Ownership, &plan, &blocked_path).unwrap_err();
     assert!(
         matches!(dir_err, GateReadPatchError::CreateDir { .. }),
         "{dir_err}"
@@ -846,7 +931,7 @@ fn first_visit_observes_dirty_worktree_and_assume_unchanged_skip_worktree_force_
 
     // Clean first_visit observes worktree_dirty == false.
     assert_eq!(
-        observe_git_diff(&repo, None, false),
+        observe_git_diff(&repo, None, GitTrust::Ownership),
         GitDiffObservation::HeadOnly {
             current_head: Some(head_a.clone()),
             worktree_dirty: false,
@@ -856,21 +941,21 @@ fn first_visit_observes_dirty_worktree_and_assume_unchanged_skip_worktree_force_
     // Dirty first_visit observes worktree_dirty == true.
     std::fs::write(repo.join("base.txt"), "uncommitted\n").unwrap();
     assert_eq!(
-        observe_git_diff(&repo, None, false),
+        observe_git_diff(&repo, None, GitTrust::Ownership),
         GitDiffObservation::HeadOnly {
             current_head: Some(head_a.clone()),
             worktree_dirty: true,
         }
     );
     git(&repo, &["checkout", "--", "base.txt"]);
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
 
     // assume-unchanged hides edits from `git status`, but our ls-files -v check forces dirty!
     git(&repo, &["update-index", "--assume-unchanged", "base.txt"]);
     std::fs::write(repo.join("base.txt"), "hidden edit\n").unwrap();
-    assert!(!is_worktree_clean(&repo, false));
+    assert!(!is_worktree_clean(&repo, GitTrust::Ownership));
     assert_eq!(
-        observe_git_diff(&repo, Some(&head_a), false),
+        observe_git_diff(&repo, Some(&head_a), GitTrust::Ownership),
         GitDiffObservation::WorktreeDirty {
             current_head: head_a.clone(),
         }
@@ -880,13 +965,13 @@ fn first_visit_observes_dirty_worktree_and_assume_unchanged_skip_worktree_force_
         &["update-index", "--no-assume-unchanged", "base.txt"],
     );
     git(&repo, &["checkout", "--", "base.txt"]);
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
 
     // skip-worktree also forces WorktreeDirty!
     git(&repo, &["update-index", "--skip-worktree", "base.txt"]);
-    assert!(!is_worktree_clean(&repo, false));
+    assert!(!is_worktree_clean(&repo, GitTrust::Ownership));
     assert_eq!(
-        observe_git_diff(&repo, Some(&head_a), false),
+        observe_git_diff(&repo, Some(&head_a), GitTrust::Ownership),
         GitDiffObservation::WorktreeDirty {
             current_head: head_a,
         }
@@ -930,7 +1015,7 @@ fn submodule_gitlink_visible_under_ignore_submodules_all_and_triggers_delta_touc
     let head_b = git(&repo, &["rev-parse", "HEAD"]);
 
     assert_eq!(
-        observe_git_diff(&repo, Some(&head_a), false),
+        observe_git_diff(&repo, Some(&head_a), GitTrust::Ownership),
         GitDiffObservation::Delta {
             current_head: head_b.clone(),
             changed_files: vec!["contracts/dependency".into()],
@@ -939,7 +1024,13 @@ fn submodule_gitlink_visible_under_ignore_submodules_all_and_triggers_delta_touc
     );
     let events = env_with_prior_verdict("review", &head_a);
     assert_eq!(
-        plan_for_request(&repo, false, &events, "review", &delta_policy()),
+        plan_for_request(
+            &repo,
+            GitTrust::Ownership,
+            &events,
+            "review",
+            &delta_policy()
+        ),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaIncomplete,
             since_head: Some(head_a.clone()),
@@ -954,7 +1045,7 @@ fn submodule_gitlink_visible_under_ignore_submodules_all_and_triggers_delta_touc
     }))
     .unwrap();
     assert_eq!(
-        plan_for_request(&repo, false, &events, "review", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &events, "review", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaTouches,
             since_head: Some(head_a),
@@ -977,7 +1068,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
     git(&repo, &["commit", "-q", "-m", "big file"]);
     let head_big = git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
-        plan_for_request(&repo, false, &events, "review", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &events, "review", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaBytesGt,
             since_head: Some(head_a.clone()),
@@ -991,7 +1082,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
     let big_patch = patch_summary_path(out_dir.path(), "e-big");
     let big_err = write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &GateReadPlan::Delta {
             since_head: head_a.clone(),
             current_head: head_big,
@@ -1023,7 +1114,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
 
     let attr_events = env_with_prior_verdict("review", &head_attr);
     assert_eq!(
-        plan_for_request(&repo, false, &attr_events, "review", &policy),
+        plan_for_request(&repo, GitTrust::Ownership, &attr_events, "review", &policy),
         GateReadPlan::Full {
             trigger: WholeReadTrigger::DeltaIncomplete,
             since_head: Some(head_attr.clone()),
@@ -1035,7 +1126,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
     let bin_patch = patch_summary_path(out_dir.path(), "e-bin");
     let bin_err = write_patch_summary(
         &repo,
-        false,
+        GitTrust::Ownership,
         &GateReadPlan::Delta {
             since_head: head_attr,
             current_head: head_edit,
@@ -1068,7 +1159,7 @@ fn write_patch_summary_refuses_symlinks_and_hardlinks_without_modifying_tracked_
     std::fs::create_dir_all(&gr_dir).unwrap();
     let sym_patch = patch_summary_path(run_local.path(), "e-sym");
     symlink(&tracked, &sym_patch).unwrap();
-    let sym_err = write_patch_summary(&repo, false, &plan, &sym_patch).unwrap_err();
+    let sym_err = write_patch_summary(&repo, GitTrust::Ownership, &plan, &sym_patch).unwrap_err();
     assert!(
         matches!(sym_err, GateReadPatchError::WriteFile { .. }),
         "{sym_err}"
@@ -1078,7 +1169,7 @@ fn write_patch_summary_refuses_symlinks_and_hardlinks_without_modifying_tracked_
     // 2. Hardlink planted at patch file path pointing to tracked base.txt -> refused, target untouched!
     let hl_patch = patch_summary_path(run_local.path(), "e-hl");
     std::fs::hard_link(&tracked, &hl_patch).unwrap();
-    let hl_err = write_patch_summary(&repo, false, &plan, &hl_patch).unwrap_err();
+    let hl_err = write_patch_summary(&repo, GitTrust::Ownership, &plan, &hl_patch).unwrap_err();
     assert!(
         matches!(hl_err, GateReadPatchError::WriteFile { .. }),
         "{hl_err}"
@@ -1089,7 +1180,8 @@ fn write_patch_summary_refuses_symlinks_and_hardlinks_without_modifying_tracked_
     let sym_dir_root = canonical_tempdir();
     symlink(&repo, sym_dir_root.path().join(GATE_READS_DIR)).unwrap();
     let dir_sym_patch = patch_summary_path(sym_dir_root.path(), "e-dirsym");
-    let dir_err = write_patch_summary(&repo, false, &plan, &dir_sym_patch).unwrap_err();
+    let dir_err =
+        write_patch_summary(&repo, GitTrust::Ownership, &plan, &dir_sym_patch).unwrap_err();
     assert!(
         matches!(dir_err, GateReadPatchError::CreateDir { .. }),
         "{dir_err}"
@@ -1099,10 +1191,11 @@ fn write_patch_summary_refuses_symlinks_and_hardlinks_without_modifying_tracked_
     // 4. Honest retry of the exact same regular patch succeeds idempotently;
     // mismatched regular file fails closed.
     let ok_patch = patch_summary_path(run_local.path(), "e-ok");
-    write_patch_summary(&repo, false, &plan, &ok_patch).unwrap();
-    write_patch_summary(&repo, false, &plan, &ok_patch).unwrap();
+    write_patch_summary(&repo, GitTrust::Ownership, &plan, &ok_patch).unwrap();
+    write_patch_summary(&repo, GitTrust::Ownership, &plan, &ok_patch).unwrap();
     std::fs::write(&ok_patch, "tampered").unwrap();
-    let mismatch_err = write_patch_summary(&repo, false, &plan, &ok_patch).unwrap_err();
+    let mismatch_err =
+        write_patch_summary(&repo, GitTrust::Ownership, &plan, &ok_patch).unwrap_err();
     assert!(
         matches!(mismatch_err, GateReadPatchError::WriteFile { .. }),
         "{mismatch_err}"
@@ -1181,7 +1274,7 @@ fn first_correctness_plan(repo: &Path) -> GateReadPlan {
         delta_files_gt: Some(5),
         delta_touches: vec![DeltaGlob::parse("contracts/**").unwrap()],
     };
-    plan_for_request(repo, false, &[], "correctness", &policy)
+    plan_for_request(repo, GitTrust::Ownership, &[], "correctness", &policy)
 }
 
 fn gate_engine(dir: &Path, repo: &Path, db: &str, feature: &str) -> Engine {
@@ -1337,7 +1430,7 @@ fn filter_preflight_precedes_status_on_a_same_size_edit() {
 
     let plan = plan_for_request(
         &repo,
-        false,
+        GitTrust::Ownership,
         &env_with_prior_verdict("verify", &head),
         "verify",
         &delta_policy(),
@@ -1365,7 +1458,7 @@ fn untracked_file_hidden_only_by_info_exclude_still_forces_full() {
     git(&repo, &["commit", "-qm", "ignore build output"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     std::fs::write(repo.join("build.tmp"), "output").unwrap();
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
     std::fs::write(repo.join(".git/info/exclude"), "source.rs\n").unwrap();
     std::fs::write(repo.join("source.rs"), "source").unwrap();
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
@@ -1373,7 +1466,7 @@ fn untracked_file_hidden_only_by_info_exclude_still_forces_full() {
     assert_eq!(
         plan_for_request(
             &repo,
-            false,
+            GitTrust::Ownership,
             &env_with_prior_verdict("verify", &head),
             "verify",
             &delta_policy(),
@@ -1403,7 +1496,7 @@ fn an_untracked_gitignore_hides_nothing_and_a_tracked_rule_admits() {
     std::fs::write(repo.join("target/debug/out"), "build").unwrap();
     std::fs::write(repo.join("target/.gitignore"), "!*\n").unwrap();
     std::fs::write(repo.join("x.log"), "log").unwrap();
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
     let hidden: [&[(&str, &str)]; 4] = [
         &[("src/.gitignore", "*\n"), ("src/new.rs", "fn rogue() {}\n")],
         &[
@@ -1424,12 +1517,12 @@ fn an_untracked_gitignore_hides_nothing_and_a_tracked_rule_admits() {
             }
             std::fs::write(&target, content).unwrap();
         }
-        assert!(!is_worktree_clean(&repo, false), "{files:?}");
+        assert!(!is_worktree_clean(&repo, GitTrust::Ownership), "{files:?}");
         for &(rel, _) in files {
             std::fs::remove_file(repo.join(rel)).unwrap();
         }
     }
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
 }
 
 #[test]
@@ -1473,16 +1566,16 @@ fn submodule_cleanliness_preflights_the_submodule_filters() {
     );
     git(&repo, &["commit", "-qm", "track submodule"]);
     let submodule = repo.join("dependency");
-    assert!(is_worktree_clean(&repo, false));
+    assert!(is_worktree_clean(&repo, GitTrust::Ownership));
     let nested_forge = submodule.join(".forge");
     std::fs::create_dir(&nested_forge).unwrap();
     let source = nested_forge.join("source");
     std::fs::write(&source, "submodule source").unwrap();
-    assert!(!is_worktree_clean(&repo, false));
+    assert!(!is_worktree_clean(&repo, GitTrust::Ownership));
     std::fs::remove_file(source).unwrap();
 
     std::fs::write(submodule.join("sub.txt"), "edit\n").unwrap();
-    assert!(!is_worktree_clean(&repo, false));
+    assert!(!is_worktree_clean(&repo, GitTrust::Ownership));
 
     let marker = dir.path().join("filter-ran");
     let clean = format!(
@@ -1490,7 +1583,7 @@ fn submodule_cleanliness_preflights_the_submodule_filters() {
         marker.display()
     );
     git(&submodule, &["config", "filter.record.clean", &clean]);
-    assert!(!is_worktree_clean(&repo, false));
+    assert!(!is_worktree_clean(&repo, GitTrust::Ownership));
     assert!(
         !marker.exists(),
         "worktree observation executed the submodule's filter"
@@ -1555,20 +1648,20 @@ fn submodule_inventory_refuses_unreadable_worktrees() {
     let dir = canonical_tempdir();
     let repo = dir.path();
     assert_eq!(
-        observe_submodules(repo, false, &|_| None, vec![b"submodule"]),
+        observe_submodules(repo, GitTrust::Ownership, &|_| None, vec![b"submodule"]),
         WorktreeState::Unreadable
     );
 
     let read_root = |_: &[&str]| ok_out(repo.as_os_str().as_bytes());
     let long_component = vec![b'x'; 4096];
     assert_eq!(
-        observe_submodules(repo, false, &read_root, vec![&long_component]),
+        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![&long_component]),
         WorktreeState::Unreadable
     );
 
     std::fs::create_dir_all(repo.join("submodule/.git")).unwrap();
     assert_eq!(
-        observe_submodules(repo, false, &read_root, vec![b"submodule"]),
+        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![b"submodule"]),
         WorktreeState::Unreadable
     );
 }
@@ -1593,530 +1686,4 @@ fn gate_read_abort_propagates_a_journal_refusal() {
     );
 }
 
-fn two_hunk_repo() -> (tempfile::TempDir, PathBuf, String, String) {
-    let (dir, repo, _) = init_repo_on_main();
-    let lines = (1..=30)
-        .map(|line| format!("line {line}\n"))
-        .collect::<String>();
-    let since = commit_file(&repo, "base.txt", &lines, "long base");
-    let edit = lines
-        .replace("line 4\n", "first edit\ninserted\n")
-        .replace("line 24\n", "second edit\n");
-    let head = commit_file(&repo, "base.txt", &edit, "two hunks");
-    (dir, repo, since, head)
-}
-
-#[test]
-fn patch_regeneration_accepts_interleaved_sections_of_a_directory_pathspec() {
-    let (dir, repo, since) = init_repo_on_main();
-    let order = dir.path().join("diff-order");
-    std::fs::write(&order, "base.txt/a\nother.txt\nbase.txt/b\nbase.txt\n").unwrap();
-    git(
-        &repo,
-        &["config", "diff.orderFile", order.to_str().unwrap()],
-    );
-    std::fs::remove_file(repo.join("base.txt")).unwrap();
-    std::fs::create_dir(repo.join("base.txt")).unwrap();
-    std::fs::write(repo.join("base.txt/a"), "first\n").unwrap();
-    std::fs::write(repo.join("base.txt/b"), "second\n").unwrap();
-    std::fs::write(repo.join("other.txt"), "interleaved\n").unwrap();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "replace the file"]);
-    let head = git(&repo, &["rev-parse", "HEAD"]);
-    let events = env_with_prior_verdict("review", &since);
-    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
-    assert!(matches!(
-        &plan,
-        GateReadPlan::Delta { changed_files_total: 4, standing_findings, .. }
-        if standing_findings.len() == 1 && standing_findings[0].line() == Some(1)
-    ));
-    let published = render_patch_summary(&repo, false, &since, &head, 4).unwrap();
-    assert_eq!(
-        published
-            .lines()
-            .filter(|line| line.starts_with("diff --git "))
-            .collect::<Vec<_>>(),
-        [
-            "diff --git a/base.txt/a b/base.txt/a",
-            "diff --git a/other.txt b/other.txt",
-            "diff --git a/base.txt/b b/base.txt/b",
-            "diff --git a/base.txt b/base.txt",
-        ]
-    );
-    let path = dir.path().join("interleaved.patch");
-    write_patch_summary(&repo, false, &plan, &path).unwrap();
-    assert_eq!(std::fs::read_to_string(path).unwrap(), published);
-}
-
-#[test]
-fn patch_regeneration_refuses_a_standing_line_dropped_by_git_config() {
-    let (dir, repo, since, head) = two_hunk_repo();
-    let mut events = env_with_prior_verdict("review", &since);
-    events[1].payload["result"]["findings"][0]["line"] = json!(14);
-    events[1].payload["result"]["findings"][0]["severity"] = json!("high");
-
-    git(&repo, &["config", "diff.interHunkContext", "15"]);
-    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
-    let GateReadPlan::Delta {
-        standing_findings, ..
-    } = &plan
-    else {
-        panic!("joined hunks must cover the standing finding: {plan:?}");
-    };
-    assert_eq!(
-        standing_findings
-            .iter()
-            .map(Finding::line)
-            .collect::<Vec<_>>(),
-        [Some(14)]
-    );
-    let initial = dir.path().join("initial.patch");
-    write_patch_summary(&repo, false, &plan, &initial).unwrap();
-    let original = std::fs::read_to_string(initial).unwrap();
-    assert!(original.lines().any(|line| line == " line 14"));
-    let coverage = carry::PatchCoverage::new(&repo, false, &since, &head, "");
-    assert!(!carry::covers_standing(&coverage, standing_findings));
-    let coverage = carry::PatchCoverage::new(&repo, false, &since, &since, &original);
-    assert!(!carry::covers_standing(&coverage, standing_findings));
-
-    git(&repo, &["config", "diff.interHunkContext", "0"]);
-    let regenerated = dir.path().join("regenerated.patch");
-    let refusal = write_patch_summary(&repo, false, &plan, &regenerated).unwrap_err();
-    assert!(matches!(
-        refusal,
-        GateReadPatchError::IncompleteDelta {
-            since_head,
-            current_head,
-            reason: "generated diff no longer covers a standing finding",
-        } if since_head == since && current_head == head
-    ));
-    assert!(!regenerated.exists());
-}
-
-#[test]
-fn patch_regeneration_refuses_a_carried_line_covered_by_wider_hunks() {
-    let (dir, repo, since, head) = two_hunk_repo();
-    let mut events = env_with_prior_verdict("review", &since);
-    events[1].payload["result"]["findings"][0]["line"] = json!(14);
-
-    git(&repo, &["config", "diff.interHunkContext", "0"]);
-    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
-    assert!(
-        matches!(&plan, GateReadPlan::Delta { standing_findings, carried_findings, .. }
-        if standing_findings.is_empty() && carried_findings.len() == 1
-        && carried_findings[0].line() == Some(15))
-    );
-    let prior = prior_verdict(&events, "review").unwrap();
-    let original = dir.path().join("initial.patch");
-    super::write_patch_summary(&repo, false, &plan, &prior.findings, &original).unwrap();
-    assert!(!std::fs::read_to_string(original)
-        .unwrap()
-        .lines()
-        .any(|line| line == " line 14"));
-
-    events[1].payload["result"]["findings"][0]["line"] = json!(13);
-    let shifted = prior_verdict(&events, "review").unwrap();
-    let wrong_line = dir.path().join("wrong-line.patch");
-    assert!(matches!(
-        super::write_patch_summary(&repo, false, &plan, &shifted.findings, &wrong_line),
-        Err(GateReadPatchError::IncompleteDelta {
-            reason: "generated diff no longer preserves a carried finding",
-            ..
-        })
-    ));
-    assert!(!wrong_line.exists());
-
-    git(&repo, &["config", "diff.interHunkContext", "15"]);
-    let widened = dir.path().join("widened.patch");
-    let refusal =
-        super::write_patch_summary(&repo, false, &plan, &prior.findings, &widened).unwrap_err();
-    assert!(matches!(
-        refusal,
-        GateReadPatchError::IncompleteDelta {
-            since_head,
-            current_head,
-            reason: "generated diff no longer preserves a carried finding",
-        } if since_head == since && current_head == head
-    ));
-    assert!(!widened.exists());
-}
-
-#[test]
-fn an_untouched_high_finding_blocks_below_a_critical_return_threshold() {
-    let (_dir, repo, _) = init_repo_on_main();
-    let since = commit_file(&repo, "other.txt", "critical problem\n", "base for fix");
-    let head = commit_file(&repo, "other.txt", "fixed\n", "fix critical problem");
-    let mut events = env_with_prior_verdict("review", &since);
-    let findings = events[1].payload["result"]["findings"]
-        .as_array_mut()
-        .unwrap();
-    findings[0]["severity"] = json!("high");
-    findings.push(json!({
-        "id": "critical", "site": "d".repeat(64), "file": "other.txt", "line": 1,
-        "summary": "critical problem", "severity": "critical", "security": false,
-    }));
-    assert_eq!(
-        super::plan_for_request(
-            &repo,
-            false,
-            &events,
-            ("review", Some(Severity::Critical)),
-            &delta_policy()
-        ),
-        GateReadPlan::Full {
-            trigger: WholeReadTrigger::OutsideThreshold,
-            since_head: Some(since),
-            current_head: Some(head),
-            worktree_dirty: false,
-        },
-    );
-}
-
-#[test]
-fn recovery_refuses_unknown_or_omitted_carried_findings() {
-    let head = "a".repeat(40);
-    let mut events = env_with_prior_verdict("review", &head);
-    let key = json!({"site": "d".repeat(64), "id": "base"});
-    events.push(gate_event(
-        4,
-        EventType::EffectRequested,
-        json!({
-            "effect_id": "e1", "phase": "review",
-            "gate_read": {
-                "mode": "delta", "since_head": head, "current_head": head,
-                "changed_files": [], "changed_files_total": 0, "standing_findings": [],
-                "carried_findings": [{"key": key, "line": 1}]
-            }
-        }),
-    ));
-    let restored = plan_for_existing_effect(&events, "review", "e1")
-        .unwrap()
-        .unwrap()
-        .plan;
-    assert!(
-        matches!(restored, GateReadPlan::Delta { carried_findings, .. }
-        if carried_findings.len() == 1 && carried_findings[0].key() == serde_json::from_value(key.clone()).unwrap())
-    );
-    for carries in [
-        json!([{"key": {"site": "d".repeat(64), "id": "absent"}, "line": 1}]),
-        json!([]),
-    ] {
-        events[3].payload["gate_read"]["carried_findings"] = carries;
-        let refusal = plan_for_existing_effect(&events, "review", "e1").unwrap_err();
-        assert_eq!(refusal, GateReadRecordError::InvalidFindingPartition);
-        assert_eq!(refusal.to_string(),
-            "gate_read delta finding references do not partition the prior findings into standing findings and nonblocking carries");
-    }
-    events[1].payload["result"]["findings"][0]["severity"] = json!("high");
-    events[3].payload["gate_read"]["carried_findings"] = json!([{"key": key, "line": 1}]);
-    assert_eq!(
-        plan_for_existing_effect(&events, "review", "e1").unwrap_err(),
-        GateReadRecordError::InvalidFindingPartition
-    );
-}
-
-#[test]
-fn recovery_refuses_a_carried_line_changed_after_the_request() {
-    use brokkr_core::canonical::sha256_hex;
-    use brokkr_core::fold::Cursor;
-
-    use crate::engine::tests::{engine, single_body, state};
-
-    let (_dir, repo, _) = init_repo_on_main();
-    let since = commit_file(&repo, "base.txt", "first\nsecond\n", "two lines");
-    let mut events = env_with_prior_verdict("work", &since);
-    let (_engine_dir, mut runtime) = engine(single_body(vec!["missing-driver".into()]));
-    runtime.repo = repo.clone();
-    let current = state(Some("work"), Cursor::RequestEffect);
-    let request = GateReadRequest::new(
-        plan_for_request(&repo, false, &events, "work", &delta_policy()),
-        &events,
-        "effect",
-        4,
-    );
-    let input = runtime
-        .seat_input_with_gate_read(&current, "work", "effect", Some(&request))
-        .unwrap();
-    events.push(gate_event(
-        4,
-        EventType::EffectRequested,
-        json!({
-            "effect_id": "effect", "phase": "work", "seat": "work",
-            "input_digest": sha256_hex(&input), "gate_read": request.plan.to_record()
-        }),
-    ));
-    let recovered = plan_for_existing_effect(&events, "work", "effect")
-        .unwrap()
-        .unwrap();
-    assert_eq!(recovered.plan, request.plan);
-    events[3].payload["gate_read"]["carried_findings"][0]["line"] = json!(2);
-
-    runtime
-        .execute(&events, &current, "effect", "work")
-        .unwrap();
-    let journal = runtime.store.load(&runtime.run_id).unwrap();
-    let failure = journal
-        .iter()
-        .find(|event| event.event_type == EventType::EffectFailed)
-        .unwrap();
-    assert_eq!(failure.payload["error"],
-        "rebuilt seat input does not match the digest recorded at request time; refusing to execute a different effect");
-    assert!(!request.patch_path(&runtime.run_local(), "effect").exists());
-}
-
-#[test]
-fn verified_ancestry_refuses_a_mismatched_intermediate_commit() {
-    let (_dir, repo, since) = init_repo_on_main();
-    let middle = commit_file(&repo, "middle.txt", "middle\n", "middle");
-    let head = commit_file(&repo, "head.txt", "head\n", "head");
-    let events = env_with_prior_verdict("review", &since);
-    let plan = || plan_for_request(&repo, false, &events, "review", &delta_policy());
-    assert_eq!(plan().mode(), GateReadMode::Delta);
-
-    let forged = git(
-        &repo,
-        &[
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            &since,
-            "-m",
-            "forged middle",
-        ],
-    );
-    let loose = |id: &str| repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
-    std::fs::remove_file(loose(&middle)).unwrap();
-    std::fs::copy(loose(&forged), loose(&middle)).unwrap();
-    assert_eq!(
-        git(&repo, &["cat-file", "commit", &middle]),
-        git(&repo, &["cat-file", "commit", &forged])
-    );
-    assert_eq!(
-        plan(),
-        GateReadPlan::Full {
-            trigger: WholeReadTrigger::AncestorLost,
-            since_head: Some(since),
-            current_head: Some(head),
-            worktree_dirty: false,
-        }
-    );
-}
-
-fn commit_with_oversized_message(dir: &Path, repo: &Path) {
-    let message = dir.join("message");
-    std::fs::write(&message, "x".repeat(17 * 1024 * 1024)).unwrap();
-    git(
-        repo,
-        &[
-            "commit",
-            "--allow-empty",
-            "-q",
-            "-F",
-            message.to_str().unwrap(),
-        ],
-    );
-}
-
-#[test]
-fn protected_path_takes_precedence_over_oversized_ancestry() {
-    let (dir, repo, since) = init_repo_on_main();
-    std::fs::create_dir(repo.join("contracts")).unwrap();
-    std::fs::write(repo.join("contracts/spec.json"), "{}\n").unwrap();
-    git(&repo, &["add", "contracts/spec.json"]);
-    commit_with_oversized_message(dir.path(), &repo);
-    let events = env_with_prior_verdict("review", &since);
-    let policy = GateReadPolicy {
-        delta_touches: vec![DeltaGlob::parse("contracts/**").unwrap()],
-        ..delta_policy()
-    };
-    assert_eq!(
-        plan_for_request(&repo, false, &events, "review", &policy),
-        GateReadPlan::Full {
-            trigger: WholeReadTrigger::DeltaTouches,
-            since_head: Some(since),
-            current_head: Some(git(&repo, &["rev-parse", "HEAD"])),
-            worktree_dirty: false,
-        },
-    );
-}
-
-#[test]
-fn unchanged_finding_blob_can_exhaust_the_object_budget() {
-    let (_dir, repo, _) = init_repo_on_main();
-    let since = commit_file(
-        &repo,
-        "base.txt",
-        &"line\n".repeat(4 * 1024 * 1024),
-        "large base",
-    );
-    let events = env_with_prior_verdict("review", &since);
-    assert_eq!(
-        observe_git_diff(&repo, Some(&since), false),
-        GitDiffObservation::Delta {
-            current_head: since.clone(),
-            changed_files: vec![],
-            patch: PatchObservation::Complete,
-        },
-    );
-    assert_budget_plan(
-        &repo,
-        &since,
-        &events,
-        WholeReadTrigger::DeltaBytesGt,
-        false,
-    );
-}
-
-#[test]
-fn oversized_commit_message_requires_a_whole_read() {
-    let (dir, repo, since) = init_repo_on_main();
-    commit_with_oversized_message(dir.path(), &repo);
-    let mut events = env_with_prior_verdict("review", &since);
-    assert_budget_plan(
-        &repo,
-        &since,
-        &events,
-        WholeReadTrigger::DeltaBytesGt,
-        false,
-    );
-    events[1].payload["result"]["covered"]["dirty"] = json!(true);
-    assert_budget_plan(
-        &repo,
-        &since,
-        &events,
-        WholeReadTrigger::WorktreeDirty,
-        false,
-    );
-    events[1].payload["result"]["covered"]["dirty"] = json!(false);
-    std::fs::write(repo.join("base.txt"), "dirty\n").unwrap();
-    assert_budget_plan(
-        &repo,
-        &since,
-        &events,
-        WholeReadTrigger::WorktreeDirty,
-        true,
-    );
-
-    let head = git(&repo, &["rev-parse", "HEAD"]);
-    assert_eq!(
-        observe_git_diff_with(
-            Some(&since),
-            WorktreeState::Unreadable,
-            |_| ok_out(head.as_bytes()),
-            |_, _| Ancestry::BudgetExceeded,
-            |_| unreachable!("an unreadable worktree refuses before generating a patch"),
-        ),
-        GitDiffObservation::Unreadable
-    );
-}
-
-#[test]
-fn old_and_new_finding_blobs_share_one_object_budget() {
-    let (_dir, repo, _) = init_repo_on_main();
-    commit_file(&repo, "unrelated.txt", "unrelated\n", "unrelated file");
-    let text = "stable line\n".repeat(900_000);
-    let since = commit_file(&repo, "base.txt", &format!("old\n{text}"), "large base");
-    let head = commit_file(&repo, "base.txt", &format!("new\n{text}"), "small patch");
-    let mut events = env_with_prior_verdict("review", &since);
-    for line in [1, 100] {
-        events[1].payload["result"]["findings"][0]["line"] = json!(line);
-        assert_budget_plan(
-            &repo,
-            &since,
-            &events,
-            WholeReadTrigger::DeltaBytesGt,
-            false,
-        );
-    }
-    events[1].payload["result"]["findings"][0]["file"] = json!("unrelated.txt");
-    events[1].payload["result"]["findings"][0]["line"] = json!(1);
-    assert_budget_plan(
-        &repo,
-        &since,
-        &events,
-        WholeReadTrigger::DeltaBytesGt,
-        false,
-    );
-
-    let prior = prior_verdict(&events, "review").unwrap();
-    let changed = vec!["base.txt".to_owned()];
-    let candidate = plan_gate_read(
-        &delta_policy(),
-        Some(&prior),
-        GitDiffObservation::Delta {
-            current_head: head.clone(),
-            changed_files: changed.clone(),
-            patch: PatchObservation::Complete,
-        },
-    );
-    let missing = git(&repo, &["rev-parse", "HEAD:base.txt"]);
-    let object = repo
-        .join(".git/objects")
-        .join(&missing[..2])
-        .join(&missing[2..]);
-    std::fs::remove_file(object).unwrap();
-    let mut objects = objects::ObjectReader::new(&repo, false);
-    assert_eq!(
-        carry::place(candidate, &changed, None, &mut objects),
-        GateReadPlan::Full {
-            trigger: WholeReadTrigger::UnreadableGit,
-            since_head: Some(since),
-            current_head: Some(head),
-            worktree_dirty: false,
-        },
-    );
-}
-
-#[test]
-fn findings_share_the_budget_for_the_same_verified_blobs() {
-    let (_dir, repo, _) = init_repo_on_main();
-    let text = "stable line\n".repeat(500_000);
-    let since = commit_file(&repo, "base.txt", &format!("old\n{text}"), "large base");
-    commit_file(&repo, "base.txt", &format!("new\n{text}"), "small patch");
-    let mut events = env_with_prior_verdict("review", &since);
-    let findings = events[1].payload["result"]["findings"]
-        .as_array_mut()
-        .unwrap();
-    let original = findings.pop().unwrap();
-    for line in [100, 200, 300] {
-        let mut finding = original.clone();
-        finding["id"] = json!(format!("base-{line}"));
-        finding["line"] = json!(line);
-        findings.push(finding);
-    }
-    let plan = plan_for_request(&repo, false, &events, "review", &delta_policy());
-    let GateReadPlan::Delta {
-        standing_findings,
-        carried_findings,
-        ..
-    } = plan
-    else {
-        panic!("distinct old and new blobs fit the budget: {plan:?}");
-    };
-    assert_eq!(standing_findings, []);
-    assert_eq!(
-        carried_findings
-            .iter()
-            .map(Finding::line)
-            .collect::<Vec<_>>(),
-        [Some(100), Some(200), Some(300)]
-    );
-}
-
-fn assert_budget_plan(
-    repo: &Path,
-    since: &str,
-    events: &[EventEnvelope],
-    trigger: WholeReadTrigger,
-    worktree_dirty: bool,
-) {
-    assert_eq!(
-        plan_for_request(repo, false, events, "review", &delta_policy()),
-        GateReadPlan::Full {
-            trigger,
-            since_head: Some(since.into()),
-            current_head: Some(git(repo, &["rev-parse", "HEAD"])),
-            worktree_dirty,
-        }
-    );
-}
+mod carry_tests;

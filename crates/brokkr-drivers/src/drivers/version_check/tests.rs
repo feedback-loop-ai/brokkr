@@ -490,6 +490,83 @@ fn sealed_hands(measured_versions: &[&str]) -> Value {
     .value()
 }
 
+fn git_scope_version_stub(dir: &Path, name: &str, record: &Path, version: &str) -> String {
+    let path = shell_quote(record.to_str().unwrap());
+    executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n             printf '%s' \"$GIT_CONFIG_PARAMETERS\" > {path}\n             echo {}\nfi\n",
+            shell_quote(version),
+        ),
+    )
+}
+
+#[test]
+fn opencode_clean_version_probe_keeps_exact_container_git_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().canonicalize().unwrap();
+    let workdir = work.to_str().unwrap();
+    let kind = AdapterKind::Opencode;
+    let (seat, mut input) = harness_seat_and_input(kind, workdir, &["1.19.6"]);
+    let record = work.join("version-git");
+    for (name, expected) in [
+        ("open", String::new()),
+        (
+            "container",
+            format!("'commit.gpgsign'='false' 'safe.directory'='{workdir}'"),
+        ),
+    ] {
+        if name == "container" {
+            input[crate::hands::CONTAINER_SERVE] = json!({});
+        }
+        let bin = git_scope_version_stub(&work, name, &record, "2.0.0");
+        let ctx = launch_ctx(&bin, &seat, workdir, &input);
+        let refusal = invoke_kind(kind, &ctx, false).err().unwrap();
+        assert_incompatible_refusal(&refusal, "opencode", "2.0.0", "1.19.6");
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn dsh_version_probe_inherits_exact_container_git_scope() {
+    let (dir, work, _env) = version_test_env();
+    let work = work.canonicalize().unwrap();
+    let workdir = work.to_str().unwrap();
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
+    for container in [false, true] {
+        for boxed in [false, true] {
+            let name = format!("dsh-version-scope-{container}-{boxed}");
+            let record = dir.path().join(format!("{name}.git"));
+            let bin = git_scope_version_stub(dir.path(), &name, &record, "9.2.2");
+            let mut input = if boxed {
+                dsh_hands_input(dir.path(), workdir, &["0.2.2-rc.1"])
+            } else {
+                seal_dsh_unboxed(json!({"workdir": workdir}), &["0.2.2-rc.1"]).1
+            };
+            let expected = if container {
+                input[crate::hands::CONTAINER_SERVE] = json!({});
+                if boxed {
+                    let mut serving = SealedServing::decode(input.get(SERVING_INPUTS)).unwrap();
+                    serving.dialect.stands = Some(SealedBoundary::Container);
+                    input[SERVING_INPUTS] = serving.value();
+                }
+                format!("'commit.gpgsign'='false' 'safe.directory'='{workdir}'")
+            } else {
+                "'commit.gpgsign'='false'".to_string()
+            };
+            let ctx = launch_ctx(&bin, &seat, workdir, &input);
+            let refusal = invoke_kind(AdapterKind::Dsh, &ctx, false).err().unwrap();
+            assert_incompatible_refusal(&refusal, "dsh", "9.2.2", "0.2.2-rc.1");
+            assert_eq!(std::fs::read_to_string(record).unwrap(), expected, "{name}");
+        }
+    }
+}
+
 #[test]
 fn dsh_hands_and_agy_cold_probe_version_once_not_twice() {
     let (dir, work, _env) = version_test_env();

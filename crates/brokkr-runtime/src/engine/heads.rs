@@ -314,7 +314,8 @@ impl Engine {
         // A delta gate read refuses active content filters (#1088), so a
         // filtered tree never passes as unchanged.
         if self.active_gate_read.is_some() {
-            crate::snapshot::refuse_active_content_filters(&self.repo).ok()?;
+            use super::gate_read::{check_content_filters, GitTrust};
+            check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle)).ok()?;
         }
         if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
             (&self.trees, &self.private_git)
@@ -382,7 +383,9 @@ impl Engine {
     fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
-        crate::container::snapshot_for_ro_guard(&workdir, &excludes)
+        let state = Path::new(crate::places::FOLDER).join(crate::places::STATE);
+        let ledger = crate::places::ledger_path(&state, &self.run_id);
+        crate::container::snapshot_for_ro_guard(&workdir, &excludes, Some(&ledger))
     }
 
     /// Arm the container guard after the engine publishes its gate-read patch.

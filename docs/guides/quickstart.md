@@ -122,6 +122,14 @@ by decision 0046 and refuses at start until slice (ii) builds it.
 `brokkr doctor` prints one `boundaries` line saying which this machine
 offers.
 
+Under `container`, every Codex seat runs with its sandbox off and approvals
+never. This gives weaker confinement than `namespace`. The outer container
+provides filesystem isolation, and the read-only tree check exempts this
+run's ledger file and the ledger directory entry while checking other
+files there. If another uid owns the checkout, first give Git its exact
+absolute checkout path with `git config --global --add safe.directory /absolute/path/to/checkout` before running `brokkr init`. The container
+realm applies scoped Git trust once the run starts.
+
 Which shipped bundles run under `harness` today is a fact of the tree,
 not a promise: the twelve whose hands sites are their own `./` exec gates
 compile — `recipes/fast`, `recipes/landing`, `recipes/standby`, `recipes/node`, `recipes/preflight`,

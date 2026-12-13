@@ -118,6 +118,99 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
     }
 }
 
+/// Fake foreign ownership in an isolated test process so other Git readers
+/// in the suite never inherit the test's ownership override.
+#[test]
+fn admission_seals_and_rechecks_foreign_git_only_under_container() {
+    const REPO: &str = "BROKKR_TEST_ADMISSION_FOREIGN_REPO";
+    if let Some(repo) = std::env::var_os(REPO).map(PathBuf::from) {
+        seal_and_recheck_foreign_git(&repo);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    crate::engine::tests::git_commit(&repo, "base");
+    let test = concat!(
+        module_path!(),
+        "::admission_seals_and_rechecks_foreign_git_only_under_container"
+    );
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+        .env(REPO, repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn seal_and_recheck_foreign_git(repo: &Path) {
+    let (_dir, mut engine, spec, _) = boxed_seat();
+    engine.repo = repo.to_path_buf();
+    let seat = engine.bundle.seats["work"].clone();
+    let (body, _) = seat.body.selected(None).unwrap();
+    let git_dir = repo.join(".git");
+    for (boundary, expected) in [
+        (Boundary::Namespace, None),
+        (Boundary::Container, Some(git_dir.as_path())),
+    ] {
+        let host = Host::new();
+        let _protecting = protecting(host.home(), &host.worktree("peer"));
+        engine.boundary = boundary;
+        let (claim, private) = engine
+            .claim_with_git(
+                host.home(),
+                ["attempt", "work"],
+                (body, false),
+                &Selection::new(),
+            )
+            .unwrap();
+        assert!(private.is_none());
+        let (_, writers) = engine.writers(host.home(), repo, "work", body);
+        for reach in [claim.authored.sealed(&spec).unwrap(), reach_from(&writers)] {
+            assert_eq!(
+                reach.git().map(|git| git.dir().path()),
+                expected,
+                "{boundary:?}"
+            );
+        }
+        let admission = host.admit(&claim);
+        // A boxed writer beside evidence requires Linux's mount-table proof.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(
+                admission,
+                Err(Unadmitted::Evidence(Conflict::Shown(host.root())))
+            );
+            continue;
+        }
+        let held = admission.unwrap();
+        assert!(held.staked);
+        assert_eq!(recheck(&held), Ok(()), "{boundary:?}");
+        if boundary == Boundary::Container {
+            std::fs::rename(&git_dir, repo.join("old-git")).unwrap();
+            assert_eq!(
+                recheck(&held),
+                Err(Unadmitted::Evidence(Conflict::Redirected(git_dir.clone())))
+            );
+        }
+    }
+}
+
+fn reach_from(writers: &[(HandsSpec, Reach)]) -> &hands::Sealed {
+    let [(_, Reach::Boxed { sealed, .. })] = writers else {
+        panic!("one boxed writer");
+    };
+    sealed
+}
+
 /// U8h (operator ruling 1 of 2026-10-23): admission seals the engine's
 /// secrets store in each boxed writer's reach, by its canonical place
 /// beside its configured spelling (ruling 17), and a reservation sealed
