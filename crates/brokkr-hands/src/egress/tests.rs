@@ -1818,3 +1818,29 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
     assert!(response.is_empty());
     assert!(state.snapshot().decisions.is_empty());
 }
+
+#[test]
+fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
+    let dur = Duration::from_secs(5);
+    assert!(apply_read_timeout_with(dur, |got| {
+        assert_eq!(got, dur);
+        Ok(())
+    })
+    .is_ok());
+    for kind in [
+        io::ErrorKind::InvalidInput,
+        io::ErrorKind::NotConnected,
+        io::ErrorKind::ConnectionReset,
+        io::ErrorKind::BrokenPipe,
+    ] {
+        assert!(
+            apply_read_timeout_with(dur, |_| Err(io::Error::from(kind))).is_ok(),
+            "peer-closed setsockopt error {kind:?} must allow draining buffered head"
+        );
+    }
+    let err = apply_read_timeout_with(dur, |_| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+}
