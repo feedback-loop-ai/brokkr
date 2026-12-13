@@ -1215,16 +1215,20 @@ fn drive_fed_binds_cancelable_worker_pipe_join_and_retries() {
     stdin_r.read_to_end(&mut drained).unwrap();
     assert!(!drained.is_empty() && drained.len() < 262_144);
 
-    let (stderr_r, mut stderr_w) = std::io::pipe().unwrap();
-    let cap = capture_fd_with(stderr_r, |job| std::thread::Builder::new().spawn(job)).unwrap();
+    let (stderr_r, _stderr_w) = std::io::pipe().unwrap();
+    let (worker_done, done) = std::sync::mpsc::channel();
+    let cap = capture_fd_with(stderr_r, |job| {
+        std::thread::Builder::new().spawn(move || {
+            job();
+            worker_done.send(()).unwrap();
+        })
+    })
+    .unwrap();
     let started = Instant::now();
     let captured = cap.take(true);
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(matches!(captured.end(), StderrEnd::Incomplete));
-    assert_eq!(
-        stderr_w.write(b"x").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    assert_eq!(done.try_recv(), Ok(()));
 
     // 3c. Covers retry branches (`Interrupted`, `WouldBlock`), `WriteZero`,
     //     cancel (`ready -> false`), and `WouldBlock` retry in stderr reader.
