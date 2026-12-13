@@ -144,7 +144,7 @@ impl Engine {
                 EngineError::Invariant("selector has body", detail)
             })?;
         let workdir = self.workdir();
-        let codex = runs_driver(body, "codex");
+        let codex = runs_driver(body, CODEX_DRIVER);
         // A Codex seat's profile is built from its workdir, so a workdir no
         // text can name refuses before any lossy spelling of it is written.
         if codex {
@@ -330,6 +330,20 @@ pub(super) fn spelled(path: &Path, which: RunPath) -> Result<&str, Unspelled> {
     })
 }
 
+const CODEX_DRIVER: &str = "codex";
+
+/// Whether the selected command dispatches the Codex driver.
+pub(super) fn dispatches_codex(command: &[String]) -> bool {
+    dispatches_driver(command, CODEX_DRIVER)
+}
+
+fn dispatches_driver(command: &[String], expected: &str) -> bool {
+    matches!(
+        Dispatch::of(command),
+        Dispatch::Driver { kind, .. } if kind == expected
+    )
+}
+
 /// Whether any site in the body can dispatch this driver.
 fn runs_driver(body: ExecutableBody<'_>, kind: &str) -> bool {
     match body {
@@ -346,17 +360,11 @@ fn runs_driver(body: ExecutableBody<'_>, kind: &str) -> bool {
 /// candidate's harness is the one its dispatched command runs, never its
 /// provider's name (operator ruling of 2026-10-23).
 fn invokes_driver<C>(invocation: &Invocation<C>, expected: &str) -> bool {
-    let dispatches = |command: &[String]| {
-        matches!(
-            Dispatch::of(command),
-            Dispatch::Driver { kind, .. } if kind == expected
-        )
-    };
     let includes = |command: &[String], candidates: &[Candidate]| {
-        dispatches(command)
+        dispatches_driver(command, expected)
             || candidates
                 .iter()
-                .any(|candidate| dispatches(&candidate.argv))
+                .any(|candidate| dispatches_driver(&candidate.argv, expected))
     };
     match invocation {
         Invocation::Single {

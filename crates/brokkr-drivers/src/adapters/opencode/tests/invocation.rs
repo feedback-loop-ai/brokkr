@@ -338,15 +338,7 @@ fn opencode_refuses_to_retract_a_masked_unknown_session() {
             &managed,
         )
         .unwrap();
-        fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
-        let mut export: Value = serde_json::from_str(exported()).unwrap();
-        export["info"]["directory"] = json!(root);
-        cold.store
-            .publish(&serde_json::to_vec(&export).unwrap())
-            .unwrap();
-        input["resume_context"]["owned_target"] = json!({
-            "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
-        });
+        record_kept_target(&root, &cold, &mut input);
         drop(cold);
 
         let bindings = [binding("SESSION", SESSION)];
@@ -368,7 +360,7 @@ fn opencode_refuses_to_retract_a_masked_unknown_session() {
     });
 }
 
-fn kept_rejoin_input(root: &Path) -> Value {
+pub(super) fn kept_rejoin_input(root: &Path) -> Value {
     use crate::adapter_data::KEPT_SESSION_HOME;
     use crate::drivers::opencode::launch::tests::durable_attempt;
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};

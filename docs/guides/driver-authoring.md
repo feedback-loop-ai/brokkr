@@ -926,8 +926,10 @@ decision 0142) and never in a bundle (a seat without hands has none). A
 driver that wants walls declares `hands` on its site and lets the realm
 name the boundary; `namespace` builds a bubblewrap box, `container`
 relies on the outer container with explicit attestation, scrubbed
-environments, and full-tree read-only hashing (decision 0142),
-`harness` and `open` build none, and `seatbelt` refuses at start.
+environments, and full-tree read-only hashing (decision 0142). Under
+`container`, every Codex seat runs with its sandbox off and approvals
+never. See the [quickstart](quickstart.md) for container checkout setup
+and the ledger exemption. `harness` and `open` build no box, and `seatbelt` refuses at start.
 
 Then check it before you run it:
 
