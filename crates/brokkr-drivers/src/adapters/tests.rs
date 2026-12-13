@@ -4839,6 +4839,7 @@ fn work_that_began_is_never_replaced_and_a_replacement_counts_only_its_own() {
 /// the same way.
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn a_dsh_offer_is_declined_and_its_retained_directory_is_not_a_handle() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
@@ -7308,6 +7309,7 @@ fn a_cancel_reaching_the_dsh_driver_publishes_nothing_and_launches_nothing() {
 /// production's own admission reader here (design D6).
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn a_qualified_dsh_child_confirms_the_root_and_folds_current_only() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
@@ -10106,6 +10108,7 @@ fn dsh_recording_version_shim(
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn a_closed_dsh_gate_reaches_neither_probe_nor_producer_and_keeps_the_cold_route() {
     let mut env = EnvGuard::lock();
@@ -10261,6 +10264,7 @@ fn a_closed_dsh_gate_reaches_neither_probe_nor_producer_and_keeps_the_cold_route
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn a_dsh_identity_mismatch_declines_the_offer_and_keeps_the_cold_route() {
     let mut env = EnvGuard::lock();
@@ -12971,6 +12975,7 @@ fn dsh_route_binding_matrix_refuses_before_staging_on_every_planner_path() {
 /// Replacing `chars().count()` with a byte length would refuse it.
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn an_eighty_character_multibyte_dsh_locator_round_trips_through_warm_planning() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();

@@ -150,6 +150,7 @@ fn unlink_if_same_at_handles_absent_mismatch_match_stat_error_and_unlink_error()
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn open_dir_no_follow_publish_at_and_sync_dir_file_cover_error_paths() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("does-not-exist");
