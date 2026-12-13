@@ -264,28 +264,32 @@ fn launch(dir: &Path, pin: &str, effort: &str, boxed: bool) -> Result<PiPlan, Dr
 fn ultra_launch_refuses_unboxed_seats_before_reading_credentials() {
     let dir = tempfile::tempdir().unwrap();
     for pin in [NEON, CARBON, HYDROGEN, UNKNOWN] {
-        assert!(matches!(
-            launch(dir.path(), pin, "high", false),
-            Err(DriverError::PiLaunch(LaunchError::UltraUnboxed))
-        ));
+        let Err(DriverError::PiLaunch(error @ LaunchError::UltraUnboxed)) =
+            launch(dir.path(), pin, "high", false)
+        else {
+            panic!("expected unboxed Ultra refusal for {pin}");
+        };
+        assert_eq!(error.to_string(), PI_ULTRA_BOXING);
     }
 }
 
 #[test]
 fn ultra_launch_rejects_unsupported_efforts_before_staging() {
     let dir = tempfile::tempdir().unwrap();
-    for (pin, unsupported) in [
-        (NEON, &["off", "max"][..]),
-        (CARBON, &["off", "max", "xhigh"][..]),
-        (HYDROGEN, &["off", "max"][..]),
+    for (pin, allowed, unsupported) in [
+        (NEON, "low, medium, high, xhigh", &["off", "max"][..]),
+        (CARBON, "low, medium, high", &["off", "max", "xhigh"][..]),
+        (HYDROGEN, "low, medium, high, xhigh", &["off", "max"][..]),
     ] {
         for effort in unsupported {
-            assert!(
-                matches!(
-                    launch(dir.path(), pin, effort, true),
-                    Err(DriverError::PiLaunch(LaunchError::UltraEffort(_)))
-                ),
-                "{pin} {effort}"
+            let Err(DriverError::PiLaunch(error @ LaunchError::UltraEffort(_))) =
+                launch(dir.path(), pin, effort, true)
+            else {
+                panic!("expected effort refusal for {pin} {effort}");
+            };
+            assert_eq!(
+                error.to_string(),
+                format!("pi's '{pin}' cannot serve thinking level '{effort}'; choose {allowed}")
             );
         }
     }
@@ -306,13 +310,16 @@ fn ultra_launch_copies_only_its_entry_and_leaves_the_operator_file_unchanged() {
     fs::create_dir_all(&default).unwrap();
     env.set("HOME", dir.path());
 
-    for (operator_dir, agent_override) in [(&overridden, true), (&default, false)] {
+    for (operator_dir, agent_override) in [
+        (&overridden, Some(overridden.as_os_str())),
+        (&default, Some(std::ffi::OsStr::new(""))),
+        (&default, None),
+    ] {
         let source = operator_dir.join("auth.json");
         fs::write(&source, &fixture).unwrap();
-        if agent_override {
-            env.set(AGENT_DIR_ENV, operator_dir);
-        } else {
-            env.remove(AGENT_DIR_ENV);
+        match agent_override {
+            Some(value) => env.set(AGENT_DIR_ENV, value),
+            None => env.remove(AGENT_DIR_ENV),
         }
         for (pin, effort) in [
             (NEON, "xhigh"),
@@ -352,6 +359,12 @@ fn ultra_launch_refuses_missing_or_malformed_credentials_without_echoing_them() 
     env.remove("HOME");
     env.remove(AGENT_DIR_ENV);
     assert_sign_in(dir.path());
+    env.set("HOME", "");
+    assert!(matches!(
+        auth::operator_file(),
+        Err(auth::StageError::SignIn)
+    ));
+    assert_sign_in(dir.path());
     env.set(AGENT_DIR_ENV, dir.path());
     assert_sign_in(dir.path());
     for bytes in [
@@ -383,9 +396,17 @@ fn ultra_staging_refuses_an_existing_destination_at_the_write_edge() {
     let file = dir.path().join("auth.json");
     let original = format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#);
     fs::write(&file, &original).unwrap();
-    let Err(auth::StageError::Write(error)) = auth::stage(dir.path()) else {
+    let error = auth::stage(dir.path()).unwrap_err();
+    let auth::StageError::Write(ref inner) = error else {
         panic!("expected a private credential write refusal");
     };
-    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(inner.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not write pi's private {PI_ULTRA_ROUTE} credential file: {}",
+            inner.kind()
+        )
+    );
     assert_eq!(fs::read(file).unwrap(), original.as_bytes());
 }

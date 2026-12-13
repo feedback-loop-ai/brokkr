@@ -29,15 +29,18 @@ pub(crate) enum StageError {
     Write(#[source] io::Error),
 }
 
-fn operator_file() -> Result<PathBuf, StageError> {
-    let dir = std::env::var_os(AGENT_DIR_ENV)
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let agent = match dir {
+        .map(PathBuf::from)
+}
+
+pub(super) fn operator_file() -> Result<PathBuf, StageError> {
+    let agent = match non_empty_env(AGENT_DIR_ENV) {
         Some(dir) => dir,
-        None => {
-            PathBuf::from(std::env::var_os("HOME").ok_or(StageError::SignIn)?).join(".pi/agent")
-        }
+        None => non_empty_env("HOME")
+            .ok_or(StageError::SignIn)?
+            .join(".pi/agent"),
     };
     Ok(agent.join(FILE))
 }
