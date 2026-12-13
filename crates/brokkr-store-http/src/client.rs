@@ -8,6 +8,7 @@
 //! reads no proxy from the environment, so its bearer token goes to the
 //! store's own host and nowhere else.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -63,7 +64,63 @@ struct Client {
     token: Token,
     agent: Agent,
     fences: Mutex<Vec<Fence>>,
-    locks: Mutex<Vec<Uuid>>,
+    locks: Mutex<Vec<HeldLock>>,
+}
+
+/// Who owns a held lock proof: the thread that took it directly, or a
+/// downstream server lock proof when a [`Server`](crate::Server) proxies this
+/// client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockOwner {
+    Thread(ThreadId),
+    Forwarded(Uuid),
+}
+
+struct HeldLock {
+    owner: LockOwner,
+    proof: Uuid,
+}
+
+struct LockScope {
+    incoming: Vec<Uuid>,
+    issued: Uuid,
+}
+
+thread_local! {
+    static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
+}
+
+struct ScopeGuard(Option<LockScope>);
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        LOCK_SCOPE.with(|slot| {
+            *slot.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Bind upstream lock acquisition and proof forwarding during a proxied server
+/// call to the downstream request's lock proofs and newly issued proof.
+pub(crate) fn with_lock_scope<T>(incoming: &[Uuid], issued: Uuid, call: impl FnOnce() -> T) -> T {
+    let previous = LOCK_SCOPE.with(|slot| {
+        slot.borrow_mut().replace(LockScope {
+            incoming: incoming.to_vec(),
+            issued,
+        })
+    });
+    let _guard = ScopeGuard(previous);
+    call()
+}
+
+fn lock_applies(owner: LockOwner, scope: Option<&LockScope>, thread: ThreadId) -> bool {
+    match scope {
+        Some(scope) => scope
+            .incoming
+            .iter()
+            .any(|&id| owner == LockOwner::Forwarded(id)),
+        None => owner == LockOwner::Thread(thread),
+    }
 }
 
 /// A route fence standing on one thread while its fenced append runs.
@@ -146,12 +203,7 @@ impl HttpStore {
             .post(self.inner.endpoint.url(&op.path()))
             .header("Authorization", self.inner.token.bearer())
             .content_type("application/json");
-        let proofs = self
-            .inner
-            .locks()
-            .iter()
-            .map(Uuid::to_string)
-            .collect::<Vec<_>>();
+        let proofs = self.inner.proofs_for_call();
         if !proofs.is_empty() {
             request = request.header(LOCK_HEADER, proofs.join(","));
         }
@@ -205,10 +257,14 @@ impl HttpStore {
                     return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
                 }
                 let proof = proof.ok_or(HttpStoreError::LockProof)?;
-                self.inner.locks().push(proof);
+                let owner = LOCK_SCOPE.with(|slot| match slot.borrow().as_ref() {
+                    Some(scope) => LockOwner::Forwarded(scope.issued),
+                    None => LockOwner::Thread(thread::current().id()),
+                });
+                self.inner.locks().push(HeldLock { owner, proof });
                 let client = Arc::clone(&self.inner);
                 Locked::Acquired(PortLock::new(move || {
-                    client.locks().retain(|held| *held != proof);
+                    client.locks().retain(|held| held.proof != proof);
                     drop(held);
                 }))
             }
@@ -268,8 +324,21 @@ impl HttpStore {
 }
 
 impl Client {
-    fn locks(&self) -> std::sync::MutexGuard<'_, Vec<Uuid>> {
+    fn locks(&self) -> std::sync::MutexGuard<'_, Vec<HeldLock>> {
         self.locks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn proofs_for_call(&self) -> Vec<String> {
+        let thread = thread::current().id();
+        let locks = self.locks();
+        LOCK_SCOPE.with(|slot| {
+            let scope = slot.borrow();
+            locks
+                .iter()
+                .filter(|held| lock_applies(held.owner, scope.as_ref(), thread))
+                .map(|held| held.proof.to_string())
+                .collect()
+        })
     }
 }
 

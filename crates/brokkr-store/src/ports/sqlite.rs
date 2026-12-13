@@ -661,6 +661,20 @@ fn try_apply_incremental(
     Ok(Some(settled))
 }
 
+fn validate_apply_inputs(
+    run_id: &str,
+    manifest: Option<&Value>,
+    envelopes: &[EventEnvelope],
+) -> Result<(), StoreError> {
+    if let Some(expected) = manifest {
+        validate_manifest(run_id, expected)?;
+    }
+    if envelopes.iter().any(|envelope| envelope.run_id != run_id) {
+        return Err(divergent(run_id));
+    }
+    Ok(())
+}
+
 pub(super) fn apply_envelopes_cached(
     store: &Store,
     carried_cache: &RefCell<CarriedCache>,
@@ -668,9 +682,7 @@ pub(super) fn apply_envelopes_cached(
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
-    if envelopes.iter().any(|envelope| envelope.run_id != run_id) {
-        return Err(divergent(run_id));
-    }
+    validate_apply_inputs(run_id, manifest, envelopes)?;
     let next_carried = patiently("apply_envelopes", store.patience, &store.path, || {
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
         let local_manifest = require_local_manifest(&tx, run_id)?;

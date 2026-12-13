@@ -173,10 +173,12 @@ fn a_seat_record_refusal_resolves_each_published_contract_path() {
             StoreError::SeatRecord(record) if record.contract == path
         ));
     }
+    assert_eq!(
+        brokkr_store::SeatRecordVersion::from_contract("contracts/unknown.json"),
+        None
+    );
     let unknown = serde_json::from_str::<WireError>(&wire("contracts/unknown.json")).unwrap_err();
-    assert!(unknown
-        .to_string()
-        .starts_with("unknown seat record contract"));
+    assert_eq!(unknown.classify(), serde_json::error::Category::Data);
 }
 
 #[test]
@@ -199,6 +201,12 @@ fn contention_is_read_back_as_contention_on_the_clients_operation() {
 fn a_refusal_with_no_wire_form_is_read_back_as_its_text() {
     for err in [
         StoreError::Io(std::io::Error::other("disk")),
+        StoreError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        StoreError::from(HttpStoreError::ShippedLogWrite),
+        StoreError::Unparsed {
+            run_id: "r".into(),
+            seq: 1,
+        },
         StoreError::Queue(QueueRefusal::LiftTime { seq: 4 }),
     ] {
         let text = err.to_string();
@@ -270,4 +278,18 @@ fn a_value_a_wire_form_cannot_hold_is_refused_at_decode() {
         unknown.to_string().starts_with("unknown field `more`"),
         "{unknown}"
     );
+}
+
+#[test]
+fn chained_http_refusals_keep_probe_hold_unserved_and_lock_lost_typed() {
+    let probe = round_trip(HttpStoreError::ProbeHoldUnserved.into());
+    assert!(matches!(
+        http_refusal(&probe),
+        Some(HttpStoreError::ProbeHoldUnserved)
+    ));
+    let lost = round_trip(HttpStoreError::LockLost("upstream").into());
+    assert!(matches!(
+        http_refusal(&lost),
+        Some(HttpStoreError::LockLost("op"))
+    ));
 }

@@ -170,3 +170,152 @@ fn a_disconnected_holder_is_fenced_out_after_a_peer_takes_the_lock() {
     assert_eq!(one.list_run_ids().unwrap(), Vec::<String>::new());
     drop(peer);
 }
+
+fn pause_request(
+    server: &crate::Server<super::Split>,
+    mut stream: std::net::TcpStream,
+    expected_path: &str,
+    seen: std::sync::mpsc::Sender<()>,
+    proceed: std::sync::mpsc::Receiver<()>,
+) {
+    let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+    assert_eq!(request.path, expected_path);
+    seen.send(()).unwrap();
+    proceed.recv().unwrap();
+    let Reply::Whole(status, body) = server.answer(&request, uuid::Uuid::new_v4()) else {
+        panic!("expected a whole response");
+    };
+    crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+}
+
+fn serve_pausing_fourth(
+    listener: std::net::TcpListener,
+    stopping: Arc<AtomicBool>,
+    apply_path: String,
+    seen: std::sync::mpsc::Sender<()>,
+    proceed: std::sync::mpsc::Receiver<()>,
+) {
+    let server =
+        crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
+            .unwrap();
+    let mut paused = Some((seen, proceed));
+    let mut seen_count = 0usize;
+    thread::scope(|scope| {
+        let server = &server;
+        for stream in listener.incoming().flatten() {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            seen_count += 1;
+            if seen_count == 4 {
+                let (seen, proceed) = paused.take().unwrap();
+                let path = apply_path.clone();
+                scope.spawn(move || pause_request(server, stream, &path, seen, proceed));
+            } else {
+                scope.spawn(move || server.connection(stream));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_clone_dropping_its_lock_does_not_fail_another_clones_request() {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+
+    use brokkr_store::ports::ProjectionStore;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let (apply_seen, seen_apply) = mpsc::channel();
+    let (lock_released, proceed_apply) = mpsc::channel();
+    let apply_path = crate::op::Op::Projection(crate::op::ProjectionOp::ApplyEnvelopes).path();
+
+    let serving = thread::spawn(move || {
+        serve_pausing_fourth(listener, stopping, apply_path, apply_seen, proceed_apply);
+    });
+
+    let base = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    let event = super::start(&super::journal(&base), "run-b");
+    let clone_a = base.clone();
+    let clone_b = base.clone();
+    let (a_locked, lock_a_ready) = mpsc::channel();
+    let (drop_a, release_a) = mpsc::channel();
+
+    let thread_a = thread::spawn(move || {
+        let held_a = acquired(|| clone_a.try_lock_run("run-a").unwrap());
+        a_locked.send(()).unwrap();
+        release_a.recv().unwrap();
+        drop(held_a);
+    });
+    lock_a_ready.recv().unwrap();
+
+    let thread_b = thread::spawn(move || {
+        let held_b = acquired(|| clone_b.try_lock_run("run-b").unwrap());
+        clone_b
+            .apply_envelopes("run-b", Some(&super::manifest("feat")), &[event])
+            .unwrap();
+        drop(held_b);
+    });
+
+    seen_apply.recv().unwrap();
+    drop_a.send(()).unwrap();
+    thread_a.join().unwrap();
+
+    let peer = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    let reacquired = acquired(|| peer.try_lock_run("run-a").unwrap());
+    lock_released.send(()).unwrap();
+    thread_b.join().unwrap();
+    drop(reacquired);
+
+    let listed = base.list_runs().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    serving.join().unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, "run-b");
+}
+
+#[test]
+fn a_lost_upstream_lock_through_a_proxy_fences_only_its_holder() {
+    let (control_tx, control_rx) = std::sync::mpsc::channel();
+    let upstream = Served::split_first(Some(Box::new(move |server, stream| {
+        control_tx.send(stream.try_clone().unwrap()).unwrap();
+        server.connection(stream);
+    })));
+    let proxy_server = crate::Server::new(upstream.client(Scope::Admin), config()).unwrap();
+    let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), None);
+
+    let holder = proxy.client(Scope::Worker);
+    let peer = proxy.client(Scope::Worker);
+    let held_a = acquired(|| holder.try_lock_run("run-a").unwrap());
+    let held_b = acquired(|| peer.try_lock_run("run-b").unwrap());
+
+    let upstream_conn = control_rx.recv().unwrap();
+    upstream_conn.shutdown(std::net::Shutdown::Both).unwrap();
+
+    let direct = upstream.client(Scope::Worker);
+    let taken = acquired(|| direct.try_lock_run("run-a").unwrap());
+
+    assert_eq!(peer.list_run_ids().unwrap(), Vec::<String>::new());
+    peer.create_run("run-b", &super::manifest("b")).unwrap();
+
+    let err = holder
+        .create_run("run-a", &super::manifest("a"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            http_refusal(&err),
+            Some(HttpStoreError::LockLost("create-run"))
+        ),
+        "{err:?}"
+    );
+
+    drop(held_a);
+    assert_eq!(holder.list_run_ids().unwrap(), vec!["run-b".to_string()]);
+    drop((held_b, taken));
+}

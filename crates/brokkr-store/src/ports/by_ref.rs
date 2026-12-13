@@ -30,10 +30,6 @@ fn deref_port<T: ?Sized>(inner: &T) -> &T {
 macro_rules! forward_event_log {
     ($($wrapper:tt)+) => {
         impl<T: EventLog + ?Sized> EventLog for $($wrapper)+ {
-            fn remote_address(&self) -> Option<&str> {
-                (**self).remote_address()
-            }
-
             fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
                 (**self).remote_log_id()
             }
