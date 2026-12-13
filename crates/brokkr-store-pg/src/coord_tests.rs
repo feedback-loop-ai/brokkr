@@ -369,6 +369,53 @@ fn pg_read_only_partial_column_grant_on_queue_merges_fails_with_privilege_error(
 }
 
 #[test]
+fn pg_read_only_omitted_granted_column_leaves_table_unreadable() {
+    let srv = seed_v4_merged_queue();
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.omit_columns
+            .insert(("brokkr_queue_merges".into(), "seq".into()));
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            std::collections::BTreeSet::from(["seq".to_owned()]),
+        );
+    }
+
+    // With SELECT granted only on an omitted column, has_any_column_privilege
+    // sees zero readable columns and fails closed with SQLSTATE 42501 before
+    // running the column-verification query.
+    let denied = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&denied, "brokkr_queue_merges");
+    assert!(
+        !srv.db
+            .lock()
+            .unwrap()
+            .queries
+            .iter()
+            .any(|sql| sql.contains("pg_catalog.pg_attribute")),
+        "presence probe must fail before querying pg_attribute"
+    );
+
+    // Granting a remaining column alongside the omitted one lets the probe
+    // pass and surfaces the exact missing-column IncompatibleSchema error.
+    srv.db
+        .lock()
+        .unwrap()
+        .column_select_grants
+        .get_mut("brokkr_queue_merges")
+        .unwrap()
+        .insert("reason".into());
+    let missing = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    let crate::PgError::IncompatibleSchema(msg) = missing else {
+        panic!("expected IncompatibleSchema for missing seq column, got {missing:?}");
+    };
+    assert_eq!(
+        msg,
+        "table 'brokkr_queue_merges' missing required column 'seq'"
+    );
+}
+
+#[test]
 fn pg_writable_init_with_insert_and_entry_id_select_on_queue_merges_succeeds() {
     let srv = seed_v4_claimed_queue();
     {
