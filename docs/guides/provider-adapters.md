@@ -1009,8 +1009,10 @@ after the gate admitted it; a call left at `ACTIVE`, as `l2-14-kill-group`
 records, yields no row, and an unadmitted `ERROR` yields none), and a
 `search_web` call is stamped with its tool, capability, dialect and call id
 only under a held `web-search` capability (an unheld call, as
-`web25-01-off-search` records, is refused and yields no checkpoint). For a
-tool step the reader reads `step_type`, `state`, `tool_name` (strict string
+`web25-01-off-search` records, is refused and yields no checkpoint). A call
+that agy itself denies can still appear in the journal as a use when its step
+reads `DONE`, because agy names only the kind of action it denied and no step
+id. For a tool step the reader reads `step_type`, `state`, `tool_name` (strict string
 when present), `conversation_id`, `step_index`, and on a confirmed rejoin
 `usage` (not read on a cold turn), and does not read `tool_info`; its search
 query and tool arguments are not journaled, by the seat record's rule, and
