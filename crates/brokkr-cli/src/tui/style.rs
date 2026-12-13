@@ -54,13 +54,10 @@ pub(super) fn selected_style(selected: bool) -> Style {
     }
 }
 
-/// Paint the same seat tone as the ANSI renderer.
-pub(super) fn seat_style(class: brokkr_view::StatusClass) -> Style {
-    style_of_tone(render::tone(class))
-}
-
-fn style_of_tone(tone: Tone) -> Style {
-    match tone {
+/// One classification, three renderings of it: `render::tone` is the
+/// table, ANSI is `brokkr runs`' rendering of it, and this is the TUI's.
+pub(super) fn tone_style(class: brokkr_view::StatusClass) -> Style {
+    match render::tone(class) {
         Tone::Good => Style::new().fg(Color::Green),
         Tone::Bad => Style::new().fg(Color::Red),
         Tone::Live => Style::new().add_modifier(Modifier::BOLD),

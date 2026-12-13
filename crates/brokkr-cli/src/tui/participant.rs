@@ -141,7 +141,7 @@ fn head_lines(views: &Views, part: &Participant) -> Vec<Line<'static>> {
         Line::from(vec![
             span(&part.label, header_style()),
             span(" · ", plain()),
-            span(part.status.as_str(), seat_style(part.status_class)),
+            span(part.status.as_str(), tone_style(part.status_class)),
         ]),
         line(&format!("terminal  {}", part.terminal_line.text), plain()),
         line(

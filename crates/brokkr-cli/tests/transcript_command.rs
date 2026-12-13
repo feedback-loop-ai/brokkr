@@ -34,8 +34,9 @@ impl World {
     }
 }
 
-/// A run with one participant and no transcript reference yet.
-pub(super) fn world() -> World {
+/// A temp dir, empty home, and journal with run `r222` started in `intake`,
+/// followed by `events` appended in order.
+fn world_with_events(events: impl IntoIterator<Item = (EventType, Value)>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
     let home = dir.path().join("home");
@@ -44,27 +45,43 @@ pub(super) fn world() -> World {
     store
         .create_run("r222", "feat", "self", &json!({"files": {}}))
         .unwrap();
-    let events: Vec<(EventType, Value)> = vec![
+    let base = [
         (
             EventType::RunStarted,
             json!({"feature": "feat", "manifest": {}}),
         ),
         (EventType::PhaseEntered, json!({"phase": "intake"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "review", "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
     ];
-    for (event_type, payload) in events {
+    for (event_type, payload) in base.into_iter().chain(events) {
         store
             .append_next("r222", event_type, payload, None, None)
             .unwrap();
     }
     World { dir, db, home }
+}
+
+fn seat_started_events(
+    effect_id: &str,
+    seat: &str,
+    attempt_id: &str,
+    provider: Option<&str>,
+) -> [(EventType, Value); 2] {
+    let mut started = json!({"effect_id": effect_id, "attempt_id": attempt_id});
+    if let Some(provider) = provider {
+        started["provenance"] = json!([{"provider": provider}]);
+    }
+    [
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": effect_id, "seat": seat, "phase": "intake"}),
+        ),
+        (EventType::EffectStarted, started),
+    ]
+}
+
+/// A run with one participant and no transcript reference yet.
+pub(super) fn world() -> World {
+    world_with_events(seat_started_events("eff1", "review", "att1", None))
 }
 
 /// Record the selected participant's transcript reference.
@@ -108,52 +125,14 @@ pub(crate) fn seat_json(db: &Path, home: &Path, cwd: &Path) -> std::process::Out
 /// A run whose effects are the given `(effect_id, seat, provider)`
 /// triples, each with one open attempt so a checkpoint can attach.
 fn world_effects(effects: &[(&str, &str, Option<&str>)]) -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
-    store
-        .append_next(
-            "r222",
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            "r222",
-            EventType::PhaseEntered,
-            json!({"phase": "intake"}),
-            None,
-            None,
-        )
-        .unwrap();
-    for (index, (effect_id, seat, provider)) in effects.iter().enumerate() {
-        let attempt_id = format!("att{index}");
-        store
-            .append_next(
-                "r222",
-                EventType::EffectRequested,
-                json!({"effect_id": effect_id, "seat": seat, "phase": "intake"}),
-                None,
-                None,
-            )
-            .unwrap();
-        let mut started = json!({"effect_id": effect_id, "attempt_id": attempt_id});
-        if let Some(provider) = provider {
-            started["provenance"] = json!([{"provider": provider}]);
-        }
-        store
-            .append_next("r222", EventType::EffectStarted, started, None, None)
-            .unwrap();
-    }
-    World { dir, db, home }
+    let events = effects
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (effect_id, seat, provider))| {
+            let attempt_id = format!("att{index}");
+            seat_started_events(effect_id, seat, &attempt_id, *provider)
+        });
+    world_with_events(events)
 }
 
 /// Append one checkpoint to an already-started attempt.
@@ -760,40 +739,27 @@ fn latest_and_a_unique_label_resolve_the_shared_read() {
     assert_eq!(document["turns"].as_array().unwrap().len(), 2);
 }
 
-/// Two `implement` participants from two phase visits: the first effect
+/// Two participants sharing `seat` across two phase visits: the first effect
 /// must be decided and the phase advanced before the second is legal.
-fn world_repeated_label() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
+fn world_repeated_visits(first_effect_id: &str, seat: &str) -> World {
     let none = json!({"kind": "none", "locator": "", "home": ""});
-    let events: Vec<(EventType, Value)> = vec![
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "intake"})),
+    world_with_events([
         (
             EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "implement", "phase": "intake"}),
+            json!({"effect_id": first_effect_id, "seat": seat, "phase": "intake"}),
         ),
         (
             EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att0"}),
+            json!({"effect_id": first_effect_id, "attempt_id": "att0"}),
         ),
         (
             EventType::EffectCheckpointed,
-            json!({"effect_id": "eff1", "attempt_id": "att0",
+            json!({"effect_id": first_effect_id, "attempt_id": "att0",
                    "checkpoint": {"step": "session-finished", "transcript": none}}),
         ),
         (
             EventType::EffectSucceeded,
-            json!({"effect_id": "eff1", "attempt_id": "att0",
+            json!({"effect_id": first_effect_id, "attempt_id": "att0",
                    "result": {"result": "intook"}}),
         ),
         (
@@ -804,7 +770,7 @@ fn world_repeated_label() -> World {
         (EventType::PhaseEntered, json!({"phase": "design"})),
         (
             EventType::EffectRequested,
-            json!({"effect_id": "eff2", "seat": "implement", "phase": "design"}),
+            json!({"effect_id": "eff2", "seat": seat, "phase": "design"}),
         ),
         (
             EventType::EffectStarted,
@@ -815,13 +781,12 @@ fn world_repeated_label() -> World {
             json!({"effect_id": "eff2", "attempt_id": "att1",
                    "checkpoint": {"step": "session-finished", "transcript": none}}),
         ),
-    ];
-    for (event_type, payload) in events {
-        store
-            .append_next("r222", event_type, payload, None, None)
-            .unwrap();
-    }
-    World { dir, db, home }
+    ])
+}
+
+/// Two `implement` participants from two phase visits.
+fn world_repeated_label() -> World {
+    world_repeated_visits("eff1", "implement")
 }
 
 /// A repeated label lists both keys and writes nothing; an exact key
@@ -2029,66 +1994,7 @@ fn json_mode_still_writes_the_sanitized_stderr_explanation() {
 /// the requested label.
 #[test]
 fn an_ambiguous_label_sanitizes_every_candidate_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
-    let none = json!({"kind": "none", "locator": "", "home": ""});
-    let events: Vec<(EventType, Value)> = vec![
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "intake"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff\u{1b}[31mred", "seat": "same-label",
-                   "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff\u{1b}[31mred", "attempt_id": "att0"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff\u{1b}[31mred", "attempt_id": "att0",
-                   "checkpoint": {"step": "session-finished", "transcript": none}}),
-        ),
-        (
-            EventType::EffectSucceeded,
-            json!({"effect_id": "eff\u{1b}[31mred", "attempt_id": "att0",
-                   "result": {"result": "intook"}}),
-        ),
-        (
-            EventType::TransitionDecided,
-            json!({"rule_id": "INTAKE-OK", "severity": "normal",
-                   "from": "intake", "next": "design", "result": "intook"}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "design"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff2", "seat": "same-label", "phase": "design"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff2", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff2", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished", "transcript": none}}),
-        ),
-    ];
-    for (event_type, payload) in events {
-        store
-            .append_next("r222", event_type, payload, None, None)
-            .unwrap();
-    }
-    let world = World { dir, db, home };
+    let world = world_repeated_visits("eff\u{1b}[31mred", "same-label");
     let output = run(
         &world,
         &["transcript", "--run", "r222", "--seat", "same-label"],

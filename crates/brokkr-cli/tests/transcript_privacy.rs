@@ -9,53 +9,15 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::transcript_command::{in_world, seat_json, World};
+use crate::transcript_command::{
+    claude_reference, in_world, record, seat_json, world as base_world, World,
+};
 
 const SENTINEL: &str = "SENTINEL-TRANSCRIPT-PROSE-222";
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
-    for (event_type, payload) in [
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "intake"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "review", "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-    ] {
-        store
-            .append_next("r222", event_type, payload, None, None)
-            .unwrap();
-    }
-    drop(store);
-    let world = World { dir, db, home };
-    let mut store = Store::open(&world.db).unwrap();
-    store
-        .append_next(
-            "r222",
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff1", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished",
-                     "transcript": {"kind": "claude-session", "locator": "abcd-1234",
-                       "home": world.projects().to_str().unwrap()}}}),
-            None,
-            None,
-        )
-        .unwrap();
+    let world = base_world();
+    record(&world, claude_reference(&world, "abcd-1234"));
     world
 }
 
