@@ -29,7 +29,7 @@ use crate::coordination::{
 use crate::error::PgError;
 use crate::lock_client;
 use crate::locks::{advisory_key, lock_advisory_xact};
-use crate::schema::{decode_pg_text, encode_pg_text};
+use crate::schema::{current_schema, decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, ROLLBACK_CANDIDATE_SQL};
 
 /// The coordination connection, and the thread whose claim holds it. A
@@ -147,8 +147,10 @@ fn claim_in(
     judge: Judge<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     // A waiting claim takes fresh READ COMMITTED snapshots after the
-    // preceding claimant commits its turn mark.
-    lock_advisory_xact(tx, advisory_key("queue-claim-mark", ""))?;
+    // preceding claimant commits its turn mark, scoped to this queue's
+    // schema so independent `search_path` queues do not serialize.
+    let schema = current_schema(tx).map_err(PgError::into_store_error)?;
+    lock_advisory_xact(tx, advisory_key("queue-claim-mark", &schema))?;
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
     let screened = screen_pending(tx, &cooling, judge)?;

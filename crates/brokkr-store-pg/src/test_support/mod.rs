@@ -202,6 +202,7 @@ struct ConnTx {
     repeatable_read: bool,
     rr_snapshot: Option<MockDb>,
     rollback_base: Option<MockDb>,
+    search_path: Option<String>,
 }
 
 pub struct MockPgServer {
@@ -437,12 +438,14 @@ fn serve_conn(
     conn_id: u64,
 ) {
     let startup_body = read_startup(&mut stream);
+    let mut tx = ConnTx::default();
     if let Some(opt) = parse_startup_options(&startup_body) {
         let mut locked = db.lock().unwrap();
         locked.startup_options.push(opt.clone());
         let schema = opt
             .strip_prefix("-c search_path=")
             .expect("mock startup options carry search_path");
+        tx.search_path = Some(schema.to_string());
         locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
     }
     send_frame(&mut stream, b'R', &0i32.to_be_bytes());
@@ -450,7 +453,6 @@ fn serve_conn(
 
     let mut pending_sql = String::new();
     let mut pending_params: Vec<Option<String>> = Vec::new();
-    let mut tx = ConnTx::default();
 
     while let Some((tag, body)) = read_client_frame(&mut stream) {
         match tag {
@@ -719,6 +721,13 @@ fn exec_sql(
     };
     if let Some(res) = exec_emptiness_probe(read_view, &norm) {
         return res;
+    }
+    if norm == "SELECT current_schema()" {
+        let schema = tx
+            .search_path
+            .clone()
+            .or_else(|| read_view.search_path.current_schema());
+        return Ok((vec![vec![schema]], "SELECT 1".into()));
     }
     if let Some(res) = exec_schema(read_view, &norm, params) {
         return res;

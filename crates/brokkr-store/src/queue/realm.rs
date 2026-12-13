@@ -14,6 +14,7 @@ use brokkr_core::realms::is_name;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
+use super::storage::PINNED_PAYLOAD;
 use super::{QueueRefusal, ORDER};
 use crate::schema::holds;
 use crate::StoreError;
@@ -100,17 +101,26 @@ pub(super) fn add_realms(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// Write each entry's realm, as [`realm_of_payload`] reads the launch it
-/// was queued with: a re-pin never moves an entry to another realm.
+/// was queued with: a re-pin never moves an entry to another realm, and
+/// the active pinned payload's realm is validated before the upgrade commits.
 fn backfill(conn: &Connection) -> Result<(), StoreError> {
     let rows = conn
-        .prepare("SELECT entry_id, payload FROM queue_entries ORDER BY entry_id")?
+        .prepare(&format!(
+            "SELECT entry_id, payload, {PINNED_PAYLOAD} FROM queue_entries ORDER BY entry_id"
+        ))?
         .query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut fill = conn.prepare("UPDATE queue_entries SET realm = ?1 WHERE entry_id = ?2")?;
-    for (entry, payload) in rows {
-        if let Some(realm) = realm_of_payload(&payload)? {
+    for (entry, payload, active) in rows {
+        let realm = realm_of_payload(&payload)?;
+        realm_of_payload(&active)?;
+        if let Some(realm) = realm {
             fill.execute(params![realm, entry])?;
         }
     }

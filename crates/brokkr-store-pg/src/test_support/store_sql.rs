@@ -587,10 +587,13 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
     // answers only SQL that states the very predicate and order it applies
     // (decision 0071 ruling 9): a changed comparison falls to the
     // unhandled-SQL refusal, never silently served.
+    let latch_predicate = "AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l \
+        WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)";
     let claim_walk = "priority < $1::bigint OR (priority = $1::bigint AND id > $2::bigint)) \
                       ORDER BY priority DESC, id ASC FOR UPDATE SKIP LOCKED";
     if norm.contains(claim_walk)
-        && norm.contains("AND realm IS NOT DISTINCT FROM $3 AND id <= $4::bigint AND")
+        && norm.contains("AND realm IS NOT DISTINCT FROM $3 AND id <= $4::bigint")
+        && norm.contains(latch_predicate)
     {
         let after = params[0]
             .as_ref()

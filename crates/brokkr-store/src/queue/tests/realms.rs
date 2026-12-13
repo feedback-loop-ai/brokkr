@@ -120,7 +120,7 @@ fn sqlite_repin_refuses_an_invalid_realm_without_releasing_the_latch() {
         .queue_repin(entry, payload, before.seen(), BY)
         .unwrap_err();
     assert!(
-        matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(realm)) if realm == "ALPHA")
+        matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(ref realm)) if realm == "ALPHA")
     );
     assert_eq!(store.queue_entry(entry).unwrap(), before);
 }
@@ -249,4 +249,61 @@ fn a_wait_crosses_realms() {
     let after = add(&mut store, Some("beta"), 2, 0, &[wait]);
     let read = store.queue_entry(after).unwrap();
     assert_eq!((read.realm, read.waits), (at("beta"), vec![wait]));
+}
+
+#[test]
+fn a_version_8_repin_validates_its_active_payload_while_keeping_original_realm() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal_after(dir.path(), "");
+    let entry = add(&mut store, Some("alpha"), 1, 0, &[]);
+    let valid_repin = launch_in(Some("beta"), 2);
+    store
+        .queue_repin(
+            entry,
+            &valid_repin,
+            store.queue_entry(entry).unwrap().seen(),
+            BY,
+        )
+        .unwrap();
+    downgrade_to_v8(&store.conn);
+    drop(store);
+
+    let store = opened_whole(&path);
+    let read = store.queue_entry(entry).unwrap();
+    assert_eq!(read.realm, at("alpha"));
+    assert_eq!(read.payload, valid_repin);
+
+    let bad_dir = tempfile::tempdir().unwrap();
+    let (bad_path, mut bad_store) = journal_after(bad_dir.path(), "");
+    let bad_entry = add(&mut bad_store, Some("alpha"), 1, 0, &[]);
+    let bad_payload = r#"{"map":{"named":{"realm":"ALPHA"}}}"#;
+    let tx = bad_store.conn.unchecked_transaction().unwrap();
+    let seq = record(&tx, bad_entry, "repin", None, BY).unwrap();
+    tx.execute(
+        "INSERT INTO queue_pins (seq, entry_id, payload) VALUES (?1, ?2, ?3)",
+        params![seq, bad_entry.0, bad_payload],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    downgrade_to_v8(&bad_store.conn);
+    drop(bad_store);
+
+    let orig_dir = tempfile::tempdir().unwrap();
+    let (orig_path, orig_store) = journal_after(orig_dir.path(), "");
+    downgrade_to_v8(&orig_store.conn);
+    orig_store
+        .conn
+        .execute(
+            "INSERT INTO queue_entries (entry_id, state, priority, position, payload, added_at) VALUES (1, 'queued', 0, 1, ?1, ?2)",
+            params![bad_payload, "2026-12-10T00:00:00Z"],
+        )
+        .unwrap();
+    drop(orig_store);
+    for path in [&bad_path, &orig_path] {
+        let refused = Store::open(path).err().unwrap();
+        assert!(
+            matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(ref realm)) if realm == "ALPHA"),
+            "{refused:?}"
+        );
+    }
 }

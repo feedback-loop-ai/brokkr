@@ -249,8 +249,11 @@ fn postgres_claim_bounds_its_walk_and_releases_deferred_rows() {
 const LATER_LATCH: &str = r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"beta","now":"gamma"}}]}"#;
 
 fn version_four_repin(finding: Option<&str>) -> MockPgServer {
+    version_four_repin_with(launch(Some("gamma")), finding)
+}
+
+fn version_four_repin_with(replaced: String, finding: Option<&str>) -> MockPgServer {
     MockPgServer::seeded(4, |db| {
-        let replaced = launch(Some("gamma"));
         db.queue_entries.insert(1, pending(replaced.clone()));
         for (seq, payload) in [(1, launch(Some("beta"))), (2, replaced)] {
             db.queue_repins.insert(
@@ -289,9 +292,15 @@ fn postgres_migrates_a_repinned_entry_to_its_original_realm() {
             serde_json::json!([{"realm": {"was": null, "now": "beta"}}]),
         ),
         (Some("beta"), serde_json::json!(["house"])),
+        (None, serde_json::json!([{"map": {"was": "a", "now": "b"}}])),
     ] {
+        let realm_field = match (was, differences[0].get("map").is_some()) {
+            (_, true) => "",
+            (Some(name), false) => name,
+            (None, false) => "beta",
+        };
         let finding = serde_json::json!({
-            "encoding": "realm-drift/v1", "realm": was.unwrap_or("beta"),
+            "encoding": "realm-drift/v1", "realm": realm_field,
             "differences": differences, "on_disk": "digest"
         });
         let srv = version_four_repin(Some(&finding.to_string()));
@@ -313,6 +322,14 @@ fn postgres_migrates_a_repinned_entry_to_its_original_realm() {
     let unmodeled = sql.replace(tail, "ORDER BY seq ASC LIMIT 2\n    ) original");
     let refused = pg.query(&unmodeled, &[]).unwrap_err();
     assert!(matches!(refused, PgError::Server { sqlstate, .. } if sqlstate == "0A000"));
+
+    let latest_tail = "ORDER BY seq DESC LIMIT 1\n    ) latest";
+    let reversed_latest = sql.replace(latest_tail, "ORDER BY seq ASC LIMIT 1\n    ) latest");
+    let rows = pg.query(&reversed_latest, &[]).unwrap().rows;
+    assert_eq!(rows[0].get_str(2).unwrap(), launch(Some("beta")));
+    let unmodeled_latest = sql.replace(latest_tail, "ORDER BY seq DESC LIMIT 2\n    ) latest");
+    let refused = pg.query(&unmodeled_latest, &[]).unwrap_err();
+    assert!(matches!(refused, PgError::Server { sqlstate, .. } if sqlstate == "0A000"));
 }
 
 #[test]
@@ -320,11 +337,36 @@ fn postgres_refuses_to_guess_an_overwritten_realm_without_a_historical_latch() {
     for finding in [
         None,
         Some("{}"),
-        Some(r#"{"encoding":"realm-drift/v1","realm":"BAD","differences":[]}"#),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"BAD","differences":["house"]}"#),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"BAD","now":"beta"}}]}"#,
+        ),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"alpha","differences":[]}"#),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"now":"beta"}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":42,"now":"beta"}}]}"#,
+        ),
+        Some(r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"bogus":1}]}"#),
     ] {
         let srv = version_four_repin(finding);
-        let refused = PgStore::connect(&srv.config()).err().unwrap();
+        let refused = PgStore::connect(&srv.config())
+            .err()
+            .unwrap_or_else(|| panic!("expected refusal for {finding:?}"));
         assert!(matches!(refused, PgError::IncompatibleSchema(message)
             if message == "queue entry 1: original realm unavailable after a version 4 re-pin"));
     }
+}
+
+#[test]
+fn postgres_v4_repin_refuses_an_invalid_active_realm_name() {
+    let finding = r#"{"encoding":"realm-drift/v1","realm":"alpha","differences":["house"]}"#;
+    let invalid = r#"{"map":{"named":{"realm":"ALPHA"}}}"#;
+    let srv = version_four_repin_with(invalid.into(), Some(finding));
+    let refused = PgStore::connect(&srv.config()).err().unwrap();
+    assert!(
+        matches!(refused, PgError::IncompatibleSchema(ref message) if message == "invalid realm name 'ALPHA'"),
+        "{refused:?}"
+    );
 }
