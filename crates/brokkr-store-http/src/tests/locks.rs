@@ -592,6 +592,8 @@ fn a_lost_run_lock_refuses_projection_rebuild_and_pending_cooldown_sync() {
         "rebuild-from",
     );
     let local = super::Local::new();
+    assert_eq!(clone.rebuild_from(&local.ports).unwrap(), 0);
+    super::start(&super::journal(&local.ports), "run-a");
     assert_lock_lost(
         &clone.rebuild_from(&local.ports).unwrap_err(),
         "rebuild-from",
@@ -672,14 +674,34 @@ fn a_lost_cooldown_append_lock_allows_plain_append_on_a_live_run() {
             .unwrap_err(),
         "append-envelopes",
     );
+    assert_eq!(
+        super::journal(&clone_b).sync_pending_cooldowns().unwrap(),
+        0
+    );
+
+    let peer = served.client(Scope::Worker);
+    seed_pending_wait(&peer, "run-c");
     assert_lock_lost(
         &super::journal(&clone_b)
             .sync_pending_cooldowns()
             .unwrap_err(),
         "sync-pending",
     );
+    assert_eq!(
+        peer.pending_cooldown_runs().unwrap(),
+        vec![("run-c".to_string(), 2)]
+    );
+    assert_eq!(
+        peer.active_cooldowns("2026-12-10T00:00:00Z").unwrap(),
+        Vec::new()
+    );
 
     drop(held_cd);
+    assert_eq!(
+        super::journal(&clone_b).sync_pending_cooldowns().unwrap(),
+        1
+    );
+    assert_eq!(peer.pending_cooldown_runs().unwrap(), Vec::new());
     clone_b
         .append_envelopes("run-a", (ev_a.seq, &ev_a.event_hash), &[wait])
         .unwrap();
@@ -834,4 +856,63 @@ fn a_proxy_forwards_a_lost_downstream_lock_to_upstream_reconciliation() {
         assert_eq!(super::journal(&direct).sync_pending_cooldowns().unwrap(), 1);
     });
     drop((held_a, proxy));
+}
+
+#[test]
+fn a_lost_run_lock_allows_rebuild_when_that_run_is_in_neither_log_nor_projection() {
+    use brokkr_store::ports::ProjectionStore;
+
+    let (served, conn_rx, done_rx) = split_capturing_after(1);
+    let admin = served.client(Scope::Admin);
+    let clone = admin.clone();
+    super::start(&super::journal(&admin), "run-b");
+
+    let held_a = acquired(|| admin.try_lock_run("run-a").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let peer_client = served.client(Scope::Worker);
+    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
+
+    assert_eq!(super::journal(&clone).reindex().unwrap(), 1);
+    let listed = |client: &HttpStore| -> Vec<String> {
+        client
+            .list_runs()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.0)
+            .collect()
+    };
+    assert_eq!(listed(&peer_client), vec!["run-b"]);
+
+    let local_c = super::Local::new();
+    super::start(&super::journal(&local_c.ports), "run-c");
+    assert_eq!(clone.rebuild_from(&local_c.ports).unwrap(), 1);
+    assert_eq!(listed(&peer_client), vec!["run-c"]);
+
+    let local_a = super::Local::new();
+    super::start(&super::journal(&local_a.ports), "run-a");
+    assert_lock_lost(
+        &clone.rebuild_from(&local_a.ports).unwrap_err(),
+        "rebuild-from",
+    );
+    assert_eq!(listed(&peer_client), vec!["run-c"]);
+
+    apply_one(
+        &peer_client,
+        &super::started("run-a", &super::manifest("feat")),
+    )
+    .unwrap();
+    assert_lock_lost(
+        &clone.rebuild_from(&local_c.ports).unwrap_err(),
+        "rebuild-from",
+    );
+    assert_lock_lost(
+        &super::journal(&clone).reindex().unwrap_err(),
+        "rebuild-from",
+    );
+    assert_eq!(listed(&peer_client), vec!["run-c", "run-a"]);
+
+    drop(held_a);
+    assert_eq!(super::journal(&clone).reindex().unwrap(), 1);
+    assert_eq!(listed(&peer_client), vec!["run-b"]);
+    drop(peer);
 }
