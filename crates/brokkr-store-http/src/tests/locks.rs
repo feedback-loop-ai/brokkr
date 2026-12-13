@@ -411,7 +411,15 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
             http_refusal(&err_a),
             Some(HttpStoreError::LockLost("create-run"))
         ));
+        assert_lost_run_a_subject_refusals(&client);
         assert_eq!(client.head("run-b").unwrap().0, 0);
+        let err_still_open = client.try_lock_dispatch().unwrap_err();
+        assert!(matches!(
+            http_refusal(&err_still_open),
+            Some(HttpStoreError::LockLost("dispatch"))
+        ));
+
+        drop(dispatch_lease);
         let err_new = client.try_lock_dispatch().unwrap_err();
         assert!(matches!(
             http_refusal(&err_new),
@@ -419,9 +427,289 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
                 if refusal == "the server lost its journal dispatch lock"
         ));
 
-        drop((dispatch_lease, run_a_lock, run_b_lock));
+        drop((run_a_lock, run_b_lock));
         stop.store(true, Ordering::SeqCst);
     });
+}
+
+fn assert_lost_run_a_subject_refusals(client: &HttpStore) {
+    let checks: [(&'static str, brokkr_store::StoreError); 4] = [
+        ("run", client.try_lock_run("run-a").unwrap_err()),
+        (
+            "sync-pending",
+            client
+                .sync_pending_cooldowns(&mut |_, _| Ok(Vec::new()))
+                .unwrap_err(),
+        ),
+        (
+            "end-probe",
+            client
+                .end_probe(None, true, time::OffsetDateTime::UNIX_EPOCH)
+                .unwrap_err(),
+        ),
+        (
+            "spawn-port",
+            client
+                .queue_spawn_port(
+                    brokkr_store::EntryId(1),
+                    "w1",
+                    brokkr_store::Generation(1),
+                    "spawn",
+                )
+                .unwrap_err(),
+        ),
+    ];
+    for (op, err) in checks {
+        assert!(
+            matches!(http_refusal(&err), Some(HttpStoreError::LockLost(name)) if *name == op),
+            "expected LockLost({op:?}), got {err:?}"
+        );
+    }
+}
+
+fn sample_cooldown_or_lift_body(op: crate::op::Op) -> Vec<u8> {
+    use crate::body::{
+        CommandReq, EffectReq, Empty, EndProbeReq, EnvelopesReq, GrantReq, MarkReq, NewGrantReq,
+        RoundReq, SettleReq, SiteReq, WriterMarkReq, WriterReq,
+    };
+    use crate::op::{CooldownOp, LiftOp, Op};
+
+    let run = || "r1".to_owned();
+    let site = || SiteReq {
+        run_id: run(),
+        event_seq: 1,
+        site: "s".to_owned(),
+    };
+    let epoch = time::OffsetDateTime::UNIX_EPOCH;
+    match op {
+        Op::Cooldown(CooldownOp::ApplyCooldowns | CooldownOp::ApplyCooldownsCounted) => {
+            serde_json::to_vec(&EnvelopesReq {
+                run_id: run(),
+                envelopes: Vec::new(),
+            })
+            .unwrap()
+        }
+        Op::Cooldown(CooldownOp::MarkPending | CooldownOp::ClearPending) => {
+            serde_json::to_vec(&MarkReq {
+                run_id: run(),
+                seq: 1,
+            })
+            .unwrap()
+        }
+        Op::Cooldown(CooldownOp::MarkPendingWriter) => serde_json::to_vec(&WriterMarkReq {
+            mark: MarkReq {
+                run_id: run(),
+                seq: 1,
+            },
+            writer_id: "w".to_owned(),
+        })
+        .unwrap(),
+        Op::Cooldown(CooldownOp::ClearPendingWriter) => serde_json::to_vec(&WriterReq {
+            run_id: run(),
+            writer_id: "w".to_owned(),
+        })
+        .unwrap(),
+        Op::Cooldown(CooldownOp::AppendRound) => serde_json::to_vec(&RoundReq {
+            site: site(),
+            provider: "p".to_owned(),
+            route: "rt".to_owned(),
+            until_at: epoch,
+            reason: "r".to_owned(),
+            retry_after_seconds: None,
+            rounds: 1,
+            seconds: 1,
+            held: None,
+        })
+        .unwrap(),
+        Op::Cooldown(CooldownOp::EndProbe) => serde_json::to_vec(&EndProbeReq {
+            answered: true,
+            now: epoch,
+        })
+        .unwrap(),
+        Op::Cooldown(CooldownOp::CooldownRounds | CooldownOp::CooldownHeldRounds) => {
+            serde_json::to_vec(&site()).unwrap()
+        }
+        Op::Cooldown(CooldownOp::SettleProbeHolds) => serde_json::to_vec(&SettleReq {
+            run_id: run(),
+            settled: Vec::new(),
+            now: epoch,
+        })
+        .unwrap(),
+        Op::Lift(LiftOp::EffectLifts | LiftOp::LiftHighWater) => serde_json::to_vec(&EffectReq {
+            run_id: run(),
+            effect_id: "e1".to_owned(),
+        })
+        .unwrap(),
+        Op::Lift(LiftOp::MarkLiftHandled | LiftOp::IsLiftHandled) => {
+            serde_json::to_vec(&CommandReq {
+                run_id: run(),
+                command_id: "c1".to_owned(),
+            })
+            .unwrap()
+        }
+        Op::Lift(LiftOp::GrantLifts) => serde_json::to_vec(&GrantReq {
+            grants: vec![NewGrantReq {
+                command_id: "c1".to_owned(),
+                run_id: run(),
+                effect_id: "e1".to_owned(),
+                site: "s".to_owned(),
+                rounds: 1,
+                probe: "p".to_owned(),
+                provider: "pr".to_owned(),
+                route: "rt".to_owned(),
+                until_at: epoch,
+                operator: "op".to_owned(),
+                reason: "why".to_owned(),
+            }],
+            now: epoch,
+        })
+        .unwrap(),
+        _ => serde_json::to_vec(&Empty {}).unwrap(),
+    }
+}
+
+fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
+    use crate::body::{
+        AppendReq, ApplyReq, FencedCreateReq, LeaseReq, LinkReq, ManifestReq, PendingReadReq,
+        ReadReq, RunReq, StepReq, StreamReq,
+    };
+    use crate::op::{ClaimOp, LockOp, LogOp, Op, ProjectionOp};
+
+    let run = || "r1".to_owned();
+    let stream = || StreamReq {
+        run_id: run(),
+        manifest: super::manifest("f"),
+        envelopes: Vec::new(),
+    };
+    let lease = || LeaseReq {
+        entry: 1,
+        worker: "w".to_owned(),
+        generation: 1,
+    };
+    match op {
+        Op::Log(LogOp::CreateRun) => serde_json::to_vec(&ManifestReq {
+            run_id: run(),
+            manifest: super::manifest("f"),
+        })
+        .unwrap(),
+        Op::Log(LogOp::CreateRunWithEvents | LogOp::ImportRunStream) => {
+            serde_json::to_vec(&stream()).unwrap()
+        }
+        Op::Log(LogOp::CreateRunWithEventsFenced) => serde_json::to_vec(&FencedCreateReq {
+            stream: stream(),
+            lease: lease(),
+        })
+        .unwrap(),
+        Op::Log(LogOp::AppendEnvelopes) => serde_json::to_vec(&AppendReq {
+            run_id: run(),
+            head_seq: 0,
+            head_hash: "0".repeat(64),
+            envelopes: Vec::new(),
+            fence: None,
+        })
+        .unwrap(),
+        Op::Log(LogOp::Head | LogOp::Manifest | LogOp::RunMetadata | LogOp::RunClaimLease)
+        | Op::Lock(LockOp::Run) => serde_json::to_vec(&RunReq { run_id: run() }).unwrap(),
+        Op::Log(LogOp::ReadStream) => serde_json::to_vec(&ReadReq {
+            run_id: run(),
+            from_seq: 1,
+        })
+        .unwrap(),
+        Op::Log(LogOp::ReadPendingCooldownStream) => serde_json::to_vec(&PendingReadReq {
+            run_id: run(),
+            abandoned_target: None,
+        })
+        .unwrap(),
+        Op::Projection(ProjectionOp::ApplyEnvelopes) => serde_json::to_vec(&ApplyReq {
+            run_id: run(),
+            manifest: None,
+            envelopes: Vec::new(),
+        })
+        .unwrap(),
+        Op::Claim(ClaimOp::LinkPort | ClaimOp::ReconcileLink) => serde_json::to_vec(&LinkReq {
+            step: StepReq {
+                lease: lease(),
+                reason: "r".to_owned(),
+            },
+            run_id: run(),
+        })
+        .unwrap(),
+        _ => sample_cooldown_or_lift_body(op),
+    }
+}
+
+fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
+    use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
+    match op {
+        Op::Log(
+            LogOp::CreateRun
+            | LogOp::CreateRunWithEvents
+            | LogOp::AppendEnvelopes
+            | LogOp::ImportRunStream
+            | LogOp::Head
+            | LogOp::ReadStream
+            | LogOp::ReadPendingCooldownStream
+            | LogOp::Manifest
+            | LogOp::RunMetadata
+            | LogOp::RunClaimLease,
+        )
+        | Op::Projection(ProjectionOp::ApplyEnvelopes)
+        | Op::Cooldown(
+            CooldownOp::CooldownRounds
+            | CooldownOp::CooldownHeldRounds
+            | CooldownOp::SettleProbeHolds,
+        )
+        | Op::Lift(
+            LiftOp::EffectLifts
+            | LiftOp::LiftHighWater
+            | LiftOp::MarkLiftHandled
+            | LiftOp::IsLiftHandled
+            | LiftOp::GrantLifts,
+        )
+        | Op::Lock(LockOp::Run) => (false, false, true, false),
+        Op::Log(LogOp::CreateRunWithEventsFenced)
+        | Op::Claim(ClaimOp::LinkPort | ClaimOp::ReconcileLink) => (true, false, true, false),
+        Op::Projection(ProjectionOp::RebuildFrom) => (false, false, true, true),
+        Op::Claim(ClaimOp::SpawnPort) => (true, false, true, true),
+        Op::Claim(
+            ClaimOp::ClaimCandidates
+            | ClaimOp::ClaimNext
+            | ClaimOp::DispatchHold
+            | ClaimOp::ClaimLeaseStands
+            | ClaimOp::ReclaimPort
+            | ClaimOp::FailPort
+            | ClaimOp::ReconcileReclaim
+            | ClaimOp::AdoptPort,
+        )
+        | Op::Entry(EntryOp::Latch)
+        | Op::Lock(LockOp::Dispatch) => (true, false, false, false),
+        Op::Cooldown(
+            CooldownOp::ApplyCooldowns
+            | CooldownOp::ApplyCooldownsCounted
+            | CooldownOp::MarkPending
+            | CooldownOp::ClearPending
+            | CooldownOp::MarkPendingWriter
+            | CooldownOp::ClearPendingWriter
+            | CooldownOp::AppendRound,
+        ) => (false, true, true, false),
+        Op::Cooldown(CooldownOp::SyncPending | CooldownOp::EndProbe) => (false, true, true, true),
+        Op::Lock(LockOp::CooldownAppend) => (false, true, false, false),
+        Op::Log(LogOp::ListRunIds | LogOp::Identity)
+        | Op::Projection(ProjectionOp::ListRuns)
+        | Op::Claim(ClaimOp::DispatchHolder)
+        | Op::Entry(
+            EntryOp::Enqueue
+            | EntryOp::ListQueue
+            | EntryOp::QueueEntry
+            | EntryOp::Repin
+            | EntryOp::ClaimGeneration
+            | EntryOp::ClaimLease
+            | EntryOp::Spawned,
+        )
+        | Op::Cooldown(CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns) => {
+            (false, false, false, false)
+        }
+    }
 }
 
 #[test]
@@ -429,35 +717,21 @@ fn lock_subjects_classify_every_operation_for_client_and_server() {
     use crate::lock_subject::subjects_of;
     use crate::op::Op;
 
-    let run_body = br#"{"run_id":"r1"}"#;
-    let fenced_body = br#"{"stream":{"run_id":"r2"}}"#;
-    let mark_body = br#"{"mark":{"run_id":"r3"}}"#;
-    let site_body = br#"{"site":{"run_id":"r4"}}"#;
-    let grants_body = br#"{"grants":[{"run_id":"r5"}]}"#;
-
     for op in Op::all() {
-        let body: &[u8] = match op {
-            Op::Log(crate::op::LogOp::CreateRunWithEventsFenced) => fenced_body,
-            Op::Cooldown(crate::op::CooldownOp::MarkPendingWriter) => mark_body,
-            Op::Cooldown(crate::op::CooldownOp::AppendRound) => site_body,
-            Op::Lift(crate::op::LiftOp::GrantLifts) => grants_body,
-            _ => run_body,
-        };
-        let subjects = subjects_of(op, body);
-        let _ = subjects.covers(&LockSubject::Dispatch);
-        let _ = subjects.covers(&LockSubject::CooldownAppend);
-        let _ = subjects.covers(&LockSubject::Run("r1".into()));
+        let body = sample_body_for(op);
+        let subjects = subjects_of(op, &body);
+        let actual = (
+            subjects.covers(&LockSubject::Dispatch),
+            subjects.covers(&LockSubject::CooldownAppend),
+            subjects.covers(&LockSubject::Run("r1".into())),
+            subjects.covers(&LockSubject::Run("other".into())),
+        );
+        assert_eq!(
+            actual,
+            expected_subject_flags(op),
+            "subject classification mismatch for {op:?}"
+        );
     }
-    let fenced = subjects_of(
-        Op::Log(crate::op::LogOp::CreateRunWithEventsFenced),
-        fenced_body,
-    );
-    assert!(fenced.covers(&LockSubject::Dispatch));
-    assert!(fenced.covers(&LockSubject::Run("r2".into())));
-    assert!(!fenced.covers(&LockSubject::Run("other".into())));
-    let list = subjects_of(Op::Log(crate::op::LogOp::ListRunIds), b"{}");
-    assert!(!list.covers(&LockSubject::Dispatch));
-    assert!(!list.covers(&LockSubject::Run("r1".into())));
 }
 
 #[test]
@@ -470,8 +744,6 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     let server = Server::new(local.ports, config()).unwrap();
     let tok = Some(super::secret(Scope::Worker).into_bytes());
 
-    // 1. Direct backend dispatch lock (`DispatchGuard::None`) checks `is_held()` on claim steps
-    //    and closes + invalidates its proof when the backend lock drops.
     let alive = Arc::new(AtomicBool::new(true));
     let (disp_proof, disp_closed) = server.insert_checked_dispatch_for_test(Arc::clone(&alive));
     let (status, _) = whole(server.answer(&Request {
@@ -498,8 +770,6 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     assert!(disp_closed.load(Ordering::SeqCst));
     assert!(!server.has_active_proof_for_test(disp_proof));
 
-    // 2. Lost dispatch proof sent on an unrelated subject (`list-run-ids`) passes; unknown proof
-    //    fails closed.
     let (status, _) = whole(server.answer(&Request {
         path: "/v1/event-log/list-run-ids".into(),
         token: tok.clone(),
@@ -520,17 +790,74 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
         WireError::LockLost
     );
 
-    // 3. Active proof sent on an unrelated subject passes.
     let live = Arc::new(AtomicBool::new(true));
     let (live_proof, _) = server.insert_checked_dispatch_for_test(live);
     let (status, _) = whole(server.answer(&Request {
         path: "/v1/event-log/list-run-ids".into(),
-        token: tok,
+        token: tok.clone(),
         locks: vec![live_proof],
         body: b"{}".to_vec(),
     }));
     assert_eq!(status, Status::Ok);
 
-    // 4. Lost-locks ring evicts cleanly past capacity.
-    server.fill_lost_locks_for_test();
+    // Evicting `disp_proof` past capacity makes it fail closed even on an unrelated subject,
+    // while the newest lost proof within capacity still passes on an unrelated subject.
+    let recent_lost = server.fill_lost_locks_for_test();
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/event-log/list-run-ids".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::LockLost
+    );
+    let (status, _) = whole(server.answer(&Request {
+        path: "/v1/event-log/list-run-ids".into(),
+        token: tok,
+        locks: vec![recent_lost],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status, Status::Ok);
+}
+
+#[test]
+fn server_post_write_recheck_refuses_when_lock_drops_during_call() {
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let local = super::Local::new();
+    let server = Server::new(local.ports, config()).unwrap();
+    let tok = Some(super::secret(Scope::Worker).into_bytes());
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let check_calls = Arc::clone(&calls);
+    let (run_proof, run_closed) = server
+        .insert_checked_lock_for_test(LockSubject::Run("run-toctou".into()), move || {
+            check_calls.fetch_add(1, Ordering::SeqCst) == 0
+        });
+    let req_body = serde_json::to_vec(&crate::body::ManifestReq {
+        run_id: "run-toctou".into(),
+        manifest: super::manifest("toctou"),
+    })
+    .unwrap();
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/event-log/create-run".into(),
+        token: tok,
+        locks: vec![run_proof],
+        body: req_body,
+    }));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::LockLost
+    );
+    assert!(run_closed.load(Ordering::SeqCst));
+    assert!(!server.has_active_proof_for_test(run_proof));
 }

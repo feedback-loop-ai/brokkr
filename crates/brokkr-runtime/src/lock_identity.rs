@@ -3,12 +3,16 @@
 //!
 //! Resolves symlinks left-to-right before any `..` step (including multi-hop
 //! and dangling symlink chains, and macOS `/tmp` -> `/private/tmp` and
-//! `/var` -> `/private/var`), and records Unix `(dev, ino)` file identity when
-//! the target exists on disk so hard links to the same SQLite journal contend
-//! on one lock without taking `flock` on the SQLite file descriptor itself
-//! (which shares `lf_advlock` with SQLite's POSIX `fcntl` locks on macOS).
+//! `/var` -> `/private/var`). On Linux, dispatch locks also take `flock(2)` on
+//! the journal or split-store target inode itself (independent of SQLite's
+//! POSIX `fcntl(F_SETLK)` locks on Linux), so hard links, bind mounts,
+//! `PrivateTmp`, and `/tmp` cleanup can never split exclusion. On macOS
+//! (where `flock(2)` shares `lf_advlock` with `fcntl`) and for hard-linked run
+//! locks on both hosts, `(dev, ino)` lock files live under the user's own
+//! state directory (`$XDG_STATE_HOME/brokkr/locks`, `$HOME/.local/state/brokkr/locks`,
+//! or `$XDG_RUNTIME_DIR/brokkr/locks`), never under world-writable `/tmp`.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -16,21 +20,18 @@ use std::path::{Path, PathBuf};
 
 use brokkr_store::{canonical_worktree_path, StoreError};
 use rustix::fs::{flock, fstat, openat, FileType, FlockOperation, Mode, OFlags, CWD};
+use rustix::io::Errno;
 use rustix::path::Arg;
 
 use crate::lock_file;
 
-#[cfg(target_os = "macos")]
-const HOST_TMP: &str = "/private/tmp";
-#[cfg(not(target_os = "macos"))]
-const HOST_TMP: &str = "/tmp";
-
-/// Canonical path and optional Unix `(dev, ino)` identity of a local journal
-/// or split-store root.
+/// Canonical path, optional Unix `(dev, ino)` identity, and hard-link state of
+/// a local journal or split-store root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LockIdentity {
     pub(crate) canonical: PathBuf,
     pub(crate) inode: Option<(u64, u64)>,
+    pub(crate) hard_linked: bool,
 }
 
 /// Resolve a journal or local-store path to its canonical lock root,
@@ -46,25 +47,54 @@ pub fn resolve_lock_root(path: &Path) -> Result<PathBuf, StoreError> {
 
 impl LockIdentity {
     /// Resolve `path` to its canonical lock root and, when present on disk,
-    /// its Unix `(dev, ino)` identity.
+    /// its Unix `(dev, ino)` identity and whether it is a hard-linked file.
     pub(crate) fn of(path: &Path) -> Result<Self, StoreError> {
         let canonical = resolve_lock_root(path)?;
-        let inode = match std::fs::metadata(&canonical) {
-            Ok(meta) => Some((meta.dev(), meta.ino())),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        let (inode, hard_linked) = match std::fs::metadata(&canonical) {
+            Ok(meta) => (
+                Some((meta.dev(), meta.ino())),
+                meta.is_file() && meta.nlink() > 1,
+            ),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (None, false),
             Err(err) => return Err(StoreError::Io(err)),
         };
-        Ok(Self { canonical, inode })
+        Ok(Self {
+            canonical,
+            inode,
+            hard_linked,
+        })
     }
 }
 
-/// Host-wide per-user directory holding `(dev, ino)` lock files so hard-linked
-/// journal paths contend regardless of `HOME`, `TMPDIR`, or working directory.
-pub(crate) fn inode_dir_path() -> PathBuf {
-    Path::new(HOST_TMP).join(format!("brokkr-locks-{}", lock_file::user()))
+/// Per-user state directory holding `(dev, ino)` lock files for hard-linked
+/// journals, derived from `XDG_STATE_HOME`, `HOME`, or `XDG_RUNTIME_DIR`
+/// (never world-writable `/tmp`).
+pub(crate) fn inode_dir_path_in(
+    xdg_state: Option<OsString>,
+    home: Option<OsString>,
+    xdg_runtime: Option<OsString>,
+) -> Option<PathBuf> {
+    crate::places::xdg_brokkr_state(xdg_state, home)
+        .or_else(|| {
+            xdg_runtime
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("brokkr"))
+        })
+        .map(|dir| dir.join("locks"))
+}
+
+/// [`inode_dir_path_in`] reading the process environment.
+pub(crate) fn inode_dir_path() -> Option<PathBuf> {
+    inode_dir_path_in(
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+    )
 }
 
 /// Name of the `(dev, ino)` dispatch lock file inside [`inode_dir_path`].
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn inode_dispatch_name((dev, ino): (u64, u64)) -> String {
     format!("dispatch-{dev:x}-{ino:x}.lock")
 }
@@ -72,6 +102,15 @@ pub(crate) fn inode_dispatch_name((dev, ino): (u64, u64)) -> String {
 /// Name of the `(dev, ino)` run lock file inside [`inode_dir_path`].
 pub(crate) fn inode_run_name((dev, ino): (u64, u64), run_id: &str) -> String {
     format!("run-{dev:x}-{ino:x}-{run_id}.lock")
+}
+
+/// Create any missing parent directories of `dir_path`, then verify and open
+/// `dir_path` as this user's own mode-0700 directory without following links.
+pub(crate) fn ensure_inode_dir(dir_path: &Path) -> Result<OwnedFd, PathBuf> {
+    if let Some(parent) = dir_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    crate::run_lock::own_directory(dir_path).map_err(|_| dir_path.to_path_buf())
 }
 
 /// Open `dir_path` read-only without creating it, verifying the same
@@ -86,10 +125,9 @@ pub(crate) fn open_inode_dir_readonly_at(dir_path: &Path) -> Option<OwnedFd> {
     ours.then_some(dir)
 }
 
-/// Open the host-wide per-user inode lock directory read-only without creating
-/// it.
+/// Open the per-user inode lock directory read-only without creating it.
 pub(crate) fn open_inode_dir_readonly() -> Option<OwnedFd> {
-    open_inode_dir_readonly_at(&inode_dir_path())
+    open_inode_dir_readonly_at(&inode_dir_path()?)
 }
 
 /// Probe whether lock file `name` under `dir` is validly held right now,
@@ -103,24 +141,74 @@ pub(crate) fn probe_held(dir: impl AsFd, name: impl Arg) -> bool {
         && flock(&lock, FlockOperation::NonBlockingLockShared).is_err()
 }
 
-/// Why taking an inode-keyed dispatch lock failed.
+/// Why taking an inode-level dispatch lock failed.
 #[derive(Debug)]
 pub(crate) enum InodeLockErr {
     Contended,
     Invalid(PathBuf),
 }
 
-/// Acquire the `(dev, ino)` dispatch lock file under `dir_path` when `inode`
-/// is present.
-pub(crate) fn take_inode_dispatch_in(
-    dir_path: &Path,
-    inode: Option<(u64, u64)>,
+/// Open a local journal file or split-store directory directly without
+/// following symlinks or blocking on FIFOs, verifying it is a regular file or
+/// directory.
+#[cfg(target_os = "linux")]
+fn open_target_inode(path: &Path) -> Result<Option<OwnedFd>, InodeLockErr> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let fd = match openat(CWD, path, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(InodeLockErr::Invalid(path.to_path_buf())),
+    };
+    let stat = fstat(&fd).map_err(|_| InodeLockErr::Invalid(path.to_path_buf()))?;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile | FileType::Directory => Ok(Some(fd)),
+        _ => Err(InodeLockErr::Invalid(path.to_path_buf())),
+    }
+}
+
+/// Acquire the dispatch inode lock for `identity`.
+///
+/// On Linux, takes `flock(2)` directly on `identity.canonical`'s own inode
+/// (independent of SQLite's `fcntl(F_SETLK)` locks), surviving hard links,
+/// bind mounts, `PrivateTmp`, and `/tmp` cleanup.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_dispatch_inode(
+    identity: &LockIdentity,
 ) -> Result<Option<lock_file::Held>, InodeLockErr> {
-    let Some(id) = inode else {
+    let Some(fd) = open_target_inode(&identity.canonical)? else {
         return Ok(None);
     };
-    let dir = crate::run_lock::own_directory(dir_path)
-        .map_err(|_| InodeLockErr::Invalid(dir_path.to_path_buf()))?;
+    lock_file::hold(fd)
+        .map(Some)
+        .map_err(|_| InodeLockErr::Contended)
+}
+
+/// Probe whether `identity`'s dispatch inode lock is held right now.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_dispatch_inode(identity: &LockIdentity) -> bool {
+    let Ok(Some(fd)) = open_target_inode(&identity.canonical) else {
+        return false;
+    };
+    flock(&fd, FlockOperation::NonBlockingLockShared).is_err()
+}
+
+/// Acquire the `(dev, ino)` dispatch lock file under `dir_path` when
+/// `identity` is hard-linked (macOS, where `flock(2)` on the SQLite `.db`
+/// file shares `lf_advlock` with SQLite's POSIX `fcntl` locks).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn take_dispatch_inode(
+    identity: &LockIdentity,
+) -> Result<Option<lock_file::Held>, InodeLockErr> {
+    if !identity.hard_linked {
+        return Ok(None);
+    }
+    let Some(id) = identity.inode else {
+        return Ok(None);
+    };
+    let dir_path = inode_dir_path().ok_or_else(|| {
+        InodeLockErr::Invalid(PathBuf::from("XDG_STATE_HOME/HOME/XDG_RUNTIME_DIR"))
+    })?;
+    let dir = ensure_inode_dir(&dir_path).map_err(InodeLockErr::Invalid)?;
     let name = inode_dispatch_name(id);
     let opened = lock_file::opened(&dir, name.as_str())
         .ok_or_else(|| InodeLockErr::Invalid(dir_path.join(&name)))?;
@@ -129,11 +217,19 @@ pub(crate) fn take_inode_dispatch_in(
         .map_err(|_| InodeLockErr::Contended)
 }
 
-/// Acquire the `(dev, ino)` dispatch lock file under [`inode_dir_path`].
-pub(crate) fn take_inode_dispatch(
-    inode: Option<(u64, u64)>,
-) -> Result<Option<lock_file::Held>, InodeLockErr> {
-    take_inode_dispatch_in(&inode_dir_path(), inode)
+/// Probe whether `identity`'s hard-link `(dev, ino)` dispatch lock is held.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn probe_dispatch_inode(identity: &LockIdentity) -> bool {
+    if !identity.hard_linked {
+        return false;
+    }
+    let Some(id) = identity.inode else {
+        return false;
+    };
+    let Some(dir) = open_inode_dir_readonly() else {
+        return false;
+    };
+    probe_held(&dir, inode_dispatch_name(id).as_str())
 }
 
 /// Why taking an inode-keyed run lock failed.
@@ -154,8 +250,7 @@ pub(crate) fn take_inode_run_in(
     let Some(id) = inode else {
         return Ok(None);
     };
-    let dir = crate::run_lock::own_directory(dir_path)
-        .map_err(|_| InodeRunErr::Directory(dir_path.to_path_buf()))?;
+    let dir = ensure_inode_dir(dir_path).map_err(InodeRunErr::Directory)?;
     let name = inode_run_name(id, run_id);
     let opened = lock_file::opened(&dir, name.as_str())
         .ok_or_else(|| InodeRunErr::File(dir_path.join(&name)))?;
@@ -164,12 +259,29 @@ pub(crate) fn take_inode_run_in(
         .map_err(InodeRunErr::Contended)
 }
 
-/// Acquire the `(dev, ino)` run lock file under [`inode_dir_path`].
-pub(crate) fn take_inode_run(
-    inode: Option<(u64, u64)>,
+/// Acquire the `(dev, ino)` run lock file under [`inode_dir_path`] when
+/// `identity` is a hard-linked journal file (`st_nlink > 1`). Normal single-link
+/// journals use `<canonical>.runs/<run_id>.lock` beside the journal without
+/// creating files in the per-user lock directory.
+pub(crate) fn take_inode_run_with(
+    identity: &LockIdentity,
+    dir_path: Option<PathBuf>,
     run_id: &str,
 ) -> Result<Option<lock_file::Held>, InodeRunErr> {
-    take_inode_run_in(&inode_dir_path(), inode, run_id)
+    if !identity.hard_linked {
+        return Ok(None);
+    }
+    let dir_path = dir_path.ok_or_else(|| {
+        InodeRunErr::Directory(PathBuf::from("XDG_STATE_HOME/HOME/XDG_RUNTIME_DIR"))
+    })?;
+    take_inode_run_in(&dir_path, identity.inode, run_id)
+}
+
+pub(crate) fn take_inode_run(
+    identity: &LockIdentity,
+    run_id: &str,
+) -> Result<Option<lock_file::Held>, InodeRunErr> {
+    take_inode_run_with(identity, inode_dir_path(), run_id)
 }
 
 #[cfg(test)]
@@ -194,7 +306,6 @@ mod tests {
             Err(StoreError::InvalidPath(_))
         ));
 
-        // Symlink cycle fails closed.
         let cyc_a = dir.path().join("cyc-a");
         let cyc_b = dir.path().join("cyc-b");
         std::os::unix::fs::symlink(&cyc_b, &cyc_a).unwrap();
@@ -204,7 +315,6 @@ mod tests {
             Err(StoreError::Worktree(WorktreeRefusal::SymlinkCycle(_)))
         ));
 
-        // Dangling chain of symlinks resolves all the way to the missing target.
         let c = dir.path().join("c.db");
         let b = dir.path().join("b.db");
         let a = dir.path().join("a.db");
@@ -215,7 +325,6 @@ mod tests {
             resolve_lock_root(&c).unwrap()
         );
 
-        // `..` after a symlinked directory resolves the symlink before stepping up.
         let data_sub = dir.path().join("data/sub");
         let work = dir.path().join("work");
         std::fs::create_dir_all(&data_sub).unwrap();
@@ -230,12 +339,48 @@ mod tests {
     }
 
     #[test]
+    fn inode_dir_path_prefers_user_state_and_runtime_never_world_tmp() {
+        assert_eq!(
+            inode_dir_path_in(
+                Some(OsString::from("/state")),
+                Some(OsString::from("/home/u")),
+                Some(OsString::from("/run/user/1000")),
+            ),
+            Some(PathBuf::from("/state/brokkr/locks"))
+        );
+        assert_eq!(
+            inode_dir_path_in(
+                None,
+                Some(OsString::from("/home/u")),
+                Some(OsString::from("/run/user/1000")),
+            ),
+            Some(PathBuf::from("/home/u/.local/state/brokkr/locks"))
+        );
+        assert_eq!(
+            inode_dir_path_in(
+                Some(OsString::from("relative")),
+                None,
+                Some(OsString::from("/run/user/1000")),
+            ),
+            Some(PathBuf::from("/run/user/1000/brokkr/locks"))
+        );
+        assert_eq!(
+            inode_dir_path_in(None, None, Some(OsString::from("relative"))),
+            None
+        );
+        assert_eq!(inode_dir_path_in(None, None, None), None);
+    }
+
+    #[test]
     fn lock_identity_and_inode_locks_cover_hard_links_and_error_paths() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("absent.db");
         let missing_id = LockIdentity::of(&missing).unwrap();
         assert_eq!(missing_id.inode, None);
-        assert!(take_inode_dispatch_in(dir.path(), None).unwrap().is_none());
+        assert!(!missing_id.hard_linked);
+        assert!(take_dispatch_inode(&missing_id).unwrap().is_none());
+        assert!(!probe_dispatch_inode(&missing_id));
+        assert!(take_inode_run(&missing_id, "r1").unwrap().is_none());
         assert!(take_inode_run_in(dir.path(), None, "r1").unwrap().is_none());
 
         let file = dir.path().join("regular");
@@ -245,48 +390,69 @@ mod tests {
             Err(StoreError::Io(_))
         ));
 
-        // Invalid directory mode refuses both dispatch and run inode locks and readonly probe.
+        let fifo = dir.path().join("pipe.db");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let fifo_id = LockIdentity::of(&fifo).unwrap();
+        assert!(matches!(
+            take_dispatch_inode(&fifo_id),
+            Err(InodeLockErr::Invalid(_))
+        ));
+        assert!(!probe_dispatch_inode(&fifo_id));
+
+        let bad_target = LockIdentity {
+            canonical: file.join("not-a-dir"),
+            inode: None,
+            hard_linked: false,
+        };
+        assert!(matches!(
+            take_dispatch_inode(&bad_target),
+            Err(InodeLockErr::Invalid(_))
+        ));
+
         let bad_dir = dir.path().join("bad-dir");
         std::fs::create_dir(&bad_dir).unwrap();
         std::fs::set_permissions(&bad_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(open_inode_dir_readonly_at(&bad_dir).is_none());
-        assert!(matches!(
-            take_inode_dispatch_in(&bad_dir, Some((1, 2))),
-            Err(InodeLockErr::Invalid(_))
-        ));
+        assert!(ensure_inode_dir(Path::new("/")).is_err());
         assert!(matches!(
             take_inode_run_in(&bad_dir, Some((1, 2)), "r1"),
             Err(InodeRunErr::Directory(_))
         ));
 
-        // Symlinked lock file inside a valid 0700 directory refuses both dispatch and run locks.
-        let lock_dir = dir.path().join("locks");
-        std::fs::create_dir(&lock_dir).unwrap();
-        std::fs::set_permissions(&lock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock_dir = dir.path().join("nested/locks");
+        assert!(ensure_inode_dir(&lock_dir).is_ok());
         assert!(open_inode_dir_readonly_at(&lock_dir).is_some());
-        std::os::unix::fs::symlink(&file, lock_dir.join(inode_dispatch_name((1, 2)))).unwrap();
         std::os::unix::fs::symlink(&file, lock_dir.join(inode_run_name((1, 2), "r1"))).unwrap();
-        assert!(matches!(
-            take_inode_dispatch_in(&lock_dir, Some((1, 2))),
-            Err(InodeLockErr::Invalid(_))
-        ));
         assert!(matches!(
             take_inode_run_in(&lock_dir, Some((1, 2)), "r1"),
             Err(InodeRunErr::File(_))
         ));
+    }
 
-        // Hard-linked SQLite journals contend on both dispatch and run locks and report status.
+    #[test]
+    fn hard_linked_journals_contend_on_dispatch_and_run_locks_without_beside_lock() {
+        let dir = tempfile::tempdir().unwrap();
         let primary = dir.path().join("journal.db");
         let hard = dir.path().join("archive.db");
         drop(Store::open(&primary).unwrap());
         std::fs::hard_link(&primary, &hard).unwrap();
         let mut s1 = Store::open(&primary).unwrap();
         let mut s2 = Store::open(&hard).unwrap();
-        assert_eq!(
-            LockIdentity::of(&primary).unwrap().inode,
-            LockIdentity::of(&hard).unwrap().inode
-        );
+        let id_primary = LockIdentity::of(&primary).unwrap();
+        let id_hard = LockIdentity::of(&hard).unwrap();
+        assert_eq!(id_primary.inode, id_hard.inode);
+        assert!(id_primary.hard_linked);
+        assert!(id_hard.hard_linked);
+        assert!(matches!(
+            take_inode_run_with(&id_primary, None, "r1"),
+            Err(InodeRunErr::Directory(_))
+        ));
+
         let disp = take_dispatch(&mut s1).unwrap().unwrap();
+        assert!(dispatched(&hard));
+        // Removing the beside-journal lock file cannot break Linux target-inode exclusion.
+        std::fs::remove_file(format!("{}.dispatch.lock", primary.display())).unwrap();
         assert!(dispatched(&hard));
         assert!(matches!(
             take_dispatch(&mut s2).unwrap(),

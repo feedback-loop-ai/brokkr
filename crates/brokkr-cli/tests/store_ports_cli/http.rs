@@ -768,12 +768,50 @@ fn assert_sqlite_alias_contends_and_reports_status(
             .unwrap();
         let out = success(&status);
         assert!(
-            out.starts_with("held by "),
-            "dispatch status on {} did not report held: {out}",
+            out.starts_with("held by generation 1 (pid "),
+            "dispatch status on {} did not report live server holder generation and pid: {out}",
             alias.display()
         );
     }
 
+    running.signal(Signal::TERM);
+    running.joined();
+}
+
+#[cfg(target_os = "linux")]
+fn assert_linux_hardlink_survives_removed_lock_and_split_env(
+    owner: &Owner,
+    primary: &Path,
+    hard: &Path,
+) {
+    let target = format!("sqlite:{}", primary.display());
+    let mut running = Owner::spawn(owner.command_for(&target, "127.0.0.1:0"));
+    let _ = running.url("http");
+    let before = dispatch_holder_count(primary);
+    std::fs::remove_file(format!("{}.dispatch.lock", primary.display())).unwrap();
+    let split_env = tempfile::tempdir().unwrap();
+    let run_split = |args: &[&str]| {
+        brokkr(args)
+            .current_dir(owner.dir.path())
+            .env("TMPDIR", split_env.path())
+            .env("HOME", split_env.path())
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("BROKKR_STORE_URL")
+            .output()
+            .unwrap()
+    };
+    let hard_str = hard.to_str().unwrap();
+    let local = run_split(&["queue", "dispatch", "--once", "--db", hard_str]);
+    refused(&local, "dispatcher");
+    assert_eq!(dispatch_holder_count(primary), before);
+    let out = success(&run_split(&[
+        "queue", "dispatch", "status", "--db", hard_str,
+    ]));
+    assert!(
+        out.starts_with("held by generation 2 (pid "),
+        "status across hard link with split TMPDIR/HOME did not report live holder: {out}"
+    );
     running.signal(Signal::TERM);
     running.joined();
 }
@@ -846,7 +884,8 @@ fn serve_and_local_dispatch_share_one_lock_across_every_sqlite_alias() {
         "lexical .. must never open /work/journal.db"
     );
 
-    // 4. Hard link to the same SQLite file.
+    // 4. Hard link to the same SQLite file (including Linux resilience when
+    //    the beside-journal lock file is removed and TMPDIR/HOME diverge).
     let owner4 = Owner::new("sqlite");
     let primary4 = owner4.dir.path().join("journal.db");
     brokkr_store::Store::open(&primary4).unwrap();
@@ -859,6 +898,8 @@ fn serve_and_local_dispatch_share_one_lock_across_every_sqlite_alias() {
         &[&hard4, &primary4],
         &primary4,
     );
+    #[cfg(target_os = "linux")]
+    assert_linux_hardlink_survives_removed_lock_and_split_env(&owner4, &primary4, &hard4);
 
     // 5. Symlinked parent directory (models macOS /tmp -> /private/tmp, /var -> /private/var).
     let owner5 = Owner::new("sqlite");
@@ -918,8 +959,8 @@ fn serve_refuses_open_remote_dispatch_lease_after_pg_session_drops() {
     };
     let gen = worker.dispatch_hold(std::process::id()).unwrap();
 
-    // Drop ONLY the server's dedicated PG advisory lock session while `open_lease` stays OPEN.
-    mock_pg.close_advisory_lock_sessions();
+    // Drop ONLY the server's dedicated PG dispatch advisory lock session while `open_lease` stays OPEN.
+    mock_pg.close_advisory_lock_session_for("dispatch", "store");
 
     let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
     let PortLockOutcome::Acquired(local_disp) = local_pg.try_lock_dispatch().unwrap() else {
@@ -949,14 +990,36 @@ fn serve_refuses_open_remote_dispatch_lease_after_pg_session_drops() {
         generation: local_gen,
         now: "2026-12-13T12:00:06Z",
     };
-    assert!(matches!(
-        local_pg
-            .claim_next(&local_ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
-            .unwrap(),
-        brokkr_store::ports::ClaimOutcome::Claimed(_)
-    ));
+    let brokkr_store::ports::ClaimOutcome::Claimed(claimed) = local_pg
+        .claim_next(&local_ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
+        .unwrap()
+    else {
+        panic!("expected local PG dispatcher to claim entry 1");
+    };
+    local_pg
+        .queue_link_port(claimed.id, "local-pg", local_gen, "run-local-pg", "linked")
+        .unwrap();
+    local_pg
+        .queue_spawn_port(claimed.id, "local-pg", local_gen, "spawned")
+        .unwrap();
 
-    drop((open_lease, local_disp));
+    drop(local_disp);
+    // The real CLI `queue dispatch --once --store postgres://...` entry point takes the PG
+    // dispatch lock cleanly and records a fresh generation while the stale remote lease is open.
+    let cli_disp = brokkr(["queue", "dispatch", "--once", "--store", &pg_url])
+        .current_dir(owner.dir.path())
+        .env("PGPASSWORD", "pw")
+        .env_remove("BROKKR_STORE_URL")
+        .output()
+        .unwrap();
+    success(&cli_disp);
+    let after_cli = local_pg.dispatch_holder().unwrap().expect("cli holder row");
+    assert!(
+        after_cli.0 .0 > local_gen.0,
+        "CLI queue dispatch must record a newer generation: {after_cli:?} vs {local_gen:?}"
+    );
+
+    drop(open_lease);
     server.signal(Signal::TERM);
     server.joined();
 }
@@ -974,6 +1037,9 @@ fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
     let driver = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
     let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
 
+    let PortLockOutcome::Acquired(open_disp_lease) = driver.try_lock_dispatch().unwrap() else {
+        panic!("expected open remote dispatch lease");
+    };
     let PortLockOutcome::Acquired(open_run_lock) = driver.try_lock_run("run-pg-live").unwrap()
     else {
         panic!("expected open remote PG run lock");
@@ -983,8 +1049,8 @@ fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
         PortLockOutcome::Contended
     ));
 
-    // Drop dedicated advisory sessions while `open_run_lock` stays OPEN.
-    mock_pg.close_advisory_lock_sessions();
+    // Drop ONLY the run-lock advisory session, leaving serve's dispatch session live.
+    mock_pg.close_advisory_lock_session_for("run", "run-pg-live");
     let PortLockOutcome::Acquired(local_run) = local_pg.try_lock_run("run-pg-live").unwrap() else {
         panic!("local PG driver must acquire run lock after remote PG run-lock session drops");
     };
@@ -998,10 +1064,11 @@ fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
         ),
         "open remote run lock must fail LockLost after PG run-lock session drop: {run_err:?}"
     );
-    // Unrelated subject passes.
+    // Unrelated run and the still-live dispatch lease both keep working.
     driver.create_run("run-unrelated", &manifest).unwrap();
+    driver.dispatch_hold(std::process::id()).unwrap();
 
-    drop((open_run_lock, local_run));
+    drop((open_disp_lease, open_run_lock, local_run));
     server.signal(Signal::TERM);
     server.joined();
 }
@@ -1026,6 +1093,39 @@ fn http_store_refuses_malformed_brokkr_file_even_with_valid_host_token() {
         .unwrap();
     refused(&out, "is not a directory");
 
+    // An unreadable mode-000 `.brokkr` directory also refuses before opening,
+    // both with a valid host token and with an explicit `--secrets-file`.
+    let unreadable = tempfile::tempdir().unwrap();
+    let brokkr_dir = unreadable.path().join(".brokkr");
+    std::fs::create_dir(&brokkr_dir).unwrap();
+    let explicit = unreadable.path().join("explicit.env");
+    brokkr_hands::secret::store_set(&explicit, "BROKKR_STORE_TOKEN", READER).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&brokkr_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let out_host = brokkr(["runs", "--store", &url, "--json"])
+        .current_dir(unreadable.path())
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env_remove("BROKKR_STORE_URL")
+        .output()
+        .unwrap();
+    let out_flag = brokkr([
+        "runs",
+        "--store",
+        &url,
+        "--secrets-file",
+        explicit.to_str().unwrap(),
+        "--json",
+    ])
+    .current_dir(unreadable.path())
+    .env("XDG_CONFIG_HOME", &xdg)
+    .env_remove("BROKKR_STORE_URL")
+    .output()
+    .unwrap();
+    std::fs::set_permissions(&brokkr_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    refused(&out_host, "Permission denied");
+    refused(&out_flag, "Permission denied");
+
     server.signal(Signal::TERM);
     server.joined();
 }
@@ -1045,6 +1145,30 @@ fn start_parked_run_with_secrets_file(ws: &PortWs, url: &str, sf: &str, feature:
     ]);
     assert_eq!(parked.status.code(), Some(2), "{parked:?}");
     parse_stdout(&parked)["run_id"].as_str().unwrap().to_owned()
+}
+
+fn assert_repin_uses_explicit_secrets_file(ws: &PortWs, url: &str, sf: &str) {
+    refused(
+        &ws.cli(&["queue", "repin", "1", "--store", url, "--reason", "check"]),
+        "BROKKR_STORE_TOKEN",
+    );
+    let repin_out = ws.cli(&[
+        "queue",
+        "repin",
+        "1",
+        "--store",
+        url,
+        "--secrets-file",
+        sf,
+        "--reason",
+        "explicit secrets file repin",
+    ]);
+    let repin_stderr = String::from_utf8_lossy(&repin_out.stderr);
+    assert!(
+        !repin_stderr.contains("BROKKR_STORE_TOKEN")
+            && !repin_stderr.contains("unexpected argument"),
+        "queue repin must accept --secrets-file and reach the HTTP store: {repin_stderr}"
+    );
 }
 
 #[test]
@@ -1101,6 +1225,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
         sf,
         "--json",
     ]));
+    assert_repin_uses_explicit_secrets_file(&ws, &url, sf);
     let dispatched = success(&ws.cli(&[
         "queue",
         "dispatch",

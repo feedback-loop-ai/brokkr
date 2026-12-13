@@ -32,8 +32,7 @@ use uuid::Uuid;
 use super::DispatcherError;
 use crate::lock_file;
 use crate::lock_identity::{
-    inode_dispatch_name, open_inode_dir_readonly, probe_held, take_inode_dispatch, InodeLockErr,
-    LockIdentity,
+    probe_dispatch_inode, probe_held, take_dispatch_inode, InodeLockErr, LockIdentity,
 };
 
 /// What a journal's dispatch lock is named, after the journal's own name.
@@ -91,16 +90,7 @@ pub fn dispatched(journal: &Path) -> bool {
     let Ok(identity) = LockIdentity::of(journal) else {
         return false;
     };
-    if probe_held(CWD, beside(&identity.canonical)) {
-        return true;
-    }
-    let Some(id) = identity.inode else {
-        return false;
-    };
-    let Some(dir) = open_inode_dir_readonly() else {
-        return false;
-    };
-    probe_held(&dir, inode_dispatch_name(id).as_str())
+    probe_held(CWD, beside(&identity.canonical)) || probe_dispatch_inode(&identity)
 }
 
 /// Acquire both the `(dev, ino)` lock and the canonical path lock beside
@@ -111,7 +101,7 @@ fn acquire_local_dispatch(
     open: impl FnOnce(&Path) -> Option<OwnedFd>,
     holder: impl FnOnce() -> Result<Option<(Generation, u32, String)>, StoreError>,
 ) -> Result<Result<(lock_file::Held, Option<lock_file::Held>), DispatcherError>, StoreError> {
-    let inode_held = match take_inode_dispatch(identity.inode) {
+    let inode_held = match take_dispatch_inode(identity) {
         Ok(held) => held,
         Err(InodeLockErr::Contended) => {
             // The inode lock is already contended, so refusal is unconditional.

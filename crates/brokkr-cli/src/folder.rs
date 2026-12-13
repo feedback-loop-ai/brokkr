@@ -559,6 +559,9 @@ pub(crate) fn workspace_secrets(workspace: &Path) -> Result<PathBuf, FolderError
         Err(FolderError::Places(PlacesError::NoPlace { .. })) => None,
         Err(refused) => return Err(refused),
     };
+    if let Some(ref dir) = state {
+        entry(&dir.join(SECRETS))?;
+    }
     Ok(state
         .unwrap_or_else(|| workspace.join(LIBRARY_STATE))
         .join(SECRETS))

@@ -270,17 +270,20 @@ fn locked_at(
     if !safe(run_id) {
         return Err(RunLockError::UnsafeId(run_id.to_string()));
     }
-    let inode = LockIdentity::of(journal).ok().and_then(|id| id.inode);
-    let inode_held = match take_inode_run(inode, run_id) {
-        Ok(held) => held,
-        Err(InodeRunErr::Directory(path)) => return Err(RunLockError::Directory(path)),
-        Err(InodeRunErr::File(path)) => return Err(RunLockError::File(path)),
-        Err(InodeRunErr::Contended(opened)) => {
-            return Err(RunLockError::Driven {
-                run_id: run_id.to_string(),
-                holder: recorded(opened),
-            });
+    let inode_held = if let Ok(identity) = LockIdentity::of(journal) {
+        match take_inode_run(&identity, run_id) {
+            Ok(held) => held,
+            Err(InodeRunErr::Directory(path)) => return Err(RunLockError::Directory(path)),
+            Err(InodeRunErr::File(path)) => return Err(RunLockError::File(path)),
+            Err(InodeRunErr::Contended(opened)) => {
+                return Err(RunLockError::Driven {
+                    run_id: run_id.to_string(),
+                    holder: recorded(opened),
+                });
+            }
         }
+    } else {
+        None
     };
     let dir = directory(journal)?;
     let name = format!("{run_id}{SUFFIX}");
@@ -369,6 +372,9 @@ pub(crate) fn recorded_at(journal: &Path, run_id: &str) -> Option<Holder> {
     let identity = LockIdentity::of(journal).ok()?;
     if let Some(holder) = read_recorded_file(CWD, beside(&identity.canonical, run_id)) {
         return Some(holder);
+    }
+    if !identity.hard_linked {
+        return None;
     }
     let dir = open_inode_dir_readonly()?;
     read_recorded_file(&dir, inode_run_name(identity.inode?, run_id).as_str())

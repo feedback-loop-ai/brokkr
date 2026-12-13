@@ -257,13 +257,26 @@ impl MockPgServer {
     /// advisory locks, leaving all journal query connections live, and wait
     /// until the server releases their session locks.
     pub fn close_advisory_lock_sessions(&self) {
+        self.close_advisory_lock_owners(|_| true);
+    }
+
+    /// Close only the TCP connection holding the PostgreSQL session advisory
+    /// lock for `(namespace, subject)`, leaving all other lock and query
+    /// sessions live.
+    pub fn close_advisory_lock_session_for(&self, namespace: &str, subject: &str) {
+        let target = crate::locks::advisory_key(namespace, subject);
+        self.close_advisory_lock_owners(|key| key == target);
+    }
+
+    fn close_advisory_lock_owners(&self, matches: impl Fn(i64) -> bool) {
         let (lock, cvar) = &*self.locks;
         let dropped: BTreeSet<u64> = {
             let table = lock.lock().unwrap();
             let owners: BTreeSet<u64> = table
                 .session_held
-                .values()
-                .map(|&(owner, _)| owner)
+                .iter()
+                .filter(|&(&key, _)| matches(key))
+                .map(|(_, &(owner, _))| owner)
                 .collect();
             for owner in &owners {
                 if let Some(stream) = table.session_streams.get(owner) {

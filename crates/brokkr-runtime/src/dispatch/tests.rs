@@ -226,12 +226,11 @@ fn a_dispatcher_whose_lock_file_was_removed_is_fenced_out_by_the_next() {
         waits: &[],
     };
     let entry = store.queue_add(new, by).unwrap();
-    let first = take_dispatch(&mut store).unwrap().unwrap();
+    let mut first = take_dispatch(&mut store).unwrap().unwrap();
+    // Simulate a lost OS lock (e.g., lock file removed on macOS or PG session dropped)
+    // to prove the journal's monotonic generation still fences out `first`.
+    first._inode_held = None;
     std::fs::remove_file(beside(&path)).unwrap();
-    let id = crate::lock_identity::LockIdentity::of(&path).unwrap();
-    let inode_lock = crate::lock_identity::inode_dir_path()
-        .join(crate::lock_identity::inode_dispatch_name(id.inode.unwrap()));
-    std::fs::remove_file(inode_lock).unwrap();
     let mut other = Store::open(&path).unwrap();
     let second = take_dispatch(&mut other).unwrap().unwrap();
     assert_eq!(
