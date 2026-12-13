@@ -561,6 +561,7 @@ impl Engine {
             &self.repo,
             super::heads::safe_directory_scoped(&self.bundle),
             &request.plan,
+            &request.prior_findings,
             &patch_path,
         ) {
             self.abort_gate_read_ids(at.effect_id, at.attempt_id, &err.to_string())?;

@@ -22,24 +22,37 @@ pub(super) fn place(
     let GateReadPlan::Delta {
         since_head,
         current_head,
+        changed_files_total,
         ..
     } = &plan
     else {
         return plan;
     };
     let (since, head) = (since_head.clone(), current_head.clone());
+    if *changed_files_total != 0 && objects.charge_changed_blobs(&since, &head).is_none() {
+        return object_read_refusal(since, head, objects);
+    }
     let placed = plan.place_findings(threshold, |finding| {
         locate(objects, &since, &head, changed, finding).unwrap_or(FindingPlacement::Unplaceable)
     });
     if objects.exceeded() {
-        return GateReadPlan::Full {
-            trigger: WholeReadTrigger::DeltaBytesGt,
-            since_head: Some(since),
-            current_head: Some(head),
-            worktree_dirty: false,
-        };
+        return object_read_refusal(since, head, objects);
     }
     placed
+}
+
+fn object_read_refusal(since: String, head: String, objects: &ObjectReader<'_>) -> GateReadPlan {
+    let trigger = if objects.exceeded() {
+        WholeReadTrigger::DeltaBytesGt
+    } else {
+        WholeReadTrigger::UnreadableGit
+    };
+    GateReadPlan::Full {
+        trigger,
+        since_head: Some(since),
+        current_head: Some(head),
+        worktree_dirty: false,
+    }
 }
 
 fn locate(
@@ -86,34 +99,62 @@ fn blob_lines(objects: &mut ObjectReader<'_>, commit: &str, path: &str) -> Optio
     Some((lines + usize::from(partial)) as u64)
 }
 
-/// Check the exact bytes that will be published. Require each standing
-/// locator to fall inside its path's patch and that patch to occur in the
-/// complete rendering, including its Git file header. A config change
-/// between Git reads can only refuse this delta.
-pub(super) fn covers_standing(
-    repo: &Path,
-    safe_directory: bool,
-    since: &str,
-    head: &str,
-    patch: &str,
-    standing: &[Finding],
-) -> bool {
-    standing.iter().all(|finding| {
+/// Check per-path hunks against the exact bytes that will be published.
+pub(super) struct PatchCoverage<'a> {
+    pub(super) repo: &'a Path,
+    pub(super) safe_directory: bool,
+    pub(super) since: &'a str,
+    pub(super) head: &'a str,
+    pub(super) patch: &'a str,
+}
+
+impl PatchCoverage<'_> {
+    fn placement(&self, finding: &Finding) -> Option<HunkPlacement> {
         let path = finding.file().to_string();
-        let Some(file_patch) = path_patch(&mut git_cmd(repo, safe_directory), since, head, &path)
-        else {
-            return false;
+        let file_patch = path_patch(
+            &mut git_cmd(self.repo, self.safe_directory),
+            self.since,
+            self.head,
+            &path,
+        )?;
+        if !self.patch.contains(&file_patch) {
+            return None;
+        }
+        hunk_placement(file_patch.as_bytes(), finding.line())
+    }
+}
+
+pub(super) fn covers_standing(coverage: &PatchCoverage<'_>, standing: &[Finding]) -> bool {
+    standing
+        .iter()
+        .all(|finding| matches!(coverage.placement(finding), Some(HunkPlacement::Inside)))
+}
+
+/// A located carry must still be outside the published hunks and translate
+/// to the journaled line. Check the original locator on the old side.
+pub(super) fn preserves_carried(
+    coverage: &PatchCoverage<'_>,
+    carried: &[Finding],
+    prior: &[Finding],
+) -> bool {
+    carried.iter().all(|finding| {
+        let Some(line) = finding.line() else {
+            return true;
         };
+        let old = prior.iter().find(|old| old.key() == finding.key());
         matches!(
-            hunk_placement(file_patch.as_bytes(), finding.line()),
-            Some(HunkPlacement::Inside)
-        ) && patch.contains(&file_patch)
+            old.and_then(|old| coverage.placement(old)),
+            Some(HunkPlacement::Outside(translated)) if translated.get() == line
+        )
     })
 }
 
 fn path_patch(cmd: &mut Command, since: &str, head: &str, path: &str) -> Option<String> {
     let bytes = read_bounded_patch(cmd.args(diff_patch_args(since, head)).arg(path)).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
+    if text.is_empty() {
+        return Some(String::new());
+    }
     let start = text.find("\ndiff --git ")?;
     Some(text[start..].to_owned())
 }

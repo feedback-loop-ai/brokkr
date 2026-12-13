@@ -1,22 +1,26 @@
 //! Decision 0109 ruling 9. Derive ancestry from commit bytes even when
 //! repository metadata describes a different graph.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::process::Command;
+use std::rc::Rc;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_read::is_commit_id;
 
-use super::{git_cmd, git_commit_output, read_bounded_output};
+use super::{diff_listing_args, git_cmd, git_commit_output, git_stdout, read_bounded_output};
 
 const MAX_COMMITS: usize = 1_000;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
+
+type ObjectBytes = Rc<[u8]>;
 
 pub(super) struct ObjectReader<'a> {
     repo: &'a Path,
     safe_directory: bool,
     remaining: Option<usize>,
+    verified: HashMap<(&'static str, String), ObjectBytes>,
 }
 
 impl<'a> ObjectReader<'a> {
@@ -25,6 +29,7 @@ impl<'a> ObjectReader<'a> {
             repo,
             safe_directory,
             remaining: Some(MAX_OBJECT_BYTES),
+            verified: HashMap::new(),
         }
     }
 
@@ -36,7 +41,7 @@ impl<'a> ObjectReader<'a> {
         self.remaining.is_none()
     }
 
-    pub(super) fn commit_blob(&mut self, commit: &str, path: &str) -> Option<Vec<u8>> {
+    pub(super) fn commit_blob(&mut self, commit: &str, path: &str) -> Option<ObjectBytes> {
         self.remaining?;
         let spec = format!("{commit}:{path}");
         let id = git_commit_output(
@@ -46,14 +51,66 @@ impl<'a> ObjectReader<'a> {
         self.read("blob", &id)
     }
 
-    pub(super) fn read(&mut self, kind: &str, id: &str) -> Option<Vec<u8>> {
+    pub(super) fn read(&mut self, kind: &'static str, id: &str) -> Option<ObjectBytes> {
         let remaining = self.remaining?;
+        let key = (kind, id.to_owned());
+        if let Some(bytes) = self.verified.get(&key) {
+            return Some(Rc::clone(bytes));
+        }
         let bytes =
             read_bounded_output(self.command().args(["cat-file", kind, id]), remaining).ok()?;
         self.remaining = remaining.checked_sub(bytes.len());
         self.remaining?;
-        verified(bytes, kind, id)
+        let bytes = Rc::from(verified(bytes, kind, id)?);
+        self.verified.insert(key, Rc::clone(&bytes));
+        Some(bytes)
     }
+
+    /// Charge each version of a changed path, independent of finding placement.
+    pub(super) fn charge_changed_blobs(&mut self, since: &str, head: &str) -> Option<()> {
+        let run_git = |args: &[&str]| self.command().args(args).output().ok();
+        let raw = git_stdout(&run_git, &diff_listing_args("--raw", since, head))?;
+        for entry in raw_entries(&raw)? {
+            for (mode, id) in entry.sides {
+                if mode != "000000" {
+                    self.read("blob", id)?;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+pub(super) struct RawEntry<'a> {
+    sides: [(&'a str, &'a str); 2],
+}
+
+impl RawEntry<'_> {
+    pub(super) fn has_gitlink(&self) -> bool {
+        self.sides.iter().any(|(mode, _)| *mode == "160000")
+    }
+}
+
+/// Each NUL-delimited raw entry has a metadata record followed by one path.
+pub(super) fn raw_entries(raw: &[u8]) -> Option<Vec<RawEntry<'_>>> {
+    let mut records = raw.split(|&byte| byte == 0);
+    let mut entries = Vec::new();
+    while let Some(header) = records.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let header = std::str::from_utf8(header.strip_prefix(b":")?).ok()?;
+        let mut fields = header.split(' ');
+        let old_mode = fields.next()?;
+        let new_mode = fields.next()?;
+        let old_id = fields.next()?;
+        let new_id = fields.next()?;
+        records.next().filter(|path| !path.is_empty())?;
+        entries.push(RawEntry {
+            sides: [(old_mode, old_id), (new_mode, new_id)],
+        });
+    }
+    Some(entries)
 }
 
 fn verified(bytes: Vec<u8>, kind: &str, id: &str) -> Option<Vec<u8>> {
@@ -72,10 +129,10 @@ fn has_identity(kind: &str, id: &str, bytes: &[u8]) -> bool {
     sha256_bytes(&framed) == id
 }
 
-pub(super) fn proves_ancestry(
+pub(super) fn proves_ancestry<T: AsRef<[u8]>>(
     since: &str,
     head: &str,
-    mut read_commit: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut read_commit: impl FnMut(&str) -> Option<T>,
 ) -> bool {
     let mut pending = VecDeque::from([head.to_owned()]);
     let mut seen = BTreeSet::from([head.to_owned()]);
@@ -86,7 +143,7 @@ pub(super) fn proves_ancestry(
         let Some(bytes) = read_commit(&id) else {
             return false;
         };
-        let Some(parents) = parents(&bytes, id.len()) else {
+        let Some(parents) = parents(bytes.as_ref(), id.len()) else {
             return false;
         };
         if id == since {

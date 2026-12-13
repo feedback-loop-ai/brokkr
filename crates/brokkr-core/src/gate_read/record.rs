@@ -330,5 +330,8 @@ pub enum GateReadInput {
         patch_summary_path: String,
         #[serde(default)]
         standing_findings: Vec<Finding>,
+        /// Bind follow-up keys and translated locators to the request input digest.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        carried_findings: Vec<CarriedFinding>,
     },
 }

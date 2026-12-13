@@ -318,7 +318,7 @@ impl GateReadPlan {
                 changed_files,
                 changed_files_total,
                 standing_findings,
-                ..
+                carried_findings,
             } => GateReadInput::Delta {
                 since_head: since_head.clone(),
                 current_head: current_head.clone(),
@@ -327,6 +327,7 @@ impl GateReadPlan {
                 changed_files_truncated: *changed_files_total > changed_files.len(),
                 patch_summary_path,
                 standing_findings: standing_findings.clone(),
+                carried_findings: carried_findings.iter().map(CarriedFinding::from).collect(),
             },
         }
     }
@@ -455,7 +456,11 @@ pub fn plan_gate_read(
             current_head,
             worktree_dirty,
         } => GateReadPlan::Full {
-            trigger: WholeReadTrigger::DeltaBytesGt,
+            trigger: if worktree_dirty || prior.worktree_dirty {
+                WholeReadTrigger::WorktreeDirty
+            } else {
+                WholeReadTrigger::DeltaBytesGt
+            },
             since_head: Some(since_head.to_string()),
             current_head: Some(current_head),
             worktree_dirty,
