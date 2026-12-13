@@ -377,6 +377,37 @@ fn pg_read_only_partial_column_grant_on_queue_merges_fails_with_privilege_error(
 }
 
 #[test]
+fn pg_writable_init_with_insert_and_entry_id_select_on_queue_merges_succeeds() {
+    let srv = seed_v4_claimed_queue();
+    {
+        let mut db = srv.db.lock().unwrap();
+        // Owner revoked table-level SELECT on brokkr_queue_merges and kept
+        // INSERT plus SELECT(entry_id): enough for every production statement
+        // (INSERT without RETURNING and EXISTS on entry_id).
+        db.table_insert_grants.insert("brokkr_queue_merges".into());
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["entry_id".to_owned()].into_iter().collect(),
+        );
+    }
+
+    let rw = PgStore::connect(&srv.config()).unwrap();
+    rw.queue_merge(
+        EntryId(1),
+        Attribution {
+            operator: "owner",
+            reason: "PR merged",
+        },
+    )
+    .unwrap();
+    assert_queue_reads_merged(&rw);
+
+    // Fresh read-only opens still enforce the per-column SELECT check.
+    let ro_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&ro_err, "brokkr_queue_merges");
+}
+
+#[test]
 fn pg_domain_typed_queue_merges_column_opens_read_only_and_writable() {
     let srv = seed_v4_merged_queue();
     srv.db.lock().unwrap().column_domain_types.insert(

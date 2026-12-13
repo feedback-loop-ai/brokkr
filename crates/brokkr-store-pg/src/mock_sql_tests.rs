@@ -538,3 +538,32 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         .insert("brokkr_queue_merges".into());
     assert!(rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]).is_empty());
 }
+
+#[test]
+fn mock_queue_merge_insert_grant_exposes_info_schema_without_select() {
+    let srv = MockPgServer::start();
+    let mut client = PgClient::connect(&srv.config()).unwrap();
+    let catalog_cols = crate::test_support::schema_sql::CATALOG_COLUMNS_SQL;
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.table_insert_grants.insert("brokkr_queue_merges".into());
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["entry_id".into()].into_iter().collect(),
+        );
+    }
+    assert_eq!(
+        rows(
+            &mut client,
+            INFO_SCHEMA_COLS_SQL,
+            &[Some("brokkr_queue_merges")]
+        )
+        .len(),
+        5
+    );
+    let cat_rows = rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]);
+    assert_eq!(cat_rows.len(), 5);
+    assert_eq!(cat_rows[0][1].as_deref(), Some("bigint"));
+    assert_eq!(cat_rows[0][3].as_deref(), Some("0"));
+    assert_eq!(cat_rows[1][3].as_deref(), Some("1"));
+}

@@ -64,12 +64,12 @@ pub(crate) fn queue_merges_table_exists(tx: &mut PgClient) -> Result<bool, PgErr
     Ok(true)
 }
 
-/// Verify `brokkr_queue_merges` columns and `SELECT` privileges in a single
-/// statement: `pg_catalog.pg_attribute` establishes column existence and
-/// `SELECT` readability, while `LEFT JOIN information_schema.columns` keeps
-/// type and nullability resolution identical to `verify_table_columns`
-/// (including domain-typed columns) without widening `SELECT` checks onto
-/// other tables.
+/// Verify `brokkr_queue_merges` columns and `SELECT` privileges on fresh
+/// read-only opens in a single statement: `pg_catalog.pg_attribute`
+/// establishes column existence and `SELECT` readability, while `LEFT JOIN
+/// information_schema.columns` keeps type and nullability resolution identical
+/// to `verify_table_columns` (including domain-typed columns) without widening
+/// `SELECT` checks onto other tables or writable initialization.
 pub(super) fn verify_queue_merges_columns(
     tx: &mut PgClient,
     table: &TableSpec,

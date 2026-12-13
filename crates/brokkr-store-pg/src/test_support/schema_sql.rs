@@ -207,6 +207,10 @@ fn column_meta(db: &MockDb, table: &str, col: &crate::schema::ColumnSpec) -> (St
     )
 }
 
+fn table_exposes_info_schema_columns(db: &MockDb, table: &str) -> bool {
+    db.table_reference_grants.contains(table) || db.table_insert_grants.contains(table)
+}
+
 fn catalog_column_meta(
     db: &MockDb,
     table: &str,
@@ -215,7 +219,7 @@ fn catalog_column_meta(
     readable: bool,
 ) -> (Option<String>, Option<String>) {
     if use_info_schema {
-        if readable || db.table_reference_grants.contains(table) {
+        if readable || table_exposes_info_schema_columns(db, table) {
             let (ty, null_word) = column_meta(db, table, col);
             (Some(ty), Some(null_word))
         } else {
@@ -258,14 +262,14 @@ fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
     if db.omit_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
-    let has_references = db.table_reference_grants.contains(table);
+    let exposes_columns = table_exposes_info_schema_columns(db, table);
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
     let rows = cols
         .iter()
         .filter(|c| {
             !db.omit_columns
                 .contains(&(table.to_string(), c.name.to_string()))
-                && (has_references || column_has_select(db, table, c.name))
+                && (exposes_columns || column_has_select(db, table, c.name))
         })
         .map(|c| {
             let (ty, null_word) = column_meta(db, table, c);
