@@ -1,6 +1,6 @@
 # 0158 — pi boxes its hands
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-10
 Built: built
 

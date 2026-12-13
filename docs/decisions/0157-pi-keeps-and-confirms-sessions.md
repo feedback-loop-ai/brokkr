@@ -1,6 +1,6 @@
 # 0157 — pi keeps and confirms sessions
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-10
 Built: built
 Extends: 0151

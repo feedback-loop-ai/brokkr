@@ -147,6 +147,9 @@ Changes merged since v0.18.0 that the next release's notes carry.
 
 ## Changed
 
+- **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
+  With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
+
 - **Seat launches refuse installed harnesses of another major version**
   ([#1240](https://github.com/feedback-loop-ai/brokkr/issues/1240)
   slice 2). During compilation and dispatch, `brokkr-runtime` seals each

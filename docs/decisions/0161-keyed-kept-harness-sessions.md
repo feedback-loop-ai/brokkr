@@ -1,6 +1,6 @@
 # 0161 — One keyed home for kept harness sessions
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-11
 Built: built
 Supersedes in part: 0157, 0159
