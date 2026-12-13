@@ -21,7 +21,7 @@ fn ultra_l1_answers_confirm_served_pin_cost_and_usage() {
         (replay!("ultra-l1-carbon"), CARBON, 22, 20),
         (replay!("ultra-l1-hydrogen"), HYDROGEN, 21, 19),
     ] {
-        let (invocation, rows) = recording.drive((pin, "high"), &[]);
+        let (invocation, rows) = recording.drive((pin, "high"), Vec::new());
         let invocation = invocation.unwrap();
         assert_eq!(answer(&invocation), "READY");
         let meta = invocation.session_meta;
@@ -36,7 +36,7 @@ fn ultra_l1_answers_confirm_served_pin_cost_and_usage() {
         assert_eq!(meta.get("total_cost_usd"), None);
         assert!(rows.is_empty());
     }
-    let (invocation, _) = replay!("ultra-l1-neon").drive((CARBON, "high"), &[]);
+    let (invocation, _) = replay!("ultra-l1-neon").drive((CARBON, "high"), Vec::new());
     assert_eq!(
         words(&invocation.unwrap()),
         format!("model_substituted: the seat pinned '{CARBON}' and pi served '{NEON}'")
@@ -45,7 +45,7 @@ fn ultra_l1_answers_confirm_served_pin_cost_and_usage() {
 
 #[test]
 fn ultra_tools_neon_preserves_the_gate_decisions() {
-    let (invocation, rows) = replay!("ultra-tools-neon").drive((NEON, "high"), &[]);
+    let (invocation, rows) = replay!("ultra-tools-neon").drive((NEON, "high"), Vec::new());
     assert_eq!(answer(&invocation.unwrap()), "DONE");
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[0]["target"], "probe.txt");
@@ -68,7 +68,7 @@ fn ultra_l3_carbon_confirms_the_boxed_shape() {
     let workspace = "mcp__engine_hands__workspace_exec";
     let (invocation, rows) = replay!("ultra-l3-carbon").drive_with_tools(
         (CARBON, "high"),
-        &[],
+        Vec::new(),
         Some(&["mcp__engine_hands__engine_ping", workspace]),
     );
     let invocation = invocation.unwrap();
@@ -79,8 +79,11 @@ fn ultra_l3_carbon_confirms_the_boxed_shape() {
     assert_eq!(rows[1]["tool"], workspace);
     assert_eq!(rows[1]["is_error"], false);
 
-    let (refusal, rows) =
-        replay!("ultra-l3-carbon").drive_with_tools((CARBON, "high"), &[], Some(&[workspace]));
+    let (refusal, rows) = replay!("ultra-l3-carbon").drive_with_tools(
+        (CARBON, "high"),
+        Vec::new(),
+        Some(&[workspace]),
+    );
     assert_eq!(
         words(&refusal.unwrap()),
         format!("hands_unconfirmed: pi declared tools [mcp__engine_hands__engine_ping, {workspace}], expected [{workspace}]")
@@ -137,7 +140,7 @@ fn ultra_effort_recordings_refuse_every_served_clamp() {
             "xhigh",
         ),
     ] {
-        let (invocation, _) = recording.drive((pin, asked), &[]);
+        let (invocation, _) = recording.drive((pin, asked), Vec::new());
         let invocation = invocation.unwrap();
         if asked == served {
             assert_eq!(answer(&invocation), "READY");
@@ -176,7 +179,7 @@ fn ultra_recorded_errors_refuse_with_pi_provider_words() {
         (replay!("signed-out"), "dashscope/glm-5.4",
             "not_logged_in: pi found no API key for dashscope"),
     ] {
-        let (invocation, rows) = recording.drive((pin, "high"), &[]);
+        let (invocation, rows) = recording.drive((pin, "high"), Vec::new());
         let invocation = invocation.unwrap();
         assert_eq!(words(&invocation), expected);
         assert_eq!(invocation.refusal.unwrap().class(), RefusalClass::Other);
@@ -254,7 +257,7 @@ fn ultra_allowance_429_is_distinct_from_other_provider_errors() {
             }
         });
         let stdout = format!("{}\n{row}\n", ready().lines().next().unwrap());
-        let (invocation, rows) = synthetic(&stdout).drive((pin, "high"), &[]);
+        let (invocation, rows) = synthetic(&stdout).drive((pin, "high"), Vec::new());
         let invocation = invocation.unwrap();
         assert_eq!(
             words(&invocation),
@@ -415,7 +418,9 @@ fn ultra_staging_refuses_an_existing_destination_at_the_write_edge() {
     let file = dir.path().join("auth.json");
     let original = format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#);
     fs::write(&file, &original).unwrap();
-    let error = auth::stage(dir.path()).unwrap_err();
+    let Err(error) = auth::stage(dir.path()) else {
+        panic!("expected write refusal");
+    };
     let auth::StageError::Write(ref inner) = error else {
         panic!("expected a private credential write refusal");
     };
@@ -487,44 +492,173 @@ const ULTRA_SECRETS: [&str; 6] = [
 const ULTRA_STDERR_LEAK: &str =
     "warn fixture-refresh-token fixture-access-token fixture-private-key\n";
 
-fn assert_masked_ultra_answer_and_result(
+fn write_ultra_auth(op_agent: &Path, entry_json: &str) {
+    fs::create_dir_all(op_agent).unwrap();
+    fs::write(
+        op_agent.join("auth.json"),
+        format!(r#"{{"google-ai-ultra":{entry_json}}}"#),
+    )
+    .unwrap();
+}
+
+struct UltraFixture {
+    dir: tempfile::TempDir,
+    workdir: PathBuf,
+    op_agent: PathBuf,
+    args: Vec<String>,
+    seat: SeatArgv,
+}
+
+impl UltraFixture {
+    fn open(env: &mut EnvGuard, entry_json: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let workdir = dir.path().join("work");
+        let op_agent = dir.path().join("operator-agent");
+        fs::create_dir_all(&workdir).unwrap();
+        write_ultra_auth(&op_agent, entry_json);
+        env.set(AGENT_DIR_ENV, &op_agent);
+        let args = strings(&[MODEL_FLAG, NEON, THINKING_FLAG, "high"]);
+        let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
+        Self {
+            dir,
+            workdir,
+            op_agent,
+            args,
+            seat,
+        }
+    }
+
+    fn workdir_str(&self) -> &str {
+        self.workdir.to_str().unwrap()
+    }
+}
+
+fn stream_frame() -> (String, Value, Value) {
+    (
+        ready().lines().next().unwrap().to_owned(),
+        boxed_declared_row(),
+        json!({"type": "agent_settled", "aborted": false}),
+    )
+}
+
+fn tool_pair(call_id: &str, path: &str) -> (Value, Value) {
+    let ws = crate::adapters::DEFAULT_WORKSPACE_TOOL;
+    (
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": call_id,
+            "toolName": ws,
+            "args": {"path": path}
+        }),
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": call_id,
+            "toolName": ws,
+            "isError": false
+        }),
+    )
+}
+
+fn ultra_seat_start(
     dir: &Path,
     workdir: &Path,
+    result_file: Option<&Path>,
+    secrets_store: Option<(&Path, &[&str])>,
+    measured_versions: &[&str],
+    probe: bool,
+) -> Value {
+    let role_file = dir.join("role.md");
+    fs::write(&role_file, "# role\n").unwrap();
+    let mut sealed = boxed_serving();
+    sealed.isolation.measured_versions = measured_versions.iter().map(|v| (*v).into()).collect();
+    let mut input = json!({
+        "workdir": workdir,
+        "role_path": role_file,
+        "allowed_results": ["pass"],
+        (SERVING_INPUTS): sealed.value(),
+        (ARTIFACT_ROOT): dir.join("artifacts"),
+    });
+    if let Some(result_file) = result_file {
+        input["result_path"] = json!(result_file);
+    }
+    if let Some((store, names)) = secrets_store {
+        input["secrets_file"] = json!(store);
+        input["secrets"] = json!(names);
+    }
+    let mut msg = json!({
+        "effect_id": "eff-1",
+        "attempt_id": "att-1",
+        "input": input,
+    });
+    if probe {
+        msg["probe"] = json!(true);
+    }
+    msg
+}
+
+fn drive_seat(env: &mut EnvGuard, bin: &str, extra: &[String], start: &Value) -> Vec<crate::Body> {
+    env.set("BROKKR_PI_BIN", bin);
+    let mut bodies = Vec::new();
+    assert!(crate::adapters::start::run_seat_unread(
+        AdapterKind::Pi,
+        extra,
+        start,
+        None,
+        &mut |body| bodies.push(body),
+    ));
+    bodies
+}
+
+fn assert_seat_hides(
+    env: &mut EnvGuard,
+    fx: &UltraFixture,
+    bin: &str,
+    result_file: Option<&Path>,
+    needles: &[&str],
+) {
+    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, result_file, None, &[], false);
+    let wire = bodies_text(&drive_seat(env, bin, &fx.args, &start));
+    for needle in needles {
+        assert!(!wire.contains(needle), "wire leaked {needle}: {wire}");
+    }
+}
+
+fn bodies_text(bodies: &[crate::Body]) -> String {
+    serde_json::to_string(bodies).unwrap()
+}
+
+fn assert_masked_ultra_answer_and_result(
+    env: &mut EnvGuard,
+    dir: &Path,
+    workdir: &Path,
+    args: &[String],
     seat: &SeatArgv,
     input: &Value,
 ) {
     let session = ready().lines().next().unwrap().to_owned();
-    let ws = crate::adapters::DEFAULT_WORKSPACE_TOOL;
     let declared = boxed_declared_row();
-    let tool_start = json!({
-        "type": "tool_execution_start",
-        "toolCallId": "call-fixture-access-token",
-        "toolName": ws,
-        "args": {"path": "dir/fixture-refresh-token.txt"}
-    });
-    let tool_end = json!({
-        "type": "tool_execution_end",
-        "toolCallId": "call-fixture-access-token",
-        "toolName": ws,
-        "isError": false
-    });
+    let (tool_start, tool_end) =
+        tool_pair("call-fixture-access-token", "dir/fixture-refresh-token.txt");
     let answer_row = assistant_answer_row(
         "google-ai-ultra",
         "gemini-4-neon",
-        "oauth P-256 ok fixture-refresh-token fixture-access-token fixture-private-key fixture-dpop-x-coord fixture-dpop-y-coord fixture-dpop-nonce",
+        "oauth EC P-256 1720000000000 fixture-refresh-token fixture-access-token fixture-private-key fixture-dpop-x-coord fixture-dpop-y-coord fixture-dpop-nonce",
     );
     let settled = json!({"type": "agent_settled", "aborted": false});
+    let result_file = dir.join("result.json");
+    let result_payload = r#"{"result":"pass","notes":"fixture-refresh-token fixture-access-token fixture-private-key"}"#;
     let bin = executable(
         dir,
         "fake-pi-ultra-answer",
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nenv | grep -q 'fixture-refresh-token' && exit 61\ncat <<'EOF'\n{session}\n{declared}\n{tool_start}\n{tool_end}\n{answer_row}\n{settled}\nEOF\nprintf '%s' '{ULTRA_STDERR_LEAK}' >&2\n"
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nenv | grep -q 'fixture-refresh-token' && exit 61\nprintf '%s' '{result_payload}' > '{}'\ncat <<'EOF'\n{session}\n{declared}\n{tool_start}\n{tool_end}\n{answer_row}\n{settled}\nEOF\nprintf '%s' '{ULTRA_STDERR_LEAK}' >&2\n",
+            result_file.display()
         ),
     );
     let ctx = launch_ctx(&bin, seat, workdir.to_str().unwrap(), input);
-    let (inv, rows) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
+    let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
     let text = answer(&inv);
-    assert!(text.contains("oauth P-256 ok"), "{text}");
+    assert!(text.contains("oauth EC P-256 1720000000000"), "{text}");
     assert!(
         text.contains("[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
         "{text}"
@@ -532,33 +666,29 @@ fn assert_masked_ultra_answer_and_result(
     for needle in ULTRA_SECRETS {
         assert!(!text.contains(needle), "answer leaked {needle}: {text}");
         assert!(!inv.stderr.contains(needle), "stderr leaked {needle}");
-        for (_, row) in &rows {
-            assert!(!row.to_string().contains(needle), "row leaked {needle}");
-        }
     }
     assert!(inv.stderr.contains("[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"));
-    let result_file = dir.join("result.json");
-    fs::write(
-        &result_file,
-        r#"{"result":"pass","notes":"fixture-refresh-token fixture-access-token fixture-private-key"}"#,
-    )
-    .unwrap();
-    let role_file = dir.join("role.md");
-    fs::write(&role_file, "# role\n").unwrap();
-    let start_msg = json!({
-        "effect_id": "eff-1",
-        "attempt_id": "att-1",
-        "input": {
-            "workdir": workdir,
-            "result_path": result_file,
-            "role_path": role_file,
-            "allowed_results": ["pass"],
-        }
-    });
-    let mut bodies = Vec::new();
-    crate::adapters::start::settle_invocation(AdapterKind::Pi, &start_msg, inv, &mut |b| {
-        bodies.push(b);
-    });
+
+    let start = ultra_seat_start(dir, workdir, Some(&result_file), None, &[], false);
+    let bodies = drive_seat(env, &bin, args, &start);
+    let wire = bodies_text(&bodies);
+    for needle in ULTRA_SECRETS {
+        assert!(!wire.contains(needle), "wire body leaked {needle}: {wire}");
+    }
+    let checkpoints: Vec<&Value> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            crate::Body::Checkpoint { data, .. } => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        checkpoints.iter().any(|row| {
+            row["tool_use_id"] == "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+                && row["target"] == "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL].txt"
+        }),
+        "masked tool checkpoint missing: {checkpoints:?}"
+    );
     let result_body = bodies
         .iter()
         .find_map(|body| match body {
@@ -568,7 +698,7 @@ fn assert_masked_ultra_answer_and_result(
             } => Some(value),
             _ => None,
         })
-        .expect("run_seat_with must emit masked Body::Result");
+        .expect("run_seat must emit masked Body::Result");
     assert_eq!(
         result_body["notes"],
         "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
@@ -623,7 +753,6 @@ fn assert_other_provider_unchanged(dir: &Path, workdir: &Path) {
     let input = json!({});
     let ctx = launch_ctx(&bin, &seat, workdir.to_str().unwrap(), &input);
     let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
-    assert!(inv.staged_secrets.is_empty());
     assert_eq!(
         answer(&inv),
         "fixture-refresh-token fixture-access-token fixture-private-key"
@@ -634,24 +763,18 @@ fn assert_other_provider_unchanged(dir: &Path, workdir: &Path) {
 #[test]
 fn ultra_staged_credential_secrets_are_masked_on_every_path() {
     let mut env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
-    let workdir = dir.path().join("work");
-    let op_agent = dir.path().join("operator-agent");
-    fs::create_dir_all(&workdir).unwrap();
-    fs::create_dir_all(&op_agent).unwrap();
-    let entry_with_short = r#"{"type":"oauth","tag":"ok","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}"#;
-    fs::write(
-        op_agent.join("auth.json"),
-        format!(r#"{{"google-ai-ultra":{entry_with_short}}}"#),
-    )
-    .unwrap();
-    env.set(AGENT_DIR_ENV, &op_agent);
-    let input = boxed_ultra_input(dir.path(), None);
-    let args = strings(&[MODEL_FLAG, NEON, THINKING_FLAG, "high"]);
-    let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
-    assert_masked_ultra_answer_and_result(dir.path(), &workdir, &seat, &input);
-    assert_masked_ultra_refusal(dir.path(), &workdir, &seat, &input);
-    assert_other_provider_unchanged(dir.path(), &workdir);
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let input = boxed_ultra_input(fx.dir.path(), None);
+    assert_masked_ultra_answer_and_result(
+        &mut env,
+        fx.dir.path(),
+        &fx.workdir,
+        &fx.args,
+        &fx.seat,
+        &input,
+    );
+    assert_masked_ultra_refusal(fx.dir.path(), &fx.workdir, &fx.seat, &input);
+    assert_other_provider_unchanged(fx.dir.path(), &fx.workdir);
 }
 
 #[test]
@@ -738,4 +861,434 @@ fn ultra_staging_uses_scratch_dir_and_removes_auth_after_answer_and_refusal() {
         );
         assert!(!staged_dir.exists(), "staged agent dir survived {name}");
     }
+}
+
+#[test]
+fn ultra_version_probe_refusal_and_error_arm_mask_staged_secrets() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-bad-version",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '2.0.0-fixture-private-key+fixture-refresh-token\n'; exit 0; fi\nexit 99\n",
+    );
+    let mut sealed = boxed_serving();
+    sealed.isolation.measured_versions = vec![VERSION.into()];
+    let input = json!({
+        (SERVING_INPUTS): sealed.value(),
+        (ARTIFACT_ROOT): fx.dir.path().join("artifacts"),
+    });
+    let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &input);
+    let text = invoke_kind(AdapterKind::Pi, &ctx, false)
+        .err()
+        .expect("incompatible major version must refuse")
+        .to_string();
+    assert!(
+        text.contains(
+            "2.0.0-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]+[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("fixture-private-key"), "{text}");
+    assert!(!text.contains("fixture-refresh-token"), "{text}");
+
+    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[VERSION], false);
+    let bodies = drive_seat(&mut env, &bin, &fx.args, &start);
+    let wire = bodies_text(&bodies);
+    assert!(!wire.contains("fixture-private-key"), "{wire}");
+    assert!(!wire.contains("fixture-refresh-token"), "{wire}");
+    let error_msg = bodies
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Result {
+                error: Some(err), ..
+            } => Some(err.as_str()),
+            _ => None,
+        })
+        .expect("version refusal must emit failed Result");
+    assert!(
+        error_msg.contains("[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
+        "{error_msg}"
+    );
+}
+
+#[test]
+fn ultra_declared_and_staged_secrets_mask_overlaps_in_one_pass() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared_row, settled) = stream_frame();
+
+    for (case, decl_name, decl_val, staged_access, outer, fragments) in [
+        (
+            "declared-inside-staged",
+            "DECLARED_INNER",
+            "inner-declared-val",
+            "head-inner-declared-val-tail",
+            "head-inner-declared-val-tail",
+            ["head-", "-tail", "inner-declared-val"],
+        ),
+        (
+            "staged-inside-declared",
+            "DECLARED_OUTER",
+            "lead-inner-staged-tok-end",
+            "inner-staged-tok",
+            "lead-inner-staged-tok-end",
+            ["lead-", "-end", "inner-staged-tok"],
+        ),
+    ] {
+        let entry = format!(
+            r#"{{"type":"oauth","refresh":"fixture-refresh-token","access":"{staged_access}","expires":1720000000000,"dpopKey":{{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}}"#
+        );
+        write_ultra_auth(&fx.op_agent, &entry);
+        let store = fx.dir.path().join(format!("{case}.env"));
+        crate::secret::store_set(&store, decl_name, decl_val).unwrap();
+        let (tool_start, tool_end) = tool_pair(&format!("id:{outer}"), &format!("p/{outer}"));
+        let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", outer);
+        let result_file = fx.dir.path().join(format!("{case}-result.json"));
+        let bin = executable(
+            fx.dir.path(),
+            &format!("fake-pi-{case}"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '{{\"result\":\"pass\",\"notes\":\"%s\"}}' '{outer}' > '{}'\ncat <<'EOF'\n{session}\n{declared_row}\n{tool_start}\n{tool_end}\n{answer_row}\n{settled}\nEOF\nprintf 'err:%s\n' '{outer}' >&2\n",
+                result_file.display()
+            ),
+        );
+        let start = ultra_seat_start(
+            fx.dir.path(),
+            &fx.workdir,
+            Some(&result_file),
+            Some((&store, &[decl_name])),
+            &[],
+            false,
+        );
+        let wire = bodies_text(&drive_seat(&mut env, &bin, &fx.args, &start));
+        let boxed_input = boxed_ultra_input(fx.dir.path(), None);
+        let ctx = LaunchContext {
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![
+                crate::adapters::tests::binding(decl_name, decl_val),
+            ]),
+            ..launch_ctx(&bin, &fx.seat, fx.workdir_str(), &boxed_input)
+        };
+        let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
+        let ans = answer(&inv);
+        let err_row =
+            assistant_error_row("google-ai-ultra", "gemini-4-neon", &format!("401 {outer}"));
+        let err_bin = executable(
+            fx.dir.path(),
+            &format!("fake-pi-{case}-err"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\ncat <<'EOF'\n{session}\n{declared_row}\n{err_row}\nEOF\n"
+            ),
+        );
+        let err_start = ultra_seat_start(
+            fx.dir.path(),
+            &fx.workdir,
+            None,
+            Some((&store, &[decl_name])),
+            &[],
+            false,
+        );
+        let err_wire = bodies_text(&drive_seat(&mut env, &err_bin, &fx.args, &err_start));
+        for frag in fragments {
+            assert!(!wire.contains(frag), "{case} wire leaked {frag}: {wire}");
+            assert!(!ans.contains(frag), "{case} answer leaked {frag}: {ans}");
+            assert!(!inv.stderr.contains(frag), "{case} stderr leaked {frag}");
+            assert!(!err_wire.contains(frag), "{case} refusal leaked {frag}");
+        }
+    }
+}
+
+#[test]
+fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared_row, settled) = stream_frame();
+    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"refreshed-access-tok-2","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"refreshed-dpop-nonce-2","shortNonce":"z9q"}}"#;
+    let (tool_start, tool_end) = tool_pair(
+        "call-refreshed-access-tok-2",
+        "nonce/refreshed-dpop-nonce-2",
+    );
+    let answer_row = assistant_answer_row(
+        "google-ai-ultra",
+        "gemini-4-neon",
+        "oauth refreshed-access-tok-2 refreshed-dpop-nonce-2 z9q fixture-access-token",
+    );
+    let result_file = fx.dir.path().join("refresh-result.json");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '%s' '{refreshed_json}' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"refreshed-access-tok-2 refreshed-dpop-nonce-2\"}}' > '{}'\ncat <<'EOF'\n{session}\n{declared_row}\n{tool_start}\n{tool_end}\n{answer_row}\n{settled}\nEOF\nprintf 'stderr refreshed-access-tok-2 refreshed-dpop-nonce-2\n' >&2\n",
+        result_file.display()
+    );
+    let bin = executable(fx.dir.path(), "fake-pi-refresh", &script);
+    assert_seat_hides(
+        &mut env,
+        &fx,
+        &bin,
+        Some(&result_file),
+        &[
+            "refreshed-access-tok-2",
+            "refreshed-dpop-nonce-2",
+            "fixture-access-token",
+        ],
+    );
+    let boxed_input = boxed_ultra_input(fx.dir.path(), None);
+    let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &boxed_input);
+    let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
+    assert_eq!(
+        answer(&inv),
+        "oauth [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+    assert!(!inv.stderr.contains("refreshed-access-tok-2"));
+    assert!(!inv.stderr.contains("refreshed-dpop-nonce-2"));
+
+    let err_row = assistant_error_row(
+        "google-ai-ultra",
+        "gemini-4-neon",
+        "401 refreshed-access-tok-2 refreshed-dpop-nonce-2",
+    );
+    let err_bin = executable(
+        fx.dir.path(),
+        "fake-pi-refresh-err",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '%s' '{refreshed_json}' > \"$PI_CODING_AGENT_DIR/auth.json\"\ncat <<'EOF'\n{session}\n{declared_row}\n{err_row}\nEOF\n"
+        ),
+    );
+    let err_start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[], false);
+    let err_wire = bodies_text(&drive_seat(&mut env, &err_bin, &fx.args, &err_start));
+    assert!(!err_wire.contains("refreshed-access-tok-2"), "{err_wire}");
+    assert!(!err_wire.contains("refreshed-dpop-nonce-2"), "{err_wire}");
+}
+
+#[test]
+fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_write() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared_row, settled) = stream_frame();
+    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"post-partial-access-tok","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"post-partial-nonce"}}"#;
+    let (partial_tool, partial_end) =
+        tool_pair("call-fixture-access-token", "keep/fixture-refresh-token");
+    let partial_answer = assistant_answer_row(
+        "google-ai-ultra",
+        "gemini-4-neon",
+        "fixture-refresh-token post-partial-access-tok post-partial-nonce",
+    );
+    let result_file = fx.dir.path().join("partial-result.json");
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-partial-refresh",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '%s\n%s\n' '{session}' '{declared_row}'\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '%s\n%s\n' '{partial_tool}' '{partial_end}'\nprintf '%s' '{refreshed_json}' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-refresh-token post-partial-access-tok post-partial-nonce\"}}' > '{}'\nprintf '%s\n%s\n' '{partial_answer}' '{settled}'\n",
+            result_file.display()
+        ),
+    );
+    assert_seat_hides(
+        &mut env,
+        &fx,
+        &bin,
+        Some(&result_file),
+        &[
+            "fixture-access-token",
+            "fixture-refresh-token",
+            "post-partial-access-tok",
+            "post-partial-nonce",
+        ],
+    );
+}
+
+#[test]
+fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
+    let mut env = EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let op_agent = dir.path().join("operator-agent");
+    env.set(AGENT_DIR_ENV, &op_agent);
+
+    for (entry, expected_field, short_val) in [
+        (
+            r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"abc","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}"#,
+            "access",
+            "abc",
+        ),
+        (
+            r#"{"type":"oauth","refresh":"short77","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}"#,
+            "refresh",
+            "short77",
+        ),
+        (
+            r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopNonce":"n12","dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}"#,
+            "dpopNonce",
+            "n12",
+        ),
+        (
+            r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"k123456"}}"#,
+            "dpopKey.d",
+            "k123456",
+        ),
+    ] {
+        write_ultra_auth(&op_agent, entry);
+        let stage_dir = tempfile::tempdir().unwrap();
+        let Err(err) = auth::stage(stage_dir.path()) else {
+            panic!("expected short secret refusal for {expected_field}");
+        };
+        let auth::StageError::ShortSecret { ref field } = err else {
+            panic!("expected ShortSecret for {expected_field}, got {err:?}");
+        };
+        assert_eq!(field, expected_field);
+        let words = err.to_string();
+        assert!(words.contains(expected_field), "{words}");
+        assert!(!words.contains(short_val), "refusal echoed secret: {words}");
+        assert!(!stage_dir.path().join("auth.json").exists());
+    }
+
+    let exact_eight = r#"{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":1720000000000,"dpopNonce":"nonce123","dpopKey":{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}"#;
+    write_ultra_auth(&op_agent, exact_eight);
+    let stage_dir = tempfile::tempdir().unwrap();
+    let staged = auth::stage(stage_dir.path()).expect("8-byte secrets must stage");
+    let values: Vec<&[u8]> = staged.secrets.iter().map(|(_, v)| v.as_slice()).collect();
+    for expected in [
+        &b"12345678"[..],
+        b"abcdefgh",
+        b"nonce123",
+        b"dpopx123",
+        b"dpopy123",
+        b"dpopd123",
+    ] {
+        assert!(values.contains(&expected), "missing {expected:?}");
+    }
+    for non_secret in [&b"oauth"[..], b"EC", b"P-256", b"1720000000000"] {
+        assert!(
+            !values.contains(&non_secret),
+            "masked non-secret {non_secret:?}"
+        );
+    }
+}
+
+#[test]
+fn signed_out_refusals_cover_every_provider_variable_in_the_help_record() {
+    let help = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/pi-cli-1-9/help.ndjson"),
+    )
+    .unwrap();
+    let mut in_env = false;
+    let mut recorded_vars = Vec::new();
+    for line in help.lines() {
+        if line == "Environment Variables:" {
+            in_env = true;
+            continue;
+        }
+        if in_env && line.starts_with("Built-in Tool Names:") {
+            break;
+        }
+        if !in_env {
+            continue;
+        }
+        let Some((var, _)) = line.trim().split_once(" - ") else {
+            continue;
+        };
+        let var = var.trim();
+        if var.starts_with("PI_")
+            || matches!(
+                var,
+                "ANTHROPIC_AUTH_TOKEN"
+                    | "ANTHROPIC_OAUTH_TOKEN"
+                    | "AZURE_OPENAI_BASE_URL"
+                    | "AZURE_OPENAI_RESOURCE_NAME"
+                    | "AZURE_OPENAI_API_VERSION"
+                    | "AZURE_OPENAI_DEPLOYMENT_NAME_MAP"
+                    | "CLOUDFLARE_ACCOUNT_ID"
+                    | "CLOUDFLARE_GATEWAY_ID"
+                    | "AWS_PROFILE"
+                    | "AWS_ACCESS_KEY_ID"
+                    | "AWS_SECRET_ACCESS_KEY"
+                    | "AWS_REGION"
+            )
+        {
+            continue;
+        }
+        recorded_vars.push(var.to_owned());
+    }
+    for required in [
+        "GEMINI_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "AI_GATEWAY_API_KEY",
+        "KIMI_API_KEY",
+        "CLOUDFLARE_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+    ] {
+        assert!(recorded_vars.iter().any(|v| v == required), "{required}");
+    }
+    let mapped_vars: Vec<&str> = fold::PROVIDER_API_KEY_VARS
+        .iter()
+        .map(|&(_, var)| var)
+        .collect();
+    for var in &recorded_vars {
+        assert!(
+            mapped_vars.contains(&var.as_str()),
+            "help.ndjson variable {var} missing from PROVIDER_API_KEY_VARS"
+        );
+    }
+
+    let missing = replay!("ultra-err-missing-credential");
+    for &(provider, var) in fold::PROVIDER_API_KEY_VARS {
+        let pin = format!("{provider}/sample-model");
+        let (inv, _) = missing.drive((&pin, "high"), Vec::new());
+        assert_eq!(
+            words(&inv.unwrap()),
+            format!("not_logged_in: pi found no API key; set {var}"),
+            "provider {provider}"
+        );
+    }
+    let (unlisted, _) = missing.drive(("custom-unlisted/model", "high"), Vec::new());
+    assert_eq!(
+        words(&unlisted.unwrap()),
+        "not_logged_in: pi found no API key for custom-unlisted"
+    );
+}
+
+#[test]
+fn non_ultra_seat_with_external_scratch_dir_stages_under_host_root_as_on_main() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let external_scratch = dir.path().join("ro-scratch");
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&external_scratch).unwrap();
+    fs::set_permissions(&external_scratch, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let args = strings(&[MODEL_FLAG, FLASH, THINKING_FLAG, "high"]);
+    let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
+    let input = json!({"scratch_dir": external_scratch});
+    let host_root =
+        crate::adapters::mcp::host_config_root(workdir.to_str().unwrap(), &input).unwrap();
+    let ctx = launch_ctx("pi", &seat, workdir.to_str().unwrap(), &input);
+    let plan = PiDriver
+        .plan_launch(&ctx, false)
+        .expect("non-Ultra seat must not stage inside read-only scratch_dir");
+    let staged_dir = plan._engine_dir.path().canonicalize().unwrap();
+    assert!(staged_dir.starts_with(&host_root));
+    assert!(!staged_dir.starts_with(external_scratch.canonicalize().unwrap()));
+    assert!(!plan._engine_dir.path().join("auth.json").exists());
+    let agent_flag = plan
+        .command
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--agent-dir").then_some(pair[1].as_str()))
+        .unwrap();
+    assert_eq!(Path::new(agent_flag), plan._engine_dir.path());
+    drop(plan);
+
+    let session = ready().lines().next().unwrap().to_owned();
+    let answer_row = assistant_answer_row("deepseek", "deepseek-flash", "READY");
+    let settled = json!({"type": "agent_settled", "aborted": false});
+    let bin = executable(
+        dir.path(),
+        "fake-pi-non-ultra-ro-scratch",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\n[ ! -e \"$PI_CODING_AGENT_DIR/auth.json\" ] || exit 63\ncat <<'EOF'\n{session}\n{answer_row}\n{settled}\nEOF\n"
+        ),
+    );
+    let launch = launch_ctx(&bin, &seat, workdir.to_str().unwrap(), &input);
+    let (inv, _) = invoke_kind(AdapterKind::Pi, &launch, false).unwrap();
+    assert_eq!(answer(&inv), "READY");
+
+    fs::set_permissions(&external_scratch, fs::Permissions::from_mode(0o700)).unwrap();
 }

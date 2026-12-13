@@ -235,17 +235,6 @@ pub(crate) fn serve_io(
 }
 
 /// [`super::run_seat_with`] over a start not yet read, as the suites drive it.
-/// Settle one already-built [`super::Invocation`] through [`super::run_seat_with`].
-#[cfg(test)]
-pub(crate) fn settle_invocation(
-    kind: AdapterKind,
-    start: &Value,
-    invocation: super::Invocation,
-    send: &mut impl FnMut(crate::Body),
-) {
-    run_seat_with(kind, Ok(()), start, send, |_, _, _, _| Ok(invocation));
-}
-
 #[cfg(test)]
 pub(super) fn run_seat_with(
     kind: AdapterKind,
@@ -260,14 +249,18 @@ pub(super) fn run_seat_with(
     ) -> Result<super::Invocation, String>,
 ) {
     match SeatStart::read(start) {
-        Ok(start) => super::run_seat_with(kind, gate, start, send, invoke),
+        Ok(start) => {
+            super::run_seat_with(kind, gate, start, send, |prompt, start, secrets, emit| {
+                invoke(prompt, start, &secrets.current(), emit)
+            })
+        }
         Err(unstarted) => unstarted.refused(send),
     }
 }
 
 /// [`super::run_seat`] over a start not yet read, as the suites drive it.
 #[cfg(test)]
-pub(super) fn run_seat_unread(
+pub(crate) fn run_seat_unread(
     kind: AdapterKind,
     extra: &[String],
     start: &Value,
@@ -327,6 +320,30 @@ fn session(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn invoke_with_secrets(
+    kind: AdapterKind,
+    extra: &[String],
+    prompt: &str,
+    input: &Value,
+    (session, probe): (Option<&str>, bool),
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
+    emit: &mut impl FnMut(&Value),
+) -> Result<super::Invocation, String> {
+    let binary = crate::overrides::read(crate::overrides::Override::of_driver(kind)).unwrap();
+    let pinned = super::Pinned::of(&binary, extra);
+    super::invoke_with_stager(
+        kind,
+        pinned,
+        prompt,
+        &SeatStart::for_invocation(input, probe),
+        session,
+        secrets,
+        &mut |row| emit(&row.row),
+        super::stage_prompt,
+    )
+}
 
 #[cfg(test)]
 impl<'a> super::Pinned<'a> {

@@ -751,7 +751,7 @@ fn refusal_masks_bound_secrets_exec_never_probes_and_cache_isolates_scopes() {
     let (seat, input) =
         seal_claude_family(json!({"workdir": workdir}), "claude", &["2.1.0-s3cr3tval"]);
     let ctx = LaunchContext {
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         ..launch_ctx(&bin, &seat, workdir, &input)
     };
     let err = invoke_kind(AdapterKind::Claude, &ctx, false)
@@ -1086,10 +1086,13 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
         } else {
             harness_seat_and_input(kind, workdir, &[compat])
         };
-        let bound = [binding("WRAPPER_CHANNEL", "next-major")];
-        let bindings = if use_binding { &bound[..] } else { &[] };
+        let bound = if use_binding {
+            vec![binding("WRAPPER_CHANNEL", "next-major")]
+        } else {
+            Vec::new()
+        };
         let ctx = LaunchContext {
-            bindings,
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bound),
             ..launch_ctx(&wrapper, &seat, workdir, &input)
         };
         let err = invoke_kind(kind, &ctx, false).err().unwrap_or_else(|| {
@@ -1115,7 +1118,7 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     let bindings = [binding("OPENCODE_CONFIG_CONTENT", "replacement")];
     let collision = LaunchContext {
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         ..ctx
     };
     assert!(matches!(
@@ -1188,7 +1191,7 @@ fn agy_and_dsh_pre_spawn_refusals_spawn_no_version_probe_child() {
     let (dsh_seat, dsh_input) = seal_dsh_engine_home(json!({"workdir": workdir}), &["0.2.1-rc.2"]);
     let fixed_binding = [binding("DSH_HOME", "elsewhere")];
     let dsh_ctx = LaunchContext {
-        bindings: &fixed_binding,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(fixed_binding.into()),
         ..launch_ctx(&dsh_bin, &dsh_seat, workdir, &dsh_input)
     };
     let dsh_err = invoke_kind(AdapterKind::Dsh, &dsh_ctx, false)

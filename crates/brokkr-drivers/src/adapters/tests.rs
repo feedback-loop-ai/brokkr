@@ -164,17 +164,16 @@ pub(super) fn invoke_case(
     bindings: &[secret::BoundSecret],
     emit: &mut impl FnMut(&Value),
 ) -> Result<Invocation, String> {
-    let binary = crate::overrides::read(Override::of_driver(kind)).unwrap();
-    let pinned = Pinned::of(&binary, extra);
-    invoke_with_stager(
+    assert!(bindings.is_empty());
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+    super::start::invoke_with_secrets(
         kind,
-        pinned,
+        extra,
         prompt,
-        &SeatStart::for_invocation(input, case.probe),
-        case.session,
-        bindings,
-        &mut |row| emit(&row.row),
-        stage_prompt,
+        input,
+        (case.session, case.probe),
+        secrets,
+        emit,
     )
 }
 
@@ -526,7 +525,7 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
         "prompt",
         &SeatStart::for_invocation(&json!({}), false),
         None,
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         &mut |d| steps.push(d.step),
         |_| {
             Err(PromptStageError::Create(std::io::Error::other(
@@ -14240,7 +14239,6 @@ fn a_bound_dsh_route_reaches_neither_the_composite_nor_the_launch_row_nor_the_jo
 fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
-    let bindings = [binding("API_TOKEN", "tok-3xample-value")];
     let body = "#!/bin/sh\n\
                 cat >/dev/null\n\
                 printf 'leaked %s\\n' \"$API_TOKEN\" >&2\n\
@@ -14252,13 +14250,17 @@ fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
     ] {
         let shim = executable(dir.path(), &format!("{variable}-shim"), body);
         env.set(variable, &shim);
-        let outcome = invoke(
+        let secrets = crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+            "API_TOKEN",
+            "tok-3xample-value",
+        )]);
+        let outcome = super::start::invoke_with_secrets(
             kind,
             &[],
             "the prompt",
             &json!({"workdir": dir.path()}),
-            None,
-            &bindings,
+            (None, false),
+            secrets,
             &mut |_| {},
         );
         let invocation = outcome.unwrap_or_else(|error| panic!("{kind:?}: {error}"));
@@ -18534,13 +18536,14 @@ fn a_codex_refusal_quoting_a_long_bound_value_leaks_no_prefix() {
     let store = dir.path().join("secrets.env");
     secret::store_set(&store, "API_TOKEN", &value).unwrap();
     let bindings = secret::resolve_bindings(&store, &["API_TOKEN".to_string()]).unwrap();
-    let outcome = invoke(
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings);
+    let outcome = super::start::invoke_with_secrets(
         AdapterKind::Codex,
         &[],
         "the prompt",
         &json!({"workdir": dir.path()}),
-        None,
-        &bindings,
+        (None, false),
+        secrets,
         &mut |_| {},
     );
     let refusal = outcome

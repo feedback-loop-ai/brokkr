@@ -141,7 +141,7 @@ impl ConfirmedTurn {
         }
         let resumed = plan.offered.is_some();
         let launch = hold.build_launch_row(resumed, root.as_ref(), address.as_ref());
-        check_address(&launch, &transcript, ctx.bindings)?;
+        check_address(&launch, &transcript, &ctx.secrets.current())?;
         hold.confirm_deferred(&Ident::from_offered(&id));
         hold.publish_settled(root, address, &mut |row| emit(row));
         transcript.finish(&mut invocation.session_meta, &mut |row| emit(row));
@@ -182,7 +182,7 @@ fn capture(
     argv: &[String],
 ) -> Result<(bool, Vec<u8>, CapturedStderr), TurnError> {
     check_managed(&plan.managed)?;
-    let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, ctx.bindings)?;
+    let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, &ctx.secrets.current())?;
     let (output, halted) = read_export(fed.take_stdout());
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
     let captured = stderr.take(halted);

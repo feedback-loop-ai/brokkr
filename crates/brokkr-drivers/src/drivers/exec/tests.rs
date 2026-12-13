@@ -143,14 +143,19 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
         workdir: "/work/repo",
         input: &input,
         session: None,
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings),
         idempotency_key: None,
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     assert!(plan.needs_prompt_file);
     assert_eq!(plan.state_argv, None);
     assert_eq!(
-        plan.resolve_command(ctx.workdir, "/tmp/staged-prompt.md", ctx.bindings, None),
+        plan.resolve_command(
+            ctx.workdir,
+            "/tmp/staged-prompt.md",
+            &ctx.secrets.current(),
+            None
+        ),
         vec![
             "bash".to_string(),
             "./scripts/verify-seat.sh".to_string(),
@@ -170,12 +175,12 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
     let inline_seat = SeatArgv::parse_for(AdapterKind::Exec, &inline_template);
     let inline_ctx = LaunchContext {
         seat: &inline_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let inline_plan = ExecDriver.plan_launch(&inline_ctx, false).unwrap();
     assert!(!inline_plan.needs_prompt_file);
     assert_eq!(
-        inline_plan.resolve_command(inline_ctx.workdir, "", inline_ctx.bindings, None),
+        inline_plan.resolve_command(inline_ctx.workdir, "", &inline_ctx.secrets.current(), None),
         vec![
             "bash".to_string(),
             "-c".to_string(),
@@ -187,7 +192,7 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
     let empty_seat = SeatArgv::parse_for(AdapterKind::Exec, &[]);
     let empty_ctx = LaunchContext {
         seat: &empty_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let empty_err = ExecDriver.plan_launch(&empty_ctx, false).unwrap_err();
     assert!(matches!(empty_err, DriverError::EmptyExecTemplate));
@@ -201,7 +206,7 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
     let key_seat = SeatArgv::parse_for(AdapterKind::Exec, &key_template);
     let key_ctx = LaunchContext {
         seat: &key_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let key_err = ExecDriver.plan_launch(&key_ctx, false).unwrap_err();
     assert!(matches!(key_err, DriverError::MissingIdempotencyKey));
@@ -227,7 +232,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
         workdir: ".",
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let mut emitted = Vec::new();
@@ -267,7 +272,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     let empty_seat = SeatArgv::parse_for(AdapterKind::Exec, &[]);
     let empty_ctx = LaunchContext {
         seat: &empty_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let mut empty_emitted = Vec::new();
     let mut empty_probe = ProbeAnswer::new(false);
@@ -318,14 +323,8 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
         .collect();
     let seat = SeatArgv::parse_for(AdapterKind::Exec, &with_stderr_cmd);
     let ctx = LaunchContext {
-        bin: "exec",
-        seat: &seat,
         prompt: "",
-        workdir: ".",
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
+        ..crate::drivers::tests::helpers::launch_ctx("exec", &seat, ".", &input)
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     let with_stderr =
@@ -343,7 +342,7 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
     let silent_seat = SeatArgv::parse_for(AdapterKind::Exec, &silent_cmd);
     let silent_ctx = LaunchContext {
         seat: &silent_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let silent_plan = ExecDriver.plan_launch(&silent_ctx, false).unwrap();
     let without_stderr = crate::drivers::tests::helpers::run_with(false, |run| {
@@ -358,7 +357,7 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
     let missing_seat = SeatArgv::parse_for(AdapterKind::Exec, &[missing_bin.to_string()]);
     let missing_ctx = LaunchContext {
         seat: &missing_seat,
-        ..ctx
+        ..ctx.clone()
     };
     let missing_plan = ExecDriver.plan_launch(&missing_ctx, false).unwrap();
     let exec_err = crate::drivers::tests::helpers::run_with(false, |run| {
@@ -384,14 +383,8 @@ fn exec_driver_preserves_caller_tmpdir_on_verify_phase() {
         .collect();
     let seat = SeatArgv::parse_for(AdapterKind::Exec, &cmd);
     let ctx = LaunchContext {
-        bin: "exec",
-        seat: &seat,
         prompt: "",
-        workdir: &workdir_str,
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
+        ..crate::drivers::tests::helpers::launch_ctx("exec", &seat, &workdir_str, &input)
     };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
     let (inv, _) =

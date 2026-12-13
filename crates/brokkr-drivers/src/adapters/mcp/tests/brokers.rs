@@ -563,7 +563,7 @@ fn attempt(holdings: &[Holding<'_>], session: Option<&str>) -> Vec<String> {
         prompt,
         &crate::adapters::start::SeatStart::for_invocation(&input, false),
         session,
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         emit,
         stage_prompt,
     );

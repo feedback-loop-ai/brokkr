@@ -46,9 +46,9 @@ impl HarnessDriver for AgyDriver {
             ctx.seat.raw(),
             ctx.input,
             mode.is_offered(),
-            ctx.bindings,
+            &ctx.secrets.current(),
         )
-        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))?;
+        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))?;
         Ok(AgyPlan { prepared, probe })
     }
 
@@ -58,7 +58,7 @@ impl HarnessDriver for AgyDriver {
         ctx: &LaunchContext<'_>,
     ) -> Result<(), DriverError> {
         agy::check_workspace_unconfigured(&plan.prepared)
-            .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))
+            .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))
     }
 
     fn version_probe_target<'a>(
@@ -90,10 +90,10 @@ impl HarnessDriver for AgyDriver {
             mode,
             ctx.input,
             ctx.prompt,
-            ctx.bindings,
+            &ctx.secrets.current(),
             &mut emit,
         )
-        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))
+        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))
     }
 }
 
