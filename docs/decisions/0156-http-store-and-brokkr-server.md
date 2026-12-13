@@ -65,13 +65,15 @@ the field. An explicit JSON null is a supplied manifest and is refused as
 encoded absence as null.
 
 A rebuild uses the authenticated read-only `event-log/identity` operation to
-get a remote source's underlying log identifier (a proxy forwards its
-upstream's). The destination accepts that identifier only when it serves the
-same underlying log, so URL aliases and proxies rebuild from the same log
-inside the projection write transaction. When the source is
-local or the destination reports a different log, the rebuild ships the
-source's verified runs whole. A change to a published body, path or meaning
-is a `/v2`, never an edit of `/v1`.
+get a remote source's serving instance identifier (a non-proxy server issues
+one per instance, and a proxy forwards its upstream's). The destination
+accepts that identifier only when it serves the same instance, and a proxy
+carries the accepted identifier through to its upstream served rebuild, so URL
+aliases and proxies rebuild inside the projection write transaction. When the
+source is local, the rebuild ships the source's verified runs whole. When a
+remote source's stable instance identifier does not match the destination's,
+the rebuild is refused rather than run across servers. A change to a published
+body, path or meaning is a `/v2`, never an edit of `/v1`.
 
 Answers: `200` with the result; `409` with a typed store refusal (ruling
 3); `400` for a body or request that does not read; `401`, `403`, `404`,
