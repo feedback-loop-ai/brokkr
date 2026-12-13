@@ -1029,7 +1029,9 @@ adapter declares no 'selection' list flags to express it with` — and must
 declare `web-search` ON as `unsupported` or `unmeasured` instead (or
 declare `native_capabilities` as `unmeasured` when the wrapper's own
 controls are unmeasured, or supply top-level `selection` list flags if the
-wrapper accepts them).
+wrapper accepts them). An adapter that wraps brokkr's own `agy` driver behind
+a command of its own is not a supported shape, and is refused at launch by the
+`agy` driver's floor.
 
 **A command without a box runs on a terminal.** A command an unboxed agy
 seat runs through agy's own `run_command` is given a pseudo-terminal as
