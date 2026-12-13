@@ -433,8 +433,51 @@ fn opencode_boxed_launch_carries_only_the_workspace_tool() {
         "*": "deny", "brokkr_workspace": "allow", "execute": "deny", "external_directory": "deny", "doom_loop": "deny"
     });
     let config_bytes = boxed.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap();
-    assert!(config_bytes.contains(r#""permission":{"*":"deny","brokkr_workspace":"allow""#));
+    let wire: BoxedWire = serde_json::from_str(config_bytes).unwrap();
+    assert_eq!(
+        wire.permission.0,
+        [
+            ("*".to_owned(), "deny".to_owned()),
+            ("brokkr_workspace".to_owned(), "allow".to_owned()),
+            ("execute".to_owned(), "deny".to_owned()),
+            ("external_directory".to_owned(), "deny".to_owned()),
+            ("doom_loop".to_owned(), "deny".to_owned()),
+        ]
+    );
+    let servers: Vec<&str> = wire.mcp.0.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(servers, ["brokkr"]);
     assert_eq!(config(&boxed), expected);
+}
+
+#[derive(Deserialize)]
+struct BoxedWire {
+    permission: OrderedMap<String>,
+    mcp: OrderedMap<serde::de::IgnoredAny>,
+}
+
+struct OrderedMap<V>(Vec<(String, V)>);
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Wire<V>(std::marker::PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Wire<V> {
+            type Value = OrderedMap<V>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(pair) = map.next_entry::<String, V>()? {
+                    entries.push(pair);
+                }
+                Ok(OrderedMap(entries))
+            }
+        }
+        deserializer.deserialize_map(Wire(std::marker::PhantomData))
+    }
 }
 
 #[test]

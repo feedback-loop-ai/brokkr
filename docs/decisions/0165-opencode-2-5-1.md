@@ -35,10 +35,15 @@ a measured 2.x seat on 1.19.
    depth, and whether OpenCode's parser matches them against redirections
    is unmeasured.
    External-directory requests and native dotenv reads remain denied. Web tools,
-   `question` and Code Mode `execute` are denied. The boxed block
-   allows only the exact engine MCP tool. The driver refuses a
-   hands-server connection failure or a completed call to a different
-   tool. [Permission and MCP measurements](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
+   `question` and Code Mode `execute` are denied. OpenCode 2.5.1 cannot
+   report its offered tool set to the driver at runtime, so a boxed seat
+   relies on its measured configuration (catch-all deny before the exact
+   engine MCP tool allowance, with `execute`, `external_directory` and
+   `doom_loop` denied and only the engine's MCP server configured) and
+   the version pin. The driver refuses any `mcp connect failed`
+   diagnostic in a boxed turn (naming the server) or a completed call to
+   a different tool; a boxed turn that calls no tool may still answer.
+   [Permission and MCP measurements](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
 4. Configuration normalization warnings, auto-rejected permission
    requests and error rows refuse the turn. A `provider.no-route`
    refusal names the pinned model and its provider key. The 2.x usage

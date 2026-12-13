@@ -696,13 +696,17 @@ The reader opens the kept export beside the SQLite store read-only.
 #### Level 3 with workspace hands
 
 Boxed seats use a temporary store and refuse rejoin before opening a
-store. Their configuration starts at deny and allows only the engine's
-local MCP tool `brokkr_workspace`. The engine binds `brokkr hands serve`
-to the site's sealed workspace, artifact root and reach. Boxed turns
-refuse a captured `mcp connect failed` diagnostic for the engine server
-or a completed call to another tool. A tool-less turn may answer if
-the other checks pass. The measured provider request offered exactly the
-hands tool. The recording uses a sentinel in place of the real box.
+store. OpenCode 2.5.1 cannot report its offered tool set to the driver
+at runtime, so boxed seats rely on the measured configuration and the
+version pin: `permission` starts with `*` denied, allows only the
+engine's local MCP tool `brokkr_workspace`, and denies `execute`,
+`external_directory` and `doom_loop`, while `mcp` holds only the
+engine's server. The engine binds `brokkr hands serve` to the site's
+sealed workspace, artifact root and reach. Boxed turns refuse any
+captured `mcp connect failed` diagnostic (naming the server) or a
+completed call to another tool. A tool-less turn may answer if the other
+checks pass. The measured provider request offered exactly the hands
+tool. The recording uses a sentinel in place of the real box.
 [Controller's level 3 record](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
 
 ### pi, a provisional harness

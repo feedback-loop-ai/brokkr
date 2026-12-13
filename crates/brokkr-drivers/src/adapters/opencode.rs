@@ -15,7 +15,6 @@ use super::{AdapterKind, Invocation, LaunchTerminal};
 use crate::drivers::kept_rejoin::{publish_decline, track_launch, Decline};
 use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
 use crate::drivers::{opencode::workspace_tool, LaunchContext};
-use crate::hands::SERVER_NAME;
 use crate::secret;
 use crate::{PreSessionRefusal, RefusalClass};
 
@@ -53,8 +52,8 @@ pub(crate) enum TurnError {
     ConfigWarning,
     #[error("opencode completed a tool other than the workspace hands tool")]
     BoxedTool,
-    #[error("opencode's workspace hands server did not start")]
-    HandsUnavailable,
+    #[error("opencode's workspace hands server did not start: {0}")]
+    HandsUnavailable(String),
     #[error("opencode's stderr could not be read to EOF")]
     Stderr,
     #[error("opencode refused launch or exited with code {0}")]
@@ -303,26 +302,36 @@ fn run_turn(
     }
 }
 
-/// Classify captured diagnostics in place. None of their words leave the driver.
+/// Classify captured diagnostics in place. Only validated server names leave the driver.
 fn check_logs(stderr: &[u8], boxed: bool) -> Result<(), TurnError> {
     let text = without_ansi(&String::from_utf8_lossy(stderr));
     for line in text.lines() {
         if line.contains("configuration normalization diagnostic") {
             return Err(TurnError::ConfigWarning);
         }
-        if boxed
-            && line.contains("message=\"mcp connect failed\"")
-            && line
-                .split_ascii_whitespace()
-                .any(|field| field.strip_prefix("server=") == Some(SERVER_NAME))
-        {
-            return Err(TurnError::HandsUnavailable);
+        if boxed {
+            if let Some(server) = failed_mcp_server(line) {
+                return Err(TurnError::HandsUnavailable(server));
+            }
         }
         if line.contains("permission requested:") && line.trim_end().ends_with("; auto-rejecting") {
             return Err(TurnError::SoftDenial);
         }
     }
     Ok(())
+}
+
+fn failed_mcp_server(line: &str) -> Option<String> {
+    if !line.contains("message=\"mcp connect failed\"") {
+        return None;
+    }
+    let server = line
+        .split_ascii_whitespace()
+        .find_map(|field| field.strip_prefix("server="))
+        .map(|name| name.trim_matches('"'))
+        .filter(|name| plain(name))
+        .unwrap_or("unknown");
+    Some(server.into())
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), TurnError> {
