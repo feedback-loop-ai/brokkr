@@ -240,8 +240,7 @@ pub enum brokkr_protocol::hands_data::SpecRefusal
 pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::BindRefusal)
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
 pub brokkr_protocol::hands_data::SpecRefusal::Boundary
-pub brokkr_protocol::hands_data::SpecRefusal::EgressPolicy
-pub brokkr_protocol::hands_data::SpecRefusal::EgressPolicy::reason: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::EgressPolicy(brokkr_core::egress::EgressPolicyError)
 pub brokkr_protocol::hands_data::SpecRefusal::EgressShape
 pub brokkr_protocol::hands_data::SpecRefusal::EgressWithNetwork
 pub brokkr_protocol::hands_data::SpecRefusal::Kind

@@ -654,21 +654,8 @@ fn explicit_placeholders(
 
 fn check_shadowed_credentials(policy: &EgressPolicy) -> Result<(), EgressProxyError> {
     for (second, later) in policy.rules.iter().enumerate() {
-        let Some(binding) = &later.credential else {
-            continue;
-        };
-        for (first, earlier) in policy.rules[..second].iter().enumerate() {
-            if !earlier.subsumes(later) {
-                continue;
-            }
-            let same_binding = earlier.credential.as_ref().is_some_and(|prior| {
-                prior.header_name.eq_ignore_ascii_case(&binding.header_name)
-                    && prior.secret_name == binding.secret_name
-                    && prior.scheme == binding.scheme
-            });
-            if !same_binding {
-                return Err(EgressProxyError::ShadowedCredential { first, second });
-            }
+        if let Some(first) = later.shadowed_credential_by(&policy.rules[..second]) {
+            return Err(EgressProxyError::ShadowedCredential { first, second });
         }
     }
     Ok(())

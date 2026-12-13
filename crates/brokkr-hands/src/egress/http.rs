@@ -456,11 +456,17 @@ fn parse_request(
     if parts.len() != 3 || !matches!(parts[2], "HTTP/1.1" | "HTTP/1.0") {
         return Err(ParseFailure::malformed(None));
     }
+    let method = HttpMethod::parse(parts[0]);
     let headers = match header_block {
-        Some(block) => parse_headers(block.split("\r\n"), config.max_header_count)?,
+        Some(block) => {
+            parse_headers(block.split("\r\n"), config.max_header_count).map_err(|mut failure| {
+                failure.method = method;
+                failure
+            })?
+        }
         None => Vec::new(),
     };
-    let Some(method) = HttpMethod::parse(parts[0]) else {
+    let Some(method) = method else {
         return Err(ParseFailure {
             method: None,
             target: best_effort_target(parts[1], &headers),

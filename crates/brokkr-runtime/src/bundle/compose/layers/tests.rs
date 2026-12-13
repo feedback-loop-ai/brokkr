@@ -177,14 +177,20 @@ fn a_declaring_document_s_place_and_parse_refuse_by_their_own_checks() {
     );
     let twice = shelf.recipe("twice", r#"{"name": "a", "name": "b"}"#);
     let file = twice.join("bundle.json");
+    let refusal = read(&mut Vec::new(), &twice).unwrap_err();
     assert_eq!(
-        invalid_text(read(&mut Vec::new(), &twice).unwrap_err()),
-        LayerRefusal::Parse {
-            file: &file,
-            problem: "key 'name' is written twice at line 1 column 26".to_string(),
-        }
-        .to_string()
+        refusal.to_string(),
+        format!(
+            "bundle: {}: key 'name' is written twice at line 1 column 26",
+            file.display()
+        )
     );
+    let CompileError::StrictJson { file: got, source } = refusal else {
+        panic!("expected CompileError::StrictJson, got {refusal:?}");
+    };
+    assert_eq!(got, file);
+    assert!(source.is_data());
+    assert_eq!((source.line(), source.column()), (1, 26));
 }
 
 #[test]
@@ -200,13 +206,6 @@ fn every_layer_refusal_reads_as_it_always_has() {
             "/shelf/leaf/bundle.json: the layer's declaring document, which is a FIFO. What a \
              run is composed from must be what its identity names, so it is refused (decision \
              0065 slice one, design D7)",
-        ),
-        (
-            LayerRefusal::Parse {
-                file,
-                problem: "trailing comma at line 2 column 1".to_string(),
-            },
-            "/shelf/leaf/bundle.json: trailing comma at line 2 column 1",
         ),
         (
             LayerRefusal::Nameless { file },

@@ -910,57 +910,175 @@ fn boundary_host_length_hex_prefix_and_query_characters_are_enforced() {
     }
 }
 
+fn parse_test_rule(body: &str) -> EgressRule {
+    EgressPolicy::parse_json(&format!(r#"{{"rules":[{body}]}}"#))
+        .unwrap()
+        .rules
+        .pop()
+        .unwrap()
+}
+
 #[test]
-fn rule_subsumes_covers_selectors_and_redundant_prefixes() {
-    let parse_rule = |body: &str| {
-        EgressPolicy::parse_json(&format!(r#"{{"rules":[{body}]}}"#))
-            .unwrap()
-            .rules
-            .pop()
-            .unwrap()
-    };
-    let broad = parse_rule(r#"{"host":"api.example.com","ports":[443,8443]}"#);
-    let all_methods = parse_rule(
-        r#"{"host":"api.example.com","ports":[443,8443],"methods":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"],"path_prefixes":["/","/v1"]}"#,
+fn shadowed_credential_by_covers_single_rule_selectors() {
+    let cred_a = r#""credential":{"header_name":"X-Key","scheme":"Bearer","secret_name":"KEY_A"}"#;
+    let cred_a_lower =
+        r#""credential":{"header_name":"x-key","scheme":"Bearer","secret_name":"KEY_A"}"#;
+    let cred_b = r#""credential":{"header_name":"X-Key","scheme":"Bearer","secret_name":"KEY_B"}"#;
+    let cred_other_hdr =
+        r#""credential":{"header_name":"X-Alt","scheme":"Bearer","secret_name":"KEY_A"}"#;
+    let cred_no_scheme = r#""credential":{"header_name":"X-Key","secret_name":"KEY_A"}"#;
+
+    let bare = parse_test_rule(r#"{"host":"api.example.com","ports":[443]}"#);
+    assert_eq!(
+        bare.shadowed_credential_by(std::slice::from_ref(&bare)),
+        None
     );
-    let post_v1 = parse_rule(
-        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"]}"#,
-    );
-    let post_v1_redundant = parse_rule(
-        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1","/v1/chat","/v1/"]}"#,
-    );
-    let post_v1_slash = parse_rule(
+
+    let broad = parse_test_rule(r#"{"host":"api.example.com","ports":[443,8443]}"#);
+    let all_methods = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443,8443],"methods":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"],"path_prefixes":["/","/v1"],{cred_a}}}"#
+    ));
+    let post_v1 = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"],{cred_a}}}"#
+    ));
+    let post_v1_redundant = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1","/v1/chat","/v1/"],{cred_b}}}"#
+    ));
+    let post_v1_slash = parse_test_rule(
         r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1/"]}"#,
     );
-    let post_v1_chat = parse_rule(
-        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1/chat"]}"#,
-    );
-    let post_v10 = parse_rule(
-        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v10"]}"#,
-    );
-    let get_v1 = parse_rule(
+    let post_v1_chat = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1/chat"],{cred_a}}}"#
+    ));
+    let post_v10 = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v10"],{cred_a}}}"#
+    ));
+    let get_v1 = parse_test_rule(
         r#"{"host":"api.example.com","ports":[443],"methods":["GET"],"path_prefixes":["/v1"]}"#,
     );
-    let broad_443 = parse_rule(r#"{"host":"api.example.com","ports":[443]}"#);
-    let v1_only = parse_rule(r#"{"host":"api.example.com","ports":[443],"path_prefixes":["/v1"]}"#);
-    let other_host = parse_rule(r#"{"host":"other.example.com","ports":[443]}"#);
+    let other_host = parse_test_rule(r#"{"host":"other.example.com","ports":[443,8443]}"#);
+    assert_eq!(
+        all_methods.shadowed_credential_by(std::slice::from_ref(&broad)),
+        Some(0)
+    );
+    assert_eq!(
+        post_v1.shadowed_credential_by(std::slice::from_ref(&broad)),
+        Some(0)
+    );
+    assert_eq!(
+        post_v1_redundant.shadowed_credential_by(std::slice::from_ref(&post_v1)),
+        Some(0)
+    );
+    assert_eq!(
+        post_v1_chat.shadowed_credential_by(std::slice::from_ref(&post_v1_slash)),
+        Some(0)
+    );
+    assert_eq!(
+        all_methods.shadowed_credential_by(std::slice::from_ref(&other_host)),
+        None
+    );
+    assert_eq!(
+        post_v1.shadowed_credential_by(std::slice::from_ref(&get_v1)),
+        None
+    );
+    assert_eq!(
+        post_v1.shadowed_credential_by(std::slice::from_ref(&post_v1_slash)),
+        None
+    );
+    assert_eq!(
+        post_v10.shadowed_credential_by(std::slice::from_ref(&post_v1)),
+        None
+    );
 
-    assert!(broad.subsumes(&all_methods));
-    assert!(all_methods.subsumes(&broad));
-    assert!(broad.subsumes(&post_v1));
-    assert!(post_v1.subsumes(&post_v1_redundant));
-    assert!(post_v1_redundant.subsumes(&post_v1));
-    assert!(post_v1.subsumes(&post_v1_slash));
-    assert!(post_v1.subsumes(&post_v1_chat));
-    assert!(post_v1_slash.subsumes(&post_v1_chat));
+    let same_case = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"],{cred_a_lower}}}"#
+    ));
+    let diff_hdr = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"],{cred_other_hdr}}}"#
+    ));
+    let diff_scheme = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"],{cred_no_scheme}}}"#
+    ));
+    assert_eq!(
+        same_case.shadowed_credential_by(std::slice::from_ref(&post_v1)),
+        None
+    );
+    assert_eq!(
+        diff_hdr.shadowed_credential_by(std::slice::from_ref(&post_v1)),
+        Some(0)
+    );
+    assert_eq!(
+        diff_scheme.shadowed_credential_by(std::slice::from_ref(&post_v1)),
+        Some(0)
+    );
+}
 
-    assert!(!broad.subsumes(&other_host));
-    assert!(!post_v1.subsumes(&broad));
-    assert!(!post_v1.subsumes(&broad_443));
-    assert!(!v1_only.subsumes(&broad_443));
-    assert!(!post_v1.subsumes(&get_v1));
-    assert!(!post_v1_slash.subsumes(&post_v1));
-    assert!(!post_v1_chat.subsumes(&post_v1));
-    assert!(!post_v1.subsumes(&post_v10));
-    assert!(!post_v1.subsumes(&all_methods));
+#[test]
+fn shadowed_credential_by_covers_multi_rule_unions() {
+    let cred_a = r#""credential":{"header_name":"X-Key","scheme":"Bearer","secret_name":"KEY_A"}"#;
+    let cred_a_lower =
+        r#""credential":{"header_name":"x-key","scheme":"Bearer","secret_name":"KEY_A"}"#;
+
+    let port_443 = parse_test_rule(r#"{"host":"api.example.com","ports":[443]}"#);
+    let port_8443 = parse_test_rule(r#"{"host":"api.example.com","ports":[8443]}"#);
+    let both_ports_cred = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443,8443],{cred_a}}}"#
+    ));
+    assert_eq!(
+        both_ports_cred.shadowed_credential_by(&[port_443.clone(), port_8443.clone()]),
+        Some(0)
+    );
+    assert_eq!(
+        both_ports_cred.shadowed_credential_by(&[port_8443.clone(), port_443.clone()]),
+        Some(0)
+    );
+    assert_eq!(
+        both_ports_cred.shadowed_credential_by(std::slice::from_ref(&port_443)),
+        None
+    );
+
+    let port_443_cred = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],{cred_a_lower}}}"#
+    ));
+    let port_8443_cred = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[8443],{cred_a}}}"#
+    ));
+    assert_eq!(
+        both_ports_cred.shadowed_credential_by(&[port_443_cred.clone(), port_8443]),
+        Some(1)
+    );
+    assert_eq!(
+        both_ports_cred.shadowed_credential_by(&[port_443_cred, port_8443_cred]),
+        None
+    );
+
+    let m_first = parse_test_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["GET","HEAD","POST","PUT"]}"#,
+    );
+    let m_rest = parse_test_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["PATCH","DELETE","OPTIONS"]}"#,
+    );
+    let all_m_443 = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],{cred_a}}}"#
+    ));
+    assert_eq!(
+        all_m_443.shadowed_credential_by(&[m_first, m_rest]),
+        Some(0)
+    );
+
+    let p_v1 =
+        parse_test_rule(r#"{"host":"api.example.com","ports":[443],"path_prefixes":["/v1"]}"#);
+    let p_v2 =
+        parse_test_rule(r#"{"host":"api.example.com","ports":[443],"path_prefixes":["/v2"]}"#);
+    let p_both = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"path_prefixes":["/v1/a","/v2/b"],{cred_a}}}"#
+    ));
+    let p_extra = parse_test_rule(&format!(
+        r#"{{"host":"api.example.com","ports":[443],"path_prefixes":["/v1/a","/v3"],{cred_a}}}"#
+    ));
+    assert_eq!(
+        p_both.shadowed_credential_by(&[p_v1.clone(), p_v2.clone()]),
+        Some(0)
+    );
+    assert_eq!(p_extra.shadowed_credential_by(&[p_v1, p_v2]), None);
 }

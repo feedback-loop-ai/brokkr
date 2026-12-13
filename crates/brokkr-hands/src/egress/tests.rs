@@ -1831,7 +1831,7 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
             "POST",
             "Content-Length: 999",
             413,
-            HttpMethod::Post,
+            Some(HttpMethod::Post),
             EgressDenyReason::BodyTooLarge,
             target.clone(),
         ),
@@ -1839,7 +1839,7 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
             "PUT",
             "Expect: unsupported",
             400,
-            HttpMethod::Put,
+            Some(HttpMethod::Put),
             EgressDenyReason::MalformedRequest,
             target,
         ),
@@ -1847,7 +1847,31 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
             "POST",
             "Host: other.example.test:8080",
             400,
-            HttpMethod::Post,
+            Some(HttpMethod::Post),
+            EgressDenyReason::MalformedRequest,
+            None,
+        ),
+        (
+            "POST",
+            "badline",
+            400,
+            Some(HttpMethod::Post),
+            EgressDenyReason::MalformedRequest,
+            None,
+        ),
+        (
+            "GET",
+            "X-1: 1\r\nX-2: 2\r\nX-3: 3\r\nX-4: 4\r\nX-5: 5\r\nX-6: 6",
+            431,
+            Some(HttpMethod::Get),
+            EgressDenyReason::HeadersTooLarge,
+            None,
+        ),
+        (
+            "CONNECT",
+            "badline",
+            400,
+            None,
             EgressDenyReason::MalformedRequest,
             None,
         ),
@@ -1867,9 +1891,39 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
                 target: record_target,
                 reason,
             },
-            denied_method: Some(parsed),
+            denied_method: parsed,
             matched: None,
         });
     }
     assert_eq!(proxy.shutdown_evidence().decisions, expected);
+}
+
+#[test]
+fn validate_credential_bindings_refuses_union_shadowing_and_pins_text() {
+    let policy = EgressPolicy::parse_json(
+        r#"{
+            "rules": [
+                {"host": "api.example.test", "ports": [443]},
+                {"host": "api.example.test", "ports": [8443]},
+                {
+                    "host": "api.example.test",
+                    "ports": [443, 8443],
+                    "credential": {"header_name": "X-Key", "secret_name": "KEY_A"}
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+    let err = validate_credential_bindings(&policy).unwrap_err();
+    assert!(matches!(
+        err,
+        EgressProxyError::ShadowedCredential {
+            first: 0,
+            second: 2
+        }
+    ));
+    assert_eq!(
+        err.to_string(),
+        "egress rule 0 shadows rule 2's credential binding"
+    );
 }

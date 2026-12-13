@@ -6,6 +6,8 @@
 //! travels inside it typed. Its `Display` is the operator's text byte for
 //! byte (#353).
 
+use brokkr_core::egress::EgressPolicyError;
+
 use super::bind_refusal::BindRefusal;
 use super::BOUNDARY_IS_THE_REALMS;
 
@@ -43,8 +45,8 @@ pub enum SpecRefusal {
     #[error("hands.egress must be a closed egress policy object (decision 0146)")]
     EgressShape,
     /// The decoded policy violates an allowlist invariant.
-    #[error("hands.egress: {reason} (decision 0146)")]
-    EgressPolicy { reason: String },
+    #[error("hands.egress: {0} (decision 0146)")]
+    EgressPolicy(#[source] EgressPolicyError),
     /// A `binds` entry refused in its own cause.
     #[error(transparent)]
     Bind(BindRefusal),

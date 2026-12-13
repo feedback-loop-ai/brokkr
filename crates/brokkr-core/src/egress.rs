@@ -268,10 +268,10 @@ pub enum EgressDecision {
 }
 
 /// Typed validation errors for [`EgressPolicy`] (decision 0071 ruling 8).
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EgressPolicyError {
     #[error("invalid egress policy JSON: {0}")]
-    InvalidJson(#[from] serde_json::Error),
+    InvalidJson(String),
     #[error("egress rule host must be a valid canonical lowercase ASCII DNS hostname")]
     InvalidHost,
     #[error("egress rule host must be lowercase ASCII")]
@@ -314,8 +314,10 @@ impl EgressPolicy {
     /// Parse a closed JSON [`EgressPolicy`], refusing duplicate keys at every
     /// depth (decision 0065), unknown fields, and invalid rules.
     pub fn parse_json(raw: &str) -> Result<Self, EgressPolicyError> {
-        let value = canonical::parse_strict(raw)?;
-        let Object(policy): Object<Self> = serde_json::from_value(value)?;
+        let value = canonical::parse_strict(raw)
+            .map_err(|err| EgressPolicyError::InvalidJson(err.to_string()))?;
+        let Object(policy): Object<Self> = serde_json::from_value(value)
+            .map_err(|err| EgressPolicyError::InvalidJson(err.to_string()))?;
         policy.validate()?;
         Ok(policy)
     }
@@ -394,38 +396,75 @@ impl EgressPolicy {
 }
 
 impl EgressRule {
-    /// Whether every request matching `other` also matches `self`.
-    pub fn subsumes(&self, other: &EgressRule) -> bool {
-        self.host == other.host
-            && other.ports.iter().all(|port| self.ports.contains(port))
-            && methods_subsume(self.methods.as_ref(), other.methods.as_ref())
-            && prefixes_subsume(
-                self.path_prefixes.as_deref(),
-                other.path_prefixes.as_deref(),
-            )
+    /// If `self` binds a credential and every `(port, method, path_prefix)`
+    /// selector atom of `self` is already matched by `earlier`, returns the
+    /// lowest index in `earlier` that intercepts an atom with a different
+    /// credential binding (or none).
+    pub fn shadowed_credential_by(&self, earlier: &[EgressRule]) -> Option<usize> {
+        let binding = self.credential.as_ref()?;
+        let mut first_diff = None;
+        for &port in &self.ports {
+            for method in effective_methods(self) {
+                if !update_prefix_coverage(self, earlier, binding, port, method, &mut first_diff) {
+                    return None;
+                }
+            }
+        }
+        first_diff
+    }
+
+    fn covers_selector(&self, host: &str, port: u16, method: HttpMethod, prefix: &str) -> bool {
+        self.host == host
+            && self.ports.contains(&port)
+            && self
+                .methods
+                .as_ref()
+                .is_none_or(|set| set.contains(&method))
+            && self.path_prefixes.as_deref().is_none_or(|prefixes| {
+                prefixes
+                    .iter()
+                    .any(|broad| validate::path_matches_prefix(prefix, broad))
+            })
     }
 }
 
-fn methods_subsume(
-    earlier: Option<&BTreeSet<HttpMethod>>,
-    later: Option<&BTreeSet<HttpMethod>>,
-) -> bool {
-    let Some(earlier) = earlier.filter(|set| set.len() != HttpMethod::ALL.len()) else {
-        return true;
-    };
-    later.is_some_and(|later| later.is_subset(earlier))
+fn effective_methods(rule: &EgressRule) -> impl Iterator<Item = HttpMethod> + '_ {
+    HttpMethod::ALL
+        .into_iter()
+        .filter(|method| rule.methods.as_ref().is_none_or(|set| set.contains(method)))
 }
 
-fn prefixes_subsume(earlier: Option<&[String]>, later: Option<&[String]>) -> bool {
-    let Some(earlier) = earlier.filter(|set| !set.iter().any(|prefix| prefix == "/")) else {
-        return true;
+fn update_prefix_coverage(
+    later: &EgressRule,
+    earlier: &[EgressRule],
+    binding: &CredentialBinding,
+    port: u16,
+    method: HttpMethod,
+    first_diff: &mut Option<usize>,
+) -> bool {
+    let mut cover_one = |prefix: &str| {
+        let Some(cover) = earlier
+            .iter()
+            .position(|rule| rule.covers_selector(&later.host, port, method, prefix))
+        else {
+            return false;
+        };
+        if !same_credential(earlier[cover].credential.as_ref(), binding) {
+            *first_diff = Some(first_diff.map_or(cover, |prev| prev.min(cover)));
+        }
+        true
     };
-    later.is_some_and(|later| {
-        later.iter().all(|prefix| {
-            earlier
-                .iter()
-                .any(|broad| validate::path_matches_prefix(prefix, broad))
-        })
+    match later.path_prefixes.as_deref() {
+        Some(prefixes) => prefixes.iter().all(|prefix| cover_one(prefix)),
+        None => cover_one("/"),
+    }
+}
+
+fn same_credential(earlier: Option<&CredentialBinding>, later: &CredentialBinding) -> bool {
+    earlier.is_some_and(|prior| {
+        prior.header_name.eq_ignore_ascii_case(&later.header_name)
+            && prior.secret_name == later.secret_name
+            && prior.scheme == later.scheme
     })
 }
 

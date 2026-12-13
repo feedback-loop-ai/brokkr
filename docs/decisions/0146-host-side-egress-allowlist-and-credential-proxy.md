@@ -201,9 +201,9 @@ not a switch") and `#1461` in incremental slices:
    parsed strictly before the closed policy is decoded and validated.
    Credential names pass decision 0012's shared secret-name check during
    compile and again when the proxy resolves bindings. Explicit placeholders
-   for one secret must agree across the policy. An earlier rule whose
-   selectors subsume a later credential-bearing rule must bind the same
-   case-insensitive header, secret, and scheme. The local manifest's `egress`
+   for one secret must agree across the policy. Earlier rules whose
+   selectors cover every request matching a later credential-bearing rule must
+   bind the same case-insensitive header, secret, and scheme. The local manifest's `egress`
    map pins one canonical policy digest per adopting site. Resume compares
    that map as part of the compiled bundle identity. With no declaration, the
    key is absent. The numbered manifest, effect checkpoint, and effect-replay

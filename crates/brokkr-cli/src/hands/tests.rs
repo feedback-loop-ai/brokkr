@@ -768,6 +768,19 @@ fn spec_refusal_kind_drops_decoded_fields_for_every_variant() {
     }
 }
 
+#[test]
+fn egress_spec_refusal_kinds_reduce_to_egress() {
+    for refusal in [
+        SpecRefusal::EgressWithNetwork,
+        SpecRefusal::EgressShape,
+        SpecRefusal::EgressPolicy(brokkr_core::egress::EgressPolicyError::ZeroPort),
+    ] {
+        let kind = SpecRefusalKind::from(refusal);
+        assert_eq!(kind, SpecRefusalKind::Egress);
+        assert_eq!(kind.to_string(), "Egress");
+    }
+}
+
 /// Temporary workdir and artifacts path strings for clap argv tests.
 fn hands_dir_args() -> (tempfile::TempDir, String, String) {
     let tmp = tempfile::tempdir().unwrap();

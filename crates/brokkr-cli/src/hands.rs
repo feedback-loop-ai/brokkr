@@ -180,7 +180,7 @@ impl From<SpecRefusal> for SpecRefusalKind {
             SpecRefusal::BindsNotArray => Self::BindsNotArray,
             SpecRefusal::EgressWithNetwork
             | SpecRefusal::EgressShape
-            | SpecRefusal::EgressPolicy { .. } => Self::Egress,
+            | SpecRefusal::EgressPolicy(_) => Self::Egress,
             SpecRefusal::Bind(bind) => Self::Bind(bind.into()),
         }
     }

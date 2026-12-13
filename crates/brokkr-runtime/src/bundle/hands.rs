@@ -11,7 +11,7 @@ fn spec_error(site: &str, source: SpecRefusal) -> CompileError {
     match source {
         SpecRefusal::EgressWithNetwork
         | SpecRefusal::EgressShape
-        | SpecRefusal::EgressPolicy { .. } => CompileError::Egress {
+        | SpecRefusal::EgressPolicy(_) => CompileError::Egress {
             site: site.to_string(),
             source,
         },
@@ -40,9 +40,7 @@ pub(super) fn pin_manifest(
                 .canonical_digest()
                 .map_err(|error| CompileError::Egress {
                     site: site.clone(),
-                    source: SpecRefusal::EgressPolicy {
-                        reason: error.to_string(),
-                    },
+                    source: SpecRefusal::EgressPolicy(error),
                 })?;
             pins.insert(site, digest);
         }

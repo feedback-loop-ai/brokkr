@@ -42,9 +42,7 @@ fn hands_egress_is_strict_typed_and_pinned_on_resume() {
         ),
         (
             seat(policy(0)),
-            SpecRefusal::EgressPolicy {
-                reason: "egress rule port must be non-zero".into(),
-            },
+            SpecRefusal::EgressPolicy(brokkr_core::egress::EgressPolicyError::ZeroPort),
         ),
     ] {
         let Err(CompileError::Egress { site, source }) = fixture.compile(declared) else {
@@ -86,16 +84,12 @@ fn duplicate_egress_rules_name_the_bundle_and_source_position() {
         .replace(r#""rules": []"#, r#""rules": [], "rules": []"#);
     std::fs::write(&file, text).unwrap();
     let refusal = Bundle::compile_with(&bundle, &fixture.agents(), &fixture.adapters());
-    let Err(CompileError::Invalid(reason)) = refusal else {
-        panic!("expected duplicate egress rules to refuse with CompileError::Invalid");
+    let Err(CompileError::StrictJson { file: got, source }) = refusal else {
+        panic!("expected duplicate egress rules to refuse with CompileError::StrictJson");
     };
-    assert_eq!(
-        reason,
-        format!(
-            "{}: key 'rules' is written twice at line 38 column 9",
-            file.display()
-        )
-    );
+    assert_eq!(got, file);
+    assert!(source.is_data());
+    assert_eq!((source.line(), source.column()), (38, 9));
 }
 
 #[test]
@@ -300,7 +294,7 @@ fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
         let Err(CompileError::EgressCredential {
             site,
             source:
-                source @ EgressProxyError::ShadowedCredential {
+                EgressProxyError::ShadowedCredential {
                     first: 0,
                     second: 1,
                 },
@@ -309,10 +303,6 @@ fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
             panic!("expected a typed shadowing refusal, got {refused:?}");
         };
         assert_eq!(site, "work");
-        assert_eq!(
-            source.to_string(),
-            "egress rule 0 shadows rule 1's credential binding"
-        );
     }
 
     let mut same_binding = pair(
@@ -355,4 +345,61 @@ fn namespace_model_hands_without_a_checked_egress_transport_refuse_typed() {
     std::fs::write(&agent, serde_json::to_vec(&definition).unwrap()).unwrap();
     let refusal = fixture.compile_bounded(boxed_seat("confined", "work"), Boundary::Namespace);
     assert!(matches!(refusal, Err(CompileError::EgressExecRequired { site }) if site == "work"));
+}
+
+#[test]
+fn pin_manifest_preserves_typed_egress_policy_error() {
+    use brokkr_core::egress::{EgressPolicy, EgressPolicyError, EgressRule};
+    use brokkr_protocol::hands_data::{HandsSpec, SpecRefusal};
+
+    let mut hands = std::collections::BTreeMap::new();
+    hands.insert(
+        "work".to_string(),
+        HandsSpec {
+            network: false,
+            binds: Vec::new(),
+            max_cpus: None,
+            egress: Some(EgressPolicy {
+                rules: vec![EgressRule {
+                    host: HOST.to_string(),
+                    ports: vec![0],
+                    methods: None,
+                    path_prefixes: None,
+                    credential: None,
+                }],
+            }),
+        },
+    );
+    let mut manifest = json!({});
+    let err = crate::bundle::hands::pin_manifest(&hands, &mut manifest).unwrap_err();
+    assert!(matches!(
+        err,
+        CompileError::Egress {
+            site,
+            source: SpecRefusal::EgressPolicy(EgressPolicyError::ZeroPort),
+        } if site == "work"
+    ));
+}
+
+#[test]
+fn union_of_earlier_egress_rules_cannot_shadow_a_credential_binding() {
+    let fixture = fixture();
+    let union_shadowed = json!({
+        "rules": [
+            {"host": HOST, "ports": [443]},
+            {"host": HOST, "ports": [8443]},
+            {
+                "host": HOST,
+                "ports": [443, 8443],
+                "credential": {"header_name": "X-Key", "secret_name": "KEY_A"}
+            }
+        ]
+    });
+    assert!(matches!(
+        fixture.compile(seat(union_shadowed)),
+        Err(CompileError::EgressCredential {
+            site,
+            source: EgressProxyError::ShadowedCredential { first: 0, second: 2 },
+        }) if site == "work"
+    ));
 }

@@ -47,12 +47,11 @@ pub(super) fn read_layer(
         })?;
     let (read, bytes) = Pinned::of(bound);
     let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
-    let parsed = brokkr_core::canonical::parse_strict(&text)
-        .map_err(|problem| LayerRefusal::Parse {
-            file: &file,
-            problem: problem.to_string(),
-        })
-        .map_err(refused)?;
+    let parsed =
+        brokkr_core::canonical::parse_strict(&text).map_err(|source| CompileError::StrictJson {
+            file: file.clone(),
+            source,
+        })?;
     let document: Map<String, Value> = serde_json::from_value(parsed)?;
     let name = name_of(&document, &file, layers)
         .map_err(refused)?
@@ -238,9 +237,6 @@ enum LayerRefusal<'a> {
         .file.display()
     )]
     Place { file: &'a Path, place: String },
-    /// The declaring document is no strict JSON (design D3).
-    #[error("{}: {problem}", .file.display())]
-    Parse { file: &'a Path, problem: String },
     /// The document declares no string `name`.
     #[error("{} missing 'name'", .file.display())]
     Nameless { file: &'a Path },

@@ -1254,6 +1254,9 @@ pub brokkr_runtime::bundle::CompileError::Json(serde_json::error::Error)
 pub brokkr_runtime::bundle::CompileError::Policy(brokkr_core::policy::PolicyError)
 pub brokkr_runtime::bundle::CompileError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::bundle::CompileError::Shelf(brokkr_runtime::places::ShelfRefusal)
+pub brokkr_runtime::bundle::CompileError::StrictJson
+pub brokkr_runtime::bundle::CompileError::StrictJson::file: std::path::PathBuf
+pub brokkr_runtime::bundle::CompileError::StrictJson::source: serde_json::error::Error
 impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
 pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::bundle::CrewError
@@ -3212,6 +3215,9 @@ pub brokkr_runtime::CompileError::Json(serde_json::error::Error)
 pub brokkr_runtime::CompileError::Policy(brokkr_core::policy::PolicyError)
 pub brokkr_runtime::CompileError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::CompileError::Shelf(brokkr_runtime::places::ShelfRefusal)
+pub brokkr_runtime::CompileError::StrictJson
+pub brokkr_runtime::CompileError::StrictJson::file: std::path::PathBuf
+pub brokkr_runtime::CompileError::StrictJson::source: serde_json::error::Error
 impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
 pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::ConcludeRefusal

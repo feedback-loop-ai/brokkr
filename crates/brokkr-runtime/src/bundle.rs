@@ -150,6 +150,13 @@ pub enum CompileError {
     Io(#[from] std::io::Error),
     #[error("bundle json: {0}")]
     Json(#[from] serde_json::Error),
+    /// A declaring `bundle.json` failed strict JSON parsing (decision 0065).
+    #[error("bundle: {}: {source}", file.display())]
+    StrictJson {
+        file: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("bundle policy: {0}")]
     Policy(#[from] brokkr_core::PolicyError),
     /// A composed bundle's `Policy` refusal and its chain note.

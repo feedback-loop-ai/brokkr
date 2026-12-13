@@ -67,6 +67,18 @@ fn each_spec_check_refuses_in_its_own_variant() {
             },
         );
     }
+    refused(
+        &spec(json!({"network": true, "egress": {"rules": []}})),
+        SpecRefusal::EgressWithNetwork,
+    );
+    refused(
+        &spec(json!({"egress": {"rules": [], "extra": true}})),
+        SpecRefusal::EgressShape,
+    );
+    refused(
+        &spec(json!({"egress": {"rules": [{"host": "api.example.test", "ports": [0]}]}})),
+        SpecRefusal::EgressPolicy(EgressPolicyError::ZeroPort),
+    );
 }
 
 #[test]
@@ -167,6 +179,18 @@ fn every_spec_refusal_reads_as_it_always_has() {
             "hands.network must be a boolean, got \"on\"",
         ),
         (SpecRefusal::BindsNotArray, "hands.binds must be an array"),
+        (
+            SpecRefusal::EgressWithNetwork,
+            "hands.egress requires hands.network=false (decision 0146)",
+        ),
+        (
+            SpecRefusal::EgressShape,
+            "hands.egress must be a closed egress policy object (decision 0146)",
+        ),
+        (
+            SpecRefusal::EgressPolicy(EgressPolicyError::ZeroPort),
+            "hands.egress: egress rule port must be non-zero (decision 0146)",
+        ),
         (
             SpecRefusal::Bind(BindRefusal::NoPath),
             "hands.binds entry needs a non-empty 'path'",
