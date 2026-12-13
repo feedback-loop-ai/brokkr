@@ -479,7 +479,7 @@ fn opencode_boxed_refuses_the_recorded_mcp_failure_and_unexpected_tool() {
 }
 
 #[test]
-fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
+fn opencode_refuses_preexisting_result_files_before_spawning() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let existing = root.join("result.json");
@@ -497,13 +497,7 @@ fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
         Err(TurnError::StaleResult)
     ));
 
-    clear_result(None).unwrap();
-    clear_result(Some(&missing)).unwrap();
-    clear_result(Some(&existing)).unwrap();
-    assert!(!existing.exists());
-
     // A pre-existing result_path refuses before spawning any child.
-    std::fs::write(&existing, r#"{"result":"complete","notes":"stale"}"#).unwrap();
     let marker = root.join("spawned");
     let bin = executable(
         root,
@@ -532,8 +526,8 @@ fn opencode_refuses_preexisting_result_files_and_clears_warm_results() {
 }
 
 #[test]
-fn opencode_clear_result_refuses_non_files_with_typed_reasons() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+fn opencode_require_absent_refuses_non_files_with_typed_reasons() {
+    use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
 
     let dir = tempfile::tempdir().unwrap();
@@ -542,26 +536,17 @@ fn opencode_clear_result_refuses_non_files_with_typed_reasons() {
     let subdir = root.join("dir");
     let link = root.join("link.json");
     let sock = root.join("result.sock");
-    let locked = root.join("locked");
-    let locked_file = locked.join("result.json");
     std::fs::write(&existing, "{}").unwrap();
     std::fs::create_dir(&subdir).unwrap();
     symlink(&existing, &link).unwrap();
     let _listener = UnixListener::bind(&sock).unwrap();
-    std::fs::create_dir(&locked).unwrap();
-    std::fs::write(&locked_file, "{}").unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     for (path, kind, label) in [
         (&subdir, ResultEntryKind::Directory, "directory"),
         (&link, ResultEntryKind::Symlink, "symbolic link"),
         (&sock, ResultEntryKind::Other, "special file"),
     ] {
-        assert!(matches!(
-            require_absent(Some(path)),
-            Err(TurnError::NonFileResult(got)) if got == kind
-        ));
-        let err = clear_result(Some(path)).unwrap_err();
+        let err = require_absent(Some(path)).unwrap_err();
         assert!(matches!(err, TurnError::NonFileResult(got) if got == kind));
         assert_eq!(
             err.to_string(),
@@ -572,13 +557,6 @@ fn opencode_clear_result_refuses_non_files_with_typed_reasons() {
         link.symlink_metadata().is_ok(),
         "symlink must not be removed"
     );
-    assert!(matches!(
-        clear_result(Some(&existing.join("child"))),
-        Err(TurnError::ClearResult(_))
-    ));
-    let locked_err = clear_result(Some(&locked_file)).unwrap_err();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(matches!(locked_err, TurnError::ClearResult(_)));
 }
 
 #[test]
@@ -614,116 +592,185 @@ fn opencode_boxed_reads_quoted_mcp_server_name_whole() {
     }
 }
 
-#[test]
-fn opencode_tracked_warm_turn_refuses_unsettled_tree_and_cleans_up_errors() {
-    use crate::adapters::spawn::{
-        feed_tracked_builder, harness_command_clean, spawn_fed_tracked, FoldDisposition,
-        TrackedConcludeError,
-    };
-    use crate::process::Unsettled;
+struct PostTurnDeclineFixture {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    bin: std::path::PathBuf,
+    run_log: std::path::PathBuf,
+    before: String,
+    input: Value,
+    seat: SeatArgv,
+}
 
-    const TEST: &str = "adapters::opencode::tests::invocation::opencode_tracked_warm_turn_refuses_unsettled_tree_and_cleans_up_errors";
-    if !crate::process::in_its_own_engine(TEST) {
-        return;
+impl PostTurnDeclineFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let run_log = root.join("run-calls");
+        let before = {
+            let mut export = history_export(3);
+            export["info"]["location"]["directory"] = json!(root);
+            export.to_string()
+        };
+        let lost = {
+            let mut export = history_export(6);
+            export["info"]["location"]["directory"] = json!(root);
+            export["messages"] = json!([]);
+            export.to_string()
+        };
+        fs::write(root.join("lost.json"), &lost).unwrap();
+        fs::write(root.join("warm.ndjson"), record!("resume-warm", "ndjson")).unwrap();
+        let bin = executable(
+            &root,
+            "fake-opencode",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+case "$1" in
+session) cat "$OPENCODE_DB" ;;
+run)
+    printf '%s\n' "${{11}}" >> "{}"
+    cat >/dev/null
+    cat "{}" > "$OPENCODE_DB"
+    cat "{}"
+    ;;
+esac
+"#,
+                run_log.display(),
+                root.join("lost.json").display(),
+                root.join("warm.ndjson").display(),
+            ),
+        );
+        let extra = ["-m", FLASH, "--variant", "low"].map(str::to_string);
+        Self {
+            _dir: dir,
+            input: json!({"scratch_dir": root.join("scratch")}),
+            root,
+            bin,
+            run_log,
+            before,
+            seat: SeatArgv::parse_for(AdapterKind::Opencode, &extra),
+        }
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let tracked = |args: &[&str]| {
-        let argv: Vec<String> = args.iter().map(|s| (*s).into()).collect();
-        let builder = harness_command_clean(&argv, root, &BTreeMap::new(), &[]).unwrap();
-        spawn_fed_tracked(builder, "").unwrap()
-    };
+    fn context<'a>(&'a self, bindings: &'a [secret::BoundSecret]) -> LaunchContext<'a> {
+        LaunchContext {
+            bin: self.bin.to_str().unwrap(),
+            seat: &self.seat,
+            prompt: "Reply PELICAN",
+            workdir: self.root.to_str().unwrap(),
+            input: &self.input,
+            session: None,
+            bindings,
+            idempotency_key: None,
+        }
+    }
 
+    fn stage_warm(&self, bindings: &[secret::BoundSecret]) -> Plan {
+        let _ = fs::remove_file(&self.run_log);
+        let ctx = self.context(bindings);
+        let mut plan = Plan::build(&ctx, &self.root.join("managed")).unwrap();
+        plan.offered = Some(RESUME_ID.into());
+        plan.session = RESUME_ID.into();
+        *plan.argv.last_mut().unwrap() = RESUME_ID.into();
+        plan.transcript = true;
+        plan.qualify = true;
+        plan.store.publish(self.before.as_bytes()).unwrap();
+        fs::write(&plan.env["OPENCODE_DB"], &self.before).unwrap();
+        plan
+    }
+}
+
+#[test]
+fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+
+    // Direct `invoke_turn` journals the decline and retraction before returning.
+    let mut plan = fixture.stage_warm(&[]);
+    let mut rows = Vec::new();
     assert!(matches!(
-        harness_command_clean(&[], root, &BTreeMap::new(), &[]),
-        Err(HarnessCommandRefusal::Empty)
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            rows.push((row.step, row.row.clone()));
+        }),
+        Err(TurnError::ExportHistory)
     ));
+    assert_eq!(
+        fs::read_to_string(&fixture.run_log).unwrap(),
+        format!("{RESUME_ID}\n")
+    );
+    let expected_decline = json!({
+        "step": "harness-started",
+        "harness": "opencode",
+        "launch": "cold",
+        "resume_refusal": "instance-changed",
+    });
+    let expected_retraction = json!({
+        "step": "root-retracted",
+        "root_session": {
+            "id": RESUME_ID,
+            "kind": "opencode-session",
+            "harness_version": "2.5.1",
+            "persistent": false,
+        },
+    });
+    let tail = &rows[rows.len() - 2..];
+    assert_eq!(tail[0], (Step::HarnessStarted, expected_decline));
+    assert_eq!(tail[1], (Step::RootRetracted, expected_retraction));
 
-    let refuse_thread = |_| Err(io::Error::other("no thread"));
+    // Going through `invoke` emits the decline once (not duplicated at return).
+    let plan = fixture.stage_warm(&[]);
+    let mut invoked_rows = Vec::new();
     assert!(matches!(
-        feed_tracked_builder(
-            std::process::Command::new("true"),
-            "",
-            refuse_thread,
-            |_| unreachable!(),
-        ),
-        Err(Unstarted::Stderr(_))
+        invoke(plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            invoked_rows.push(row.step);
+        }),
+        Err(TurnError::ExportHistory)
     ));
+    assert_eq!(
+        invoked_rows
+            .iter()
+            .filter(|step| **step == Step::HarnessStarted)
+            .count(),
+        1
+    );
+    assert_eq!(
+        invoked_rows
+            .iter()
+            .filter(|step| **step == Step::RootRetracted)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
+    let fixture = PostTurnDeclineFixture::new();
+
+    // A secret binding masking the offered session id refuses before spawn.
+    let mask_id = [binding("OFFERED", RESUME_ID)];
+    let mut plan = fixture.stage_warm(&mask_id);
+    let masked_ctx = fixture.context(&mask_id);
     assert!(matches!(
-        feed_tracked_builder(
-            std::process::Command::new("true"),
-            "",
-            |job| std::thread::Builder::new().spawn(job),
-            refuse_thread,
-        ),
-        Err(Unstarted::Prompt(_))
-    ));
-
-    // Dropping an unconcluded TrackedFedChild ends and reaps its child cleanly.
-    drop(tracked(&["sh", "-c", "exec sleep 30"]));
-
-    // Stopped disposition ends the child tree immediately.
-    let (code, stderr) = tracked(&["sh", "-c", "exec sleep 30"])
-        .conclude(FoldDisposition::Stopped)
-        .unwrap();
-    assert_eq!(code, None);
-    let _ = stderr.take(true);
-
-    // An unsettled process tree refuses the turn with a typed error.
-    let err = tracked(&["true"])
-        .conclude_with(FoldDisposition::ObservedOutcome, |launched| {
-            let _ = launched.end();
-            Err(Unsettled::Descendants { pids: vec![42] })
-        })
-        .err()
-        .unwrap();
-    let turn_err = TurnError::from(err);
-    assert!(matches!(
-        &turn_err,
-        TurnError::Tracked(TrackedConcludeError::Unsettled(Unsettled::Descendants { pids }))
-            if pids == &[42]
+        invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |_| {}),
+        Err(TurnError::MaskedAddress)
     ));
     assert!(
-        turn_err.to_string().contains("descendants 42"),
-        "{turn_err}"
+        !fixture.run_log.exists(),
+        "masked retraction must refuse before spawn"
     );
 
-    // Warm-turn stream_turn paths: missing binary, success, and prompt BrokenPipe.
-    let run_warm = |bin: &Path, prompt: &str| {
-        with_context(root, bin, prompt, |ctx| {
-            let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-            plan.offered = Some(SESSION.into());
-            let mut fold = Fold::default();
-            stream_turn(&plan, &ctx, &mut fold, &mut |_| {})
-        })
-    };
-    with_context(root, &root.join("unused"), "", |ctx| {
-        let mut plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-        plan.offered = Some(SESSION.into());
-        plan.argv.clear();
-        let mut fold = Fold::default();
-        assert!(matches!(
-            stream_turn(&plan, &ctx, &mut fold, &mut |_| {}),
-            Err(TurnError::Spawn(Unstarted::Command(
-                HarnessCommandRefusal::Empty
-            )))
-        ));
-    });
+    // A secret binding masking the decline token refuses without emitting masked rows.
+    let mask_token = [binding("TOKEN", "instance-changed")];
+    let mut plan = fixture.stage_warm(&mask_token);
+    let masked_ctx = fixture.context(&mask_token);
+    let mut masked_rows = Vec::new();
     assert!(matches!(
-        run_warm(&root.join("missing-opencode"), ""),
-        Err(TurnError::Spawn(Unstarted::Spawn(error))) if error.kind() == io::ErrorKind::NotFound
+        invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |row| {
+            masked_rows.push(row.step);
+        }),
+        Err(TurnError::MaskedAddress)
     ));
-    let ok_warm = executable(root, "ok-warm", "#!/bin/sh\ncat >/dev/null\n");
-    let turn = run_warm(&ok_warm, "hi").unwrap();
-    assert_eq!(turn.exit_code, 0);
-    assert!(turn.clean);
-    let closed = executable(root, "closed-stdin-warm", "#!/bin/sh\nexec 0<&-\n");
-    let big = "P".repeat(262_144);
-    assert!(matches!(
-        run_warm(&closed, &big),
-        Err(TurnError::Tracked(TrackedConcludeError::Conclude(
-            ConcludeError::Unstarted(Unstarted::Prompt(error))
-        ))) if error.kind() == io::ErrorKind::BrokenPipe
-    ));
+    assert!(!masked_rows.contains(&Step::HarnessStarted));
+    assert!(!masked_rows.contains(&Step::RootRetracted));
 }

@@ -59,11 +59,16 @@ a measured 2.x seat on 1.19.
    offer needs a live export containing the recorded history and a
    final export containing the pre-turn history and the streamed
    assistant finish. The 2.x export retains assistant message IDs and
-   the final idle outcome. This supersedes decision 0161 ruling 5's refusal-and-retraction rule
-   for OpenCode 2.5: as measured in the record (question 5), OpenCode
-   2.5 silently creates a new empty session with an unknown `-s` ID
-   rather than refusing with "Session not found", so missing or changed
-   pre-turn history in the export is the only guard and declines as
-   `instance-changed`, starting cold with a replacement root. Other qualification rules
+   the final idle outcome. This supersedes decision 0161 ruling 5's
+   refusal-and-retraction rule for OpenCode 2.5: as measured in the
+   record (question 5), OpenCode 2.5 silently creates a new empty
+   session with an unknown `-s` ID rather than refusing with "Session
+   not found", so missing or changed pre-turn history in the export is
+   the only guard. A missing or changed history found before the turn
+   declines as `instance-changed` and starts cold with a replacement
+   root; found after the warm turn runs, it journals the
+   `instance-changed` decline and retracts the offered root immediately,
+   refusing the attempt without re-running inside it so the next offer
+   is cold. Other qualification rules
    still apply. The private export and root use the existing transcript
    and launch fields. [Level 2 measurements](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)

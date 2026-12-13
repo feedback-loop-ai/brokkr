@@ -7,13 +7,10 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 use super::escapes::without_ansi;
-use super::spawn::{
-    harness_command_clean, spawn_fed_clean, spawn_fed_tracked, ConcludeError, TrackedConcludeError,
-    Unstarted,
-};
+use super::spawn::{spawn_fed_clean, ConcludeError, Unstarted};
 use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
-use super::stream_turn::{plain, streamed_lines, streamed_tracked_lines, Line, Turn};
+use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{AdapterKind, Invocation, LaunchTerminal};
 use crate::drivers::kept_rejoin::{publish_decline, track_launch, Decline};
 use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
@@ -75,8 +72,6 @@ pub(crate) enum TurnError {
     StaleResult,
     #[error("opencode result path holds a {0}, not a regular file")]
     NonFileResult(ResultEntryKind),
-    #[error("could not clear opencode result file: {0}")]
-    ClearResult(#[source] std::io::Error),
     #[error("opencode cannot bind the configuration variable {0}")]
     Binding(String),
     #[error(transparent)]
@@ -85,8 +80,6 @@ pub(crate) enum TurnError {
     Spawn(#[from] Unstarted),
     #[error(transparent)]
     Conclude(#[from] ConcludeError),
-    #[error(transparent)]
-    Tracked(#[from] TrackedConcludeError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,20 +233,12 @@ fn invoke_turn(
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }
     plan.check_isolation()?;
-    let result = result_path(ctx.input);
-    require_absent(result)?;
+    require_absent(result_path(ctx.input))?;
     let mut fold = match run_turn(plan, ctx, emit)? {
         TurnOutcome::Fold(fold) => fold,
         TurnOutcome::Refused(invocation) => return Ok(invocation),
     };
-    let confirmed = match proof.complete(plan, ctx, &fold) {
-        Err(TurnError::ExportHistory) => {
-            plan.decline_rejoin(ctx.bin, Decline::instance_changed(TurnError::ExportHistory))?;
-            clear_result(result)?;
-            return invoke_turn(plan, ctx, proof.version, emit);
-        }
-        result => result?,
-    };
+    let confirmed = proof.complete(plan, ctx, &fold, emit)?;
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     let id = std::mem::take(&mut fold.session);
     let mut invocation = answer(fold, &plan.pin, ctx.bindings);
@@ -286,17 +271,6 @@ fn require_absent(path: Option<&Path>) -> Result<(), TurnError> {
     }
 }
 
-fn clear_result(path: Option<&Path>) -> Result<(), TurnError> {
-    let Some(path) = path else {
-        return Ok(());
-    };
-    match inspect_result(path).map_err(TurnError::ClearResult)? {
-        None => Ok(()),
-        Some(kind) if kind.is_file() => std::fs::remove_file(path).map_err(TurnError::ClearResult),
-        Some(kind) => Err(TurnError::NonFileResult(ResultEntryKind::of(kind))),
-    }
-}
-
 enum TurnOutcome {
     Fold(Fold),
     Refused(Invocation),
@@ -307,12 +281,30 @@ fn run_turn(
     ctx: &LaunchContext<'_>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<TurnOutcome, TurnError> {
+    let fed = spawn_fed_clean(
+        &plan.argv,
+        ctx.prompt,
+        &plan.directory,
+        &plan.env,
+        ctx.bindings,
+    )?;
     let mut fold = Fold {
         offered: Some(plan.session.clone()),
         boxed: plan.boxed,
         ..Fold::default()
     };
-    let turn = stream_turn(plan, ctx, &mut fold, emit)?;
+    let turn = streamed_lines(
+        fed,
+        &mut fold,
+        |fold, row| match fold.read(row, &plan.pin, emit) {
+            Ok(()) => Line::Read,
+            Err(error) => {
+                fold.error = Some(error);
+                Line::Unsettled
+            }
+        },
+        |fold| fold.finish.is_some(),
+    )?;
     check_logs(turn.captured.bytes(), plan.boxed)?;
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
@@ -327,37 +319,6 @@ fn run_turn(
             None,
         ))),
         Err(error) => Err(error),
-    }
-}
-
-fn stream_turn(
-    plan: &Plan,
-    ctx: &LaunchContext<'_>,
-    fold: &mut Fold,
-    emit: &mut dyn FnMut(&Emitted),
-) -> Result<Turn, TurnError> {
-    let read = |fold: &mut Fold, row: &[u8]| match fold.read(row, &plan.pin, emit) {
-        Ok(()) => Line::Read,
-        Err(error) => {
-            fold.error = Some(error);
-            Line::Unsettled
-        }
-    };
-    let observed = |fold: &Fold| fold.finish.is_some();
-    if plan.offered.is_some() {
-        let builder = harness_command_clean(&plan.argv, &plan.directory, &plan.env, ctx.bindings)
-            .map_err(Unstarted::Command)?;
-        let fed = spawn_fed_tracked(builder, ctx.prompt)?;
-        Ok(streamed_tracked_lines(fed, fold, read, observed)?)
-    } else {
-        let fed = spawn_fed_clean(
-            &plan.argv,
-            ctx.prompt,
-            &plan.directory,
-            &plan.env,
-            ctx.bindings,
-        )?;
-        Ok(streamed_lines(fed, fold, read, observed)?)
     }
 }
 
