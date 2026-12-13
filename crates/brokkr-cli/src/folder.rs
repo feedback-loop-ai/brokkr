@@ -560,7 +560,12 @@ pub(crate) fn workspace_secrets(workspace: &Path) -> Result<PathBuf, FolderError
         Err(refused) => return Err(refused),
     };
     if let Some(ref dir) = state {
-        entry(&dir.join(SECRETS))?;
+        let candidate = dir.join(SECRETS);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(unreadable(&candidate)(err)),
+        }
     }
     Ok(state
         .unwrap_or_else(|| workspace.join(LIBRARY_STATE))

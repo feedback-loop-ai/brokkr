@@ -6,10 +6,12 @@
 
 use serde::de::DeserializeOwned;
 
+use brokkr_store::EntryId;
+
 use crate::body::{
     AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq, LinkReq,
-    ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq, StreamReq,
-    WriterMarkReq, WriterReq,
+    ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq, StepReq,
+    StreamReq, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
 
@@ -103,7 +105,6 @@ fn claim_subjects(op: ClaimOp, body: &[u8]) -> RequestSubjects {
         },
         ClaimOp::SpawnPort => RequestSubjects {
             dispatch: true,
-            any_run: true,
             ..RequestSubjects::default()
         },
         ClaimOp::DispatchHolder => RequestSubjects::default(),
@@ -138,9 +139,8 @@ fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
 
 fn lift_subjects(op: LiftOp, body: &[u8]) -> RequestSubjects {
     match op {
-        LiftOp::EffectLifts | LiftOp::LiftHighWater => {
-            run_only(one_run::<EffectReq>(body, |r| r.run_id))
-        }
+        LiftOp::EffectLifts => run_only(one_run::<EffectReq>(body, |r| r.run_id)),
+        LiftOp::LiftHighWater => RequestSubjects::default(),
         LiftOp::MarkLiftHandled | LiftOp::IsLiftHandled => {
             run_only(one_run::<CommandReq>(body, |r| r.run_id))
         }
@@ -164,6 +164,14 @@ fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
             ..RequestSubjects::default()
         },
     }
+}
+
+/// Decode the entry targeted by `ClaimOp::SpawnPort` so the server can scope
+/// its run subject to that entry's linked run rather than every run.
+pub(crate) fn spawn_entry(body: &[u8]) -> Option<EntryId> {
+    serde_json::from_slice::<StepReq>(body)
+        .ok()
+        .map(|req| req.lease.entry())
 }
 
 /// The lock subjects `op` with JSON payload `body` touches.

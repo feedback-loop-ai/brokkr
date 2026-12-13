@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use brokkr_store::ports::{PortLock, PortLockOutcome};
+use brokkr_store::ports::{PortLock, PortLockOutcome, SessionPorts};
 use brokkr_store::StoreError;
 
 use super::dispatch::answer_with;
@@ -36,6 +36,14 @@ impl Hold {
         match self {
             Hold::Backend { held } => held.is_held(),
             Hold::Lease { .. } => true,
+        }
+    }
+
+    /// Session-bound ports executing writes on this lock's backend session.
+    pub(crate) fn session_ports(&self) -> Option<&SessionPorts> {
+        match self {
+            Hold::Backend { held } => held.session_ports(),
+            Hold::Lease { .. } => None,
         }
     }
 }
@@ -77,6 +85,15 @@ impl DispatchGuard {
             eprintln!(
                 "brokkr serve: lost journal dispatch lock; refusing remote dispatch leases until restart"
             );
+        }
+    }
+
+    /// Session-bound ports executing dispatch writes on the server's held
+    /// dispatch lock session, when the backend provides them.
+    pub(crate) fn session_ports(&self) -> Option<&SessionPorts> {
+        match self {
+            DispatchGuard::Held(guard) => guard.session_ports(),
+            DispatchGuard::None | DispatchGuard::Lost => None,
         }
     }
 }

@@ -6,6 +6,7 @@ pub brokkr_store_pg::PgError::ConnectionClosed
 pub brokkr_store_pg::PgError::IncompatibleSchema(alloc::string::String)
 pub brokkr_store_pg::PgError::InvalidUrl(&'static str)
 pub brokkr_store_pg::PgError::Io(core::io::error::Error)
+pub brokkr_store_pg::PgError::LockLost
 pub brokkr_store_pg::PgError::Protocol(alloc::string::String)
 pub brokkr_store_pg::PgError::Server
 pub brokkr_store_pg::PgError::Server::constraint: core::option::Option<alloc::string::String>
@@ -208,3 +209,4 @@ pub brokkr_store_pg::QueryResult::rows_affected: u64
 pub const brokkr_store_pg::DEFAULT_CONNECT_TIMEOUT: core::time::Duration
 pub const brokkr_store_pg::DEFAULT_IO_TIMEOUT: core::time::Duration
 pub const brokkr_store_pg::DEFAULT_PORT: u16
+pub fn brokkr_store_pg::advisory_key(&str, &str) -> i64

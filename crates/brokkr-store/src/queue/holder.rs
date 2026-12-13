@@ -131,9 +131,6 @@ impl Store {
         let gen = patiently("dispatch_hold", self.patience, &self.path, || {
             in_step(conn, |tx| hold_in(tx, host.as_deref(), pid))
         })?;
-        // Flush the holder row into the main database file so read-only
-        // hard-link aliases without a shared `-wal` observe the live holder.
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(gen)
     }
 

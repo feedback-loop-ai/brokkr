@@ -104,6 +104,10 @@ pub(crate) struct QueueJournalStoreArg {
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(crate) store: Option<String>,
+    /// Operator-side secrets store (accepted on every `--store` verb; SQLite-only
+    /// queue commands still refuse remote HTTP backends).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }
 
 /// `queue list` over the journal or a storage backend.

@@ -448,17 +448,8 @@ fn verify_live_advisory_lock_liveness(cfg: &PgConfig, coord: &PgCoordinationStor
         PortLockOutcome::Contended
     ));
 
-    let advisory_key = |ns: &str, subj: &str| -> String {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(b"brokkr:pg-lock:v1:");
-        h.update(ns.as_bytes());
-        h.update([0u8]);
-        h.update(subj.as_bytes());
-        i64::from_be_bytes(h.finalize()[..8].try_into().unwrap()).to_string()
-    };
-    let disp_key = advisory_key("dispatch", "store");
-    let run_key = advisory_key("run", "pg-live-lock-c");
+    let disp_key = brokkr_store_pg::advisory_key("dispatch", "store").to_string();
+    let run_key = brokkr_store_pg::advisory_key("run", "pg-live-lock-c").to_string();
     let mut observer = PgClient::connect(cfg).expect("connect observer");
     let terminated = observer
         .query(

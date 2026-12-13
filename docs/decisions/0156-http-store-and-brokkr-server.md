@@ -134,7 +134,14 @@ through JSON and back and compare variant and text.
    its holder with `LockLost` until the guard drops. A backend whose run
    and dispatch locks are local files has them held by name in the server,
    which is its remote clients' one way to it. The identifiers change
-   across server restarts.
+   across server restarts. Operator ruling, 2026-12-13: on PostgreSQL, a
+   remote holder's run-scoped writes go through the session that holds the
+   run's advisory lock, and the dispatch lock's claim steps go through the
+   dispatch session, so if that session is gone the write fails with
+   `LockLost` and commits nothing, and a committed write is never
+   misreported as `LockLost`; the server decides which subjects a request
+   touches and refuses a request only when it touches a subject whose proof
+   is lost.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
    elsewhere is not ended through one (`ProbeHoldUnserved`). Settlement
@@ -194,6 +201,12 @@ selector, with the token resolved as `BROKKR_STORE_TOKEN` through decision
 store with scoped tokens, TLS and the journal's dispatch lock held while it
 serves, so no local dispatcher runs beside its clients; and adds the crate
 to the release workflow's publish list, dropping `publish = false`.
+Operator ruling, 2026-12-13: a SQLite journal file with more than one hard
+link (`st_nlink > 1`) is refused by name at every open and every lock
+acquisition, checked on the opened descriptor (`fstat`), because SQLite
+gives each name its own WAL and can corrupt the database; with hard links
+refused, the canonical path is the single lock identity with no external
+inode lock directory.
 Judgment-guidance: no binding until Slice 2 lands.
 
 ## Consequences

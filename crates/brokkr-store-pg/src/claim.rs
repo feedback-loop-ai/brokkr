@@ -10,7 +10,7 @@
 //! commits, so a deferred entry is out of reach of other workers only for
 //! the length of this claim.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use brokkr_store::ports::{
@@ -32,9 +32,10 @@ use crate::wire::PgClient;
 /// [`QueueRefusal::Reentered`], never left waiting for its own claim
 /// (decision 0130 ruling 1). Every other thread waits for the connection.
 pub(crate) struct CoordinationClient {
-    client: Mutex<PgClient>,
+    client: Arc<Mutex<PgClient>>,
     claimant: Mutex<Option<ThreadId>>,
     config: PgConfig,
+    colocated: bool,
 }
 
 /// Names this thread as the claimant until it is dropped, a judge's panic
@@ -52,16 +53,21 @@ impl Drop for Claiming<'_> {
 }
 
 impl CoordinationClient {
-    pub(crate) fn new(client: Mutex<PgClient>, config: PgConfig) -> Self {
+    pub(crate) fn new(client: Arc<Mutex<PgClient>>, config: PgConfig, colocated: bool) -> Self {
         Self {
             client,
             claimant: Mutex::new(None),
             config,
+            colocated,
         }
     }
 
     pub(crate) fn config(&self) -> &PgConfig {
         &self.config
+    }
+
+    pub(crate) fn colocated(&self) -> bool {
+        self.colocated
     }
 
     /// The connection, once no other thread holds it.

@@ -107,6 +107,7 @@ pub struct PgClient {
     tx_status: u8,
     in_tx: bool,
     tx_compromised: bool,
+    advisory_lock_guard: Option<String>,
 }
 
 impl PgClient {
@@ -137,12 +138,41 @@ impl PgClient {
             tx_status: b'I',
             in_tx: false,
             tx_compromised: false,
+            advisory_lock_guard: None,
         };
         if let Err(err) = client.startup(config) {
             client.close();
             return Err(err);
         }
         Ok(client)
+    }
+
+    /// Bind this connection to the session advisory lock `key`: every
+    /// transaction checks `CHECK_ADVISORY_LOCK_SQL` inside the transaction and
+    /// maps session-loss errors to [`PgError::LockLost`].
+    pub(crate) fn set_advisory_lock_guard(&mut self, key: String) {
+        self.advisory_lock_guard = Some(key);
+    }
+
+    /// Run a single-statement write inside a guarded transaction when this
+    /// connection carries an advisory lock guard, or directly otherwise.
+    pub(crate) fn in_guarded_write<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, brokkr_store::StoreError>,
+    ) -> Result<T, brokkr_store::StoreError> {
+        if self.advisory_lock_guard.is_some() {
+            self.in_transaction(f, PgError::into_store_error)
+        } else {
+            f(self)
+        }
+    }
+
+    fn map_session_err(&mut self, err: PgError) -> PgError {
+        if self.advisory_lock_guard.is_some() && err.is_session_lost() {
+            self.close();
+            return PgError::LockLost;
+        }
+        err
     }
 
     /// Execute a parameterized SQL statement using the Extended Query protocol
@@ -154,7 +184,7 @@ impl PgClient {
 
     fn query_raw(&mut self, sql: &str, params: &[Option<&str>]) -> Result<RawQuery, PgError> {
         if self.stream.is_none() {
-            return Err(PgError::ConnectionClosed);
+            return Err(self.map_session_err(PgError::ConnectionClosed));
         }
         let param_count =
             i16::try_from(params.len()).map_err(|_| proto("too many query parameters"))?;
@@ -172,11 +202,11 @@ impl PgClient {
                 {
                     self.tx_compromised = true;
                 }
-                res
+                res.map_err(|err| self.map_session_err(err))
             }
             Err(err) => {
                 self.close();
-                Err(err)
+                Err(self.map_session_err(err))
             }
         }
     }
@@ -225,7 +255,7 @@ impl PgClient {
 
     fn begin_transaction(&mut self, begin_sql: &str) -> Result<(), PgError> {
         if self.stream.is_none() {
-            return Err(PgError::ConnectionClosed);
+            return Err(self.map_session_err(PgError::ConnectionClosed));
         }
         if self.in_tx || self.tx_status != b'I' {
             return Err(PgError::TransactionAborted);
@@ -233,6 +263,15 @@ impl PgClient {
         let (_, tag) = self.query_raw(begin_sql, &[])?;
         if tag.as_deref() == Some("BEGIN") && self.tx_status == b'T' {
             self.in_tx = true;
+            if let Some(key) = self.advisory_lock_guard.clone() {
+                let res =
+                    self.query(crate::locks::CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])?;
+                if !crate::locks::pg_bool(&res) {
+                    self.in_tx = false;
+                    self.rollback_transaction();
+                    return Err(PgError::LockLost);
+                }
+            }
             return Ok(());
         }
         self.close();
@@ -269,7 +308,7 @@ impl PgClient {
     }
 
     fn abort_transaction(&mut self, compromised: bool) -> Result<(), PgError> {
-        if self.tx_status != b'I' {
+        if self.stream.is_some() && self.tx_status != b'I' {
             self.rollback_transaction();
         }
         (!compromised)

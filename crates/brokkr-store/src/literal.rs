@@ -8,7 +8,11 @@
 //! here before any SQLite or filesystem call, and each check and each write
 //! then names the same file. Messages keep the path the operator gave.
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::StoreError;
 
 /// `path` made absolute against the current directory, without touching
 /// the filesystem; an empty path is refused as its I/O error.
@@ -38,6 +42,27 @@ pub(crate) fn as_given(error: rusqlite::Error, given: &Path, bound: &Path) -> ru
         }
         error => error,
     }
+}
+
+/// Refuse a regular SQLite journal file that has more than one hard link
+/// (`st_nlink > 1`), checking `fstat` on the opened descriptor rather than
+/// only on the path (decision 0156 ruling 7).
+pub fn reject_hard_linked_sqlite(path: &Path, display: &Path) -> Result<(), StoreError> {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::ports::O_NONBLOCK)
+        .open(path)
+    else {
+        return Ok(());
+    };
+    let meta = file.metadata()?;
+    if meta.is_file() && meta.nlink() > 1 {
+        return Err(StoreError::HardLinkRefused {
+            path: display.to_path_buf(),
+            links: meta.nlink(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

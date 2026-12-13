@@ -217,6 +217,7 @@ Usage: brokkr serve [OPTIONS]
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--store <STORE>` |  |  | Journal to serve (sqlite:&lt;path&gt;, fs:&lt;dir&gt;, or postgres://) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; `serve` still refuses remote HTTP backends) |
 | `--listen <LISTEN>` | `127.0.0.1:8431` |  | Address and port to bind. An address outside loopback requires TLS |
 | `--tokens <TOKENS>` |  |  | File of scope and SHA-256 digest pairs, one per line |
 | `--tls-cert <TLS_CERT>` |  |  | Server certificate chain in PEM format |
@@ -959,6 +960,7 @@ Usage: brokkr queue judge [OPTIONS] --reason <REASON>
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue move
 
@@ -975,6 +977,7 @@ Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 | `--to <TO>` |  |  | The place to put it at, from 1, as `brokkr queue list` shows it |
 
 ## brokkr queue hold
@@ -992,6 +995,7 @@ Usage: brokkr queue hold [OPTIONS] --reason <REASON> <ENTRY>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue release
 
@@ -1008,6 +1012,7 @@ Usage: brokkr queue release [OPTIONS] --reason <REASON> <ENTRY>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue repin
 
@@ -1041,6 +1046,7 @@ Usage: brokkr queue drop [OPTIONS] --reason <REASON> <ENTRY>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue merged
 
@@ -1057,6 +1063,7 @@ Usage: brokkr queue merged [OPTIONS] --reason <REASON> <ENTRY>
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue dispatch
 
