@@ -528,31 +528,33 @@ fn a_release_of_a_newer_builds_reservation_takes_the_format_advice() {
     drop(live);
 }
 
-/// Copy `killed`'s run into a fresh `fs:` journal at `fs_root`, rewrite the
-/// reservation's `journal` field to `fs_root`, and run `OperatorCommand::Release`.
+/// Copy `killed`'s run into a fresh `fs:` journal at `open_root`, rewrite the
+/// reservation's `journal` field to `recorded_journal`, and run
+/// `OperatorCommand::Release` with `open_root` as the journal path.
 fn release_in_fs_journal(
     killed: &Killed,
-    fs_root: &Path,
+    open_root: &Path,
+    recorded_journal: &Path,
 ) -> (usize, Vec<brokkr_core::envelope::EventEnvelope>) {
     use brokkr_store::ports::EventLog;
 
     let sqlite_events = killed.engine.store.load(&killed.engine.run_id).unwrap();
     let run_id = killed.engine.run_id.clone();
-    let fs_j = crate::engine::tests::fs_journal(fs_root);
+    let fs_j = crate::engine::tests::fs_journal(open_root);
     let manifest = sqlite_events[0].payload["manifest"].clone();
     fs_j.event_log()
         .create_run_with_events(&run_id, &manifest, &sqlite_events)
         .unwrap();
     let res_path = killed.at.join("reservation.json");
     let mut res_val: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
-    res_val["journal"] = json!(fs_root.to_string_lossy().as_ref());
+    res_val["journal"] = json!(recorded_journal.to_string_lossy().as_ref());
     std::fs::write(&res_path, serde_json::to_vec(&res_val).unwrap()).unwrap();
 
     let outcome = {
         let _stood = Coordinated::at(&killed.home());
         crate::engine::operator::operator_command_in_journal(
             &fs_j,
-            Some(fs_root),
+            Some(open_root),
             &run_id,
             OperatorCommand::Release,
             "operator",
@@ -569,7 +571,8 @@ fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
     // 1. Live (non-concluded) indeterminate run: appends [OperatorCommanded, OperatorAccepted].
     let mut killed = Killed::new(false);
     killed.restarted();
-    let (before, after) = release_in_fs_journal(&killed, &killed.dirs[0].path().join("fs-rel"));
+    let fs_root = killed.dirs[0].path().join("fs-rel");
+    let (before, after) = release_in_fs_journal(&killed, &fs_root, &fs_root);
     assert_eq!(after.len(), before + 2);
     assert_eq!(
         after.last().unwrap().event_type,
@@ -579,8 +582,8 @@ fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
     // 2. Concluded run with a standing reservation: appends [OperatorCommanded] only.
     let mut killed2 = Killed::new(false);
     killed2.concluded();
-    let (before2, after2) =
-        release_in_fs_journal(&killed2, &killed2.dirs[0].path().join("fs-rel-done"));
+    let fs_root2 = killed2.dirs[0].path().join("fs-rel-done");
+    let (before2, after2) = release_in_fs_journal(&killed2, &fs_root2, &fs_root2);
     assert_eq!(after2.len(), before2 + 1);
     assert_eq!(
         after2.last().unwrap().event_type,
@@ -702,8 +705,11 @@ fn port_release_in_journal_surfaces_a_failed_append() {
 fn port_release_in_journal_matches_a_symlinked_journal_path() {
     let mut killed = Killed::new(false);
     killed.restarted();
-    let (_tmp, link_root) = crate::run_lock::tests::symlinked_tempdir();
-    let (before, after) = release_in_fs_journal(&killed, &link_root.join("fs-rel"));
+    let (tmp, link_root) = crate::run_lock::tests::symlinked_tempdir();
+    let real_root = std::fs::canonicalize(tmp.path().join("real"))
+        .unwrap()
+        .join("fs-rel");
+    let (before, after) = release_in_fs_journal(&killed, &real_root, &link_root.join("fs-rel"));
     assert_eq!(after.len(), before + 2);
     assert_eq!(
         after.last().unwrap().event_type,
