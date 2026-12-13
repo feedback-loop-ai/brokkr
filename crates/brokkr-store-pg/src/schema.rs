@@ -10,7 +10,7 @@ pub(crate) use event_indexes::{
     CHECKPOINT_PREDICATE, FIRST_STARTED_PREDICATE,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::wire::PgClient;
 use crate::PgError;
@@ -25,16 +25,6 @@ const ACQUIRE_SCHEMA_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)"
 const SELECT_TABLE_COLUMNS_SQL: &str = "SELECT column_name, data_type, is_nullable
     FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = $1";
-const SELECT_UNREADABLE_COLUMNS_SQL: &str = "SELECT a.attname
-    FROM pg_catalog.pg_attribute a
-    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = current_schema()
-      AND c.relname = $1
-      AND c.relkind IN ('r', 'p')
-      AND a.attnum > 0
-      AND NOT a.attisdropped
-      AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')";
 const SELECT_TABLE_CHECKS_SQL: &str = "SELECT c.conname, pg_get_constraintdef(c.oid)
     FROM pg_constraint c
     JOIN pg_class t ON t.oid = c.conrelid
@@ -263,6 +253,7 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
 };
 
 mod merges;
+use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod worktrees;
@@ -571,32 +562,32 @@ pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgErr
     Ok(!res.rows.is_empty())
 }
 
-fn unreadable_table_columns(tx: &mut PgClient, table: &str) -> Result<BTreeSet<String>, PgError> {
-    let res = tx.query(SELECT_UNREADABLE_COLUMNS_SQL, &[Some(table)])?;
-    let mut unreadable = BTreeSet::new();
-    for row in &res.rows {
-        unreadable.insert(row.get_str(0)?.to_owned());
+fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
+    if table.name == QUEUE_MERGES_TABLE {
+        return verify_queue_merges_columns(tx, table);
     }
-    Ok(unreadable)
+    let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
+    let mut observed = BTreeMap::new();
+    for row in &res.rows {
+        observed.insert(row.get_str(0)?, (row.get_str(1)?, row.get_str(2)?, true));
+    }
+    check_table_columns(table, &observed)
 }
 
-fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
-    let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
-    let mut present = BTreeMap::new();
-    for row in &res.rows {
-        present.insert(row.get_str(0)?, (row.get_str(1)?, row.get_str(2)?));
-    }
-    let unreadable = unreadable_table_columns(tx, table.name)?;
+pub(super) fn check_table_columns(
+    table: &TableSpec,
+    observed: &BTreeMap<&str, (&str, &str, bool)>,
+) -> Result<(), PgError> {
     for col in table.columns {
-        if unreadable.contains(col.name) {
-            return Err(PgError::insufficient_privilege(table.name));
-        }
-        let Some(&(actual_type, actual_nullable)) = present.get(col.name) else {
+        let Some(&(actual_type, actual_nullable, readable)) = observed.get(col.name) else {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' missing required column '{}'",
                 table.name, col.name
             )));
         };
+        if !readable {
+            return Err(PgError::insufficient_privilege(table.name));
+        }
         let want_type = col.col_type.information_schema_type();
         let want_nullable = col.is_nullable_word();
         if actual_type != want_type || actual_nullable != want_nullable {

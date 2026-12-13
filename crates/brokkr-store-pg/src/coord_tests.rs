@@ -319,6 +319,15 @@ fn assert_queue_reads_denied(ro: &PgStore, table: &str) {
     assert_store_permission_denied(ro.list_queue().unwrap_err(), table);
 }
 
+fn assert_queue_reads_merged(ro: &PgStore) {
+    let expected = EntryState::Claimed {
+        run: "run-1".into(),
+        merged: true,
+    };
+    assert_eq!(ro.queue_entry(EntryId(1)).unwrap().state, expected);
+    assert_eq!(ro.list_queue().unwrap()[1].state, expected);
+}
+
 #[test]
 fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
     let srv = seed_v4_merged_queue();
@@ -342,13 +351,7 @@ fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
         .denied_tables
         .remove("brokkr_queue_merges");
     let ro = PgStore::connect_read_only(&srv.config()).unwrap();
-    assert_eq!(
-        ro.queue_entry(EntryId(1)).unwrap().state,
-        EntryState::Claimed {
-            run: "run-1".into(),
-            merged: true,
-        }
-    );
+    assert_queue_reads_merged(&ro);
 
     srv.db
         .lock()
@@ -392,12 +395,7 @@ fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges()
     }
 
     let ro = PgStore::connect_read_only(&srv.config()).unwrap();
-    let expected_merged = EntryState::Claimed {
-        run: "run-1".into(),
-        merged: true,
-    };
-    assert_eq!(ro.queue_entry(EntryId(1)).unwrap().state, expected_merged);
-    assert_eq!(ro.list_queue().unwrap()[1].state, expected_merged);
+    assert_queue_reads_merged(&ro);
 
     // Narrowing column grants to exclude entry_id must still fail closed with
     // SQLSTATE 42501 when queue reads evaluate EXISTS on brokkr_queue_merges.
@@ -406,6 +404,93 @@ fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges()
         ["reason".to_owned()].into_iter().collect(),
     );
     assert_queue_reads_denied(&ro, "brokkr_queue_merges");
+}
+
+#[test]
+fn pg_read_only_references_only_on_worktrees_still_opens_and_reads_queue() {
+    let srv = seed_v4_merged_queue();
+    {
+        let mut db = srv.db.lock().unwrap();
+        // REFERENCES alone exposes brokkr_worktrees columns in
+        // information_schema.columns without granting SELECT. Queue readers
+        // must still open read-only cleanly because SELECT verification is
+        // scoped to brokkr_queue_merges.
+        db.denied_tables.insert("brokkr_worktrees".into());
+        db.table_reference_grants.insert("brokkr_worktrees".into());
+    }
+
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    assert_queue_reads_merged(&ro);
+
+    // On brokkr_queue_merges itself, REFERENCES plus SELECT(reason) still
+    // lacks SELECT on required columns and must surface typed SQLSTATE 42501.
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.table_reference_grants
+            .insert("brokkr_queue_merges".into());
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["reason".to_owned()].into_iter().collect(),
+        );
+    }
+    let open_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&open_err, "brokkr_queue_merges");
+}
+
+#[test]
+fn pg_read_only_queue_merges_column_check_avoids_two_statement_grant_race() {
+    let srv = seed_v4_merged_queue();
+    let catalog_cols_sql = crate::test_support::schema_sql::CATALOG_COLUMNS_SQL;
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["reason".to_owned()].into_iter().collect(),
+        );
+        // Simulate a concurrent GRANT SELECT committing right after the
+        // table-presence probe: column metadata and SELECT privilege must be
+        // read in one pg_catalog statement so a concurrent GRANT cannot split
+        // two queries and misreport a missing required column.
+        db.on_query = Some((
+            catalog_cols_sql.into(),
+            std::sync::Arc::new(|db| {
+                db.column_select_grants.remove("brokkr_queue_merges");
+            }),
+        ));
+    }
+
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    assert_queue_reads_merged(&ro);
+
+    // Only brokkr_queue_merges queries pg_catalog.pg_attribute during open,
+    // and never via a second post-information_schema unreadable probe.
+    {
+        let db = srv.db.lock().unwrap();
+        let attr_queries: Vec<&String> = db
+            .queries
+            .iter()
+            .filter(|q| q.contains("pg_catalog.pg_attribute"))
+            .collect();
+        assert_eq!(attr_queries.len(), 1, "queries: {attr_queries:?}");
+        assert!(
+            !attr_queries[0].contains("NOT has_column_privilege"),
+            "must not split into a separate NOT has_column_privilege query"
+        );
+    }
+
+    // Conversely, a concurrent REVOKE right before column verification must
+    // still surface typed SQLSTATE 42501, not IncompatibleSchema.
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.on_query = Some((
+            catalog_cols_sql.into(),
+            std::sync::Arc::new(|db| {
+                db.denied_tables.insert("brokkr_queue_merges".into());
+            }),
+        ));
+    }
+    let revoke_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&revoke_err, "brokkr_queue_merges");
 }
 
 #[test]

@@ -1,5 +1,7 @@
 use super::{pi64, pstr, MockDb, SqlRes};
 
+pub(crate) const CATALOG_COLUMNS_SQL: &str = "SELECT a.attname, format_type(a.atttypid, NULL), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, has_column_privilege(c.oid, a.attnum, 'SELECT')::int FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped";
+
 fn mock_table_spec(table: &str) -> Option<&'static crate::schema::TableSpec> {
     if table == crate::schema::SCHEMA_META_TABLE.name {
         return Some(&crate::schema::SCHEMA_META_TABLE);
@@ -86,8 +88,8 @@ pub(super) fn exec_schema(
     if norm == "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')" {
         return Some(exec_table_exists(db, pstr(params, 0)));
     }
-    if norm == "SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')" {
-        return Some(exec_unreadable_columns(db, pstr(params, 0)));
+    if norm == CATALOG_COLUMNS_SQL {
+        return Some(exec_catalog_columns(db, pstr(params, 0)));
     }
     if norm
         .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
@@ -180,49 +182,67 @@ fn exec_table_exists(db: &MockDb, table: &str) -> SqlRes {
     Ok((vec![vec![Some(readable)]], "SELECT 1".into()))
 }
 
-fn exec_unreadable_columns(db: &MockDb, table: &str) -> SqlRes {
+fn column_has_select(db: &MockDb, table: &str, col: &str) -> bool {
+    !db.denied_tables.contains(table)
+        && db
+            .column_select_grants
+            .get(table)
+            .is_none_or(|cols| cols.contains(col))
+}
+
+fn column_meta(db: &MockDb, table: &str, col: &crate::schema::ColumnSpec) -> (String, String) {
+    let key = (table.to_string(), col.name.to_string());
+    db.override_column_meta.get(&key).map_or_else(
+        || {
+            (
+                col.col_type.information_schema_type().to_string(),
+                col.is_nullable_word().to_string(),
+            )
+        },
+        |(t, n)| (t.clone(), n.clone()),
+    )
+}
+
+fn exec_catalog_columns(db: &MockDb, table: &str) -> SqlRes {
     if db.omit_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
-    let denied_all = db.denied_tables.contains(table);
-    let granted = db.column_select_grants.get(table);
     let rows = cols
         .iter()
         .filter(|c| {
             !db.omit_columns
                 .contains(&(table.to_string(), c.name.to_string()))
-                && (denied_all || granted.is_some_and(|cols| !cols.contains(c.name)))
         })
-        .map(|c| vec![Some(c.name.to_string())])
+        .map(|c| {
+            let (ty, null_word) = column_meta(db, table, c);
+            let readable = u8::from(column_has_select(db, table, c.name)).to_string();
+            vec![
+                Some(c.name.to_string()),
+                Some(ty),
+                Some(null_word),
+                Some(readable),
+            ]
+        })
         .collect();
     Ok((rows, "SELECT".into()))
 }
 
 fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
-    if db.omit_tables.contains(table) || db.denied_tables.contains(table) {
+    if db.omit_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
-    let granted = db.column_select_grants.get(table);
+    let has_references = db.table_reference_grants.contains(table);
     let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
     let rows = cols
         .iter()
         .filter(|c| {
             !db.omit_columns
                 .contains(&(table.to_string(), c.name.to_string()))
-                && granted.is_none_or(|cols| cols.contains(c.name))
+                && (has_references || column_has_select(db, table, c.name))
         })
         .map(|c| {
-            let key = (table.to_string(), c.name.to_string());
-            let (ty, null_word) = db.override_column_meta.get(&key).map_or_else(
-                || {
-                    (
-                        c.col_type.information_schema_type().to_string(),
-                        c.is_nullable_word().to_string(),
-                    )
-                },
-                |(t, n)| (t.clone(), n.clone()),
-            );
+            let (ty, null_word) = column_meta(db, table, c);
             vec![Some(c.name.to_string()), Some(ty), Some(null_word)]
         })
         .collect();
