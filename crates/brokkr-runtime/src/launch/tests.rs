@@ -485,8 +485,12 @@ fn assert_rerun_surfaces_run_lock_refusal(root: &Path) {
     // Replace the run-lock directory with a regular file so `open_launch`,
     // `source_feature`, `admit_new` and store resolution all succeed, and
     // `Engine::start_claimed` refuses when taking the new run's lock.
-    let lock_dir =
-        crate::run_lock::directory_path(&crate::run_lock::canonical_lock_root(&asked.journal));
+    let mut lock_dir = std::fs::canonicalize(root)
+        .unwrap()
+        .join("forge.db")
+        .into_os_string();
+    lock_dir.push(".runs");
+    let lock_dir = PathBuf::from(lock_dir);
     std::fs::remove_dir_all(&lock_dir).unwrap();
     std::fs::write(&lock_dir, "not a directory").unwrap();
 
@@ -514,6 +518,7 @@ fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
 #[test]
 fn a_rerun_whose_engine_start_refuses_under_a_symlinked_root() {
     let (_dir, link) = crate::run_lock::tests::symlinked_tempdir();
+    assert_ne!(link, std::fs::canonicalize(&link).unwrap());
     assert_rerun_surfaces_run_lock_refusal(&link);
 }
 

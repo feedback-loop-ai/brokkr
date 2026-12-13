@@ -109,7 +109,7 @@ fn a_taken_lock_records_the_holders_facts() {
 fn assert_directory_and_file_refuse(root: &Path) {
     let path = root.join("forge.db");
     let store = Store::open(&path).unwrap();
-    let canonical = canonical_lock_root(&path);
+    let canonical = std::fs::canonicalize(root).unwrap().join("forge.db");
     let at = runs(&canonical);
     let elsewhere = root.join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
@@ -198,6 +198,7 @@ pub(crate) fn symlinked_tempdir() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn the_directory_and_file_refuse_under_a_symlinked_root() {
     let (_dir, link) = symlinked_tempdir();
+    assert_ne!(link, std::fs::canonicalize(&link).unwrap());
     assert_directory_and_file_refuse(&link);
 }
 

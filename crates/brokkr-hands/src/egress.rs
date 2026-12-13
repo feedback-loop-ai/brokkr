@@ -676,9 +676,13 @@ impl ProxySocket {
     }
 
     fn set_blocking(&self) -> io::Result<()> {
+        self.set_nonblocking(false)
+    }
+
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         match self {
-            Self::Tcp(s) => s.set_nonblocking(false),
-            Self::Unix(s) => s.set_nonblocking(false),
+            Self::Tcp(s) => s.set_nonblocking(nonblocking),
+            Self::Unix(s) => s.set_nonblocking(nonblocking),
         }
     }
 }
@@ -705,7 +709,7 @@ impl DeadlinedClient {
 
     fn apply_read_deadline(&self) -> io::Result<()> {
         let timeout = self.deadline.timeout_or_err()?;
-        apply_read_timeout_with(timeout, |dur| self.stream.set_read_timeout(dur))
+        apply_read_timeout_with(self.stream.as_ref(), timeout, ProxySocket::set_read_timeout)
     }
 
     fn apply_write_deadline(&self) -> io::Result<()> {
@@ -714,16 +718,17 @@ impl DeadlinedClient {
     }
 }
 
-/// Apply a per-read socket timeout, tolerating the peer-closed errors
-/// (`EINVAL`, `ENOTCONN`, `ECONNRESET`, `EPIPE`) macOS returns from
-/// `setsockopt(SO_RCVTIMEO)` after the client closes with unread request
-/// bytes still buffered in the kernel, so the following `read` drains the
-/// buffered head and preserves its target in the denial record.
+/// Apply a per-read socket timeout. If `setsockopt(SO_RCVTIMEO)` fails with a
+/// peer-closed error (`EINVAL`, `ENOTCONN`, `ECONNRESET`, `EPIPE`) — as macOS
+/// does after the client closes with unread request bytes still buffered —
+/// switch the socket to non-blocking mode so the following `read` drains
+/// buffered bytes without ever blocking without a kernel timeout.
 fn apply_read_timeout_with(
+    stream: &ProxySocket,
     timeout: Duration,
-    set_timeout: impl FnOnce(Duration) -> io::Result<()>,
+    set_timeout: impl FnOnce(&ProxySocket, Duration) -> io::Result<()>,
 ) -> io::Result<()> {
-    match set_timeout(timeout) {
+    match set_timeout(stream, timeout) {
         Ok(()) => Ok(()),
         Err(err)
             if matches!(
@@ -734,7 +739,7 @@ fn apply_read_timeout_with(
                     | io::ErrorKind::BrokenPipe
             ) =>
         {
-            Ok(())
+            stream.set_nonblocking(true)
         }
         Err(err) => Err(err),
     }

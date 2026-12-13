@@ -529,12 +529,13 @@ fn a_release_of_a_newer_builds_reservation_takes_the_format_advice() {
 }
 
 /// Copy `killed`'s run into a fresh `fs:` journal at `open_root`, rewrite the
-/// reservation's `journal` field to `recorded_journal`, and run
-/// `OperatorCommand::Release` with `open_root` as the journal path.
+/// reservation's `journal` field to its canonical path (as `admission` records
+/// via `beside`), and run `OperatorCommand::Release` with `release_journal` as
+/// the caller's journal path.
 fn release_in_fs_journal(
     killed: &Killed,
     open_root: &Path,
-    recorded_journal: &Path,
+    release_journal: &Path,
 ) -> (usize, Vec<brokkr_core::envelope::EventEnvelope>) {
     use brokkr_store::ports::EventLog;
 
@@ -545,16 +546,17 @@ fn release_in_fs_journal(
     fs_j.event_log()
         .create_run_with_events(&run_id, &manifest, &sqlite_events)
         .unwrap();
+    let canonical_journal = std::fs::canonicalize(open_root).unwrap();
     let res_path = killed.at.join("reservation.json");
     let mut res_val: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
-    res_val["journal"] = json!(recorded_journal.to_string_lossy().as_ref());
+    res_val["journal"] = json!(canonical_journal.to_string_lossy().as_ref());
     std::fs::write(&res_path, serde_json::to_vec(&res_val).unwrap()).unwrap();
 
     let outcome = {
         let _stood = Coordinated::at(&killed.home());
         crate::engine::operator::operator_command_in_journal(
             &fs_j,
-            Some(open_root),
+            Some(release_journal),
             &run_id,
             OperatorCommand::Release,
             "operator",
@@ -665,10 +667,11 @@ fn released_through(failure: StoreError) -> Result<FencedCommandOutcome, EngineE
         failure: std::sync::Mutex::new(Some(failure)),
     };
     let journal = crate::engine::tests::journal_over(&fs_root, Box::new(failing));
+    let canonical_root = std::fs::canonicalize(&fs_root).unwrap();
     let reservation_path = killed.at.join("reservation.json");
     let mut reservation: Value =
         serde_json::from_slice(&std::fs::read(&reservation_path).unwrap()).unwrap();
-    reservation["journal"] = json!(fs_root.to_string_lossy().as_ref());
+    reservation["journal"] = json!(canonical_root.to_string_lossy().as_ref());
     std::fs::write(&reservation_path, serde_json::to_vec(&reservation).unwrap()).unwrap();
     let _stood = Coordinated::at(&killed.home());
     crate::engine::operator::operator_command_in_journal(
@@ -699,17 +702,18 @@ fn port_release_in_journal_surfaces_a_failed_append() {
     );
 }
 
-/// #1659: a reservation recording a symlink-aliased journal path (as macOS
-/// `/var` -> `/private/var` produces) still matches its journal when released.
+/// #1659: releasing through a symlink-aliased journal path (as macOS
+/// `/var` -> `/private/var` produces) still matches the canonical journal
+/// recorded at admission.
 #[test]
 fn port_release_in_journal_matches_a_symlinked_journal_path() {
     let mut killed = Killed::new(false);
     killed.restarted();
     let (tmp, link_root) = crate::run_lock::tests::symlinked_tempdir();
-    let real_root = std::fs::canonicalize(tmp.path().join("real"))
-        .unwrap()
-        .join("fs-rel");
-    let (before, after) = release_in_fs_journal(&killed, &real_root, &link_root.join("fs-rel"));
+    let real_root = tmp.path().join("real").join("fs-rel");
+    let aliased_root = link_root.join("fs-rel");
+    let (before, after) = release_in_fs_journal(&killed, &real_root, &aliased_root);
+    assert_ne!(aliased_root, std::fs::canonicalize(&real_root).unwrap());
     assert_eq!(after.len(), before + 2);
     assert_eq!(
         after.last().unwrap().event_type,
