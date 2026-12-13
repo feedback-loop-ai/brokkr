@@ -26,6 +26,70 @@ pub(crate) fn exported() -> &'static str {
     record!("pin-export-qwen4max", "ndjson")
 }
 
+fn record_kept_target(root: &std::path::Path, cold: &Plan, input: &mut Value) {
+    std::fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
+    let mut export: Value = serde_json::from_str(exported()).unwrap();
+    export["info"]["directory"] = json!(root);
+    cold.store
+        .publish(&serde_json::to_vec(&export).unwrap())
+        .unwrap();
+    input["resume_context"]["owned_target"] = json!({
+        "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
+    });
+}
+
+#[test]
+fn opencode_launch_scopes_git_for_boxed_kept_and_rejoined_seats() {
+    use crate::hands::{ContainerProfile, CONTAINER_SERVE};
+    use crate::native_controls::{SealedBoundary, SealedServing, SERVING_INPUTS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workdir = root.to_str().unwrap();
+    let args = ["-m", QWEN, "--variant", "high"];
+    let key = "GIT_CONFIG_PARAMETERS";
+    let scoped = std::ffi::OsString::from(format!(
+        "'commit.gpgsign'='false' 'safe.directory'='{workdir}'"
+    ));
+
+    for (boundary, expected) in [("namespace", None), ("container", Some(&scoped))] {
+        let mut boxed = boxed_input(&root);
+        let mut kept = invocation::kept_rejoin_input(&root);
+        if boundary == "container" {
+            let options = json!(ContainerProfile::default().sealed_serve(None));
+            boxed["boundary"] = json!(boundary);
+            let mut serving = SealedServing::decode(boxed.get(SERVING_INPUTS)).unwrap();
+            serving.dialect.stands = Some(SealedBoundary::Container);
+            boxed[SERVING_INPUTS] = serving.value();
+            boxed[CONTAINER_SERVE] = options.clone();
+            kept[CONTAINER_SERVE] = options;
+        }
+
+        let plan = plan_in(&root, workdir, &args, &boxed, None).unwrap();
+        assert_eq!(
+            (plan.boxed, plan.env.get(key)),
+            (true, expected),
+            "{boundary} boxed"
+        );
+        let cold = plan_in(&root, workdir, &args, &kept, None).unwrap();
+        assert_eq!(
+            (cold.transcript, cold.env.get(key)),
+            (true, expected),
+            "{boundary} kept"
+        );
+        record_kept_target(&root, &cold, &mut kept);
+        drop(cold);
+
+        let warm = plan_in(&root, workdir, &args, &kept, Some(SESSION)).unwrap();
+        assert_eq!(
+            (warm.offered.as_deref(), warm.env.get(key)),
+            (Some(SESSION), expected),
+            "{boundary} rejoined: {:?}",
+            warm.decline
+        );
+    }
+}
+
 fn pin(model: &str, effort: &str) -> Pin {
     Pin::new(model, effort).unwrap()
 }

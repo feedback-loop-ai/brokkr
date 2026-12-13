@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
+use brokkr_hands::hands::environment::{inherited_git_group_closed, seat_git_environment_for};
 use brokkr_hands::hands::{HandsSpec, SEALED_REACH};
 use brokkr_protocol::native_controls::{
     SealedBroker, SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -384,6 +385,15 @@ impl SiteComposer {
             })
         };
         inputs.made.apply(inputs.unrooted, &mut spawn);
+        if ctx.boundary == Boundary::Container {
+            let (key, value) = seat_git_environment_for(&ctx.workdir);
+            let (count, zero) = inherited_git_group_closed();
+            let overrides = [(key.into(), value.into()), (count.into(), zero.into())].into();
+            spawn.env = crate::snapshot::overlay_env(&spawn.env, overrides);
+        }
         spawn
     }
 }
+
+#[cfg(test)]
+mod tests;
