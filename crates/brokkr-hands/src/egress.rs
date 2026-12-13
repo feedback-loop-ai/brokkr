@@ -217,7 +217,7 @@ pub enum EgressProxyError {
     InvalidSecretValue { secret_name: String },
     #[error("conflicting explicit placeholder tokens configured for secret '{secret_name}'")]
     ConflictingPlaceholders { secret_name: String },
-    #[error("egress rules {first} and {second} match the same requests but bind the same header differently")]
+    #[error("egress rule {first} shadows rule {second}'s credential binding")]
     ShadowedCredential { first: usize, second: usize },
     #[error("egress placeholder token for secret '{secret_name}' overlaps a bound secret value")]
     UnsafePlaceholder { secret_name: String },
@@ -653,18 +653,22 @@ fn explicit_placeholders(
 }
 
 fn check_shadowed_credentials(policy: &EgressPolicy) -> Result<(), EgressProxyError> {
-    let mut seen = BTreeMap::new();
-    for (second, rule) in policy.rules.iter().enumerate() {
-        let Some(binding) = &rule.credential else {
+    for (second, later) in policy.rules.iter().enumerate() {
+        let Some(binding) = &later.credential else {
             continue;
         };
-        let key = (rule.request_key(), binding.header_name.to_ascii_lowercase());
-        let (first, earlier) = seen.entry(key).or_insert((second, binding));
-        if binding.secret_name != earlier.secret_name || binding.scheme != earlier.scheme {
-            return Err(EgressProxyError::ShadowedCredential {
-                first: *first,
-                second,
+        for (first, earlier) in policy.rules[..second].iter().enumerate() {
+            if !earlier.subsumes(later) {
+                continue;
+            }
+            let same_binding = earlier.credential.as_ref().is_some_and(|prior| {
+                prior.header_name.eq_ignore_ascii_case(&binding.header_name)
+                    && prior.secret_name == binding.secret_name
+                    && prior.scheme == binding.scheme
             });
+            if !same_binding {
+                return Err(EgressProxyError::ShadowedCredential { first, second });
+            }
         }
     }
     Ok(())

@@ -84,7 +84,15 @@ fn worktree_reach_requires_boxed_hands_network_off_and_no_writes_capability() {
     proxied["egress"] = json!({"implement": "b".repeat(64)});
     assert_eq!(
         read_worktree_reach(Some(&proxied), "implement"),
-        WorktreeReach::BeyondWorktree(ReachGap::NetworkOn)
+        WorktreeReach::BeyondWorktree(ReachGap::EgressPolicy)
+    );
+    assert_eq!(
+        ReachGap::EgressPolicy.to_string(),
+        "seat has an egress policy in its pinned manifest"
+    );
+    assert_eq!(
+        serde_json::to_value(ReachGap::EgressPolicy).unwrap(),
+        json!({"kind": "egress_policy"})
     );
     proxied["egress"] = json!(false);
     assert_eq!(
@@ -790,6 +798,7 @@ fn replay_basis_and_worktree_reach_cover_every_malformed_and_gap_branch() {
         json!({"replay": {"basis": "deduplicated_succeeded", "declaration": "deduplicates", "idempotency_key": "r:1", "delivering_attempt_id": "a"}}),
         json!({"replay": {"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "unboxed_boundary", "boundary": "open"}}}),
         json!({"replay": {"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "writes_capability", "capability": "gh"}}}),
+        json!({"replay": {"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "egress_policy"}}}),
         json!({"replay": {"basis": "partial_side_effect_beyond_worktree", "gap": {"kind": "unreadable_manifest"}}}),
     ] {
         assert!(ReplayBasis::read(&ok).unwrap().is_some(), "{ok}");

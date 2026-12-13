@@ -394,24 +394,39 @@ impl EgressPolicy {
 }
 
 impl EgressRule {
-    /// Key for comparing request selectors independently of set order and
-    /// explicit spellings of unrestricted methods and paths.
-    pub fn request_key(&self) -> impl Ord + '_ {
-        let methods = self
-            .methods
-            .as_ref()
-            .filter(|methods| methods.len() != HttpMethod::ALL.len());
-        let prefixes = self
-            .path_prefixes
-            .as_deref()
-            .filter(|prefixes| !prefixes.iter().any(|prefix| prefix == "/"));
-        (
-            &self.host,
-            methods,
-            sorted(&self.ports),
-            prefixes.map(sorted),
-        )
+    /// Whether every request matching `other` also matches `self`.
+    pub fn subsumes(&self, other: &EgressRule) -> bool {
+        self.host == other.host
+            && other.ports.iter().all(|port| self.ports.contains(port))
+            && methods_subsume(self.methods.as_ref(), other.methods.as_ref())
+            && prefixes_subsume(
+                self.path_prefixes.as_deref(),
+                other.path_prefixes.as_deref(),
+            )
     }
+}
+
+fn methods_subsume(
+    earlier: Option<&BTreeSet<HttpMethod>>,
+    later: Option<&BTreeSet<HttpMethod>>,
+) -> bool {
+    let Some(earlier) = earlier.filter(|set| set.len() != HttpMethod::ALL.len()) else {
+        return true;
+    };
+    later.is_some_and(|later| later.is_subset(earlier))
+}
+
+fn prefixes_subsume(earlier: Option<&[String]>, later: Option<&[String]>) -> bool {
+    let Some(earlier) = earlier.filter(|set| !set.iter().any(|prefix| prefix == "/")) else {
+        return true;
+    };
+    later.is_some_and(|later| {
+        later.iter().all(|prefix| {
+            earlier
+                .iter()
+                .any(|broad| validate::path_matches_prefix(prefix, broad))
+        })
+    })
 }
 
 fn sorted<T: Ord + Clone>(values: &[T]) -> Vec<T> {

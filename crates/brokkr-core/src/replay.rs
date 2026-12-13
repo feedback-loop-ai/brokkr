@@ -83,6 +83,8 @@ pub enum ReachGap {
     UnboxedBoundary { boundary: String },
     #[error("seat has network enabled in its pinned hands")]
     NetworkOn,
+    #[error("seat has an egress policy in its pinned manifest")]
+    EgressPolicy,
     #[error("seat mounts writable host bind '{path}' in its pinned hands")]
     WritableBind { path: String },
     #[error("seat holds capability '{capability}' of class `writes`")]
@@ -281,6 +283,7 @@ fn validate_gap(gap: &ReachGap) -> Result<(), ReplayEvidenceError> {
         }
         ReachGap::Unboxed
         | ReachGap::NetworkOn
+        | ReachGap::EgressPolicy
         | ReachGap::UnreadableHands
         | ReachGap::UnreadableBoundary
         | ReachGap::UnreadableCapabilities
@@ -338,7 +341,7 @@ fn check_egress(
     };
     let pins = pins.as_object().ok_or(ReachGap::UnreadableManifest)?;
     if pins.contains_key(site_label) {
-        return Err(ReachGap::NetworkOn);
+        return Err(ReachGap::EgressPolicy);
     }
     Ok(())
 }

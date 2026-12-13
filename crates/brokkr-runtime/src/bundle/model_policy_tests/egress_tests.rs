@@ -212,9 +212,7 @@ fn egress_conflicting_explicit_placeholders_are_refused_at_compile() {
     }) if site == "work" && secret_name == "K"));
 }
 
-#[test]
-fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
-    let fixture = fixture();
+fn shadowing_base_policy() -> Value {
     let mut policy = credential_policy("K");
     let rule = &mut policy["rules"][0];
     rule["ports"] = json!([443, 8443]);
@@ -231,41 +229,113 @@ fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
     let rules = policy["rules"].as_array_mut().unwrap();
     rules.push(other);
     rules[0]["credential"]["header_name"] = json!("X-Key");
+    policy
+}
+
+fn selector_pair(base: &Value, first_selectors: Value, second_selectors: Value) -> Value {
+    let mut policy = base.clone();
+    let rules = policy["rules"].as_array_mut().unwrap();
+    for (rule, selectors) in rules.iter_mut().zip([first_selectors, second_selectors]) {
+        let map = rule.as_object_mut().unwrap();
+        map.remove("path_prefixes");
+        map.extend(selectors.as_object().unwrap().clone());
+    }
+    policy
+}
+
+#[test]
+fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
+    let fixture = fixture();
+    let policy = shadowing_base_policy();
+    let pair = |first, second| selector_pair(&policy, first, second);
     let mut scheme_conflict = policy.clone();
     scheme_conflict["rules"][1]["credential"] = policy["rules"][0]["credential"].clone();
     scheme_conflict["rules"][1]["credential"]["scheme"] = json!("Different");
-    let with_selectors = |selectors: Value| {
-        let mut policy = policy.clone();
-        let rules = policy["rules"].as_array_mut().unwrap();
-        rules[0].as_object_mut().unwrap().remove("path_prefixes");
-        let later = rules[1].as_object_mut().unwrap();
-        later.remove("path_prefixes");
-        later.extend(selectors.as_object().unwrap().clone());
-        policy
-    };
+    let mut unauthenticated_first = policy.clone();
+    unauthenticated_first["rules"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("credential");
+    let mut different_header = policy.clone();
+    different_header["rules"][1]["credential"]["header_name"] = json!("Authorization");
     let all_methods = json!(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
     for conflicting in [
         policy.clone(),
         scheme_conflict,
-        with_selectors(json!({"methods": all_methods})),
-        with_selectors(json!({"path_prefixes": ["/"]})),
-        with_selectors(json!({"methods": all_methods, "path_prefixes": ["/", "/v1"]})),
+        unauthenticated_first,
+        different_header,
+        pair(json!({}), json!({"methods": all_methods})),
+        pair(json!({}), json!({"path_prefixes": ["/"]})),
+        pair(
+            json!({}),
+            json!({"methods": all_methods, "path_prefixes": ["/", "/v1"]}),
+        ),
+        pair(
+            json!({"path_prefixes": ["/v1"]}),
+            json!({"path_prefixes": ["/v1", "/v1/chat"]}),
+        ),
+        pair(
+            json!({"path_prefixes": ["/v1", "/v1/chat"]}),
+            json!({"path_prefixes": ["/v1"]}),
+        ),
+        pair(
+            json!({"path_prefixes": ["/v1"]}),
+            json!({"path_prefixes": ["/v1", "/v1/"]}),
+        ),
+        pair(
+            json!({}),
+            json!({"methods": ["POST"], "path_prefixes": ["/"]}),
+        ),
+        pair(
+            json!({}),
+            json!({"methods": all_methods, "path_prefixes": ["/v1"]}),
+        ),
+        pair(
+            json!({"path_prefixes": ["/v1"]}),
+            json!({"path_prefixes": ["/v1/chat"]}),
+        ),
+        pair(json!({"ports": [443, 8443]}), json!({"ports": [443]})),
     ] {
         let refused = fixture.compile(seat(conflicting));
-        assert!(
-            matches!(refused, Err(CompileError::EgressCredential {
-                site,
-                source: EgressProxyError::ShadowedCredential { first: 0, second: 1 },
-            }) if site == "work"),
-            "expected a typed shadowing refusal"
+        let Err(CompileError::EgressCredential {
+            site,
+            source:
+                source @ EgressProxyError::ShadowedCredential {
+                    first: 0,
+                    second: 1,
+                },
+        }) = refused
+        else {
+            panic!("expected a typed shadowing refusal, got {refused:?}");
+        };
+        assert_eq!(site, "work");
+        assert_eq!(
+            source.to_string(),
+            "egress rule 0 shadows rule 1's credential binding"
         );
     }
 
-    for distinct in [
-        with_selectors(json!({"methods": ["POST"], "path_prefixes": ["/"]})),
-        with_selectors(json!({"methods": all_methods, "path_prefixes": ["/v1"]})),
+    let mut same_binding = pair(
+        json!({}),
+        json!({"methods": ["POST"], "path_prefixes": ["/v1"]}),
+    );
+    same_binding["rules"][1]["credential"] = same_binding["rules"][0]["credential"].clone();
+    same_binding["rules"][1]["credential"]["header_name"] = json!("x-key");
+    for allowed in [
+        same_binding,
+        pair(json!({"methods": ["POST"]}), json!({})),
+        pair(json!({"path_prefixes": ["/v1"]}), json!({})),
+        pair(
+            json!({"path_prefixes": ["/v1/"]}),
+            json!({"path_prefixes": ["/v1"]}),
+        ),
+        pair(
+            json!({"path_prefixes": ["/v1"]}),
+            json!({"path_prefixes": ["/v10"]}),
+        ),
+        pair(json!({"ports": [443]}), json!({"ports": [443, 8443]})),
     ] {
-        let bundle = fixture.compile(seat(distinct)).unwrap();
+        let bundle = fixture.compile(seat(allowed)).unwrap();
         assert_eq!(bundle.hands["work"].egress.as_ref().unwrap().rules.len(), 2);
     }
 }

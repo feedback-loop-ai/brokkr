@@ -597,7 +597,7 @@ pub brokkr_core::egress::EgressRule::methods: core::option::Option<alloc::collec
 pub brokkr_core::egress::EgressRule::path_prefixes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub brokkr_core::egress::EgressRule::ports: alloc::vec::Vec<u16>
 impl brokkr_core::egress::EgressRule
-pub fn brokkr_core::egress::EgressRule::request_key(&self) -> impl core::cmp::Ord + '_
+pub fn brokkr_core::egress::EgressRule::subsumes(&self, &brokkr_core::egress::EgressRule) -> bool
 pub struct brokkr_core::egress::EgressTally
 impl brokkr_core::egress::EgressTally
 pub fn brokkr_core::egress::EgressTally::observe(&mut self, &brokkr_core::envelope::EventEnvelope)
@@ -1950,6 +1950,7 @@ pub const brokkr_core::realms::SCHEMA_V9: &str
 pub fn brokkr_core::realms::is_name(&str) -> bool
 pub mod brokkr_core::replay
 pub enum brokkr_core::replay::ReachGap
+pub brokkr_core::replay::ReachGap::EgressPolicy
 pub brokkr_core::replay::ReachGap::NetworkOn
 pub brokkr_core::replay::ReachGap::Unboxed
 pub brokkr_core::replay::ReachGap::UnboxedBoundary

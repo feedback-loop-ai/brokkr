@@ -467,13 +467,13 @@ fn parse_request(
             reason: EgressDenyReason::MethodNotAllowed,
         });
     };
-    let (raw_host, port, path) =
-        resolve_target_and_host(parts[1], &headers).ok_or_else(|| ParseFailure::malformed(None))?;
-    let target = EgressTarget::sanitized(&raw_host, port);
     let with_method = |mut failure: ParseFailure| {
         failure.method = Some(method);
         failure
     };
+    let (raw_host, port, path) = resolve_target_and_host(parts[1], &headers)
+        .ok_or_else(|| with_method(ParseFailure::malformed(None)))?;
+    let target = EgressTarget::sanitized(&raw_host, port);
     validate_connection_tokens(&headers, credential_header_names, &target).map_err(with_method)?;
     let expect_continue = validate_expect_headers(&headers, &target).map_err(with_method)?;
     let content_length =

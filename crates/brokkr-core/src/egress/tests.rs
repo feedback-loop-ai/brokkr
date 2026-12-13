@@ -909,3 +909,58 @@ fn boundary_host_length_hex_prefix_and_query_characters_are_enforced() {
         );
     }
 }
+
+#[test]
+fn rule_subsumes_covers_selectors_and_redundant_prefixes() {
+    let parse_rule = |body: &str| {
+        EgressPolicy::parse_json(&format!(r#"{{"rules":[{body}]}}"#))
+            .unwrap()
+            .rules
+            .pop()
+            .unwrap()
+    };
+    let broad = parse_rule(r#"{"host":"api.example.com","ports":[443,8443]}"#);
+    let all_methods = parse_rule(
+        r#"{"host":"api.example.com","ports":[443,8443],"methods":["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"],"path_prefixes":["/","/v1"]}"#,
+    );
+    let post_v1 = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1"]}"#,
+    );
+    let post_v1_redundant = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1","/v1/chat","/v1/"]}"#,
+    );
+    let post_v1_slash = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1/"]}"#,
+    );
+    let post_v1_chat = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v1/chat"]}"#,
+    );
+    let post_v10 = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["POST"],"path_prefixes":["/v10"]}"#,
+    );
+    let get_v1 = parse_rule(
+        r#"{"host":"api.example.com","ports":[443],"methods":["GET"],"path_prefixes":["/v1"]}"#,
+    );
+    let broad_443 = parse_rule(r#"{"host":"api.example.com","ports":[443]}"#);
+    let v1_only = parse_rule(r#"{"host":"api.example.com","ports":[443],"path_prefixes":["/v1"]}"#);
+    let other_host = parse_rule(r#"{"host":"other.example.com","ports":[443]}"#);
+
+    assert!(broad.subsumes(&all_methods));
+    assert!(all_methods.subsumes(&broad));
+    assert!(broad.subsumes(&post_v1));
+    assert!(post_v1.subsumes(&post_v1_redundant));
+    assert!(post_v1_redundant.subsumes(&post_v1));
+    assert!(post_v1.subsumes(&post_v1_slash));
+    assert!(post_v1.subsumes(&post_v1_chat));
+    assert!(post_v1_slash.subsumes(&post_v1_chat));
+
+    assert!(!broad.subsumes(&other_host));
+    assert!(!post_v1.subsumes(&broad));
+    assert!(!post_v1.subsumes(&broad_443));
+    assert!(!v1_only.subsumes(&broad_443));
+    assert!(!post_v1.subsumes(&get_v1));
+    assert!(!post_v1_slash.subsumes(&post_v1));
+    assert!(!post_v1_chat.subsumes(&post_v1));
+    assert!(!post_v1.subsumes(&post_v10));
+    assert!(!post_v1.subsumes(&all_methods));
+}

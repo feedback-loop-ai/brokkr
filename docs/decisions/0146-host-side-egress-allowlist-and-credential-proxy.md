@@ -201,13 +201,13 @@ not a switch") and `#1461` in incremental slices:
    parsed strictly before the closed policy is decoded and validated.
    Credential names pass decision 0012's shared secret-name check during
    compile and again when the proxy resolves bindings. Explicit placeholders
-   for one secret must agree across the policy. Rules with identical match
-   criteria must agree on the secret and scheme for the same case-insensitive
-   header name. The local manifest's `egress` map pins one canonical policy
-   digest per adopting site. Resume compares that map as part of the compiled bundle
-   identity. With no declaration, the key is absent. The numbered
-   manifest and effect extension schemas await operator acceptance under
-   decision 0082 ruling 1.
+   for one secret must agree across the policy. An earlier rule whose
+   selectors subsume a later credential-bearing rule must bind the same
+   case-insensitive header, secret, and scheme. The local manifest's `egress`
+   map pins one canonical policy digest per adopting site. Resume compares
+   that map as part of the compiled bundle identity. With no declaration, the
+   key is absent. The numbered manifest, effect checkpoint, and effect-replay
+   extension schemas await operator acceptance under decision 0082 ruling 1.
 
 5. **R5 — Namespace exec launch.** An adopting exec site's attempt owns one
    host proxy. A credential name in a rule is an explicit declaration for
@@ -219,7 +219,7 @@ not a switch") and `#1461` in incremental slices:
    returns, including after a watchdog kill, the engine joins the proxy
    before recording its final evidence. A failed spawn drops the proxy.
    The replay fence treats a site with a pinned egress policy as capable of
-   external effects, even with its direct network isolated.
+   external effects (`egress_policy`), even with its direct network isolated.
    `container`, `harness`, `open`, `seatbelt`, and namespace launches
    without the sealed exec transport refuse egress. Model-harness workspace
    seats in a namespace are refused at compile until that transport exists.
@@ -232,7 +232,9 @@ not a switch") and `#1461` in incremental slices:
    matching configured prefix. Headers, query strings, and request bodies
    stay out of the evidence. Panel members and sequence steps retain their
    usual checkpoint member tags. Composite attempts share the record budget
-   across the declared sites of the compiled seat and selected case.
+   across the adopting sites in the attempt's selected body after any member
+   carry narrows it (so a `--member` retry of a lone egress site receives the
+   full budget).
    `brokkr runs inspect` counts all outcomes, including the counted overflow.
    The verified SQLite opening carries compact totals independently of the
    journal page. A valid repair withholds the late tail.

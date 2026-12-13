@@ -1445,6 +1445,7 @@ on `full`, `since_head`/`current_head`, bounded `changed_files` and
 The local run manifest can carry an optional `egress` map of compiled site
 names to canonical policy digests. The optional `egress` evidence on
 `effect/checkpointed` is host-authored and sits outside the seat's record.
-The numbered manifest and checkpoint schemas await the operator's
-acceptance under decision 0082 ruling 1. The frozen schemas retain their
-published shapes.
+The replay fence records `egress_policy` for a site with a pinned egress
+policy. The numbered manifest, checkpoint, and effect-replay schemas await
+the operator's acceptance under decision 0082 ruling 1. The frozen schemas
+retain their published shapes.

@@ -1833,6 +1833,7 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
             413,
             HttpMethod::Post,
             EgressDenyReason::BodyTooLarge,
+            target.clone(),
         ),
         (
             "PUT",
@@ -1840,10 +1841,19 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
             400,
             HttpMethod::Put,
             EgressDenyReason::MalformedRequest,
+            target,
+        ),
+        (
+            "POST",
+            "Host: other.example.test:8080",
+            400,
+            HttpMethod::Post,
+            EgressDenyReason::MalformedRequest,
+            None,
         ),
     ];
     let mut expected = Vec::new();
-    for (method, header, status, parsed, reason) in requests {
+    for (method, header, status, parsed, reason, record_target) in requests {
         let request = format!(
             "{method} /v1/chat HTTP/1.1\r\nHost: api.example.test:8080\r\n{header}\r\n\r\n"
         );
@@ -1854,7 +1864,7 @@ fn an_oversized_request_body_keeps_the_parsed_method() {
         );
         expected.push(EgressRecord {
             decision: EgressDecision::Denied {
-                target: target.clone(),
+                target: record_target,
                 reason,
             },
             denied_method: Some(parsed),
