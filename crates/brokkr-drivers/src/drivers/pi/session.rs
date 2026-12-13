@@ -124,7 +124,7 @@ impl Start {
 pub(super) struct Session {
     pub(super) header: Header,
     pub(super) path: PathBuf,
-    dir: File,
+    dir: StoreDirectory,
 }
 
 impl Session {
@@ -140,8 +140,8 @@ impl Session {
         {
             return Err(StoreError::Address);
         }
-        let dir = root.open_store(home, STORE_PREFIX)?;
-        lock(&dir)?;
+        let dir = StoreDirectory(root.open_store(home, STORE_PREFIX)?);
+        dir.lock()?;
         let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
         kept.check(id, None)?;
         let path = home.join(target.persistence_locator);
@@ -155,7 +155,7 @@ impl Session {
     }
 
     pub(super) fn locate(home: &Path, observed: &Header) -> Result<Self, StoreError> {
-        let dir = durable_home::open_dir(CWD, home)?;
+        let dir = StoreDirectory(durable_home::open_dir(CWD, home)?);
         let name = locate_name(home, &observed.id)?;
         let FileHeader::Session(header) = read_row(open_child(&dir, &name)?)?;
         header.check(&observed.id, Some(observed))?;
@@ -177,9 +177,9 @@ impl Session {
     }
 
     pub(super) fn keep_identity(&self) -> Result<(), StoreError> {
-        lock(&self.dir)?;
+        self.dir.lock()?;
         let file = openat(
-            &self.dir,
+            &self.dir.0,
             IDENTITY_FILE,
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
@@ -194,8 +194,21 @@ impl Session {
     }
 }
 
-fn lock(dir: &File) -> Result<(), StoreError> {
-    flock(dir, FlockOperation::NonBlockingLockExclusive).map_err(StoreError::Locked)
+/// Each session opens its own directory descriptor and may lock it.
+struct StoreDirectory(File);
+
+impl StoreDirectory {
+    fn lock(&self) -> Result<(), StoreError> {
+        flock(&self.0, FlockOperation::NonBlockingLockExclusive).map_err(StoreError::Locked)
+    }
+}
+
+impl Drop for StoreDirectory {
+    fn drop(&mut self) {
+        // A concurrent fork can inherit the open file description until exec
+        // despite O_CLOEXEC. Release the lock even if that copy is still open.
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
 }
 
 fn locate_name(home: &Path, id: &str) -> Result<String, StoreError> {
@@ -215,9 +228,9 @@ fn locate_name(home: &Path, id: &str) -> Result<String, StoreError> {
     Ok(name)
 }
 
-fn open_child(dir: &File, name: &str) -> Result<File, StoreError> {
+fn open_child(dir: &StoreDirectory, name: &str) -> Result<File, StoreError> {
     let fd = openat(
-        dir,
+        &dir.0,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
@@ -240,3 +253,6 @@ fn read_row<T: serde::de::DeserializeOwned>(file: File) -> Result<T, StoreError>
     }
     serde_json::from_slice(&row).map_err(|_| StoreError::Header)
 }
+
+#[cfg(test)]
+mod tests;

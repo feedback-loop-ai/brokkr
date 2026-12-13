@@ -44,7 +44,7 @@ flowchart TB
     hands --> protocol
     drivers --> core & protocol & hands
   end
-  drivers -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · pi · opencode · exec<br/>capability, as leaf effects])
+  drivers -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · opencode · pi · exec<br/>capability, as leaf effects])
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]
 ```
 
@@ -53,7 +53,8 @@ workspace crates is an edge, and every crate is drawn (decision 0037).
 `brokkr-cli` acts as the composition root owning `StoreTarget` backend selection
 and the concrete `brokkr-store-pg` dependency, keeping `brokkr-runtime`
 backend-agnostic against `brokkr_store::ports` traits (decision 0128; Slice 2
-wires `Engine`, `launch`, and `dispatch` generically against those ports).
+wires `Engine`, `launch`, and `dispatch` generically against those ports,
+decisions 0131 and 0148).
 
 `brokkr-core` performs no I/O, clock reads, randomness or process execution,
 so state and ruling replay exactly; effects sit above, journaled.
@@ -107,7 +108,10 @@ referenced Git objects and `refs/forge/*` anchors, sealed by a
 `bundle.json` written last; `journal restore` verifies every byte before it
 publishes anything, `journal prune` applies retention, and `journal
 restore-drill` rehearses a restore offline (decision 0141). Credentials
-and harness transcripts are never copied.
+and harness transcripts are never copied. `--sign-key` adds a detached
+Ed25519 signature over `bundle.json`, and `--verify-key` on `restore`,
+`restore-drill` and `journal verify-backup` checks it offline; an
+unsigned bundle stays integrity-only and byte-identical (decision 0145).
 
 `brokkr-store` reaches its three concerns — the run event log, the
 rebuildable projections and the queue's coordination — through three
@@ -116,15 +120,29 @@ over any backend (decision 0128). Alongside monolithic `forge.db`, the
 local split backend (per-run event files, `index.db` and `queue.db`) and
 `brokkr-store-pg` implement those ports. `brokkr-cli` selects a backend
 via `--store` (`sqlite:`, `fs:`, `postgres://`) or `BROKKR_STORE_URL`
-for `runs`, `runs list`, `runs inspect`, `doctor` (#1455 Slice 1,
-decision 0131), and `queue add`, `list` and `cooldowns` (decision 0131
-R5); `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for `fs:`
-and `postgres://` (refusing `sqlite:`), and `journal migrate` copies via
-`--from` and `--to` without reading `BROKKR_STORE_URL` (SQLite to an
-absent or empty `fs:` directory or a PostgreSQL database whose eight
-Brokkr tables are empty, or `fs:` to a PostgreSQL database whose eight
-Brokkr tables are empty; decision 0130, with `brokkr_worktrees` the
-eighth since decision 0138 slice 1). `queue
+for `run`, `resume`, `runs`, `runs list`, `runs inspect`, `runs
+conclude`, every `runs operator` command, `doctor`, `queue add`, `list`,
+`cooldowns` and `queue dispatch` (`--once` and the standing `--every`)
+(decisions 0131 and 0148, #1455 Slices 1 to 2B). Every backend holds a
+real per-run lock and a per-store dispatch lock (a canonical `flock` on
+SQLite and `fs:`, a session advisory lock on a dedicated PostgreSQL
+connection), fences its cooldowns and reconciles a dispatcher's
+stranded claims; PostgreSQL moves to schema version 4 on its next
+writable open. On PostgreSQL, probe holds, cooldown rounds and provider
+lifts are not stored yet: a probe hold or a lift refuses with a typed
+error before anything is appended, and a cooldown round comes back
+`Ok(RoundAppend::NoTable)` unwritten, on which the engine parks the
+run. `runs operator acknowledge` and `settle` refuse on a decoupled
+backend (decision 0148 ruling 2). `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for
+`fs:` and `postgres://` (refusing `sqlite:`), and `journal migrate`
+copies via `--from` and `--to` without reading `BROKKR_STORE_URL`
+(SQLite to an absent or empty `fs:` directory or a PostgreSQL database
+that passes `migrate`'s emptiness check, or `fs:` to a PostgreSQL
+database that passes it; decision 0130). The check probes eight tables
+(runs, events, the two projections, queue entries and waits, provider
+cooldowns and, since decision 0138 slice 1, `brokkr_worktrees`); they
+are the tables a migration fills, not the whole schema, which at
+version 4 also holds coordination tables such as `brokkr_queue_repins`. `queue
 judge|move|hold|release|repin|drop|merged` accept `--store` (conflicting
 with `--db`, with the same precedence over `BROKKR_STORE_URL` as `queue
 list`) and act on the SQLite journal only (decision 0131 R5,
@@ -133,21 +151,27 @@ list`) and act on the SQLite journal only (decision 0131 R5,
 as `JournalOnly` before opening any store, naming the redacted backend
 and whether `--store` or `BROKKR_STORE_URL` named it (an invocation
 given no target cannot know that an earlier one-shot `--store` listing
-named a backend, and acts on the workspace SQLite journal), while
-`queue dispatch`, `queue sweep` (neither takes `--store` or reads
-`BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
-`forge.db` (Slice 2B of
-[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+named a backend, and acts on the workspace SQLite journal). `queue
+sweep`, `runs rerun`, the other `journal` commands (except `journal
+verify-backup`, which verifies the backup directory it is given offline
+and opens no journal), `stats`, `watch` and `tui` still open `forge.db`
+([#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
 
-Decision 0138's first slice
-([#1445](https://github.com/feedback-loop-ai/brokkr/issues/1445),
-rulings 1 to 4) adds the store's side of dispatcher worktrees: an
-additive `worktrees` record in SQLite and PostgreSQL, `queue add`
-fixing each entry's base commit (`--base <rev>`, else the head of the
-realm's default branch), per-realm worktree roots in `forge.host/v6`
-that `doctor` checks, and a dispatched run's state resolved outside its
-checkout. The dispatcher does not yet make, hand out or remove a tree;
-that is the decision's later slices.
+Decision 0138's first two slices
+([#1445](https://github.com/feedback-loop-ai/brokkr/issues/1445))
+build the store's side of dispatcher worktrees and the boxed seat's
+private Git. Slice 1 (rulings 1 to 4) adds an additive `worktrees`
+record in SQLite and PostgreSQL, `queue add` fixing each entry's base
+commit (`--base <rev>`, else the head of the realm's default branch),
+per-realm worktree roots in `forge.host/v6` that `doctor` checks, and a
+dispatched run's state resolved outside its checkout. Slice 2 (ruling 7,
+decision 0153) gives a `namespace`-boxed seat in a linked worktree a
+private Git common directory holding only its own branch, the run's
+anchors and read copies of the default branch, and promotes its commits
+to the host branch in one compare-and-swap ref transaction when the
+attempt settles, keeping the private store for recovery when promotion
+is refused. The dispatcher does not yet make, hand out or remove a
+tree; that is the decision's later slices.
 
 ## Every effect, in order
 
@@ -295,11 +319,24 @@ redefining needs the marker, removal fails if its target is absent, and
 the constitutional lint runs on the resolved table.
 Two later forms resolve the same way, at compile (decision 0136,
 [#1336](https://github.com/feedback-loop-ai/brokkr/issues/1336), slices
-1 and 2): a crew (`--crew`, `--seat`) swaps agents or overlays models,
+1 to 3): a crew (`--crew`, `--seat`) swaps agents or overlays models,
 efforts and limits onto a recipe's seats at launch, and a chain recipe's
-ordered `stages`, each checked against the previous stage's typed
-`outline`, flatten into one bundle with stage-namespaced phases. Both
-are pinned in the manifest, and `resume` refuses drift.
+`stages`, each checked against its predecessor's typed `outline`, flatten
+into one bundle with stage-namespaced phases. A stage's closed-table
+`junction.on_ending` routes each of its non-`stop` endings to another
+stage or a non-`stop` end, checked at compile as an acyclic, reachable
+graph that covers every such ending (`stop` is never routed and still
+stops the run); the engine journals the arm it took as `inputs["junction"]`. All
+are pinned in the manifest, and `resume` refuses drift. Deploy targets
+and vested authority (slice 4) are not built.
+
+Two opt-in seat and phase rules also compile into the bundle. A gate
+seat's `gate_read` may let a return visit read only the delta since the
+head it last reviewed, falling back to a full read on any closed trigger
+it cannot prove safe and journaling which it took as `gate-read/v1`
+(decision 0154). A recipe's `approvals` map holds a phase until a quorum
+of digest-bound, single-use operator approvals for the current candidate
+is in the journal (`brokkr runs operator approve`, decision 0147).
 
 Agents and adapters are data (decision 0016). Unsupported capabilities are
 explicit refusals. Each driver-bearing site declares `work` or `gate`; gates
@@ -382,7 +419,9 @@ each have a module. The crate-private `HarnessDriver` trait is dispatched
 statically over `AdapterKind`, with `SeatArgv` / `ArgvBuilder` and a
 shared held-stream loop (decision 0133), bound
 by the cross-crate harness-dispersion layering gate
-(`brokkr-cli/tests/layering/harness_dispersion.rs`). Qoder, agy, pi and opencode
+(`brokkr-cli/tests/layering/harness_dispersion.rs`). Before a model
+driver spawns a session it refuses an installed harness whose major
+version differs from any version its adapter measured (decision 0149). Qoder, agy, pi and opencode
 ship their adapter declarations as examples under `docs/examples/adapters/`.
 The protocol stays language-neutral for third-party drivers. What stands around a seat's
 hands is the realm's **boundary** (decision 0046): `namespace`,
