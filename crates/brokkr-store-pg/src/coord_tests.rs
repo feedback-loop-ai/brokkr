@@ -170,41 +170,76 @@ fn merged_wait_and_unstarted_refusal_match_sqlite() {
     brokkr_store::ports::parse_clock(recorded_at).unwrap();
 }
 
+fn seed_v4_claimed_queue() -> MockPgServer {
+    let srv = MockPgServer::start();
+    let mut db = srv.db.lock().unwrap();
+    for component in ["event_log", "projection", "coordination"] {
+        db.schema_meta
+            .insert(component.into(), crate::schema::CURRENT_SCHEMA_VERSION);
+    }
+    db.queue_entries.insert(
+        1,
+        (
+            "A".into(),
+            0,
+            "claimed".into(),
+            Some("1:worker".into()),
+            Some("2026-11-27T12:00:00Z".into()),
+            Some("run-1".into()),
+            "2026-11-27T12:00:00Z".into(),
+        ),
+    );
+    db.queue_entries.insert(
+        2,
+        (
+            "B".into(),
+            1,
+            "pending".into(),
+            None,
+            None,
+            None,
+            "2026-11-27T12:00:00Z".into(),
+        ),
+    );
+    drop(db);
+    srv
+}
+
+fn assert_pg_permission_denied(err: &crate::PgError, table: &str) {
+    let expected = format!("permission denied for table {table}");
+    assert!(
+        matches!(
+            err,
+            crate::PgError::Server {
+                sqlstate,
+                message,
+                constraint: None,
+            } if sqlstate == "42501" && message == &expected
+        ),
+        "expected SQLSTATE 42501 for {table}, got {err:?}"
+    );
+    assert_eq!(err.sqlstate(), Some("42501"));
+}
+
+fn assert_store_permission_denied(err: StoreError, table: &str) {
+    let StoreError::Io(io_err) = err else {
+        panic!("expected StoreError::Io wrapping PgError, got {err:?}");
+    };
+    let pg_err = io_err
+        .get_ref()
+        .and_then(|src| src.downcast_ref::<crate::PgError>())
+        .expect("StoreError::Io must preserve typed PgError source");
+    assert_pg_permission_denied(pg_err, table);
+}
+
 #[test]
 fn pg_read_only_v4_database_without_queue_merges_table_succeeds_without_ddl() {
-    let srv = MockPgServer::start();
-    {
-        let mut db = srv.db.lock().unwrap();
-        for component in ["event_log", "projection", "coordination"] {
-            db.schema_meta
-                .insert(component.into(), crate::schema::CURRENT_SCHEMA_VERSION);
-        }
-        db.omit_tables.insert("brokkr_queue_merges".into());
-        db.queue_entries.insert(
-            1,
-            (
-                "A".into(),
-                0,
-                "claimed".into(),
-                Some("1:worker".into()),
-                Some("2026-11-27T12:00:00Z".into()),
-                Some("run-1".into()),
-                "2026-11-27T12:00:00Z".into(),
-            ),
-        );
-        db.queue_entries.insert(
-            2,
-            (
-                "B".into(),
-                1,
-                "pending".into(),
-                None,
-                None,
-                None,
-                "2026-11-27T12:00:00Z".into(),
-            ),
-        );
-    }
+    let srv = seed_v4_claimed_queue();
+    srv.db
+        .lock()
+        .unwrap()
+        .omit_tables
+        .insert("brokkr_queue_merges".into());
 
     let ro = PgStore::connect_read_only(&srv.config()).unwrap();
     let expected_claimed = EntryState::Claimed {
@@ -227,19 +262,93 @@ fn pg_read_only_v4_database_without_queue_merges_table_succeeds_without_ddl() {
         "read-only open executed mutating or missing-table SQL: {queries:?}"
     );
 
-    // When the additive table does exist, a missing column still fails closed.
+    // When the additive table does exist, a missing column and a wrong-typed column
+    // fail closed with distinguishable exact schema errors.
     {
         let mut db = srv.db.lock().unwrap();
         db.omit_tables.remove("brokkr_queue_merges");
         db.omit_columns
             .insert(("brokkr_queue_merges".into(), "reason".into()));
     }
-    let err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    let missing_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
     assert!(
-        matches!(err, crate::PgError::IncompatibleSchema(ref msg)
-            if msg.contains("brokkr_queue_merges") && msg.contains("reason")),
-        "unexpected error: {err:?}"
+        matches!(
+            missing_err,
+            crate::PgError::IncompatibleSchema(ref msg)
+                if msg == "table 'brokkr_queue_merges' missing required column 'reason'"
+        ),
+        "unexpected missing-column error: {missing_err:?}"
     );
+
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.omit_columns
+            .remove(&("brokkr_queue_merges".into(), "reason".into()));
+        db.override_column_meta.insert(
+            ("brokkr_queue_merges".into(), "reason".into()),
+            ("integer".into(), "NO".into()),
+        );
+    }
+    let type_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert!(
+        matches!(
+            type_err,
+            crate::PgError::IncompatibleSchema(ref msg)
+                if msg
+                    == "table 'brokkr_queue_merges' column 'reason' has (integer, nullable=NO), expected (text, nullable=NO)"
+        ),
+        "unexpected wrong-type error: {type_err:?}"
+    );
+}
+
+#[test]
+fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
+    let srv = seed_v4_claimed_queue();
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.queue_merges.insert(
+            1,
+            vec![(
+                "reviewer".into(),
+                "PR merged".into(),
+                "2026-12-12T00:00:00Z".into(),
+            )],
+        );
+        db.denied_tables.insert("brokkr_queue_merges".into());
+    }
+
+    // Even though information_schema.columns hides brokkr_queue_merges from an
+    // unprivileged role, pg_catalog sees the table and surfaces SQLSTATE 42501
+    // instead of succeeding silently or misreporting a missing column.
+    let open_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&open_err, "brokkr_queue_merges");
+
+    // Once open, revoking SELECT on brokkr_queue_merges must also surface
+    // SQLSTATE 42501 on queue_entry/list_queue rather than returning merged=false.
+    srv.db
+        .lock()
+        .unwrap()
+        .denied_tables
+        .remove("brokkr_queue_merges");
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    assert_eq!(
+        ro.queue_entry(EntryId(1)).unwrap().state,
+        EntryState::Claimed {
+            run: "run-1".into(),
+            merged: true,
+        }
+    );
+
+    srv.db
+        .lock()
+        .unwrap()
+        .denied_tables
+        .insert("brokkr_queue_merges".into());
+    assert_store_permission_denied(
+        ro.queue_entry(EntryId(1)).unwrap_err(),
+        "brokkr_queue_merges",
+    );
+    assert_store_permission_denied(ro.list_queue().unwrap_err(), "brokkr_queue_merges");
 }
 
 #[test]

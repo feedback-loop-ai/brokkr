@@ -391,7 +391,7 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
     let snapshot_prefix = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
     let select_entry = format!("{snapshot_prefix} WHERE e.id = $1::bigint");
     let list_entries = format!("{snapshot_prefix} WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC");
-    for (sql, params) in [
+    let queries = [
         (awaited, &[Some("1")][..]),
         (select_entry.as_str(), &[Some("1")][..]),
         (list_entries.as_str(), &[][..]),
@@ -404,11 +404,28 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
                 Some("2026-12-09T00:00:00Z"),
             ][..],
         ),
-    ] {
+    ];
+    let info_cols = "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1";
+    assert!(rows(&mut client, info_cols, &[Some("brokkr_queue_merges")]).is_empty());
+    for (sql, params) in queries {
         let missing_err = client.query(sql, params).unwrap_err();
         assert!(
             matches!(&missing_err, PgError::Server { sqlstate, .. } if sqlstate == "42P01"),
             "{sql}: {missing_err:?}"
+        );
+    }
+
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.omit_tables.remove("brokkr_queue_merges");
+        db.denied_tables.insert("brokkr_queue_merges".into());
+    }
+    assert!(rows(&mut client, info_cols, &[Some("brokkr_queue_merges")]).is_empty());
+    for (sql, params) in queries {
+        let denied_err = client.query(sql, params).unwrap_err();
+        assert!(
+            matches!(&denied_err, PgError::Server { sqlstate, .. } if sqlstate == "42501"),
+            "{sql}: {denied_err:?}"
         );
     }
 }

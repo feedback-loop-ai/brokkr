@@ -245,6 +245,12 @@ pub(super) fn require_merges_table(db: &MockDb) -> Result<(), (String, String)> 
             "relation \"brokkr_queue_merges\" does not exist".into(),
         ));
     }
+    if db.denied_tables.contains(crate::schema::QUEUE_MERGES_TABLE) {
+        return Err((
+            crate::error::SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
+            "permission denied for table brokkr_queue_merges".into(),
+        ));
+    }
     Ok(())
 }
 
