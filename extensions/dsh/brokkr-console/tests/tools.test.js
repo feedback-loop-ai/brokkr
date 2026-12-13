@@ -14,7 +14,7 @@ import { fleetDoc, json, row, runViewDoc, stubBrokkr, stubHost, withEnv } from '
 const RUN = 'encrypt-the-token-store-41d0a9c2'
 const DB = '--db=/hearths/brokkr/forge.db'
 const FLEET = { match: ['runs'], responses: [json(fleetDoc([['brokkr', [row()]], ['looper', [row({ run_id: 'journal-compaction-55aa55aa', title: 'Journal compaction' })]]]))] }
-const WRITES = ['operator', 'resume', 'conclude', 'run', 'queue add', 'queue hold']
+const WRITES = ['runs operator', 'resume', 'runs conclude', 'run', 'queue add', 'queue hold']
 
 function toolsWith(rules) {
   const brokkr = stubBrokkr(rules)
@@ -48,12 +48,12 @@ test('a run id outside the grammar is refused and nothing is run', async () => {
 })
 
 test('inspect reads the fleet to find the run’s journal, then the run, and nothing else', async () => {
-  const { tools, calls } = toolsWith([FLEET, { match: ['inspect'], responses: [json(runViewDoc())] }])
+  const { tools, calls } = toolsWith([FLEET, { match: ['runs', 'inspect'], responses: [json(runViewDoc())] }])
   const answer = await tools.get('brokkr_inspect').execute({ run: RUN })
   assert.equal(answer.cut, false)
   assert.equal(answer.readout.summary.run_id, RUN)
-  assert.equal(answer.source, `brokkr inspect --run=${RUN} --json`)
-  assert.deepEqual(calls(), ['runs --json', `inspect --run=${RUN} ${DB} --json`])
+  assert.equal(answer.source, `brokkr runs inspect --run=${RUN} --json`)
+  assert.deepEqual(calls(), ['runs --json', `runs inspect --run=${RUN} ${DB} --json`])
 })
 
 test('a run no realm lists, or one listed twice without a realm, is refused', async () => {
@@ -65,7 +65,7 @@ test('a run no realm lists, or one listed twice without a realm, is refused', as
 
 test('a readout past the bound is cut, and the answer says so', async () => {
   const big = { stdout: JSON.stringify({ view_version: 29, pad: 'x'.repeat(TOOL_BOUND_BYTES + 10) }) }
-  const { tools } = toolsWith([{ match: ['queue'], responses: [big] }])
+  const { tools } = toolsWith([{ match: ['queue', 'list'], responses: [big] }])
   const answer = await tools.get('brokkr_queue').execute({})
   assert.equal(answer.cut, true)
   assert.equal(Buffer.byteLength(answer.text), TOOL_BOUND_BYTES)
@@ -79,21 +79,21 @@ test('runs can be kept to one realm, read from the one listing', async () => {
   assert.deepEqual(calls(), ['runs --json'])
 })
 
-test('a transcript is read for one seat through brokkr transcript, its seat checked first', async () => {
-  const { tools, calls } = toolsWith([FLEET, { match: ['transcript'], responses: [json({ schema: 'brokkr.transcript/v1', turns: [] })] }])
+test('a transcript is read for one seat through brokkr runs transcript, its seat checked first', async () => {
+  const { tools, calls } = toolsWith([FLEET, { match: ['runs', 'transcript'], responses: [json({ schema: 'brokkr.transcript/v1', turns: [] })] }])
   assert.match((await tools.get('brokkr_transcript').execute({ run: RUN, seat: 'review; rm -rf /' })).refused, /"seat" is not a seat id/)
   const answer = await tools.get('brokkr_transcript').execute({ run: RUN, seat: 'review:security' })
   assert.equal(answer.readout.schema, 'brokkr.transcript/v1')
-  assert.deepEqual(calls(), ['runs --json', `transcript --run=${RUN} ${DB} --seat=review:security --json`])
+  assert.deepEqual(calls(), ['runs --json', `runs transcript --run=${RUN} ${DB} --seat=review:security --json`])
 })
 
 test('a refused readout reaches the model as Brokkr’s own words', async () => {
-  const { tools } = toolsWith([{ match: ['queue'], responses: [{ code: 2, stderr: 'the queue table is locked' }] }])
+  const { tools } = toolsWith([{ match: ['queue', 'list'], responses: [{ code: 2, stderr: 'the queue table is locked' }] }])
   assert.deepEqual(await tools.get('brokkr_queue').execute({}), { refused: 'the queue table is locked' })
 })
 
 test('a suggestion for a command Brokkr admits now is a card naming the run, the command and the head it was read at', async () => {
-  const { tools, calls } = toolsWith([FLEET, { match: ['inspect'], responses: [json(runViewDoc())] }])
+  const { tools, calls } = toolsWith([FLEET, { match: ['runs', 'inspect'], responses: [json(runViewDoc())] }])
   const suggest = tools.get('brokkr_suggest')
   const value = await suggest.execute({ run: RUN, command: 'retry', reason: '  the fix for the finding landed  ' })
   assert.deepEqual(value, {
@@ -111,14 +111,14 @@ test('a suggestion for a command Brokkr admits now is a card naming the run, the
 })
 
 test('a suggestion Brokkr would refuse is no card: the model gets the refusal', async () => {
-  const { tools } = toolsWith([FLEET, { match: ['inspect'], responses: [json(runViewDoc())] }])
+  const { tools } = toolsWith([FLEET, { match: ['runs', 'inspect'], responses: [json(runViewDoc())] }])
   const value = await tools.get('brokkr_suggest').execute({ run: RUN, command: 'resume', reason: 'pick it up again' })
   assert.equal(value.suggested, false)
   assert.equal(value.text, `If pressed now, Brokkr would refuse it: ${runViewDoc().commands.find((entry) => entry.command === 'resume').text}`)
 })
 
 test('a suggestion of something Brokkr lacks is no card: the model gets the reason it is not available', async () => {
-  const { tools } = toolsWith([FLEET, { match: ['inspect'], responses: [json(runViewDoc())] }])
+  const { tools } = toolsWith([FLEET, { match: ['runs', 'inspect'], responses: [json(runViewDoc())] }])
   const lacking = await tools.get('brokkr_suggest').execute({ run: RUN, command: 'dismiss_finding', reason: 'the finding is stale' })
   assert.deepEqual(lacking, { suggested: false, text: 'Brokkr only lets you dismiss findings once a run has finished.' })
   const unlisted = await tools.get('brokkr_suggest').execute({ run: RUN, command: 'answer_here', reason: 'just answer it' })
@@ -134,7 +134,7 @@ test('a suggestion with no reason, or a command Brokkr does not have, is refused
 })
 
 test('a suggestion on a run whose record does not fold is no card', async () => {
-  const { tools } = toolsWith([FLEET, { match: ['inspect'], responses: [json(runViewDoc({ summary: null, commands: [] }))] }])
+  const { tools } = toolsWith([FLEET, { match: ['runs', 'inspect'], responses: [json(runViewDoc({ summary: null, commands: [] }))] }])
   const value = await tools.get('brokkr_suggest').execute({ run: RUN, command: 'stop', reason: 'it is stuck' })
   assert.deepEqual(value, { suggested: false, text: 'the run’s record does not fold, so Brokkr admits nothing' })
 })

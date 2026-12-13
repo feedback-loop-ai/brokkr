@@ -1,0 +1,112 @@
+[
+  {
+    "name": "brokkr.fleet",
+    "path": ["runs"],
+    "argv": ["runs", "--json"]
+  },
+  {
+    "name": "brokkr.fleetPage",
+    "path": ["runs"],
+    "argv": ["runs", "--json", "--db=/hearths/brokkr/forge.db", "--limit=100", "--after=cursor-1"]
+  },
+  {
+    "name": "brokkr.runRow",
+    "path": ["runs"],
+    "argv": ["runs", "--json", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db"]
+  },
+  {
+    "name": "brokkr.inspect",
+    "path": ["runs", "inspect"],
+    "argv": ["runs", "inspect", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--json"]
+  },
+  {
+    "name": "brokkr.inspectHint",
+    "path": ["runs", "inspect"],
+    "argv": ["runs", "inspect", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db"]
+  },
+  {
+    "name": "brokkr.queue",
+    "path": ["queue", "list"],
+    "argv": ["queue", "list", "--json"]
+  },
+  {
+    "name": "brokkr.muninn",
+    "path": ["runs", "muninn", "list"],
+    "argv": ["runs", "muninn", "list", "--json"]
+  },
+  {
+    "name": "brokkr.realms",
+    "path": ["system", "realms"],
+    "argv": ["system", "realms", "--json"]
+  },
+  {
+    "name": "brokkr.transcript",
+    "path": ["runs", "transcript"],
+    "argv": ["runs", "transcript", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--seat=seat-security-1", "--json"]
+  },
+  {
+    "name": "brokkr.analytics",
+    "path": ["stats", "analytics"],
+    "argv": ["stats", "analytics", "--range=7d", "--realm=brokkr", "--json"]
+  },
+  {
+    "name": "brokkr.graph",
+    "path": ["stats", "graph"],
+    "argv": ["stats", "graph", "--recipe=self", "--realm=brokkr", "--range=7d", "--json"]
+  },
+  {
+    "name": "brokkr.command.retry",
+    "path": ["runs", "operator", "retry"],
+    "argv": ["runs", "operator", "retry", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--reason=retry after fix"]
+  },
+  {
+    "name": "brokkr.command.stop.superseded",
+    "path": ["runs", "operator", "stop"],
+    "argv": ["runs", "operator", "stop", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--cause=superseded", "--by-run=later-run-0a1b2c3d", "--reason=replaced"]
+  },
+  {
+    "name": "brokkr.command.stop.delivered",
+    "path": ["runs", "operator", "stop"],
+    "argv": ["runs", "operator", "stop", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--cause=delivered-elsewhere", "--by-ref=abc1234", "--reason=landed"]
+  },
+  {
+    "name": "brokkr.command.conclude.superseded",
+    "path": ["runs", "conclude"],
+    "argv": ["runs", "conclude", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--cause=superseded", "--by-run=later-run-0a1b2c3d", "--reason=replaced"]
+  },
+  {
+    "name": "brokkr.command.conclude.delivered",
+    "path": ["runs", "conclude"],
+    "argv": ["runs", "conclude", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--cause=delivered-elsewhere", "--by-ref=abc1234", "--reason=landed"]
+  },
+  {
+    "name": "brokkr.resume.recipe",
+    "path": ["resume"],
+    "argv": ["resume", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--recipe=self", "--repo=/work/brokkr", "--no-view"]
+  },
+  {
+    "name": "brokkr.resume.bundle",
+    "path": ["resume"],
+    "argv": ["resume", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--bundle=/bundles/self", "--no-view"]
+  },
+  {
+    "name": "tool.brokkr_runs",
+    "path": ["runs"],
+    "argv": ["runs", "--json"]
+  },
+  {
+    "name": "tool.brokkr_inspect",
+    "path": ["runs", "inspect"],
+    "argv": ["runs", "inspect", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--json"]
+  },
+  {
+    "name": "tool.brokkr_queue",
+    "path": ["queue", "list"],
+    "argv": ["queue", "list", "--json"]
+  },
+  {
+    "name": "tool.brokkr_transcript",
+    "path": ["runs", "transcript"],
+    "argv": ["runs", "transcript", "--run=encrypt-the-token-store-41d0a9c2", "--db=/hearths/brokkr/forge.db", "--seat=seat-security-1", "--json"]
+  }
+]

@@ -48,6 +48,14 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Fixed
 
+- **The bundled DSH operator console calls the nested command spellings** ([#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169)).
+  `extensions/dsh/brokkr-console/` now invokes `system realms`, `runs inspect`,
+  `runs transcript`, `runs muninn list`, `runs operator retry`,
+  `runs operator stop`, `runs conclude`, `stats analytics` and `stats graph`
+  (beside `runs`, `queue list` and `resume`) and works against this release.
+  Pointing `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older `brokkr` no longer
+  works.
+
 - **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
   Seat harnesses and engine Git reads trust the exact checkout. Container
   startup leaves an absent secrets store untouched, and the read-only

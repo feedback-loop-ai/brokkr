@@ -69,7 +69,7 @@ test('a fleet message keeps the workspace and ask a snapshot carried', () => {
 })
 
 test('a run whose accepted stop has no ending needs you, and is not counted as running (#909)', () => {
-  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.'
+  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.'
   const stopping = row({ run_id: 'stopping-without-ending-0000aaaa', title: 'Stopping without an ending', verdict: { standing: 'stopping', rule: null, reason: null, text: '', detail } })
   const running = row({ run_id: 'still-running-0000bbbb', title: 'Still running', phase: 'verify', verdict: { standing: 'running', rule: null, reason: null, text: '', detail: null } })
   const doc = fleetDoc([['brokkr', [stopping, running]]])
@@ -94,7 +94,7 @@ test('a run whose accepted stop has no ending needs you, and is not counted as r
 })
 
 test('an opened stopping run shows the shared detail, not a live page (#909)', () => {
-  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.'
+  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.'
   const stopping = row({ verdict: { standing: 'stopping', rule: null, reason: null, text: '', detail } })
   const doc = fleetDoc([['brokkr', [stopping]]])
   const client = mountClient('main')
@@ -448,8 +448,8 @@ test('the run header paints the entry sentence and an unreadable entry as text',
 })
 
 test('a refused read paints the run’s title, Brokkr’s words and the host’s hint, never reading forever, and a later read paints the run', () => {
-  const words = 'brokkr inspect printed more than the console reads'
-  const hint = `brokkr inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
+  const words = 'brokkr runs inspect printed more than the console reads'
+  const hint = `brokkr runs inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
   const client = openedRun()
   assert.equal(findAll(client.tree(), (node) => textOf(node) === 'Reading the run…').length, 1)
 

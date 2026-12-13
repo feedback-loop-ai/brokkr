@@ -211,7 +211,7 @@ export function oneRunOf(doc) {
   return page.runs[0]
 }
 
-/** `brokkr realms --json`: each realm's name, folder and effective journal, as the map names it (relative to the workspace). */
+/** `brokkr system realms --json`: each realm's name, folder and effective journal, as the map names it (relative to the workspace). */
 export function realmsOf(doc) {
   object(doc, 'realms')
   return list(doc.realms, 'realms', (value, path) => ({
@@ -406,9 +406,9 @@ function summary(value, path) {
   }
 }
 
-/** `brokkr inspect --run <id> --json`: the run view, as the console paints it. */
+/** `brokkr runs inspect --run <id> --json`: the run view, as the console paints it. */
 export function runViewOf(doc) {
-  versioned(doc, 'brokkr inspect')
+  versioned(doc, 'brokkr runs inspect')
   const ruling = maybe(doc.ruling, 'ruling', (value, path) => ({
     rule_id: text(object(value, path).rule_id, `${path}.rule_id`),
     from: text(value.from, `${path}.from`),
@@ -466,7 +466,7 @@ export function queueOf(doc) {
 
 // ------------------------------------------------------------------ Muninn
 
-/** `brokkr muninn list --json`: the last review, or `null` when none is recorded. */
+/** `brokkr runs muninn list --json`: the last review, or `null` when none is recorded. */
 export function muninnOf(doc) {
   const entries = list(doc, 'muninn', (value, path) => {
     object(value, path)
@@ -547,9 +547,9 @@ function rework(value, path) {
   }
 }
 
-/** `brokkr analytics --json`: the figures, each with the text Brokkr renders it in. */
+/** `brokkr stats analytics --json`: the figures, each with the text Brokkr renders it in. */
 export function analyticsOf(doc) {
-  versioned(doc, 'brokkr analytics')
+  versioned(doc, 'brokkr stats analytics')
   return {
     range: word(doc.range, RANGES, 'range'),
     realm: optText(doc.realm, 'realm'),
@@ -587,7 +587,7 @@ export function analyticsOf(doc) {
   }
 }
 
-/** The range words `brokkr analytics --range` and `brokkr graph --range` take. */
+/** The range words `brokkr stats analytics --range` and `brokkr stats graph --range` take. */
 export function isRange(value) {
   return RANGES.includes(value)
 }
@@ -668,14 +668,14 @@ function graphTable(value, path) {
 }
 
 /**
- * `brokkr graph --recipe <name> --json`: the recipe's state machine with the
+ * `brokkr stats graph --recipe <name> --json`: the recipe's state machine with the
  * journal's traffic over the range, at the graph's own wire version. The
  * client places it by `place` and `kind` and computes nothing of it.
  * `does_not_compile` names the realm's recipes that do not compile against
  * this Brokkr, so the picker can mark them.
  */
 export function graphOf(doc) {
-  versioned(doc, 'brokkr graph', GRAPH_VIEW_VERSION)
+  versioned(doc, 'brokkr stats graph', GRAPH_VIEW_VERSION)
   return {
     realm: optText(doc.realm, 'realm'),
     recipe: text(doc.recipe, 'recipe'),
@@ -720,7 +720,7 @@ function objectOf(stdout) {
 }
 
 /**
- * `brokkr transcript --json` as it ran. The CLI prints the document on stdout
+ * `brokkr runs transcript --json` as it ran. The CLI prints the document on stdout
  * in both outcomes; for a seat that keeps no transcript it exits non-zero with
  * the document's `unavailable` naming why, and the sanitized explanation on
  * stderr. The document decides that this is the seat's answer and not the
@@ -735,15 +735,15 @@ export function transcriptReadOf(ran, what) {
 }
 
 /**
- * `brokkr transcript --json`: one seat's retained turns, newest last, as
+ * `brokkr runs transcript --json`: one seat's retained turns, newest last, as
  * Brokkr's bounded derivation reads them; its last turns only, each block cut
  * and marked when long. `unavailable` is Brokkr's word when there is none:
  * the `explanation` it printed when it gave one, else the reason it typed.
  */
 export function transcriptOf(doc, explanation = null) {
-  object(doc, 'brokkr transcript')
+  object(doc, 'brokkr runs transcript')
   if (doc.schema !== TRANSCRIPT_SCHEMA) {
-    throw new ReadoutRefused('version', `brokkr transcript is at ${doc.schema}; this console reads ${TRANSCRIPT_SCHEMA} only`)
+    throw new ReadoutRefused('version', `brokkr runs transcript is at ${doc.schema}; this console reads ${TRANSCRIPT_SCHEMA} only`)
   }
   const turns = list(doc.turns ?? [], 'turns', (value, path) => ({
     role: text(object(value, path).role, `${path}.role`),

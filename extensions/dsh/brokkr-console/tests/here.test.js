@@ -109,7 +109,7 @@ test('a refusal in a workspace that has a realms map is reported, not taken for 
 
 test('a readout that times out is not mistaken for a world with no map', async () => {
   const { brokkr } = world()
-  const slow = { realms: async () => { throw new ReadoutRefused('timeout', 'brokkr realms took longer than the console waits') } }
+  const slow = { realms: async () => { throw new ReadoutRefused('timeout', 'brokkr system realms took longer than the console waits') } }
   await assert.rejects(hereOf({ brokkr: slow, workspace: brokkr })(brokkr), ReadoutRefused)
 })
 
@@ -127,7 +127,7 @@ test('the realms readout reads each realm’s name and folder', () => {
 test('the route answers the realm through the fence, and the stylesheet is revalidated on every load', async () => {
   const { root, brokkr: workspace } = world()
   const realms = { journal: './.forge/forge.db', map: './realms.json', realms: [{ name: 'brokkr', path: '.', journal: './.forge/forge.db' }, { name: 'swarmail', path: '../swarmail', journal: './.forge/forge.db' }] }
-  const brokkr = stubBrokkr([{ match: ['realms'], responses: [json(realms)] }])
+  const brokkr = stubBrokkr([{ match: ['system', 'realms'], responses: [json(realms)] }])
   const host = stubHost()
   await withEnv({ BROKKR_CONSOLE_BROKKR: brokkr.program, BROKKR_STUB_DIR: brokkr.dir, BROKKR_CONSOLE_WORKSPACE: workspace }, () => apply(host.ctx))
   const asked = await request(host.routes.get('/brokkr-console/api/here').handler, { url: `/brokkr-console/api/here?${new URLSearchParams({ dir: join(root, 'swarmail') })}` })

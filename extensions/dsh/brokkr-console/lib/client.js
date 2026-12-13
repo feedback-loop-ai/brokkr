@@ -902,7 +902,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * A seat's transcript, newest last, read through `brokkr transcript` and
+     * A seat's transcript, newest last, read through `brokkr runs transcript` and
      * read again whenever the run's head moves, so a working seat's follows
      * its tail. A read the head has moved past is dropped when it lands, so
      * an earlier read that lands late never paints over a later one.
@@ -1045,7 +1045,7 @@ window.__ModuleLoader__.load({
           h('span', { key: `t${each.seq}`, className: 'bk-note' }, ago(each.recorded_at)),
           h('span', { key: `w${each.seq}` }, each.what.badge === null ? null : chip(each.what.badge, 'bk-stop'), ' ', besideBadge(each.what))])),
         h('details', { className: 'bk-audit' }, h('summary', null, 'Details for audit'),
-          h('div', null, `run ${row.run_id} · head seq ${view.summary?.seq ?? '—'}${view.ruling === null ? '' : ` · ruled by ${view.ruling.rule_id} from ${view.ruling.from}`}${view.clarify === null ? '' : ` · questions read at seq ${view.clarify.seq}`} · commands go through brokkr operator retry / stop, brokkr resume and brokkr conclude`)))
+          h('div', null, `run ${row.run_id} · head seq ${view.summary?.seq ?? '—'}${view.ruling === null ? '' : ` · ruled by ${view.ruling.rule_id} from ${view.ruling.from}`}${view.clarify === null ? '' : ` · questions read at seq ${view.clarify.seq}`} · commands go through brokkr runs operator retry / stop, brokkr resume and brokkr runs conclude`)))
     }
 
     /** One run, as the D board lays it out: the graph across the width, why it waits beside the reader, every seat beneath. */
@@ -1162,7 +1162,7 @@ window.__ModuleLoader__.load({
 
     /** One choice of a picker: a chip, pressed while it is the one chosen. */
     const choice = (on, text, pick) => h('button', { key: text, type: 'button', className: `bk-fchip${on ? ' on' : ''}`, 'aria-pressed': on, onClick: pick }, text)
-    /** The range picker Analytics and the Library share: the words `brokkr analytics` and `brokkr graph` take. */
+    /** The range picker Analytics and the Library share: the words `brokkr stats analytics` and `brokkr stats graph` take. */
     const ranges = (range, setRange) => [h('span', { key: 'range', className: 'bk-k' }, 'Range'), ...['24h', '7d', '30d'].map((word) => choice(word === range, word, () => setRange(word)))]
 
     function Analytics({ open }) {
@@ -1567,8 +1567,8 @@ window.__ModuleLoader__.load({
 
     /**
      * The Library (design D7): one realm picker and one range over two views,
-     * Graph and Pareto. It reads `brokkr analytics` for the realms' recipes and
-     * `brokkr graph` for the recipe in view, sends no command, and keeps
+     * Graph and Pareto. It reads `brokkr stats analytics` for the realms' recipes and
+     * `brokkr stats graph` for the recipe in view, sends no command, and keeps
      * nothing but the viewer's two targets. `route` holds the realm, recipe
      * and view picked; until one is picked, the realm is the conversation's
      * (`here`) when Brokkr lists it, else the first, and the recipe is the one

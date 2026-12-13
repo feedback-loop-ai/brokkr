@@ -32,6 +32,7 @@ use clap::{Arg, ArgAction, Command, CommandFactory, Parser};
 use crate::exit::Exit;
 use crate::Cli;
 
+mod console_tests;
 mod hands_tests;
 #[path = "../tests/support/records.rs"]
 mod records;

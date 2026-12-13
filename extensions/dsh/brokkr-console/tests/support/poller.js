@@ -9,7 +9,7 @@ import { FLEET_WINDOW } from '../../lib/host/config.js'
 import { pollerOf } from '../../lib/host/poller.js'
 import { fleetOf } from '../../lib/host/readouts.js'
 import { openedOn } from './client.js'
-import { analyticsDoc, fleetDoc, json, row, runViewDoc, stubBrokkr } from './world.js'
+import { analyticsDoc, commandOf, fleetDoc, json, row, runViewDoc, stubBrokkr } from './world.js'
 
 export const RUN = row().run_id
 export const OTHER = 'lane-detection-v2-77aa01bc'
@@ -48,15 +48,15 @@ export async function attached(poller, watch) {
 
 export function polled(fleets, ask = undefined, inspections = [json(runViewDoc())]) {
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
     { match: ['runs'], responses: fleets },
-    { match: ['inspect'], responses: inspections },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['runs', 'inspect'], responses: inspections },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, ...(ask === undefined ? {} : { ask }) })
-  return { poller, calls: () => brokkr.calls().map((argv) => argv[0]) }
+  return { poller, calls: () => brokkr.calls().map(commandOf) }
 }
 /** The argv a POSIX shell hands `brokkr` for a pasted hint: the function only prints them. */
 export function pasted(hint) {
@@ -72,7 +72,7 @@ export function openedPage(fleetView, run, realm = 'brokkr') {
 
 /** A refused inspect for the parked run in the one-hearth world whose journal is `journal`, read and painted. */
 export async function refusedHint(journal) {
-  const words = 'brokkr inspect was refused: the journal could not be read'
+  const words = 'brokkr runs inspect was refused: the journal could not be read'
   const world = fleetDoc([['Project Alpha', [row({ seq: 12 })]]])
   world.realms[0].journal = journal
   const realms = {
@@ -81,9 +81,9 @@ export async function refusedHint(journal) {
     realms: [{ default_branch: 'main', head: '0000000', journal, name: 'Project Alpha', path: '../Project Alpha' }],
   }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realms)] },
+    { match: ['system', 'realms'], responses: [json(realms)] },
     { match: ['runs'], responses: [json(world)] },
-    { match: ['inspect'], responses: [{ stderr: words, code: 1 }] },
+    { match: ['runs', 'inspect'], responses: [{ stderr: words, code: 1 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', run: { realm: 'Project Alpha', run_id: RUN } })
@@ -96,14 +96,14 @@ export const windowOf = (runs, next = null) => ({ view_version: 29, runs, count:
 /** `brokkr runs --json --run <id>`: the same page wire, holding that run's one row. */
 export const oneRow = (row) => ({ view_version: 29, runs: [row], count: 1 })
 
-/** `brokkr realms --json` for `names`, each in `journalOf(name)`'s journal (its own unless told otherwise). */
+/** `brokkr system realms --json` for `names`, each in `journalOf(name)`'s journal (its own unless told otherwise). */
 export const realmsDoc = (names, journalOf = (name) => `/hearths/${name}/forge.db`) => ({
   journal: './.forge/forge.db',
   map: './realms.json',
   realms: names.map((name) => ({ default_branch: 'main', head: '0000000', journal: journalOf(name), name, path: `../${name}` })),
 })
 
-/** `brokkr realms --json` for `names`: alpha reads `journal`, every other realm its own. */
+/** `brokkr system realms --json` for `names`: alpha reads `journal`, every other realm its own. */
 export const realmsMap = (journal, names = ['alpha', 'beta']) => realmsDoc(names, (name) => (name === 'alpha' ? journal : `/hearths/${name}/forge.db`))
 
 /** A run row of `name`'s hearth, its title and feature naming it. */
