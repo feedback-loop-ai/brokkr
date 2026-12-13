@@ -106,16 +106,6 @@ fn live() -> MutexGuard<'static, Registry> {
 /// One live attempt. Dropping it forgets the attempt.
 pub(super) struct Attempt {
     key: u64,
-    #[cfg(target_os = "linux")]
-    _release: super::reaper::Release,
-}
-
-struct Admitted<T> {
-    child: Child,
-    key: u64,
-    #[cfg(target_os = "linux")]
-    release: super::reaper::Release,
-    forked: T,
 }
 
 /// Why a driver was not spawned.
@@ -152,13 +142,8 @@ impl Attempt {
         // SAFETY: `detach` runs between fork and exec, and makes system
         // calls and allocates nothing.
         unsafe { std::os::unix::process::CommandExt::pre_exec(builder, detach) };
-        let admitted = live().admit_at(host, builder, at_fork)?;
-        let attempt = Attempt {
-            key: admitted.key,
-            #[cfg(target_os = "linux")]
-            _release: admitted.release,
-        };
-        Ok((admitted.child, attempt, admitted.forked))
+        let (child, key, forked) = live().admit_at(host, builder, at_fork)?;
+        Ok((child, Attempt { key }, forked))
     }
 
     /// The deadline's kill, for the watchdog: read the table, then kill
@@ -233,8 +218,8 @@ impl Registry {
     /// remains is one born between this read and the fork itself.
     #[cfg(test)]
     fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
-        let admitted = self.admit_at(host, builder, || Some(()))?;
-        Ok((admitted.child, admitted.key))
+        let (child, key, ()) = self.admit_at(host, builder, || Some(()))?;
+        Ok((child, key))
     }
 
     /// [`Registry::admit`], where after the read `at_fork` is the last
@@ -245,7 +230,7 @@ impl Registry {
         host: Host,
         builder: &mut Command,
         at_fork: impl FnOnce() -> Option<T>,
-    ) -> Result<Admitted<T>, Unspawned> {
+    ) -> Result<(Child, u64, T), Unspawned> {
         // The first tick after the registry was empty has no previous walk
         // to compare, so it reads the table even when every row is known.
         #[cfg(target_os = "linux")]
@@ -254,9 +239,6 @@ impl Registry {
         }
         let before = self.read(host.table).map_err(Unspawned::Table)?;
         let forked = at_fork().ok_or(Unspawned::Late)?;
-        #[cfg(target_os = "linux")]
-        let (child, release) = super::reaper::spawn(builder).map_err(Unspawned::Spawn)?;
-        #[cfg(not(target_os = "linux"))]
         let child = builder.spawn().map_err(Unspawned::Spawn)?;
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let attempt = Live {
@@ -270,13 +252,7 @@ impl Registry {
             spawned: Instant::now(),
         };
         self.attempts.insert(key, attempt);
-        Ok(Admitted {
-            child,
-            key,
-            #[cfg(target_os = "linux")]
-            release,
-            forked,
-        })
+        Ok((child, key, forked))
     }
 
     /// Read the table, and observe what it shows.

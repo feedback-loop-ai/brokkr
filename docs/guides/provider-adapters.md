@@ -685,8 +685,11 @@ that the live export contains the history last kept for that root before
 running the turn. The final export must contain the pre-turn history
 followed by the newly streamed assistant turn, in the same session and
 directory. OpenCode can create an empty session for an unknown ID.
-Missing or different history causes an `instance-changed` decline and
-a cold turn. Other qualification failures keep their existing refusal
+Missing or different history found before the turn starts declines as
+`instance-changed` and starts a cold turn; found only after the warm
+turn ran, it journals the `instance-changed` decline and retracts the
+root, refusing the attempt without re-running in it so the next offer
+is cold. Other qualification failures keep their existing refusal
 tokens. [Controller's record](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)
 
 `brokkr runs inspect` identifies the retained transcript by session id and
