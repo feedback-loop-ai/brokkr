@@ -10,11 +10,11 @@
 //! and the hash chain among them, so a remote caller can do no less than
 //! a local one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::body::{LockReply, Refusal};
+use crate::lock_subject::{self, LockSubject, RequestSubjects};
 use crate::op::Op;
 use crate::token::TokenDigests;
 use crate::wire::WireError;
@@ -38,7 +39,7 @@ pub(crate) mod shipped;
 mod transport;
 
 use http::Status;
-pub(crate) use lock::{DispatchGuard, Hold, Leases, Locks};
+pub(crate) use lock::{DispatchGuard, HeldLock, Hold, Leases, Locks};
 use transport::Transport;
 
 /// How a [`Server`] is admitted to and bounded.
@@ -91,8 +92,8 @@ fn every_port<B: EventLog + ProjectionStore + CoordinationStore>(backend: &B) ->
 pub(crate) enum Reply {
     /// A whole JSON answer.
     Whole(Status, Vec<u8>),
-    /// A lock, held until the client closes the connection.
-    Held(Hold),
+    /// A lock, held until the client closes the connection or the backend lock is lost.
+    Held(HeldLock),
 }
 
 impl Reply {
@@ -130,11 +131,109 @@ pub struct Server<B> {
     requesting: AtomicUsize,
 }
 
+/// Bounded history of invalidated/released proof subjects so stale proofs on
+/// an unrelated subject do not trigger false refusals while unknown proofs
+/// (such as from before a server restart) still fail closed.
+const LOST_LOCKS_MAX: usize = 1024;
+
+/// A held lock owned under the backend mutex so every request using its proof
+/// can verify the underlying backend lock is still held and close its HTTP
+/// connection immediately on loss.
+struct ActiveLock {
+    subject: LockSubject,
+    hold: Hold,
+    closed: Arc<AtomicBool>,
+}
+
 /// Lock release and a request relying on that lock share the backend mutex.
 struct Backend<B> {
     value: B,
-    locks: BTreeSet<Uuid>,
+    locks: BTreeMap<Uuid, ActiveLock>,
+    lost_locks: VecDeque<(Uuid, LockSubject)>,
     dispatch_guard: DispatchGuard,
+}
+
+impl<B> Backend<B> {
+    fn record_lost(&mut self, proof: Uuid, subject: LockSubject) {
+        if self.lost_locks.len() >= LOST_LOCKS_MAX {
+            self.lost_locks.pop_front();
+        }
+        self.lost_locks.push_back((proof, subject));
+    }
+
+    fn insert_lock(&mut self, proof: Uuid, held: HeldLock, closed: Arc<AtomicBool>) {
+        self.locks.insert(
+            proof,
+            ActiveLock {
+                subject: held.subject,
+                hold: held.hold,
+                closed,
+            },
+        );
+    }
+
+    fn invalidate_proof(&mut self, proof: Uuid) {
+        if let Some(active) = self.locks.remove(&proof) {
+            active.closed.store(true, Ordering::SeqCst);
+            self.record_lost(proof, active.subject);
+            drop(active.hold);
+        }
+    }
+
+    fn invalidate_dispatch(&mut self) {
+        let dispatch_proofs: Vec<Uuid> = self
+            .locks
+            .iter()
+            .filter(|(_, active)| active.subject == LockSubject::Dispatch)
+            .map(|(proof, _)| *proof)
+            .collect();
+        for proof in dispatch_proofs {
+            self.invalidate_proof(proof);
+        }
+    }
+
+    fn verify_one_proof(&mut self, proof: Uuid, subjects: &RequestSubjects) -> bool {
+        let Some(active) = self.locks.get_mut(&proof) else {
+            return self
+                .lost_locks
+                .iter()
+                .find(|(id, _)| *id == proof)
+                .is_some_and(|(_, subject)| !subjects.covers(subject));
+        };
+        if !subjects.covers(&active.subject) {
+            return true;
+        }
+        match active.subject {
+            LockSubject::Dispatch => {
+                let alive = match &mut self.dispatch_guard {
+                    DispatchGuard::Held(guard) => guard.is_held(),
+                    DispatchGuard::Lost => false,
+                    DispatchGuard::None => active.hold.is_held(),
+                };
+                if !alive {
+                    if matches!(self.dispatch_guard, DispatchGuard::Held(_)) {
+                        self.dispatch_guard = DispatchGuard::Lost;
+                    }
+                    self.invalidate_dispatch();
+                    return false;
+                }
+                true
+            }
+            LockSubject::Run(_) | LockSubject::CooldownAppend => {
+                if !active.hold.is_held() {
+                    self.invalidate_proof(proof);
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    fn verify_locks(&mut self, proofs: &[Uuid], subjects: &RequestSubjects) -> bool {
+        proofs
+            .iter()
+            .all(|&proof| self.verify_one_proof(proof, subjects))
+    }
 }
 
 impl<B: EventLog + ProjectionStore + CoordinationStore + Send> Server<B> {
@@ -198,7 +297,8 @@ impl<B: Send> Server<B> {
         Server {
             backend: Mutex::new(Backend {
                 value: backend,
-                locks: BTreeSet::new(),
+                locks: BTreeMap::new(),
+                lost_locks: VecDeque::new(),
                 dispatch_guard,
             }),
             ports,
@@ -323,12 +423,11 @@ impl<B: Send> Server<B> {
             );
         }
         let mut backend = self.backend();
-        if request
-            .locks
-            .iter()
-            .any(|proof| !backend.locks.contains(proof))
-        {
-            return Reply::json(Status::Conflict, &WireError::LockLost);
+        if !request.locks.is_empty() {
+            let subjects = lock_subject::subjects_of(op, &request.body);
+            if !backend.verify_locks(&request.locks, &subjects) {
+                return Reply::json(Status::Conflict, &WireError::LockLost);
+            }
         }
         let Backend {
             value,
@@ -345,11 +444,45 @@ impl<B: Send> Server<B> {
             dispatch_guard,
             run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
         };
-        dispatch::dispatch(ports, locks, self.log_id, op, &request.body)
+        let reply = dispatch::dispatch(ports, locks, self.log_id, op, &request.body);
+        if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
+            backend.invalidate_dispatch();
+        }
+        reply
     }
 
     fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
         self.backend.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_proof_for_test(&self, proof: Uuid) -> bool {
+        self.backend().locks.contains_key(&proof)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_checked_dispatch_for_test(
+        &self,
+        alive: Arc<AtomicBool>,
+    ) -> (Uuid, Arc<AtomicBool>) {
+        let proof = Uuid::new_v4();
+        let closed = Arc::new(AtomicBool::new(false));
+        let held = HeldLock {
+            subject: LockSubject::Dispatch,
+            hold: Hold::Backend {
+                held: PortLock::checked(|| {}, move || alive.load(Ordering::SeqCst)),
+            },
+        };
+        self.backend().insert_lock(proof, held, Arc::clone(&closed));
+        (proof, closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fill_lost_locks_for_test(&self) {
+        let mut backend = self.backend();
+        for _ in 0..=LOST_LOCKS_MAX {
+            backend.record_lost(Uuid::new_v4(), LockSubject::Dispatch);
+        }
     }
 }
 
@@ -445,13 +578,14 @@ fn send<B: Send>(
 ) -> io::Result<()> {
     match reply {
         Reply::Whole(status, body) => http::write_answer(stream, status, &body)?,
-        Reply::Held(hold) => {
+        Reply::Held(held) => {
             let proof = Uuid::new_v4();
-            server.backend().locks.insert(proof);
-            let result = hold_connection(stream, proof, stop, active);
-            let mut backend = server.backend();
-            backend.locks.remove(&proof);
-            drop(hold);
+            let closed = Arc::new(AtomicBool::new(false));
+            server
+                .backend()
+                .insert_lock(proof, held, Arc::clone(&closed));
+            let result = hold_connection(stream, proof, stop, &closed, active);
+            server.backend().invalidate_proof(proof);
             result?;
         }
     }
@@ -463,11 +597,15 @@ fn hold_connection(
     stream: &mut Transport,
     proof: Uuid,
     stop: &AtomicBool,
+    closed: &AtomicBool,
     active: Active<'_>,
 ) -> io::Result<()> {
     let line = serde_json::to_vec(&LockReply::Acquired).expect("a lock reply is JSON");
     http::write_held(stream, &line, proof)?;
     let requesting = active.total;
     drop(active);
-    stream.hold_until(|| stop.load(Ordering::SeqCst) && requesting.load(Ordering::SeqCst) == 0)
+    stream.hold_until(|| {
+        closed.load(Ordering::SeqCst)
+            || (stop.load(Ordering::SeqCst) && requesting.load(Ordering::SeqCst) == 0)
+    })
 }

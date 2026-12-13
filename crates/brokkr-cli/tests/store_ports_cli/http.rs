@@ -715,3 +715,478 @@ fn http_store_outside_workspace_names_missing_token_and_consults_host_store() {
     server.signal(Signal::TERM);
     server.joined();
 }
+
+fn dispatch_holder_count(db: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM dispatch_holders", [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+fn assert_sqlite_alias_contends_and_reports_status(
+    owner: &Owner,
+    serve_path: &Path,
+    second_serve_path: &Path,
+    local_alias_paths: &[&Path],
+    real_db: &Path,
+) {
+    let serve_target = format!("sqlite:{}", serve_path.display());
+    let second_target = format!("sqlite:{}", second_serve_path.display());
+    let mut running = Owner::spawn(owner.command_for(&serve_target, "127.0.0.1:0"));
+    let before = dispatch_holder_count(real_db);
+    assert_eq!(before, 1, "expected exactly 1 holder row after serve start");
+
+    // 1. serve then serve on the alias -> refused, no new generation.
+    refused_serve(
+        owner.command_for(&second_target, "127.0.0.1:0"),
+        "dispatcher",
+    );
+    assert_eq!(dispatch_holder_count(real_db), before);
+
+    for alias in local_alias_paths {
+        let alias_str = alias.to_str().unwrap();
+        // 2. serve then local `queue dispatch --once` on the alias -> refused, no new generation.
+        let local = brokkr(["queue", "dispatch", "--once", "--db", alias_str])
+            .current_dir(owner.dir.path())
+            .env_remove("BROKKR_STORE_URL")
+            .output()
+            .unwrap();
+        refused(&local, "dispatcher");
+        assert_eq!(
+            dispatch_holder_count(real_db),
+            before,
+            "refused local dispatch on {} must write no generation",
+            alias.display()
+        );
+
+        // 3. `queue dispatch status` on the alias reports the server's hold.
+        let status = brokkr(["queue", "dispatch", "status", "--db", alias_str])
+            .current_dir(owner.dir.path())
+            .env_remove("BROKKR_STORE_URL")
+            .output()
+            .unwrap();
+        let out = success(&status);
+        assert!(
+            out.starts_with("held by "),
+            "dispatch status on {} did not report held: {out}",
+            alias.display()
+        );
+    }
+
+    running.signal(Signal::TERM);
+    running.joined();
+}
+
+#[test]
+fn serve_and_local_dispatch_share_one_lock_across_every_sqlite_alias() {
+    // 1. Single symlink (both directions: serve on canonical, serve on symlink).
+    let owner1 = Owner::new("sqlite");
+    let real1 = owner1.dir.path().join("journal.db");
+    brokkr_store::Store::open(&real1).unwrap();
+    let link1 = owner1.dir.path().join("current.db");
+    std::os::unix::fs::symlink(&real1, &link1).unwrap();
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner1,
+        &link1,
+        &real1,
+        &[&link1, &real1],
+        &real1,
+    );
+
+    let owner1b = Owner::new("sqlite");
+    let real1b = owner1b.dir.path().join("journal.db");
+    brokkr_store::Store::open(&real1b).unwrap();
+    let link1b = owner1b.dir.path().join("current.db");
+    std::os::unix::fs::symlink(&real1b, &link1b).unwrap();
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner1b,
+        &real1b,
+        &link1b,
+        &[&link1b, &real1b],
+        &real1b,
+    );
+
+    // 2. Multi-hop dangling symlink chain (a.db -> b.db -> c.db, c.db absent).
+    let owner2 = Owner::new("sqlite");
+    let c_db = owner2.dir.path().join("c.db");
+    let b_db = owner2.dir.path().join("b.db");
+    let a_db = owner2.dir.path().join("a.db");
+    std::os::unix::fs::symlink("c.db", &b_db).unwrap();
+    std::os::unix::fs::symlink("b.db", &a_db).unwrap();
+    assert!(!c_db.exists());
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner2,
+        &a_db,
+        &c_db,
+        &[&a_db, &b_db, &c_db],
+        &c_db,
+    );
+
+    // 3. `..` through a symlinked directory: /work/link -> /data/sub, so
+    //    /work/link/../journal.db opens /data/journal.db (never /work/journal.db).
+    let owner3 = Owner::new("sqlite");
+    let data_sub = owner3.dir.path().join("data/sub");
+    let work_dir = owner3.dir.path().join("work");
+    std::fs::create_dir_all(&data_sub).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::os::unix::fs::symlink(&data_sub, work_dir.join("link")).unwrap();
+    let via_dotdot = work_dir.join("link/../journal.db");
+    let data_journal = owner3.dir.path().join("data/journal.db");
+    let wrong_work_journal = work_dir.join("journal.db");
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner3,
+        &via_dotdot,
+        &data_journal,
+        &[&via_dotdot, &data_journal],
+        &data_journal,
+    );
+    assert!(
+        !wrong_work_journal.exists(),
+        "lexical .. must never open /work/journal.db"
+    );
+
+    // 4. Hard link to the same SQLite file.
+    let owner4 = Owner::new("sqlite");
+    let primary4 = owner4.dir.path().join("journal.db");
+    brokkr_store::Store::open(&primary4).unwrap();
+    let hard4 = owner4.dir.path().join("archive.db");
+    std::fs::hard_link(&primary4, &hard4).unwrap();
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner4,
+        &primary4,
+        &hard4,
+        &[&hard4, &primary4],
+        &primary4,
+    );
+
+    // 5. Symlinked parent directory (models macOS /tmp -> /private/tmp, /var -> /private/var).
+    let owner5 = Owner::new("sqlite");
+    let real_parent = owner5.dir.path().join("private-dir");
+    std::fs::create_dir_all(&real_parent).unwrap();
+    let alias_parent = owner5.dir.path().join("public-dir");
+    std::os::unix::fs::symlink(&real_parent, &alias_parent).unwrap();
+    let real5 = real_parent.join("journal.db");
+    let alias5 = alias_parent.join("journal.db");
+    brokkr_store::Store::open(&real5).unwrap();
+    assert_sqlite_alias_contends_and_reports_status(
+        &owner5,
+        &real5,
+        &alias5,
+        &[&alias5, &real5],
+        &real5,
+    );
+}
+
+fn downcast_http_err(err: &brokkr_store::StoreError) -> Option<&brokkr_store_http::HttpStoreError> {
+    match err {
+        brokkr_store::StoreError::Io(e) => e
+            .get_ref()
+            .and_then(|s| s.downcast_ref::<brokkr_store_http::HttpStoreError>()),
+        _ => None,
+    }
+}
+
+#[test]
+fn serve_refuses_open_remote_dispatch_lease_after_pg_session_drops() {
+    use brokkr_store::ports::{ClaimCandidate, ClaimRequest, Judgement};
+    use brokkr_store::NewEntry;
+    use brokkr_store_http::HttpStoreError;
+
+    let (mock_pg, cfg, pg_url) = start_mock_pg();
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
+    cmd.env("PGPASSWORD", "pw");
+    let mut server = Owner::spawn(cmd);
+    let url = server.url("http");
+    let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let admin = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
+
+    admin
+        .enqueue(
+            &NewEntry {
+                payload: r#"{"feature":"live-lease-test"}"#,
+                priority: 0,
+                waits: &[],
+            },
+            "2026-12-13T12:00:00Z",
+        )
+        .unwrap();
+
+    let PortLockOutcome::Acquired(open_lease) = worker.try_lock_dispatch().unwrap() else {
+        panic!("expected open remote dispatch lease");
+    };
+    let gen = worker.dispatch_hold(std::process::id()).unwrap();
+
+    // Drop ONLY the server's dedicated PG advisory lock session while `open_lease` stays OPEN.
+    mock_pg.close_advisory_lock_sessions();
+
+    let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
+    let PortLockOutcome::Acquired(local_disp) = local_pg.try_lock_dispatch().unwrap() else {
+        panic!("local PG dispatcher must acquire lock once server advisory session drops");
+    };
+
+    // Remote dispatcher's next claim under its still-open lease is REFUSED (LockLost)
+    // BEFORE the local dispatcher advances the generation.
+    let ask = ClaimRequest {
+        worker: "remote-standing",
+        generation: gen,
+        now: "2026-12-13T12:00:05Z",
+    };
+    let claim_err = worker
+        .claim_next(&ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
+        .unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&claim_err),
+            Some(HttpStoreError::LockLost(_))
+        ),
+        "open remote dispatch lease must fail LockLost after PG session drop: {claim_err:?}"
+    );
+    let local_gen = local_pg.dispatch_hold(std::process::id()).unwrap();
+    let local_ask = ClaimRequest {
+        worker: "local-pg",
+        generation: local_gen,
+        now: "2026-12-13T12:00:06Z",
+    };
+    assert!(matches!(
+        local_pg
+            .claim_next(&local_ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
+            .unwrap(),
+        brokkr_store::ports::ClaimOutcome::Claimed(_)
+    ));
+
+    drop((open_lease, local_disp));
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+#[test]
+fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
+    use brokkr_store_http::HttpStoreError;
+
+    let (mock_pg, cfg, pg_url) = start_mock_pg();
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
+    cmd.env("PGPASSWORD", "pw");
+    let mut server = Owner::spawn(cmd);
+    let url = server.url("http");
+    let driver = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
+
+    let PortLockOutcome::Acquired(open_run_lock) = driver.try_lock_run("run-pg-live").unwrap()
+    else {
+        panic!("expected open remote PG run lock");
+    };
+    assert!(matches!(
+        local_pg.try_lock_run("run-pg-live").unwrap(),
+        PortLockOutcome::Contended
+    ));
+
+    // Drop dedicated advisory sessions while `open_run_lock` stays OPEN.
+    mock_pg.close_advisory_lock_sessions();
+    let PortLockOutcome::Acquired(local_run) = local_pg.try_lock_run("run-pg-live").unwrap() else {
+        panic!("local PG driver must acquire run lock after remote PG run-lock session drops");
+    };
+
+    let manifest = serde_json::json!({"engine":"0.18.0","feature":"f","bundle_name":"b"});
+    let run_err = driver.create_run("run-pg-live", &manifest).unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&run_err),
+            Some(HttpStoreError::LockLost("create-run"))
+        ),
+        "open remote run lock must fail LockLost after PG run-lock session drop: {run_err:?}"
+    );
+    // Unrelated subject passes.
+    driver.create_run("run-unrelated", &manifest).unwrap();
+
+    drop((open_run_lock, local_run));
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+#[test]
+fn http_store_refuses_malformed_brokkr_file_even_with_valid_host_token() {
+    let owner = Owner::new("fs");
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+
+    let bad = tempfile::tempdir().unwrap();
+    std::fs::write(bad.path().join(".brokkr"), "not a directory").unwrap();
+    let xdg = bad.path().join("xdg");
+    let host_secrets = xdg.join("brokkr/secrets.env");
+    brokkr_hands::secret::store_set(&host_secrets, "BROKKR_STORE_TOKEN", READER).unwrap();
+
+    let out = brokkr(["runs", "--store", &url, "--json"])
+        .current_dir(bad.path())
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env_remove("BROKKR_STORE_URL")
+        .output()
+        .unwrap();
+    refused(&out, "is not a directory");
+
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+fn start_parked_run_with_secrets_file(ws: &PortWs, url: &str, sf: &str, feature: &str) -> String {
+    let parked = ws.cli_without_host(&[
+        "run",
+        "--store",
+        url,
+        "--secrets-file",
+        sf,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        feature,
+        "--no-view",
+    ]);
+    assert_eq!(parked.status.code(), Some(2), "{parked:?}");
+    parse_stdout(&parked)["run_id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
+    let owner = Owner::new("fs");
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+
+    let ws = PortWs::new(ok_script());
+    let explicit = ws.path().join("only-here.env");
+    brokkr_hands::secret::store_set(&explicit, "BROKKR_STORE_TOKEN", ADMIN).unwrap();
+    let sf = explicit.to_str().unwrap();
+
+    success(&ws.cli_without_host(&[
+        "queue",
+        "add",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+        "--bundle",
+        ws.bundle().to_str().unwrap(),
+        "--feature",
+        "sf-dispatched",
+        "--reason",
+        "explicit secrets file dispatch",
+    ]));
+    let listed_q = success(&ws.cli_without_host(&[
+        "queue",
+        "list",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+        "--json",
+    ]));
+    assert!(listed_q.contains("sf-dispatched"), "{listed_q}");
+    success(&ws.cli_without_host(&[
+        "queue",
+        "cooldowns",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+        "--json",
+    ]));
+    let dispatched = success(&ws.cli_without_host(&[
+        "queue",
+        "dispatch",
+        "--once",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+    ]));
+    assert!(dispatched.contains("started entry 1 as "), "{dispatched}");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let run_id = loop {
+        let out = ws.cli_without_host(&["runs", "--store", &url, "--secrets-file", sf, "--json"]);
+        let json = parse_stdout(&out);
+        if let Some(run) = json["runs"]
+            .as_array()
+            .and_then(|rows| rows.first())
+            .filter(|r| r["status"] == "completed")
+        {
+            break run["run_id"].as_str().unwrap().to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dispatched run never completed: {json}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let plain_runs =
+        success(&ws.cli_without_host(&["runs", "--store", &url, "--secrets-file", sf]));
+    assert!(plain_runs.contains(&run_id), "{plain_runs}");
+    let inspected = ws.cli_without_host(&[
+        "runs",
+        "inspect",
+        "--run",
+        &run_id,
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+        "--json",
+    ]);
+    assert_eq!(parse_stdout(&inspected)["run_id"], run_id);
+
+    server.signal(Signal::TERM);
+    server.joined();
+}
+
+#[test]
+fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
+    let owner = Owner::new("fs");
+    let mut server = owner.serve(None);
+    let url = server.url("http");
+
+    let ws = PortWs::new(fail_once_script());
+    let explicit = ws.path().join("only-ops.env");
+    brokkr_hands::secret::store_set(&explicit, "BROKKR_STORE_TOKEN", ADMIN).unwrap();
+    let sf = explicit.to_str().unwrap();
+
+    let stop_id = start_parked_run_with_secrets_file(&ws, &url, sf, "sf-stop");
+    success(&ws.cli_without_host(&[
+        "runs",
+        "operator",
+        "stop",
+        "--run",
+        &stop_id,
+        "--cause",
+        "operator-stopped",
+        "--reason",
+        "explicit secrets file stop",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+    ]));
+
+    let conclude_id = start_parked_run_with_secrets_file(&ws, &url, sf, "sf-conclude");
+    success(&ws.cli_without_host(&[
+        "runs",
+        "conclude",
+        "--run",
+        &conclude_id,
+        "--cause",
+        "withdrawn",
+        "--reason",
+        "explicit secrets file conclude",
+        "--store",
+        &url,
+        "--secrets-file",
+        sf,
+    ]));
+
+    success(&ws.cli_without_host(&["journal", "reindex", "--store", &url, "--secrets-file", sf]));
+    success(&ws.cli_without_host(&["doctor", "--store", &url, "--secrets-file", sf]));
+
+    server.signal(Signal::TERM);
+    server.joined();
+}

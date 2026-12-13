@@ -4,6 +4,7 @@
 //! holder's readout.
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use super::JournalArgs;
 
@@ -29,6 +30,11 @@ pub(crate) struct DispatchArgs {
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(crate) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Option<DispatchCmd>,
 }
@@ -62,6 +68,11 @@ pub(crate) struct DriveArgs {
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(crate) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
     /// The queue entry whose run is driven.
     #[arg(long)]
     pub(crate) entry: i64,

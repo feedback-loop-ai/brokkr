@@ -77,6 +77,7 @@ fn as_workspace(
 fn resolve_dispatch_port(
     workspace: &Path,
     store: Option<&str>,
+    secrets_file: Option<&Path>,
     journal: &mut crate::cli_args::JournalArgs,
 ) -> Result<Option<crate::store_target::journal::PortTarget>> {
     match resolve_run_backend(
@@ -84,7 +85,7 @@ fn resolve_dispatch_port(
         store,
         journal.db.clone(),
         journal.realms.is_some(),
-        None,
+        secrets_file,
     )? {
         RunBackend::Port(target) => Ok(Some(target)),
         RunBackend::Sqlite(db) => {
@@ -100,9 +101,12 @@ fn resolve_dispatch_port(
 /// seams are this binary's identity and its driver's spawn, and paint the
 /// pass's report. An ending exits non-zero.
 fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
-    if let Some(target) =
-        resolve_dispatch_port(workspace, args.store.as_deref(), &mut args.journal)?
-    {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        args.store.as_deref(),
+        args.secrets_file.as_deref(),
+        &mut args.journal,
+    )? {
         return ports::once(&target, out);
     }
     let (journal, journals) = admission_target(workspace, args.journal)?;
@@ -137,7 +141,7 @@ fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Resul
 /// this binary's identity, recorded before anything else is read; and the
 /// journal's store with its dispatch lock taken.
 fn taken(journal: PathBuf) -> Result<(PathBuf, Binary, Store, Dispatcher)> {
-    let journal = std::path::absolute(journal)?;
+    let journal = dispatch::resolve_lock_root(&journal)?;
     let binary = Binary::started(&Executable::current())?;
     let mut store = open_journal(&journal, Access::Append)?;
     match dispatch::take_dispatch(&mut store)? {
@@ -160,9 +164,12 @@ type Drivers = BTreeMap<u32, (String, Claim, Child)>;
 /// ending, and the last lines' is the verb's error.
 fn standing(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
     let every = Duration::from_secs(args.every);
-    if let Some(target) =
-        resolve_dispatch_port(workspace, args.store.as_deref(), &mut args.journal)?
-    {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        args.store.as_deref(),
+        args.secrets_file.as_deref(),
+        &mut args.journal,
+    )? {
         return ports::standing(every, &target, out);
     }
     let stop = stopping()?;
@@ -407,11 +414,17 @@ fn drive(
     DriveArgs {
         mut journal,
         store,
+        secrets_file,
         entry,
         claim,
     }: DriveArgs,
 ) -> Result<ExitCode> {
-    if let Some(target) = resolve_dispatch_port(workspace, store.as_deref(), &mut journal)? {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        store.as_deref(),
+        secrets_file.as_deref(),
+        &mut journal,
+    )? {
         return ports::drive(&target, entry, claim);
     }
     let journal = journal.journal(workspace)?;

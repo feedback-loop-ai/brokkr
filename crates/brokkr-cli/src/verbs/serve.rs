@@ -10,9 +10,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 use anyhow::Result;
 use base64::Engine as _;
 use brokkr_runtime::dispatch;
-use brokkr_store::ports::{
-    normalize_storage_path, DynJournal, OwnedSqlitePorts, PortLock, PortLockOutcome,
-};
+use brokkr_store::ports::{DynJournal, OwnedSqlitePorts, PortLock, PortLockOutcome};
 use brokkr_store::StoreError;
 use brokkr_store_http::{Ports, Scope, Server, Token, TokenDigests};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -150,32 +148,6 @@ fn load_tls(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Canonicalize a SQLite journal path before opening SQLite or deriving its
-/// `.dispatch.lock` and `.runs/` lock paths so aliases (including symlinks and
-/// symlinked parents) contend on the exact same lock files.
-fn canonical_sqlite_path(path: &Path) -> Result<PathBuf, StoreError> {
-    let normalized = normalize_storage_path(path)?;
-    match std::fs::canonicalize(&normalized) {
-        Ok(canon) => Ok(canon),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let resolved = match std::fs::read_link(&normalized) {
-                Ok(target) => {
-                    let base = normalized.parent().expect("absolute non-root has parent");
-                    normalize_storage_path(&base.join(target))?
-                }
-                Err(_) => normalized,
-            };
-            let parent = resolved.parent().expect("absolute non-root has parent");
-            let name = resolved
-                .file_name()
-                .expect("absolute non-root has file name");
-            std::fs::create_dir_all(parent)?;
-            Ok(std::fs::canonicalize(parent)?.join(name))
-        }
-        Err(err) => Err(StoreError::Io(err)),
-    }
-}
-
 enum JournalBackend {
     Sqlite(Box<OwnedSqlitePorts>),
     Ports(DynJournal),
@@ -190,7 +162,7 @@ impl ServedJournal {
     fn take(target: StoreTarget) -> Result<(Self, PortLock)> {
         let target = match target {
             StoreTarget::Sqlite(path) => {
-                let canonical = canonical_sqlite_path(&path)?;
+                let canonical = dispatch::resolve_lock_root(&path)?;
                 let mut store = open_journal(&canonical, Access::Append)?;
                 let held = dispatch::take_dispatch(&mut store)??;
                 return Ok((
@@ -263,38 +235,5 @@ impl Drop for Stop {
         for &id in &self.registrations {
             signal_hook::low_level::unregister(id);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonical_sqlite_path_resolves_symlinks_dangling_links_and_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real.db");
-        std::fs::write(&real, b"").unwrap();
-        let link = dir.path().join("current.db");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert_eq!(
-            canonical_sqlite_path(&link).unwrap(),
-            std::fs::canonicalize(&real).unwrap()
-        );
-
-        let missing_target = dir.path().join("future.db");
-        let dangling = dir.path().join("dangling.db");
-        std::os::unix::fs::symlink("future.db", &dangling).unwrap();
-        assert_eq!(
-            canonical_sqlite_path(&dangling).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap().join("future.db")
-        );
-        assert_eq!(
-            canonical_sqlite_path(&missing_target).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap().join("future.db")
-        );
-
-        // Non-NotFound I/O error (ENOTDIR) propagates cleanly.
-        assert!(canonical_sqlite_path(&real.join("child.db")).is_err());
     }
 }
