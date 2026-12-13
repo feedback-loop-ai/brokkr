@@ -1355,6 +1355,59 @@ fn cold_store_requires_one_exact_matching_regular_file() {
     assert_pi_locator_grammar();
 }
 
+#[test]
+fn dropping_a_locked_session_unlocks_past_a_cloned_descriptor() {
+    use session::{Header, Session, Start, StoreError, Target};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root =
+        DurableHome::open_for_launch(&keyed_pi_home(temp.path()), LaunchError::Target).unwrap();
+    let Start::Cold { home, .. } = Start::cold(&root, RESUME_ID.into()).unwrap() else {
+        unreachable!();
+    };
+    let recorded = recording!("sessions/resume-session", "jsonl");
+    let header: Header = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
+    let name = format!("found_{RESUME_ID}.jsonl");
+    std::fs::write(home.join(&name), recorded).unwrap();
+
+    // Cold turn: `keep_identity` locks the store, and dropping `Session`
+    // explicitly unlocks it even if a forked pre-exec child kept a dup'd fd.
+    let cold = Session::locate(&home, &header).unwrap();
+    cold.keep_identity().unwrap();
+    let target_json = json!({
+        "resume_context": {
+            "owned_target": {
+                "provider_id": RESUME_ID,
+                "persistence_locator": name,
+                "persistence_home": home,
+            }
+        }
+    });
+    let target = Target::from_input(&target_json).unwrap();
+    assert!(matches!(
+        Session::reopen(&root, RESUME_ID, target),
+        Err(StoreError::Locked(rustix::io::Errno::AGAIN))
+    ));
+    let forked_cold = cold.clone_dir().unwrap();
+    drop(cold);
+
+    // Rejoin turn: succeeds while `forked_cold` is still open, holds the
+    // exclusive lock while live, and unlocks on drop past `forked_rejoin`.
+    let target = Target::from_input(&target_json).unwrap();
+    let rejoined = Session::reopen(&root, RESUME_ID, target).unwrap();
+    let target = Target::from_input(&target_json).unwrap();
+    assert!(matches!(
+        Session::reopen(&root, RESUME_ID, target),
+        Err(StoreError::Locked(rustix::io::Errno::AGAIN))
+    ));
+    let forked_rejoin = rejoined.clone_dir().unwrap();
+    drop(rejoined);
+    let target = Target::from_input(&target_json).unwrap();
+    let again = Session::reopen(&root, RESUME_ID, target).unwrap();
+    assert_eq!(again.header.id, RESUME_ID);
+    drop((again, forked_rejoin, forked_cold));
+}
+
 fn assert_pi_locator_grammar() {
     use brokkr_core::seat::{is_pi_session_id, pi_session_file_id};
     for bad in ["", "-edge", "edge-", "x_y"] {
