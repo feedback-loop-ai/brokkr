@@ -65,30 +65,31 @@ fn create_fifo(dir: &Path, name: &str) -> PathBuf {
     fifo
 }
 
-/// Write `payload` to `fifo` from a short-lived child process and reap it so
-/// the test process never opens the FIFO write end. Opening a FIFO writer in a
-/// multi-threaded test process lets a concurrent `Command::new` (`fork`..`exec`)
-/// temporarily inherit the `O_CLOEXEC` write fd and turn immediate kernel EOF
-/// into `WouldBlock`.
-fn write_and_close_fifo_via_child(fifo: &Path, payload: &[u8]) {
+/// Write `payload` to `path` from a short-lived child process and reap it so
+/// the multi-threaded test process never opens a write fd on the target inode.
+/// Opening a writer in-process lets a concurrent `Command::new` (`fork`..`exec`)
+/// temporarily inherit the `O_CLOEXEC` write fd before `execve`, which turns
+/// immediate FIFO EOF into `WouldBlock` and causes Linux `ETXTBSY` on freshly
+/// written executable scripts.
+fn write_via_child(path: &Path, payload: &[u8]) {
     let mut child = Command::new("tee")
-        .arg(fifo)
+        .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn tee fifo writer");
+        .expect("spawn tee writer");
     {
         let mut stdin = child.stdin.take().expect("tee stdin");
         stdin.write_all(payload).expect("write payload to tee");
         stdin.flush().expect("flush payload to tee");
     }
-    let status = child.wait().expect("wait for tee fifo writer");
-    assert!(
-        status.success(),
-        "tee fifo writer failed for {}",
-        fifo.display()
-    );
+    let status = child.wait().expect("wait for tee writer");
+    assert!(status.success(), "tee writer failed for {}", path.display());
+}
+
+fn write_and_close_fifo_via_child(fifo: &Path, payload: &[u8]) {
+    write_via_child(fifo, payload);
 }
 
 fn seed_live_sleeper(scratch: &Path, kill_bin: &str) -> (ChildReaper, u32, TrackedIdentities) {
@@ -1401,10 +1402,15 @@ fn identities_deduplicate_by_pid_and_start_time_catching_pid_reuse() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
+/// Stage an executable test script via a reaped child writer and atomic rename
+/// so this multi-threaded test process never holds a write fd on the script
+/// inode (avoiding Linux `ETXTBSY` under concurrent `Command::new` tests).
 fn write_test_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let staged = dir.join(format!(".{name}.staging"));
+    write_via_child(&staged, body.as_bytes());
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).expect("chmod test script");
     let script = dir.join(name);
-    fs::write(&script, body).expect("write test script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).expect("chmod test script");
+    fs::rename(&staged, &script).expect("rename staged test script");
     script
 }
 
