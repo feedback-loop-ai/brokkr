@@ -301,7 +301,11 @@ impl Plan {
             store,
             decline,
         } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
-        let env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
+        let mut env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
+        if mcp::sealed_container(ctx.input).is_some() {
+            let (key, value) = crate::hands::environment::seat_git_environment_for(&directory);
+            env.insert(key.into(), value.into());
+        }
         let argv = argv(ctx.bin, &pin, &directory, offered.as_deref(), boxed)?;
         Ok(Self {
             store,

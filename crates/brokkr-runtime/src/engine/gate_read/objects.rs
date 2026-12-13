@@ -9,7 +9,9 @@ use std::rc::Rc;
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_read::is_commit_id;
 
-use super::{diff_listing_args, git_cmd, git_commit_output, git_stdout, read_bounded_output};
+use super::{
+    diff_listing_args, git_cmd, git_commit_output, git_stdout, read_bounded_output, GitTrust,
+};
 
 const MAX_COMMITS: usize = 1_000;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
@@ -18,23 +20,23 @@ type ObjectBytes = Rc<[u8]>;
 
 pub(super) struct ObjectReader<'a> {
     repo: &'a Path,
-    safe_directory: bool,
+    trust: GitTrust,
     remaining: Option<usize>,
     verified: HashMap<(&'static str, String), ObjectBytes>,
 }
 
 impl<'a> ObjectReader<'a> {
-    pub(super) fn new(repo: &'a Path, safe_directory: bool) -> Self {
+    pub(super) fn new(repo: &'a Path, trust: GitTrust) -> Self {
         Self {
             repo,
-            safe_directory,
+            trust,
             remaining: Some(MAX_OBJECT_BYTES),
             verified: HashMap::new(),
         }
     }
 
     pub(super) fn command(&self) -> Command {
-        git_cmd(self.repo, self.safe_directory)
+        git_cmd(self.repo, self.trust)
     }
 
     pub(super) fn exceeded(&self) -> bool {

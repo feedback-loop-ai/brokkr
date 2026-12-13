@@ -12,7 +12,7 @@ use brokkr_core::policy::Severity;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{diff_patch_args, git_cmd, objects::ObjectReader, read_bounded_patch};
+use super::{diff_patch_args, git_cmd, objects::ObjectReader, read_bounded_patch, GitTrust};
 
 pub(super) fn place(
     plan: GateReadPlan,
@@ -103,7 +103,7 @@ fn blob_lines(objects: &mut ObjectReader<'_>, commit: &str, path: &str) -> Optio
 /// Check per-path hunks against the exact file sections that will be published.
 pub(super) struct PatchCoverage<'a> {
     repo: &'a Path,
-    safe_directory: bool,
+    trust: GitTrust,
     since: &'a str,
     head: &'a str,
     sections: HashSet<&'a str>,
@@ -112,14 +112,14 @@ pub(super) struct PatchCoverage<'a> {
 impl<'a> PatchCoverage<'a> {
     pub(super) fn new(
         repo: &'a Path,
-        safe_directory: bool,
+        trust: GitTrust,
         since: &'a str,
         head: &'a str,
         patch: &'a str,
     ) -> Self {
         Self {
             repo,
-            safe_directory,
+            trust,
             since,
             head,
             sections: patch_sections(patch).collect(),
@@ -129,7 +129,7 @@ impl<'a> PatchCoverage<'a> {
     fn placement(&self, finding: &Finding) -> Option<HunkPlacement> {
         let path = finding.file().to_string();
         let file_patch = path_patch(
-            &mut git_cmd(self.repo, self.safe_directory),
+            &mut git_cmd(self.repo, self.trust),
             self.since,
             self.head,
             &path,
