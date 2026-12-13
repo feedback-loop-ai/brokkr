@@ -252,6 +252,42 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     indexes: &[],
 };
 
+pub(crate) const QUEUE_AUDIT_COLUMNS: [ColumnSpec; 5] = [
+    col!("seq", BigSerial, false, "PRIMARY KEY"),
+    col!(
+        "entry_id",
+        BigInt,
+        false,
+        "REFERENCES brokkr_queue_entries(id)"
+    ),
+    col!("operator", Text, false, ""),
+    col!("reason", Text, false, ""),
+    col!("recorded_at", Text, false, ""),
+];
+
+const QUEUE_REPIN_COLUMNS: [ColumnSpec; 6] = [
+    QUEUE_AUDIT_COLUMNS[0],
+    QUEUE_AUDIT_COLUMNS[1],
+    col!("payload", Text, false, ""),
+    QUEUE_AUDIT_COLUMNS[2],
+    QUEUE_AUDIT_COLUMNS[3],
+    QUEUE_AUDIT_COLUMNS[4],
+];
+
+pub(crate) const fn queue_audit_table(
+    name: &'static str,
+    columns: &'static [ColumnSpec],
+    indexes: &'static [&'static str],
+) -> TableSpec {
+    TableSpec {
+        name,
+        columns,
+        checks: &[],
+        table_constraints: &[],
+        indexes,
+    }
+}
+
 mod merges;
 use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
@@ -464,25 +500,7 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         table_constraints: &[],
         indexes: &[],
     },
-    TableSpec {
-        name: "brokkr_queue_repins",
-        columns: &[
-            col!("seq", BigSerial, false, "PRIMARY KEY"),
-            col!(
-                "entry_id",
-                BigInt,
-                false,
-                "REFERENCES brokkr_queue_entries(id)"
-            ),
-            col!("payload", Text, false, ""),
-            col!("operator", Text, false, ""),
-            col!("reason", Text, false, ""),
-            col!("recorded_at", Text, false, ""),
-        ],
-        checks: &[],
-        table_constraints: &[],
-        indexes: &[],
-    },
+    queue_audit_table("brokkr_queue_repins", &QUEUE_REPIN_COLUMNS, &[]),
 ];
 
 const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[WORKTREES_TABLE, merges::QUEUE_MERGES_SPEC];

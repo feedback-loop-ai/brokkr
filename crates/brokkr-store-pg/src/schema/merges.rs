@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{check_table_columns, ColumnSpec, ObservedColumn, PgColType, TableSpec};
+use super::{
+    check_table_columns, queue_audit_table, ObservedColumn, TableSpec, QUEUE_AUDIT_COLUMNS,
+};
 use crate::{wire::PgClient, PgError};
 
 pub(crate) const QUEUE_MERGES_TABLE: &str = "brokkr_queue_merges";
@@ -29,26 +31,13 @@ const SELECT_QUEUE_MERGES_COLUMNS_SQL: &str = "SELECT a.attname,
       AND a.attnum > 0
       AND NOT a.attisdropped";
 
-pub(super) const QUEUE_MERGES_SPEC: TableSpec = TableSpec {
-    name: QUEUE_MERGES_TABLE,
-    columns: &[
-        col!("seq", BigSerial, false, "PRIMARY KEY"),
-        col!(
-            "entry_id",
-            BigInt,
-            false,
-            "REFERENCES brokkr_queue_entries(id)"
-        ),
-        col!("operator", Text, false, ""),
-        col!("reason", Text, false, ""),
-        col!("recorded_at", Text, false, ""),
-    ],
-    checks: &[],
-    table_constraints: &[],
-    indexes: &[
+pub(super) const QUEUE_MERGES_SPEC: TableSpec = queue_audit_table(
+    QUEUE_MERGES_TABLE,
+    &QUEUE_AUDIT_COLUMNS,
+    &[
         "CREATE INDEX IF NOT EXISTS brokkr_queue_merges_entry_idx ON brokkr_queue_merges (entry_id)",
     ],
-};
+);
 
 /// Check whether `brokkr_queue_merges` exists in `current_schema()` via
 /// `pg_catalog`, surfacing SQLSTATE `42501` if it exists but the current role
