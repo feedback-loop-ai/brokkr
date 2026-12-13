@@ -22,7 +22,7 @@ fn now() -> OffsetDateTime {
 }
 
 /// A failed effect that waits on openai/responses until 2027-01-16.
-fn wait_after(prev: &EventEnvelope) -> EventEnvelope {
+pub(super) fn wait_after(prev: &EventEnvelope) -> EventEnvelope {
     let mut wait = next(
         prev,
         EventType::EffectFailed,

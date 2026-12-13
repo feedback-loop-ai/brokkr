@@ -548,3 +548,149 @@ fn a_proxy_forwards_and_checks_locks_by_subject_across_threads_and_clones() {
     .unwrap();
     drop((held_b, peer));
 }
+
+#[test]
+fn a_lost_run_lock_refuses_projection_rebuild_and_pending_cooldown_sync() {
+    use brokkr_store::ports::ProjectionStore;
+
+    let (served, conn_rx, done_rx) = split_capturing_after(3);
+    let admin = served.client(Scope::Admin);
+    let clone = admin.clone();
+    let ev = super::start(&super::journal(&admin), "run-a");
+    let wait = super::cooldowns::wait_after(&ev);
+    admin
+        .append_envelopes("run-a", (ev.seq, &ev.event_hash), &[wait])
+        .unwrap();
+    admin.mark_cooldown_pending("run-a", 2).unwrap();
+
+    let held = acquired(|| admin.try_lock_run("run-a").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let peer_client = served.client(Scope::Worker);
+    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
+
+    assert_lock_lost(
+        &super::journal(&clone).reindex().unwrap_err(),
+        "rebuild-from",
+    );
+    let local = super::Local::new();
+    assert_lock_lost(
+        &clone.rebuild_from(&local.ports).unwrap_err(),
+        "rebuild-from",
+    );
+    assert_lock_lost(
+        &super::journal(&clone).sync_pending_cooldowns().unwrap_err(),
+        "sync-pending",
+    );
+    assert_eq!(
+        peer_client.pending_cooldown_runs().unwrap(),
+        vec![("run-a".to_string(), 2)]
+    );
+    assert_eq!(peer_client.list_runs().unwrap(), Vec::new());
+
+    drop(held);
+    assert_eq!(super::journal(&clone).reindex().unwrap(), 2);
+    assert_eq!(super::journal(&clone).sync_pending_cooldowns().unwrap(), 1);
+    assert_eq!(clone.pending_cooldown_runs().unwrap(), Vec::new());
+    drop(peer);
+}
+
+#[test]
+fn a_proxy_carries_its_backend_clones_direct_lock_proofs() {
+    use brokkr_store::ports::ProjectionStore;
+
+    let (upstream, conn_rx, done_rx) = split_capturing_after(2);
+    let backend = upstream.client(Scope::Admin);
+    let server = crate::Server::new(backend.clone(), config()).unwrap();
+    let proxy = Served::serving(server, (), std::path::PathBuf::new(), None);
+    let ev_a = super::start(&super::journal(&backend), "run-a");
+    let ev_b = super::start(&super::journal(&backend), "run-b");
+
+    let held_a = acquired(|| backend.try_lock_run("run-a").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let upstream_peer = upstream.client(Scope::Worker);
+    let peer = acquired(|| upstream_peer.try_lock_run("run-a").unwrap());
+
+    let downstream = proxy.client(Scope::Worker);
+    assert_lock_lost(
+        &apply_one(&downstream, &ev_a).unwrap_err(),
+        "apply-envelopes",
+    );
+    apply_one(&downstream, &ev_b).unwrap();
+    let runs: Vec<String> = upstream_peer
+        .list_runs()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(runs, vec!["run-b"]);
+
+    drop(held_a);
+    apply_one(&downstream, &ev_a).unwrap();
+    drop((peer, proxy));
+}
+
+#[test]
+fn a_lost_cooldown_append_lock_allows_plain_append_on_a_live_run() {
+    let (served, conn_rx, done_rx) = split_capturing_after(2);
+    let clone_a = served.client(Scope::Worker);
+    let clone_b = clone_a.clone();
+    let ev_a = super::start(&super::journal(&clone_a), "run-a");
+    let ev_b = super::start(&super::journal(&clone_b), "run-b");
+
+    let held_cd = clone_a.lock_cooldown_append().unwrap().unwrap();
+    let held_b = acquired(|| clone_b.try_lock_run("run-b").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+
+    append_done(&clone_b, &ev_b).unwrap();
+    let wait = super::cooldowns::wait_after(&ev_a);
+    assert_lock_lost(
+        &clone_b
+            .append_envelopes(
+                "run-a",
+                (ev_a.seq, &ev_a.event_hash),
+                std::slice::from_ref(&wait),
+            )
+            .unwrap_err(),
+        "append-envelopes",
+    );
+    assert_lock_lost(
+        &super::journal(&clone_b)
+            .sync_pending_cooldowns()
+            .unwrap_err(),
+        "sync-pending",
+    );
+
+    drop(held_cd);
+    clone_b
+        .append_envelopes("run-a", (ev_a.seq, &ev_a.event_hash), &[wait])
+        .unwrap();
+    drop(held_b);
+}
+
+#[test]
+fn lock_subject_matches_every_subject_pair_exhaustively() {
+    use crate::client::{LockSubject, SubjectRef};
+
+    let run_a = LockSubject::Run("run-a".into());
+    let dispatch = LockSubject::Dispatch;
+    let cooldown = LockSubject::CooldownAppend;
+
+    let cases = [
+        (&run_a, SubjectRef::run("run-a"), true),
+        (&run_a, SubjectRef::run("run-b"), false),
+        (&run_a, SubjectRef::ALL_RUNS, true),
+        (&run_a, SubjectRef::Dispatch, false),
+        (&run_a, SubjectRef::CooldownAppend, false),
+        (&dispatch, SubjectRef::run("run-a"), false),
+        (&dispatch, SubjectRef::ALL_RUNS, false),
+        (&dispatch, SubjectRef::Dispatch, true),
+        (&dispatch, SubjectRef::CooldownAppend, false),
+        (&cooldown, SubjectRef::run("run-a"), false),
+        (&cooldown, SubjectRef::ALL_RUNS, false),
+        (&cooldown, SubjectRef::Dispatch, false),
+        (&cooldown, SubjectRef::CooldownAppend, true),
+    ];
+    for (held, target, expected) in cases {
+        assert_eq!(held.matches(target), expected);
+    }
+}

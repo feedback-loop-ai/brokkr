@@ -174,8 +174,9 @@ fn log(ports: Ports<'_>, op: LogOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
     }
 }
 
-/// The underlying log's identity: an upstream server's identity when proxying
-/// another HTTP store, or this server's own `log_id` for a local backend.
+/// The serving instance's log identity: an upstream server's identity when
+/// proxying another HTTP store, or this server's own per-instance `log_id`
+/// for a local backend.
 fn log_identity(ports: Ports<'_>, log_id: uuid::Uuid) -> Result<uuid::Uuid, StoreError> {
     Ok(ports.event_log.remote_log_id()?.unwrap_or(log_id))
 }
@@ -188,13 +189,18 @@ fn projection(ports: Ports<'_>, op: ProjectionOp, body: &[u8], log_id: uuid::Uui
         }),
         ProjectionOp::ListRuns => answer(body, |_: Empty| projection.list_runs()),
         ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| match r {
-            RebuildReq::Served { id } => log_identity(ports, log_id).and_then(|served| {
-                if id.0 == served {
-                    projection.rebuild_from(ports.event_log)
-                } else {
-                    Err(PortRefusal::DifferentLog.into_store())
+            RebuildReq::Served { id } => {
+                let remote = ports.event_log.remote_log_id()?;
+                if id.0 != remote.unwrap_or(log_id) {
+                    return Err(PortRefusal::DifferentLog.into_store());
                 }
-            }),
+                match remote {
+                    Some(served) => crate::client::with_served_log_id(served, || {
+                        projection.rebuild_from(ports.event_log)
+                    }),
+                    None => projection.rebuild_from(ports.event_log),
+                }
+            }
             RebuildReq::Shipped { runs } => projection.rebuild_from(&ShippedLog::new(runs)),
         }),
     }

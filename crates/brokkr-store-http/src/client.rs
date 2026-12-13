@@ -8,7 +8,7 @@
 //! reads no proxy from the environment, so its bearer token goes to the
 //! store's own host and nowhere else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -75,37 +75,62 @@ enum LockOwner {
     Forwarded(Uuid),
 }
 
-/// What a held lock guards (decision 0156 ruling 4.4).
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum LockSubject {
-    Run(String),
+/// A lock subject, parameterized by how a run is identified (decision 0156
+/// ruling 4.4).
+#[derive(Clone, Copy)]
+pub(crate) enum Subject<R> {
+    Run(R),
     Dispatch,
     CooldownAppend,
 }
 
-/// A lock subject touched by one client call.
+/// What a held lock guards.
+pub(crate) type LockSubject = Subject<String>;
+
+/// Which run subjects one client call touches.
 #[derive(Clone, Copy)]
-pub(crate) enum SubjectRef<'a> {
-    Run(&'a str),
-    Dispatch,
-    CooldownAppend,
+pub(crate) enum RunTarget<'a> {
+    One(&'a str),
+    All,
+}
+
+impl RunTarget<'_> {
+    fn matches(self, held: &str) -> bool {
+        match self {
+            RunTarget::One(run_id) => held == run_id,
+            RunTarget::All => true,
+        }
+    }
+}
+
+/// A lock subject touched by one client call.
+pub(crate) type SubjectRef<'a> = Subject<RunTarget<'a>>;
+
+impl<'a> SubjectRef<'a> {
+    pub(crate) fn run(run_id: &'a str) -> Self {
+        Subject::Run(RunTarget::One(run_id))
+    }
+
+    pub(crate) const ALL_RUNS: Self = Subject::Run(RunTarget::All);
 }
 
 impl LockSubject {
     fn as_ref(&self) -> SubjectRef<'_> {
         match self {
-            LockSubject::Run(run_id) => SubjectRef::Run(run_id),
-            LockSubject::Dispatch => SubjectRef::Dispatch,
-            LockSubject::CooldownAppend => SubjectRef::CooldownAppend,
+            Subject::Run(run_id) => SubjectRef::run(run_id),
+            Subject::Dispatch => Subject::Dispatch,
+            Subject::CooldownAppend => Subject::CooldownAppend,
         }
     }
 
-    fn matches(&self, target: SubjectRef<'_>) -> bool {
+    pub(crate) fn matches(&self, target: SubjectRef<'_>) -> bool {
         match (self, target) {
-            (LockSubject::Run(held), SubjectRef::Run(run_id)) => held == run_id,
-            (LockSubject::Dispatch, SubjectRef::Dispatch)
-            | (LockSubject::CooldownAppend, SubjectRef::CooldownAppend) => true,
-            _ => false,
+            (Subject::Run(held), Subject::Run(run)) => run.matches(held),
+            (Subject::Dispatch, Subject::Dispatch)
+            | (Subject::CooldownAppend, Subject::CooldownAppend) => true,
+            (Subject::Run(_), Subject::Dispatch | Subject::CooldownAppend)
+            | (Subject::Dispatch, Subject::Run(_) | Subject::CooldownAppend)
+            | (Subject::CooldownAppend, Subject::Run(_) | Subject::Dispatch) => false,
         }
     }
 }
@@ -123,6 +148,7 @@ struct LockScope {
 
 thread_local! {
     static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
+    static SERVED_LOG_ID: Cell<Option<Uuid>> = const { Cell::new(None) };
 }
 
 struct ScopeGuard(Option<LockScope>);
@@ -132,6 +158,14 @@ impl Drop for ScopeGuard {
         LOCK_SCOPE.with(|slot| {
             *slot.borrow_mut() = self.0.take();
         });
+    }
+}
+
+struct ServedLogGuard(Option<Uuid>);
+
+impl Drop for ServedLogGuard {
+    fn drop(&mut self) {
+        SERVED_LOG_ID.set(self.0);
     }
 }
 
@@ -148,13 +182,20 @@ pub(crate) fn with_lock_scope<T>(incoming: &[Uuid], issued: Uuid, call: impl FnO
     call()
 }
 
+/// Bind a proxied served rebuild to the log identity the server accepted.
+pub(crate) fn with_served_log_id<T>(id: Uuid, call: impl FnOnce() -> T) -> T {
+    let _guard = ServedLogGuard(SERVED_LOG_ID.replace(Some(id)));
+    call()
+}
+
+pub(crate) fn served_log_id() -> Option<Uuid> {
+    SERVED_LOG_ID.get()
+}
+
 fn lock_applies(held: &HeldLock, scope: Option<&LockScope>, subjects: &[SubjectRef<'_>]) -> bool {
-    let owned = match scope {
-        Some(scope) => scope
-            .incoming
-            .iter()
-            .any(|&id| held.owner == LockOwner::Forwarded(id)),
-        None => held.owner == LockOwner::Direct,
+    let owned = match held.owner {
+        LockOwner::Direct => true,
+        LockOwner::Forwarded(id) => scope.is_some_and(|scope| scope.incoming.contains(&id)),
     };
     owned
         && subjects
@@ -277,7 +318,7 @@ impl HttpStore {
         req: &Q,
         run_id: &str,
     ) -> Result<R, StoreError> {
-        self.call_for(op, req, &[SubjectRef::Run(run_id)])
+        self.call_for(op, req, &[SubjectRef::run(run_id)])
     }
 
     /// Call `op` with `req` as a dispatch claim step and read its answer.
