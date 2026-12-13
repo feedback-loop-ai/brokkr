@@ -1,6 +1,7 @@
 use super::{pi64, pstr, MockDb, SqlRes};
 
-pub(crate) const CATALOG_COLUMNS_SQL: &str = "SELECT a.attname, format_type(a.atttypid, NULL), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, has_column_privilege(c.oid, a.attnum, 'SELECT')::int FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped";
+pub(crate) const CATALOG_COLUMNS_SQL: &str = "SELECT a.attname, ic.data_type, ic.is_nullable, has_column_privilege(c.oid, a.attnum, 'SELECT')::int FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN information_schema.columns ic ON ic.table_schema = n.nspname AND ic.table_name = c.relname AND ic.column_name = a.attname WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped";
+pub(crate) const FORMAT_TYPE_COLUMNS_SQL: &str = "SELECT a.attname, format_type(a.atttypid, NULL), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, has_column_privilege(c.oid, a.attnum, 'SELECT')::int FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped";
 
 fn mock_table_spec(table: &str) -> Option<&'static crate::schema::TableSpec> {
     if table == crate::schema::SCHEMA_META_TABLE.name {
@@ -89,7 +90,10 @@ pub(super) fn exec_schema(
         return Some(exec_table_exists(db, pstr(params, 0)));
     }
     if norm == CATALOG_COLUMNS_SQL {
-        return Some(exec_catalog_columns(db, pstr(params, 0)));
+        return Some(exec_catalog_columns(db, pstr(params, 0), true));
+    }
+    if norm == FORMAT_TYPE_COLUMNS_SQL {
+        return Some(exec_catalog_columns(db, pstr(params, 0), false));
     }
     if norm
         .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
@@ -203,7 +207,29 @@ fn column_meta(db: &MockDb, table: &str, col: &crate::schema::ColumnSpec) -> (St
     )
 }
 
-fn exec_catalog_columns(db: &MockDb, table: &str) -> SqlRes {
+fn catalog_column_meta(
+    db: &MockDb,
+    table: &str,
+    col: &crate::schema::ColumnSpec,
+    use_info_schema: bool,
+    readable: bool,
+) -> (Option<String>, Option<String>) {
+    if use_info_schema {
+        if readable || db.table_reference_grants.contains(table) {
+            let (ty, null_word) = column_meta(db, table, col);
+            (Some(ty), Some(null_word))
+        } else {
+            (None, None)
+        }
+    } else {
+        let (ty, null_word) = column_meta(db, table, col);
+        let key = (table.to_string(), col.name.to_string());
+        let ty = db.column_domain_types.get(&key).cloned().unwrap_or(ty);
+        (Some(ty), Some(null_word))
+    }
+}
+
+fn exec_catalog_columns(db: &MockDb, table: &str, use_info_schema: bool) -> SqlRes {
     if db.omit_tables.contains(table) {
         return Ok((Vec::new(), "SELECT".into()));
     }
@@ -215,13 +241,13 @@ fn exec_catalog_columns(db: &MockDb, table: &str) -> SqlRes {
                 .contains(&(table.to_string(), c.name.to_string()))
         })
         .map(|c| {
-            let (ty, null_word) = column_meta(db, table, c);
-            let readable = u8::from(column_has_select(db, table, c.name)).to_string();
+            let readable = column_has_select(db, table, c.name);
+            let (ty, null_word) = catalog_column_meta(db, table, c, use_info_schema, readable);
             vec![
                 Some(c.name.to_string()),
-                Some(ty),
-                Some(null_word),
-                Some(readable),
+                ty,
+                null_word,
+                Some(u8::from(readable).to_string()),
             ]
         })
         .collect();

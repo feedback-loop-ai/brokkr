@@ -887,3 +887,156 @@ fn severity_reads_classifier_binds_every_boundary_arm_and_error() {
         )
     );
 }
+
+fn queue_add_stderr_doc_findings(guide: &str) -> Vec<String> {
+    let mut lines = guide.lines().peekable();
+    let mut bullet = Vec::new();
+    while let Some(line) = lines.next() {
+        if line
+            .trim_start()
+            .starts_with("- `queue add --store fs:<dir>`")
+        {
+            bullet.push(line.trim());
+            while let Some(&next) = lines.peek() {
+                let trimmed = next.trim();
+                if trimmed.is_empty() || trimmed.starts_with("- ") {
+                    break;
+                }
+                bullet.push(trimmed);
+                lines.next();
+            }
+            break;
+        }
+    }
+    if bullet.is_empty() {
+        return vec![
+            "docs/guides/journal-and-verification.md: missing `queue add --store fs:<dir>` bullet"
+                .into(),
+        ];
+    }
+    let text = bullet.join(" ");
+    let mut findings = Vec::new();
+    if text.contains("printing on `stderr` only") {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet still claims stderr prints only the unjournaled-reason notice"
+                .into(),
+        );
+    }
+    for required in ["not journaled on that store backend", "`queued entry <id>`"] {
+        if !text.contains(required) {
+            findings.push(format!(
+                "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet omits `{required}`"
+            ));
+        }
+    }
+    findings
+}
+
+fn pg_live_ignored_test_guards(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let lines: Vec<&str> = src.lines().collect();
+    let (mut early_return, mut fail_without_url, mut unknown) =
+        (Vec::new(), Vec::new(), Vec::new());
+    let (mut saw_test, mut saw_ignore) = (false, false);
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == "#[test]" {
+            saw_test = true;
+            continue;
+        }
+        if trimmed.starts_with("#[ignore") {
+            saw_ignore = true;
+            continue;
+        }
+        if trimmed.starts_with("#[") || trimmed.starts_with("///") || trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("fn ") {
+            if saw_test && saw_ignore {
+                let name = rest.split('(').next().unwrap_or("").trim().to_string();
+                let window = lines[idx..lines.len().min(idx + 8)]
+                    .iter()
+                    .map(|l| l.trim())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if window.contains("= live_pg_config() else { return; }") {
+                    early_return.push(name);
+                } else if window.contains("live_pg_config().expect(") {
+                    fail_without_url.push(name);
+                } else {
+                    unknown.push(name);
+                }
+            }
+        }
+        saw_test = false;
+        saw_ignore = false;
+    }
+    (early_return, fail_without_url, unknown)
+}
+
+fn pg_live_module_doc_findings(src: &str) -> Vec<String> {
+    let doc = src
+        .lines()
+        .take_while(|line| line.starts_with("//!"))
+        .map(|line| line.trim_start_matches("//!").trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut findings = Vec::new();
+    let clauses: Vec<&str> = doc.split(';').collect();
+    let Some(&clean_clause) = clauses.iter().find(|c| c.contains("return cleanly")) else {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: module doc missing `return cleanly` clause"
+                .into(),
+        ];
+    };
+    let Some(&fail_clause) = clauses
+        .iter()
+        .find(|c| c.contains("fails naming `BROKKR_TEST_PG_URL`"))
+    else {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: module doc missing `fails naming BROKKR_TEST_PG_URL` clause"
+                .into(),
+        ];
+    };
+    let (early_return, fail_without_url, unknown) = pg_live_ignored_test_guards(src);
+    if early_return.is_empty() && fail_without_url.is_empty() && unknown.is_empty() {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: found no #[ignore] tests to match against module doc"
+                .into(),
+        ];
+    }
+    for name in unknown {
+        findings.push(format!(
+            "crates/brokkr-store-pg/tests/pg_live.rs: unrecognized live_pg_config guard in ignored test `{name}`"
+        ));
+    }
+    for name in early_return {
+        let token = format!("`{name}`");
+        if !clean_clause.contains(&token) {
+            findings.push(format!(
+                "crates/brokkr-store-pg/tests/pg_live.rs: module doc omits early-returning ignored test {token} from its clean-return clause"
+            ));
+        }
+    }
+    for name in fail_without_url {
+        let token = format!("`{name}`");
+        if !fail_clause.contains(&token) {
+            findings.push(format!(
+                "crates/brokkr-store-pg/tests/pg_live.rs: module doc omits failing ignored test {token} from its failure clause"
+            ));
+        }
+    }
+    findings
+}
+
+#[test]
+fn journal_guide_queue_add_stderr_matches_cli() {
+    let findings = queue_add_stderr_doc_findings(&read("docs/guides/journal-and-verification.md"));
+    assert_eq!(findings, Vec::<String>::new());
+}
+
+#[test]
+fn pg_live_module_doc_matches_ignored_test_guards() {
+    let findings = pg_live_module_doc_findings(&read("crates/brokkr-store-pg/tests/pg_live.rs"));
+    assert_eq!(findings, Vec::<String>::new());
+}

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{check_table_columns, ColumnSpec, PgColType, TableSpec};
+use super::{check_table_columns, ColumnSpec, ObservedColumn, PgColType, TableSpec};
 use crate::{wire::PgClient, PgError};
 
 pub(crate) const QUEUE_MERGES_TABLE: &str = "brokkr_queue_merges";
@@ -13,12 +13,16 @@ const SELECT_QUEUE_MERGES_EXISTS_SQL: &str = "SELECT has_any_column_privilege(c.
     WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
 
 const SELECT_QUEUE_MERGES_COLUMNS_SQL: &str = "SELECT a.attname,
-    format_type(a.atttypid, NULL),
-    CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
+    ic.data_type,
+    ic.is_nullable,
     has_column_privilege(c.oid, a.attnum, 'SELECT')::int
     FROM pg_catalog.pg_attribute a
     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN information_schema.columns ic
+      ON ic.table_schema = n.nspname
+     AND ic.table_name = c.relname
+     AND ic.column_name = a.attname
     WHERE n.nspname = current_schema()
       AND c.relname = $1
       AND c.relkind IN ('r', 'p')
@@ -61,8 +65,11 @@ pub(crate) fn queue_merges_table_exists(tx: &mut PgClient) -> Result<bool, PgErr
 }
 
 /// Verify `brokkr_queue_merges` columns and `SELECT` privileges in a single
-/// `pg_catalog` query so existence, types, nullability, and readability are
-/// read atomically without widening `SELECT` checks onto other tables.
+/// statement: `pg_catalog.pg_attribute` establishes column existence and
+/// `SELECT` readability, while `LEFT JOIN information_schema.columns` keeps
+/// type and nullability resolution identical to `verify_table_columns`
+/// (including domain-typed columns) without widening `SELECT` checks onto
+/// other tables.
 pub(super) fn verify_queue_merges_columns(
     tx: &mut PgClient,
     table: &TableSpec,
@@ -70,10 +77,15 @@ pub(super) fn verify_queue_merges_columns(
     let res = tx.query(SELECT_QUEUE_MERGES_COLUMNS_SQL, &[Some(table.name)])?;
     let mut observed = BTreeMap::new();
     for row in &res.rows {
-        observed.insert(
-            row.get_str(0)?,
-            (row.get_str(1)?, row.get_str(2)?, row.get_i64(3)? != 0),
-        );
+        let col = if row.get_i64(3)? == 0 {
+            ObservedColumn::Unreadable
+        } else {
+            ObservedColumn::Readable {
+                data_type: row.get_str(1)?,
+                is_nullable: row.get_str(2)?,
+            }
+        };
+        observed.insert(row.get_str(0)?, col);
     }
     check_table_columns(table, &observed)
 }
