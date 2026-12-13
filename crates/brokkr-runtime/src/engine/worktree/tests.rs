@@ -114,7 +114,7 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
         !plain_status.iter().any(|a| a.contains("safe.directory")),
         "non-opted status must not pass safe.directory: {plain_status:?}"
     );
-    let plain_rev = args_of(rev_parse_command(repo, &["HEAD"], false));
+    let plain_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::Ownership));
     assert!(
         !plain_rev.iter().any(|a| a.contains("safe.directory")),
         "non-opted rev-parse must not pass safe.directory: {plain_rev:?}"
@@ -127,14 +127,24 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     );
     assert!(!opted_status.iter().any(|a| a == "safe.directory=*"));
 
-    let opted_rev = args_of(rev_parse_command(repo, &["HEAD"], true));
+    let opted_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::VerifySnapshot));
     assert!(opted_rev.iter().any(|a| a == &expected), "{opted_rev:?}");
     assert!(!opted_rev.iter().any(|a| a == "safe.directory=*"));
 
     git_commit(repo, "init");
     let head = git_head(repo).expect("unscoped git_head");
-    assert_eq!(git_head_scoped(repo, false).as_deref(), Some(head.as_str()));
-    assert_eq!(git_head_scoped(repo, true).as_deref(), Some(head.as_str()));
+    assert_eq!(
+        git_head_scoped(repo, GitTrust::Ownership).as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(
+        git_head_scoped(repo, GitTrust::VerifySnapshot).as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(
+        git_head_scoped(repo, GitTrust::Container).as_deref(),
+        Some(head.as_str())
+    );
     assert_eq!(git_head_in_snapshot(repo).as_deref(), Some(head.as_str()));
 
     // Under GIT_TEST_ASSUME_DIFFERENT_OWNER=1 (isolated from host/CI global
@@ -142,7 +152,7 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     // with `-c safe.directory=<exact_repo>` reads HEAD cleanly.
     let empty_cfg = dir.path().join("empty.gitconfig");
     std::fs::write(&empty_cfg, "").unwrap();
-    let unscoped = rev_parse_command(repo, &["HEAD"], false)
+    let unscoped = rev_parse_command(repo, &["HEAD"], GitTrust::Ownership)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", &empty_cfg)
         .env_remove("GIT_CONFIG_SYSTEM")
@@ -153,7 +163,7 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
         !unscoped.status.success(),
         "unscoped rev-parse must fail under dubious ownership"
     );
-    let scoped = rev_parse_command(repo, &["HEAD"], true)
+    let scoped = rev_parse_command(repo, &["HEAD"], GitTrust::VerifySnapshot)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", &empty_cfg)
         .env_remove("GIT_CONFIG_SYSTEM")
@@ -336,4 +346,81 @@ fn git_candidate_and_head_never_walk_upward_past_corrupt_nested_git_even_with_co
     assert_eq!(split_toplevel_and_tail(b"single-line\n", 1), None);
     assert_eq!(bounded_tail(&valid, None, 1), None);
     assert_eq!(bounded_tail(&valid, Some(b"single-line\n"), 1), None);
+}
+
+#[test]
+fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("nested/pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    let head = git_commit(&repo, "init");
+
+    let empty_cfg = dir.path().join("empty.gitconfig");
+    std::fs::write(&empty_cfg, "").unwrap();
+    let expected_root = format!(
+        "safe.directory={}",
+        std::fs::canonicalize(&repo).unwrap().display()
+    );
+
+    let cmd = rev_parse_command(&sub, &["HEAD"], GitTrust::Container);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.iter().any(|a| a == &expected_root), "{args:?}");
+    assert!(!args.iter().any(|a| a == "safe.directory=*"), "{args:?}");
+    assert!(
+        [
+            "core.hooksPath=/dev/null",
+            "core.fsmonitor=false",
+            "core.useBuiltinFSMonitor=false",
+            "core.useReplaceRefs=false",
+        ]
+        .iter()
+        .all(|flag| args.windows(2).any(|pair| pair == ["-c", *flag])),
+        "missing hardening flag: {args:?}"
+    );
+    assert!(cmd
+        .get_envs()
+        .any(|(k, v)| k == "GIT_INDEX_FILE" && v.is_none()));
+
+    // Under GIT_TEST_ASSUME_DIFFERENT_OWNER=1, Container trust scopes to the
+    // enclosing checkout root so a subdirectory --repo reads HEAD cleanly,
+    // while literal-directory VerifySnapshot and unscoped Ownership refuse.
+    for (trust, expect_ok) in [
+        (GitTrust::Container, true),
+        (GitTrust::VerifySnapshot, false),
+        (GitTrust::Ownership, false),
+    ] {
+        let mut probe = rev_parse_command(&sub, &["HEAD"], trust);
+        probe
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &empty_cfg)
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        let out = probe.output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            expect_ok,
+            "trust={trust:?} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if expect_ok {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), head);
+        }
+    }
+
+    assert_eq!(
+        GitTrust::for_boundary_and_excludes(HandsBoundary::Container, &[]),
+        GitTrust::Container
+    );
+    assert_eq!(
+        GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, &[".tmp".to_string()]),
+        GitTrust::VerifySnapshot
+    );
+    assert_eq!(
+        GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, &[]),
+        GitTrust::Ownership
+    );
 }

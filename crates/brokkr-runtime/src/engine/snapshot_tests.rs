@@ -403,13 +403,13 @@ fn head_reads_scope_safe_directory_only_when_snapshot_opted_in() {
     assert!(matches!(
         plain_engine.heads,
         crate::engine::heads::HeadReads::Git {
-            safe_directory: false
+            trust: crate::engine::worktree::GitTrust::Ownership
         }
     ));
     assert!(matches!(
         opted_engine.heads,
         crate::engine::heads::HeadReads::Git {
-            safe_directory: true
+            trust: crate::engine::worktree::GitTrust::VerifySnapshot
         }
     ));
 }

@@ -5,10 +5,42 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
-use brokkr_hands::hands::HandsBoundary;
+use brokkr_core::realms::Boundary;
+use brokkr_hands::hands::{git_command_for, HandsBoundary};
 use serde::{Deserialize, Serialize};
 
-use crate::snapshot::{git_in_worktree, is_excluded_path};
+use crate::snapshot::{apply_git_hardening, git_in_worktree, is_excluded_path};
+
+/// Which ownership policy applies to host-side engine Git observations
+/// (decision 0071 ruling 5; decision 0162 ruling 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GitTrust {
+    Ownership,
+    VerifySnapshot,
+    Container,
+}
+
+impl GitTrust {
+    pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
+        if bundle.boundary == Boundary::Container {
+            Self::Container
+        } else if crate::snapshot::verify_snapshot(bundle).is_some() {
+            Self::VerifySnapshot
+        } else {
+            Self::Ownership
+        }
+    }
+
+    pub(super) fn for_boundary_and_excludes(boundary: HandsBoundary, excludes: &[String]) -> Self {
+        if boundary == HandsBoundary::Container {
+            Self::Container
+        } else if !excludes.is_empty() {
+            Self::VerifySnapshot
+        } else {
+            Self::Ownership
+        }
+    }
+}
 
 /// What git answered, before a caller decides what that answer permits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,31 +70,38 @@ pub(super) fn read_tree_under(repo: &Path, boundary: HandsBoundary) -> TreeReadi
     read_tree_with_excludes_under(repo, Untracked::AsConfigured, &[], boundary)
 }
 
-/// Build a `git` command in `repo`, scoping `-c safe.directory=<repo>` only
-/// when `safe_directory` is opted into (`boundary: container`, #1570, or a
-/// snapshot-enabled `verify` seat, #1571).
-fn git_command(repo: &Path, safe_directory: bool) -> Command {
-    if safe_directory {
-        git_in_worktree(repo)
-    } else {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(repo);
-        cmd
+/// Build a `git` command in `repo` under `trust`:
+/// - `Ownership`: plain `git` with Git's ownership check intact.
+/// - `VerifySnapshot`: literal worktree `safe.directory` scoping with host
+///   hardening (#1571).
+/// - `Container`: checkout-root `safe.directory` scoping via
+///   [`git_command_for`] with host hardening (decision 0162 ruling 4, #1570).
+pub(super) fn git_command(repo: &Path, trust: GitTrust) -> Command {
+    match trust {
+        GitTrust::Ownership => git_command_for(repo, HandsBoundary::Namespace),
+        GitTrust::VerifySnapshot => git_in_worktree(repo),
+        GitTrust::Container => {
+            let mut cmd = git_command_for(repo, HandsBoundary::Container);
+            cmd.env_remove("GIT_INDEX_FILE");
+            apply_git_hardening(&mut cmd);
+            cmd
+        }
     }
 }
 
 #[cfg(test)]
 fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
-    status_command_scoped(repo, untracked, excludes, false)
+    let trust = GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, excludes);
+    status_command_scoped(repo, untracked, excludes, trust)
 }
 
 fn status_command_scoped(
     repo: &Path,
     untracked: Untracked,
     excludes: &[String],
-    safe_directory: bool,
+    trust: GitTrust,
 ) -> Command {
-    let mut status = git_command(repo, safe_directory || !excludes.is_empty());
+    let mut status = git_command(repo, trust);
     status.args(["status", "--porcelain"]);
     if !excludes.is_empty() {
         status.arg("-z");
@@ -95,12 +134,8 @@ pub(super) fn read_tree_with_excludes_under(
     excludes: &[String],
     boundary: HandsBoundary,
 ) -> TreeReading {
-    let mut status = status_command_scoped(
-        repo,
-        untracked,
-        excludes,
-        boundary == HandsBoundary::Container,
-    );
+    let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
+    let mut status = status_command_scoped(repo, untracked, excludes, trust);
     match status.output() {
         Ok(out) if excludes.is_empty() => {
             if !out.stdout.is_empty() {
@@ -147,28 +182,26 @@ fn classify_porcelain_z(stdout: &[u8], excludes: &[String]) -> TreeReading {
 /// git tree there. Public because `brokkr system realms` reads out the same
 /// fact the ship gate compares against — one reader, not two.
 pub fn git_head(repo: &Path) -> Option<String> {
-    git_head_scoped(repo, false)
+    git_head_scoped(repo, GitTrust::Ownership)
 }
 
 /// Read `HEAD` under `boundary`, blocking upward discovery past a local
 /// `<repo>/.git` without relying on colon-splittable `GIT_CEILING_DIRECTORIES`
 /// (#1570).
 pub(super) fn git_head_under(repo: &Path, boundary: HandsBoundary) -> Option<String> {
-    git_head_scoped(repo, boundary == HandsBoundary::Container)
+    git_head_scoped(repo, GitTrust::for_boundary_and_excludes(boundary, &[]))
 }
 
-/// Read `HEAD`, scoping `-c safe.directory=<repo>` strictly when
-/// `safe_directory` is opted into (`boundary: container`, #1570, or a
-/// snapshot-enabled verify seat, #1571), and never climbing above a local
-/// `<repo>/.git` entry (even when a parent directory contains `:`).
-pub(crate) fn git_head_scoped(repo: &Path, safe_directory: bool) -> Option<String> {
-    rev_parse_bounded(repo, &["HEAD"], safe_directory)
+/// Read `HEAD` under `trust`, never climbing above a local `<repo>/.git` entry
+/// (even when a parent directory contains `:`).
+pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Option<String> {
+    rev_parse_bounded(repo, &["HEAD"], trust)
 }
 
 /// Read `HEAD` inside an opted-in deterministic snapshot operation, where
 /// `-c safe.directory=<repo>` is scoped strictly to `repo` (#1571).
 pub(crate) fn git_head_in_snapshot(repo: &Path) -> Option<String> {
-    git_head_scoped(repo, true)
+    git_head_scoped(repo, GitTrust::VerifySnapshot)
 }
 
 /// What Git answers when asked for the repository's candidate commit and its
@@ -273,21 +306,21 @@ fn command_stdout_bytes(mut cmd: Command) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn git_stdout(repo: &Path, args: &[&str], safe_directory: bool) -> Option<String> {
-    let mut cmd = git_command(repo, safe_directory);
+fn git_stdout(repo: &Path, args: &[&str], trust: GitTrust) -> Option<String> {
+    let mut cmd = git_command(repo, trust);
     cmd.args(args);
     let out = command_stdout_bytes(cmd)?;
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-fn rev_parse_command(repo: &Path, specs: &[&str], safe_directory: bool) -> Command {
-    let mut cmd = git_command(repo, safe_directory);
+fn rev_parse_command(repo: &Path, specs: &[&str], trust: GitTrust) -> Command {
+    let mut cmd = git_command(repo, trust);
     cmd.arg("rev-parse").args(specs);
     cmd
 }
 
-fn rev_parse_scoped(repo: &Path, specs: &[&str], safe_directory: bool) -> Option<String> {
-    let out = command_stdout_bytes(rev_parse_command(repo, specs, safe_directory))?;
+fn rev_parse_scoped(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
+    let out = command_stdout_bytes(rev_parse_command(repo, specs, trust))?;
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -296,32 +329,28 @@ fn rev_parse_scoped(repo: &Path, specs: &[&str], safe_directory: bool) -> Option
 /// `--show-toplevel` in the same invocation and verify Git did not walk upward
 /// into an enclosing repository past a corrupt or unreadable `repo/.git`
 /// (#1570).
-fn rev_parse_bounded(repo: &Path, specs: &[&str], safe_directory: bool) -> Option<String> {
+fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
     if !has_local_git(repo) {
-        return rev_parse_scoped(repo, specs, safe_directory);
+        return rev_parse_scoped(repo, specs, trust);
     }
     let mut full = Vec::with_capacity(specs.len() + 1);
     full.push("--show-toplevel");
     full.extend_from_slice(specs);
-    let stdout = command_stdout_bytes(rev_parse_command(repo, &full, safe_directory));
+    let stdout = command_stdout_bytes(rev_parse_command(repo, &full, trust));
     bounded_tail(repo, stdout.as_deref(), specs.len())
 }
 
-fn probe_missing_candidate(repo: &Path, safe_directory: bool) -> MissingCandidateProbe {
+fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProbe {
     if has_local_git(repo) {
-        let top = command_stdout_bytes(rev_parse_command(
-            repo,
-            &["--show-toplevel"],
-            safe_directory,
-        ));
+        let top = command_stdout_bytes(rev_parse_command(repo, &["--show-toplevel"], trust));
         if !same_canonical_toplevel(repo, top.as_deref()) {
             return MissingCandidateProbe::Unreadable;
         }
-    } else if rev_parse_scoped(repo, &["--git-dir"], safe_directory).is_none() {
+    } else if rev_parse_scoped(repo, &["--git-dir"], trust).is_none() {
         return MissingCandidateProbe::NotAGitRepo;
     }
-    let head_missing = rev_parse_scoped(repo, &["--verify", "HEAD"], safe_directory).is_none();
-    let symref = git_stdout(repo, &["symbolic-ref", "-q", "HEAD"], safe_directory);
+    let head_missing = rev_parse_scoped(repo, &["--verify", "HEAD"], trust).is_none();
+    let symref = git_stdout(repo, &["symbolic-ref", "-q", "HEAD"], trust);
     if head_missing && is_unborn_symref(symref.as_deref()) {
         MissingCandidateProbe::UnbornHead
     } else {
@@ -338,17 +367,14 @@ pub(super) fn git_candidate(repo: &Path) -> GitCandidate {
 
 #[cfg(test)]
 pub(super) fn git_candidate_under(repo: &Path, boundary: HandsBoundary) -> GitCandidate {
-    git_candidate_scoped(repo, boundary == HandsBoundary::Container)
+    git_candidate_scoped(repo, GitTrust::for_boundary_and_excludes(boundary, &[]))
 }
 
-/// [`git_candidate`], scoping `-c safe.directory=<repo>` strictly when
-/// `safe_directory` is opted into (`boundary: container` or a snapshot-enabled
-/// verify seat), and never climbing above a local `<repo>/.git` entry.
-pub(super) fn git_candidate_scoped(repo: &Path, safe_directory: bool) -> GitCandidate {
-    let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], safe_directory);
-    parse_candidate(both.as_deref(), || {
-        probe_missing_candidate(repo, safe_directory)
-    })
+/// [`git_candidate`] under `trust`, never climbing above a local `<repo>/.git`
+/// entry.
+pub(super) fn git_candidate_scoped(repo: &Path, trust: GitTrust) -> GitCandidate {
+    let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust);
+    parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust))
 }
 
 #[cfg(test)]
