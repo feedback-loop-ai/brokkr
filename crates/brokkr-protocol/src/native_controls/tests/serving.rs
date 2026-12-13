@@ -4,6 +4,20 @@
 
 use super::*;
 
+#[test]
+fn only_pi_and_opencode_declare_engine_kept_sessions() {
+    use crate::adapter_data::AdapterKind;
+
+    for &kind in AdapterKind::ALL {
+        assert_eq!(
+            kind.keeps_sessions_in_engine_tree(),
+            matches!(kind, AdapterKind::Pi | AdapterKind::Opencode),
+            "{}",
+            kind.command_name(),
+        );
+    }
+}
+
 /// Sealed serving inputs carrying every member: a permission flag, each
 /// fragment with its tokens unexpanded, an empty-string argument and a
 /// repeat kept as written, a typed hands declaration with a bind, and an

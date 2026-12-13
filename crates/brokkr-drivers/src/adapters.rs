@@ -29,6 +29,7 @@ mod discovery;
 mod dsh_effort;
 mod dsh_hands;
 pub(crate) mod dsh_pin;
+mod hands_prompt;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
 mod dsh_native;
@@ -44,6 +45,7 @@ mod final_check;
 mod gate_read;
 pub(crate) mod lost;
 pub(crate) mod mcp;
+pub use mcp::host_config_root;
 pub(crate) mod probe;
 mod prompt_stage;
 use prompt_stage::stage_prompt_for;
@@ -68,7 +70,7 @@ mod round430_tests;
 mod route_credential;
 mod route_overlay;
 #[cfg(test)]
-use dsh_overlay::{
+use dsh_overlay::tests::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
 pub(crate) mod row;
@@ -166,8 +168,10 @@ use row::{FoldInput, Ident, Row};
 pub(crate) use serving::serving_command;
 use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
+use start::run_seat_unread;
+#[cfg(test)]
 use start::serve_io;
-use start::{start_prompt, Confine};
+use start::{start_prompt, Confine, SeatStart};
 use stderr::{CapturedStderr, StderrCapture};
 
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -186,11 +190,9 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 ///
 /// `resume` is **offer receipt** only (decision 0056 ruling 4): the adapter
 /// knows what a handle is, correlates it, and decides whether to resume or
-/// decline based on its measured execution shape. All five resuming model
-/// adapters (including Agy's `--conversation` rejoin on 1.5.20, #1227, #1492,
-/// for `stream-work-site` and `stream-work-site-boxed`) declare receipt
-/// (#226); Exec and Qoder (`--no-session-persistence`, #1178) declare none
-/// and are never handed a handle.
+/// decline based on its measured execution shape. Resuming model adapters
+/// declare receipt (#226).
+/// Qoder and Exec declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -206,81 +208,6 @@ fn driver_name(kind: AdapterKind) -> String {
 /// The workspace tool the generic boxed paragraph names when no provider
 /// declaration applies — the tool `brokkr hands serve` has always served.
 pub const DEFAULT_WORKSPACE_TOOL: &str = "mcp__brokkr__workspace";
-
-/// The engine-supplied notice for this invocation, when the input carries
-/// a valid one. Read only inside the boxed arm of [`hands_paragraph`], so
-/// an unboxed seat never consults it. The carrier is written by the engine
-/// alone; an absent or malformed one supplies nothing.
-fn applicable_notice(input: &Value) -> Option<HandsNotice> {
-    input
-        .get("hands_notice")
-        .and_then(|value| HandsNotice::parse(value).ok())
-}
-
-/// The discovery paragraph (decision 0069): which tool is the
-/// workspace, how to load it when the harness has deferred it, and that
-/// the native writes the box refuses are refused by design.
-fn discovery_paragraph(notice: &HandsNotice) -> String {
-    format!(
-        "\n\nYour workspace tool is `{workspace}`. If it is not listed, use `{discovery}` to \
-         load it before doing workspace work. Native shell and apply_patch writes are refused \
-         by design; this is not a blocker. Use the workspace tool for all workspace writes, \
-         including the result file.",
-        workspace = notice.workspace_tool(),
-        discovery = notice.discovery_tool(),
-    )
-}
-
-/// The hands paragraph a model-backed seat reads inside its result
-/// contract (decision 0043; decision 0046 rulings 3 and 4). Keyed off
-/// the input's `hands` marker and `boundary` word:
-///
-/// - `hands: boxed` — the workspace tool is the seat's write path into
-///   the box, whatever the boxed word is. The tool is the one the
-///   provider's notice declares, when one applies, and otherwise the one
-///   `brokkr hands serve` has always served; the discovery paragraph
-///   follows it when a notice applies;
-/// - `boundary: harness` — the harness's own sandbox stands, no
-///   workspace tool is served, and the result reaches the engine through
-///   the door the input names: a file the seat writes, under whatever its
-///   sandbox lets it write, or the seat's final message, which it captures;
-/// - `boundary: open` — nothing of Brokkr's stands; the seat writes the
-///   file;
-/// - neither — no paragraph, as before the box existed.
-fn hands_paragraph(input: &Value) -> String {
-    let word = input.get("boundary").and_then(Value::as_str);
-    if input.get("hands").and_then(Value::as_str) == Some("boxed") {
-        let notice = applicable_notice(input);
-        let workspace = notice
-            .as_ref()
-            .map_or(DEFAULT_WORKSPACE_TOOL, HandsNotice::workspace_tool);
-        let discovery = notice.as_ref().map(discovery_paragraph).unwrap_or_default();
-        return format!(
-            "\n\nYour hands are boxed: write the worktree, and this result file, \
-         through the `{workspace}` tool. Your \
-         harness's own shell runs outside the box and cannot write here — a \
-         file written through it never reaches the engine. Write the result \
-         file with the workspace tool.{discovery}"
-        );
-    }
-    match word {
-        Some("harness") if last_message_door(input) => "\n\nYour hands stand under the \
-         `harness` boundary: no workspace tool of Brokkr's is served, and you run under \
-         your harness's own read-only sandbox. Your FINAL message must be exactly the \
-         result object above and nothing else — the harness writes that message to the \
-         result path, so you do not write the file yourself."
-            .to_string(),
-        Some("harness") => "\n\nYour hands stand under the `harness` boundary: no workspace \
-         tool of Brokkr's is served, and you run under your harness's own sandbox, which \
-         may let you write more than the result path above. Write that file yourself."
-            .to_string(),
-        Some("open") => "\n\nYour hands stand under the `open` boundary: nothing of \
-         Brokkr's stands between you and the machine, and no workspace tool is served. \
-         Write the result file yourself."
-            .to_string(),
-        _ => String::new(),
-    }
-}
 
 /// Whether the seat's result reaches the engine through its harness's
 /// capture of the final message rather than a file the seat writes
@@ -308,6 +235,9 @@ pub enum StartRefusal {
     /// The seat input's `gate_read` payload failed typed parsing.
     #[error("seat refused to start: invalid gate_read input: {0}")]
     InvalidGateRead(String),
+    /// The start, or its input, is not the shape the driver protocol names.
+    #[error("seat refused to start: its {0} is not the shape the driver protocol names")]
+    Malformed(&'static str),
 }
 
 /// The seat's charter text. A model kind must be able to read it. An exec
@@ -400,7 +330,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
         AdapterKind::Exec => String::new(),
         _ => format!(
             "{}{}",
-            hands_paragraph(input),
+            hands_prompt::paragraph(input, kind),
             discovery::capabilities_contract(input)
         ),
     };
@@ -795,7 +725,7 @@ pub(crate) fn run_cli(
 /// closed vocabulary. Constructed only from an observation of the
 /// harness naming its own session, never from what we asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RootSession {
+pub(crate) struct RootSession {
     kind: &'static str,
     id: String,
     harness_version: String,
@@ -804,7 +734,12 @@ struct RootSession {
 }
 
 impl RootSession {
-    fn new(kind: &'static str, id: String, harness_version: String, persistent: bool) -> Self {
+    pub(crate) fn new(
+        kind: &'static str,
+        id: String,
+        harness_version: String,
+        persistent: bool,
+    ) -> Self {
         Self {
             kind,
             id,
@@ -812,6 +747,11 @@ impl RootSession {
             wrapper_digest: None,
             persistent,
         }
+    }
+
+    pub(crate) fn retract(&mut self) -> Emitted {
+        self.persistent = false;
+        Emitted::new(Step::RootRetracted, json!({"root_session": self.value()}))
     }
 
     fn value(&self) -> Value {
@@ -894,7 +834,7 @@ impl LaunchPlan {
 
 /// What an observed root did to a launch that was waiting for one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
+pub(crate) enum Confirmation {
     /// The provider named the exact root we offered: this is a rejoin.
     Resumed,
     /// A fresh session opened and named itself. Cold — even when the
@@ -997,7 +937,7 @@ impl LaunchHold {
     /// Shared by [`Self::confirm`] and drivers whose `persistent` flag and
     /// transcript address are only settled after the turn finishes keeping
     /// its files (`agy`, #1227).
-    fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
+    pub(crate) fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
         if let Some(outcome) = self.outcome {
             // The root is latched: a later, different root is a
             // delegated child or a second session, never a correction of
@@ -1028,7 +968,7 @@ impl LaunchHold {
 
     /// Publish a launch whose `root_session` and `transcript` address were
     /// settled after the turn finished keeping its state (`agy`, #1227).
-    fn publish_settled(
+    pub(crate) fn publish_settled(
         &mut self,
         root: Option<RootSession>,
         address: Option<Value>,
@@ -1095,7 +1035,7 @@ impl LaunchHold {
     /// Build the exact `harness-started` row [`Self::publish`] emits, shared
     /// with preflight masking checks so the check judges the same row that is
     /// published (decision 0071 ruling 5).
-    fn build_launch_row(
+    pub(crate) fn build_launch_row(
         &self,
         resumed: bool,
         root: Option<&RootSession>,
@@ -1150,14 +1090,10 @@ impl LaunchHold {
 
     /// Retract a published root using the existing non-persistent root record.
     /// The newest owner then prevents a later offer from using the launch row.
-    fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
+    pub(crate) fn invalidate_rejoin(&mut self, emit: &mut impl FnMut(&Emitted)) {
         self.outcome = Some(Confirmation::Mismatch);
         if let Some(root) = &mut self.confirmed {
-            root.persistent = false;
-            emit(&Emitted::new(
-                Step::RootRetracted,
-                json!({"root_session": root.value()}),
-            ));
+            emit(&root.retract());
         }
     }
 
@@ -2940,6 +2876,7 @@ fn dsh_launch_with_gate<'a>(
             input,
             ctx.probe,
             ctx.bindings,
+            false,
         )
         .map_err(DshPlanRefusal::Version)?;
         Ok(version.observed(ctx.bindings))
@@ -2971,7 +2908,8 @@ fn dsh_launch_with_gate<'a>(
     } = qualified;
     let transcript = Transcript::dsh_at(persistence_home.clone());
     let locator = planned_dsh_locator(&transcript, &root).map_err(DshPlanRefusal::Transcript)?;
-    let overlay = dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection)?;
+    let overlay =
+        dsh_overlay::stage_launch(&argv, &root, route.as_deref(), &selection, (workdir, input))?;
     let overlay_path = overlay.path().to_string_lossy();
     let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();
@@ -3286,10 +3224,9 @@ fn invoke_with_stager(
     kind: AdapterKind,
     pinned: Pinned<'_>,
     prompt: &str,
-    input: &Value,
+    start: &SeatStart,
     session: Option<&str>,
     bindings: &[secret::BoundSecret],
-    probe: bool,
     emit: &mut impl FnMut(&Emitted),
     mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
@@ -3299,25 +3236,21 @@ fn invoke_with_stager(
         idempotency_key,
     } = pinned;
     // MB4: every spawn of this attempt, probe and model alike, removes its sealed names.
+    let input = &start.input;
     let _removing = mcp::Removing::attempt(input);
-    let workdir = input
-        .get("workdir")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
     let seat = SeatArgv::parse_for(kind, extra);
     let model_pin = seat.model.clone();
     let ctx = LaunchContext {
         bin,
         seat: &seat,
         prompt,
-        workdir: &workdir,
+        workdir: start.site.workdir.as_deref().unwrap_or_default(),
         input,
         session,
         bindings,
         idempotency_key,
     };
-    let mut probe = ProbeAnswer::new(probe);
+    let mut probe = ProbeAnswer::new(start.probe);
     let mut forward = |data: &Emitted| emit(data);
     let mut run = DriverRun::new(&mut probe, &mut forward, &mut stage);
     let invocation = Driver::of(kind)
@@ -3711,13 +3644,13 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
-/// before it. Claude, Lanetally, Codex, Dsh and Agy pass it to their launch;
-/// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
+/// before it. Resuming drivers pass it to their launch.
+/// Qoder and Exec declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
     extra: &[String],
-    start: &Value,
+    start: SeatStart,
     session: Option<&str>,
     send: &mut impl FnMut(Body),
 ) -> bool {
@@ -3728,36 +3661,27 @@ fn run_seat(
     let pin = crate::overrides::read(Override::of_driver(kind));
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
-    // A malformed marker never reaches here: `run_seat_with` refuses it
-    // before it invokes anything, so this is only the present-and-true
-    // case.
-    let probe = matches!(probe::requested(start), Ok(true));
-    let idempotency_key = start.get("idempotency_key").and_then(Value::as_str);
     lost::answered(send, |mut send| {
         run_seat_with(
             kind,
             gate,
             start,
             &mut send,
-            |prompt, input, bound, mut emit| {
+            |prompt, start, bound, mut emit| {
                 let pinned = Pinned {
                     binary: &binary,
                     extra,
-                    idempotency_key,
+                    idempotency_key: start.idempotency_key.as_deref(),
                 };
-                let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-                let scratch = input
-                    .get("scratch_dir")
-                    .and_then(Value::as_str)
-                    .map(Path::new);
+                let workdir = start.site.workdir.as_deref().unwrap_or_default();
+                let scratch = start.site.scratch_dir.as_deref().map(Path::new);
                 invoke_with_stager(
                     kind,
                     pinned,
                     prompt,
-                    input,
+                    start,
                     session,
                     bound,
-                    probe,
                     &mut emit,
                     |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
@@ -3776,35 +3700,31 @@ fn run_seat(
 fn run_seat_with(
     kind: AdapterKind,
     gate: Result<(), OverrideError>,
-    start: &Value,
+    start: SeatStart,
     send: &mut impl FnMut(Body),
     invoke: impl FnOnce(
         &str,
-        &Value,
+        &SeatStart,
         &[secret::BoundSecret],
         &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, String>,
 ) {
-    let input = start.get("input").cloned().unwrap_or(json!({}));
-    let effect_id = start["effect_id"].as_str().unwrap_or("").to_string();
-    let attempt_id = start["attempt_id"].as_str().unwrap_or("").to_string();
-    let echo_key = probe::echo_idempotency_key(kind, start);
-    // Decision 0103 ruling 4(a): a start's probe marker is typed here,
-    // before anything launches. A present field that is not the marker is
-    // refused by name, never read as an ordinary attempt.
-    let probe = match probe::requested(start) {
-        Ok(probe) => probe,
-        Err(refusal) => {
-            probe::refused_start(send, effect_id, attempt_id, refusal.to_string());
-            return;
-        }
-    };
-    // #372: a start with no correlation, a retired override (#355) or a
-    // model seat whose charter cannot be read launches nothing. The refusal
-    // is `result: failed` with NO `accepted` and NO checkpoint — decision
-    // 0053's failure to start — and it comes before the secret store is
-    // opened, so no other refusal can put an `accepted` ahead of it.
-    let prompt = match start_prompt(&effect_id, &attempt_id, gate, &input, kind) {
+    // Decision 0103 ruling 4(a) and #372: a malformed probe marker and a
+    // missing correlation were refused where the start was read
+    // (`SeatStart::read`), before anything launches.
+    let (effect_id, attempt_id, probe) = (
+        start.effect_id.clone(),
+        start.attempt_id.clone(),
+        start.probe,
+    );
+    let echo_key = probe::echo_idempotency_key(kind, start.idempotency_key.as_deref());
+    let input = &start.input;
+    // A retired override (#355) or a model seat whose charter cannot be
+    // read launches nothing. The refusal is `result: failed` with NO
+    // `accepted` and NO checkpoint — decision 0053's failure to start —
+    // and it comes before the secret store is opened, so no other refusal
+    // can put an `accepted` ahead of it.
+    let prompt = match start_prompt(gate, input, kind) {
         Ok(prompt) => prompt,
         Err(refusal) => {
             probe::refused_start(send, effect_id, attempt_id, refusal.to_string());
@@ -3827,12 +3747,8 @@ fn run_seat_with(
     // crosses the boundary, and dropped when it refused to start.
     let mut began_work = false;
     let mut buffered: Vec<(Step, Value)> = Vec::new();
-    let result_path = input
-        .get("result_path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(parent) = std::path::Path::new(&result_path).parent() {
+    let result_path = start.site.result_path.as_deref().map(Path::new);
+    if let Some(parent) = result_path.and_then(Path::parent) {
         let _ = std::fs::create_dir_all(parent);
     }
 
@@ -3841,7 +3757,7 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let bindings = match route_credential::resolve_attempt_bindings(kind, &input) {
+    let bindings = match route_credential::resolve_attempt_bindings(kind, input) {
         Ok(bindings) => bindings,
         Err(error) => {
             // A missing secret or unreadable store is a determinate
@@ -3861,7 +3777,7 @@ fn run_seat_with(
     // determinate refusal like a missing secret's: the driver has not
     // spawned, so no turn can have begun.
     if input.get("native_controls").is_some() {
-        if let Err(error) = crate::native_controls::verified_role(&input) {
+        if let Err(error) = crate::native_controls::verified_role(input) {
             probe::determinate_failure(send, &effect_id, &attempt_id, error.to_string());
             return;
         }
@@ -3869,7 +3785,7 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let invocation = match invoke(&prompt, &input, &bindings, &mut |data: &Emitted| {
+    let invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
         // A probe's rows are not streamed: its one answer is reported
         // after the invocation, as the checkpoint that answer emitted
         // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
@@ -3982,7 +3898,7 @@ fn run_seat_with(
     if let Some(reason) = lost::refusal_to_start(
         refusal,
         began_work,
-        || result_exists.unwrap_or_else(|| std::fs::metadata(&result_path).is_ok()),
+        || result_exists.unwrap_or_else(|| result_path.is_some_and(|path| path.exists())),
         exit_code,
         launch,
     ) {
@@ -4118,7 +4034,7 @@ fn run_seat_with(
         });
         return;
     }
-    let Ok(raw) = std::fs::read(&result_path) else {
+    let Some(Ok(raw)) = result_path.map(std::fs::read) else {
         lost::no_result_file();
         return;
     };
@@ -4251,14 +4167,23 @@ fn serve_with(
                 offer = start::reoffered(kind, &offer, negotiated, correlation, handle);
             }
             Some("start") => {
-                let (effect_id, attempt_id) = (field("effect_id"), field("attempt_id"));
                 // The offer is consumed here whatever happens to it, so
                 // a handle can never reach a later start.
                 let offered = std::mem::replace(&mut offer, OfferState::None);
+                // The start is read once (#346); one that cannot be read
+                // launches nothing and says why.
+                let seat = match SeatStart::read(&message) {
+                    Ok(seat) => seat,
+                    Err(unstarted) => {
+                        unstarted.refused(&mut send);
+                        continue;
+                    }
+                };
+                let (effect_id, attempt_id) = (seat.effect_id.clone(), seat.attempt_id.clone());
                 match start::admitted(&message, confine, offered, &effect_id, &attempt_id) {
                     // A start that sent no result ends the driver (`lost`).
                     Ok(session) => {
-                        if !run_seat(kind, extra, &message, session.as_deref(), &mut send) {
+                        if !run_seat(kind, extra, seat, session.as_deref(), &mut send) {
                             return Ok(());
                         }
                     }

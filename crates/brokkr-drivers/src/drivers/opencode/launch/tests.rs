@@ -3,17 +3,22 @@ use serde_json::{json, Value};
 use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::drivers::SeatArgv;
-use crate::native_controls::{SealedAssessment, SealedBoundary, SealedServing, SERVING_INPUTS};
+use crate::native_controls::{
+    SealedAssessment, SealedBoundary, SealedServers, SealedServing, SERVING_INPUTS,
+};
 
 const MODEL: &str = "alibaba-token-plan/qwen4-max";
 const EFFORT: &str = "high";
 
 fn plan(root: &Path, args: &[&str], session: Option<&str>) -> Result<Plan, LaunchError> {
-    let input = json!({"scratch_dir": root.join("scratch")});
+    let input = json!({
+        "scratch_dir": root.join("scratch"),
+        "result_path": root.join("results/result.json"),
+    });
     plan_in(root, root.to_str().unwrap(), args, &input, session)
 }
 
-fn plan_in(
+pub(crate) fn plan_in(
     root: &Path,
     workdir: &str,
     args: &[&str],
@@ -95,7 +100,14 @@ fn launch_with_grants_and_instructions() {
         json!({"*": "deny", "cargo *": "allow", "gh pr view *": "allow"});
     assert_eq!(config(&launch), expected);
     let home = Path::new(&launch.env["HOME"]);
-    assert_eq!(home.parent(), Some(root.join("scratch").as_path()));
+    for seat_path in [
+        root.join("scratch"),
+        root.join("results"),
+        root.to_path_buf(),
+    ] {
+        assert!(!home.starts_with(seat_path));
+    }
+    assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     let xdg = Path::new(&launch.env["XDG_CONFIG_HOME"]);
     assert_eq!(xdg, home.join("config"));
     assert_eq!(
@@ -116,10 +128,19 @@ fn launch_with_grants_and_instructions() {
 fn launch_without_grants_or_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
-    assert_eq!(config(&launch), golden_config());
+    assert_eq!(
+        launch.env["OPENCODE_CONFIG_CONTENT"],
+        concat!(
+            r#"{"enabled_providers":["alibaba-token-plan"],"#,
+            r#""provider":{"alibaba-token-plan":{"options":{"baseURL":"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"}}},"#,
+            r#""permission":{"*":"allow","bash":{"*":"deny"},"external_directory":"deny","doom_loop":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"}},"#,
+            r#""tools":{"webfetch":false},"snapshot":false}"#
+        )
+    );
     let expected = [
         "HOME",
         "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DB",
         "OPENCODE_DISABLE_AUTOUPDATE",
         "OPENCODE_DISABLE_CLAUDE_CODE",
         "OPENCODE_DISABLE_EXTERNAL_SKILLS",
@@ -202,10 +223,12 @@ fn pin_and_grants_only_admit_the_seat_controls() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let pin = ["-m", MODEL, "--variant", EFFORT];
-    assert!(matches!(
-        plan(root, &pin, Some("session")),
-        Err(LaunchError::Resume)
-    ));
+    let declined = plan(root, &pin, Some("session")).unwrap();
+    assert_eq!(
+        declined.decline.as_ref().map(Decline::token),
+        Some("unsupported-resume")
+    );
+    assert_eq!(declined.offered, None);
     assert!(matches!(
         plan(root, &pin[..2], None),
         Err(LaunchError::MissingPin)
@@ -260,12 +283,12 @@ fn opencode_defaults_to_the_current_workdir_and_stages_without_scratch() {
     assert_eq!(launch.directory, std::env::current_dir().unwrap());
     assert_eq!(
         Path::new(&launch.env["HOME"]).parent(),
-        Some(std::env::temp_dir().as_path())
+        Some(mcp::host_config_root("", &json!({})).unwrap().as_path())
     );
 }
 
 #[test]
-fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
+fn opencode_refuses_an_uncheckable_managed_path() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let args = ["-m", MODEL, "--variant", EFFORT];
@@ -275,12 +298,6 @@ fn opencode_refuses_an_uncheckable_managed_path_and_unstageable_scratch() {
         plan(root, &args, None),
         Err(LaunchError::ConfigCheck(file, error))
             if file == managed.join("opencode.json") && error.kind() == std::io::ErrorKind::NotADirectory
-    ));
-    fs::remove_file(managed).unwrap();
-    fs::write(root.join("scratch"), "").unwrap();
-    assert!(matches!(
-        plan(root, &args, None),
-        Err(LaunchError::Stage(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
     ));
 }
 
@@ -316,29 +333,300 @@ fn opencode_composition_keeps_the_verified_argv() {
     ));
 }
 
+pub(crate) fn boxed_input(root: &Path) -> Value {
+    let sealed = SealedServing {
+        dialect: crate::native_controls::SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        spec: Some(crate::hands::HandsSpec::default()),
+        isolation: crate::native_controls::SealedIsolation {
+            cold: SealedAssessment::Measured,
+            servers: SealedServers::Hands,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    json!({
+        "hands": "boxed", "boundary": "namespace",
+        "artifact_root": root.join("artifacts"), SERVING_INPUTS: sealed.value()
+    })
+}
+
 #[test]
-fn opencode_admits_only_a_sealed_empty_server_set() {
+fn opencode_boxed_launch_carries_only_the_workspace_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let workdir = root.to_str().unwrap();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let input = boxed_input(root);
+    let mut unboxed = SealedServing::default();
+    unboxed.isolation.cold = SealedAssessment::Measured;
+    let input_without_hands = json!({SERVING_INPUTS: unboxed.value()});
+    let native = plan_in(root, workdir, &args, &input_without_hands, None).unwrap();
+    let mut boxed_args = args.to_vec();
+    boxed_args.extend([GRANTS_FLAG, "cargo *"]);
+    let boxed = plan_in(root, workdir, &boxed_args, &input, None).unwrap();
+    let mut argv = native.argv;
+    argv.insert(3, "--print-logs".into());
+    assert_eq!(boxed.argv, argv);
+    let command = crate::hands::serve_args_encoded_with(
+        root,
+        &root.join("artifacts"),
+        &crate::hands::Sealed::default(),
+        &crate::hands::HandsSpec::default(),
+        Default::default(),
+    );
+    let executable = std::env::current_exe().unwrap();
+    let command = ArgvBuilder::new(executable.to_str().unwrap())
+        .args(command)
+        .build();
+    let mut expected = golden_config();
+    expected["mcp"] = json!({"brokkr": {"type": "local", "command": command, "enabled": true}});
+    expected["tools"] = json!({"*": false, "brokkr_*": true});
+    expected["permission"] = json!({
+        "*": "deny", "brokkr_workspace": "allow", "external_directory": "deny", "doom_loop": "deny"
+    });
+    let config_bytes = boxed.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap();
+    assert!(config_bytes.contains(r#""permission":{"*":"deny","brokkr_workspace":"allow""#));
+    assert_eq!(config(&boxed), expected);
+}
+
+#[test]
+fn opencode_boxed_launch_refuses_to_fall_back_to_native_tools() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let args = ["-m", MODEL, "--variant", EFFORT];
-    let mut sealed = SealedServing::default();
-    sealed.isolation.cold = SealedAssessment::Measured;
-    let input = json!({SERVING_INPUTS: sealed.value()});
+    let mut unmeasured = boxed_input(root);
+    unmeasured[SERVING_INPUTS]["isolation"]["cold"] = json!("unmeasured");
+    for input in [json!({"hands":"boxed"}), unmeasured] {
+        assert!(matches!(
+            plan_in(root, root.to_str().unwrap(), &args, &input, None),
+            Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
+                provider: "opencode"
+            }))
+        ));
+    }
+}
+
+#[test]
+fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = boxed_input(dir.path());
+    input[SERVING_INPUTS]["isolation"]["replacement"] = json!("measured");
+    input[KEPT_SESSION_HOME] = json!(dir.path().join("invalid-kept-home"));
+    input["resume_context"] = json!({
+        "declared_transcript_kind": "opencode-session",
+        "declared_root_session_kind": "opencode-session"
+    });
+
+    let launch = |offer| {
+        plan_in(
+            dir.path(),
+            dir.path().to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            offer,
+        )
+    };
+    assert!(matches!(
+        launch(Some("ses_kept")),
+        Err(LaunchError::BoxedResume)
+    ));
+    let cold = launch(None).unwrap();
+    assert_eq!(cold.store.home, cold.engine.path().join("store"));
+    assert_eq!((cold.qualify, cold.transcript), (false, false));
+}
+
+pub(crate) fn durable_attempt(root: &Path) -> PathBuf {
+    let keyed = brokkr_hands::hands::Keyed::of(root, &root.join("workspace/.forge"));
+    keyed.anchor().unwrap();
+    keyed
+        .path()
+        .join(brokkr_hands::hands::SEAT_SCRATCH)
+        .join(uuid::Uuid::from_u128(1).to_string())
+        .join("kept-test-seat")
+}
+
+#[test]
+fn opencode_durable_store_refuses_links_in_the_keyed_scratch_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let other = root.join("elsewhere");
+    fs::create_dir(&other).unwrap();
+    let attempt = durable_attempt(&root);
+    let scratch = attempt.parent().unwrap().parent().unwrap();
+    let input = json!({
+        KEPT_SESSION_HOME: attempt,
+        "resume_context": {"declared_transcript_kind": "opencode-session"}
+    });
+
+    let linked_root = root.join("linked-root");
+    std::os::unix::fs::symlink(&root, &linked_root).unwrap();
+    let mut linked_input = input.clone();
+    linked_input[KEPT_SESSION_HOME] = json!(linked_root.join(attempt.strip_prefix(&root).unwrap()));
+    assert!(matches!(
+        plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &linked_input,
+            None,
+        ),
+        Err(LaunchError::Protected(brokkr_hands::protected::Unprotected::Linked(path)))
+            if path == linked_root
+    ));
+
+    for link in [scratch, attempt.as_path()] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&other, link).unwrap();
+        let result = plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            None,
+        );
+        let Err(error @ LaunchError::KeptSite(_)) = result else {
+            panic!("opencode must refuse the kept home at {}", link.display());
+        };
+        crate::drivers::tests::helpers::assert_linked_kept_site(AdapterKind::Opencode, &error);
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_file(link).unwrap();
+    }
+}
+
+#[test]
+fn opencode_refuses_an_exposed_keyed_anchor_before_creating_a_store() {
+    use crate::drivers::tests::helpers::{assert_exposed_kept_anchor, expose_kept_anchor};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = durable_attempt(&root);
+    let anchor = home.ancestors().nth(3).unwrap();
+    fs::remove_dir(anchor).unwrap();
+    let launch = |path: &Path| {
+        let input = json!({
+            KEPT_SESSION_HOME: path,
+            "resume_context": {"declared_transcript_kind": "opencode-session"}
+        });
+        plan_in(
+            &root,
+            root.to_str().unwrap(),
+            &["-m", MODEL, "--variant", EFFORT],
+            &input,
+            None,
+        )
+    };
+
+    let alias = home.with_file_name(Path::new(".").join(home.file_name().unwrap()));
+    assert!(matches!(launch(&alias), Err(LaunchError::Target)));
     assert_eq!(
-        plan_in(root, root.to_str().unwrap(), &args, &input, None)
-            .unwrap()
-            .argv[1],
-        "run"
+        anchor.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
     );
 
-    sealed.spec = Some(crate::hands::HandsSpec::default());
-    sealed.dialect.stands = Some(SealedBoundary::Namespace);
-    sealed.isolation.servers = SealedServers::Hands;
-    let input = json!({SERVING_INPUTS: sealed.value()});
+    DurableHome::open(&home).unwrap();
+    let expected = expose_kept_anchor(anchor);
+    let Err(error @ LaunchError::Protected(_)) = launch(&home) else {
+        panic!("opencode must refuse the exposed anchor")
+    };
+    assert_exposed_kept_anchor(AdapterKind::Opencode, &error, &expected);
+    assert_eq!(fs::read_dir(anchor).unwrap().count(), 0);
+}
+
+#[test]
+fn opencode_store_without_durable_scratch_drops_with_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["-m", MODEL, "--variant", EFFORT];
+    let workdir = dir.path().to_str().unwrap();
+    let mut input = json!({KEPT_SESSION_HOME: 1});
+    let launch = plan_in(dir.path(), workdir, &args, &input, None).unwrap();
+    input["resume_context"] = json!({"declared_transcript_kind": "opencode-session"});
     assert!(matches!(
-        plan_in(root, root.to_str().unwrap(), &args, &input, None),
-        Err(LaunchError::Isolation(mcp::McpRefusal::NotSealed {
-            provider: "opencode"
-        }))
+        plan_in(dir.path(), workdir, &args, &input, None),
+        Err(LaunchError::Target)
+    ));
+    let home = launch.store.home.clone();
+    assert!(home.is_dir());
+    assert_eq!(home.parent(), Some(Path::new(&launch.env["HOME"])));
+    drop(launch);
+    assert_eq!(
+        home.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = DurableHome::open(&durable_attempt(&root)).unwrap();
+    let store = Store::cold(Some(&home), &root).unwrap();
+    let path = store.home.clone();
+    fs::write(store.database(), "").unwrap();
+    drop(store);
+    let id = "ses_d9fec988dffegkFyftU7NRmQvj";
+    let args = ["-m", MODEL, "--variant", EFFORT].map(str::to_owned);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
+    let rejoin = |id, input: &Value| {
+        let ctx = LaunchContext {
+            bin: "opencode",
+            seat: &seat,
+            prompt: "",
+            workdir: root.to_str().unwrap(),
+            input,
+            session: Some(id),
+            bindings: &[],
+            idempotency_key: None,
+        };
+        Store::rejoin(&ctx, id, &home)
+    };
+    let input = |target: Value| json!({"resume_context": {"owned_target": target}});
+    let owned = json!({"provider_id": id, "persistence_locator": id, "persistence_home": path});
+    assert_eq!(rejoin(id, &input(owned.clone())).unwrap().home, path);
+    assert!(matches!(rejoin(id, &json!({})), Err(LaunchError::Target)));
+    assert!(matches!(
+        rejoin(id, &input(Value::Null)),
+        Err(LaunchError::Target)
+    ));
+    assert!(matches!(
+        rejoin("--fork", &input(owned.clone())),
+        Err(LaunchError::Target)
+    ));
+    for (field, invalid) in [
+        ("provider_id", json!("ses_other")),
+        ("persistence_locator", json!("ses_other")),
+        ("persistence_home", json!(path.with_file_name("other"))),
+        (
+            "persistence_home",
+            json!(root.join(path.file_name().unwrap())),
+        ),
+    ] {
+        let mut target = owned.clone();
+        target[field] = invalid;
+        assert!(
+            matches!(rejoin(id, &input(target.clone())), Err(LaunchError::Target)),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
+    let ((boundary, hands), _) = REJOIN.standing;
+    let input = json!({
+        "boundary": boundary,
+        "hands": hands,
+        "resume_context": {"declared_root_session_kind": "opencode-session"},
+    });
+    assert!(matches!(
+        REJOIN.assess(&input, true, false, Some(())),
+        Ok(Err(Decline::Restrictions))
+    ));
+    assert!(matches!(
+        REJOIN.assess(&input, true, true, Some(())),
+        Ok(Err(Decline::Gate("unsupported-resume")))
     ));
 }

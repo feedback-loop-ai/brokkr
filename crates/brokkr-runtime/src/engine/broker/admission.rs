@@ -59,7 +59,7 @@ use crate::engine::{
     built_boundary, invocation_sites, site_label, BuiltBoundary, Engine, EngineError, EventType,
     Selection,
 };
-use crate::lock_file::Unopened;
+use crate::lock_file::{self, Unopened};
 
 mod probe;
 mod seal;
@@ -648,14 +648,18 @@ pub(super) fn boxed_reach_with_private(
 }
 
 /// C1 (operator ruling 2026-10-18): the coordination root `root` resolved
-/// for `claim`; or, where none could be protected or made, none, so the
-/// dispatch proceeds holding no lease, only where the claim protects
+/// for `claim`, with its lock initialized through the same held directory
+/// admission will use; or none, where no root could be protected or made. The
+/// dispatch then proceeds holding no lease, only where the claim protects
 /// nothing and its boxed writers are then kept from the root's path
 /// ([`records_unopened`]); else MB3's identity cause. An attempt that brokers
 /// still holds a lease past the lifted fence (`sources::held_extended`).
 pub(super) fn coordinated(root: Option<Root>, claim: &Claim) -> Result<Option<Root>, Unknown> {
     match root {
-        Some(root) => Ok(Some(root)),
+        Some(root) => {
+            lock_file::created(root.dir(), LOCK).map_err(Unknown::Lock)?;
+            Ok(Some(root))
+        }
         None if claim.protects() => Err(Unknown::Root),
         None => Ok(None),
     }

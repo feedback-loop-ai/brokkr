@@ -65,7 +65,25 @@ pub(crate) fn opened(dir: impl AsFd, name: impl Arg) -> Option<OwnedFd> {
 
 /// [`opened`], and why not where it is not (#1082).
 pub(crate) fn open(dir: impl AsFd, name: impl Arg) -> Result<OwnedFd, Unopened> {
-    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    open_as(dir, name, OFlags::CREATE)
+}
+
+/// Create and judge a new lock exclusively. An existing name is left for
+/// the caller to open and judge without creation.
+pub(crate) fn created(dir: impl AsFd, name: impl Arg) -> Result<Option<OwnedFd>, Unopened> {
+    match open_as(dir, name, OFlags::CREATE | OFlags::EXCL) {
+        Err(Unopened::Open(Errno::EXIST)) => Ok(None),
+        opened => opened.map(Some),
+    }
+}
+
+/// Open and judge a lock where it already stands, making nothing.
+pub(crate) fn open_existing(dir: impl AsFd, name: impl Arg) -> Result<OwnedFd, Unopened> {
+    open_as(dir, name, OFlags::empty())
+}
+
+fn open_as(dir: impl AsFd, name: impl Arg, creation: OFlags) -> Result<OwnedFd, Unopened> {
+    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | creation;
     let lock = openat(dir, name, flags, Mode::RUSR | Mode::WUSR).map_err(Unopened::Open)?;
     judged(&lock, user())?;
     Ok(lock)

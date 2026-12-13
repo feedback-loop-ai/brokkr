@@ -29,12 +29,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The modules of `brokkr-protocol`, by their path under `src/`: the crate
-/// root, the wire and the transport, the capability grammar, the pure data it
+/// root, the wire and the two documents it carries (a seat's input and a
+/// checkpoint), the transport, the capability grammar, the pure data it
 /// and the engine read, the primitives below them, and what the drivers' and
 /// the hands' suites read under the `test-support` feature.
-const PROTOCOL: [&str; 12] = [
+const PROTOCOL: [&str; 14] = [
     "lib",
     "wire",
+    "seat_input",
+    "checkpoint",
     "process",
     "native_controls",
     "adapter_data",

@@ -11,11 +11,20 @@ Both show the same console, with three views, **Realms**, **Analytics** and
 **Library**, in
 DSH's light or dark theme, whichever DSH's Settings has chosen. It is a DSH plugin
 kept in this repository at `extensions/dsh/brokkr-console/` (decision 0085).
-It targets DSH `0.2.0-rc.2`. It spawns an installed `brokkr`,
-so while the 0.15 aliases remain (until
-[#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169) removes
-them) it types the verbs as a 0.15 release spells them; its
+It targets DSH `0.2.0-rc.2`. It spawns an installed `brokkr`
+and types the verbs as a 0.15 release spells them (`realms --json`,
+`inspect`, `transcript`, `analytics`, `graph`, `muninn list`,
+`operator retry`, `operator stop` and `conclude`); its
 [README](../../extensions/dsh/brokkr-console/README.md) says which.
+
+> **Not usable with brokkr 0.19.0 yet.** 0.19.0 removed those flat
+> spellings ([#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169),
+> [#1639](https://github.com/feedback-loop-ai/brokkr/pull/1639)), and the
+> console has not moved to the nested ones. Against a 0.19.0 binary its
+> first read, `brokkr realms --json`, fails with `unrecognized
+> subcommand`, so the console discovers no realm, and every other read
+> and command fails the same way. Until the plugin migrates, point
+> `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older `brokkr`.
 
 The console paints Brokkr's own readouts and presses Brokkr's own verbs. It
 decides nothing: every standing, park reason, admitted command, refusal,
