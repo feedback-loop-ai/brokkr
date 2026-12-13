@@ -720,8 +720,13 @@ fn recorded_shell_grant_denies_chain_substitution_and_redirection() {
     for (command, expected) in [
         ("ls -1".to_owned(), "\"allow\""),
         (command("&&"), "\"deny\""),
+        (command(";"), "\"deny\""),
+        (command("|"), "\"deny\""),
         (command("$("), "\"deny\""),
+        (command("`"), "\"deny\""),
+        (command("\n"), "\"deny\""),
         (command(">"), "\"deny\""),
+        ("ls -1 < in.txt".to_owned(), "\"deny\""),
     ] {
         let effect = rules
             .iter()
