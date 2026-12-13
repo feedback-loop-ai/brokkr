@@ -1389,8 +1389,9 @@ one pure `refusal_to_start` predicate over a single `result_path` observation
 made immediately after `agy` exits and passed on `Invocation` to
 `run_seat_with`); no `init` with a conversation; an id that is not a UUID; a
 source that is not a regular file reached without a symbolic link; a file over
-the bound; a reference the reader's rule rejects (relative operator `HOME`, or
-a `HOME` containing a control character such as a newline); a row the turn's
+the bound; a reference the reader's rule rejects (a `HOME` containing a
+control character such as a newline; a relative operator `HOME` is refused at
+launch first); a row the turn's
 masking would change (checked by building the exact emitted transcript row and
 passing it through the shared path's `probe::seat_row`, keeping nothing and
 recording `none` with a typed notice naming no value if any byte differs from
@@ -1437,8 +1438,9 @@ repeated, or non-UUID `conversation_id` yields the `InvalidId` notice and
 `none` without affecting model-pin confirmation or the turn's verdict. Before
 publishing, the driver applies the same home and path rule the run view uses
 (`brokkr-core`'s shared `is_valid_transcript_home` and
-`is_clean_transcript_path`), so a relative `HOME` or a `HOME` with a newline
-or other control character keeps nothing with a typed notice. Every component
+`is_clean_transcript_path`), so a `HOME` with a newline or other control
+character keeps nothing with a typed notice (a relative operator `HOME` is
+refused at launch first). Every component
 from the engine HOME down to the transcript file is opened without following a
 symbolic link and the leaf must be a regular file; and the copy is bounded at
 32 MiB (the shared `TRANSCRIPT_SOURCE_CAP`). Ancestors above `agy-conversations` (`~/.local/state/brokkr` and up) are

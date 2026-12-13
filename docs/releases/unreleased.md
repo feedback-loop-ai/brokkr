@@ -52,6 +52,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Fixed
 
+- **Agy driver notices pass the secret mask** (#1577).
+  Keep, restore and effort notices that `brokkr driver agy` joins onto an
+  invocation's stderr or writes to its own stderr are masked like every other
+  word the driver forwards.
+
 - **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
   Seat harnesses and engine Git reads trust the exact checkout. Container
   startup leaves an absent secrets store untouched, and the read-only
