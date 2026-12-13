@@ -372,8 +372,11 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
 
 const EVENT_TABLE: &str = "brokkr_events";
 
+mod merges;
+pub(crate) use merges::QUEUE_MERGES_TABLE;
+
 mod worktrees;
-use worktrees::{verify_no_stale_worktree_branch_index, ADDITIVE_COORDINATION_TABLES};
+use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
 pub(crate) use worktrees::{
     WORKTREES_BRANCH_CONSTRAINT, WORKTREES_PATH_CONSTRAINT, WORKTREES_PKEY_CONSTRAINT,
 };
@@ -467,19 +470,6 @@ const COORDINATION_TABLES: &[TableSpec] = &[
             "CREATE INDEX IF NOT EXISTS brokkr_queue_entries_dispatch_idx
             ON brokkr_queue_entries (status, priority DESC, id ASC)",
         ],
-    },
-    TableSpec {
-        name: "brokkr_queue_merges",
-        columns: &[
-            col!("seq", BigSerial, false, "PRIMARY KEY"),
-            col!("entry_id", BigInt, false, "REFERENCES brokkr_queue_entries(id)"),
-            col!("operator", Text, false, ""),
-            col!("reason", Text, false, ""),
-            col!("recorded_at", Text, false, ""),
-        ],
-        checks: &[],
-        table_constraints: &[],
-        indexes: &["CREATE INDEX IF NOT EXISTS brokkr_queue_merges_entry_idx ON brokkr_queue_merges (entry_id)"],
     },
     TableSpec {
         name: "brokkr_queue_waits",
@@ -613,6 +603,8 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         indexes: &[],
     },
 ];
+
+const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[WORKTREES_TABLE, merges::QUEUE_MERGES_SPEC];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)

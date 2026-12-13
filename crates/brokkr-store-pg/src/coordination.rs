@@ -23,7 +23,7 @@ pub(crate) use self::cooldowns::{
     sync_verified_cooldowns_tx,
 };
 pub(crate) use self::latches::{queue_latch, queue_latch_in_tx, queue_repin};
-pub(crate) use self::merges::{queue_merge, queue_merge_exists};
+pub(crate) use self::merges::{queue_merge, queue_merge_exists, select_queue_sql};
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, PgRow};
@@ -38,12 +38,12 @@ const INSERT_QUEUE_WAIT_SQL: &str = "INSERT INTO brokkr_queue_waits (entry_id, a
 const REPEATABLE_READ_ONLY_BEGIN: &str =
     "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY";
 macro_rules! queue_entries_with_provenance {
-    ($tail:literal) => {
+    ($merged:expr, $tail:expr) => {
         concat!(
             "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,
             (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id),
             l.seq, l.finding, ",
-            queue_merge_exists!(),
+            $merged,
             "
      FROM brokkr_queue_entries e
      LEFT JOIN LATERAL (
@@ -55,14 +55,22 @@ macro_rules! queue_entries_with_provenance {
         )
     };
 }
-const LIST_QUEUE_SQL: &str = queue_entries_with_provenance!(
-    "WHERE e.status <> 'dropped'
+macro_rules! list_queue_tail {
+    () => {
+        "WHERE e.status <> 'dropped'
      ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END,
               e.priority DESC, e.id ASC"
-);
+    };
+}
+const LIST_QUEUE_SQL: &str =
+    queue_entries_with_provenance!(queue_merge_exists!(), list_queue_tail!());
+const LIST_QUEUE_WITHOUT_MERGES_SQL: &str = queue_entries_with_provenance!("0", list_queue_tail!());
 const LIST_ALL_WAITS_SQL: &str =
     "SELECT entry_id, awaits, condition FROM brokkr_queue_waits ORDER BY entry_id ASC, awaits ASC";
-const SELECT_QUEUE_ENTRY_SQL: &str = queue_entries_with_provenance!("WHERE e.id = $1::bigint");
+const SELECT_QUEUE_ENTRY_SQL: &str =
+    queue_entries_with_provenance!(queue_merge_exists!(), "WHERE e.id = $1::bigint");
+const SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL: &str =
+    queue_entries_with_provenance!("0", "WHERE e.id = $1::bigint");
 const SELECT_ENTRY_POSITION_SQL: &str =
     "SELECT COUNT(*) + 1 FROM brokkr_queue_entries
      WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = ''))
@@ -160,9 +168,8 @@ pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, Store
     client.in_transaction_with_begin(
         REPEATABLE_READ_ONLY_BEGIN,
         |tx| {
-            let entries_res = tx
-                .query(LIST_QUEUE_SQL, &[])
-                .map_err(PgError::into_store_error)?;
+            let sql = select_queue_sql(tx, LIST_QUEUE_SQL, LIST_QUEUE_WITHOUT_MERGES_SQL)?;
+            let entries_res = tx.query(sql, &[]).map_err(PgError::into_store_error)?;
             let waits_res = tx
                 .query(LIST_ALL_WAITS_SQL, &[])
                 .map_err(PgError::into_store_error)?;
@@ -220,8 +227,13 @@ pub(crate) fn queue_entry(client: &mut PgClient, id: EntryId) -> Result<QueueEnt
         REPEATABLE_READ_ONLY_BEGIN,
         |tx| {
             let id_str = id.0.to_string();
+            let sql = select_queue_sql(
+                tx,
+                SELECT_QUEUE_ENTRY_SQL,
+                SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL,
+            )?;
             let res = tx
-                .query(SELECT_QUEUE_ENTRY_SQL, &[Some(id_str.as_str())])
+                .query(sql, &[Some(id_str.as_str())])
                 .map_err(PgError::into_store_error)?;
             let Some(row) = res.rows.first() else {
                 return Err(QueueRefusal::UnknownEntry(id).into());

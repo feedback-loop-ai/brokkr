@@ -343,3 +343,72 @@ fn mock_claim_walk_skips_only_the_entry_a_standing_latch_names() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0][0].as_deref(), Some("2"));
 }
+
+#[test]
+fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence() {
+    let (srv, mut client) = seeded(vec![(1, entry("claimed", Some(LEASE), Some("run-1")))]);
+    let insert_merge = "INSERT INTO brokkr_queue_merges (entry_id, operator, reason, recorded_at) VALUES ($1::bigint, $2, $3, $4)";
+
+    let fk_err = client
+        .query(
+            insert_merge,
+            &[
+                Some("999"),
+                Some("op"),
+                Some("merged"),
+                Some("2026-12-09T00:00:00Z"),
+            ],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&fk_err, PgError::Server { sqlstate, .. } if sqlstate == "23503"),
+        "{fk_err:?}"
+    );
+
+    let mutated_awaited = concat!(
+        "SELECT w.awaits, w.condition, e.status, e.run_id, ",
+        "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int ",
+        "FROM brokkr_queue_waits w JOIN brokkr_queue_entries e ON e.id = w.awaits ",
+        "WHERE w.entry_id = $1::bigint AND FALSE ORDER BY w.awaits ASC"
+    );
+    let syntax_err = client.query(mutated_awaited, &[Some("1")]).unwrap_err();
+    assert!(
+        matches!(&syntax_err, PgError::Server { sqlstate, .. } if sqlstate == "42601"),
+        "{syntax_err:?}"
+    );
+
+    srv.db
+        .lock()
+        .unwrap()
+        .omit_tables
+        .insert("brokkr_queue_merges".into());
+    let awaited = concat!(
+        "SELECT w.awaits, w.condition, e.status, e.run_id, ",
+        "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int ",
+        "FROM brokkr_queue_waits w JOIN brokkr_queue_entries e ON e.id = w.awaits ",
+        "WHERE w.entry_id = $1::bigint ORDER BY w.awaits ASC"
+    );
+    let snapshot_prefix = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
+    let select_entry = format!("{snapshot_prefix} WHERE e.id = $1::bigint");
+    let list_entries = format!("{snapshot_prefix} WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC");
+    for (sql, params) in [
+        (awaited, &[Some("1")][..]),
+        (select_entry.as_str(), &[Some("1")][..]),
+        (list_entries.as_str(), &[][..]),
+        (
+            insert_merge,
+            &[
+                Some("1"),
+                Some("op"),
+                Some("merged"),
+                Some("2026-12-09T00:00:00Z"),
+            ][..],
+        ),
+    ] {
+        let missing_err = client.query(sql, params).unwrap_err();
+        assert!(
+            matches!(&missing_err, PgError::Server { sqlstate, .. } if sqlstate == "42P01"),
+            "{sql}: {missing_err:?}"
+        );
+    }
+}

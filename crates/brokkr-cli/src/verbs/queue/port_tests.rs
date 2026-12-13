@@ -92,11 +92,19 @@ fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
     )
 }
 
-/// All `brokkr queue list` says on stderr over the backend `label` names.
+/// All `brokkr queue list` says on stderr over an `fs:` backend.
 fn unjudged_notice(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
-         `move`, `hold` and `drop` act on the SQLite journal only\n"
+         `judge`, `move`, `hold`, `release`, `drop` and `merged` act on the SQLite journal only\n"
+    )
+}
+
+/// All `brokkr queue list` says on stderr over a `postgres://` backend.
+fn unjudged_notice_pg(label: &str) -> String {
+    format!(
+        "{label}: admission is not judged over this backend; the queue is shown as stored, and \
+         `judge`, `move`, `hold`, `release` and `drop` act on the SQLite journal only\n"
     )
 }
 
@@ -419,9 +427,9 @@ fn a_postgres_target_queues_and_reads_without_writing_on_a_read() {
     let before = server.db.lock().unwrap().queries.len();
 
     let (printed, said) = list_of(ws, &["--store", &url]);
-    assert!(
-        said.starts_with("postgres://brokkr:***@127.0.0.1:"),
-        "{said}"
+    assert_eq!(
+        said,
+        unjudged_notice_pg(&crate::store_target::pg_label(&server.config()))
     );
     assert!(
         !said.contains(":pw@"),
