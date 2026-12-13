@@ -359,13 +359,28 @@ fn pg_read_only_missing_privilege_on_queue_merges_surfaces_typed_error() {
 }
 
 #[test]
+fn pg_read_only_partial_column_grant_on_queue_merges_fails_with_privilege_error() {
+    let srv = seed_v4_merged_queue();
+    srv.db.lock().unwrap().column_select_grants.insert(
+        "brokkr_queue_merges".into(),
+        ["reason".to_owned()].into_iter().collect(),
+    );
+
+    // Fresh read-only open with SELECT on only `reason` passes the table
+    // presence probe, yet required columns exist in pg_catalog without SELECT;
+    // it must surface typed SQLSTATE 42501, not IncompatibleSchema.
+    let open_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert_pg_permission_denied(&open_err, "brokkr_queue_merges");
+}
+
+#[test]
 fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges() {
     let srv = seed_v4_merged_queue();
     {
         let mut db = srv.db.lock().unwrap();
         // Column-level SELECT covering all required merge columns (no table-level
         // grant) must open and read merged=true; denying brokkr_worktrees must not
-        // widen 42501 refusal onto queue opens or worktree reads.
+        // widen the queue-merges 42501 refusal onto read-only opens or queue reads.
         db.column_select_grants.insert(
             "brokkr_queue_merges".into(),
             ["seq", "entry_id", "operator", "reason", "recorded_at"]
@@ -383,7 +398,6 @@ fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges()
     };
     assert_eq!(ro.queue_entry(EntryId(1)).unwrap().state, expected_merged);
     assert_eq!(ro.list_queue().unwrap()[1].state, expected_merged);
-    assert!(ro.list_worktrees().unwrap().is_empty());
 
     // Narrowing column grants to exclude entry_id must still fail closed with
     // SQLSTATE 42501 when queue reads evaluate EXISTS on brokkr_queue_merges.

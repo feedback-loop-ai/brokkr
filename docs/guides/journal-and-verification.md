@@ -478,8 +478,9 @@ queue details to know before using `--store`:
   that SQLite journal; only `fs:<dir>` and `postgres://` listings are
   unjudged, printing a note on `stderr`.
 - `queue add --store fs:<dir>` (or `postgres://`) accepts `--reason` and
-  succeeds without journaling the reason, printing on `stderr` only that
-  the reason is not journaled on that store backend.
+  succeeds without journaling the reason, printing a `stderr` notice that
+  the reason is not journaled on that store backend alongside
+  `queued entry <id>`.
 
 **Note — journal-only queue commands accept `--store` and fail closed on
 a backend ([#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):**

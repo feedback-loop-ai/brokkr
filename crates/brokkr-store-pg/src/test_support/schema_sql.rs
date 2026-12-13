@@ -86,6 +86,9 @@ pub(super) fn exec_schema(
     if norm == "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')" {
         return Some(exec_table_exists(db, pstr(params, 0)));
     }
+    if norm == "SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')" {
+        return Some(exec_unreadable_columns(db, pstr(params, 0)));
+    }
     if norm
         .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
     {
@@ -175,6 +178,25 @@ fn exec_table_exists(db: &MockDb, table: &str) -> SqlRes {
     };
     let readable = u8::from(has_select).to_string();
     Ok((vec![vec![Some(readable)]], "SELECT 1".into()))
+}
+
+fn exec_unreadable_columns(db: &MockDb, table: &str) -> SqlRes {
+    if db.omit_tables.contains(table) {
+        return Ok((Vec::new(), "SELECT".into()));
+    }
+    let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
+    let denied_all = db.denied_tables.contains(table);
+    let granted = db.column_select_grants.get(table);
+    let rows = cols
+        .iter()
+        .filter(|c| {
+            !db.omit_columns
+                .contains(&(table.to_string(), c.name.to_string()))
+                && (denied_all || granted.is_some_and(|cols| !cols.contains(c.name)))
+        })
+        .map(|c| vec![Some(c.name.to_string())])
+        .collect();
+    Ok((rows, "SELECT".into()))
 }
 
 fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {

@@ -3,12 +3,14 @@
 
 mod encoding;
 pub(crate) use encoding::{decode_pg_text, encode_pg_text, jsonb_param};
+mod event_indexes;
+use event_indexes::{event_log_extra_indexes, ExtraIndexSpec, EVENT_TABLE};
+pub(crate) use event_indexes::{
+    seat_candidate_predicate, terminal_predicate, CHECKPOINT_ATTEMPT_KEY_EXPR,
+    CHECKPOINT_PREDICATE, FIRST_STARTED_PREDICATE,
+};
 
-use std::collections::BTreeMap;
-
-use brokkr_core::envelope::EventType;
-use brokkr_core::fold::TERMINAL_EVENTS;
-use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::wire::PgClient;
 use crate::PgError;
@@ -23,6 +25,16 @@ const ACQUIRE_SCHEMA_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)"
 const SELECT_TABLE_COLUMNS_SQL: &str = "SELECT column_name, data_type, is_nullable
     FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = $1";
+const SELECT_UNREADABLE_COLUMNS_SQL: &str = "SELECT a.attname
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema()
+      AND c.relname = $1
+      AND c.relkind IN ('r', 'p')
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')";
 const SELECT_TABLE_CHECKS_SQL: &str = "SELECT c.conname, pg_get_constraintdef(c.oid)
     FROM pg_constraint c
     JOIN pg_class t ON t.oid = c.conrelid
@@ -141,12 +153,6 @@ pub(crate) struct CheckSpec {
     pub(crate) expr: &'static str,
 }
 
-struct ExtraIndexSpec {
-    name: &'static str,
-    create_sql: String,
-    required_tokens: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct TableSpec {
     pub(crate) name: &'static str,
@@ -245,120 +251,6 @@ impl SchemaKind {
     }
 }
 
-fn event_log_extra_indexes() -> Vec<ExtraIndexSpec> {
-    let seq = "(run_id, seq)";
-    vec![
-        event_candidate_index("brokkr_events_terminal_idx", terminal_event_names()),
-        event_candidate_index(
-            "brokkr_events_seat_candidates_idx",
-            event_names(SEAT_CANDIDATE_KINDS),
-        ),
-        event_log_index(
-            "brokkr_events_started_idx",
-            seq,
-            FIRST_STARTED_PREDICATE,
-            ["envelope is null", "'run/started'", "event_type"],
-        ),
-        event_log_index(
-            "brokkr_events_checkpoint_attempt_idx",
-            &format!("(run_id, ({CHECKPOINT_ATTEMPT_KEY_EXPR}), seq)"),
-            CHECKPOINT_PREDICATE,
-            [
-                "md5(",
-                "'effect/checkpointed'",
-                "'attempt_id'",
-                "envelope is not null",
-                "event_type",
-            ],
-        ),
-        event_log_index(
-            "brokkr_events_nul_envelope_idx",
-            seq,
-            "envelope IS NULL",
-            ["envelope is null"],
-        ),
-    ]
-}
-
-/// Candidate `run/started` predicate over `brokkr_events` (including
-/// `envelope IS NULL` for `\u0000`-bearing rows and both `envelope->>'type'`
-/// and `event_type`), shared by `brokkr_events_started_idx` and
-/// `event_log::load_first_started` (decision 0071 ruling 5). Callers always
-/// parse canonical `envelope_json` to decide event type and payload.
-pub(crate) const FIRST_STARTED_PREDICATE: &str =
-    "envelope IS NULL OR (envelope->>'type') = 'run/started' OR event_type = 'run/started'";
-
-/// Candidate non-NUL `effect/checkpointed` predicate over `brokkr_events`,
-/// shared by `brokkr_events_checkpoint_attempt_idx` and
-/// `event_log::load_marked_members` (decision 0071 ruling 5). NUL-bearing rows
-/// (`envelope IS NULL`) are indexed separately by
-/// `brokkr_events_nul_envelope_idx`, and callers always parse canonical
-/// `envelope_json` before recording any checkpoint mark.
-pub(crate) const CHECKPOINT_PREDICATE: &str =
-    "envelope IS NOT NULL AND ((envelope->>'type') = 'effect/checkpointed' OR event_type = 'effect/checkpointed')";
-
-/// Fixed-width (32-byte MD5) checkpoint `attempt_id` expression over JSONB
-/// `brokkr_events.envelope`: avoids PostgreSQL's 2704-byte B-tree tuple
-/// ceiling for 16 KiB+ `attempt_id` values without calling `json ->>` on
-/// `\u0000`-bearing `envelope_json` (which raises SQLSTATE `22P05`). Shared by
-/// `brokkr_events_checkpoint_attempt_idx` and `event_log::load_marked_members`
-/// (decision 0071 ruling 5).
-pub(crate) const CHECKPOINT_ATTEMPT_KEY_EXPR: &str = "md5(COALESCE(
-    CASE WHEN jsonb_typeof(envelope->'payload'->'attempt_id') = 'string'
-         THEN envelope->'payload'->>'attempt_id'
-    END,
-    ''
-))";
-
-/// Candidate terminal-event predicate over `brokkr_events` (including
-/// `envelope IS NULL` for `\u0000`-bearing rows so PostgreSQL never runs
-/// `json ->>` on `\u0000` payloads). Shared by `brokkr_events_terminal_idx`
-/// and `event_log::load_terminal_status` (decision 0071 ruling 5). Callers
-/// always parse canonical `envelope_json` to confirm terminal status.
-pub(crate) fn terminal_predicate() -> String {
-    event_candidate_predicate(&terminal_event_names())
-}
-
-/// Seat-record candidates, including NUL-bearing rows and either stored
-/// representation of the event type. Validation reads the canonical envelope.
-pub(crate) fn seat_candidate_predicate() -> String {
-    event_candidate_predicate(&event_names(SEAT_CANDIDATE_KINDS))
-}
-
-fn terminal_event_names() -> Vec<String> {
-    event_names(TERMINAL_EVENTS.map(|(event, _)| event))
-}
-
-fn event_names<const N: usize>(events: [EventType; N]) -> Vec<String> {
-    events.map(|event| format!("'{}'", event.as_str())).into()
-}
-
-fn event_candidate_predicate(names: &[String]) -> String {
-    let list = names.join(", ");
-    format!("envelope IS NULL OR (envelope->>'type') IN ({list}) OR event_type IN ({list})")
-}
-
-fn event_candidate_index(name: &'static str, mut names: Vec<String>) -> ExtraIndexSpec {
-    let predicate = event_candidate_predicate(&names);
-    names.extend(["envelope is null".into(), "event_type".into()]);
-    event_log_index(name, "(run_id, seq)", &predicate, names)
-}
-
-fn event_log_index(
-    name: &'static str,
-    keys: &str,
-    predicate: &str,
-    tokens: impl IntoIterator<Item = impl Into<String>>,
-) -> ExtraIndexSpec {
-    ExtraIndexSpec {
-        name,
-        create_sql: format!(
-            "CREATE INDEX IF NOT EXISTS {name} ON {EVENT_TABLE} {keys} WHERE {predicate}"
-        ),
-        required_tokens: tokens.into_iter().map(Into::into).collect(),
-    }
-}
-
 pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     name: "brokkr_pg_schema_meta",
     columns: &[
@@ -369,8 +261,6 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     table_constraints: &[],
     indexes: &[],
 };
-
-const EVENT_TABLE: &str = "brokkr_events";
 
 mod merges;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
@@ -681,13 +571,26 @@ pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgErr
     Ok(!res.rows.is_empty())
 }
 
+fn unreadable_table_columns(tx: &mut PgClient, table: &str) -> Result<BTreeSet<String>, PgError> {
+    let res = tx.query(SELECT_UNREADABLE_COLUMNS_SQL, &[Some(table)])?;
+    let mut unreadable = BTreeSet::new();
+    for row in &res.rows {
+        unreadable.insert(row.get_str(0)?.to_owned());
+    }
+    Ok(unreadable)
+}
+
 fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
     let mut present = BTreeMap::new();
     for row in &res.rows {
         present.insert(row.get_str(0)?, (row.get_str(1)?, row.get_str(2)?));
     }
+    let unreadable = unreadable_table_columns(tx, table.name)?;
     for col in table.columns {
+        if unreadable.contains(col.name) {
+            return Err(PgError::insufficient_privilege(table.name));
+        }
         let Some(&(actual_type, actual_nullable)) = present.get(col.name) else {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' missing required column '{}'",

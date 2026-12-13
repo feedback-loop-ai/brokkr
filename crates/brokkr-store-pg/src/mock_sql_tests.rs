@@ -446,6 +446,7 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     let srv = MockPgServer::start();
     let mut client = PgClient::connect(&srv.config()).unwrap();
     let catalog_probe = "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
+    let unreadable_probe = "SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege(c.oid, a.attnum, 'SELECT')";
     let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
 
     srv.db.lock().unwrap().column_select_grants.insert(
@@ -455,6 +456,19 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     assert_eq!(
         rows(&mut client, catalog_probe, &[Some("brokkr_queue_merges")]),
         vec![vec![Some("1".into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut client,
+            unreadable_probe,
+            &[Some("brokkr_queue_merges")]
+        ),
+        vec![
+            vec![Some("seq".into())],
+            vec![Some("entry_id".into())],
+            vec![Some("operator".into())],
+            vec![Some("recorded_at".into())],
+        ]
     );
     assert_eq!(
         rows(
@@ -476,4 +490,30 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         ["entry_id".into()].into_iter().collect(),
     );
     assert!(rows(&mut client, &select_entry, &[Some("1")]).is_empty());
+
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.column_select_grants.clear();
+        db.denied_tables.insert("brokkr_queue_merges".into());
+    }
+    assert_eq!(
+        rows(
+            &mut client,
+            unreadable_probe,
+            &[Some("brokkr_queue_merges")]
+        )
+        .len(),
+        5
+    );
+    srv.db
+        .lock()
+        .unwrap()
+        .omit_tables
+        .insert("brokkr_queue_merges".into());
+    assert!(rows(
+        &mut client,
+        unreadable_probe,
+        &[Some("brokkr_queue_merges")]
+    )
+    .is_empty());
 }
