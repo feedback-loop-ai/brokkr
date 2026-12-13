@@ -266,12 +266,18 @@ impl<'a> SiteMarks<'a> {
     /// implement. Review's prose reaches its spec-compliance member alone
     /// (see [`SiteMarks::member_dialect`]).
     pub fn seat_dialect(&self, phase: &str, has_change: bool, input: &mut Value) {
-        let local = self.bundle.chain_state.index.local_phase(phase);
-        if local != "review" && (local != "implement" || has_change) {
-            if let Some(instructions) = self.bundle.dialect_prompts.get(phase) {
-                input["spec_dialect"] = json!(instructions);
-            }
+        if let Some(instructions) = self.seat_dialect_text(phase, has_change) {
+            input["spec_dialect"] = json!(instructions);
         }
+    }
+
+    /// The prose [`SiteMarks::seat_dialect`] writes, if the seat carries any.
+    pub(super) fn seat_dialect_text(&self, phase: &str, has_change: bool) -> Option<&'a str> {
+        let local = self.bundle.chain_state.index.local_phase(phase);
+        if local == "review" || (local == "implement" && !has_change) {
+            return None;
+        }
+        self.bundle.dialect_prompts.get(phase).map(String::as_str)
     }
 
     /// The dialect prose one panel member reads: review's own for review's

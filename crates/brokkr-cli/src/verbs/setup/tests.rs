@@ -138,26 +138,12 @@ fn parse_and_resolve_driver(
     super::resolve_driver(args, &argv)
 }
 
-const ALL_DRIVER_KINDS: [(&str, brokkr_drivers::adapters::AdapterKind); 8] = [
-    ("claude", brokkr_drivers::adapters::AdapterKind::Claude),
-    (
-        "lanetally",
-        brokkr_drivers::adapters::AdapterKind::Lanetally,
-    ),
-    ("codex", brokkr_drivers::adapters::AdapterKind::Codex),
-    ("dsh", brokkr_drivers::adapters::AdapterKind::Dsh),
-    ("qoder", brokkr_drivers::adapters::AdapterKind::Qoder),
-    ("agy", brokkr_drivers::adapters::AdapterKind::Agy),
-    ("exec", brokkr_drivers::adapters::AdapterKind::Exec),
-    ("pi", brokkr_drivers::adapters::AdapterKind::Pi),
-];
-
-/// #1481 (D1, D4): for every admitted spelling across all seven built-in
-/// drivers, `resolve_driver` returns the exact `(kind, tail)` that
+/// #1481 (D1, D4): for every admitted spelling of a built-in driver, `resolve_driver` returns the exact `(kind, tail)` that
 /// `brokkr_runtime::argv::driver_dispatch` computes.
 #[test]
 fn resolve_driver_admits_canonical_forms_with_engine_tail() {
-    for (name, expected_kind) in ALL_DRIVER_KINDS {
+    for &expected_kind in brokkr_drivers::adapters::AdapterKind::ALL {
+        let name = expected_kind.command_name();
         let forms: [(&str, Vec<&str>, Vec<&str>); 7] = [
             ("empty", vec!["brokkr", "driver", name], vec![]),
             (
@@ -208,13 +194,14 @@ fn resolve_driver_admits_canonical_forms_with_engine_tail() {
 
 /// #1481 (D1, D3, D4): `driver -- <kind>` is refused as `OtherKind("--")`,
 /// and two leading escapes (`driver <kind> -- -- ...`) admit for `dsh` (which
-/// keeps the second `--`) and refuse as `TailMismatch` for the other six.
+/// keeps the second `--`) and refuse as `TailMismatch` for the others.
 #[test]
 fn resolve_driver_refuses_escaped_kind_and_double_escape_tail_mismatch() {
     use super::{DriverDispatchRefusal, DriverReading};
     use brokkr_drivers::adapters::AdapterKind;
 
-    for (name, expected_kind) in ALL_DRIVER_KINDS {
+    for &expected_kind in brokkr_drivers::adapters::AdapterKind::ALL {
+        let name = expected_kind.command_name();
         let err = parse_and_resolve_driver(&["brokkr", "driver", "--", name])
             .expect_err("escape before kind must refuse");
         assert_eq!(

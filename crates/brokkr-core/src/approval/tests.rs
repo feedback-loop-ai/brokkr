@@ -1,5 +1,5 @@
 //! Unit and mutation-killing tests for `brokkr_core::approval`
-//! (proposed decision 0147, #1608).
+//! (decision 0147, #1608).
 
 use serde_json::{json, Value};
 

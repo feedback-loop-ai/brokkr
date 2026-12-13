@@ -1,5 +1,5 @@
 //! Single derivation of gate read analytics and per-participant read cells
-//! (decision 0109 ruling 13; decision 0071 ruling 7; proposed decision 0154).
+//! (decision 0109 ruling 13; decision 0071 ruling 7; decision 0154).
 //!
 //! Pure over `&[EventEnvelope]` (zero I/O, zero clocks): separates `full`
 //! reads from `delta` reads, counts each whole-read trigger, and totals

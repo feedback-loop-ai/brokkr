@@ -54,10 +54,15 @@ use crate::transcript::{DshHome, DshHomeError};
 
 mod admit;
 mod agy;
+mod hands_command;
+mod host_config;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;
 pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
+use hands_command::boxed_command;
+pub(crate) use hands_command::boxed_hands;
+pub use host_config::host_config_root;
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it
@@ -85,6 +90,11 @@ pub(super) const UNSEALED: &str =
      sealed launch record and sealed serving inputs it is served beside, so its final command \
      cannot be checked; a launch the engine governs is never served as an unsealed one (rebuild \
      unit 15; design D6)";
+
+/// Whether the engine's invocation input marks the seat's hands as boxed.
+pub(super) fn hands_are_boxed(input: &Value) -> bool {
+    input.get("hands").and_then(Value::as_str) == Some("boxed")
+}
 
 /// One launch's driver input as the private serving edge reads it: the
 /// typed serving inputs sealed beside it are decoded at most once, on first
@@ -170,15 +180,24 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
     });
 }
 
-/// The engine's own executable, which a harness spawns as `brokkr hands
-/// serve`, and an agy launch's gate hook as `brokkr driver agy`: the one
-/// place a launch reads it.
-/// The engine's MCP `document` written at `path`, as the qoder launch's
-/// private file and the agy launch's HOME hold it: its one writer (#1200).
-pub(super) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
+/// Create the configuration directory for one launch below its checked host
+/// root. The tempfile builder requests mode 0700 when it creates the directory.
+pub(crate) fn private_config_dir(root: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(root)
+}
+
+/// Write the engine's MCP document to the harness's private configuration.
+pub(crate) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
     std::fs::write(path, document.to_string())
 }
 
+/// The one place a launch resolves the engine executable for `brokkr hands
+/// serve` or agy's `brokkr driver agy` gate hook.
 pub(super) fn engine_executable() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
@@ -256,23 +275,7 @@ fn dsh_hands_at(
     if sealed_servers(sealed) != SealedServers::Hands {
         return Ok(None);
     }
-    let reach = sealed_reach(input);
-    // The set's own check of what can be served exactly, every path UTF-8,
-    // which a set of the hands has whenever its spec is sealed.
-    let hands = hands_transport(sealed, (brokkr, workdir), input, &reach)
-        .filter(|hands| hands.expand(&[]).is_some())
-        .ok_or(McpRefusal::Unbindable)?;
-    let container = sealed_container(input);
-    let options =
-        ServeOptions::for_container(hands_boundary_of(sealed.dialect.stands), container.as_ref());
-    let args = serve_args_encoded_with(
-        hands.workdir,
-        hands.artifacts,
-        hands.sealed,
-        hands.spec,
-        options,
-    );
-    Ok(Some((brokkr.to_string_lossy().into_owned(), args)))
+    boxed_command(&edge, sealed, workdir, brokkr, McpRefusal::Unbindable).map(Some)
 }
 
 /// Rebuild units 14 and 15 (operator ruling 2 of 2026-09-23; design D6):
