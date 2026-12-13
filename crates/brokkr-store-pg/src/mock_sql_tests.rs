@@ -388,9 +388,8 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
         "FROM brokkr_queue_waits w JOIN brokkr_queue_entries e ON e.id = w.awaits ",
         "WHERE w.entry_id = $1::bigint ORDER BY w.awaits ASC"
     );
-    let snapshot_prefix = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
-    let select_entry = format!("{snapshot_prefix} WHERE e.id = $1::bigint");
-    let list_entries = format!("{snapshot_prefix} WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC");
+    let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
+    let list_entries = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC");
     let queries = [
         (awaited, &[Some("1")][..]),
         (select_entry.as_str(), &[Some("1")][..]),
@@ -405,8 +404,12 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
             ][..],
         ),
     ];
-    let info_cols = "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1";
-    assert!(rows(&mut client, info_cols, &[Some("brokkr_queue_merges")]).is_empty());
+    assert!(rows(
+        &mut client,
+        INFO_SCHEMA_COLS_SQL,
+        &[Some("brokkr_queue_merges")]
+    )
+    .is_empty());
     for (sql, params) in queries {
         let missing_err = client.query(sql, params).unwrap_err();
         assert!(
@@ -420,7 +423,12 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
         db.omit_tables.remove("brokkr_queue_merges");
         db.denied_tables.insert("brokkr_queue_merges".into());
     }
-    assert!(rows(&mut client, info_cols, &[Some("brokkr_queue_merges")]).is_empty());
+    assert!(rows(
+        &mut client,
+        INFO_SCHEMA_COLS_SQL,
+        &[Some("brokkr_queue_merges")]
+    )
+    .is_empty());
     for (sql, params) in queries {
         let denied_err = client.query(sql, params).unwrap_err();
         assert!(
@@ -428,4 +436,44 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
             "{sql}: {denied_err:?}"
         );
     }
+}
+
+const INFO_SCHEMA_COLS_SQL: &str = "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1";
+const MERGE_SNAPSHOT_PREFIX_SQL: &str = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
+
+#[test]
+fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
+    let srv = MockPgServer::start();
+    let mut client = PgClient::connect(&srv.config()).unwrap();
+    let catalog_probe = "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
+    let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
+
+    srv.db.lock().unwrap().column_select_grants.insert(
+        "brokkr_queue_merges".into(),
+        ["reason".into()].into_iter().collect(),
+    );
+    assert_eq!(
+        rows(&mut client, catalog_probe, &[Some("brokkr_queue_merges")]),
+        vec![vec![Some("1".into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut client,
+            INFO_SCHEMA_COLS_SQL,
+            &[Some("brokkr_queue_merges")]
+        )
+        .len(),
+        1
+    );
+    let err = client.query(&select_entry, &[Some("1")]).unwrap_err();
+    assert!(
+        matches!(&err, PgError::Server { sqlstate, .. } if sqlstate == "42501"),
+        "missing entry_id SELECT must fail with 42501: {err:?}"
+    );
+
+    srv.db.lock().unwrap().column_select_grants.insert(
+        "brokkr_queue_merges".into(),
+        ["entry_id".into()].into_iter().collect(),
+    );
+    assert!(rows(&mut client, &select_entry, &[Some("1")]).is_empty());
 }

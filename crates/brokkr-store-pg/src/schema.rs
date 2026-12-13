@@ -23,10 +23,6 @@ const ACQUIRE_SCHEMA_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)"
 const SELECT_TABLE_COLUMNS_SQL: &str = "SELECT column_name, data_type, is_nullable
     FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = $1";
-const SELECT_TABLE_EXISTS_SQL: &str = "SELECT has_table_privilege(c.oid, 'SELECT')::int
-    FROM pg_catalog.pg_class c
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
 const SELECT_TABLE_CHECKS_SQL: &str = "SELECT c.conname, pg_get_constraintdef(c.oid)
     FROM pg_constraint c
     JOIN pg_class t ON t.oid = c.conrelid
@@ -377,7 +373,7 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
 const EVENT_TABLE: &str = "brokkr_events";
 
 mod merges;
-pub(crate) use merges::QUEUE_MERGES_TABLE;
+pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod worktrees;
 use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
@@ -660,7 +656,7 @@ pub(crate) fn verify_schema_read_only(
                 verify_table_checks(tx, table)?;
             }
             for table in kind.additive_tables() {
-                if table_exists(tx, table.name)? {
+                if additive_table_exists(tx, table.name)? {
                     verify_table_columns(tx, table)?;
                     verify_table_checks(tx, table)?;
                     verify_no_stale_worktree_branch_index(tx, table)?;
@@ -672,15 +668,17 @@ pub(crate) fn verify_schema_read_only(
     )
 }
 
-pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
-    let res = tx.query(SELECT_TABLE_EXISTS_SQL, &[Some(table)])?;
-    let Some(row) = res.rows.first() else {
-        return Ok(false);
-    };
-    if row.get_i64(0)? == 0 {
-        return Err(PgError::insufficient_privilege(table));
+fn additive_table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
+    if table == QUEUE_MERGES_TABLE {
+        queue_merges_table_exists(tx)
+    } else {
+        table_exists(tx, table)
     }
-    Ok(true)
+}
+
+pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
+    let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table)])?;
+    Ok(!res.rows.is_empty())
 }
 
 fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {

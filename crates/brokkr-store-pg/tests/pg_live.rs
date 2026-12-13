@@ -1,7 +1,10 @@
 //! Live PostgreSQL integration suite gated on `BROKKR_TEST_PG_URL`.
 //!
-//! When `BROKKR_TEST_PG_URL` is unset, every test returns cleanly so offline
-//! `cargo test --workspace` runs without an external PostgreSQL daemon.
+//! When `BROKKR_TEST_PG_URL` is unset, non-ignored tests return cleanly so
+//! offline `cargo test --workspace` runs without an external PostgreSQL
+//! daemon; `live_pg_queue_merge_releases_merged_wait_and_survives_reread`
+//! stays `#[ignore]` and fails naming `BROKKR_TEST_PG_URL` if selected
+//! without it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
