@@ -156,6 +156,7 @@ fn the_typed_seat_input_preserves_the_gate_delta_bytes() {
             changed_files: vec!["src/lib.rs".into()],
             changed_files_total: 1,
             standing_findings: Vec::new(),
+            carried_findings: Vec::new(),
         },
         &[],
         "effect",
