@@ -584,6 +584,14 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
     let named = [
         (target.as_str(), format!("fs:{}", store.display())),
         (pg, "postgres://operator:***@127.0.0.1:1/brokkr".to_string()),
+        (
+            "https://journal.example.net/",
+            "https://journal.example.net".to_string(),
+        ),
+        (
+            "http://127.0.0.1:8431/",
+            "http://127.0.0.1:8431".to_string(),
+        ),
     ];
     for (url, label) in named {
         host.env.set("BROKKR_STORE_URL", url);
@@ -625,6 +633,14 @@ fn each_journal_only_command_refuses_a_backend_flag_without_touching_any_store()
             (target.as_str(), format!("fs:{}", store.display())),
             (missing_target.as_str(), missing_target.clone()),
             (pg, pg_label_expected.to_string()),
+            (
+                "https://journal.example.net/",
+                "https://journal.example.net".to_string(),
+            ),
+            (
+                "http://127.0.0.1:8431/",
+                "http://127.0.0.1:8431".to_string(),
+            ),
         ],
     );
 
@@ -883,7 +899,7 @@ fn routes_follow_the_flags_then_the_environment_and_never_create_a_store() {
     let ws = host.dir.path();
     let db = PathBuf::from("forge.db");
 
-    let named = |s: Option<&str>, d: Option<PathBuf>, r: Option<&Path>| route(ws, r, s, d);
+    let named = |s: Option<&str>, d: Option<PathBuf>, r: Option<&Path>| route(ws, r, s, d, None);
     assert!(
         matches!(named(None, Some(db.clone()), None).unwrap(), Route::Journal(Some(p)) if p == db)
     );
@@ -943,14 +959,22 @@ fn a_target_that_is_missing_conflicting_or_unknown_is_refused_by_name() {
         );
     }
 
-    let err = route(ws, None, Some("sqlite:a.db"), Some(PathBuf::from("b.db")))
-        .err()
-        .unwrap();
+    let err = route(
+        ws,
+        None,
+        Some("sqlite:a.db"),
+        Some(PathBuf::from("b.db")),
+        None,
+    )
+    .err()
+    .unwrap();
     assert!(matches!(
         err.downcast_ref::<StoreTargetError>(),
         Some(StoreTargetError::ConflictingFlags)
     ));
-    let err = route(ws, None, Some("mysql://x"), None).err().unwrap();
+    let err = route(ws, None, Some("mysql://x"), None, None)
+        .err()
+        .unwrap();
     assert!(matches!(
         err.downcast_ref::<StoreTargetError>(),
         Some(StoreTargetError::UnsupportedScheme)
@@ -961,6 +985,7 @@ fn a_target_that_is_missing_conflicting_or_unknown_is_refused_by_name() {
         ws,
         Some(Path::new("absent-realms.json")),
         Some(&target),
+        None,
         None,
     )
     .err();

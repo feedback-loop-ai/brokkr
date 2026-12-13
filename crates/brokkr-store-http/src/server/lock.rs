@@ -31,11 +31,33 @@ pub(crate) enum Hold {
 
 type Named = Arc<Mutex<BTreeSet<String>>>;
 
-/// The names the server holds for backends of local file locks.
+/// The names the server holds when serving in-process tests or handing out
+/// a single remote dispatch lease under a held journal dispatch guard.
 #[derive(Default)]
 pub(crate) struct Leases {
     names: Named,
-    local_dispatch_held: bool,
+}
+
+/// Ownership of the served journal's dispatch lock.
+pub(crate) enum DispatchGuard {
+    /// No server-owned dispatch lock; delegate `LockOp::Dispatch` directly to
+    /// the backend.
+    None,
+    /// The server holds the journal's dispatch lock and verifies it before
+    /// granting a remote dispatch lease.
+    Held(PortLock),
+    /// The server noticed its dedicated dispatch lock session dropped and
+    /// refuses remote dispatch leases from then on.
+    Lost,
+}
+
+pub(crate) type RunLockFn<'a> = &'a dyn Fn(&str) -> Result<PortLockOutcome, StoreError>;
+
+/// Lock state and optional backend run-lock hook passed to `lock::lock`.
+pub(crate) struct Locks<'a> {
+    pub(crate) leases: &'a Leases,
+    pub(crate) dispatch_guard: &'a mut DispatchGuard,
+    pub(crate) run_lock: Option<RunLockFn<'a>>,
 }
 
 /// One held name, released when dropped.
@@ -45,13 +67,6 @@ pub(crate) struct Lease {
 }
 
 impl Leases {
-    pub(super) fn new(local_dispatch_held: bool) -> Self {
-        Self {
-            local_dispatch_held,
-            ..Self::default()
-        }
-    }
-
     /// Hold `name`, unless it is held already.
     fn take(&self, name: String) -> Option<Lease> {
         let mut held = self.names.lock().unwrap_or_else(PoisonError::into_inner);
@@ -103,24 +118,58 @@ pub(crate) fn appending(lock: Option<PortLock>) -> Reply {
     lock.map_or_else(unneeded, held)
 }
 
+fn dispatch_lost() -> Reply {
+    Reply::refusal(Status::Busy, "the server lost its journal dispatch lock")
+}
+
+/// Answer a served journal's run lock directly from its real backend lock
+/// (file `flock` or PostgreSQL advisory lock), failing closed rather than
+/// falling back to an in-memory lease.
+pub(crate) fn lock_from_backend(
+    outcome: Result<PortLockOutcome, StoreError>,
+) -> Result<Reply, StoreError> {
+    Ok(match outcome? {
+        PortLockOutcome::Acquired(lock) => held(lock),
+        PortLockOutcome::Contended => contended(),
+        PortLockOutcome::LocalFilesystem => {
+            return Err(StoreError::Io(std::io::Error::other(
+                "served backend does not hold its own run locks",
+            )));
+        }
+    })
+}
+
 /// Answer one lock request.
-pub(super) fn lock(ports: Ports<'_>, leases: &Leases, op: LockOp, body: &[u8]) -> Reply {
+pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) -> Reply {
     let coordination = ports.coordination;
     match op {
         LockOp::Run => answer_with(body, |req: RunReq| {
-            let name = format!("run:{}", req.run_id);
-            outcome(leases, coordination.try_lock_run(&req.run_id), name)
+            if let Some(try_lock_run) = locks.run_lock {
+                lock_from_backend(try_lock_run(&req.run_id))
+            } else {
+                let name = format!("run:{}", req.run_id);
+                outcome(locks.leases, coordination.try_lock_run(&req.run_id), name)
+            }
         }),
-        LockOp::Dispatch => answer_with(body, |_: Empty| {
-            outcome(
-                leases,
-                if leases.local_dispatch_held {
-                    Ok(PortLockOutcome::LocalFilesystem)
-                } else {
-                    coordination.try_lock_dispatch()
-                },
+        LockOp::Dispatch => answer_with(body, |_: Empty| match locks.dispatch_guard {
+            DispatchGuard::None => outcome(
+                locks.leases,
+                coordination.try_lock_dispatch(),
                 "dispatch".to_string(),
-            )
+            ),
+            DispatchGuard::Held(guard) => {
+                if guard.is_held() {
+                    outcome(
+                        locks.leases,
+                        Ok(PortLockOutcome::LocalFilesystem),
+                        "dispatch".to_string(),
+                    )
+                } else {
+                    *locks.dispatch_guard = DispatchGuard::Lost;
+                    Ok(dispatch_lost())
+                }
+            }
+            DispatchGuard::Lost => Ok(dispatch_lost()),
         }),
         LockOp::CooldownAppend => answer_with(body, |_: Empty| {
             coordination.lock_cooldown_append().map(appending)

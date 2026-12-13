@@ -186,6 +186,7 @@ pub struct MockDb {
 struct LockTable {
     held: BTreeMap<i64, (u64, usize)>,
     session_held: BTreeMap<i64, (u64, usize)>,
+    session_streams: BTreeMap<u64, TcpStream>,
     waiters: BTreeMap<i64, usize>,
 }
 
@@ -250,6 +251,41 @@ impl MockPgServer {
 
     pub fn config(&self) -> PgConfig {
         PgConfig::parse(&self.url()).unwrap()
+    }
+
+    /// Close only the TCP connections currently holding PostgreSQL session
+    /// advisory locks, leaving all journal query connections live, and wait
+    /// until the server releases their session locks.
+    pub fn close_advisory_lock_sessions(&self) {
+        let (lock, cvar) = &*self.locks;
+        let dropped: BTreeSet<u64> = {
+            let table = lock.lock().unwrap();
+            let owners: BTreeSet<u64> = table
+                .session_held
+                .values()
+                .map(|&(owner, _)| owner)
+                .collect();
+            for owner in &owners {
+                if let Some(stream) = table.session_streams.get(owner) {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            owners
+        };
+        assert!(
+            !dropped.is_empty(),
+            "expected at least one held advisory lock session to close"
+        );
+        let table = lock.lock().unwrap();
+        let (_table, cleared) = wait_lock_table_until(cvar, table, MOCK_LOCK_TIMEOUT, &mut |t| {
+            !t.session_held
+                .values()
+                .any(|(owner, _)| dropped.contains(owner))
+        });
+        assert!(
+            cleared,
+            "timed out waiting for closed advisory lock session"
+        );
     }
 }
 
@@ -390,6 +426,7 @@ fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
     table.session_held.retain(|_, (owner, _)| *owner != conn_id);
+    table.session_streams.remove(&conn_id);
     cvar.notify_all();
 }
 
@@ -399,6 +436,14 @@ fn serve_conn(
     locks: Arc<(Mutex<LockTable>, Condvar)>,
     conn_id: u64,
 ) {
+    if let Ok(cloned) = stream.try_clone() {
+        locks
+            .0
+            .lock()
+            .unwrap()
+            .session_streams
+            .insert(conn_id, cloned);
+    }
     let startup_body = read_startup(&mut stream);
     if let Some(opt) = parse_startup_options(&startup_body) {
         let mut locked = db.lock().unwrap();
@@ -629,6 +674,19 @@ fn exec_sql(
         let key = pi64(params, 0);
         drop(db);
         let ok = release_session_lock(locks, conn_id, key);
+        return Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        ));
+    }
+    if norm == "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND ((classid::bigint << 32) | objid::bigint) = $1::bigint AND objsubid = 1 AND granted)" {
+        let key = pi64(params, 0);
+        drop(db);
+        let table = locks.0.lock().unwrap();
+        let ok = table
+            .session_held
+            .get(&key)
+            .is_some_and(|&(owner, _)| owner == conn_id);
         return Ok((
             vec![vec![Some(if ok { "t" } else { "f" }.into())]],
             "SELECT 1".into(),

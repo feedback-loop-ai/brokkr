@@ -29,7 +29,9 @@ mod spawn;
 mod standing;
 mod start;
 
-pub use lock::{dispatched, take_dispatch, take_port_dispatch, Dispatcher, PortDispatcher};
+pub use lock::{
+    dispatched, take_dispatch, take_port_dispatch, try_lock_run_file, Dispatcher, PortDispatcher,
+};
 pub use pass::{
     pass_in, BoundOutcome, Contended, Ended, Ending, Held, Left, Passed, Reclaimed, Seams,
     Spawning, Stage, Started, Subject, SweepOutcome, SweepRefused, Waiting,

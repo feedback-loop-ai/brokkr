@@ -291,20 +291,34 @@ fn pg_advisory_run_and_dispatch_locks_exclude_concurrent_holders_and_release_on_
         PortLockOutcome::Acquired(_)
     ));
 
-    // Dispatch lock excludes second dispatcher until dropped.
-    let d1 = match s1.try_lock_dispatch().unwrap() {
+    // Dispatch lock excludes second dispatcher until dropped, and notices
+    // when its dedicated session closes while journal connections stay live.
+    let mut d1 = match s1.try_lock_dispatch().unwrap() {
         PortLockOutcome::Acquired(guard) => guard,
         other => panic!("expected dispatch Acquired, got {other:?}"),
     };
+    assert!(d1.is_held());
     assert!(matches!(
         s2.try_lock_dispatch().unwrap(),
         PortLockOutcome::Contended
     ));
     drop(d1);
+    let mut d2 = match s2.try_lock_dispatch().unwrap() {
+        PortLockOutcome::Acquired(guard) => guard,
+        other => panic!("expected dispatch Acquired, got {other:?}"),
+    };
+    assert!(d2.is_held());
+    srv.close_advisory_lock_sessions();
+    assert!(!d2.is_held());
+    // Journal connections stay live while the closed lock session released its lock.
+    assert!(brokkr_store::ports::EventLog::list_run_ids(&s1)
+        .unwrap()
+        .is_empty());
     assert!(matches!(
-        s2.try_lock_dispatch().unwrap(),
+        s1.try_lock_dispatch().unwrap(),
         PortLockOutcome::Acquired(_)
     ));
+    drop(d2);
 
     // PG probe holds and rounds fail closed explicitly (never silent Written/Ok).
     let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();

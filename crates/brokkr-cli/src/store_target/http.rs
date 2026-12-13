@@ -5,20 +5,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brokkr_hands::secret::{self, STORE_TOKEN_NAME};
-use brokkr_runtime::places::{
-    resolve_secrets_store_here, SecretsStore, SecretsStoreError, SECRETS,
-};
+use brokkr_runtime::places::{resolve_secrets_store_here, SecretsStore, SecretsStoreError};
 use brokkr_store::ports::{DynJournal, Journal};
 use brokkr_store_http::{Endpoint, HttpStore, HttpStoreError, Token};
 use rustls_pki_types::{pem::PemObject, CertificateDer};
 use thiserror::Error;
 
-use crate::folder::{FolderError, Layout};
-
 #[derive(Debug, Error)]
 pub(crate) enum ClientError {
-    #[error(transparent)]
-    Layout(#[from] FolderError),
     #[error(transparent)]
     Placement(#[from] SecretsStoreError),
     #[error(transparent)]
@@ -52,9 +46,15 @@ pub(crate) fn token(store: &SecretsStore) -> Result<Token, ClientError> {
     .map_err(ClientError::from)
 }
 
-pub(crate) fn connect(workspace: &Path, endpoint: &Endpoint) -> Result<HttpStore, ClientError> {
-    let layout = Layout::discover(workspace)?;
-    let place = resolve_secrets_store_here(None, layout.state_file(false, SECRETS)?)?;
+pub(crate) fn connect(
+    workspace: &Path,
+    endpoint: &Endpoint,
+    secrets_file: Option<&Path>,
+) -> Result<HttpStore, ClientError> {
+    let place = resolve_secrets_store_here(
+        secrets_file.map(Path::to_path_buf),
+        crate::folder::workspace_secrets(workspace),
+    )?;
     let token = token(&place)?;
     let roots = std::env::var_os("BROKKR_STORE_CA")
         .map(PathBuf::from)
@@ -87,8 +87,12 @@ pub(crate) struct RemoteJournal {
 }
 
 impl RemoteJournal {
-    pub(crate) fn open(workspace: &Path, endpoint: Endpoint) -> Result<Self, ClientError> {
-        let store = connect(workspace, &endpoint)?;
+    pub(crate) fn open(
+        workspace: &Path,
+        endpoint: Endpoint,
+        secrets_file: Option<&Path>,
+    ) -> Result<Self, ClientError> {
+        let store = connect(workspace, &endpoint, secrets_file)?;
         let workspace = std::path::absolute(workspace)?;
         Ok(Self {
             endpoint,

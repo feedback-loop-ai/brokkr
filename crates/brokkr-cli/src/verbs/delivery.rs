@@ -37,6 +37,7 @@ pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Resul
         args.store.as_deref(),
         args.launch.db.clone(),
         args.launch.realms.is_some(),
+        args.launch.delivery.secrets_file.as_deref(),
     )?;
     if let RunBackend::Port(target) = backend {
         return run_in_port(workspace, args, &target, viewer);
@@ -223,6 +224,7 @@ pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) ->
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),
+        args.delivery.secrets_file.as_deref(),
     )?;
     if let RunBackend::Port(target) = backend {
         let layout = Layout::discover(workspace)?;
@@ -289,6 +291,7 @@ pub(crate) fn conclude(
         store.as_deref(),
         journal.db.clone(),
         journal.realms.is_some(),
+        None,
     )?;
     let operator = operator_name();
     let named = Named {
@@ -359,6 +362,7 @@ pub(crate) fn operator(workspace: &Path, mut args: OperatorArgs) -> Result<ExitC
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),
+        args.member.delivery.secrets_file.as_deref(),
     );
     let port_target = match resolved? {
         RunBackend::Port(target) => Some(target),

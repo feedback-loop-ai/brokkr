@@ -222,6 +222,20 @@ pub(crate) fn held_at(journal: &Path, run_id: &str) -> Result<RunLock, RunLockEr
     Ok(RunLock::File { _held: held })
 }
 
+/// Take the local file run lock (`<canonical>.runs/<run_id>.lock`) as a
+/// [`PortLockOutcome`] so a journal server (`brokkr serve`) contends on the
+/// exact same `flock` a local driver or operator command takes.
+pub(crate) fn try_lock_run_file(
+    journal: &Path,
+    run_id: &str,
+) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+    match held_at(journal, run_id) {
+        Ok(lock) => Ok(PortLockOutcome::Acquired(PortLock::new(move || drop(lock)))),
+        Err(RunLockError::Driven { .. }) => Ok(PortLockOutcome::Contended),
+        Err(err) => Err(brokkr_store::StoreError::Io(std::io::Error::other(err))),
+    }
+}
+
 /// What the lock records of its holder.
 struct Facts {
     host: Option<String>,

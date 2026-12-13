@@ -480,7 +480,9 @@ fn port_dispatch_locks_host_admission_and_deferral_edges() {
     );
     let d_acq = take_port_dispatch(&j_acq, None).unwrap().unwrap();
     assert!(d_acq.generation.0 >= 1);
-    drop(d_acq);
+    let mut remote_lock = d_acq.into_lock();
+    assert!(remote_lock.is_held());
+    drop(remote_lock);
 
     let j_cont = open_remote_journal(
         &fs_root,
@@ -488,10 +490,12 @@ fn port_dispatch_locks_host_admission_and_deferral_edges() {
         LockBehavior::Contended,
         false,
     );
-    assert!(matches!(
-        take_port_dispatch(&j_cont, None).unwrap(),
-        Err(DispatcherError::Dispatched(_, _))
-    ));
+    let contended_err = take_port_dispatch(&j_cont, None).unwrap().unwrap_err();
+    assert!(
+        matches!(&contended_err, DispatcherError::Dispatched(at, _) if at == Path::new("remote store")),
+        "unexpected remote contention error: {contended_err}"
+    );
+    assert!(!contended_err.to_string().contains("postgres"));
     let j_loc = open_remote_journal(
         &fs_root,
         LockBehavior::Acquire,
@@ -1697,4 +1701,44 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
             .is_empty(),
         "expected recover_lagged_cooldowns to persist cooldown despite ProjectionLag"
     );
+}
+
+#[test]
+fn port_dispatcher_into_lock_and_try_lock_run_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_root = dir.path().join("fs-store");
+    let journal = open_fs_journal(&fs_root);
+    let held = take_port_dispatch(&journal, Some(&fs_root))
+        .unwrap()
+        .unwrap();
+    let mut file_lock = held.into_lock();
+    assert!(file_lock.is_held());
+    assert!(matches!(
+        take_port_dispatch(&journal, Some(&fs_root)).unwrap(),
+        Err(DispatcherError::Dispatched(_, _))
+    ));
+    drop(file_lock);
+    drop(
+        take_port_dispatch(&journal, Some(&fs_root))
+            .unwrap()
+            .unwrap(),
+    );
+
+    let run_lock =
+        match brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap() {
+            brokkr_store::ports::PortLockOutcome::Acquired(guard) => guard,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Contended
+    ));
+    drop(run_lock);
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Acquired(_)
+    ));
+    let unsafe_err =
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "../escape").unwrap_err();
+    assert!(unsafe_err.to_string().contains("safe file name"));
 }
