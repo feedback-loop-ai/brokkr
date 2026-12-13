@@ -283,9 +283,8 @@ pub fn bind_journaled(
     word: &str,
     pair: ResidualPair,
 ) -> Result<(), WordRefusal> {
-    let findings = journaled_findings(result)?;
-    let inputs = result.get("inputs").and_then(Value::as_object);
-    bind(word, &findings, inputs, pair)
+    bind_journaled_result(result, word, pair)?;
+    Ok(())
 }
 
 /// Bind the declared aggregate of a gate that adopts return reads to the
@@ -295,9 +294,7 @@ pub fn bind_gate_read(
     word: &str,
     pair: ResidualPair,
 ) -> Result<(), WordRefusal> {
-    let findings = journaled_findings(result)?;
-    let inputs = result.get("inputs").and_then(Value::as_object);
-    bind(word, &findings, inputs, pair)?;
+    let BoundJournaled { findings, inputs } = bind_journaled_result(result, word, pair)?;
     if findings.is_empty() {
         return Ok(());
     }
@@ -350,6 +347,22 @@ fn bind_finding_severity(reported: Severity, findings: &[Finding]) -> Result<(),
         }
     }
     Ok(())
+}
+
+struct BoundJournaled<'a> {
+    findings: Vec<Finding>,
+    inputs: Option<&'a Map<String, Value>>,
+}
+
+fn bind_journaled_result<'a>(
+    result: &'a Map<String, Value>,
+    word: &str,
+    pair: ResidualPair,
+) -> Result<BoundJournaled<'a>, WordRefusal> {
+    let findings = journaled_findings(result)?;
+    let inputs = result.get("inputs").and_then(Value::as_object);
+    bind(word, &findings, inputs, pair)?;
+    Ok(BoundJournaled { findings, inputs })
 }
 
 fn journaled_findings(result: &Map<String, Value>) -> Result<Vec<Finding>, WordRefusal> {
