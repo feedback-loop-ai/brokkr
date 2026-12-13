@@ -212,10 +212,11 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
     let failed = recording("l3-mcp-start-failure.ndjson");
     let stderr = recording("l3-mcp-start-failure.stderr");
     let failure = stderr.replace("server=brokkr-hands ", "server=brokkr ");
-    for (stream, stderr, tool, refused) in [
-        (boxed.as_str(), "", Some("brokkr_workspace"), false),
-        (failed.as_str(), stderr.as_str(), None, false),
-        (failed.as_str(), failure.as_str(), None, true),
+    for (stream, stderr, tool, refused_server) in [
+        (boxed.as_str(), "", Some("brokkr_workspace"), None),
+        (failed.as_str(), "", None, None),
+        (failed.as_str(), stderr.as_str(), None, Some("brokkr-hands")),
+        (failed.as_str(), failure.as_str(), None, Some("brokkr")),
     ] {
         let (_temp, root) = crate::qoder_driver::root();
         fake_boxed(&root, stream, stderr);
@@ -228,7 +229,11 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
             |_| {},
         );
         assert_eq!(report.cleanup, Cleanup::Settled);
-        assert_eq!(root.join("did-export").exists(), !refused, "{report:?}");
+        assert_eq!(
+            root.join("did-export").exists(),
+            refused_server.is_none(),
+            "{report:?}"
+        );
         let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
         assert!(prompt.contains("Your hands are boxed: write the worktree, and this result file, through the `brokkr_workspace` tool."), "{prompt:?}");
         let call = report
@@ -236,15 +241,15 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
             .iter()
             .find(|row| row["step"] == "seat-turn");
         assert_eq!(call.and_then(|row| row["tool"].as_str()), tool);
-        if refused {
+        if let Some(server) = refused_server {
             assert!(
                 matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
                 "{report:?}"
             );
             assert!(
-                report
-                    .stderr
-                    .contains("opencode's workspace hands server did not start"),
+                report.stderr.contains(&format!(
+                    "opencode's workspace hands server did not start: {server}"
+                )),
                 "{report:?}"
             );
         } else {

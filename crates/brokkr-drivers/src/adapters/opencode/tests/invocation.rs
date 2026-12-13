@@ -11,6 +11,7 @@ use crate::adapters::tests::{binding, executable};
 use crate::adapters::HarnessCommandRefusal;
 use crate::drivers::opencode::OpencodeDriver;
 use crate::drivers::{DriverError, DriverRun, HarnessDriver, SeatArgv};
+use crate::hands::SERVER_NAME;
 
 fn with_context<T>(
     root: &Path,
@@ -240,6 +241,19 @@ cat stream.ndjson"#;
     assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
     let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
     assert_eq!(answered.answer, Some(json!("READY")));
+    let noted = run_stream(
+        stream(),
+        &body.replace("exit 7", "exit 0").replace(
+            "cat stream.ndjson",
+            "printf '! permission requested: shell (ls)\\n' >&2; cat stream.ndjson",
+        ),
+    )
+    .unwrap();
+    assert_eq!(noted.answer, Some(json!("READY")));
+    assert!(matches!(
+        run_stream("", "exit 0"),
+        Err(TurnError::Incomplete)
+    ));
     assert!(matches!(
         run_stream(
             stream(),
@@ -332,6 +346,35 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
             Err(DriverError::MaskedOpencode(words))
                 if words == "opencode wrote an [secret:REDACT] stream row"
         ));
+
+        let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
+        OpencodeDriver.pre_spawn_check(&plan, &ctx).unwrap();
+        let state = Path::new(&plan.env["XDG_STATE_HOME"]).join("opencode/service.json");
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(&state, "{}").unwrap();
+        let state_bindings = [binding("REDACT", "service.json")];
+        let masked_ctx = LaunchContext {
+            bindings: &state_bindings,
+            ..ctx
+        };
+        assert!(matches!(
+            OpencodeDriver.pre_spawn_check(&plan, &masked_ctx),
+            Err(DriverError::MaskedOpencode(words))
+                if words.contains("opencode refuses background service state")
+                    && words.contains("[secret:REDACT]")
+                    && !words.contains("service.json")
+        ));
+        fs::remove_file(&state).unwrap();
+        let bad_bindings = [binding("OPENCODE_DB", "secret")];
+        let bad_ctx = LaunchContext {
+            bindings: &bad_bindings,
+            ..ctx
+        };
+        assert!(matches!(
+            OpencodeDriver.pre_spawn_check(&plan, &bad_ctx),
+            Err(DriverError::MaskedOpencode(words))
+                if words == "opencode cannot bind the configuration variable OPENCODE_DB"
+        ));
     });
 }
 
@@ -378,11 +421,30 @@ cat stream.ndjson"#,
 fn opencode_boxed_refuses_the_recorded_mcp_failure_and_unexpected_tool() {
     let stderr = record!("l3-mcp-start-failure", "stderr");
     let hands = stderr.replace("server=brokkr-hands ", &format!("server={SERVER_NAME} "));
+    let hands_err = check_logs(hands.as_bytes(), true).unwrap_err();
     assert!(matches!(
-        check_logs(hands.as_bytes(), true),
-        Err(TurnError::HandsUnavailable)
+        &hands_err,
+        TurnError::HandsUnavailable(server) if server == SERVER_NAME
     ));
-    check_logs(stderr.as_bytes(), true).unwrap();
+    assert_eq!(
+        hands_err.to_string(),
+        format!("opencode's workspace hands server did not start: {SERVER_NAME}")
+    );
+    assert!(matches!(
+        check_logs(stderr.as_bytes(), true),
+        Err(TurnError::HandsUnavailable(server)) if server == "brokkr-hands"
+    ));
+    assert!(matches!(
+        check_logs(
+            b"level=WARN message=\"mcp connect failed\" server=bad/name\n",
+            true
+        ),
+        Err(TurnError::HandsUnavailable(server)) if server == "unknown"
+    ));
+    assert!(matches!(
+        check_logs(b"level=WARN message=\"mcp connect failed\"\n", true),
+        Err(TurnError::HandsUnavailable(server)) if server == "unknown"
+    ));
     check_logs(hands.as_bytes(), false).unwrap();
 
     let mut fold = Fold {
