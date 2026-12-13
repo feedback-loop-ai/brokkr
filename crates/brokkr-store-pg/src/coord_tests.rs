@@ -377,6 +377,23 @@ fn pg_read_only_partial_column_grant_on_queue_merges_fails_with_privilege_error(
 }
 
 #[test]
+fn pg_domain_typed_queue_merges_column_opens_read_only_and_writable() {
+    let srv = seed_v4_merged_queue();
+    srv.db.lock().unwrap().column_domain_types.insert(
+        ("brokkr_queue_merges".into(), "reason".into()),
+        "merge_reason".into(),
+    );
+
+    // A domain over `text` reports `text` through information_schema.columns
+    // (while pg_catalog format_type(atttypid, NULL) would report the domain
+    // name); both read-only and writable opens must continue to accept it.
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    assert_queue_reads_merged(&ro);
+    let rw = PgStore::connect(&srv.config()).unwrap();
+    assert_queue_reads_merged(&rw);
+}
+
+#[test]
 fn pg_read_only_column_grants_and_denied_worktrees_stay_scoped_to_queue_merges() {
     let srv = seed_v4_merged_queue();
     {

@@ -562,6 +562,14 @@ pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgErr
     Ok(!res.rows.is_empty())
 }
 
+pub(super) enum ObservedColumn<'a> {
+    Readable {
+        data_type: &'a str,
+        is_nullable: &'a str,
+    },
+    Unreadable,
+}
+
 fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
     if table.name == QUEUE_MERGES_TABLE {
         return verify_queue_merges_columns(tx, table);
@@ -569,28 +577,38 @@ fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgEr
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
     let mut observed = BTreeMap::new();
     for row in &res.rows {
-        observed.insert(row.get_str(0)?, (row.get_str(1)?, row.get_str(2)?, true));
+        observed.insert(
+            row.get_str(0)?,
+            ObservedColumn::Readable {
+                data_type: row.get_str(1)?,
+                is_nullable: row.get_str(2)?,
+            },
+        );
     }
     check_table_columns(table, &observed)
 }
 
 pub(super) fn check_table_columns(
     table: &TableSpec,
-    observed: &BTreeMap<&str, (&str, &str, bool)>,
+    observed: &BTreeMap<&str, ObservedColumn<'_>>,
 ) -> Result<(), PgError> {
     for col in table.columns {
-        let Some(&(actual_type, actual_nullable, readable)) = observed.get(col.name) else {
+        let Some(entry) = observed.get(col.name) else {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' missing required column '{}'",
                 table.name, col.name
             )));
         };
-        if !readable {
+        let ObservedColumn::Readable {
+            data_type: actual_type,
+            is_nullable: actual_nullable,
+        } = entry
+        else {
             return Err(PgError::insufficient_privilege(table.name));
-        }
+        };
         let want_type = col.col_type.information_schema_type();
         let want_nullable = col.is_nullable_word();
-        if actual_type != want_type || actual_nullable != want_nullable {
+        if *actual_type != want_type || *actual_nullable != want_nullable {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' column '{}' has ({actual_type}, nullable={actual_nullable}), expected ({want_type}, nullable={want_nullable})",
                 table.name, col.name

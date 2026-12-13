@@ -447,12 +447,20 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     let mut client = PgClient::connect(&srv.config()).unwrap();
     let catalog_probe = "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
     let catalog_cols = crate::test_support::schema_sql::CATALOG_COLUMNS_SQL;
+    let format_type_cols = crate::test_support::schema_sql::FORMAT_TYPE_COLUMNS_SQL;
     let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
 
-    srv.db.lock().unwrap().column_select_grants.insert(
-        "brokkr_queue_merges".into(),
-        ["reason".into()].into_iter().collect(),
-    );
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.column_select_grants.insert(
+            "brokkr_queue_merges".into(),
+            ["reason".into()].into_iter().collect(),
+        );
+        db.column_domain_types.insert(
+            ("brokkr_queue_merges".into(), "reason".into()),
+            "merge_reason".into(),
+        );
+    }
     assert_eq!(
         rows(&mut client, catalog_probe, &[Some("brokkr_queue_merges")]),
         vec![vec![Some("1".into())]]
@@ -460,38 +468,25 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     assert_eq!(
         rows(&mut client, catalog_cols, &[Some("brokkr_queue_merges")]),
         vec![
-            vec![
-                Some("seq".into()),
-                Some("bigint".into()),
-                Some("NO".into()),
-                Some("0".into())
-            ],
-            vec![
-                Some("entry_id".into()),
-                Some("bigint".into()),
-                Some("NO".into()),
-                Some("0".into())
-            ],
-            vec![
-                Some("operator".into()),
-                Some("text".into()),
-                Some("NO".into()),
-                Some("0".into())
-            ],
+            vec![Some("seq".into()), None, None, Some("0".into())],
+            vec![Some("entry_id".into()), None, None, Some("0".into())],
+            vec![Some("operator".into()), None, None, Some("0".into())],
             vec![
                 Some("reason".into()),
                 Some("text".into()),
                 Some("NO".into()),
-                Some("1".into())
+                Some("1".into()),
             ],
-            vec![
-                Some("recorded_at".into()),
-                Some("text".into()),
-                Some("NO".into()),
-                Some("0".into())
-            ],
+            vec![Some("recorded_at".into()), None, None, Some("0".into())],
         ]
     );
+    let format_rows = rows(
+        &mut client,
+        format_type_cols,
+        &[Some("brokkr_queue_merges")],
+    );
+    assert_eq!(format_rows[3][1].as_deref(), Some("merge_reason"));
+    assert_eq!(format_rows[0][1].as_deref(), Some("bigint"));
     assert_eq!(
         rows(
             &mut client,
