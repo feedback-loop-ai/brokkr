@@ -1,8 +1,9 @@
 //! Live PostgreSQL integration suite gated on `BROKKR_TEST_PG_URL`.
 //!
-//! When `BROKKR_TEST_PG_URL` is unset, non-ignored tests return cleanly so
-//! offline `cargo test --workspace` runs without an external PostgreSQL
-//! daemon; `live_pg_queue_merge_releases_merged_wait_and_survives_reread`
+//! When `BROKKR_TEST_PG_URL` is unset, the non-ignored tests (and the ignored
+//! `live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database`)
+//! return cleanly so offline `cargo test --workspace` runs without an external
+//! PostgreSQL daemon; `live_pg_queue_merge_releases_merged_wait_and_survives_reread`
 //! stays `#[ignore]` and fails naming `BROKKR_TEST_PG_URL` if selected
 //! without it.
 
