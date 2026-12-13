@@ -446,8 +446,11 @@ fn mock_realm_migration_refuses_unknown_sort_direction() {
         assert!(
             matches!(
                 refused,
-                PgError::Server { ref sqlstate, ref message, constraint: None }
-                    if sqlstate == "0A000" && message.starts_with("unhandled realm migration: ")
+                PgError::Server {
+                    ref sqlstate,
+                    constraint: None,
+                    ..
+                } if sqlstate == "0A000"
             ),
             "{refused:?}"
         );

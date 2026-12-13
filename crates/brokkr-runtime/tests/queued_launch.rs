@@ -152,6 +152,21 @@ impl Fleet {
         RunMap::Named(World::load(&self.root.join("realms.json")).unwrap())
     }
 
+    /// Update `realm`'s boundary in `realms.json` without rewriting the rest of the map.
+    fn set_boundary(&self, realm: &str, boundary: Boundary) {
+        let path = self.root.join("realms.json");
+        let mut map: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let entry = map["realms"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["name"] == realm)
+            .unwrap_or_else(|| panic!("realm {realm} missing from map"));
+        entry["boundary"] = json!(boundary);
+        write(&path, &map);
+    }
+
     /// The payload a launch of `bundle` from workspace `name` is queued
     /// as, every path the request named relative: the shape the queue
     /// wrote before a queued launch anchored its paths (7e64c72f).
@@ -651,13 +666,7 @@ fn judge_within_latches_drift_and_adds_the_machines_room() {
     let drifted = add(&mut store, &fleet.relative("a", "bundle", fleet.named()));
 
     // Drift realm `a` from harness to open, then queue a clean entry under the moved map.
-    write(
-        &fleet.root.join("realms.json"),
-        &json!({"schema": "forge.realms/v6", "journal": "forge.db", "realms": [
-            {"name": "a", "path": "a", "default_branch": "main", "boundary": "open"},
-            {"name": "b", "path": "b", "default_branch": "main", "boundary": "open",
-             "capabilities": {"web-search": {"dialect": "codex-native-search"}}}]}),
-    );
+    fleet.set_boundary("a", Boundary::Open);
     let clean = add(&mut store, &fleet.relative("a", "bundle", fleet.named()));
 
     let host_file = fleet.root.join("host.json");

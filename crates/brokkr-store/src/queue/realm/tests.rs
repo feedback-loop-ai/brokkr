@@ -52,7 +52,9 @@ fn backfill_reports_place_renumbering_errors() {
     assert!(
         matches!(
             error,
-            crate::StoreError::Sqlite(ref err) if err.to_string() == "place renumber refused"
+            crate::StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation
+                    && failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
         ),
         "{error:?}"
     );
