@@ -68,6 +68,10 @@ fn merge_wait_sequence(
         )
         .unwrap();
 
+    assert!(matches!(
+        merge(EntryId(999)),
+        Err(StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(999))))
+    ));
     let err = merge(prerequisite).unwrap_err();
     assert!(matches!(err, StoreError::Queue(QueueRefusal::Unstarted(id)) if id == prerequisite));
     assert_eq!(
@@ -96,6 +100,14 @@ fn merge_wait_sequence(
         merge(prerequisite),
         Err(StoreError::Queue(QueueRefusal::Launching(id))) if id == prerequisite
     ));
+    coord
+        .queue_reclaim_port(prerequisite, ask.worker, ask.generation, "released")
+        .unwrap();
+    assert!(matches!(
+        merge(prerequisite),
+        Err(StoreError::Queue(QueueRefusal::Unstarted(id))) if id == prerequisite
+    ));
+    assert_eq!(claimed(claim()).id, prerequisite);
     log.create_run(run, &manifest("prerequisite")).unwrap();
     coord
         .queue_link_port(prerequisite, ask.worker, ask.generation, run, "linked")
@@ -133,6 +145,21 @@ fn merged_wait_and_unstarted_refusal_match_sqlite() {
 
     let (srv, _, pg) = connect_coord_pair();
     let prerequisite = merge_wait_sequence(&pg, &pg, |entry| pg.queue_merge(entry, MERGE_BY));
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    let expected = EntryState::Claimed {
+        run: "prerequisite".into(),
+        merged: true,
+    };
+    assert_eq!(ro.queue_entry(prerequisite).unwrap().state, expected);
+    assert_eq!(
+        ro.list_queue()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == prerequisite)
+            .unwrap()
+            .state,
+        expected
+    );
     let db = srv.db.lock().unwrap();
     assert!(db.created_tables.contains("brokkr_queue_merges"));
     let [(operator, reason, recorded_at)] = db.queue_merges[&prerequisite.0].as_slice() else {
@@ -141,6 +168,78 @@ fn merged_wait_and_unstarted_refusal_match_sqlite() {
     assert_eq!(operator, MERGE_BY.operator);
     assert_eq!(reason, MERGE_BY.reason);
     brokkr_store::ports::parse_clock(recorded_at).unwrap();
+}
+
+#[test]
+fn pg_read_only_v4_database_without_queue_merges_table_succeeds_without_ddl() {
+    let srv = MockPgServer::start();
+    {
+        let mut db = srv.db.lock().unwrap();
+        for component in ["event_log", "projection", "coordination"] {
+            db.schema_meta
+                .insert(component.into(), crate::schema::CURRENT_SCHEMA_VERSION);
+        }
+        db.omit_tables.insert("brokkr_queue_merges".into());
+        db.queue_entries.insert(
+            1,
+            (
+                "A".into(),
+                0,
+                "claimed".into(),
+                Some("1:worker".into()),
+                Some("2026-11-27T12:00:00Z".into()),
+                Some("run-1".into()),
+                "2026-11-27T12:00:00Z".into(),
+            ),
+        );
+        db.queue_entries.insert(
+            2,
+            (
+                "B".into(),
+                1,
+                "pending".into(),
+                None,
+                None,
+                None,
+                "2026-11-27T12:00:00Z".into(),
+            ),
+        );
+    }
+
+    let ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    let expected_claimed = EntryState::Claimed {
+        run: "run-1".into(),
+        merged: false,
+    };
+    assert_eq!(ro.queue_entry(EntryId(1)).unwrap().state, expected_claimed);
+    let listed = ro.list_queue().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].state, EntryState::Queued);
+    assert_eq!(listed[1].state, expected_claimed);
+
+    let queries = srv.db.lock().unwrap().queries.clone();
+    assert!(
+        queries.iter().all(|q| !q.starts_with("CREATE ")
+            && !q.starts_with("DROP ")
+            && !q.starts_with("INSERT ")
+            && !q.starts_with("ALTER ")
+            && !q.contains("FROM brokkr_queue_merges")),
+        "read-only open executed mutating or missing-table SQL: {queries:?}"
+    );
+
+    // When the additive table does exist, a missing column still fails closed.
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.omit_tables.remove("brokkr_queue_merges");
+        db.omit_columns
+            .insert(("brokkr_queue_merges".into(), "reason".into()));
+    }
+    let err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert!(
+        matches!(err, crate::PgError::IncompatibleSchema(ref msg)
+            if msg.contains("brokkr_queue_merges") && msg.contains("reason")),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]

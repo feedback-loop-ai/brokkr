@@ -463,11 +463,15 @@ planned through `https://` `HttpStore`, `#1463`).
 
 For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,
-decision 0131) and `brokkr queue add`, `list` and `cooldowns`
-(decision 0131 R5), `--store` (`sqlite:<path>`, `fs:<dir>`,
-`postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
-`PGPASSWORD` when omitted from a URL) selects the backend. Two queue
-details to know before using `--store`:
+decision 0131) and `brokkr queue add`, `list`, `cooldowns` and `repin`
+(decision 0131 R5, decision 0148), `--store` (`sqlite:<path>`,
+`fs:<dir>`, `postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
+`PGPASSWORD` when omitted from a URL) selects the backend. On
+PostgreSQL, `brokkr queue merged` also connects and records the merge
+witness on that store (with the same entry-state refusals as SQLite) so
+`--after <id>:merged` waits release there too
+([#1695](https://github.com/feedback-loop-ai/brokkr/issues/1695)). Two
+queue details to know before using `--store`:
 
 - `queue list --store sqlite:<path>` (or
   `BROKKR_STORE_URL=sqlite:<path>`) still runs admission judging against
@@ -480,27 +484,31 @@ details to know before using `--store`:
 
 **Note — journal-only queue commands accept `--store` and fail closed on
 a backend ([#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):**
-`brokkr queue judge`, `move`, `hold`, `release`, `repin`, `drop` and
-`merged` accept `--store <TARGET>` (conflicting with `--db`, with the
-same precedence over `BROKKR_STORE_URL` as `queue list`) and act on the
-SQLite journal only (decision 0131 R5). Passing `--store sqlite:<path>`
-— or setting `BROKKR_STORE_URL=sqlite:<path>` when `--store`, `--db` and
-`--realms` are omitted — acts on that SQLite journal. Passing
-`--store fs:<dir>` or `--store postgres://<user>@<host>/<db>` — or
-leaving `BROKKR_STORE_URL` set to one when no `--store`, `--db` or
-`--realms` is passed — fails closed as `JournalOnly` before any journal
-or backend is opened, naming the backend (with any PostgreSQL password
-redacted) and whether `--store` or `BROKKR_STORE_URL` named it. One
-limit remains: a `--store` flag passed to `queue list` or `queue add`
-applies to that single invocation alone, so if `BROKKR_STORE_URL` is
-unset and a later `move`, `hold`, `release`, `repin`, `drop`, `merged`
-or `judge` is given no target (`--store`, `--db`, `--realms`, or
-`BROKKR_STORE_URL`), it cannot know that an earlier listing named a
-backend and acts on the workspace's SQLite journal whenever its own
-checks admit that entry id (leaving the split or PostgreSQL store
-untouched, because entry ids are small integers in every store and
-collide). Pass the same `--store` (or keep `BROKKR_STORE_URL` set) so a
-backend target is refused instead of acting on the workspace's journal.
+`brokkr queue judge`, `move`, `hold`, `release` and `drop` accept
+`--store <TARGET>` (conflicting with `--db`, with the same precedence
+over `BROKKR_STORE_URL` as `queue list`) and act on the SQLite journal
+only (decision 0131 R5); `brokkr queue merged` also acts on the SQLite
+journal when given `sqlite:` or no target, records merges on
+`postgres://`, and remains SQLite-journal-only on `fs:<dir>`. Passing
+`--store sqlite:<path>` — or setting `BROKKR_STORE_URL=sqlite:<path>`
+when `--store`, `--db` and `--realms` are omitted — acts on that SQLite
+journal. Passing a backend target that a command does not support
+(`fs:<dir>` or `postgres://<user>@<host>/<db>` for `judge`, `move`,
+`hold`, `release` and `drop`; `fs:<dir>` for `merged`) — or leaving
+`BROKKR_STORE_URL` set to one when no `--store`, `--db` or `--realms` is
+passed — fails closed as `JournalOnly` before any journal or backend is
+opened, naming the backend (with any PostgreSQL password redacted) and
+whether `--store` or `BROKKR_STORE_URL` named it. One limit remains: a
+`--store` flag passed to `queue list` or `queue add` applies to that
+single invocation alone, so if `BROKKR_STORE_URL` is unset and a later
+`move`, `hold`, `release`, `repin`, `drop`, `merged` or `judge` is given
+no target (`--store`, `--db`, `--realms`, or `BROKKR_STORE_URL`), it
+cannot know that an earlier listing named a backend and acts on the
+workspace's SQLite journal whenever its own checks admit that entry id
+(leaving the split or PostgreSQL store untouched, because entry ids are
+small integers in every store and collide). Pass the same `--store` (or
+keep `BROKKR_STORE_URL` set) so a backend target routes to that backend
+or is refused instead of acting on the workspace's journal.
 
 `brokkr queue dispatch` and `brokkr queue sweep` take neither `--store`
 nor an entry id, ignore `BROKKR_STORE_URL`, and open `forge.db`

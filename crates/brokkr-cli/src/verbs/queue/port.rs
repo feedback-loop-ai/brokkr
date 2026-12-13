@@ -1,8 +1,8 @@
 //! `brokkr queue` over a decoupled storage backend (decision 0131 R5):
 //! `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
-//! route `add`, `list` and `cooldowns` through [`CoordinationStore`], while
-//! `sqlite:<path>` and no target at all keep the SQLite journal's own path.
-//! PostgreSQL also supports `merged`. `brokkr-cli` is the one crate that
+//! route `add`, `list`, `cooldowns` and `repin` through [`CoordinationStore`],
+//! while `sqlite:<path>` and no target at all keep the SQLite journal's own
+//! path. PostgreSQL also supports `merged`. `brokkr-cli` is the one crate that
 //! names `brokkr-store-pg`.
 
 use std::path::{Path, PathBuf};
@@ -154,6 +154,15 @@ impl Coordination {
         match self {
             Self::Fs(paths) => paths.label(),
             Self::Postgres(cfg) => pg_label(cfg),
+        }
+    }
+
+    /// The queue subcommands that remain SQLite-journal-only when targeting
+    /// this backend (decision 0131 R5; decision 0148).
+    pub(super) fn journal_only_commands(&self) -> &'static str {
+        match self {
+            Self::Fs(_) => "`judge`, `move`, `hold`, `release`, `drop` and `merged`",
+            Self::Postgres(_) => "`judge`, `move`, `hold`, `release` and `drop`",
         }
     }
 

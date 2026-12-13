@@ -301,8 +301,9 @@ fn list(
     writeln!(
         stderr,
         "{}: admission is not judged over this backend; the queue is shown as stored, and \
-         `move`, `hold` and `drop` act on the SQLite journal only",
-        coordination.label()
+         {} act on the SQLite journal only",
+        coordination.label(),
+        coordination.journal_only_commands()
     )?;
     show(&entries, &[], json, out, stderr)
 }

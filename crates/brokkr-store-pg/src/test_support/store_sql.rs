@@ -1,4 +1,4 @@
-use super::dispatch_sql::{merge_col, MERGE_EXISTS};
+use super::dispatch_sql::{exec_awaited_waits, exec_queue_snapshot};
 use super::{pi64, pstr, CooldownDbRow, MockDb, ProjEventRow, SqlRes};
 
 pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
@@ -464,17 +464,8 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
             .insert((pi64(params, 0), pi64(params, 1)), pstr(params, 2).into());
         return Ok((vec![], "INSERT 0 1".into()));
     }
-    if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
-        && norm.contains(MERGE_EXISTS)
-        && norm.ends_with("WHERE e.id = $1::bigint")
-    {
-        let id = pi64(params, 0);
-        let rows = db
-            .queue_entries
-            .get(&id)
-            .map(|e| vec![queue_entry_snapshot_cols(db, id, e)])
-            .unwrap_or_default();
-        return Ok((rows, "SELECT".into()));
+    if let Some(res) = exec_queue_snapshot(db, norm, params) {
+        return res;
     }
     if norm == "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC" {
         let id = pi64(params, 0);
@@ -486,59 +477,7 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.starts_with("SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id,")
-        && norm.contains(MERGE_EXISTS)
-        && norm.contains("WHERE e.status <> 'dropped'")
-    {
-        let mut items: Vec<_> = db
-            .queue_entries
-            .iter()
-            .filter(|(_, e)| e.2 != "dropped")
-            .map(|(&id, e)| {
-                let rank = if matches!(e.2.as_str(), "pending" | "held" | "launching")
-                    || e.5.as_deref().is_none_or(str::is_empty)
-                {
-                    0
-                } else {
-                    1
-                };
-                (rank, std::cmp::Reverse(e.1), id, e.clone())
-            })
-            .collect();
-        items.sort_by_key(|(r, p, id, _)| (*r, *p, *id));
-        let rows = items
-            .into_iter()
-            .map(|(_, _, id, e)| queue_entry_snapshot_cols(db, id, &e))
-            .collect();
-        return Ok((rows, "SELECT".into()));
-    }
     exec_coord_claims(db, norm, params)
-}
-
-fn queue_entry_snapshot_cols(db: &MockDb, id: i64, e: &super::QueueRow) -> Vec<Option<String>> {
-    let pin = db
-        .queue_repins
-        .iter()
-        .rev()
-        .find(|(_, r)| r.0 == id)
-        .map(|(seq, _)| seq.to_string());
-    let latch = db
-        .queue_latches
-        .iter()
-        .rev()
-        .find(|(_, l)| l.0 == id && l.7.is_none());
-    vec![
-        Some(id.to_string()),
-        Some(e.2.clone()),
-        Some(e.1.to_string()),
-        Some(e.0.clone()),
-        Some(e.6.clone()),
-        e.5.clone(),
-        pin,
-        latch.map(|(seq, _)| seq.to_string()),
-        latch.map(|(_, l)| l.1.clone()),
-        merge_col(db, id),
-    ]
 }
 
 fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
@@ -550,26 +489,8 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.starts_with("SELECT w.awaits, w.condition, e.status, e.run_id,")
-        && norm.contains(MERGE_EXISTS)
-    {
-        let target = pi64(params, 0);
-        let rows = db
-            .queue_waits
-            .iter()
-            .filter(|((e, _), _)| *e == target)
-            .map(|((_, a), c)| {
-                let awaited = &db.queue_entries[a];
-                vec![
-                    Some(a.to_string()),
-                    Some(c.clone()),
-                    Some(awaited.2.clone()),
-                    awaited.5.clone(),
-                    merge_col(db, *a),
-                ]
-            })
-            .collect();
-        return Ok((rows, "SELECT".into()));
+    if let Some(res) = exec_awaited_waits(db, norm, params) {
+        return res;
     }
     // Answered, as the claim walk below is, only for SQL that states the
     // predicate applied here.
