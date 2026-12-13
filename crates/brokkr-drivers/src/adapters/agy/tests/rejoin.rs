@@ -90,7 +90,7 @@ fn init_line(id: &str, model: &str) -> String {
     )
 }
 
-fn declared_work_input(world: &World) -> Value {
+pub(super) fn declared_work_input(world: &World) -> Value {
     let mut input = world.input(None);
     input["resume_context"] = json!({
         "assessment": Value::Null,
@@ -100,7 +100,7 @@ fn declared_work_input(world: &World) -> Value {
     input
 }
 
-fn harness_started(messages: &[crate::Body]) -> Option<&Value> {
+pub(super) fn harness_started(messages: &[crate::Body]) -> Option<&Value> {
     messages.iter().find_map(|body| match body {
         crate::Body::Checkpoint { data, .. } if data["step"] == "harness-started" => Some(data),
         _ => None,

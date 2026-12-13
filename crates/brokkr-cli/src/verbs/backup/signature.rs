@@ -1,5 +1,5 @@
 //! Detached Ed25519 signing and offline verification for `brokkr.recovery-bundle.v1`
-//! recovery bundles (proposed decision 0145, #1606).
+//! recovery bundles (decision 0145, #1606).
 //!
 //! Private key hygiene follows decision 0012 parity: symlinks, non-regular files,
 //! and group/world-accessible private keys (`mode & 0o077 != 0`) are refused on
