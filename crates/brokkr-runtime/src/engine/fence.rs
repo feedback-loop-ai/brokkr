@@ -331,7 +331,7 @@ impl Engine {
     }
 
     /// Atomically append a batch of events of `event_type` in one fenced
-    /// transaction (decision 0029, proposed decision 0147). On head movement
+    /// transaction (decision 0029, decision 0147). On head movement
     /// or any refusal, zero events land and the fence is left unchanged.
     pub(super) fn append_fenced_batch(
         &mut self,

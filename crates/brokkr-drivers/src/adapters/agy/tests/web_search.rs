@@ -3,6 +3,7 @@
 
 use super::boxed::{boxed_input, recorded_box};
 use super::*;
+use crate::adapters::spawn::{ConcludeError, Unstarted};
 
 fn agy_plan(on: &[&str], off: &[&str], admits: Value) -> Value {
     json!({
@@ -490,4 +491,389 @@ fn rejoined_recording_continues_step_index_without_replaying_prior_calls() {
     );
     let gated_unadmitted = fold_rejoin(&l2c_perm_rejoin_gated, BOXED_WITH_SEARCH);
     assert_eq!(gated_unadmitted, [turn_row(1, FLASH), turn_row(2, FLASH)]);
+}
+
+/// F1 through the fold: every odd `tool_info` shape on a `search_web` `DONE`
+/// step yields the exact same seat-turn rows and answer as the clean recording.
+#[test]
+fn odd_tool_info_shapes_on_search_web_done_step_fold_identically_to_clean_recording() {
+    let clean_stream = recorded_box("web25-03-on-prior-search.ndjson");
+    let clean = read_admitted(&clean_stream, HYDROGEN_LOW, NATIVE_WITH_SEARCH);
+    let clean_answer = answer(clean.fold.verdict(0, false));
+    let needle = r#","tool_info":{"name":"search_web","parameters":{"query":"IANA example.com reserved domain"}}"#;
+    assert!(clean_stream.contains(needle));
+
+    let shapes = [
+        ("absent", ""),
+        ("null", r#","tool_info":null"#),
+        ("array", r#","tool_info":["bad"]"#),
+        ("object", r#","tool_info":{}"#),
+        ("repeated", r#","tool_info":{},"tool_info":{}"#),
+        ("repeated-error", r#","tool_info":{"error":{},"error":{}}"#),
+    ];
+    for (label, replacement) in shapes {
+        let mutated = clean_stream.replace(needle, replacement);
+        let folded = read_admitted(&mutated, HYDROGEN_LOW, NATIVE_WITH_SEARCH);
+        assert_eq!(folded.rows, clean.rows, "{label} rows");
+        assert_eq!(
+            answer(folded.fold.verdict(0, false)),
+            clean_answer,
+            "{label} answer"
+        );
+    }
+}
+
+/// Fake `agy` binary for F3 driver tests: answers `--version`, plants a
+/// transcript and conversation db in its engine HOME so keep-for-rejoin can
+/// publish when `refused_to_start` is false, prints `stdout`/`stderr`, and
+/// exits `code`.
+fn fake_agy_with_rejoin_state(
+    dir: &Path,
+    cid: &str,
+    (stdout, stderr, code): (&str, &str, i32),
+) -> std::path::PathBuf {
+    for (name, body) in [("stdout", stdout), ("stderr", stderr)] {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+    let d = dir.display();
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then\n\
+           printf '1.5.25\\n'; exit 0\n\
+         fi\n\
+         cat > /dev/null\n\
+         logs=\"$HOME/.gemini/antigravity-cli/brain/{cid}/.system_generated/logs\"\n\
+         convs=\"$HOME/.gemini/antigravity-cli/conversations\"\n\
+         mkdir -p \"$logs\" \"$convs\"\n\
+         printf '{{\"step_index\":0,\"role\":\"USER\",\"text\":\"hi\",\"created_at\":\"2026-12-08T00:00:00Z\"}}\\n' > \"$logs/transcript.jsonl\"\n\
+         printf 'db' > \"$convs/{cid}.db\"\n\
+         cat '{d}/stderr' >&2\n\
+         cat '{d}/stdout'\n\
+         exit {code}\n"
+    );
+    crate::adapters::tests::executable(dir, "agy", &script)
+}
+
+fn turn_prompt(
+    world: &mut World,
+    bin: &Path,
+    prompt: &str,
+    input: &Value,
+) -> (Result<Invocation, Ended>, Vec<Value>) {
+    world.set(bin);
+    let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
+    let pinned = crate::adapters::Pinned {
+        binary: &binary,
+        extra: &extra,
+        idempotency_key: None,
+    };
+    let mut emitted = Vec::new();
+    let outcome = turn(
+        pinned,
+        StartMode::default(),
+        (prompt, input, &[]),
+        &mut |row: &crate::adapters::Emitted| emitted.push(row.row.clone()),
+    );
+    (outcome, emitted)
+}
+
+fn work_boundary_lines(cid: &str) -> (String, &'static str, String, String) {
+    let init =
+        format!(r#"{{"event":"init","conversation_id":"{cid}","init":{{"model":"{FLASH}"}}}}"#);
+    let answer =
+        r#"{"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE"}}"#;
+    let ran_tool = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"DONE","conversation_id":"{cid}","step_index":1,"tool_name":"write_file"}}}}"#
+    );
+    let denied_tool = format!(
+        r#"{{"event":"step_update","step_update":{{"step_type":"tool","state":"ERROR","conversation_id":"{cid}","step_index":1,"tool_name":"search_web"}}}}"#
+    );
+    (init, answer, ran_tool, denied_tool)
+}
+
+fn drive_declared(
+    cid: &str,
+    stream: &str,
+    stderr: &str,
+    code: i32,
+) -> (Result<Invocation, Ended>, bool, bool) {
+    let mut world = World::new();
+    let bin = fake_agy_with_rejoin_state(&world.seat(), cid, (stream, stderr, code));
+    let input = super::rejoin::declared_work_input(&world);
+    let (outcome, emitted) = turn_prompt(&mut world, &bin, "prompt", &input);
+    let kept_started = emitted.iter().any(|row| row["step"] == "harness-started");
+    let kept_rejoin = super::keep::kept_parent(&world.operator_home())
+        .join(cid)
+        .join(crate::adapters::agy::rejoin::REJOIN_DIR)
+        .exists();
+    (outcome, kept_started, kept_rejoin)
+}
+
+fn run_declared(cid: &str, stream: &str, stderr: &str, code: i32) -> (Vec<crate::Body>, bool) {
+    let mut world = World::new();
+    let bin = fake_agy_with_rejoin_state(&world.seat(), cid, (stream, stderr, code));
+    let input = super::rejoin::declared_work_input(&world);
+    let messages = world.run(&bin, &["--model", FLASH], input, None);
+    let kept_rejoin = super::keep::kept_parent(&world.operator_home())
+        .join(cid)
+        .join(crate::adapters::agy::rejoin::REJOIN_DIR)
+        .exists();
+    (messages, kept_rejoin)
+}
+
+fn assert_refused_ending_work_boundary(
+    cid: &str,
+    label: &str,
+    streams: (&str, &str, &str),
+    (stderr, code, want_refusal): (&str, i32, &str),
+) {
+    let (answered_stream, tool_stream, denied_stream) = streams;
+    let (ans_drive, ans_started, ans_kept) = drive_declared(cid, answered_stream, stderr, code);
+    let (tool_drive, tool_started, tool_kept) = drive_declared(cid, tool_stream, stderr, code);
+    let (den_drive, den_started, den_kept) = drive_declared(cid, denied_stream, stderr, code);
+
+    let want_typed = crate::PreSessionRefusal::from_parts(
+        crate::RefusalClass::Other,
+        want_refusal.to_string(),
+        None,
+        None,
+    );
+    let ans_drive = ans_drive.map(drop);
+    let Err(Ended::Late(ans_late)) = ans_drive else {
+        panic!("{label} answered drive: expected Ended::Late, got {ans_drive:?}");
+    };
+    assert_eq!(ans_late, want_typed, "{label} answered refusal");
+    let tool_drive = tool_drive.map(drop);
+    let Err(Ended::Late(tool_late)) = tool_drive else {
+        panic!("{label} tool drive: expected Ended::Late, got {tool_drive:?}");
+    };
+    assert_eq!(tool_late, ans_late, "{label} tool refusal matches answered");
+    assert!(ans_started && ans_kept, "{label} answered kept rejoin");
+    assert_eq!(tool_started, ans_started, "{label} tool harness-started");
+    assert_eq!(tool_kept, ans_kept, "{label} tool kept rejoin");
+
+    let den_inv = den_drive.expect("denied-only stays before-start Ok(Invocation)");
+    assert_eq!(
+        den_inv.refusal.as_ref(),
+        Some(&ans_late),
+        "{label} denied refusal matches typed refusal"
+    );
+    assert!(
+        !den_started && !den_kept,
+        "{label} denied must not keep rejoin"
+    );
+
+    let (ans_msgs, ans_full_kept) = run_declared(cid, answered_stream, stderr, code);
+    let (tool_msgs, tool_full_kept) = run_declared(cid, tool_stream, stderr, code);
+    let (den_msgs, den_full_kept) = run_declared(cid, denied_stream, stderr, code);
+
+    assert_eq!(ended(&ans_msgs), None, "{label} answered run_seat");
+    assert_eq!(ended(&tool_msgs), None, "{label} tool run_seat");
+    assert!(
+        super::rejoin::harness_started(&ans_msgs).is_some() && ans_full_kept,
+        "{label} answered full keep"
+    );
+    assert!(
+        super::rejoin::harness_started(&tool_msgs).is_some() && tool_full_kept,
+        "{label} tool full keep"
+    );
+
+    let (den_status, den_err, den_refusal) = den_msgs
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Result {
+                status,
+                error,
+                refusal,
+                ..
+            } => Some((*status, error.as_deref(), refusal.as_ref())),
+            _ => None,
+        })
+        .expect("denied-only emits before-start failure result");
+    assert_eq!(
+        den_status,
+        crate::ResultStatus::Failed,
+        "{label} denied status"
+    );
+    let want_attributed = want_typed
+        .attributed("agy", None)
+        .expect("agy refusal attribution is valid");
+    assert_eq!(
+        den_refusal,
+        Some(&want_attributed),
+        "{label} denied typed refusal"
+    );
+    assert!(
+        den_err.is_some_and(|e| e.contains(want_refusal)),
+        "{label} denied error: {den_err:?}"
+    );
+    assert!(
+        super::rejoin::harness_started(&den_msgs).is_none() && !den_full_kept,
+        "{label} denied full no keep"
+    );
+}
+
+const WORK_BOUNDARY_CHILD: &str = "BROKKR_TEST_AGY_WORK_BOUNDARY_CHILD";
+
+fn run_refused_ending_work_boundary_cases(refused_endings: &[(&str, &str, &str, i32, String)]) {
+    const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let (init, answer_step, ran_tool, denied_tool) = work_boundary_lines(CID);
+    for (label, end_row, stderr, code, want_refusal) in refused_endings {
+        let build = |step: &str| match end_row.is_empty() {
+            true => format!("{init}\n{step}\n"),
+            false => format!("{init}\n{step}\n{end_row}\n"),
+        };
+        let (answered_stream, tool_stream, denied_stream) =
+            (build(answer_step), build(&ran_tool), build(&denied_tool));
+        assert_refused_ending_work_boundary(
+            CID,
+            label,
+            (&answered_stream, &tool_stream, &denied_stream),
+            (stderr, *code, want_refusal),
+        );
+    }
+}
+
+/// F3 through the driver: a tool call that ran before the first answer counts
+/// as work begun, matching an answered turn across `concluded()`,
+/// `lost::refusal_to_start`, keep-for-rejoin publication, and `run_seat` —
+/// including the rendered late-refusal reason words printed at the shared
+/// adapter boundary (`lost::invocation_failed`) — for every refused ending the
+/// driver knows (print timeout and signed-out). A denied tool step emits no row
+/// and keeps the before-the-start outcome.
+#[test]
+fn tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool_stays_before_start(
+) {
+    let timeout_result = r#"{"event":"result","result":{"status":"ERROR","response":""}}"#;
+    let signed_out_result = r#"{"event":"result","result":{"status":"ERROR","response":"","error":"authentication failed or timed out"}}"#;
+    let refused_endings = [
+        (
+            "print-timeout",
+            timeout_result,
+            "",
+            3,
+            status_first(PRINT_TIMEOUT_WORDS, "ERROR"),
+        ),
+        (
+            "signed-out-result",
+            signed_out_result,
+            "",
+            1,
+            status_first(SIGNED_OUT_WORDS, "ERROR"),
+        ),
+        (
+            "signed-out-stderr",
+            "",
+            "authentication failed or timed out\n",
+            1,
+            SIGNED_OUT_WORDS.to_string(),
+        ),
+    ];
+
+    if std::env::var_os(WORK_BOUNDARY_CHILD).is_some() {
+        run_refused_ending_work_boundary_cases(&refused_endings);
+        return;
+    }
+
+    let test_name = concat!(
+        module_path!(),
+        "::tool_before_answer_matches_answered_turn_on_refused_endings_while_denied_tool_stays_before_start"
+    )
+    .strip_prefix("brokkr_drivers::")
+    .unwrap();
+    let child = {
+        let _env = crate::env_guard::EnvGuard::lock();
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .env(WORK_BOUNDARY_CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("1 passed"), "stdout:\n{stdout}");
+
+    // Each refused ending runs `run_seat` for answered, tool-before-answer,
+    // then denied-only; answered and tool-before-answer must each print the
+    // exact rendered late-refusal reason through `lost::invocation_failed`,
+    // while denied-only emits a before-start `Body::Result::Failed`.
+    const LOST_SUFFIX: &str = "; the command was spawned, so no result is sent";
+    let expected_lost: Vec<String> = refused_endings
+        .iter()
+        .flat_map(|(_, _, _, _, want_refusal)| {
+            let line = format!("{want_refusal}{LOST_SUFFIX}");
+            [line.clone(), line]
+        })
+        .collect();
+    let actual_lost: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.ends_with(LOST_SUFFIX))
+        .collect();
+    assert_eq!(actual_lost, expected_lost, "stderr:\n{stderr}");
+}
+
+/// F3 through `observed_outcome()`: a tool call that emitted a `seat-turn` row
+/// before any answer absorbs a prompt `BrokenPipe` on exit 0 just like a
+/// finished answer (surfacing `Failure::Unended` rather than the prompt write
+/// error), while a denied tool step that emitted no row leaves `BrokenPipe`
+/// unabsorbed.
+#[test]
+fn tool_before_answer_absorbs_prompt_broken_pipe_while_denied_tool_does_not() {
+    const CID: &str = "748dd25c-0bb4-4139-8382-5ca1f2c1991c";
+    let (init, answer, ran_tool, denied_tool) = work_boundary_lines(CID);
+    let large_prompt = "x".repeat(1 << 20);
+    let drive_no_stdin = |stream: &str| {
+        let mut world = World::new();
+        let dir = world.seat();
+        std::fs::write(dir.join("stdout"), stream).unwrap();
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.25\\n'; exit 0; fi\n\
+             cat '{}/stdout'\n\
+             exit 0\n",
+            dir.display()
+        );
+        let bin = crate::adapters::tests::executable(&dir, "agy", &script);
+        let input = world.input(None);
+        turn_prompt(&mut world, &bin, &large_prompt, &input).0
+    };
+
+    let want_unended = fold::Failed {
+        failure: Failure::Unended,
+        seen: fold::Seen::default(),
+    };
+    match drive_no_stdin(&format!("{init}\n{answer}\n")).map(drop) {
+        Err(Ended::Failed(actual)) => {
+            assert_eq!(actual, want_unended, "answered turn absorbs BrokenPipe");
+        }
+        other => panic!("answered turn: expected Ended::Failed(Unended), got {other:?}"),
+    }
+    match drive_no_stdin(&format!("{init}\n{ran_tool}\n")).map(drop) {
+        Err(Ended::Failed(actual)) => {
+            assert_eq!(
+                actual, want_unended,
+                "tool-before-answer absorbs BrokenPipe"
+            );
+        }
+        other => panic!("tool-before-answer: expected Ended::Failed(Unended), got {other:?}"),
+    }
+    match drive_no_stdin(&format!("{init}\n{denied_tool}\n")).map(drop) {
+        Err(Ended::Concluded(ConcludeError::Unstarted(Unstarted::Prompt(err)))) => {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "expected BrokenPipe prompt write error, got: {err:?}"
+            );
+        }
+        other => panic!(
+            "denied-only tool must not absorb BrokenPipe: expected Ended::Concluded(Prompt), got {other:?}"
+        ),
+    }
 }

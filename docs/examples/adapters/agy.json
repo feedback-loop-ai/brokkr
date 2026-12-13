@@ -253,7 +253,7 @@
           "limitations": [
             "the gate's hook was measured as gate.py and web-gate.py, not as brokkr driver agy's gate mode, which answers the same decisions",
             "whether a PreToolUse hook also sees a subagent's tool calls is not measured (docs/evidence/adapters/agy-cli-1-5.md, Not measured)",
-            "restrictions on search_web are not measured; each search_web call is journaled with its tool, capability, dialect and call id, while its query is not journaled by the seat record's rule and MCP calls through call_mcp_tool are not observed by this reader"
+            "restrictions on search_web are not measured; a search_web call is stamped with its tool, capability, dialect and call id only once its step reads a terminal state under a held web-search capability (an unheld call is refused and yields no checkpoint, and a call left at ACTIVE yields no row), while its query is not journaled by the seat record's rule and MCP calls through call_mcp_tool are not observed by this reader"
           ]
         }
       }

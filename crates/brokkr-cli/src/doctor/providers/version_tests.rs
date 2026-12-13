@@ -178,7 +178,7 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
     let dir = tempfile::tempdir().unwrap();
     let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
     let codex_serves =
-        "serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
+        "serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
     struct MissingCase<'a> {
         provider: &'a str,
         name: &'a str,
@@ -365,7 +365,7 @@ fn the_shipped_codex_resume_version_keeps_the_row_unchanged_with_a_leading_banne
     assert_eq!(presence, Presence::Available);
     assert_eq!(
         row,
-        "ok       codex: codex-cli 0.166.0 · serves astra (gpt-6.2-astra), \
+        "ok       codex: codex-cli 0.166.0 · serves astra (gpt-6.3-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
     );
 }
@@ -383,7 +383,7 @@ fn an_unmeasured_codex_version_warns_and_names_both_measured_versions() {
     assert_eq!(
         row,
         format!(
-            "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.2-astra), \
+            "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.3-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
  observed 0.159.0 differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)"
         )
@@ -463,7 +463,7 @@ fn f3_never_lowers_incompatible_or_cannot_compare_even_when_one_measured_version
     assert!(healthy);
     assert_eq!(
         row,
-        "warn     codex: 2.0.0 · serves astra (gpt-6.2-astra), \
+        "warn     codex: 2.0.0 · serves astra (gpt-6.3-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
  observed '2.0.0' cannot be compared: the record's measured version is not a version number"
     );
@@ -626,7 +626,7 @@ fn providers_with_no_shapes_or_missing_binary_stay_unchanged_and_tokenless_answe
         row,
         "warn     codex: binary 'codex' not found — seats resolving to this provider \
          will fail to spawn · \
-         serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
+         serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
     );
 
     // Silent binary
@@ -636,7 +636,7 @@ fn providers_with_no_shapes_or_missing_binary_stay_unchanged_and_tokenless_answe
     assert_eq!(
         row,
         "warn     codex: binary 'codex' found on PATH, and its version probe printed no version · \
-         serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
+         serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
     );
 }
 
@@ -834,7 +834,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     let dir = tempfile::tempdir().unwrap();
     let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
     let codex_serves =
-        "serves astra (gpt-6.2-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
+        "serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
 
     // Valid UTF-8 multibyte character split across byte 4096 still yields token 9.0.0 -> MISSING.
     let mut split_utf8 = b"9.0.0 (Claude Code)\n".to_vec();
