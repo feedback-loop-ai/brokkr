@@ -1104,6 +1104,7 @@ pub brokkr_core::gate_read::FindingPlacement::Outside::translated_line: core::nu
 pub brokkr_core::gate_read::FindingPlacement::Unplaceable
 pub enum brokkr_core::gate_read::GateReadInput
 pub brokkr_core::gate_read::GateReadInput::Delta
+pub brokkr_core::gate_read::GateReadInput::Delta::carried_findings: alloc::vec::Vec<brokkr_core::gate_read::CarriedFinding>
 pub brokkr_core::gate_read::GateReadInput::Delta::changed_files: alloc::vec::Vec<alloc::string::String>
 pub brokkr_core::gate_read::GateReadInput::Delta::changed_files_total: usize
 pub brokkr_core::gate_read::GateReadInput::Delta::changed_files_truncated: bool

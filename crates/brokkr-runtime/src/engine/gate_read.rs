@@ -148,6 +148,8 @@ pub(super) fn patch_summary_path(run_local: &Path, effect_id: &str) -> PathBuf {
 #[derive(Debug)]
 pub(super) struct GateReadRequest {
     pub(super) plan: GateReadPlan,
+    /// Original locators used to verify translated carries at publication.
+    pub(super) prior_findings: Vec<Finding>,
     retry_seq: Option<u64>,
 }
 
@@ -160,6 +162,7 @@ impl GateReadRequest {
     ) -> Self {
         Self {
             plan,
+            prior_findings: Vec::new(),
             retry_seq: before
                 .iter()
                 .any(|event| is_effect_request(event, effect_id))
@@ -228,9 +231,9 @@ pub(super) fn plan_for_existing_effect(
     let before = &events[..index];
     let prior = prior_verdict(before, phase);
     let plan = GateReadPlan::from_record(&record, prior.as_ref())?;
-    Ok(Some(GateReadRequest::new(
-        plan, before, effect_id, event.seq,
-    )))
+    let mut request = GateReadRequest::new(plan, before, effect_id, event.seq);
+    request.prior_findings = prior.map_or_else(Vec::new, |verdict| verdict.findings);
+    Ok(Some(request))
 }
 
 /// Project `plan` into structured `input["gate_read"]` metadata using the
@@ -390,6 +393,9 @@ fn observe_git_diff_with(
                 current_head,
                 worktree_dirty,
             }
+        }
+        Ancestry::BudgetExceeded if wt == WorktreeState::Unreadable => {
+            return GitDiffObservation::Unreadable;
         }
         Ancestry::BudgetExceeded => {
             return GitDiffObservation::ObjectBudgetExceeded {
@@ -665,7 +671,7 @@ fn diff_numstat(
 /// The commit-to-commit listing in `format`, under the same hardening as the
 /// patch: no renames, no attribute or submodule configuration that hides an
 /// entry, and paths as literal bytes.
-fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 15] {
+fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 16] {
     [
         "-c",
         "core.attributesFile=/dev/null",
@@ -678,6 +684,7 @@ fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 1
         "--no-textconv",
         "--no-renames",
         format,
+        "--no-abbrev",
         "-z",
         a,
         b,
@@ -696,20 +703,11 @@ fn diff_has_gitlink(
     b: &str,
 ) -> Option<bool> {
     let stdout = git_stdout(run_git, &diff_listing_args("--raw", a, b))?;
-    let mut records = stdout.split(|&byte| byte == 0);
-    let mut gitlink = false;
-    while let Some(header) = records.next() {
-        if header.is_empty() {
-            continue;
-        }
-        let mut modes = header.strip_prefix(b":")?.splitn(3, |&byte| byte == b' ');
-        let (Some(old), Some(new)) = (modes.next(), modes.next()) else {
-            return None;
-        };
-        records.next().filter(|path| !path.is_empty())?;
-        gitlink |= old == b"160000" || new == b"160000";
-    }
-    Some(gitlink)
+    Some(
+        objects::raw_entries(&stdout)?
+            .iter()
+            .any(objects::RawEntry::has_gitlink),
+    )
 }
 
 fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 25] {
@@ -795,6 +793,7 @@ pub(super) fn write_patch_summary(
     repo: &Path,
     safe_directory: bool,
     plan: &GateReadPlan,
+    prior_findings: &[Finding],
     path: &Path,
 ) -> Result<(), GateReadPatchError> {
     let GateReadPlan::Delta {
@@ -802,6 +801,7 @@ pub(super) fn write_patch_summary(
         current_head,
         changed_files_total,
         standing_findings,
+        carried_findings,
         ..
     } = plan
     else {
@@ -814,18 +814,25 @@ pub(super) fn write_patch_summary(
         current_head,
         *changed_files_total,
     )?;
-    if !carry::covers_standing(
+    let coverage = carry::PatchCoverage {
         repo,
         safe_directory,
-        since_head,
-        current_head,
-        &text,
-        standing_findings,
-    ) {
+        since: since_head,
+        head: current_head,
+        patch: &text,
+    };
+    let reason = if !carry::covers_standing(&coverage, standing_findings) {
+        Some("generated diff no longer covers a standing finding")
+    } else if !carry::preserves_carried(&coverage, carried_findings, prior_findings) {
+        Some("generated diff no longer preserves a carried finding")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
         return Err(GateReadPatchError::IncompleteDelta {
             since_head: since_head.clone(),
             current_head: current_head.clone(),
-            reason: "generated diff no longer covers a standing finding",
+            reason,
         });
     }
     patch_file::write(repo, path, &text)
