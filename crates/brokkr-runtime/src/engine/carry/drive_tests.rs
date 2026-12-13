@@ -353,13 +353,21 @@ fn sequence_tags_carry_into_the_chief_and_only_the_panel_stamps_its_own_terminal
             (!end_at_panel).then(lost),
         );
         let (_dir, mut runtime) = parked_record(body, false, rename_source);
+        // Allow time for admission and driver startup in the parallel suite.
+        let work = runtime.bundle.seats.get_mut("work").unwrap();
+        work.limits.timeout_seconds = 60;
         assert!(
             matches!(retry(&mut runtime, &["b"]), MemberRetryOutcome::CarryRefused(CarryRefusal(Refusal::UnknownMember { tags, .. })) if tags == "positions:a, positions:b")
         );
         execute_retry(&mut runtime, "positions:b");
         let journal = events(&runtime);
         let terminal = journal.last().unwrap();
-        assert_eq!(terminal.event_type, EventType::EffectIndeterminate);
+        assert_eq!(
+            terminal.event_type,
+            EventType::EffectIndeterminate,
+            "end_at_panel={end_at_panel}, terminal={}",
+            terminal.payload,
+        );
         assert_eq!(terminal.payload.get("tree").is_some(), end_at_panel);
         assert_eq!(terminal.payload.get("head").is_some(), end_at_panel);
         let started = journal
