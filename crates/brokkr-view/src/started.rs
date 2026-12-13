@@ -93,16 +93,16 @@ fn carried_entries(payload: &Value) -> Vec<CarriedEntry> {
         .collect()
 }
 
-pub(super) fn status_of(part: &Build, effect: &EffectFacts) -> (&'static str, &'static str) {
+pub(super) fn status_of(part: &Build, effect: &EffectFacts) -> SeatStatus {
     if part.carried.is_some() {
-        return CARRIED;
+        return SeatStatus::Carried;
     }
     let mut derived = if effect.open.is_some() {
-        WORKING
+        SeatStatus::Working
     } else {
         match effect.terminal {
             Some(terminal) => terminal,
-            None => WORKING,
+            None => SeatStatus::Working,
         }
     };
     if part.member.is_some() {

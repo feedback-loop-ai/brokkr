@@ -32,7 +32,7 @@ use crate::started::CarriedEntry;
 use crate::{
     bucket, commands_of, dashboard, ensure, field, ids, journal_rows, live_line, live_lines,
     page_rows, scan_participants, supersedes, viewed, Build, Participant, Read, RunView, Scan,
-    Told, Waits, CARRIED, FAILED, INDETERMINATE, SUCCEEDED, WORKING,
+    SeatStatus, Told, Waits,
 };
 
 impl RunView {
@@ -394,17 +394,17 @@ fn kept(part: &mut Build, facts: &SeatFacts, own: Own, provenance: Option<Value>
     part.turns = facts.turns.filter(|_| !facts.turns_aggregated);
     part.items = facts.items;
     part.told = Told::kept(facts, own.pin.and_then(|(_, word)| word));
-    (part.status, part.status_class) = status(facts.outcome);
+    part.status = status(facts.outcome);
 }
 
 /// The status and its class a participant's outcome shows.
-fn status(outcome: Outcome) -> (&'static str, &'static str) {
+fn status(outcome: Outcome) -> SeatStatus {
     match outcome {
-        Outcome::Working => WORKING,
-        Outcome::Succeeded => SUCCEEDED,
-        Outcome::Failed => FAILED,
-        Outcome::Indeterminate => INDETERMINATE,
-        Outcome::Carried => CARRIED,
+        Outcome::Working => SeatStatus::Working,
+        Outcome::Succeeded => SeatStatus::Succeeded,
+        Outcome::Failed => SeatStatus::Failed,
+        Outcome::Indeterminate => SeatStatus::Indeterminate,
+        Outcome::Carried => SeatStatus::Carried,
     }
 }
 

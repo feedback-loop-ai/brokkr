@@ -520,7 +520,7 @@ fn launched_retargeted_workspace_store_link_refuses_boxed_spawn_strayed() {
     engine.sealed_for(h.host_dir.path(), &spec);
 
     let artifacts = boxed::artifact_root(&engine.run_local());
-    assert_eq!(engine.prepared(&artifacts, Some(&spec)), None);
+    assert_eq!(engine.prepared(&artifacts, Some(&spec), &[]), None);
 
     // Mid-run, retarget the workspace store symlink into the writable workdir.
     std::fs::remove_file(&ws_link).unwrap();
@@ -536,7 +536,7 @@ fn launched_retargeted_workspace_store_link_refuses_boxed_spawn_strayed() {
 
     // Ruling 17 engine check refuses with exact spelling and pin.
     assert_eq!(
-        engine.prepared(&artifacts, Some(&spec)),
+        engine.prepared(&artifacts, Some(&spec), &[]),
         Some(boxed::Unprepared::Strayed(
             abs_link.clone(),
             canonical_a.clone(),

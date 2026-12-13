@@ -1,5 +1,5 @@
 use super::*;
-use crate::transcript::{project as project_snapshot, BlockKind, Snapshot, TranscriptKind};
+use crate::transcript::{project as project_snapshot, BlockKind, Role, Snapshot, TranscriptKind};
 
 mod recordings;
 
@@ -23,9 +23,9 @@ fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
     let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
     assert_eq!(resumed.unavailable, None);
     assert_eq!(resumed.turns.len(), 10);
-    assert_eq!(resumed.turns[0].role, "user");
+    assert_eq!(resumed.turns[0].role, Role::User);
     let warm = &resumed.turns[3];
-    assert_eq!(warm.role, "assistant");
+    assert_eq!(warm.role, Role::Assistant);
     assert_eq!(
         warm.blocks[0],
         Block::text("Model: deepseek/deepseek-flash (default)\nTokens: 7416 total, 221 input, 5 output, 22 reasoning, 7168 cache read, 0 cache write\nCost: 0.000070854\nFinish: stop")
@@ -142,10 +142,10 @@ fn opencode_preserves_readable_parts_with_incomplete_or_unrecognized_records() {
     let projection = project_bytes(&serde_json::to_vec(&export).unwrap());
     assert_eq!(projection.unavailable, None);
     assert_eq!(projection.unrecognized_records, 2);
-    assert_eq!(projection.turns[0].role, "user");
+    assert_eq!(projection.turns[0].role, Role::User);
     assert_eq!(projection.turns[0].blocks, recorded.turns[0].blocks[1..]);
     let last = projection.turns.last().unwrap();
-    assert_eq!(last.role, "unknown");
+    assert_eq!(last.role, Role::InvalidRecorded);
     assert_eq!(
         last.blocks,
         [
