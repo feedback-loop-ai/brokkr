@@ -342,3 +342,50 @@ fn opencode_version_banner_preserves_the_shared_major_check() {
         (VersionCompatibility::Incompatible, vec!["2.5.1"])
     );
 }
+
+#[test]
+fn version_banner_cap_applies_after_stripping_opencode_v_prefix() {
+    let token_of_len = |len: usize| {
+        let prefix = "3.0.0-";
+        format!("{prefix}{}", "a".repeat(len - prefix.len()))
+    };
+    for len in [79, 80, 81] {
+        let token = token_of_len(len);
+        assert_eq!(token.len(), len);
+        let expected = (len <= 80).then_some(token.as_str());
+        assert_eq!(
+            parse_observed_version(format!("{token}\n").as_bytes()).as_deref(),
+            expected,
+            "bare {len}"
+        );
+        assert_eq!(
+            parse_observed_version(format!("opencode {token}\n").as_bytes()).as_deref(),
+            expected,
+            "opencode bare {len}"
+        );
+        assert_eq!(
+            parse_observed_version(format!("opencode v{token}\n").as_bytes()).as_deref(),
+            expected,
+            "opencode v {len}"
+        );
+        // Chunked across the `v` prefix must match the unchunked result.
+        let mut reader = ObservedVersionReader::new();
+        reader.push(b"opencode v");
+        reader.push(token.as_bytes());
+        reader.push(b"\n");
+        assert_eq!(reader.finish().as_deref(), expected, "chunked v {len}");
+        // Non-opencode `v` prefix is never stripped.
+        assert_eq!(
+            parse_observed_version(format!("codex v{token}\n").as_bytes()),
+            None,
+            "codex v {len}"
+        );
+    }
+    let incompat = token_of_len(80);
+    let observed = parse_observed_version(format!("opencode v{incompat}\n").as_bytes())
+        .expect("80-byte token after display v must parse");
+    assert_eq!(
+        assess_harness_versions(&observed, ["2.5.1"]),
+        (VersionCompatibility::Incompatible, vec!["2.5.1"])
+    );
+}

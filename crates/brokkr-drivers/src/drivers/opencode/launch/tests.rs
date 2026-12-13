@@ -677,11 +677,18 @@ fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
 }
 
 #[test]
-fn recorded_shell_grant_denies_chain_substitution_and_redirection() {
+fn shell_permission_block_orders_operator_denials_after_grants() {
     let dir = tempfile::tempdir().unwrap();
     let plan = plan(
         dir.path(),
-        &["-m", MODEL, "--variant", EFFORT, GRANTS_FLAG, "ls *"],
+        &[
+            "-m",
+            MODEL,
+            "--variant",
+            EFFORT,
+            GRANTS_FLAG,
+            "ls *,git status *",
+        ],
         None,
     )
     .unwrap();
@@ -701,48 +708,20 @@ fn recorded_shell_grant_denies_chain_substitution_and_redirection() {
             (serde_json::from_str::<String>(pattern).unwrap(), effect)
         })
         .collect();
-    let recorded = crate::drivers::tests::helpers::cached_adapter_recording!(
-        "../../docs/evidence/adapters/opencode-cli-2-5",
-        "allow-list-chained.ndjson"
+    assert_eq!(
+        rules,
+        [
+            ("*".to_owned(), "\"deny\""),
+            ("ls *".to_owned(), "\"allow\""),
+            ("git status *".to_owned(), "\"allow\""),
+            ("*;*".to_owned(), "\"deny\""),
+            ("*&*".to_owned(), "\"deny\""),
+            ("*|*".to_owned(), "\"deny\""),
+            ("*$(*".to_owned(), "\"deny\""),
+            ("*`*".to_owned(), "\"deny\""),
+            ("*>*".to_owned(), "\"deny\""),
+            ("*<*".to_owned(), "\"deny\""),
+            ("*\n*".to_owned(), "\"deny\""),
+        ]
     );
-    let command = |needle: &str| {
-        recorded
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter_map(|row| {
-                row["part"]["state"]["input"]["command"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .find(|command| command.contains(needle))
-            .unwrap()
-    };
-    for (command, expected) in [
-        ("ls -1".to_owned(), "\"allow\""),
-        (command("&&"), "\"deny\""),
-        (command(";"), "\"deny\""),
-        (command("|"), "\"deny\""),
-        (command("$("), "\"deny\""),
-        (command("`"), "\"deny\""),
-        (command("\n"), "\"deny\""),
-        (command(">"), "\"deny\""),
-        ("ls -1 < in.txt".to_owned(), "\"deny\""),
-    ] {
-        let effect = rules
-            .iter()
-            .rev()
-            .find(|(pattern, _)| {
-                if let Some(infix) = pattern
-                    .strip_prefix('*')
-                    .and_then(|text| text.strip_suffix('*'))
-                {
-                    command.contains(infix)
-                } else {
-                    command.starts_with(pattern.trim_end_matches('*'))
-                }
-            })
-            .unwrap()
-            .1;
-        assert_eq!(effect, expected, "{command}");
-    }
 }
