@@ -66,14 +66,16 @@ encoded absence as null.
 
 A rebuild uses the authenticated read-only `event-log/identity` operation to
 get a remote source's serving instance identifier (a non-proxy server issues
-one per instance, and a proxy forwards its upstream's). The destination
-accepts that identifier only when it serves the same instance, and a proxy
-carries the accepted identifier through to its upstream served rebuild, so URL
-aliases and proxies rebuild inside the projection write transaction. When the
-source is local, the rebuild ships the source's verified runs whole. When a
-remote source's stable instance identifier does not match the destination's,
-the rebuild is refused rather than run across servers. A change to a published
-body, path or meaning is a `/v2`, never an edit of `/v1`.
+one per instance that changes when the server restarts, and a proxy forwards
+its upstream's). The destination accepts that identifier only when it serves
+the same instance, and carries the accepted identifier through to both
+forwarded served rebuilds and upstream event-log reads, so URL aliases, proxies
+and split HTTP-log targets rebuild against the accepted instance inside the
+projection write transaction. When the source is local, the rebuild ships the
+source's verified runs whole. When a remote source's per-instance identifier
+does not match the destination's, the rebuild is refused rather than run across
+servers. A change to a published body, path or meaning is a `/v2`, never an
+edit of `/v1`.
 
 Answers: `200` with the result; `409` with a typed store refusal (ruling
 3); `400` for a body or request that does not read; `401`, `403`, `404`,
@@ -131,16 +133,21 @@ through JSON and back and compare variant and text.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
    `X-Brokkr-Lock`. Operator ruling, 2026-12-13: a lost lock refuses by its
-   subject — requests from that client and every clone of it, on any thread,
-   carry the identifiers of held guards whose subject the call touches (that
-   run for a run lock, the claim steps for the dispatch lock, or the
-   cool-down append steps for a cool-down append lock), so losing a lock's
-   connection refuses later calls on that subject with `LockLost` until the
-   guard drops while calls on other subjects go through, and thread identity
-   plays no part in lock proofs. The server checks the carried identifiers
-   under the same mutex that invalidates an identifier and releases its lock
-   when the connection closes. A backend whose run and dispatch locks are
-   local files has them held by name in the server, which is its remote
+   subject — losing a lock's connection refuses later calls from that client
+   and every clone of it, on any thread, that touch that lock's subject with
+   `LockLost` until the guard drops while calls on other subjects go through,
+   and thread identity plays no part in lock proofs. Operator ruling,
+   2026-12-13 (second): the server decides which subjects a write touches — the
+   client sends every lock proof it holds, each labelled with its subject, in
+   the request body rather than a header so there is no header-size limit, and
+   the server refuses a write only when the transaction actually touches a
+   subject whose proof is lost (including the runs whose pending cool-down
+   markers an append's transaction or pending sync reconciles and the cool-down
+   append lock it try-locks), letting a write that touches no lost subject go
+   through whatever other proofs are lost. The server checks the carried
+   identifiers under the same mutex that invalidates an identifier and releases
+   its lock when the connection closes. A backend whose run and dispatch locks
+   are local files has them held by name in the server, which is its remote
    clients' one way to it. The identifiers change across server restarts.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken

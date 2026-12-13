@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
-    has_wait_event, read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest,
-    EventLog, Judge, Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
+    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
+    Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
 
-use super::{HttpStore, Locked, SubjectRef};
+use super::{HttpStore, Locked};
 use crate::body::{
     AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
     LeaseReq, LinkReq, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq, ShippedRun,
@@ -91,7 +91,7 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             manifest: manifest.clone(),
         };
-        self.call_run(Op::Log(LogOp::CreateRun), &req, run_id)
+        self.call(Op::Log(LogOp::CreateRun), &req)
     }
 
     fn create_run_with_events(
@@ -100,10 +100,9 @@ impl EventLog for HttpStore {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.call_run(
+        self.call(
             Op::Log(LogOp::CreateRunWithEvents),
             &stream(run_id, manifest, envelopes),
-            run_id,
         )
     }
 
@@ -118,11 +117,7 @@ impl EventLog for HttpStore {
             stream: stream(run_id, manifest, envelopes),
             lease: lease(claim.entry, claim.worker, claim.generation),
         };
-        self.call_for(
-            Op::Log(LogOp::CreateRunWithEventsFenced),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::Dispatch],
-        )
+        self.call(Op::Log(LogOp::CreateRunWithEventsFenced), &req)
     }
 
     fn append_envelopes(
@@ -138,15 +133,7 @@ impl EventLog for HttpStore {
             envelopes: envelopes.to_vec(),
             fence: self.fence_for(run_id),
         };
-        if has_wait_event(envelopes) {
-            self.call_for(
-                Op::Log(LogOp::AppendEnvelopes),
-                &req,
-                &[SubjectRef::run(run_id), SubjectRef::CooldownAppend],
-            )
-        } else {
-            self.call_run(Op::Log(LogOp::AppendEnvelopes), &req, run_id)
-        }
+        self.call(Op::Log(LogOp::AppendEnvelopes), &req)
     }
 
     fn import_run_stream(
@@ -155,15 +142,14 @@ impl EventLog for HttpStore {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.call_run(
+        self.call(
             Op::Log(LogOp::ImportRunStream),
             &stream(run_id, manifest, envelopes),
-            run_id,
         )
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.call_run(Op::Log(LogOp::Head), &run(run_id), run_id)
+        self.call(Op::Log(LogOp::Head), &run(run_id))
     }
 
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
@@ -171,7 +157,7 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             from_seq,
         };
-        self.call_run(Op::Log(LogOp::ReadStream), &req, run_id)
+        self.call(Op::Log(LogOp::ReadStream), &req)
     }
 
     fn read_pending_cooldown_stream(
@@ -183,19 +169,19 @@ impl EventLog for HttpStore {
             run_id: run_id.to_string(),
             abandoned_target,
         };
-        self.call_run(Op::Log(LogOp::ReadPendingCooldownStream), &req, run_id)
+        self.call(Op::Log(LogOp::ReadPendingCooldownStream), &req)
     }
 
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        self.call_run(Op::Log(LogOp::Manifest), &run(run_id), run_id)
+        self.call(Op::Log(LogOp::Manifest), &run(run_id))
     }
 
     fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
-        self.call_run(Op::Log(LogOp::RunMetadata), &run(run_id), run_id)
+        self.call(Op::Log(LogOp::RunMetadata), &run(run_id))
     }
 
     fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        self.call_run(Op::Log(LogOp::RunClaimLease), &run(run_id), run_id)
+        self.call(Op::Log(LogOp::RunClaimLease), &run(run_id))
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
@@ -215,7 +201,7 @@ impl ProjectionStore for HttpStore {
             manifest: manifest.cloned(),
             envelopes: envelopes.to_vec(),
         };
-        self.call_run(Op::Projection(ProjectionOp::ApplyEnvelopes), &req, run_id)
+        self.call(Op::Projection(ProjectionOp::ApplyEnvelopes), &req)
     }
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
@@ -223,16 +209,12 @@ impl ProjectionStore for HttpStore {
     }
 
     /// Rebuild over the served log in its projection transaction. A local log
-    /// ships its verified runs whole; a remote log with a mismatched stable
-    /// serving-instance identity is refused.
+    /// ships its verified runs whole; a remote log with a mismatched
+    /// per-instance serving identity is refused.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         let op = Op::Projection(ProjectionOp::RebuildFrom);
         if let Some(id) = super::served_log_id() {
-            return self.call_for(
-                op,
-                &RebuildReq::Served { id: Text(id) },
-                &[SubjectRef::ALL_RUNS],
-            );
+            return self.call(op, &RebuildReq::Served { id: Text(id) });
         }
         let started = Instant::now();
         let mut previous = None;
@@ -243,11 +225,7 @@ impl ProjectionStore for HttpStore {
             if previous == Some(id) {
                 return Err(PortRefusal::DifferentLog.into_store());
             }
-            match self.call_for(
-                op,
-                &RebuildReq::Served { id: Text(id) },
-                &[SubjectRef::ALL_RUNS],
-            ) {
+            match self.call(op, &RebuildReq::Served { id: Text(id) }) {
                 Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
                 result => return result,
             }
@@ -293,7 +271,7 @@ fn judge_all(
 impl HttpStore {
     fn ship_rebuild(&self, op: Op, log: &dyn EventLog) -> Result<u64, StoreError> {
         let runs = shipped_runs(log)?;
-        self.call_for(op, &RebuildReq::Shipped { runs }, &[SubjectRef::ALL_RUNS])
+        self.call(op, &RebuildReq::Shipped { runs })
     }
 
     /// A judged claim over HTTP (decision 0156 ruling 4): the server
@@ -304,7 +282,7 @@ impl HttpStore {
     /// every round ends as [`StoreError::Contended`].
     /// One step on a claimed entry under its lease.
     pub(super) fn claim_step(&self, op: ClaimOp, step: StepReq) -> Result<(), StoreError> {
-        self.call_dispatch(Op::Claim(op), &step)
+        self.call(Op::Claim(op), &step)
     }
 
     /// A claimed entry's link to its run, as `op` writes it.
@@ -313,11 +291,7 @@ impl HttpStore {
             step,
             run_id: run_id.to_string(),
         };
-        self.call_for(
-            Op::Claim(op),
-            &req,
-            &[SubjectRef::run(run_id), SubjectRef::Dispatch],
-        )
+        self.call(Op::Claim(op), &req)
     }
 
     pub(super) fn claim_judged(
@@ -347,11 +321,11 @@ impl HttpStore {
         check: ClaimCheck<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let ask = AskReq::of(ask);
-        let candidates = self.call_dispatch(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+        let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
         let judged = judge_all(candidates, judge);
         check(judged.len() as u32)?;
         let reply: ClaimReply =
-            self.call_dispatch(Op::Claim(ClaimOp::ClaimNext), &ClaimReq { ask, judged })?;
+            self.call(Op::Claim(ClaimOp::ClaimNext), &ClaimReq { ask, judged })?;
         if reply.settled {
             Ok(reply.outcome.into())
         } else {

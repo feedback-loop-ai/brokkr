@@ -327,6 +327,25 @@ fn assert_lock_lost(err: &StoreError, expected_op: &str) {
     );
 }
 
+type CaptureHook<B> = Box<dyn FnOnce(&crate::Server<B>, std::net::TcpStream) + Send>;
+
+fn capture_hook<B: Send + 'static>() -> (
+    CaptureHook<B>,
+    std::sync::mpsc::Receiver<std::net::TcpStream>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let hook = Box::new(
+        move |server: &crate::Server<B>, stream: std::net::TcpStream| {
+            conn_tx.send(stream.try_clone().unwrap()).unwrap();
+            server.connection(stream);
+            let _ = done_tx.send(());
+        },
+    );
+    (hook, conn_rx, done_rx)
+}
+
 fn split_capturing_after(
     skip: usize,
 ) -> (
@@ -334,17 +353,17 @@ fn split_capturing_after(
     std::sync::mpsc::Receiver<std::net::TcpStream>,
     std::sync::mpsc::Receiver<()>,
 ) {
-    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let served = Served::split_after(Some((
-        skip,
-        Box::new(move |server, stream| {
-            conn_tx.send(stream.try_clone().unwrap()).unwrap();
-            server.connection(stream);
-            let _ = done_tx.send(());
-        }),
-    )));
-    (served, conn_rx, done_rx)
+    let (hook, conn_rx, done_rx) = capture_hook();
+    (Served::split_after(Some((skip, hook))), conn_rx, done_rx)
+}
+
+fn seed_pending_wait(client: &HttpStore, run_id: &str) {
+    let ev = super::start(&super::journal(client), run_id);
+    let wait = super::cooldowns::wait_after(&ev);
+    client
+        .append_envelopes(run_id, (ev.seq, &ev.event_hash), &[wait])
+        .unwrap();
+    client.mark_cooldown_pending(run_id, 2).unwrap();
 }
 
 fn cut_and_wait(
@@ -667,30 +686,152 @@ fn a_lost_cooldown_append_lock_allows_plain_append_on_a_live_run() {
     drop(held_b);
 }
 
+fn assert_fenced_refuses_then_passes(
+    clone_b: &HttpStore,
+    observer: &HttpStore,
+    unblock: impl FnOnce(),
+) {
+    let clear = ("anthropic", "messages");
+    assert_lock_lost(
+        &super::cooldowns::fenced_append_route(&super::journal(clone_b), "run-b", clear)
+            .unwrap_err(),
+        "append-envelopes",
+    );
+    assert_eq!(
+        observer.pending_cooldown_runs().unwrap(),
+        vec![("run-a".to_string(), 2)]
+    );
+    assert_eq!(observer.head("run-b").unwrap().0, 1);
+    unblock();
+    assert_eq!(
+        super::cooldowns::fenced_append_route(&super::journal(clone_b), "run-b", clear).unwrap(),
+        2
+    );
+    assert_eq!(observer.head("run-b").unwrap().0, 2);
+}
+
+fn seed_pending_a_and_b_with_lost_a_lock(
+    target: &Served,
+    lock_b: bool,
+    conn_rx: std::sync::mpsc::Receiver<std::net::TcpStream>,
+    done_rx: std::sync::mpsc::Receiver<()>,
+) -> (HttpStore, PortLock, Option<PortLock>) {
+    let clone_a = target.client(Scope::Worker);
+    let clone_b = clone_a.clone();
+    seed_pending_wait(&clone_a, "run-a");
+    super::start(&super::journal(&clone_b), "run-b");
+    let held_a = acquired(|| clone_a.try_lock_run("run-a").unwrap());
+    let held_b = lock_b.then(|| acquired(|| clone_b.try_lock_run("run-b").unwrap()));
+    cut_and_wait(conn_rx, done_rx);
+    (clone_b, held_a, held_b)
+}
+
 #[test]
-fn lock_subject_matches_every_subject_pair_exhaustively() {
-    use crate::client::{LockSubject, SubjectRef};
+fn a_fenced_append_refuses_when_reconciling_a_lost_run_guard_and_passes_without_markers() {
+    let (served, conn_rx, done_rx) = split_capturing_after(4);
+    let (clone_b, held_a, held_b) =
+        seed_pending_a_and_b_with_lost_a_lock(&served, true, conn_rx, done_rx);
+    let peer_client = served.client(Scope::Worker);
+    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
 
-    let run_a = LockSubject::Run("run-a".into());
-    let dispatch = LockSubject::Dispatch;
-    let cooldown = LockSubject::CooldownAppend;
+    assert_fenced_refuses_then_passes(&clone_b, &peer_client, || {
+        assert_eq!(
+            peer_client
+                .active_cooldowns("2026-12-10T00:00:00Z")
+                .unwrap(),
+            Vec::new()
+        );
+        assert_eq!(
+            super::journal(&peer_client)
+                .sync_pending_cooldowns()
+                .unwrap(),
+            1
+        );
+    });
+    drop((held_a, held_b, peer));
+}
 
-    let cases = [
-        (&run_a, SubjectRef::run("run-a"), true),
-        (&run_a, SubjectRef::run("run-b"), false),
-        (&run_a, SubjectRef::ALL_RUNS, true),
-        (&run_a, SubjectRef::Dispatch, false),
-        (&run_a, SubjectRef::CooldownAppend, false),
-        (&dispatch, SubjectRef::run("run-a"), false),
-        (&dispatch, SubjectRef::ALL_RUNS, false),
-        (&dispatch, SubjectRef::Dispatch, true),
-        (&dispatch, SubjectRef::CooldownAppend, false),
-        (&cooldown, SubjectRef::run("run-a"), false),
-        (&cooldown, SubjectRef::ALL_RUNS, false),
-        (&cooldown, SubjectRef::Dispatch, false),
-        (&cooldown, SubjectRef::CooldownAppend, true),
-    ];
-    for (held, target, expected) in cases {
-        assert_eq!(held.matches(target), expected);
-    }
+#[test]
+fn a_fenced_append_refuses_when_a_lost_cooldown_append_guard_is_retained() {
+    let (served, conn_rx, done_rx) = split_capturing_after(2);
+    let clone_a = served.client(Scope::Worker);
+    let clone_b = clone_a.clone();
+    super::start(&super::journal(&clone_a), "run-a");
+    super::start(&super::journal(&clone_b), "run-b");
+
+    let held_cd = clone_a.lock_cooldown_append().unwrap().unwrap();
+    clone_a
+        .mark_cooldown_pending_writer("run-a", 2, "w1")
+        .unwrap();
+    let held_b = acquired(|| clone_b.try_lock_run("run-b").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+
+    let peer = served.client(Scope::Worker);
+    assert_fenced_refuses_then_passes(&clone_b, &peer, || drop(held_cd));
+    drop(held_b);
+}
+
+#[test]
+fn a_lost_run_lock_allows_pending_cooldown_sync_when_only_another_run_is_marked() {
+    let (served, conn_rx, done_rx) = split_capturing_after(4);
+    let clone_a = served.client(Scope::Worker);
+    let clone_b = clone_a.clone();
+    super::start(&super::journal(&clone_a), "run-a");
+    seed_pending_wait(&clone_b, "run-b");
+
+    let held_a = acquired(|| clone_a.try_lock_run("run-a").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let peer_client = served.client(Scope::Worker);
+    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
+
+    assert_eq!(
+        super::journal(&clone_b).sync_pending_cooldowns().unwrap(),
+        1
+    );
+    assert_eq!(peer_client.pending_cooldown_runs().unwrap(), Vec::new());
+    assert_eq!(
+        peer_client
+            .active_cooldowns("2026-12-10T00:00:00Z")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        super::journal(&clone_b).sync_pending_cooldowns().unwrap(),
+        0
+    );
+    drop((held_a, peer));
+}
+
+#[test]
+fn five_hundred_live_run_guards_reindex_without_header_too_large() {
+    let mut cfg = config();
+    cfg.connections_max = 512;
+    let server = crate::Server::with_ports(super::Split::new(), super::split_ports, cfg).unwrap();
+    let served = Served::serving(server, (), std::path::PathBuf::new(), None);
+    let admin = served.client(Scope::Admin);
+    super::start(&super::journal(&admin), "run-live");
+
+    let guards: Vec<PortLock> = (0..500)
+        .map(|i| acquired(|| admin.try_lock_run(&format!("run-guard-{i:03}")).unwrap()))
+        .collect();
+    assert_eq!(super::journal(&admin).reindex().unwrap(), 1);
+    drop(guards);
+}
+
+#[test]
+fn a_proxy_forwards_a_lost_downstream_lock_to_upstream_reconciliation() {
+    let upstream = Served::split();
+    let (hook, conn_rx, done_rx) = capture_hook();
+    let proxy_server = crate::Server::new(upstream.client(Scope::Admin), config()).unwrap();
+    let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), Some((4, hook)));
+
+    let (clone_b, held_a, _) =
+        seed_pending_a_and_b_with_lost_a_lock(&proxy, false, conn_rx, done_rx);
+
+    let direct = upstream.client(Scope::Worker);
+    assert_fenced_refuses_then_passes(&clone_b, &direct, || {
+        assert_eq!(super::journal(&direct).sync_pending_cooldowns().unwrap(), 1);
+    });
+    drop((held_a, proxy));
 }

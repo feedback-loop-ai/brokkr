@@ -25,7 +25,6 @@ use uuid::Uuid;
 use crate::body::{LockReply, Refusal};
 use crate::op::Op;
 use crate::token::Tokens;
-use crate::wire::WireError;
 use crate::{HttpStoreError, Scope, Token};
 
 pub(crate) mod dispatch;
@@ -231,22 +230,14 @@ impl<B: Send> Server<B> {
             );
         }
         let backend = self.backend();
-        if request
-            .locks
-            .iter()
-            .any(|proof| !backend.locks.contains(proof))
-        {
-            return Reply::json(Status::Conflict, &WireError::LockLost);
-        }
-        crate::client::with_lock_scope(&request.locks, issued, || {
-            dispatch::dispatch(
-                (self.ports)(&backend.value),
-                &self.leases,
-                self.log_id,
-                op,
-                &request.body,
-            )
-        })
+        let ctx = dispatch::DispatchCtx {
+            ports: (self.ports)(&backend.value),
+            leases: &self.leases,
+            live_locks: &backend.locks,
+            log_id: self.log_id,
+            issued,
+        };
+        dispatch::dispatch(&ctx, op, &request.body)
     }
 
     fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
