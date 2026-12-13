@@ -538,7 +538,7 @@ pub(crate) fn verify_schema_read_only(
             }
             for table in kind.additive_tables() {
                 if additive_table_exists(tx, table.name)? {
-                    verify_table_columns(tx, table)?;
+                    verify_additive_table_columns_read_only(tx, table)?;
                     verify_table_checks(tx, table)?;
                     verify_no_stale_worktree_branch_index(tx, table)?;
                 }
@@ -557,6 +557,17 @@ fn additive_table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError
     }
 }
 
+fn verify_additive_table_columns_read_only(
+    tx: &mut PgClient,
+    table: &TableSpec,
+) -> Result<(), PgError> {
+    if table.name == QUEUE_MERGES_TABLE {
+        verify_queue_merges_columns(tx, table)
+    } else {
+        verify_table_columns(tx, table)
+    }
+}
+
 pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table)])?;
     Ok(!res.rows.is_empty())
@@ -571,9 +582,6 @@ pub(super) enum ObservedColumn<'a> {
 }
 
 fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
-    if table.name == QUEUE_MERGES_TABLE {
-        return verify_queue_merges_columns(tx, table);
-    }
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
     let mut observed = BTreeMap::new();
     for row in &res.rows {

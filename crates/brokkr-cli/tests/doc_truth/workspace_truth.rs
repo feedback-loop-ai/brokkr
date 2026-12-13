@@ -915,10 +915,17 @@ fn queue_add_stderr_doc_findings(guide: &str) -> Vec<String> {
         ];
     }
     let text = bullet.join(" ");
+    let lower = text.to_ascii_lowercase();
     let mut findings = Vec::new();
     if text.contains("printing on `stderr` only") {
         findings.push(
             "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet still claims stderr prints only the unjournaled-reason notice"
+                .into(),
+        );
+    }
+    if lower.contains("stdout") || lower.contains("standard output") {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet attributes output to stdout instead of stderr"
                 .into(),
         );
     }
@@ -929,7 +936,38 @@ fn queue_add_stderr_doc_findings(guide: &str) -> Vec<String> {
             ));
         }
     }
+    let id_attributed_to_stderr = text.split(['.', ';']).any(|clause| {
+        clause.contains("`queued entry <id>`") && clause.to_ascii_lowercase().contains("stderr")
+    });
+    if text.contains("`queued entry <id>`") && !id_attributed_to_stderr {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet does not attribute `queued entry <id>` to `stderr`"
+                .into(),
+        );
+    }
     findings
+}
+
+fn expect_message_names_var(window: &str, env_var: &str) -> bool {
+    let Some((_, after_expect)) = window.split_once("live_pg_config().expect(") else {
+        return false;
+    };
+    let Some(lit) = after_expect.trim_start().strip_prefix('"') else {
+        return false;
+    };
+    let mut escaped = false;
+    for (idx, ch) in lit.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => return lit[..idx].contains(env_var),
+            _ => {}
+        }
+    }
+    false
 }
 
 fn pg_live_ignored_test_guards(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
@@ -960,7 +998,7 @@ fn pg_live_ignored_test_guards(src: &str) -> (Vec<String>, Vec<String>, Vec<Stri
                     .join(" ");
                 if window.contains("= live_pg_config() else { return; }") {
                     early_return.push(name);
-                } else if window.contains("live_pg_config().expect(") {
+                } else if expect_message_names_var(&window, "BROKKR_TEST_PG_URL") {
                     fail_without_url.push(name);
                 } else {
                     unknown.push(name);
@@ -1039,4 +1077,39 @@ fn journal_guide_queue_add_stderr_matches_cli() {
 fn pg_live_module_doc_matches_ignored_test_guards() {
     let findings = pg_live_module_doc_findings(&read("crates/brokkr-store-pg/tests/pg_live.rs"));
     assert_eq!(findings, Vec::<String>::new());
+}
+
+#[test]
+fn journal_guide_queue_add_stderr_rejects_stdout_and_unattributed_id() {
+    let guide = read("docs/guides/journal-and-verification.md");
+    let cases = [
+        (
+            "and `queued entry <id>` on `stdout`.",
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet attributes output to stdout instead of stderr",
+        ),
+        (
+            ". It also prints `queued entry <id>`.",
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet does not attribute `queued entry <id>` to `stderr`",
+        ),
+    ];
+    for (replacement, expected) in cases {
+        let mutated = guide.replacen("alongside\n  `queued entry <id>`.", replacement, 1);
+        assert_ne!(mutated, guide, "control must mutate queue add bullet");
+        assert_eq!(queue_add_stderr_doc_findings(&mutated), vec![expected]);
+    }
+}
+
+#[test]
+fn pg_live_module_doc_rejects_expect_naming_another_variable() {
+    let src = read("crates/brokkr-store-pg/tests/pg_live.rs");
+    let original = "live_pg_config().expect(\"set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test\")";
+    let expected = "crates/brokkr-store-pg/tests/pg_live.rs: unrecognized live_pg_config guard in ignored test `live_pg_queue_merge_releases_merged_wait_and_survives_reread`";
+    for replacement in [
+        "live_pg_config().expect(\"set TEST_DATABASE_URL to run this ignored live PostgreSQL test\")",
+        "live_pg_config().expect(\"set TEST_DATABASE_URL\") /* BROKKR_TEST_PG_URL */",
+    ] {
+        let mutated = src.replacen(original, replacement, 1);
+        assert_ne!(mutated, src, "control must mutate expect panic message");
+        assert_eq!(pg_live_module_doc_findings(&mutated), vec![expected]);
+    }
 }
